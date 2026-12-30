@@ -780,6 +780,49 @@
   text-transform: uppercase;
 }
 
+.skillLine .lineMain {
+  gap: 5px;
+}
+
+.skillLine .lineArg {
+  flex: 1 1 0;
+}
+
+.skillLine .expandedCardBody {
+  padding: 5px 10px;
+}
+
+.skillLine .payloadSections {
+  gap: 3px;
+}
+
+.skillLine .payloadSection {
+  display: grid;
+  grid-template-columns: min(8em, 35%) minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+
+.skillLine .payloadLabel {
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-transform: none;
+}
+
+.skillLine .payloadText {
+  padding: 0;
+  background: transparent;
+  max-height: none;
+  overflow: visible;
+}
+
+@media (any-pointer: coarse) {
+  .skillLine.chatSummary[aria-expanded],
+  .skillLine .lineExpandable {
+    min-height: 44px;
+  }
+}
+
 .payloadJson {
   max-height: 240px;
   overflow: auto;

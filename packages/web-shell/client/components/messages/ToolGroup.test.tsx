@@ -3674,6 +3674,7 @@ describe('tool row rendering', () => {
         (section) => section.textContent,
       ),
     ).toEqual(['Argumentsreview', 'ResultReview changes']);
+    expect(container.textContent?.match(/Skill/g)).toHaveLength(1);
     expect(container.innerHTML).not.toMatch(
       /current diff|Base directory|Code Review/,
     );
@@ -3693,6 +3694,7 @@ describe('tool row rendering', () => {
     });
     const container = renderToolGroup([call], {}, undefined, 'document');
     expect(container.textContent).toContain('Result');
+    expect(container.querySelectorAll('section')).toHaveLength(1);
     expect(container.innerHTML).not.toContain('private');
   });
 

@@ -165,8 +165,13 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.selectRow': (v) =>
     `Select ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll': 'Select all visible sub-sessions',
+  'sessionsOverview.subSessions.clearAll': (v) =>
+    `Clear all selections (${v?.['count']} hidden)`,
+  'sessionsOverview.subSessions.clearAllAction': 'Clear all selections',
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `${v?.['count'] ?? 0} selected`,
+  'sessionsOverview.subSessions.selectedCountHidden': (v) =>
+    `${v?.['count'] ?? 0} selected (${v?.['hidden'] ?? 0} hidden)`,
   'sessionsOverview.subSessions.batchBarLabel': 'Sub-session batch actions',
   'sessionsOverview.subSessions.followUp': 'Follow up',
   'sessionsOverview.subSessions.followUpCount': (v) =>
@@ -196,9 +201,21 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.stopSucceeded': 'Stopped',
   'sessionsOverview.subSessions.resultFailed': (v) =>
     `Failed: ${v?.['details'] ?? ''}`,
+  'sessionsOverview.subSessions.progress': (v) =>
+    `${v?.['sending']} sending · ${v?.['queued']} queued · ${v?.['succeeded']} of ${v?.['total']} sent`,
+  'sessionsOverview.subSessions.stopQueued': 'Stop queued sends',
+  'sessionsOverview.subSessions.delivery.queued': 'Queued',
+  'sessionsOverview.subSessions.delivery.sending': 'Sending',
+  'sessionsOverview.subSessions.delivery.unsent': 'Not sent',
+  'sessionsOverview.subSessions.delivery.unknown':
+    'Delivery unknown. Check the session before resending.',
   'sessionsOverview.subSessions.batchResultsTitle': 'Batch results',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `${v?.['succeeded'] ?? 0} of ${v?.['total'] ?? 0} succeeded`,
+  'sessionsOverview.subSessions.batchResultsMore': (v) =>
+    `and ${v?.['count'] ?? 0} more`,
+  'sessionsOverview.subSessions.batchResultsUnsent': (v) =>
+    `${v?.['count'] ?? 0} not sent`,
   'sessionsOverview.subSessions.batchResultsDismiss': 'Dismiss',
   'sessionsOverview.subSessions.blocked.capabilityMissing':
     'This daemon does not support sub-session follow-ups.',
@@ -613,8 +630,13 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.selectRow': (v) => `選択 ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll':
     '表示中のサブセッションをすべて選択',
+  'sessionsOverview.subSessions.clearAll': (v) =>
+    `すべての選択を解除（非表示の ${v?.['count']} 件を含む）`,
+  'sessionsOverview.subSessions.clearAllAction': 'すべての選択を解除',
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `${v?.['count'] ?? 0} 選択中`,
+  'sessionsOverview.subSessions.selectedCountHidden': (v) =>
+    `選択中 ${v?.['count'] ?? 0} 件（非表示 ${v?.['hidden'] ?? 0} 件）`,
   'sessionsOverview.subSessions.batchBarLabel': 'サブセッションの一括操作',
   'sessionsOverview.subSessions.followUp': 'フォローアップ',
   'sessionsOverview.subSessions.followUpCount': (v) =>
@@ -647,9 +669,21 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.stopSucceeded': '停止済み',
   'sessionsOverview.subSessions.resultFailed': (v) =>
     `失敗: ${v?.['details'] ?? ''}`,
+  'sessionsOverview.subSessions.progress': (v) =>
+    `送信中 ${v?.['sending']} · 待機中 ${v?.['queued']} · 送信済み ${v?.['succeeded']}/${v?.['total']}`,
+  'sessionsOverview.subSessions.stopQueued': '待機中の送信を停止',
+  'sessionsOverview.subSessions.delivery.queued': '待機中',
+  'sessionsOverview.subSessions.delivery.sending': '送信中',
+  'sessionsOverview.subSessions.delivery.unsent': '未送信',
+  'sessionsOverview.subSessions.delivery.unknown':
+    '送信結果が不明です。再送前にセッションを確認してください。',
   'sessionsOverview.subSessions.batchResultsTitle': '一括処理の結果',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `${v?.['succeeded'] ?? 0} / ${v?.['total'] ?? 0} 成功`,
+  'sessionsOverview.subSessions.batchResultsMore': (v) =>
+    `ほか ${v?.['count'] ?? 0} 件`,
+  'sessionsOverview.subSessions.batchResultsUnsent': (v) =>
+    `${v?.['count'] ?? 0} 件未送信`,
   'sessionsOverview.subSessions.batchResultsDismiss': '閉じる',
   'sessionsOverview.subSessions.blocked.capabilityMissing':
     'このデーモンはサブセッションでのフォローアップに対応していません。',
@@ -1049,8 +1083,13 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.openUnavailable': '无法从这里打开该会话。',
   'sessionsOverview.subSessions.selectRow': (v) => `选择 ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll': '全选当前可见子会话',
+  'sessionsOverview.subSessions.clearAll': (v) =>
+    `取消全部勾选（含隐藏的 ${v?.['count']} 项）`,
+  'sessionsOverview.subSessions.clearAllAction': '清除全部选择',
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `已选 ${v?.['count'] ?? 0} 项`,
+  'sessionsOverview.subSessions.selectedCountHidden': (v) =>
+    `已选 ${v?.['count'] ?? 0} 项（另有 ${v?.['hidden'] ?? 0} 项隐藏）`,
   'sessionsOverview.subSessions.batchBarLabel': '子会话批量操作',
   'sessionsOverview.subSessions.followUp': '追派',
   'sessionsOverview.subSessions.followUpCount': (v) =>
@@ -1077,9 +1116,21 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.stopSucceeded': '已停止',
   'sessionsOverview.subSessions.resultFailed': (v) =>
     `失败：${v?.['details'] ?? ''}`,
+  'sessionsOverview.subSessions.progress': (v) =>
+    `发送中 ${v?.['sending']} · 排队 ${v?.['queued']} · 已发送 ${v?.['succeeded']}/${v?.['total']}`,
+  'sessionsOverview.subSessions.stopQueued': '停止发送排队项',
+  'sessionsOverview.subSessions.delivery.queued': '排队中',
+  'sessionsOverview.subSessions.delivery.sending': '发送中',
+  'sessionsOverview.subSessions.delivery.unsent': '未发送',
+  'sessionsOverview.subSessions.delivery.unknown':
+    '送达结果未知，重发前请先检查会话。',
   'sessionsOverview.subSessions.batchResultsTitle': '批量结果',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `${v?.['succeeded'] ?? 0}/${v?.['total'] ?? 0} 个成功`,
+  'sessionsOverview.subSessions.batchResultsMore': (v) =>
+    `另有 ${v?.['count'] ?? 0} 项`,
+  'sessionsOverview.subSessions.batchResultsUnsent': (v) =>
+    `${v?.['count'] ?? 0} 项未发送`,
   'sessionsOverview.subSessions.batchResultsDismiss': '关闭',
   'sessionsOverview.subSessions.blocked.capabilityMissing':
     '该 daemon 不支持子会话追派。',
@@ -1465,8 +1516,13 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.openUnavailable': '無法從這裡開啟該工作階段。',
   'sessionsOverview.subSessions.selectRow': (v) => `選擇 ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll': '全選目前可見子工作階段',
+  'sessionsOverview.subSessions.clearAll': (v) =>
+    `取消全部勾選（含隱藏的 ${v?.['count']} 項）`,
+  'sessionsOverview.subSessions.clearAllAction': '清除全部選擇',
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `已選 ${v?.['count'] ?? 0} 項`,
+  'sessionsOverview.subSessions.selectedCountHidden': (v) =>
+    `已選 ${v?.['count'] ?? 0} 項（另有 ${v?.['hidden'] ?? 0} 項隱藏）`,
   'sessionsOverview.subSessions.batchBarLabel': '子工作階段批次操作',
   'sessionsOverview.subSessions.followUp': '追派',
   'sessionsOverview.subSessions.followUpCount': (v) =>
@@ -1493,9 +1549,21 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.stopSucceeded': '已停止',
   'sessionsOverview.subSessions.resultFailed': (v) =>
     `失敗：${v?.['details'] ?? ''}`,
+  'sessionsOverview.subSessions.progress': (v) =>
+    `傳送中 ${v?.['sending']} · 排隊 ${v?.['queued']} · 已傳送 ${v?.['succeeded']}/${v?.['total']}`,
+  'sessionsOverview.subSessions.stopQueued': '停止傳送排隊項目',
+  'sessionsOverview.subSessions.delivery.queued': '排隊中',
+  'sessionsOverview.subSessions.delivery.sending': '傳送中',
+  'sessionsOverview.subSessions.delivery.unsent': '未傳送',
+  'sessionsOverview.subSessions.delivery.unknown':
+    '送達結果未知，重傳前請先檢查工作階段。',
   'sessionsOverview.subSessions.batchResultsTitle': '批次結果',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `${v?.['succeeded'] ?? 0}/${v?.['total'] ?? 0} 個成功`,
+  'sessionsOverview.subSessions.batchResultsMore': (v) =>
+    `另有 ${v?.['count'] ?? 0} 項`,
+  'sessionsOverview.subSessions.batchResultsUnsent': (v) =>
+    `${v?.['count'] ?? 0} 項未傳送`,
   'sessionsOverview.subSessions.batchResultsDismiss': '關閉',
   'sessionsOverview.subSessions.blocked.capabilityMissing':
     '該 daemon 不支援子工作階段追派。',
@@ -1897,8 +1965,13 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.selectRow': (v) =>
     `Выбрать ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll': 'Выбрать все видимые подсессии',
+  'sessionsOverview.subSessions.clearAll': (v) =>
+    `Снять всё выделение (скрыто ${v?.['count']})`,
+  'sessionsOverview.subSessions.clearAllAction': 'Снять всё выделение',
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `Выбрано: ${v?.['count'] ?? 0}`,
+  'sessionsOverview.subSessions.selectedCountHidden': (v) =>
+    `Выбрано: ${v?.['count'] ?? 0} (скрыто: ${v?.['hidden'] ?? 0})`,
   'sessionsOverview.subSessions.batchBarLabel':
     'Пакетные действия с подсессиями',
   'sessionsOverview.subSessions.followUp': 'Дослать',
@@ -1930,9 +2003,21 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.stopSucceeded': 'Остановлено',
   'sessionsOverview.subSessions.resultFailed': (v) =>
     `Ошибка: ${v?.['details'] ?? ''}`,
+  'sessionsOverview.subSessions.progress': (v) =>
+    `Отправляется: ${v?.['sending']} · В очереди: ${v?.['queued']} · Отправлено: ${v?.['succeeded']} из ${v?.['total']}`,
+  'sessionsOverview.subSessions.stopQueued': 'Остановить очередь',
+  'sessionsOverview.subSessions.delivery.queued': 'В очереди',
+  'sessionsOverview.subSessions.delivery.sending': 'Отправляется',
+  'sessionsOverview.subSessions.delivery.unsent': 'Не отправлено',
+  'sessionsOverview.subSessions.delivery.unknown':
+    'Доставка не подтверждена. Проверьте сеанс перед повторной отправкой.',
   'sessionsOverview.subSessions.batchResultsTitle': 'Результаты пакета',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `Успешно: ${v?.['succeeded'] ?? 0} из ${v?.['total'] ?? 0}`,
+  'sessionsOverview.subSessions.batchResultsMore': (v) =>
+    `и ещё ${v?.['count'] ?? 0}`,
+  'sessionsOverview.subSessions.batchResultsUnsent': (v) =>
+    `Не отправлено: ${v?.['count'] ?? 0}`,
   'sessionsOverview.subSessions.batchResultsDismiss': 'Скрыть',
   'sessionsOverview.subSessions.blocked.capabilityMissing':
     'Этот демон не поддерживает сообщения подсессиям.',
@@ -2342,8 +2427,13 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
     'لا يمكن فتح هذه الجلسة من هنا.',
   'sessionsOverview.subSessions.selectRow': (v) => `تحديد ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll': 'تحديد كل الجلسات الفرعية الظاهرة',
+  'sessionsOverview.subSessions.clearAll': (v) =>
+    `إلغاء تحديد الكل (بما في ذلك ${v?.['count']} مخفية)`,
+  'sessionsOverview.subSessions.clearAllAction': 'إلغاء تحديد الكل',
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `تم تحديد ${v?.['count'] ?? 0}`,
+  'sessionsOverview.subSessions.selectedCountHidden': (v) =>
+    `تم تحديد ${v?.['count'] ?? 0} (مخفي ${v?.['hidden'] ?? 0})`,
   'sessionsOverview.subSessions.batchBarLabel':
     'إجراءات جماعية للجلسات الفرعية',
   'sessionsOverview.subSessions.followUp': 'متابعة',
@@ -2375,9 +2465,21 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.stopSucceeded': 'تم الإيقاف',
   'sessionsOverview.subSessions.resultFailed': (v) =>
     `فشل: ${v?.['details'] ?? ''}`,
+  'sessionsOverview.subSessions.progress': (v) =>
+    `قيد الإرسال: ${v?.['sending']} · في الانتظار: ${v?.['queued']} · تم إرسال ${v?.['succeeded']} من ${v?.['total']}`,
+  'sessionsOverview.subSessions.stopQueued': 'إيقاف الرسائل المنتظرة',
+  'sessionsOverview.subSessions.delivery.queued': 'في الانتظار',
+  'sessionsOverview.subSessions.delivery.sending': 'قيد الإرسال',
+  'sessionsOverview.subSessions.delivery.unsent': 'لم يتم الإرسال',
+  'sessionsOverview.subSessions.delivery.unknown':
+    'التسليم غير مؤكد. تحقق من الجلسة قبل إعادة الإرسال.',
   'sessionsOverview.subSessions.batchResultsTitle': 'نتائج الدفعة',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `نجح ${v?.['succeeded'] ?? 0} من ${v?.['total'] ?? 0}`,
+  'sessionsOverview.subSessions.batchResultsMore': (v) =>
+    `و${v?.['count'] ?? 0} أخرى`,
+  'sessionsOverview.subSessions.batchResultsUnsent': (v) =>
+    `لم يتم إرسال ${v?.['count'] ?? 0}`,
   'sessionsOverview.subSessions.batchResultsDismiss': 'إخفاء',
   'sessionsOverview.subSessions.blocked.capabilityMissing':
     'لا يدعم هذا الخادم متابعة الجلسات الفرعية.',

@@ -50,12 +50,24 @@ async function busy(
   const exit = Promise.withResolvers();
   const calls = [];
   const onJobsReady = t.mock.fn();
+  const sleepers = [];
+  let monotonicNow = 0;
+  t.mock.method(performance, 'now', () => monotonicNow);
+  t.mock.timers.enable({
+    apis: ['Date'],
+    now: Date.parse('2026-01-01T00:01:00Z'),
+  });
+  const advance = (ms) => {
+    t.mock.timers.tick(Math.floor(ms));
+    monotonicNow += ms;
+  };
   const manager = createManager(
     { ...f.config, ...(enabled && { observeJobs: true }) },
     {
       observeSlots: true,
       onJobsReady,
       quota,
+      sleep: () => new Promise((resolve) => sleepers.push(resolve)),
       async command(program, args, options) {
         if (args[0] === 'wait') return exit.promise;
         if (args[0] === 'top') {
@@ -89,13 +101,28 @@ async function busy(
   });
   await ready.promise;
   await flush();
-  t.mock.timers.enable({
-    apis: ['Date'],
-    now: Date.parse('2026-01-01T00:01:00Z'),
-  });
-  const read = () => manager.slotUsage().busyRunners[0]?.job;
-  return { calls, read, manager, onJobsReady };
+  const refresh = async () => {
+    while (!sleepers.length) await flush();
+    for (const resolve of sleepers.splice(0)) resolve();
+    await flush();
+    await flush();
+  };
+  const sample = () => manager.slotUsage().busyRunners[0];
+  const read = () => sample()?.job;
+  return { calls, read, sample, refresh, manager, onJobsReady, advance };
 }
+
+test('job validMs stays an integer after fractional monotonic elapsed time', async (t) => {
+  const { read, sample, refresh, advance } = await busy(t);
+  read();
+  await flush();
+  advance(12000.5);
+  await refresh();
+  assert.ok(sample().validMs > 0 && sample().validMs <= 12000);
+  const projected = read();
+  assert.ok(Number.isSafeInteger(projected.validMs));
+  assert.equal(projected.validMs, 17999);
+});
 
 test('no metadata calls by default', async (t) => {
   const { read, calls } = await busy(t, { enabled: false });
@@ -105,7 +132,7 @@ test('no metadata calls by default', async (t) => {
 });
 
 test('shares a bounded scan and projects only current runner metadata', async (t) => {
-  const { read, calls, onJobsReady } = await busy(t, {
+  const { read, sample, refresh, calls, onJobsReady, advance } = await busy(t, {
     jobs: [{ ...job, runner_id: 99, id: 99 }, job],
   });
   assert.equal(read(), undefined);
@@ -130,11 +157,15 @@ test('shares a bounded scan and projects only current runner metadata', async (t
     elapsedMs: 60000,
     validMs: 30000,
   });
-  t.mock.timers.tick(12000);
+  assert.ok(sample().validMs > 0 && sample().validMs <= 12000);
+  advance(12000);
+  await refresh();
   assert.equal(read().elapsedMs, 72000);
+  assert.ok(sample().validMs > 0 && sample().validMs <= 12000);
   assert.equal(calls.length, 2);
   assert.equal(onJobsReady.mock.callCount(), 1);
-  t.mock.timers.tick(18000);
+  advance(18000);
+  await refresh();
   assert.equal(read(), undefined);
   await flush();
   assert.equal(calls.length, 4);
@@ -181,7 +212,7 @@ for (const [label, options, count] of [
 for (const status of [401, 403, 404, 429])
   test(`degrades on ${status} without repeating calls`, async (t) => {
     const quota = {};
-    const { read, calls } = await busy(t, {
+    const { read, calls, advance } = await busy(t, {
       quota,
       failure: Object.assign(new Error('private'), {
         status,
@@ -190,7 +221,7 @@ for (const status of [401, 403, 404, 429])
     });
     read();
     await flush();
-    t.mock.timers.tick(31000);
+    advance(31000);
     assert.equal(read(), undefined);
     await flush();
     assert.equal(calls.length, 1);
@@ -201,16 +232,20 @@ for (const status of [401, 403, 404, 429])
 
 test('backs off an HTTP denial response as well as a thrown command error', async (t) => {
   const quota = {};
-  const { read, calls } = await busy(t, { quota, responseStatus: 403 });
+  const { read, calls, advance } = await busy(t, {
+    quota,
+    responseStatus: 403,
+  });
   read();
   await flush();
   assert.equal(read(), undefined);
   assert.equal(calls.length, 1);
-  t.mock.timers.tick(31000);
+  advance(31000);
   assert.equal(read(), undefined);
   await flush();
   assert.equal(calls.length, 1);
-  assert.ok(quota.nextJobScan > Date.now());
+  assert.ok(quota.nextJobScan > performance.now());
+  assert.ok(quota.nextJobScan < Date.now());
 });
 
 test('does not query github.com from an enterprise host', async (t) => {
@@ -221,6 +256,33 @@ test('does not query github.com from an enterprise host', async (t) => {
   assert.deepEqual(calls, []);
 });
 
+test('queries github.com when GH_HOST is unset', async (t) => {
+  const { read, calls } = await busy(t);
+  delete process.env.GH_HOST;
+  read();
+  await flush();
+  assert.equal(calls.length, 2);
+});
+
+test('omits PR and branch when run metadata is ambiguous or unsafe', async (t) => {
+  const { read } = await busy(t, {
+    runs: [
+      {
+        ...run,
+        pull_requests: [{ number: 17 }, { number: 18 }],
+        head_branch: '\u202e',
+      },
+    ],
+    jobs: [job],
+  });
+  read();
+  await flush();
+  const projected = read();
+  assert.equal(projected?.name, 'Linux');
+  assert.equal(projected?.pr, undefined);
+  assert.equal(projected?.branch, undefined);
+});
+
 test('does not scan jobs when remaining calls are within the cleanup reserve', async (t) => {
   const quota = {};
   const { read, calls } = await busy(t, { quota });
@@ -228,6 +290,16 @@ test('does not scan jobs when remaining calls are within the cleanup reserve', a
   read();
   await flush();
   assert.deepEqual(calls, []);
+  assert.equal(quota.left, 3);
+});
+
+test('allows a job list call just above the cleanup reserve', async (t) => {
+  const quota = {};
+  const { read, calls } = await busy(t, { quota });
+  Object.assign(quota, { left: 4, resetAt: 1_800_000_000_000 });
+  read();
+  await flush();
+  assert.equal(calls.length, 1);
   assert.equal(quota.left, 3);
 });
 
@@ -244,14 +316,18 @@ test('leaves cleanup reserve untouched', async (t) => {
 
 test('slow reads do not block samples or issue follow-up requests after stop', async (t) => {
   const pending = Promise.withResolvers();
-  const { read, calls, manager } = await busy(t, { pending });
+  const { read, calls, manager, advance } = await busy(t, { pending });
   read();
-  t.mock.timers.tick(31000);
+  assert.equal(manager.slotUsage().busy, 1);
+  advance(12000);
   assert.equal(read(), undefined);
   assert.equal(calls.length, 1);
   manager.stop();
   pending.resolve();
   await flush();
+  assert.equal(read(), undefined);
+  assert.equal(calls.length, 1);
+  advance(31000);
   assert.equal(read(), undefined);
   assert.equal(calls.length, 1);
 });

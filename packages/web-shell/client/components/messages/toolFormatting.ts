@@ -742,10 +742,7 @@ export function getToolSummaryDescription(
   workspaceCwd?: string,
 ): string {
   if (isSkillToolName(tool.toolName)) {
-    return [
-      truncateText(getToolDescription(tool), 48),
-      getToolResultSummary(tool),
-    ]
+    return [getToolDescription(tool), getToolResultSummary(tool)]
       .filter(Boolean)
       .join(' · ');
   }
@@ -810,7 +807,7 @@ const SKILL_CREDENTIAL =
 declare const __QWEN_HTML_EXPORT__: true | undefined;
 
 function normalizeSkillText(text: string) {
-  return text.trim().replace(/\s+/g, ' ').toLowerCase().normalize('NFC');
+  return text.trim().replace(/\s+/g, ' ').toLowerCase().normalize('NFKC');
 }
 
 // ACP rawOutput carries resultDisplay, not a guarantee of shareability.
@@ -826,7 +823,8 @@ function skillDisplay(tool: ACPToolCall): string {
     SKILL_CREDENTIAL.test(text) ||
     // Even when replay omits args, quoted output may contain a truncated query.
     /["“‘]/.test(text) ||
-    /password|secret|token|bearer|api[ _-]?key|skill\.md|[a-z0-9]{32}|[\p{C}\p{Zl}\p{Zp}]/iu.test(
+    // Keep inline so the portable-HTML build can prune the whole guard.
+    /password|passwd|secret|token|bearer|credential|authorization|cookie|private[ _-]?key|api[ _-]?key|skill\.md|[a-z0-9]{32}|[\p{C}\p{Zl}\p{Zp}]/iu.test(
       text,
     )
   )
