@@ -49,6 +49,8 @@ it.each([
   'secret value',
   'token value',
   'Bearer abc',
+  'api key',
+  'api-key',
   'api_key',
   'sk-test',
   'SKILL.md',
@@ -75,12 +77,38 @@ it.each([
   expect(getToolResultSummary({ ...call, rawOutput })).toBe(rawOutput);
 });
 
+it.each(['"', '“', '‘'])(
+  'omits a quoted query beyond the preview window (%s)',
+  (quote) => {
+    const rawOutput = `${'Safe review summary '.repeat(4)}${quote}private query`;
+    expect(rawOutput.indexOf(quote)).toBeGreaterThan(64);
+    expect(getToolResultSummary({ ...call, rawOutput })).toBe('');
+  },
+);
+
 it('keeps the bundled review description bounded', () => {
   const rawOutput =
     'Review local changes, files or PRs for correctness, security and performance. Use --resume only for interrupted reviews at an unmoved head (a re-review after new commits is a plain `/review <pr-number>`).';
   expect(getToolResultSummary({ ...call, rawOutput })).toBe(
     rawOutput.slice(0, 64) + '...',
   );
+});
+
+it('normalizes Unicode composition when screening echoes', () => {
+  expect(
+    getToolResultSummary({
+      ...call,
+      args: { query: 'Café' },
+      rawOutput: 'Cafe\u0301',
+    }),
+  ).toBe('');
+  expect(
+    getToolResultSummary({
+      ...call,
+      args: { query: 'Cafe\u0301' },
+      rawOutput: 'Café',
+    }),
+  ).toBe('');
 });
 
 it.each(['args', 'query'])(
