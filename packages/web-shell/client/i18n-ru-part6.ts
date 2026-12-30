@@ -211,6 +211,9 @@ export const RU_PART6: Record<
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) =>
     `Выполнено ${v?.count ?? 0} ${ruPlural(v?.count, 'инструмент', 'инструмента', 'инструментов')}`,
+  'toolGroup.summary.nonShellFailed': (v) => `Ошибок вне Shell: ${v?.count}`,
+  'toolGroup.summary.successfulFiles': (v) =>
+    `Успешно: ${v?.prefix ?? ''}${v?.count} ${ruPlural(v?.count, 'файл', 'файла', 'файлов')}`,
   'toolGroup.summary.ranAgents': (v) =>
     `Запущено ${v?.count ?? 0} ${ruPlural(v?.count, 'агент', 'агента', 'агентов')}`,
   'toolGroup.summary.editedFiles': (v) =>

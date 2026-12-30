@@ -381,6 +381,12 @@
   font-weight: 400;
 }
 
+.outcomeSummary {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
 .liveCommands {
   container-type: inline-size;
   flex: 1;

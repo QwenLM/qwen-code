@@ -5346,6 +5346,9 @@ export const ZH: Messages = {
   'tool.status.failed': '执行失败',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `调用了 ${v?.count ?? 0} 个工具`,
+  'toolGroup.summary.nonShellFailed': (v) => `非 Shell 工具失败 ${v?.count}`,
+  'toolGroup.summary.successfulFiles': (v) =>
+    `成功 ${v?.prefix ?? ''}${v?.count} 个文件`,
   'toolGroup.summary.ranAgents': (v) =>
     v?.compact
       ? `智能体 ${v.count ?? 0} 个`

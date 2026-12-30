@@ -1102,6 +1102,9 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
     const c = v?.count ?? 0;
     return `تم تشغيل ${arPlural(c, '0 أدوات', 'أداة واحدة', 'أداتين', `${c} أدوات`, `${c} أداة`, `${c} أداة`)}`;
   },
+  'toolGroup.summary.nonShellFailed': (v) => `فشل خارج Shell: ${v?.count}`,
+  'toolGroup.summary.successfulFiles': (v) =>
+    `عدد الملفات الناجحة: ${v?.prefix ?? ''}${v?.count}`,
   'toolGroup.summary.ranAgents': (v) => {
     const c = v?.count ?? 0;
     return `تم تشغيل ${arPlural(c, '0 وكلاء', 'وكيل واحد', 'وكيلين', `${c} وكلاء`, `${c} وكيلاً`, `${c} وكيل`)}`;

@@ -38,6 +38,7 @@ import { DiffView } from './tools/DiffView';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
 import { Spinner } from '../ui/spinner';
 import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
+import { fileAction, summarizeToolOutcomes } from './tool-outcome-summary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
 import {
   hasCompactShellHistory,
@@ -1229,15 +1230,9 @@ export function collectCompletedToolSummaryEntries(
       agentCalls++;
     } else if (isShellToolName(name)) {
       commands++;
-    } else if (
-      name === 'edit' ||
-      name === 'editfile' ||
-      name === 'write' ||
-      name === 'write_file' ||
-      name === 'writefile'
-    ) {
+    } else if (fileAction(name) === 'editedFiles') {
       edited++;
-    } else if (name === 'read' || name === 'read_file' || name === 'readfile') {
+    } else if (fileAction(name) === 'readFiles') {
       read++;
     } else if (
       name === 'grep' ||
@@ -1278,6 +1273,41 @@ export function collectCompletedToolSummaryEntries(
   push('askedQuestions', askedQuestions);
   push('otherTools', other);
   return entries;
+}
+
+function formatOutcomeSummary(
+  tools: ACPToolCall[],
+  t: ReturnType<typeof useI18n>['t'],
+  outcomes: NonNullable<ReturnType<typeof summarizeToolOutcomes>>,
+  language: WebShellLanguage,
+) {
+  const entries = collectCompletedToolSummaryEntries(tools, t, false, true);
+  const parts = entries.map(({ kind, text }) => {
+    if (kind !== 'readFiles' && kind !== 'editedFiles') return text;
+    const count = outcomes.paths[kind].size;
+    if (!count) return text;
+    const files = t('toolGroup.summary.successfulFiles', {
+      count,
+      prefix: outcomes.partial[kind] ? '≥' : '',
+    });
+    return language.startsWith('zh')
+      ? `${text}（${files}）`
+      : `${text} (${files})`;
+  });
+  if (outcomes.failed)
+    parts.push(
+      t(
+        outcomes.separateShellFailures
+          ? 'toolGroup.summary.nonShellFailed'
+          : 'runningCommands.history.failed',
+        { count: outcomes.failed },
+      ),
+    );
+  if (outcomes.cancelled)
+    parts.push(
+      t('runningCommands.history.cancelled', { count: outcomes.cancelled }),
+    );
+  return parts.join(' · ');
 }
 
 export function formatCompletedToolSummary(
@@ -2513,6 +2543,7 @@ export const ToolGroup = memo(function ToolGroup({
   const showGroupContent = documentMode ? documentExpanded : chatExpanded;
   const monitorDetailsRequestRef = useRef<object | null>(null);
   const hasRunningTool = hasActiveAgents(tools);
+  const detailLoader = useContext(ToolDetailsContext);
   const { renderToolHeaderExtra } = useWebShellCustomization();
   const commands =
     import.meta.env.MODE !== 'transcript' &&
@@ -2669,6 +2700,10 @@ export const ToolGroup = memo(function ToolGroup({
       !streamingThought
         ? projectShellHistory(tools, thoughts, reveal?.callId)
         : undefined;
+    const outcomes =
+      history && !detailLoader && tools.length > 1
+        ? summarizeToolOutcomes(tools, history.counts, showGroupContent)
+        : undefined;
     const renderRows =
       history?.renderRows ??
       ((render: (tool: ACPToolCall) => ReactNode[]) => tools.flatMap(render));
@@ -2763,6 +2798,7 @@ export const ToolGroup = memo(function ToolGroup({
           <span
             className={[
               styles.chatSummaryText,
+              outcomes ? styles.outcomeSummary : '',
               commands && !streamingThought ? styles.liveCommands : '',
               animateSummary && !(commands && !streamingThought)
                 ? styles.chatSummaryTextActive
@@ -2781,6 +2817,8 @@ export const ToolGroup = memo(function ToolGroup({
                 tool={singleTool}
                 workspaceCwd={workspaceCwd}
               />
+            ) : outcomes ? (
+              formatOutcomeSummary(tools, t, outcomes, language)
             ) : (
               formatToolGroupSummary(
                 tools,

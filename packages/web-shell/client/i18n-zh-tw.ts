@@ -5625,6 +5625,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tool.status.failed': '執行失敗',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `呼叫了 ${v?.count ?? 0} 個工具`,
+  'toolGroup.summary.nonShellFailed': (v) => `非 Shell 工具失敗 ${v?.count}`,
+  'toolGroup.summary.successfulFiles': (v) =>
+    `成功 ${v?.prefix ?? ''}${v?.count} 個檔案`,
   'toolGroup.summary.ranAgents': (v) =>
     v?.compact
       ? `智慧體 ${v.count ?? 0} 個`
