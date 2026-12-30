@@ -219,33 +219,47 @@ describe('serializeHookConfig wire boundary', () => {
     });
   });
 
-  it.each([
+  const templatedPort = {
+    url: 'https://${HOOK_USER}:${HOOK_TOKEN}@h.invalid:${HOOK_PORT}/hook',
+    env: {
+      HOOK_USER: 'fixture@h.invalid',
+      HOOK_TOKEN: 'fixture-value',
+      HOOK_PORT: '9443',
+    },
+  };
+
+  it.each<[string, Record<string, string>, string]>([
     [
       '${PREFIX}user:s3cret@h.invalid/hook',
-      'https://',
+      { PREFIX: 'https://' },
       '${PREFIX}***REDACTED***@h.invalid/hook',
     ],
     [
       '$PREFIX://user:s3cret@h.invalid/hook',
-      'https',
+      { PREFIX: 'https' },
       '$PREFIX://***REDACTED***@h.invalid/hook',
     ],
     [
       'https://user:s3cret@label-${PREFIX}/hook',
-      '@h.invalid',
+      { PREFIX: '@h.invalid' },
       '***REDACTED***',
     ],
     [
       'https://${USER}:${TOKEN}@label-${PREFIX}/hook',
-      '@h.invalid',
+      { PREFIX: '@h.invalid' },
       '***REDACTED***',
     ],
-    ['${PREFIX}team@org', 'https://h.invalid/hooks/', '${PREFIX}team@org'],
-  ])('uses the resolved URL to interpret %s', (url, prefix, shown) => {
+    [
+      '${PREFIX}team@org',
+      { PREFIX: 'https://h.invalid/hooks/' },
+      '${PREFIX}team@org',
+    ],
+    [templatedPort.url, templatedPort.env, templatedPort.url],
+  ])('uses the resolved URL to interpret %s', (url, env, shown) => {
     const hook: HookConfig = { type: HookType.Http, url };
     const { hooks } = resolveEnvVarsInObjectWithHooks(
       { hooks: { Notification: [{ hooks: [hook] }] } },
-      { PREFIX: prefix },
+      env,
       { processEnvFallback: false },
     );
     expect(serializeHookConfig(hooks.Notification[0].hooks[0])).toEqual({
@@ -271,6 +285,7 @@ describe('serializeHookConfig wire boundary', () => {
         HOOK_HOST: 'h.invalid',
       },
     },
+    templatedPort,
   ])('preserves $url after runtime URL expansion', ({ url, env }) => {
     const allowedEnvVars = Object.keys(env);
     try {

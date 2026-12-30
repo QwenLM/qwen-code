@@ -62,12 +62,12 @@ export function hasUrlCredentials(url: string): boolean {
 }
 
 function redactHookUrl(url: string, config: HttpHookConfig): string {
+  const allowedEnvVars = Array.isArray(config.allowedEnvVars)
+    ? config.allowedEnvVars
+    : [];
   const runtimeUrl =
     typeof config.url === 'string' && hasEnvVarReferences(config.url)
-      ? interpolateUrl(
-          config.url,
-          Array.isArray(config.allowedEnvVars) ? config.allowedEnvVars : [],
-        )
+      ? interpolateUrl(config.url, allowedEnvVars)
       : config.url;
   const configuredCredentials = parsedUrlHasCredentials(config.url);
   // Interpolation can move an apparent userinfo separator into the path.
@@ -83,8 +83,9 @@ function redactHookUrl(url: string, config: HttpHookConfig): string {
   const at = authority.lastIndexOf('@');
   const userinfo = at < 0 ? authority : authority.slice(0, at);
   const host = authority.slice(at + 1);
+  const placeholderUserinfo = PLACEHOLDERS.test(userinfo);
   // A fully templated authority has no literal credentials to conceal.
-  if (at >= 0 && PLACEHOLDERS.test(userinfo) && HOST_PLACEHOLDERS.test(host)) {
+  if (at >= 0 && placeholderUserinfo && HOST_PLACEHOLDERS.test(host)) {
     return url;
   }
   if (at < 0) {
@@ -97,16 +98,55 @@ function redactHookUrl(url: string, config: HttpHookConfig): string {
   } else if (hasCredentials && hasEnvVarReferences(host)) {
     // Expansion after the last literal @ can extend the userinfo past it.
     const parts = authority.split('@').length;
+    const hostParts = host.split(/\$(?:\{[^}]+\}|\w+)/);
+    const hostPrefix = hostParts[0] ?? '';
+    const [, configuredPrefix = '', configuredAuthority = ''] =
+      URL_AUTHORITY.exec(config.url) ?? [];
+    const configuredAt = configuredAuthority.lastIndexOf('@');
+    // With a fixed scheme, the userinfo's literal colon precedes its separator.
+    const searchStart =
+      placeholderUserinfo &&
+      userinfo.includes(':') &&
+      /^https?:\/\//i.test(prefix)
+        ? configuredAuthority.indexOf(':') + 1
+        : 0;
+    // Settings can supply custom variables, so recover the separator from the saved text.
+    const configuredHost =
+      url === config.url
+        ? host
+        : configuredAt >= 0 &&
+            configuredAuthority.indexOf(`@${hostPrefix}`, searchStart) ===
+              configuredAt
+          ? config.url.slice(configuredPrefix.length + configuredAt + 1)
+          : undefined;
+    const runtimeHost =
+      configuredHost === undefined
+        ? undefined
+        : interpolateUrl(configuredHost, allowedEnvVars).split(/[\\/?#]/, 1)[0];
     if (
-      [config.url, runtimeUrl].some(
-        (expanded) =>
-          (URL_AUTHORITY.exec(expanded)?.[2] ?? '').split('@').length > parts,
-      )
+      [config.url, runtimeUrl].some((expanded) => {
+        const expandedAuthority =
+          URL_AUTHORITY.exec(sanitizeHeaderValue(expanded))?.[2] ?? '';
+        if (expandedAuthority.split('@').length <= parts) return false;
+        if (!placeholderUserinfo) return true;
+        if (runtimeHost !== undefined) return runtimeHost.includes('@');
+        if (expanded !== config.url) return true;
+
+        // Only literal pieces before the last host variable can turn into userinfo.
+        const expandedUserinfo = expandedAuthority.slice(
+          0,
+          expandedAuthority.lastIndexOf('@'),
+        );
+        return hostParts
+          .slice(0, -1)
+          .map(sanitizeHeaderValue)
+          .some((part) => part !== '' && expandedUserinfo.includes(part));
+      })
     ) {
       return REDACTED_URL_CREDENTIAL;
     }
   }
-  return !userinfo || PLACEHOLDERS.test(userinfo)
+  return !userinfo || placeholderUserinfo
     ? url
     : `${prefix}${REDACTED_URL_CREDENTIAL}${url.slice(prefix.length + userinfo.length)}`;
 }
