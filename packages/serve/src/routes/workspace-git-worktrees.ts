@@ -704,23 +704,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
       // Inside the repository's turn: a release that ran outside one would
       // take a shield another removal is relying on right now, and widen its
       // prune to the bystander that shield is protecting.
-      //
-      // Keyed lazily: the key costs a listing of its own, and the two paths
-      // that serialise are the rare ones. Its failure is a git failure like
-      // any other on this route, so it goes out redacted rather than as
-      // whatever the framework makes of an unhandled rejection.
-      let repoTurnKeyOnce: Promise<string> | undefined;
-      const repoTurnKey = (): Promise<string> =>
-        (repoTurnKeyOnce ??= repositoryKey(runtime));
-      const requestedIdentity = {
-        path: entry.path,
-        head: entry.head,
-        branch: entry.branch,
-        detached: entry.detached,
-        bare: entry.bare,
-        isMain: entry.isMain,
-      };
-      let prunable = entry.prunable;
+      const requestedIdentity = entry;
       // `bare` is redundancy, not a second way in: git prints the bare
       // entry first, which is what makes it main. Cheap to keep on a
       // destructive path, so no test pins it on its own.
@@ -827,6 +811,8 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
           );
           return false;
         }
+        entry = refreshed;
+        if (!(await checkRemoval())) return false;
         const realEntryPath = await realpathOnDiskOrSelfAsync(
           requestedIdentity.path,
         );
@@ -879,11 +865,9 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
           );
           return false;
         }
-        entry = refreshed;
-        prunable = refreshed.prunable;
         return true;
       };
-      try {
+      const checkRemoval = async (): Promise<boolean> => {
         // A live session is a hard protection, not a refusal the second click
         // overrides: taking the checkout out from under a running session
         // strands it, so this gate answers at every force level. It reads
@@ -907,7 +891,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
         };
         if (force && inUse) {
           sendError(res, 409, 'worktree_in_use', inUseMessage, inUseExtra);
-          return;
+          return false;
         }
         // Everything the second click would discard is gathered before any of
         // it is reported. Whichever refusal wins, the user answers it once
@@ -1029,7 +1013,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
           };
           if (inUse) {
             await refuse('worktree_in_use', inUseMessage, inUseExtra);
-            return;
+            return false;
           }
           // git refuses a locked worktree and says so by naming the override
           // ("use 'remove -f -f' to override or unlock first"). Refusing here
@@ -1060,35 +1044,35 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
                   }
                 : {}),
             });
-            return;
+            return false;
           }
           if (unmergedHead) {
             await refuse(
               'worktree_unmerged_commits',
               'No branch keeps the commits this worktree points at',
             );
-            return;
+            return false;
           }
           if (changes > 0) {
             await refuse(
               'worktree_dirty',
               'The worktree has uncommitted changes',
             );
-            return;
+            return false;
           }
           if (operation) {
             await refuse(
               'worktree_operation_in_progress',
               'A git operation is unfinished in this worktree',
             );
-            return;
+            return false;
           }
           if (statusUnknown) {
             await refuse(
               'worktree_status_unknown',
               'The working tree state could not be read',
             );
-            return;
+            return false;
           }
           if (nestedRepository || nestedUnknown) {
             // Nothing above refused, so without this the only warning about
@@ -1101,14 +1085,14 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
                 ? 'A nested repository would be deleted with this worktree'
                 : 'Whether a nested repository would be deleted with this worktree could not be checked',
             );
-            return;
+            return false;
           }
         }
-        // Every probe above is a git process, and the workspace can be
-        // replaced while they run. Asking again inside the repository turn,
-        // right before git deletes anything, keeps a removal from happening
-        // in a repository the request no longer owns.
-        const removed = await takePruneTurn(await repoTurnKey(), async () => {
+        return true;
+      };
+      try {
+        const key = await repositoryKey(runtime);
+        const removed = await takePruneTurn(key, async () => {
           if (!(await revalidateQueuedTarget())) return false;
           try {
             runtime.generationGuard?.assertOpen();
@@ -1136,7 +1120,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
               // drops every registration git has already marked stale — which
               // is why it is the fallback and never the first move. It deletes
               // no files.
-              if (prunable === undefined) {
+              if (entry.prunable === undefined) {
                 // git refused and the registration still stands, so nothing
                 // happened. Several of its refusals clear under
                 // `--force --force` — a worktree holding initialised

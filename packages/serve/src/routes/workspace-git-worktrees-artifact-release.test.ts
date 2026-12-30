@@ -100,10 +100,16 @@ function runtime(
 }
 
 function mount(rt: WorkspaceRuntime, siblings: WorkspaceRuntime[] = []) {
+  return mountRegistry(createWorkspaceRegistry([rt, ...siblings]));
+}
+
+function mountRegistry(
+  workspaceRegistry: ReturnType<typeof createWorkspaceRegistry>,
+) {
   const app = express();
   app.use(express.json());
   registerWorkspaceQualifiedGitWorktreeRoutes(app, {
-    workspaceRegistry: createWorkspaceRegistry([rt, ...siblings]),
+    workspaceRegistry,
     sendBridgeError,
     mutate:
       () =>
@@ -328,6 +334,112 @@ describeLinux('workspace git worktree artifact release routes', () => {
     expect(response.body.blockReason).toBe('release_plan_stale');
     expect(fs.existsSync(path.join(worktree, 'dist', 'app.js'))).toBe(true);
   }, 20_000);
+
+  it('checks every output root before releasing the first one', async () => {
+    const { repo, worktree } = makeRepo();
+    setupOutputs(worktree);
+    const app = mount(runtime(repo));
+    const preview = await request(app)
+      .post('/workspaces/primary/git/worktrees/artifacts/release/preview')
+      .send({ path: worktree });
+    expect(preview.body.paths).toEqual(['dist', 'packages/app/dist']);
+    const second = path.join(worktree, 'packages', 'app', 'dist');
+    fs.utimesSync(second, 1, 1);
+
+    const result = await request(app)
+      .post('/workspaces/primary/git/worktrees/artifacts/release')
+      .send({ path: worktree, planId: preview.body.planId });
+    expect(result.status).toBe(409);
+    expect(result.body.blockReason).toBe('release_plan_stale');
+    expect(fs.existsSync(path.join(worktree, 'dist', 'app.js'))).toBe(true);
+    expect(fs.existsSync(path.join(second, 'chunk.js'))).toBe(true);
+  }, 20_000);
+
+  it('preserves tracked edits in a package that becomes a nested repository', async () => {
+    const { repo, worktree } = makeRepo();
+    fs.appendFileSync(
+      path.join(repo, '.git/info/exclude'),
+      '\npackages/app/\n',
+    );
+    setupOutputs(worktree);
+    const app = mount(runtime(repo));
+    const preview = () =>
+      request(app)
+        .post('/workspaces/primary/git/worktrees/artifacts/release/preview')
+        .send({ path: worktree });
+    const before = await preview();
+    expect(before.body.paths).toContain('packages/app/dist');
+
+    const pkg = path.join(worktree, 'packages', 'app');
+    const file = path.join(pkg, 'dist', 'chunk.js');
+    git(pkg, 'init', '-q', '-b', 'main');
+    git(pkg, 'add', '-f', 'dist/chunk.js');
+    git(
+      pkg,
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '-qm',
+      'init',
+    );
+    fs.appendFileSync(file, 'local edit\n');
+    expect(git(worktree, 'status', '--porcelain')).toBe('');
+    expect((await preview()).body.paths).toEqual(['dist']);
+
+    const result = await request(app)
+      .post('/workspaces/primary/git/worktrees/artifacts/release')
+      .send({ path: worktree, planId: before.body.planId });
+    expect(result.status).toBe(409);
+    expect(result.body.blockReason).toBe('release_plan_stale');
+    expect(fs.readFileSync(file, 'utf8')).toBe('chunk\nlocal edit\n');
+    expect(fs.existsSync(path.join(worktree, 'dist', 'app.js'))).toBe(true);
+  }, 20_000);
+
+  it.each(['session', 'workspace'])(
+    'refuses a late %s while execution is inspecting the checkout',
+    async (kind) => {
+      const { repo, worktree } = makeRepo();
+      setupOutputs(worktree);
+      const gate = makeGitGate();
+      const rt = runtime(repo, undefined, 'primary', true, gate.env);
+      const registry = createWorkspaceRegistry([rt]);
+      const app = mountRegistry(registry);
+      const preview = await request(app)
+        .post('/workspaces/primary/git/worktrees/artifacts/release/preview')
+        .send({ path: worktree });
+      expect(preview.status).toBe(200);
+      withGate(rt, { QWEN_TEST_BLOCK_STATUS: '1' });
+      const executing = request(app)
+        .post('/workspaces/primary/git/worktrees/artifacts/release')
+        .send({ path: worktree, planId: preview.body.planId })
+        .then((response) => response);
+      try {
+        await gate.waitFor('status-entered');
+        if (kind === 'session') {
+          Object.assign(rt.bridge, {
+            listWorkspaceSessions: () => [
+              { sessionId: 'new-session', worktree: { path: worktree } },
+            ],
+          });
+        } else {
+          registry.add(runtime(worktree, undefined, 'late', false));
+        }
+      } finally {
+        gate.release('status-release');
+      }
+      const result = await executing;
+      expect(result.status).toBe(409);
+      expect(result.body.blockReason).toBe(
+        kind === 'session'
+          ? 'worktree_session_active'
+          : 'worktree_is_workspace',
+      );
+      expect(fs.existsSync(path.join(worktree, 'dist', 'app.js'))).toBe(true);
+    },
+    20_000,
+  );
 
   it('previews and executes an empty plan when no disposable outputs exist', async () => {
     const { repo, worktree } = makeRepo();

@@ -305,6 +305,41 @@ describe('workspace git worktree queued removal concurrency', () => {
     },
   );
 
+  it('counts hidden untracked files created during the wait for removal', async () => {
+    const firstPath = path.join(ROOT, 'queued-first');
+    const lateFile = path.join(LINKED_PATH, 'unsaved.txt');
+    const release = deferred();
+    listMock.mockResolvedValue([MAIN, { ...LINKED, path: firstPath }, LINKED]);
+    removeMock.mockImplementationOnce(() => release.promise);
+    statusMock.mockImplementation(async (_, options) => ({
+      ...CLEAN,
+      untracked:
+        options?.countHiddenUntracked && fs.existsSync(lateFile) ? 1 : 0,
+    }));
+    const app = mount([runtime('primary', ROOT, true)]);
+    const remove = (target: string, force: boolean) =>
+      request(app)
+        .post('/workspaces/primary/git/worktrees/remove')
+        .send({ path: target, force })
+        .then((response) => response);
+    const first = remove(firstPath, true);
+    await waitUntil(() => removeMock.mock.calls.length === 1);
+    const before = listMock.mock.calls.length;
+    const second = remove(LINKED_PATH, false);
+    try {
+      await waitUntil(() => listMock.mock.calls.length >= before + 2);
+      fs.writeFileSync(lateFile, 'keep me');
+    } finally {
+      release.resolve();
+    }
+    expect((await first).status).toBe(200);
+    const result = await second;
+    expect(result.status).toBe(409);
+    expect(result.body).toMatchObject({ code: 'worktree_dirty', changes: 1 });
+    expect(removeMock).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(lateFile, 'utf8')).toBe('keep me');
+  });
+
   it('rechecks generation after queued async target lookup (R1)', async () => {
     const SECOND = path.join(ROOT, 'second-workspace');
     const target = path.join(ROOT, 'queued-generation');

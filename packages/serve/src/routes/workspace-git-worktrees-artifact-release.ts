@@ -13,6 +13,7 @@ import { probeExistingGitIndexLock } from '@qwen-code/qwen-code-core/services/gi
 import { worktreeHasPendingGitOperation } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { getGitWorkingTreeStatus } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import {
+  type GitWorktreeEntry,
   listGitWorktrees,
   realpathOnDiskOrSelfAsync,
 } from '@qwen-code/qwen-code-core/utils/git-worktrees.js';
@@ -313,7 +314,10 @@ async function scanCandidate(
   if (
     marker.dev !== worktreeDev ||
     mountPoints === undefined ||
-    mountPoints.some((mount) => contains(candidatePath, mount))
+    mountPoints.some(
+      (mount) =>
+        contains(candidatePath, mount) || contains(mount, candidatePath),
+    )
   ) {
     return {
       blocked: {
@@ -326,6 +330,14 @@ async function scanCandidate(
     return {
       skipped: { path: relativeCandidate, reason: 'non_disposable' },
     };
+  }
+  // The worktree index cannot tell us what a nested checkout tracks.
+  let parent = worktreePath;
+  for (const segment of relativeCandidate.split(path.sep).slice(0, -1)) {
+    parent = path.join(parent, segment);
+    if (await lstatOrUndefined(path.join(parent, '.git'))) {
+      return { skipped: { path: relativeCandidate, reason: 'non_disposable' } };
+    }
   }
   const ignored = await isIgnored(worktreePath, relativeCandidate, env);
   if (ignored === 'unknown') {
@@ -427,21 +439,22 @@ async function scanCandidate(
   const allEntries = [...directories, ...files].sort((a, b) =>
     a.path.localeCompare(b.path),
   );
+  const root: FileFingerprint = {
+    path: relativeCandidate,
+    kind: 'directory',
+    size: marker.size,
+    mtimeMs: marker.mtimeMs,
+    mode: marker.mode,
+    dev: marker.dev,
+    ino: marker.ino,
+  };
   return {
     candidate: {
       absolutePath: candidatePath,
       relativePath: relativeCandidate,
       beforeBytes,
-      fingerprint: hashFingerprint(allEntries),
-      root: {
-        path: relativeCandidate,
-        kind: 'directory',
-        size: marker.size,
-        mtimeMs: marker.mtimeMs,
-        mode: marker.mode,
-        dev: marker.dev,
-        ino: marker.ino,
-      },
+      fingerprint: hashFingerprint([root, ...allEntries]),
+      root,
       files,
       directories,
     },
@@ -506,7 +519,8 @@ async function probeOwnerProcess(worktreePath: string): Promise<ProcessProbe> {
   return { kind: 'none' };
 }
 
-async function inspectTarget(options: {
+interface InspectionOptions {
+  phase: 'preview' | 'execute';
   runtime: WorkspaceRuntime;
   registry: WorkspaceRegistry;
   requestedPath: string;
@@ -514,8 +528,96 @@ async function inspectTarget(options: {
     registry: WorkspaceRegistry,
     worktreePath: string,
   ) => Promise<{ sessions: number; unknown: number }>;
-}): Promise<Inspection | BlockedInspection> {
-  const { runtime, registry, requestedPath, countLiveSessionsIn } = options;
+}
+
+async function checkWorktreeUse(
+  options: InspectionOptions,
+  entries: readonly GitWorktreeEntry[],
+): Promise<BlockedInspection | null> {
+  const {
+    runtime,
+    registry,
+    requestedPath: realPath,
+    countLiveSessionsIn,
+  } = options;
+  const ownership = await resolveWorktreesOwnership({
+    entries,
+    currentRuntime: runtime,
+    workspaceRegistry: registry,
+  });
+  const ownershipInfo: WorktreeOwnershipInfo | undefined =
+    ownership.get(realPath);
+  if (!ownershipInfo) {
+    return {
+      code: 'worktree_ownership_unknown',
+      error: 'Worktree ownership could not be checked',
+    };
+  }
+  if (ownershipInfo.isWorkspace) {
+    return {
+      code: 'worktree_is_workspace',
+      error: 'A registered workspace lives in this worktree',
+    };
+  }
+  if (ownershipInfo.ownerWorkspaceCwd !== undefined) {
+    const [currentWorkspacePath, ownerWorkspacePath] = await Promise.all([
+      realpathOnDiskOrSelfAsync(runtime.workspaceCwd),
+      realpathOnDiskOrSelfAsync(ownershipInfo.ownerWorkspaceCwd),
+    ]);
+    if (currentWorkspacePath !== ownerWorkspacePath) {
+      return {
+        code: 'worktree_owned_by_workspace',
+        error: 'The worktree is owned by another workspace',
+      };
+    }
+  }
+  for (const registered of registry.listAllEntries()) {
+    const registeredPath = await realpathOnDiskOrSelfAsync(
+      registered.workspaceCwd,
+    );
+    if (contains(realPath, registeredPath)) {
+      return {
+        code: 'worktree_is_workspace',
+        error: 'A registered workspace lives in this worktree',
+      };
+    }
+  }
+  if (ownershipInfo.sessionSummary.activeCount > 0) {
+    return {
+      code: 'worktree_session_active',
+      error: 'An active session uses this worktree',
+    };
+  }
+  const liveSessions = await countLiveSessionsIn(registry, realPath);
+  if (liveSessions.sessions > 0 || liveSessions.unknown > 0) {
+    return {
+      code: 'worktree_in_use',
+      error:
+        liveSessions.unknown > 0
+          ? 'Could not tell whether a running session is in this worktree'
+          : 'A session is still running in this worktree',
+    };
+  }
+  const processProbe = await probeOwnerProcess(realPath);
+  if (processProbe.kind !== 'none') {
+    return {
+      code:
+        processProbe.kind === 'present'
+          ? 'worktree_process_running'
+          : 'worktree_process_unknown',
+      error:
+        processProbe.kind === 'present'
+          ? `Process ${processProbe.pid} has this worktree as its cwd`
+          : 'Whether a process owns this worktree could not be checked',
+    };
+  }
+  return null;
+}
+
+async function inspectTarget(
+  options: InspectionOptions,
+): Promise<Inspection | BlockedInspection> {
+  const { runtime, requestedPath } = options;
   const entries = await listGitWorktrees(
     runtime.workspaceCwd,
     runtime.env.effectiveEnv,
@@ -560,78 +662,8 @@ async function inspectTarget(options: {
     };
   }
 
-  const ownership = await resolveWorktreesOwnership({
-    entries,
-    currentRuntime: runtime,
-    workspaceRegistry: registry,
-  });
-  const ownershipInfo: WorktreeOwnershipInfo | undefined = ownership.get(
-    entry.path,
-  );
-  if (!ownershipInfo) {
-    return {
-      code: 'worktree_ownership_unknown',
-      error: 'Worktree ownership could not be checked',
-    };
-  }
-  if (ownershipInfo.isWorkspace) {
-    return {
-      code: 'worktree_is_workspace',
-      error: 'A registered workspace lives in this worktree',
-    };
-  }
-  if (ownershipInfo.ownerWorkspaceCwd !== undefined) {
-    const [currentWorkspacePath, ownerWorkspacePath] = await Promise.all([
-      realpathOnDiskOrSelfAsync(runtime.workspaceCwd),
-      realpathOnDiskOrSelfAsync(ownershipInfo.ownerWorkspaceCwd),
-    ]);
-    if (currentWorkspacePath !== ownerWorkspacePath) {
-      return {
-        code: 'worktree_owned_by_workspace',
-        error: 'The worktree is owned by another workspace',
-      };
-    }
-  }
-  for (const registered of registry.listAllEntries()) {
-    const registeredPath = await realpathOnDiskOrSelfAsync(
-      registered.workspaceCwd,
-    );
-    if (contains(realPath, registeredPath)) {
-      return {
-        code: 'worktree_is_workspace',
-        error: 'A registered workspace lives in this worktree',
-      };
-    }
-  }
-  if (ownershipInfo.sessionSummary.activeCount > 0) {
-    return {
-      code: 'worktree_session_active',
-      error: 'An active session uses this worktree',
-    };
-  }
-  const liveSessions = await countLiveSessionsIn(registry, entry.path);
-  if (liveSessions.sessions > 0 || liveSessions.unknown > 0) {
-    return {
-      code: 'worktree_in_use',
-      error:
-        liveSessions.unknown > 0
-          ? 'Could not tell whether a running session is in this worktree'
-          : 'A session is still running in this worktree',
-    };
-  }
-  const processProbe = await probeOwnerProcess(realPath);
-  if (processProbe.kind !== 'none') {
-    return {
-      code:
-        processProbe.kind === 'present'
-          ? 'worktree_process_running'
-          : 'worktree_process_unknown',
-      error:
-        processProbe.kind === 'present'
-          ? `Process ${processProbe.pid} has this worktree as its cwd`
-          : 'Whether a process owns this worktree could not be checked',
-    };
-  }
+  const inUse = await checkWorktreeUse(options, entries);
+  if (inUse) return inUse;
   if (entry.locked !== undefined) {
     return {
       code: 'worktree_locked',
@@ -724,6 +756,10 @@ async function inspectTarget(options: {
       return { ...result.blocked, identity, candidates, skipped };
     if (result.candidate) candidates.push(result.candidate);
     if (result.skipped) skipped.push(result.skipped);
+  }
+  if (options.phase === 'execute' && candidates.length > 0) {
+    const inUse = await checkWorktreeUse(options, entries);
+    if (inUse) return inUse;
   }
   return { identity, candidates, skipped };
 }
@@ -881,6 +917,7 @@ export function registerWorkspaceGitWorktreeArtifactReleaseRoutes(
       applyReadHeaders(res);
       forgetExpiredPlans();
       const result = await inspectTarget({
+        phase: 'preview',
         runtime,
         registry: deps.workspaceRegistry,
         requestedPath,
@@ -981,6 +1018,7 @@ export function registerWorkspaceGitWorktreeArtifactReleaseRoutes(
           return;
         }
         const result = await inspectTarget({
+          phase: 'execute',
           runtime,
           registry: deps.workspaceRegistry,
           requestedPath,

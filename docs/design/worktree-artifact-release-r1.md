@@ -23,7 +23,9 @@ The route resolves the selected workspace with `resolveTrustedRuntime()` and use
 
 A candidate is removable only when it is a regular non-symlink file or directory inside the selected worktree, on the same filesystem mount, ignored by Git, untracked, and not protected by the disposable-path policy. Preview records file fingerprints, Git identity, runtime and generation, and expires after five minutes. Execute rechecks the selected runtime, generation, identity, ownership and fingerprints before deleting only the planned candidates. The plan is one-shot; a repeated execution is an explicit no-op after the first successful release.
 
-Preview is read-only. Execute uses the same strict mutation middleware and repository turn as worktree remove, keyed by the current repository serialization and `takePruneTurn()`. This preserves the main branch's remove/repository ownership semantics without changing C1 storage preview.
+Preview is read-only. Candidates below nested Git checkouts or mount points are excluded. The confirmation panel identifies the target worktree alongside its relative output paths. Execute compares all candidate roots and descendants before the first deletion and checks for new workspace registrations, sessions and owner processes after scanning.
+
+Execute uses the same strict mutation middleware and repository turn as worktree remove, keyed by the current repository serialization and `takePruneTurn()`. Normal removal checks working tree status inside that turn, including untracked files hidden by Git configuration.
 
 The wire response uses `blockReason` for blocked inspections and stale plans. Stale execution returns `blockReason: 'release_plan_stale'`; the Web Shell accepts both `body.code` and `body.blockReason` for compatibility with HTTP error envelopes, with the stale block reason taking precedence when present.
 

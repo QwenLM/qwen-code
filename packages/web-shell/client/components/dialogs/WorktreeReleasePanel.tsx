@@ -5,6 +5,7 @@
  */
 
 import { Loader2Icon } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 import { useI18n } from '../../i18n';
 import { formatBytes } from './daemon-status-format';
 import type { WorktreeReleaseState } from './worktree-release';
@@ -30,6 +31,20 @@ export function WorktreeReleasePanel({
   onClose,
 }: WorktreeReleasePanelProps) {
   const { t } = useI18n();
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const executeRef = useRef<HTMLButtonElement>(null);
+  const previousPhase = useRef(state.phase);
+  useEffect(() => {
+    if (state.phase === 'confirming') {
+      cancelRef.current?.focus();
+    } else if (
+      previousPhase.current === 'confirming' &&
+      state.phase === 'previewed'
+    ) {
+      executeRef.current?.focus();
+    }
+    previousPhase.current = state.phase;
+  }, [state.phase]);
 
   if (state.phase === 'previewing') {
     return (
@@ -100,6 +115,9 @@ export function WorktreeReleasePanel({
           </button>
         )}
       </div>
+      <div className={styles.releasePath} dir="ltr">
+        {state.path}
+      </div>
       <div className={styles.releasePaths}>
         <strong>{t('worktreeOps.release.onlyDisposable')}</strong>
         {preview.onlyDisposablePaths.length === 0 ? (
@@ -148,11 +166,12 @@ export function WorktreeReleasePanel({
         <div
           className={styles.releaseConfirm}
           role="alertdialog"
-          aria-label={t('worktreeOps.release.confirm')}
+          aria-label={`${t('worktreeOps.release.confirm')} ${state.path}`}
         >
           <p>{t('worktreeOps.release.confirm')}</p>
           <div className={styles.releaseActions}>
             <button
+              ref={cancelRef}
               type="button"
               className={styles.btn}
               onClick={onCancelConfirmation}
@@ -181,6 +200,7 @@ export function WorktreeReleasePanel({
       {state.phase === 'previewed' && executeAvailable && (
         <div className={styles.releaseActions}>
           <button
+            ref={executeRef}
             type="button"
             className={`${styles.btn} ${styles.btnDanger}`}
             disabled={!preview.allowed}

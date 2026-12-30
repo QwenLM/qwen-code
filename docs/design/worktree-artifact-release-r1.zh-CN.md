@@ -23,7 +23,9 @@ R1 仅覆盖未开启 execution sandbox 的 Linux 主机上，Git 列出的关�
 
 只有满足以下条件的候选项才可删除：它是所选工作树内的普通非符号链接文件或目录，位于同一文件系统挂载点，经 Git ignore 且未被跟踪，并且没有被可丢弃路径策略保护。预览记录文件指纹、Git 身份、运行时和代次，并在五分钟后过期。执行会重新检查所选运行时、代次、身份、ownership 和指纹，然后只删除计划中的候选项。计划只能成功执行一次；首次成功释放后再次执行会明确返回空操作。
 
-预览是只读的。执行使用与工作树 remove 相同的 strict mutation middleware 和 repository turn，并以当前仓库 serialization 与 `takePruneTurn()` 为键。这样可保留主干当前的 remove/仓库 ownership 语义，同时不改变 C1 storage preview。
+预览是只读的。候选目录不能位于嵌套 Git 检出或挂载点下。确认面板同时展示目标工作树和产物的相对路径。执行时在首次删除前比对所有候选根目录及其子项，并在扫描后再次检查新注册的工作区、会话及占用进程。
+
+执行使用与工作树 remove 相同的 strict mutation middleware 和 repository turn，并以当前仓库 serialization 与 `takePruneTurn()` 为键。普通移除在获得执行权后检查工作树状态，包括被 Git 配置隐藏的未跟踪文件。
 
 Wire 响应使用 `blockReason` 表示阻断检查和过期计划。过期执行返回 `blockReason: 'release_plan_stale'`；Web Shell 同时兼容 HTTP 错误 envelope 中的 `body.code` 和 `body.blockReason`，两者都存在时按 stale block reason 识别。
 

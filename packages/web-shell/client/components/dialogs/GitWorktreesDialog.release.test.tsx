@@ -74,7 +74,7 @@ function fixture() {
 const preview = (overrides: Partial<WorktreeReleasePreview> = {}) => ({
   worktreePath: WORKTREE,
   planId: 'release-plan-1',
-  onlyDisposablePaths: [`${WORKTREE}/dist`, `${WORKTREE}/packages/app/dist`],
+  onlyDisposablePaths: ['dist', 'packages/app/dist'],
   releasableBytes: 3 * gib,
   allowed: true,
   ...overrides,
@@ -131,7 +131,8 @@ describe('GitWorktreesDialog release build outputs', () => {
     expect(remove).not.toHaveBeenCalled();
     const panel = host.querySelector('[data-testid="worktree-release-panel"]')!;
     expect(panel.textContent).toContain('Only disposable paths');
-    expect(panel.textContent).toContain(`${WORKTREE}/dist`);
+    expect(panel.textContent).toContain(WORKTREE);
+    expect(panel.textContent).toContain('packages/app/dist');
     expect(panel.textContent).toContain('Releasable build outputs: 3.00 GB');
   });
 
@@ -198,6 +199,16 @@ describe('GitWorktreesDialog release build outputs', () => {
     await act(async () => button('worktree-release-execute')!.click());
     expect(onExecuteRelease).not.toHaveBeenCalled();
     expect(button('worktree-release-confirm')).not.toBeNull();
+    expect(
+      host.querySelector('[role="alertdialog"]')?.getAttribute('aria-label'),
+    ).toContain(WORKTREE);
+    expect(document.activeElement).toBe(
+      button('worktree-release-confirm-cancel'),
+    );
+    await act(async () => button('worktree-release-confirm-cancel')!.click());
+    expect(document.activeElement).toBe(button('worktree-release-execute'));
+    expect(onExecuteRelease).not.toHaveBeenCalled();
+    await act(async () => button('worktree-release-execute')!.click());
 
     await act(async () => button('worktree-release-confirm')!.click());
     expect(onExecuteRelease).toHaveBeenCalledWith({
