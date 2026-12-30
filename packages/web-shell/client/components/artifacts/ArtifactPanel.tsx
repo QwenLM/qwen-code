@@ -103,6 +103,10 @@ import {
 } from './artifact-composer';
 import { ArtifactPanelHeaderLeading } from './ArtifactPanelHeaderLeading';
 import {
+  ArtifactSourceProvider,
+  useArtifactLinkedSource,
+} from './artifact-source-context';
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -1880,21 +1884,24 @@ export function ArtifactPanel({
           ) : activeTab.kind === 'source' ? (
             <SourceDetail key={activeTab.id} tab={activeTab} />
           ) : activeTab.kind === 'artifact' ? (
-            <ArtifactDetailTab
-              key={activeTab.id}
-              artifacts={artifacts}
-              artifactId={activeTab.artifactId}
-              sourceSessionId={activeTab.sourceSessionId}
-              workspaceActions={activeWorkspaceActions}
-              previewContent={activeTab.previewContent}
+            <ArtifactSourceProvider
               linkedSource={
                 linkedSourcesByArtifactId?.has(activeTab.artifactId)
                   ? linkedSourcesByArtifactId.get(activeTab.artifactId)
                   : activeTab.linkedSource
               }
-              loading={loading}
-              error={error}
-            />
+            >
+              <ArtifactDetailTab
+                key={activeTab.id}
+                artifacts={artifacts}
+                artifactId={activeTab.artifactId}
+                sourceSessionId={activeTab.sourceSessionId}
+                workspaceActions={activeWorkspaceActions}
+                previewContent={activeTab.previewContent}
+                loading={loading}
+                error={error}
+              />
+            </ArtifactSourceProvider>
           ) : activeTab.kind === 'subagent' ? (
             deferSubagentMount ? null : (
               <SubagentDetail
@@ -2200,7 +2207,6 @@ function ArtifactDetailTab({
   sourceSessionId,
   workspaceActions,
   previewContent,
-  linkedSource,
   loading,
   error,
 }: {
@@ -2209,7 +2215,6 @@ function ArtifactDetailTab({
   sourceSessionId?: string;
   workspaceActions?: ArtifactWorkspaceActions;
   previewContent?: string;
-  linkedSource?: WebShellLinkedSourceArtifact;
   loading?: boolean;
   error?: string | null;
 }) {
@@ -2222,7 +2227,6 @@ function ArtifactDetailTab({
         sourceSessionId={sourceSessionId}
         workspaceActions={workspaceActions}
         previewContent={previewContent}
-        linkedSource={linkedSource}
       />
     );
   }
@@ -4103,7 +4107,6 @@ export function ArtifactDetail({
   sourceSessionId,
   workspaceActions,
   previewContent,
-  linkedSource,
   onInsertContext,
   onSnapshotSessionNotFound,
 }: {
@@ -4111,11 +4114,11 @@ export function ArtifactDetail({
   sourceSessionId?: string;
   workspaceActions?: ArtifactWorkspaceActions;
   previewContent?: string;
-  linkedSource?: WebShellLinkedSourceArtifact;
   onInsertContext?: (text: string) => void;
   onSnapshotSessionNotFound?: () => void;
 }) {
   const { t } = useI18n();
+  const linkedSource = useArtifactLinkedSource();
   const { artifactsProvider } = useWebShellCustomization();
   const openExternalLink = useExternalLinkOpener();
   const location = getArtifactLocation(artifact);

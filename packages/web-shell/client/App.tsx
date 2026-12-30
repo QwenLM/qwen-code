@@ -653,7 +653,7 @@ import {
   type PendingArtifactJumpOpenRequest,
 } from './components/artifacts/artifactUtils';
 import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceArtifactLibraryPage';
-import type { WebShellLinkedSourceArtifact } from './components/artifacts/session-artifact-contract';
+import { buildLinkedSourcesByArtifactId } from './components/artifacts/artifact-source-map';
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
 import { useTableAnalysis } from './hooks/use-table-analysis';
@@ -5706,19 +5706,10 @@ export function App({
     artifactsByTurn,
     onChange: onSessionArtifactsChange,
   });
-  const linkedSourcesByArtifactId = useMemo<
-    ReadonlyMap<string, WebShellLinkedSourceArtifact | undefined>
-  >(() => {
-    const next = new Map<string, WebShellLinkedSourceArtifact | undefined>(
-      artifacts.map((artifact) => [artifact.id, undefined]),
-    );
-    for (const turnArtifacts of artifactsByTurn.values()) {
-      for (const artifact of turnArtifacts) {
-        next.set(artifact.id, artifact.linkedSource);
-      }
-    }
-    return next;
-  }, [artifacts, artifactsByTurn]);
+  const linkedSourcesByArtifactId = useMemo(
+    () => buildLinkedSourcesByArtifactId(artifacts, artifactsByTurn),
+    [artifacts, artifactsByTurn],
+  );
   const fileChangesByTurn = useWorkspaceFileChanges(
     toolActivityMessages,
     artifactsByTurn,
