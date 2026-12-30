@@ -1597,6 +1597,10 @@ export function createJavaManagedAgentProvider(
                 ...(page.capabilities?.githubPrCiPreview === 1
                   ? { githubPrCiPreview: true }
                   : {}),
+                ...(page.capabilities?.githubPrCiPreview === 1 &&
+                page.capabilities?.githubPrPreviewCache === 1
+                  ? { githubPrPreviewCache: true }
+                  : {}),
                 artifactLibrary:
                   page.capabilities?.workspaceArtifactLibrary === true,
               };
@@ -1676,6 +1680,8 @@ export function createJavaManagedAgentProvider(
       ? {
           gitDiscovery: {
             capabilities: client.workspaceGitCapabilities.bind(client),
+            previewWorkspaceGit: client.previewWorkspaceGit.bind(client),
+            mutateWorkspaceGit: client.mutateWorkspaceGit.bind(client),
             inspectWorkspaceGit: client.inspectWorkspaceGit.bind(client),
             readWorkspaceGit: client.readWorkspaceGit.bind(client),
           },
@@ -1683,6 +1689,8 @@ export function createJavaManagedAgentProvider(
       : options.enableWorkspaceGit === true
         ? {
             workspaceGit: {
+              previewWorkspaceGit: client.previewWorkspaceGit.bind(client),
+              mutateWorkspaceGit: client.mutateWorkspaceGit.bind(client),
               readWorkspaceGit: client.readWorkspaceGit.bind(client),
               inspectWorkspaceGit: client.inspectWorkspaceGit.bind(client),
               getWorkspaceGitHubCredentialStatus:

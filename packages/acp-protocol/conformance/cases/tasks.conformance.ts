@@ -19,7 +19,6 @@ import type {
 } from '../../src/child/families/tasks.js';
 import { conformance } from '../conformance.js';
 import type { Daemon } from '../daemon.js';
-import { reply, type FakeModel, type Step } from '../fake-model.js';
 
 type Params = Record<string, unknown>;
 
@@ -51,19 +50,6 @@ const tasksOf = async (
     ...params,
   })) as unknown as ServeSessionTasksStatus;
 
-/** Has the model take this step in a turn of its own. */
-const take = async (
-  daemon: Daemon,
-  model: FakeModel,
-  sessionId: string,
-  step: Step,
-): Promise<string> => {
-  const promptId = randomUUID();
-  const marker = model.script(step, reply('done'));
-  await daemon.prompt(sessionId, `Do it ${marker}`, promptId);
-  return promptId;
-};
-
 /** A workflow that ends at once, without an agent. */
 const workflow = (name: string) => `export const meta = {
   name: '${name}',
@@ -84,7 +70,7 @@ const saveWorkflow = async (project: string, name: string): Promise<string> => {
 
 conformance.daemonToChildRequest(
   sessionTasks,
-  async ({ daemon, model, project, act }) => {
+  async ({ daemon, project, act, take }) => {
     const sessionId = await daemon.newSession();
     expect(await tasksOf(daemon, sessionId)).toEqual({
       v: 1,
@@ -95,8 +81,8 @@ conformance.daemonToChildRequest(
     });
 
     const command = 'sleep 60';
-    await take(daemon, model, sessionId, act('runInBackground', { command }));
-    await take(daemon, model, sessionId, act('promptLater', LATER));
+    await take(sessionId, act('runInBackground', { command }));
+    await take(sessionId, act('promptLater', LATER));
 
     const { tasks, scheduledTasks, now } = await tasksOf(daemon, sessionId);
     expect(tasks).toEqual([
@@ -139,7 +125,7 @@ conformance.daemonToChildRequest(
 
 conformance.daemonToChildRequest(
   sessionTaskRuntime,
-  async ({ daemon, model, act }) => {
+  async ({ daemon, act, take }) => {
     const sessionId = await daemon.newSession();
     const runtime = (params: Params) =>
       daemon.request(sessionTaskRuntime, { sessionId, ...params });
@@ -151,7 +137,7 @@ conformance.daemonToChildRequest(
     });
 
     const command = 'echo PING; echo PONG; sleep 60';
-    await take(daemon, model, sessionId, act('runInBackground', { command }));
+    await take(sessionId, act('runInBackground', { command }));
     const taskId = (await tasksOf(daemon, sessionId)).tasks[0]!.id;
 
     await vi.waitFor(
@@ -185,7 +171,7 @@ conformance.daemonToChildRequest(
 
 conformance.daemonToChildRequest(
   sessionTaskCancel,
-  async ({ daemon, model, act }) => {
+  async ({ daemon, act, take }) => {
     const sessionId = await daemon.newSession();
     const cancel = (params: Params) =>
       daemon.request(sessionTaskCancel, { sessionId, ...params });
@@ -195,8 +181,8 @@ conformance.daemonToChildRequest(
     });
 
     const command = 'sleep 60';
-    await take(daemon, model, sessionId, act('runInBackground', { command }));
-    await take(daemon, model, sessionId, act('promptLater', LATER));
+    await take(sessionId, act('runInBackground', { command }));
+    await take(sessionId, act('promptLater', LATER));
     const { tasks, scheduledTasks } = await tasksOf(daemon, sessionId);
     const shell = { taskId: tasks[0]!.id, taskKind: 'shell' };
     const cron = { taskId: scheduledTasks![0]!.id, taskKind: 'cron' };
@@ -417,19 +403,14 @@ conformance.daemonToChildRequest(
 
 conformance.childToDaemonRequest(
   createCurrentSessionScheduledTask,
-  async ({ daemon, model, act }) => {
+  async ({ daemon, act, take }) => {
     const sessionId = await daemon.newSession();
     daemon.answer(createCurrentSessionScheduledTask, () => ({
       id: 'task-1',
       cron: LATER.cron,
       gate: null,
     }));
-    const promptId = await take(
-      daemon,
-      model,
-      sessionId,
-      act('scheduleTask', LATER),
-    );
+    const { promptId } = await take(sessionId, act('scheduleTask', LATER));
     expect(
       await daemon.nextRequest(
         createCurrentSessionScheduledTask,

@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { AgentsRequests } from './families/agents.js';
+import type {
+  ArtifactsNotifications,
+  ArtifactsRequests,
+} from './families/artifacts.js';
 import type { ContextStatusRequests } from './families/context-status.js';
+import type { ExtensionsRequests } from './families/extensions.js';
 import type {
   GenerationNotifications,
   GenerationRequests,
@@ -14,6 +20,7 @@ import type {
   HistoryNotifications,
   HistoryRequests,
 } from './families/history.js';
+import type { HooksRequests } from './families/hooks.js';
 import type {
   LifecycleNotifications,
   LifecycleRequests,
@@ -23,10 +30,18 @@ import type {
   McpRequests,
   McpRequestsToDaemon,
 } from './families/mcp.js';
+import type { MemoryRequests } from './families/memory.js';
 import type {
   ModeModelNotifications,
   ModeModelRequests,
 } from './families/mode-model.js';
+import type { SessionRecordsRequests } from './families/session-records.js';
+import type { SkillsRequests } from './families/skills.js';
+import type {
+  SourcesNotifications,
+  SourcesRequests,
+} from './families/sources.js';
+import type { SubSessionsRequestsToDaemon } from './families/sub-sessions.js';
 import type { TasksRequests, TasksRequestsToDaemon } from './families/tasks.js';
 import type {
   TurnControlNotifications,
@@ -50,11 +65,20 @@ export interface DaemonToChildRequests
     McpRequests,
     GenerationRequests,
     TasksRequests,
-    GoalRequests {}
+    GoalRequests,
+    AgentsRequests,
+    SourcesRequests,
+    ArtifactsRequests,
+    SessionRecordsRequests,
+    SkillsRequests,
+    ExtensionsRequests,
+    HooksRequests,
+    MemoryRequests {}
 export interface ChildToDaemonRequests
   extends TurnControlRequestsToDaemon,
     McpRequestsToDaemon,
-    TasksRequestsToDaemon {}
+    TasksRequestsToDaemon,
+    SubSessionsRequestsToDaemon {}
 export interface ChildToDaemonNotifications
   extends LifecycleNotifications,
     TurnControlNotifications,
@@ -62,7 +86,9 @@ export interface ChildToDaemonNotifications
     HistoryNotifications,
     McpNotifications,
     GenerationNotifications,
-    GoalNotifications {}
+    GoalNotifications,
+    SourcesNotifications,
+    ArtifactsNotifications {}
 
 export type ParamsOf<Map, M extends keyof Map> = Map[M] extends {
   params: infer P;

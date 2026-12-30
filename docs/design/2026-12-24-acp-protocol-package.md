@@ -228,6 +228,8 @@ export interface ChildUnderTest {
      * `{"terminalSequence": "…"}`.
      */
     promptHook: string;
+    /** One for a hook that runs after each tool call that worked. */
+    toolHook: string;
     env: Record<string, string>;
   }): Launch | Promise<Launch>;
   /** The child's tool call for each action; leave out what it has no tool for. */
@@ -254,7 +256,9 @@ The old child's description is `conformance/children/legacy-cli.ts`. It points t
 
 **Fake MCP server.** The MCP cases need servers to connect to. `fake-mcp-server.ts` offers fixed tools, resources and prompts over HTTP, without dependencies. Every path of it is a server of its own, so one process serves all cases and counts how often a child connects to each. For a server that a client of the daemon hosts, the case passes the messages it gets from the child to the same answers.
 
-**Other fixtures.** Two messages need more than a model. A video is only published after the child has generated one, so the cases run an OpenAI Videos service over HTTPS, with a self-signed certificate that the child's environment trusts. A terminal sequence comes from a user's hook, so the child's description sets up the hook command it is given. The imitated daemon allows every tool call that asks for permission.
+**Other fixtures.** Three messages need more than a model. A video is only published after the child has generated one, so the cases run an OpenAI Videos service over HTTPS, with a self-signed certificate that the child's environment trusts. A terminal sequence comes from a user's hook, so the child's description sets up the hook command it is given. A second command is for a hook after each tool call: artifacts that such a hook names for a call from an MCP app reach the daemon in a notification. Each case decides what that hook prints. The imitated daemon allows every tool call that asks for permission.
+
+**Settings and files.** The cases about MCP servers, skills, hooks and extensions change the settings, or add a skill or an extension, while the child runs, and then have the child read them again, as the daemon does. The two children use different fields and directories for some of them. Such a case writes both, so it stays the same for every child.
 
 **Methods that need the model to call a tool.** 39 names go from the child to the daemon. Some of them (creating a sub-session, scheduling a task in the current session, channel delivery, Live and others) are sent only after the model calls a certain tool. Tool names are not part of this contract and differ between the two children, so a case names only the action (for example `readFile`), and `toolCalls` in the description turns it into that child's tool call. The list of actions grows with the families.
 
@@ -297,7 +301,7 @@ conformance.childToDaemonNotification(
 );
 ```
 
-**What is asserted.** Each case checks the fields the bridge reads, echoed identifiers, and the validation it applies to incoming notifications. Negative cases follow each method’s wire response. An invalid channel ping rejects with `-32602`. On a valid session with a source service, `qwen/session/sources/remove` with an empty `sourceId` resolves with `{ sourceError: { code: 'invalid_source', message } }`. Include that error result in the method map and assert it on the resolved response before the bridge converts it to a local error.
+**What is asserted.** Each case checks the fields the bridge reads, echoed identifiers, and the validation it applies to incoming notifications. Negative cases follow each method’s wire response. An invalid channel ping rejects with `-32602`. On a valid session with a source service, `qwen/session/sources/remove` with an empty `sourceId` resolves with `{ sourceError: { code: 'invalid_source', message } }`. Include that error result in the method map and assert it on the resolved response before the bridge converts it to a local error. Where the daemon depends on the order of messages, as with the events of a generation, which it wants before the result, the case compares their positions in the child's output. The SDK starts on the next message before it is done with the last one, so the order in which handlers and promises run proves nothing.
 
 The scenarios cover the handshake and its echo, session creation under the id the daemon asks for, one turn with a fake reply, and a cancelled turn followed by another one. Closing a session is a private method and has a case of its own. The Goal case, registered once for each of its two notifications, triggers an autonomous turn and observes both `_qwencode/start_turn` and `_qwencode/end_turn` notifications with `source: 'goal'` and the same session and turn IDs, in order. Once start arrives, a missing or mismatched end fails the case even if end is listed in `unsupported`. A child without Goal turns must emit neither Goal notification. The background-admission request has its own case.
 
@@ -309,7 +313,7 @@ The scenarios cover the handshake and its echo, session creation under the id th
 
 **CI.** A root script, `test:acp-conformance`, runs the cases against the old child in the second shard of the `Integration Tests (no-AK)` job of `ci.yml`, which already has the build output, uses a fake model and needs no keys. The team that owns the new child adds its run to `harness-ci.yml`. The meta-test with the two bad children needs no build output and runs with the package's own unit tests.
 
-**Size and time.** With step 4 the fixtures were about 1,100 lines, twice the estimate; turn control brings them to about 1,500, the meta-test and the bad child included, and the fake MCP server and the scripted side requests to about 2,100. The 14 cases of the lifecycle file are about 430 lines, the 18 of the turn control file about 580, the 18 of batch 6, in two files, about 600, the 9 of the history file about 440, the 16 of the MCP file about 680, the 15 of the generation file about 690, the 9 of the tasks file about 480, and the 4 of the goal file about 245. [measured] One case for each of the 146 entries across the three maps at 15–40 lines adds about 3,000–4,500 lines, arriving in batches with the families. [assumption] The 103 cases take about 8 seconds against the old child on a 10-core Mac, and one run against a bad child 2 to 5. Against the new child they take about 80 seconds, nearly all of it waiting 10 seconds for each listed message that never comes. [measured] The target for a full run stays under 5 minutes.
+**Size and time.** With step 4 the fixtures were about 1,100 lines, twice the estimate. Turn control brings them to about 1,500, including the meta-test and the bad child. The fake MCP server and the scripted side requests bring them to about 2,100, and tracking message order and adding agent actions brings them to about 2,300. The 16 cases of the lifecycle file are about 560 lines, the 18 of the turn control file about 580, the 18 of batch 6, in two files, about 600, the 9 of the history file about 440, the 18 of the MCP file about 760, the 15 of the generation file about 690, the 9 of the tasks file about 460, the 4 of the goal file about 245, the 5 of the agents file about 310, the 6 of the sub-sessions file about 290, the 6 of the sources file about 325, the 2 of the session records file about 200, the 2 of the skills file about 175, the 4 of the hooks file about 250, the 3 of the extensions file about 205, and the 5 of the memory file about 240. [measured] One case for each of the 146 entries across the three maps at 15–40 lines adds about 3,000–4,500 lines, arriving in batches with the families. [assumption] The suite now contains 140 cases. In earlier runs, the old child took about 8 seconds on a 10-core Mac, and one run against a bad child took 2 to 5 seconds. The new child took about 80 seconds, mostly waiting out the 10-second timeouts for messages listed as unsupported. [measured] The target for a full run stays under 5 minutes.
 
 ### Room for the client layer
 
@@ -345,6 +349,8 @@ The order is names → conformance fixtures → params, results and cases family
 | 11    | Sources and artifacts (12)                                          | 12    |                                                                                                                                                                                                                |
 | 12    | Skills and extensions (4), hooks (4), memory (5)                    | 13    | Workspace management; a session runs without it.                                                                                                                                                               |
 | 13    | UI (5), Live (5), channel (1), external tool guard (1)              | 12    | Each needs a special host feature, so these come last.                                                                                                                                                         |
+
+A name that is added after this count joins the batch of its family. `qwen/status/session/team` is in batch 10, `qwen/control/compiled-index/reload` in batch 12.
 
 After batch 5 the order can follow the order in which the new child is implemented. The batches do not depend on one another.
 

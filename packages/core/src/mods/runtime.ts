@@ -42,9 +42,11 @@ import type {
 import {
   MOD_END_TIMEOUT_MS,
   MOD_MAX_BYTES,
+  MOD_MAX_SOURCE_BYTES,
   type ModCommand,
   type ModCommandPresentation,
   type ModHostReads,
+  type ModInspection,
   type ModLog,
   type ModModelHost,
   type ModReply,
@@ -60,6 +62,12 @@ import {
   type ModOptions,
   type ModPlugin,
 } from './types.js';
+
+const MAX_MOD_PLUGINS = 32;
+const MAX_LOAD_BYTES = MAX_MOD_PLUGINS * MOD_MAX_SOURCE_BYTES + 8192;
+// Inspection returns the registrations and names from up to 2 MiB of
+// compiled modules, with space for JSON encoding.
+const MAX_INSPECT_REPLY_BYTES = 4 * MOD_MAX_SOURCE_BYTES;
 
 type ModToolResolver = (
   name: string,
@@ -151,6 +159,20 @@ function workerEntry(): URL | string {
     : path.join(resolveBundleDir(import.meta.url), 'mod-worker.js');
 }
 
+// What `$.session` answers where the host gives no facts.
+const startupFacts = (
+  cwd: string,
+  startedAt = Date.now(),
+): ModSessionFacts => ({
+  id: '',
+  cwd,
+  root: cwd,
+  model: '',
+  turns: 0,
+  usage: { startedAt, context: { tokens: 0, window: 0 }, rateLimits: [] },
+  identity: { kind: 'none', isVerified: false },
+});
+
 export class ModRuntime {
   private readonly worker: Worker;
   // The $.store calls the host is answering.
@@ -165,6 +187,10 @@ export class ModRuntime {
   private tools = false;
   /** Why each Mod that did not load was left out, by plugin id. */
   failed: ReadonlyMap<string, string> = new Map();
+  private readonly skippedByPlugin = new Map<string, readonly string[]>();
+  /** The patterns of each Mod's hooks that never run, by plugin id. */
+  readonly skipped: ReadonlyMap<string, readonly string[]> =
+    this.skippedByPlugin;
   private turns: { start: boolean; complete: string[] } = {
     start: false,
     complete: [],
@@ -276,10 +302,16 @@ export class ModRuntime {
             ? undefined
             : reply.operation;
         root.refresh();
+      } else if (reply.type === 'skipped') {
+        this.skippedByPlugin.set(reply.pluginId, reply.patterns);
       } else if (reply.type === 'log') {
         if (this.failure) return;
         try {
-          this.log({ text: reply.text, to: reply.to }, reply.plugin);
+          const { text, to, hookFailed } = reply;
+          this.log(
+            { text, to, ...(hookFailed && { hookFailed }) },
+            reply.plugin,
+          );
         } catch (error) {
           this.fail(error instanceof Error ? error : new Error(String(error)));
           void this.worker.terminate();
@@ -311,6 +343,22 @@ export class ModRuntime {
     throw new Error(`Mod mod: ${reason}`);
   }
 
+  /** Loads one Mod without running a hook; throws where it does not load. */
+  static async inspect(plugin: ModPlugin): Promise<ModInspection> {
+    const runtime = new ModRuntime(
+      () => {},
+      () => startupFacts(''),
+    );
+    try {
+      return (await runtime.request(
+        { type: 'inspect', plugins: [plugin] },
+        new AbortController().signal,
+      )) as ModInspection;
+    } finally {
+      await runtime.dispose();
+    }
+  }
+
   static async createGroup(
     plugins: ModPlugin[],
     cwd: string,
@@ -339,27 +387,14 @@ export class ModRuntime {
     isDebugLogEnabled?: () => boolean,
   ): Promise<ModRuntime> {
     if (
-      plugins.length > 32 ||
+      plugins.length > MAX_MOD_PLUGINS ||
       new Set(plugins.map((p) => p.id)).size !== plugins.length
     )
       throw new Error('Invalid Mod plugin group.');
     const startedAt = Date.now();
     const runtime = new ModRuntime(
       log,
-      facts ??
-        (() => ({
-          id: '',
-          cwd,
-          root: cwd,
-          model: '',
-          turns: 0,
-          usage: {
-            startedAt,
-            context: { tokens: 0, window: 0 },
-            rateLimits: [],
-          },
-          identity: { kind: 'none', isVerified: false },
-        })),
+      facts ?? (() => startupFacts(cwd, startedAt)),
       plugins.some((plugin) => plugin.toolDialect === 'claude')
         ? resolveTool
         : undefined,
@@ -1048,6 +1083,11 @@ export class ModRuntime {
     this.pending?.({ type: 'error', message: this.failure.message });
   }
 
+  /** Why the worker stopped for good, once it has. */
+  get stopped(): string | undefined {
+    return this.failure?.message;
+  }
+
   private async request(
     request: ModRequest,
     signal: AbortSignal,
@@ -1061,11 +1101,32 @@ export class ModRuntime {
       facts: this.facts(),
       debugLogEnabled: this.isDebugLogEnabled(),
     };
-    const json = JSON.stringify(message);
+    // The worker gets the source strings through postMessage. Count their UTF-8
+    // bytes separately so JSON escaping does not consume their budget.
     if (
-      Buffer.byteLength(json) >
-      (request.type === 'load' ? 32 : 1) * MOD_MAX_BYTES + 8192
+      'plugins' in request &&
+      request.plugins.reduce(
+        (bytes, plugin) => bytes + Buffer.byteLength(plugin.source.source),
+        0,
+      ) > MAX_LOAD_BYTES
     )
+      throw new Error('Mod request is too large.');
+    const json = JSON.stringify(
+      'plugins' in request
+        ? {
+            ...message,
+            plugins: request.plugins.map((plugin) => ({
+              ...plugin,
+              source: { ...plugin.source, source: '' },
+            })),
+          }
+        : message,
+    );
+    const maxBytes =
+      'plugins' in request ? MAX_LOAD_BYTES : MOD_MAX_BYTES + 8192;
+    const maxReplyBytes =
+      request.type === 'inspect' ? MAX_INSPECT_REPLY_BYTES : MOD_MAX_BYTES;
+    if (Buffer.byteLength(json) > maxBytes)
       throw new Error('Mod request is too large.');
     assertModDepth(json, 'Mod request');
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1132,7 +1193,7 @@ export class ModRuntime {
           else if (reply.type === 'error') reject(new Error(reply.message));
           else if (reply.type === 'result') {
             try {
-              if (Buffer.byteLength(reply.json) > MOD_MAX_BYTES)
+              if (Buffer.byteLength(reply.json) > maxReplyBytes)
                 throw new Error('Mod reply is too large.');
               resolve(JSON.parse(reply.json));
             } catch (error) {

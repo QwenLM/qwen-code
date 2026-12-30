@@ -2,7 +2,9 @@
 
 [English](2026-11-05-channel-events-session-link.md) | [简体中文](2026-11-05-channel-events-session-link.zh-CN.md)
 
-状态：已实现（2026-11-05）
+状态：已由[渠道与会话导航](ws-channel-session.zh-CN.md)取代（2026-12-30）
+
+本文记录最初的实现。全局 `qwen:open-session` 事件，以及对缺少归属的旧记录回落到日志工作区的做法都是历史方案，不应恢复。当前导航要求明确的会话归属，以及已注册且可信的工作区。
 
 ## 问题
 

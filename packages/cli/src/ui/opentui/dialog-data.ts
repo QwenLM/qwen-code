@@ -86,6 +86,7 @@ import {
 import { switchPrimaryModel } from '../models/primary-model-switch.js';
 import { t } from '../../i18n/index.js';
 import { extensionComponentsSummary } from '../../services/extension-components-summary.js';
+import { extensionModRows } from '../../services/extension-mod-rows.js';
 import { publicProviderBaseUrl } from '../../utils/acpModelUtils.js';
 import {
   filterModelEntriesForDisplay,
@@ -1305,6 +1306,7 @@ export function buildExtensionRows(
       : undefined,
     origin: extension.installMetadata?.originSource,
     components: extensionComponentsSummary(extension),
+    modRows: extension.isActive ? extensionModRows(config, extension.name) : [],
   }));
 }
 

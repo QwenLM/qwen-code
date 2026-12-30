@@ -38,6 +38,7 @@ import {
   stripUnsafeCharacters,
   truncateToWidth,
 } from '../utils/textUtils.js';
+import type { ExtensionModRow } from '../../services/extension-mod-rows.js';
 import type { ExtensionUpdateCheckState } from './dialog-data.js';
 import { OpenTuiExtensionDiscoverTab } from './ExtensionDiscoverTab.js';
 import { OpenTuiExtensionSourcesTab } from './ExtensionSourcesTab.js';
@@ -125,6 +126,7 @@ export interface ExtensionRow {
   source?: string;
   origin?: string;
   components?: string;
+  modRows?: readonly ExtensionModRow[];
 }
 
 /** Detail-view actions (parity of PluginDetailAction). */
@@ -552,6 +554,15 @@ export function OpenTuiExtensionsDialog(props: OpenTuiExtensionsDialogProps) {
               </box>
               <text fg={C.text}>{currentRow.components ?? t('None')}</text>
             </box>
+            {enabled &&
+              currentRow.modRows?.map(({ label, text, isProblem }) => (
+                <box key={label} flexDirection="row">
+                  <box width={10} flexShrink={0}>
+                    <text fg={C.text}>{label}</text>
+                  </box>
+                  <text fg={isProblem ? C.yellow : C.text}>{text}</text>
+                </box>
+              ))}
           </box>
           <box marginTop={1} flexDirection="column">
             <text fg={C.dim}>{t('Actions')}</text>

@@ -5,6 +5,7 @@
  */
 
 import { attachVideoTasks, hasLiveVideoTasks } from './session-video-tasks.js';
+import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import { notificationForModel } from './session-notification-delay.js';
 import {
   type MovedShellMoveState,
@@ -27,6 +28,7 @@ import {
   createSessionRetryNotifier,
   type RetryStatusNotifier,
 } from './retry-status-notifier.js';
+import * as turnModel from './turn-model-override.js';
 import { orderWorkflowTombstonesByRecency } from './same-host-replay-staging.js';
 import {
   createTranscriptHookLifecycleUpdate,
@@ -690,7 +692,10 @@ import {
   readDaemonInputAnnotations,
   readPromptSource,
 } from './daemon-prompt-context.js';
-import { subSessionCreateParams } from './sub-session-request.js';
+import {
+  createSubSessionRequester,
+  subSessionCreateParams,
+} from './sub-session-request.js';
 import { createSubSessionQuerier } from './session-sub-session-querier.js';
 const debugLogger = createDebugLogger('SESSION');
 const MAX_RETAINED_SESSION_ROUTE_COUNTS = 8;
@@ -1320,6 +1325,7 @@ function extractTurnPromptText(content: ContentBlock[]): string {
 }
 
 interface InFlightTurnRecording {
+  restricted?: toolCeiling.RestrictedTurnCapture;
   promptId: string;
   originatorClientId?: string;
   abortController?: AbortController;
@@ -2437,6 +2443,7 @@ export class Session implements SessionContext {
    */
   private permissionQueue = new SessionPermissionQueue();
   private readonly retryStatusNotifier: RetryStatusNotifier;
+  private activeTurnModelOverrideFailFast = false;
   private readonly workflowKeywordSettingReader: WorkflowKeywordSettingReader;
   readonly hibernation: SessionHibernationController;
 
@@ -3620,27 +3627,7 @@ export class Session implements SessionContext {
     ) {
       return;
     }
-    const request = async (
-      method: string,
-      params: Record<string, unknown>,
-    ): Promise<Record<string, unknown>> => {
-      try {
-        return await this.client.extMethod(method, {
-          ...params,
-          callerSessionId: this.sessionId,
-        });
-      } catch (error) {
-        // The daemon's refusal reason arrives as the RPC error's data.details.
-        const details =
-          isRecord(error) && isRecord(error['data'])
-            ? error['data']['details']
-            : undefined;
-        if (typeof details === 'string' && details.length > 0) {
-          throw new Error(details);
-        }
-        throw error;
-      }
-    };
+    const request = createSubSessionRequester(this.client, this.sessionId);
     this.config.setSubSessionQuerier(createSubSessionQuerier(request));
     this.config.setSubSessionSpawner(
       async (req) => {
@@ -3721,18 +3708,20 @@ export class Session implements SessionContext {
       const promptId =
         getInvocationContext()?.promptId ?? promptIdContext.getStore();
       if (!promptId) throw new Error('No active prompt for Watch and Fix');
-      const result = await this.client.extMethod(
-        SERVE_CONTROL_EXT_METHODS.updateAutofixWatch,
-        {
-          callerSessionId: this.sessionId,
-          promptId,
-          action,
-          prUrl,
-          task,
-          autonomous,
-          ...(takeOver === true ? { takeOver: true } : {}),
-        },
-      );
+      const result: Partial<Record<'ok' | 'task', unknown>> =
+        await requestDaemon(
+          this.client,
+          SERVE_CONTROL_EXT_METHODS.updateAutofixWatch,
+          {
+            callerSessionId: this.sessionId,
+            promptId,
+            action,
+            prUrl,
+            task,
+            autonomous,
+            ...(takeOver === true ? { takeOver: true } : {}),
+          },
+        );
       if (result['ok'] !== true || result['task'] !== task) {
         throw new Error('Invalid Watch and Fix acknowledgment');
       }
@@ -5499,6 +5488,7 @@ export class Session implements SessionContext {
       );
     }
     const turnRecording = this.#beginTurnRecording(params, invocationContext);
+    if (turnRecording && restricted) turnRecording.restricted = restricted;
     const promptAbort: { controller?: AbortController } = {};
     const controller = new AbortController();
     const channelTask =
@@ -7075,6 +7065,10 @@ export class Session implements SessionContext {
               // interruption branches assign a concrete part list.
               parts = continuationParts!;
             } else if (isSlashInput) {
+              await materializeLazyWorktree(
+                this.config.getWorkingDir(),
+                pendingSend.signal,
+              );
               const outgoingSessionId = this.config.getSessionId();
               // Handle slash command in ACP mode using capability-based filtering
               const slashCommandResult = await handleSlashCommand(
@@ -8300,6 +8294,10 @@ export class Session implements SessionContext {
     let roundStop: AgentLoopStopReason | undefined;
     let streamFailed = false;
     let responseOpened = false;
+    const failFast = turnModel.createTurnModelFailFastGuard(
+      this.activeTurnModelOverrideFailFast,
+      responseInterrupt.signal,
+    );
     // A response cut short for queued input is given up.
     const cutForInput = () =>
       responseInterrupt.signal.aborted && !signal.aborted;
@@ -8375,12 +8373,13 @@ export class Session implements SessionContext {
             stopPolicies: round.stopPolicies,
             toolCallPreparations: true,
             retractToolCallsOnRetry: true,
+            reportAllHttpRetries: this.activeTurnModelOverrideFailFast,
             onChannelSample: (sample) =>
               this.#publishModelChannelSample(sample),
             ...round.options,
           },
         },
-        responseInterrupt.signal,
+        failFast.signal,
         {
           onModelEvent: async (event) => {
             // A Goal turn's model started once its request went out, before
@@ -8424,6 +8423,7 @@ export class Session implements SessionContext {
               responseInterrupt.begin();
             }
             this.retryStatusNotifier.observeLlmEvent(event);
+            if (failFast.observeEvent(event)) return;
             switch (event.type) {
               case LlmEventType.Content:
                 if (!event.value) break;
@@ -8541,6 +8541,7 @@ export class Session implements SessionContext {
         },
       ));
       if (streamError) throw modelStreamError(streamError);
+      if (failFast.error) throw failFast.error;
     } catch (error) {
       streamFailed = true;
       if (!cutForInput()) {
@@ -8551,6 +8552,7 @@ export class Session implements SessionContext {
           }
           keepUnsent(message, signal.aborted || keepsWhole);
         }
+        if (failFast.error) throw failFast.error;
         return {
           ended: await this.#endFailedModelRound(
             error,
@@ -8894,11 +8896,13 @@ export class Session implements SessionContext {
     }
 
     if (errorStatus === 429) {
+      const errorKind = turnModel.classifyRestrictedTurnFailure(error);
       throw new RequestError(
         429,
         this.config.getAuthType() === AuthType.QWEN_SUBSCRIPTION
           ? errorMessage
           : 'Rate limit exceeded. Try again later.',
+        errorKind ? { errorKind } : undefined,
       );
     }
 
@@ -8914,6 +8918,16 @@ export class Session implements SessionContext {
 
   isDisposed(): boolean {
     return this.disposed;
+  }
+
+  async runWithTurnModelOverrideFailFast<T>(run: () => Promise<T>): Promise<T> {
+    const previous = this.activeTurnModelOverrideFailFast;
+    this.activeTurnModelOverrideFailFast = true;
+    try {
+      return await run();
+    } finally {
+      this.activeTurnModelOverrideFailFast = previous;
+    }
   }
 
   private emitModelText(
@@ -9149,6 +9163,11 @@ export class Session implements SessionContext {
     error?: unknown,
   ): Promise<void> {
     if (recording === null) return;
+    if (recording.restricted && !recording.restricted.turnId) {
+      // Cold restore expects contiguous IDs for recorded turns only.
+      if (recording.finalAnswer.historyPromptId) this.turn -= 1;
+      return;
+    }
     const cancelledAt =
       state === 'cancelled' ? recording.cancelledAt : undefined;
     if (cancelledAt !== undefined && response) {
@@ -10194,7 +10213,8 @@ export class Session implements SessionContext {
     if (this.config.getShellExecutionSandbox?.()) return;
     const method = SERVE_CONTROL_EXT_METHODS.sessionReference;
     const request = { callerSessionId: this.sessionId, promptId, sessionId };
-    const { workspaceGeneration } = await this.client.extMethod(
+    const { workspaceGeneration } = await requestDaemon(
+      this.client,
       method,
       request,
     );
@@ -10203,7 +10223,7 @@ export class Session implements SessionContext {
     return async (cursor, signal) => {
       const params = { ...request, workspaceGeneration, cursor };
       const page = await raceWithAbort(signal, () =>
-        this.client.extMethod(method, params),
+        requestDaemon(this.client, method, params),
       );
       const { text, truncated, nextCursor } = page;
       if (typeof text !== 'string' || typeof truncated !== 'boolean') return;
@@ -10431,7 +10451,8 @@ export class Session implements SessionContext {
     }
     let sessionId: string;
     try {
-      const response = await this.client.extMethod(
+      const response = await requestDaemon(
+        this.client,
         SERVE_CONTROL_EXT_METHODS.createSubSession,
         {
           prompt: buildScheduledTaskRunPrompt({
@@ -13428,6 +13449,7 @@ export class Session implements SessionContext {
     ...args: Parameters<Session['runSharedToolBatchUntracked']>
   ): Promise<RunToolResult> {
     try {
+      await materializeLazyWorktree(this.config.getWorkingDir(), args[0]);
       return await this.runSharedToolBatchUntracked(...args);
     } finally {
       if (this.midTurnToolPhaseFor === args[0]) {
@@ -13572,6 +13594,7 @@ export class Session implements SessionContext {
     ...args: Parameters<Session['runToolCallsUntracked']>
   ): Promise<RunToolResult> {
     try {
+      await materializeLazyWorktree(this.config.getWorkingDir(), args[0]);
       return await this.runToolCallsUntracked(...args);
     } finally {
       if (this.midTurnToolPhaseFor === args[0]) {
@@ -18196,6 +18219,16 @@ export class Session implements SessionContext {
             options.onFullTurnModel,
           );
 
+    if (
+      !sshWorkspace &&
+      message.some(
+        (part) =>
+          part.type === 'resource_link' ||
+          (part.type === 'text' && extractAtPathCommands(part.text).length > 0),
+      )
+    ) {
+      await materializeLazyWorktree(this.config.getWorkingDir(), abortSignal);
+    }
     const parts = message.map((part) => {
       const attachmentContext =
         part._meta?.[DAEMON_ATTACHMENT_CONTEXT_META_KEY];

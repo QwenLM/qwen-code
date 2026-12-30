@@ -73,6 +73,7 @@ const cliSelfUpdateHost: ServeSelfUpdateHost = {
 };
 
 export const cliServeHost: ServeHost = {
+  supportsLazyWorktree: true,
   getVersion: getCliVersion,
   getDefaultSandboxImage: async () =>
     process.env['CLI_SANDBOX_IMAGE_URI'] ||
