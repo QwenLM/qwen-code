@@ -62,7 +62,8 @@ export function ToolIssue({
     parts.push(t('runningCommands.history.failed', { count: failed }));
   if (!counted && cancelled)
     parts.push(t('runningCommands.history.cancelled', { count: cancelled }));
-  if (timedOut) parts.push(t('toolGroup.issue.timeout', { count: timedOut }));
+  if (!counted && timedOut)
+    parts.push(t('toolGroup.issue.timeout', { count: timedOut }));
   parts.push(t('toolGroup.issue.first'));
   return (
     <button

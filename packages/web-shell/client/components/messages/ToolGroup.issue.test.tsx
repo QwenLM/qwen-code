@@ -98,10 +98,34 @@ it('preserves live text and reveals the first issue only on demand', () => {
   expect(document.activeElement?.getAttribute('aria-expanded')).toBe('true');
 });
 
-it('splits timeout attempts from completed failure counts', () => {
-  mount({}, { rawOutput: { outcome: 'timed_out' } }, { status: 'completed' });
-  expect(div.querySelector('button')?.textContent).toContain('1 failed');
+it('returns focus to the summary when the only row has no header', () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) =>
+    frames.push(cb),
+  );
+  const action = mount({})!;
+  const summary = div.querySelector('button')!;
+  act(() => action.click());
+  const row = div.querySelector<HTMLElement>('[data-transcript-tool-call-id]')!;
+  row.scrollIntoView = vi.fn();
+  frames.forEach((cb) => cb(0));
+  expect(document.activeElement).toBe(summary);
+  expect(summary.getAttribute('aria-expanded')).toBe('true');
+  expect(action.isConnected).toBe(false);
+});
+
+it('keeps non-shell timeouts separate from failures on expansion', () => {
+  const action = mount(
+    {},
+    { rawOutput: { outcome: 'timed_out' } },
+    { status: 'completed' },
+  )!;
+  const header = div.querySelector('button')!;
+  expect(header.textContent).toContain('1 failed');
   expect(div.textContent?.match(/1 timed out/g)).toHaveLength(1);
+  act(() => header.click());
+  expect(action.isConnected).toBe(false);
+  expect(header.textContent).toContain('1 failed · 1 timed out');
 });
 
 it('leaves single MCP failures to their own summary', () => {
@@ -109,6 +133,10 @@ it('leaves single MCP failures to their own summary', () => {
 });
 
 it('keeps completed counts and command links separate after a retry', () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) =>
+    frames.push(cb),
+  );
   const action = mount(
     { toolName: 'Shell' },
     { toolName: 'Shell', status: 'completed' },
@@ -121,4 +149,11 @@ it('keeps completed counts and command links separate after a retry', () => {
   expect(
     div.querySelectorAll('[aria-label*="first failed command"]'),
   ).toHaveLength(1);
+  act(() => action!.click());
+  const read = div.querySelector<HTMLElement>(
+    '[data-transcript-tool-call-id="id:2"]',
+  )!;
+  read.scrollIntoView = vi.fn();
+  frames.forEach((cb) => cb(0));
+  expect(read.contains(document.activeElement)).toBe(true);
 });

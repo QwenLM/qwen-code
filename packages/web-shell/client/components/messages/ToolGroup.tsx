@@ -1289,6 +1289,7 @@ function formatOutcomeSummary(
         { count: outcomes.failed - timedOut },
       ),
     );
+  if (timedOut) parts.push(t('toolGroup.issue.timeout', { count: timedOut }));
   if (outcomes.cancelled)
     parts.push(
       t('runningCommands.history.cancelled', { count: outcomes.cancelled }),
@@ -1673,6 +1674,8 @@ export const ToolLine = memo(function ToolLine({
     useState(false);
   const [expanded, setExpanded] = useState(
     () =>
+      // The first scroll must measure the revealed row with its details mounted.
+      !!revealSeq ||
       isForcedExpanded ||
       (!summaryOnly && shouldAutoExpand(tool) && !locksPendingEditApproval),
   );
@@ -2735,10 +2738,13 @@ export const ToolGroup = memo(function ToolGroup({
       import.meta.env.MODE !== 'transcript' &&
       transcriptRenderMode === 'interactive' &&
       !detailLoader &&
-      !showGroupContent &&
+      (!showGroupContent || outcomes?.failed) &&
       !opensToolDetails &&
       (!singleMcpSummary || streamingThought)
-        ? collectToolIssues(tools, compactShellHistory)
+        ? collectToolIssues(
+            tools,
+            outcomes?.separateShellFailures ?? compactShellHistory,
+          )
         : undefined;
     return (
       <div
@@ -2877,7 +2883,7 @@ export const ToolGroup = memo(function ToolGroup({
             reveal={locateTool}
           />
         )}
-        {issue && (
+        {!showGroupContent && issue && (
           <ToolIssue issue={issue} counted={!!outcomes} reveal={locateTool} />
         )}
         {(showGroupContent || hasMcpApp || hasWorkflow) && (

@@ -331,6 +331,43 @@ it('shows only failures until expanded and hides zero outcomes', () => {
   expect(outcomes()).toEqual(['1 failed']);
 });
 
+it('keeps a lone command timeout separate when expanding a mixed group', () => {
+  const div = mount(
+    <I18nProvider language="en">
+      <ToolGroup
+        tools={[
+          shell('a', 'test', {
+            rawOutput: { ...result, outcome: 'timed_out' },
+          }),
+          { callId: 'b', toolName: 'read_file', status: 'failed' },
+          {
+            callId: 'c',
+            toolName: 'read_file',
+            status: 'completed',
+            args: { path: 'ok' },
+          },
+        ]}
+      />
+    </I18nProvider>,
+  );
+  const header = div.querySelector('button')!;
+  expect(header.textContent).toContain('1 failed');
+  expect(div.textContent?.match(/1 timed out/g)).toHaveLength(1);
+  act(() => header.click());
+  expect(header.textContent).toContain('1 failed · 1 timed out');
+});
+
+it('prioritizes cancellation over a structured shell timeout', () => {
+  const history = projectShellHistory([
+    shell('a', 'test', {
+      wasCancelled: true,
+      rawOutput: { ...result, outcome: 'timed_out' },
+    }),
+  ]);
+  expect(history.timedOut).toBe(0);
+  expect(history.counts.cancelled).toBe(1);
+});
+
 it('owns shell timeouts without duplicating the group action', () => {
   const timedOut = { rawOutput: { ...result, outcome: 'timed_out' } };
   const div = mount(
@@ -347,6 +384,34 @@ it('owns shell timeouts without duplicating the group action', () => {
     div.querySelector('[aria-label*="first failed command"]')?.textContent,
   ).toBe('1 failed · 1 timed out');
   expect(div.textContent).not.toContain('Go to first issue');
+});
+
+it('keeps command and non-command timeouts in separate summaries', () => {
+  const div = mount(
+    <I18nProvider language="en">
+      <ToolGroup
+        tools={[
+          shell('a', 'test', {
+            rawOutput: { ...result, outcome: 'timed_out' },
+          }),
+          shell('b'),
+          {
+            callId: 'c',
+            toolName: 'read_file',
+            status: 'failed',
+            rawOutput: { outcome: 'timed_out' },
+          },
+          { callId: 'd', toolName: 'read_file', status: 'failed' },
+        ]}
+      />
+    </I18nProvider>,
+  );
+  const header = div.querySelector('button')!;
+  act(() => header.click());
+  expect(header.textContent).toContain('Non-shell: 1 failed · 1 timed out');
+  expect(
+    div.querySelector('[aria-label*="first failed command"]')?.textContent,
+  ).toBe('1 timed out');
 });
 
 it('pauses list follow before revealing the first failure', () => {
