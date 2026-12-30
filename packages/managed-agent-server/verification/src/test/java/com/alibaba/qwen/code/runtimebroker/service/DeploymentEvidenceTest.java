@@ -1008,6 +1008,15 @@ class DeploymentEvidenceTest {
 
     @Test
     void publicationInstallDiscardsChannelWhenExecutionBecameTerminal() {
+        runTerminalInstallDiscard(false);
+    }
+
+    @Test
+    void publicationInstallKeepsSettledRecordWhenDiscardFails() {
+        runTerminalInstallDiscard(true);
+    }
+
+    private void runTerminalInstallDiscard(boolean failDiscard) {
         stubAttestation();
         when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
         var source = source();
@@ -1045,7 +1054,10 @@ class DeploymentEvidenceTest {
             public CompletionStage<Void> discard(RuntimeLease lease, RuntimeBindingRecord binding,
                     ToolExecutionRecord execution, RuntimePublicationGrant grant) {
                 discarded.set(true);
-                return completedFuture(null);
+                return failDiscard
+                        ? failedFuture(new RuntimeBrokerException(503,
+                                "managed_runtime_unavailable", "Worker unavailable", true))
+                        : completedFuture(null);
             }
         };
         var verifier = new RuntimePublicationVerifier() {

@@ -477,8 +477,9 @@ final class RuntimeBrokerSupport {
         ToolExecutionRecord result = current == null ? record : current;
         if (RuntimeExecutionExternalShell.unusedChannel(current)
                 && channel instanceof String && shell != null) {
-            return shell.discard(context.lease(), context.binding(), record, grant)
-                    .thenApply(ignored -> result);
+            return safeStage(() -> shell.discard(
+                    context.lease(), context.binding(), record, grant))
+                    .handle((ignored, error) -> result);
         }
         return CompletableFuture.completedFuture(result);
     }
