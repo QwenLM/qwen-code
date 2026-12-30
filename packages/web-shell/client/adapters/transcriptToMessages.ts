@@ -12,6 +12,7 @@ import {
   splitInsightSegments,
   type ParsedInsight,
 } from '@qwen-code/qwen-code-core/utils/insight-segments.js';
+import { distinguishToolCalls } from './tool-occurrences.js';
 import { isAskUserQuestionToolName } from '../constants/toolNames.js';
 import {
   isTaskExecutionMode,
@@ -587,9 +588,18 @@ function mergeAssistantUsage(
 }
 
 export function transcriptBlocksToDaemonMessages(
-  blocks: readonly DaemonTranscriptBlock[],
+  originalBlocks: readonly DaemonTranscriptBlock[],
   options: TranscriptMessageOptions = {},
 ): DaemonMessage[] {
+  const blocks =
+    typeof __QWEN_HTML_EXPORT__ === 'undefined'
+      ? distinguishToolCalls(
+          originalBlocks,
+          (resolution) =>
+            !isApprovedPermissionResolution(resolution) &&
+            !isNeutralPermissionResolution(resolution),
+        )
+      : originalBlocks;
   const messages: DaemonMessage[] = [];
   const retainSourceIdentity = options.includeSourceIdentity === true;
   const safeToolProjection = options.safeToolProjection === true;
@@ -1307,8 +1317,17 @@ export function transcriptBlocksToDaemonMessages(
           toolBlock,
           safeToolProjection,
         );
+        const original = originalBlocks[i];
+        if (
+          typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+          original.kind === 'tool' &&
+          original.toolCallId !== projectedToolCall.callId
+        ) {
+          projectedToolCall.toolCallId = original.toolCallId;
+          projectedToolCall.generatedUiToolCallId = original.toolCallId;
+        }
         const backgroundAgentUpdate = backgroundAgentTaskUpdates.get(
-          projectedToolCall.callId,
+          projectedToolCall.toolCallId ?? projectedToolCall.callId,
         );
         const toolCall = projectTerminalBackgroundAgentTool(
           projectedToolCall,
@@ -1319,7 +1338,7 @@ export function transcriptBlocksToDaemonMessages(
         if (toolBlock.serverTimestamp !== undefined) {
           serverStartTimes.set(toolCall.callId, toolBlock.serverTimestamp);
         }
-        if (backgroundAgentUpdate) {
+        if (backgroundAgentUpdate && isSubAgentToolCall(toolCall)) {
           toolCall.backgroundResultPending =
             backgroundAgentUpdate.awaitingProcessing;
         }
@@ -1470,6 +1489,13 @@ export function transcriptBlocksToDaemonMessages(
           safeToolProjection,
         );
         if (!permissionToolCall) break;
+        const original = originalBlocks[i];
+        if (
+          typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+          original.kind === 'permission' &&
+          original.toolCallId !== permBlock.toolCallId
+        )
+          permissionToolCall.toolCallId = original.toolCallId;
         if (
           permBlock.serverTimestamp !== undefined &&
           !serverStartTimes.has(permissionToolCall.callId)

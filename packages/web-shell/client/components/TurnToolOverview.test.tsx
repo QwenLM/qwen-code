@@ -9,6 +9,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import type { ACPToolCall, Message } from '../adapters/types';
+import { projectTerminalBackgroundAgentTool } from '../adapters/toolClassification';
 import { I18nProvider } from '../i18n';
 import { applyTurnCollapse, groupParallelAgents } from './MessageList';
 import { TurnToolJump, TurnToolOverview } from './TurnToolOverview';
@@ -83,26 +84,43 @@ it('counts top-level loaded results and hands each occurrence to the current ses
   try {
     const child = { ...failure, parentToolCallId: 'local' };
     const calls = [
-      { ...ok, subTools: [child] },
+      { ...ok, rawOutput: { status: 'cancelled' } },
       child,
       failure,
+      projectTerminalBackgroundAgentTool(
+        {
+          ...ok,
+          toolName: 'agent',
+          toolCallId: 'background',
+          sourceRecordIds: ['agent-record'],
+          subTools: [child],
+        },
+        'cancelled',
+      ),
+      { ...failure, sourceRecordIds: ['later'] },
       { ...failure, wasCancelled: true, sourceRecordIds: ['three'] },
     ];
     render(calls);
     expect(host.childElementCount).toBe(0);
     render(calls, 'one');
     expect(host.textContent).toContain('Loaded window');
-    expect(host.textContent).toContain('3 tools');
+    expect(host.textContent).toContain('5 tools');
     expect(host.textContent).toContain('completed 1');
-    expect(host.textContent).toContain('1 failed');
-    expect(host.textContent).toContain('cancelled 1');
+    expect(host.textContent).toContain('2 failed');
+    expect(host.textContent).toContain('cancelled 2');
     const buttons = host.querySelectorAll('button');
     expect(buttons).toHaveLength(3);
     buttons.forEach((button) => button.click());
     expect(first.mock.calls).toEqual([
       [{ callId: 'producer', records: ['one'], requireRecords: true }],
       [{ callId: 'failed', records: ['two'], requireRecords: true }],
-      [{ callId: 'failed', records: ['three'], requireRecords: true }],
+      [
+        {
+          callId: 'background',
+          records: ['agent-record'],
+          requireRecords: true,
+        },
+      ],
     ]);
     render([ok, { ...failure, sourceRecordIds: undefined }], 'two', next);
     expect(host.querySelectorAll('button')).toHaveLength(1);

@@ -7135,7 +7135,11 @@ export const MessageList = memo(
         const item = visibleItems[itemIndex];
         if (!item) return null;
 
-        if (item.type === 'message' && item.message.role === 'tool_group') {
+        if (
+          import.meta.env.MODE !== 'transcript' &&
+          item.type === 'message' &&
+          item.message.role === 'tool_group'
+        ) {
           return (
             <ToolTurnContext.Provider
               value={visibleTurnIdByDisplayIndex[itemIndex]}

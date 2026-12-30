@@ -6,6 +6,7 @@
 
 import { createContext, useContext } from 'react';
 import type { ACPToolCall } from '../adapters/types';
+import { isSubAgentToolCall } from '../adapters/toolClassification';
 import { useI18n } from '../i18n';
 import type { ChatTarget } from '../trajectory/trajectory-links';
 import { Button } from './ui/button';
@@ -29,10 +30,22 @@ export function TurnToolOverview({ tools }: { tools: readonly ACPToolCall[] }) {
   )
     return null;
 
-  const cancelled = calls.filter((tool) => tool.wasCancelled);
-  const failed = calls.filter(
-    (tool) => !tool.wasCancelled && tool.status === 'failed',
-  );
+  const cancelled: ACPToolCall[] = [];
+  const failed: ACPToolCall[] = [];
+  for (const tool of calls) {
+    const raw = tool.rawOutput;
+    // Live background agents can finish as completed with a cancelled result.
+    if (
+      tool.wasCancelled ||
+      (raw &&
+        typeof raw === 'object' &&
+        'status' in raw &&
+        (raw.status === 'cancelled' || raw.status === 'canceled') &&
+        isSubAgentToolCall(tool))
+    ) {
+      cancelled.push(tool);
+    } else if (tool.status === 'failed') failed.push(tool);
+  }
   const completed = calls.length - failed.length - cancelled.length;
 
   const link = (tool: ACPToolCall, label: string) => {
@@ -45,7 +58,7 @@ export function TurnToolOverview({ tools }: { tools: readonly ACPToolCall[] }) {
         type="button"
         variant="link"
         size="xs"
-        className="h-auto min-h-7 max-w-full px-1 whitespace-normal underline"
+        className="h-auto min-h-7 max-w-full px-1 whitespace-normal underline pointer-coarse:min-h-11"
         aria-label={`${t('trajectory.link.open')}: ${label}`}
         onClick={() => open({ callId, records, requireRecords: true })}
       >
