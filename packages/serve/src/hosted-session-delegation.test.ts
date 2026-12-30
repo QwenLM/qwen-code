@@ -1,0 +1,571 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { Part } from '@google/genai';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  openManagedSession,
+  type ManagedSession,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
+import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
+import {
+  ManagedSessionStoreHttpError,
+  ManagedSessionStoreTransportError,
+} from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
+import { MANAGED_CHILD_LIMITS } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
+import type { SessionDelegationRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
+import { decodeDelegationLaunchEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-delegation-operations.js';
+import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
+import { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
+import { HostedChildAgentSession } from './hosted-child-agent-session.js';
+import {
+  applyHostedDelegationOperation,
+  hostedDelegationArgumentError,
+  type HostedDelegationDispatch,
+} from './hosted-session-delegation.js';
+
+const broker = vi.hoisted(() => ({
+  provisionerKind: undefined as string | undefined,
+  warm: vi.fn(),
+  acquire: vi.fn(),
+  release: vi.fn(),
+}));
+vi.mock('./hosted-workspace-broker.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./hosted-workspace-broker.js')>()),
+  HostedWorkspaceBroker: class {
+    readonly runtimeSessionId = 'prompt';
+    get provisionerKind() {
+      return broker.provisionerKind;
+    }
+    resolveCapabilities = async () => {};
+    warm = broker.warm;
+    acquire = broker.acquire;
+    release = broker.release;
+  },
+}));
+
+const TOOL = 'create_sub_session';
+const RUN = 'prompt:call-1';
+const TARGET = {
+  state: 'dispatched' as const,
+  targetSessionId: 'target-session',
+  targetTurnId: 'target-turn',
+};
+const REFUSED = {
+  state: 'refused' as const,
+  code: 'delegation_access_denied',
+  message: 'No access.',
+};
+const ARGS = { workspace: 'workspace-b', prompt: 'Look at <build>.' };
+
+let root: string;
+let session: ManagedSession;
+let children: HostedChildAgentSession;
+let sessionKey: { tenantId: string; workspaceId: string; sessionId: string };
+let consumed: string[];
+const dispatch = vi.fn<HostedDelegationDispatch>();
+
+function call(
+  args: Record<string, unknown> = ARGS,
+  callId = 'call-1',
+  name = TOOL,
+): ToolCallRequestInfo {
+  return {
+    name,
+    callId,
+    args,
+    isClientInitiated: false,
+    prompt_id: 'prompt',
+  };
+}
+
+function createTurn(
+  options: { depth?: number; offered?: boolean } = {},
+): HostedWorkspaceToolTurn {
+  return new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    createManagedHarnessHandle(session),
+    'prompt',
+    async (type, parts, model, identity) => {
+      const uuid = identity?.uuid ?? randomUUID();
+      await session.sink.write({
+        uuid,
+        parentUuid: null,
+        sessionId: sessionKey.sessionId,
+        timestamp: identity?.timestamp ?? new Date().toISOString(),
+        model,
+        type,
+        cwd: root,
+        version: 'test',
+        daemonPromptId: 'prompt',
+        message: { role: type === 'assistant' ? 'model' : 'user', parts },
+      });
+      return uuid;
+    },
+    () => true,
+    undefined,
+    { resources: session.resources, assertWritable: async () => undefined },
+    undefined,
+    {
+      profile: 'hosted-workspace-shell/1',
+      childAgents: {
+        funnel: children,
+        depth: options.depth ?? 0,
+        queueConsumption: (childRunId) => consumed.push(childRunId),
+        ...(options.offered === false ? {} : { delegate: dispatch }),
+      },
+    },
+  );
+}
+
+async function execute(
+  calls: ToolCallRequestInfo[] = [call()],
+  options: {
+    turn?: HostedWorkspaceToolTurn;
+    signal?: AbortSignal;
+  } = {},
+): Promise<string> {
+  const parts: Part[] = await (options.turn ?? createTurn()).execute(
+    calls,
+    calls.map((item) => ({
+      functionCall: { id: item.callId, name: item.name, args: item.args },
+    })),
+    'model',
+    options.signal ?? new AbortController().signal,
+  );
+  return parts
+    .map((part) => {
+      const response = part.functionResponse!.response!;
+      return String(response['error'] ?? response['output']);
+    })
+    .join('\n');
+}
+
+const offers = async (turn: HostedWorkspaceToolTurn): Promise<boolean> =>
+  (await turn.declarations(new AbortController().signal)).some(
+    (tool) => tool.name === TOOL,
+  );
+
+const record = (id = RUN): SessionDelegationRun | undefined =>
+  children.delegation(id);
+
+const operate = (kind: string, body: Record<string, unknown> = {}) =>
+  applyHostedDelegationOperation(children, RUN, kind, body);
+
+async function deliver(text: string): Promise<void> {
+  await children.settleCompleted(RUN, {
+    result: Buffer.from(text),
+    receipt: Buffer.from('{"outcome":"settled","turnId":"target-turn"}'),
+  });
+}
+
+beforeEach(async () => {
+  vi.resetAllMocks();
+  broker.provisionerKind = undefined;
+  for (const method of [broker.warm, broker.acquire, broker.release])
+    method.mockResolvedValue(undefined);
+  dispatch.mockResolvedValue(TARGET);
+  root = await mkdtemp(path.join(tmpdir(), 'hosted-delegation-'));
+  sessionKey = {
+    tenantId: 'tenant',
+    workspaceId: 'workspace-a',
+    sessionId: randomUUID(),
+  };
+  const resources = LocalManagedSessionResourceStore.create({
+    runtimeBaseDir: root,
+    sessionKey,
+  });
+  session = await openManagedSession({
+    runtimeBaseDir: root,
+    cwd: root,
+    transcriptPath: path.join(root, 'transcript.jsonl'),
+    sessionId: sessionKey.sessionId,
+    sessionKey,
+    version: 'test',
+    workerId: 'worker',
+    activationLeaseDurationMs: 60_000,
+    create: {
+      definitionRef: await resources.publish(
+        'managed-definition',
+        Buffer.from('{}'),
+      ),
+      rootSnapshotRef: await resources.publish(
+        'managed-root',
+        Buffer.from('{}'),
+      ),
+      createdBy: 'test',
+    },
+  });
+  children = new HostedChildAgentSession(
+    { authority: session.authority, resources: session.resources },
+    sessionKey,
+  );
+  await createManagedHarnessHandle(session).ensureCheckpoint();
+  consumed = [];
+});
+
+afterEach(async () => {
+  await session?.close();
+  await rm(root, { recursive: true, force: true });
+});
+
+describe('create_sub_session admission', () => {
+  it('offers the tool only while the control plane lets a root Session delegate', async () => {
+    expect(await offers(createTurn())).toBe(true);
+    expect(await offers(createTurn({ offered: false }))).toBe(false);
+    expect(await offers(createTurn({ depth: 1 }))).toBe(false);
+  });
+
+  it('names what is wrong with the arguments', () => {
+    for (const [args, message] of [
+      [{ prompt: 'x' }, 'requires the ID of the destination Workspace'],
+      [
+        { workspace: 'a\nb', prompt: 'x' },
+        'requires the ID of the destination',
+      ],
+      [{ workspace: 'w'.repeat(129), prompt: 'x' }, 'exceeds 128 characters'],
+      [{ workspace: 'workspace-a', prompt: 'x' }, 'use the agent tool'],
+      [{ workspace: 'workspace-b' }, 'requires a nonempty prompt'],
+      [{ workspace: 'workspace-b', prompt: ' ' }, 'requires a nonempty prompt'],
+      [{ ...ARGS, completion: 'later' }, 'must be "first-turn" or "sent"'],
+      [{ ...ARGS, name: '' }, 'name must be a nonempty string'],
+      [{ ...ARGS, model: 'other' }, 'unsupported argument "model"'],
+      [
+        {
+          ...ARGS,
+          prompt: '好'.repeat(MANAGED_CHILD_LIMITS.maxEnvelopeBytes / 3 + 1),
+        },
+        'byte_limit',
+      ],
+    ] as const)
+      expect(hostedDelegationArgumentError(args, 'workspace-a')).toContain(
+        message,
+      );
+  });
+
+  it('refuses the own Workspace without a record or a request', async () => {
+    expect(
+      await execute([call({ workspace: 'workspace-a', prompt: 'x' })]),
+    ).toContain('use the agent tool for work here');
+    expect(record()).toBeUndefined();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a prompt whose envelope only outgrows the limit once encoded', async () => {
+    expect(
+      await execute([
+        call({
+          ...ARGS,
+          prompt: '"'.repeat(MANAGED_CHILD_LIMITS.maxEnvelopeBytes - 10),
+        }),
+      ]),
+    ).toContain('byte_limit');
+    expect(record()).toBeUndefined();
+  });
+
+  it('shares the active limit of the scope with child launches', async () => {
+    const sent = { ...ARGS, completion: 'sent' };
+    const calls = Array.from(
+      { length: MANAGED_CHILD_LIMITS.maxActivePerScope },
+      (_, i) => call(sent, `call-${i + 1}`),
+    );
+    await execute(calls);
+    expect(children.launchCounts(sessionKey.sessionId)).toEqual({
+      activeInScope: MANAGED_CHILD_LIMITS.maxActivePerScope,
+      launchedInScope: MANAGED_CHILD_LIMITS.maxActivePerScope,
+    });
+    expect(await execute([call(sent, 'one-more')])).toMatch(
+      /refused this launch \(\w+\)/,
+    );
+    expect(record('prompt:one-more')).toBeUndefined();
+  });
+
+  it('refuses to wait beside a call that needs the External Workspace', async () => {
+    // Its missing argument leaves the whole batch unexecuted.
+    const read = call({}, 'reads', 'read_file');
+    const sent = call({ ...ARGS, completion: 'sent' }, 'sent');
+    const refusal = 'use completion "sent"';
+    broker.provisionerKind = 'external-workspace';
+    expect(await execute([call(), read])).toContain(refusal);
+    expect(await execute([sent, read])).not.toContain(refusal);
+    broker.provisionerKind = 'local-process';
+    expect(await execute([call(ARGS, 'local'), read])).not.toContain(refusal);
+    expect(dispatch).not.toHaveBeenCalled();
+    broker.provisionerKind = 'external-workspace';
+    dispatch.mockResolvedValue(REFUSED);
+    await execute([call(ARGS, 'alone')]);
+    expect(record('prompt:alone')?.stopReason).toBe('target_refused');
+  });
+});
+
+describe('create_sub_session with completion "sent"', () => {
+  const sent = [call({ ...ARGS, completion: 'sent', name: ' Build ' })];
+
+  it('commits the intent before it asks, then the target it was given', async () => {
+    dispatch.mockImplementation(async (childRunId) => {
+      expect(record(childRunId)?.run.execution).toBe('dispatch_started');
+      return TARGET;
+    });
+    const text = await execute(sent);
+    expect(text).toContain(
+      `Delegated Session target-session started in Workspace workspace-b as ${children.taskIdOf(RUN)}.`,
+    );
+    expect(text).toContain('produces no notification');
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(RUN);
+    expect(record()).toMatchObject({
+      kind: 'session_delegation',
+      completion: 'sent',
+      targetWorkspaceId: 'workspace-b',
+      targetSessionId: 'target-session',
+      targetTurnId: 'target-turn',
+      run: { state: 'running' },
+    });
+    expect(
+      decodeDelegationLaunchEnvelope(
+        await session.resources.read(record()!.inputRef),
+      ),
+    ).toEqual({
+      sourcePromptId: 'prompt',
+      targetWorkspaceId: 'workspace-b',
+      name: 'Build',
+      prompt: ARGS.prompt,
+    });
+  });
+
+  it('answers a refusal as an error and ends the record unstarted', async () => {
+    dispatch.mockResolvedValue(REFUSED);
+    expect(await execute(sent)).toBe(
+      'The delegation was refused (delegation_access_denied): No access. No Session was started.',
+    );
+    expect(record()).toMatchObject({
+      stopReason: 'target_refused',
+      targetSessionId: null,
+      run: { state: 'failed', execution: 'not_started_proven' },
+    });
+  });
+
+  it.each([
+    new ManagedSessionStoreTransportError('no answer'),
+    new ManagedSessionStoreHttpError(503, 'delegation_harness_unavailable', ''),
+  ])('leaves an unanswered start to the relay (%#)', async (cause) => {
+    dispatch.mockRejectedValue(cause);
+    const text = await execute(sent);
+    expect(text).toContain(
+      'its start is not confirmed yet; do not send it again',
+    );
+    expect(record()).toMatchObject({
+      targetSessionId: null,
+      run: { state: 'admitted', execution: 'dispatch_started' },
+    });
+  });
+
+  it('wakes the Session once with the result and names the Session that did it', async () => {
+    await execute(sent);
+    await deliver('Fixed <it>.');
+    await children.accept(RUN, { notification: { description: 'ignored' } });
+    await children.accept(RUN, { notification: { description: 'ignored' } });
+    const inputs = session.authority
+      .extensionRecordsInDomain('child_acceptance')
+      .map((entry) => entry.record);
+    expect(inputs).toHaveLength(1);
+    const accepted = session.authority
+      .readEvents({ afterSequence: 0, limit: 64 })
+      .filter((event) => event.kind === 'input.accepted')
+      .map((event) => event.payload as Record<string, unknown>);
+    expect(accepted.map((input) => input['source'])).toEqual([
+      'session_delegation',
+    ]);
+    const events = (
+      await session.resources.read(
+        accepted[0]!['contentRef'] as ManagedSessionDurableRef,
+      )
+    ).toString();
+    expect(events.match(/<task-notification>/g)).toHaveLength(1);
+    expect(events).toContain('<session-id>target-session</session-id>');
+    expect(events).toContain('Build');
+    expect(events).toContain('Fixed &lt;it&gt;.');
+  });
+});
+
+describe('create_sub_session that waits for the first Turn', () => {
+  it('returns the accepted result and queues its consumption', async () => {
+    dispatch.mockImplementation(async () => {
+      setTimeout(async () => {
+        await deliver('All green.');
+        await children.accept(RUN);
+      }, 5);
+      return TARGET;
+    });
+    expect(await execute()).toBe('All green.');
+    expect(record()).toMatchObject({
+      completion: 'tool',
+      run: { state: 'settled', delivery: { state: 'accepted' } },
+    });
+    expect(consumed).toEqual([RUN]);
+  });
+
+  it('says why a refused delegation never started', async () => {
+    dispatch.mockResolvedValue({
+      state: 'cancelled',
+      code: 'stop_requested',
+      message: 'Stopped.',
+    });
+    expect(await execute()).toBe(
+      'The delegation was stopped before it started; no Session was started.',
+    );
+    expect(record()).toMatchObject({
+      stopReason: 'stop_requested',
+      run: { state: 'cancelled' },
+    });
+  });
+
+  it('names the open Session when the delegated Turn fails', async () => {
+    dispatch.mockImplementation(async () => {
+      setTimeout(
+        () =>
+          void operate('fail', {
+            stopReason: 'target_failed',
+            reason: null,
+            started: true,
+          }),
+        5,
+      );
+      return TARGET;
+    });
+    expect(await execute()).toBe(
+      'Delegated Session run failed (target_failed). Session target-session stays open in Workspace workspace-b.',
+    );
+  });
+
+  it('asks the work to stop when its Turn is cancelled', async () => {
+    const abort = new AbortController();
+    dispatch.mockImplementation(async () => {
+      setTimeout(() => abort.abort(), 5);
+      return TARGET;
+    });
+    expect(await execute([call()], { signal: abort.signal })).toContain(
+      'that work was asked to stop',
+    );
+    expect(record()).toMatchObject({
+      stopRequested: true,
+      run: { state: 'running' },
+    });
+  });
+
+  it('records nothing for a Turn that was already cancelled', async () => {
+    const abort = new AbortController();
+    abort.abort();
+    await execute([call()], { signal: abort.signal }).catch(() => undefined);
+    expect(record()).toBeUndefined();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('asks again for the same target after the owner that asked died', async () => {
+    let asked!: () => void;
+    const first = new Promise<void>((resolve) => (asked = resolve));
+    dispatch.mockImplementationOnce(() => {
+      asked();
+      return new Promise(() => undefined);
+    });
+    void execute();
+    await first;
+    expect(record()?.run.execution).toBe('dispatch_started');
+    await deliverAfterAttach();
+    await createTurn().resumeAgentWaitRuns(
+      [
+        {
+          childRunId: RUN,
+          functionCallId: 'call-1',
+          toolName: TOOL,
+          modelMessageId: 'message',
+          consumed: false,
+        },
+      ],
+      'model',
+      new AbortController().signal,
+    );
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(dispatch.mock.calls.every(([id]) => id === RUN)).toBe(true);
+    expect(record()).toMatchObject({
+      targetSessionId: 'target-session',
+      run: { state: 'settled' },
+    });
+  });
+
+  async function deliverAfterAttach(): Promise<void> {
+    dispatch.mockImplementation(async () => {
+      setTimeout(async () => {
+        await deliver('Done.');
+        await children.accept(RUN);
+      }, 5);
+      return TARGET;
+    });
+  }
+});
+
+describe('relay operations on a delegation', () => {
+  beforeEach(async () => {
+    dispatch.mockRejectedValue(new ManagedSessionStoreTransportError('lost'));
+    await execute([call({ ...ARGS, completion: 'sent' })]);
+  });
+
+  it('attaches the target once and refuses another one', async () => {
+    const body = { targetSessionId: 'target-session', targetTurnId: 'turn' };
+    expect(await operate('dispatch_started')).toBe('done');
+    expect(await operate('attach', body)).toBe('done');
+    const before = record();
+    expect(await operate('attach', body)).toBe('done');
+    expect(await operate('dispatch_started')).toBe('done');
+    expect(record()).toEqual(before);
+    await expect(
+      operate('attach', { ...body, targetSessionId: 'other' }),
+    ).rejects.toThrow('already moved on differently');
+  });
+
+  it('ends one that has no target, once and the same way', async () => {
+    const end = { stopReason: 'target_refused', reason: null, started: false };
+    expect(await operate('fail', end)).toBe('done');
+    expect(await operate('fail', end)).toBe('done');
+    expect(await operate('cancel')).toBe('done');
+    expect(record()).toMatchObject({
+      stopReason: 'target_refused',
+      stopRequested: false,
+      run: { state: 'failed' },
+    });
+    await expect(operate('close_scope', { started: false })).rejects.toThrow(
+      'already moved on differently',
+    );
+  });
+
+  it('stops one whose Session closes and keeps the shared operations shared', async () => {
+    expect(await operate('cancel')).toBe('done');
+    expect(record()?.stopRequested).toBe(true);
+    expect(await operate('close_scope', { started: false })).toBe('done');
+    expect(record()?.run.state).toBe('cancelled');
+    for (const kind of ['commit_result', 'accept', 'mark_accepted'])
+      expect(await operate(kind)).toBe('shared');
+  });
+
+  it('answers a malformed operation without a change', async () => {
+    const before = record();
+    for (const [kind, body] of [
+      ['attach', { targetSessionId: 'only-one' }],
+      ['fail', { stopReason: 'other', reason: null, started: true }],
+      ['fail', { stopReason: 'target_failed', reason: null }],
+      ['close_scope', {}],
+      ['recovery_blocked', {}],
+    ] as const)
+      expect(await operate(kind, body)).toBe('invalid');
+    expect(record()).toEqual(before);
+  });
+});

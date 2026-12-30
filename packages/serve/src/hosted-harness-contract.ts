@@ -165,6 +165,8 @@ export function createHostedHarnessContract(
       // Turn's events when its submission asks for it.
       'event-ingest/1',
       'web-fetch/1',
+      // A create or load may let the Session delegate to another Workspace.
+      'cross-workspace-delegation/1',
       HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
       HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
     ]),

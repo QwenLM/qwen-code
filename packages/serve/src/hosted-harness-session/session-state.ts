@@ -224,6 +224,11 @@ export interface HostedSession {
    * describes the host and counts only beside it.
    */
   childSnapshots?: boolean;
+  /**
+   * #22906: the control plane lets this Session delegate work to another
+   * Workspace. Every create or load restates it and nothing persists it.
+   */
+  crossWorkspaceDelegation?: boolean;
   /** Depth of this Session in its child tree; absent or 0 is the root. */
   childDepth?: number;
   /** Tool-arm results answered by a turn; flushed at that turn's settle. */

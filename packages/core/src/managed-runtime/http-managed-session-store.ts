@@ -142,6 +142,7 @@ import {
   digest,
   nullableDigest,
   nullableString,
+  parseDelegationAnswer,
   parseRestoreHead,
   parseWriterGrant,
   readBoundedBody,
@@ -152,6 +153,7 @@ import {
   safeCounter,
   sha256,
   string,
+  type ManagedDelegationAnswer,
   type RestoreHead,
   type WriterGrant,
 } from './http-managed-session-store-wire.js';
@@ -444,6 +446,7 @@ export interface HttpManagedSessionStores {
     automationId: string,
     idempotencyKey: string,
   ): Promise<ManagedAutomationResult>;
+  delegationsDispatch(childRunId: string): Promise<ManagedDelegationAnswer>;
   claimUserMessages(
     promptId: string,
     initialOnly?: boolean,
@@ -510,16 +513,19 @@ export interface ManagedAutomationPage {
   readonly nextCursor: string | null;
 }
 
-async function readAutomationJson(response: Response): Promise<unknown> {
+async function readRouteJson(
+  response: Response,
+  subject = 'automation',
+): Promise<unknown> {
   try {
     return (await response.json()) as unknown;
   } catch (error) {
     if (error instanceof TypeError || error instanceof DOMException)
       throw new ManagedSessionStoreTransportError(
-        'Managed automation response failed.',
+        `Managed ${subject} response failed.`,
       );
     if (error instanceof SyntaxError)
-      throw corrupt('Managed automation response is invalid JSON.');
+      throw corrupt(`Managed ${subject} response is invalid JSON.`);
     throw error;
   }
 }
@@ -665,6 +671,7 @@ export function createHttpManagedSessionStores(
     automationsList: (cursor, limit) => client.automationsList(cursor, limit),
     automationsRetire: (automationId, idempotencyKey) =>
       client.automationsRetire(automationId, idempotencyKey),
+    delegationsDispatch: (childRunId) => client.delegationsDispatch(childRunId),
     claimUserMessages: (promptId, initialOnly) =>
       client.claimUserMessages(promptId, initialOnly),
   };
@@ -1622,7 +1629,7 @@ class ManagedSessionStoreHttpClient {
           { 'Idempotency-Key': idempotencyKey },
         );
         return parseAutomationResult(
-          await readAutomationJson(response),
+          await readRouteJson(response),
           'POST /automations:create',
         );
       },
@@ -1653,7 +1660,7 @@ class ManagedSessionStoreHttpClient {
           timeoutMs,
         );
         return parseAutomationPage(
-          await readAutomationJson(response),
+          await readRouteJson(response),
           'POST /automations:list',
         );
       },
@@ -1685,11 +1692,31 @@ class ManagedSessionStoreHttpClient {
           { 'Idempotency-Key': idempotencyKey },
         );
         return parseAutomationResult(
-          await readAutomationJson(response),
+          await readRouteJson(response),
           'POST /automations:retire',
         );
       },
     );
+  }
+
+  /** #22906: the ledger row decides once, so a lost answer is asked again. */
+  async delegationsDispatch(
+    childRunId: string,
+  ): Promise<ManagedDelegationAnswer> {
+    await this.assertWritable();
+    const route = '/delegations:dispatch';
+    return this.withRetry(true, 'POST', route, async (timeoutMs) => {
+      const { workspaceId } = this.sessionKey;
+      const { writerGeneration } = this.grant!;
+      const body = {
+        workspaceId,
+        writerId: this.writerId,
+        writerGeneration,
+        childRunId,
+      };
+      const response = await this.request(route, 'POST', body, timeoutMs);
+      return parseDelegationAnswer(await readRouteJson(response, 'delegation'));
+    });
   }
 
   async modelConfig(

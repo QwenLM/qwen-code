@@ -219,6 +219,7 @@ const state = vi.hoisted(() => ({
   memory: vi.fn(),
   authorizeLifecycle: vi.fn(async () => undefined),
   authorizeOrdinary: vi.fn(async (_kind?: 'legacy-close') => undefined),
+  delegationsDispatch: vi.fn(),
   /** What the Store answers for a Turn the Harness started, by input. */
   shellEnvironments: new Map<string, Record<string, string | null>>(),
   approvalSelections: new Map<
@@ -456,6 +457,7 @@ vi.mock(
         modelConfig: state.modelConfig,
         memory: state.memory,
         authorizeOrdinary: state.authorizeOrdinary,
+        delegationsDispatch: state.delegationsDispatch,
         authorizeLifecycle: state.authorizeLifecycle,
         approvalSelection: async () => {
           state.approvalQueries.push(options.sessionKey.sessionId);
@@ -1221,6 +1223,7 @@ async function setupHostedTextSession() {
   state.authorizeLifecycle.mockReset();
   state.authorizeLifecycle.mockResolvedValue(undefined);
   state.setLifecycleAuthority.mockReset();
+  state.delegationsDispatch.mockReset();
   state.authorizeOrdinary.mockReset();
   state.authorizeOrdinary.mockResolvedValue(undefined);
   state.model.mockReset();

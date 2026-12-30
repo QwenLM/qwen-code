@@ -283,6 +283,40 @@ export function corrupt(message: string): ManagedSessionRecordError {
   return new ManagedSessionRecordError(`Managed Session Store: ${message}`);
 }
 
+/** What became of a dispatched delegation; asking again answers the same. */
+export type ManagedDelegationAnswer =
+  | {
+      readonly state: 'dispatched';
+      readonly targetSessionId: string;
+      readonly targetTurnId: string;
+    }
+  | {
+      readonly state: 'refused' | 'cancelled';
+      readonly code: string;
+      readonly message: string;
+    };
+
+export function parseDelegationAnswer(value: unknown): ManagedDelegationAnswer {
+  const record = asRecord(value, 'delegation answer');
+  const { state, targetSessionId, targetTurnId, code, message } = record;
+  if (
+    state === 'dispatched' &&
+    typeof targetSessionId === 'string' &&
+    typeof targetTurnId === 'string'
+  )
+    return { state, targetSessionId, targetTurnId };
+  if (
+    (state === 'refused' || state === 'cancelled') &&
+    typeof code === 'string'
+  )
+    return {
+      state,
+      code,
+      message: typeof message === 'string' ? message : code,
+    };
+  throw corrupt('invalid delegation answer.');
+}
+
 export class ManagedSessionStoreHttpError extends ManagedSessionRecordError {
   constructor(
     readonly status: number,
