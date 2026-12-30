@@ -642,6 +642,66 @@ class ManagedGitHubPrPreviewCacheRotationTest {
     }
 
     @Test
+    void lateRegisteredStaleCleanupReReadPreservesPublishedPostRotationPreview() throws Exception {
+        var scope1 = new PreviewScope("rev-1", GIT_A, "1:hash1");
+        var scope2 = new PreviewScope("rev-1", GIT_A, "2:hash2");
+        var old = new WorkspaceToken("tok-1", "1:hash1");
+        var fresh = new WorkspaceToken("tok-2", "2:hash2");
+        currentScope.set(scope2);
+        var storeToken = new AtomicReference<>(old);
+        var snapshotTaken = new CountDownLatch(1);
+        var seedPublished = new CountDownLatch(1);
+        var released = new AtomicBoolean();
+        var postFetchToken = new AtomicReference<WorkspaceToken>();
+        var reads = new AtomicInteger();
+        when(credentials.workspaceToken(any(), any())).thenAnswer(call -> {
+            if (reads.incrementAndGet() == 1) {
+                snapshotTaken.countDown();
+                released.set(seedPublished.await(5, TimeUnit.SECONDS));
+                return old;
+            }
+            return storeToken.get();
+        });
+        doAnswer(call -> {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> req = call.getArgument(4);
+            if ("previewChecks".equals(req.get("operation"))) {
+                return checksResult(scope2, "repo-1", "owner/repo", "PUBLIC");
+            }
+            if ("stale".equals(call.getArgument(1))) {
+                Supplier<WorkspaceToken> source = call.getArgument(5);
+                source.get();
+                postFetchToken.set(source.get());
+                throw new PreviewScopeChangedException(scope1, false);
+            }
+            return summaryResult(scope2, "repo-1", "owner/repo", "PUBLIC", "PostRotation");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Map<String, Object>> stale = pool.submit(() -> service.read(
+                    "t", "stale", negotiated("ws", ".", "tab-stale", "refresh"), false));
+            assertThat(snapshotTaken.await(5, TimeUnit.SECONDS)).isTrue();
+            storeToken.set(fresh);
+            Map<String, Object> seeded = service.read(
+                    "t", "seed", negotiated("ws", ".", "tab-seed", "refresh"), false);
+            assertThat(seeded).containsEntry("fromCache", false);
+            // Seeding request released its ticket, clearing currentCredentials while its handle and entry survive.
+            assertThat(service.epochBucketCount()).isZero();
+            seedPublished.countDown();
+            assertUnavailable(failureOf(stale));
+            assertThat(released).isTrue();
+            assertThat(postFetchToken).hasValue(fresh);
+
+            assertThat(service.cacheSize()).isOne();
+            assertThat(service.activeHandles()).isOne();
+            Map<String, Object> checks = service.read("t", "seed",
+                    detail("ws", ".", "tab-seed", seeded.get("previewId")), true);
+            assertThat(checks).containsEntry("kind", "previewChecks");
+            assertThat(service.epochBucketCount()).isZero();
+        }
+    }
+
+    @Test
     void lateScopeChangeRevokesTheOriginalSummaryBehindASharedCacheHit() throws Exception {
         when(credentials.workspaceToken(any(), any())).thenReturn(new WorkspaceToken("tok-1", "1:hash1"));
         service.read("t", "actorA", negotiated("ws", ".", "seed", "prefer"), false);
