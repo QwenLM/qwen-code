@@ -135,6 +135,7 @@ function makeClient(name: string, config: MCPServerConfig, pooled = false) {
     } as unknown as WorkspaceContext,
     false,
     undefined,
+    undefined,
     pooled,
   );
 }
