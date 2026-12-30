@@ -109,10 +109,8 @@ const jobs = [
   ].map((name) => ['sdk-java', name]),
   ['sdk-java-flyway-open-prs', 'recheck'],
   ['sdk-java-contract-open-prs', 'recheck'],
-  ...['issue-autofix', 'build-cli', 'review-address'].map((name) => [
-    'qwen-autofix',
-    name,
-  ]),
+  ...['build-cli', 'review-address'].map((name) => ['qwen-autofix', name]),
+  ...['assess', 'develop'].map((name) => ['qwen-autofix-issue', name]),
   ...['classify', 'act'].map((name) => ['qwen-ci-flaky-rerun', name]),
   // The managed lanes joined the persistent fleet with the trusted-PR
   // routing split (#17279). The fleet reuses workspaces between jobs, so
