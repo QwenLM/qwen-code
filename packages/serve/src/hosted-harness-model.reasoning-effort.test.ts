@@ -398,12 +398,22 @@ describe('Hosted Harness reasoning effort provider wire mapping', () => {
   });
 
   it.each([
-    ['inherits the parent model', undefined],
-    ['names the parent model', 'parent-model'],
-    ['names another model', 'agent-model'],
+    ['inherits the parent model', undefined, {}],
+    ['names the parent model', 'parent-model', {}],
+    ['names another model', 'agent-model', {}],
+    [
+      'names the parent model with a catalog window',
+      'parent-model',
+      { contextWindowSize: 64_000 },
+    ],
+    [
+      'names another model with a catalog window',
+      'agent-model',
+      { contextWindowSize: 64_000 },
+    ],
   ])(
     'runs a public child that %s after a parent Turn with an effort',
-    async (_case, agentModel) => {
+    async (_case, agentModel, catalogWindow) => {
       vi.stubEnv('TEST_CATALOG_API_KEY', 'synthetic-catalog-key');
       writeFileSync(
         path.join(qwenHome, 'settings.json'),
@@ -447,6 +457,7 @@ describe('Hosted Harness reasoning effort provider wire mapping', () => {
           modelId: 'parent-model',
           revision: 1,
           reasoningEffort: 'high',
+          ...catalogWindow,
         },
         toolTurn: {
           declarations: async () => [{ name: 'agent' }],
@@ -463,10 +474,16 @@ describe('Hosted Harness reasoning effort provider wire mapping', () => {
       });
       const { modelId, route } = (await child)!;
       expect(modelId).toBe(agentModel ?? 'parent-model');
-      expect(Boolean(route.origin)).toBe(agentModel !== undefined);
+      expect(Boolean(route.origin)).toBe(agentModel === 'agent-model');
 
       await run({
-        modelSelection: { modelId, revision: 1, reasoningEffort: 'high' },
+        modelSelection: {
+          modelId,
+          revision: 1,
+          reasoningEffort: 'high',
+          // The server copies the window only to a child on the same model.
+          ...(route.origin ? {} : catalogWindow),
+        },
         publicChildModelRoute: route,
       });
       expect(

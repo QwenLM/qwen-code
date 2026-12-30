@@ -197,7 +197,8 @@ public final class WorkspaceGitClone {
             checkRoot(root, identity);
             String expectedHead;
             try {
-                expectedHead = runner.run(root, reservation.url(), this::progress, () -> !"running".equals(current().state()));
+                expectedHead = runner.run(root, reservation.url(), this::progress, () -> !store.enabled()
+                        || !canCreate.test(claim.tenant(), claim.actor()) || !"running".equals(current().state()));
             } catch (RuntimeException failed) {
                 ledger.settle(current(), true);
                 return;

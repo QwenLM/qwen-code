@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { GatewayError } from './errors.js';
 import type { SqliteGatewayStore } from './store.js';
 import type { AuthenticatedWorkerNode } from './types.js';
@@ -84,7 +85,7 @@ function parseReport(body: Record<string, unknown>, now: number) {
     !integer(r.slots) ||
     r.slots > 64 ||
     typeof repo !== 'string' ||
-    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repo) ||
+    !/^(?!\.{1,2}\/)[\w.-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/.test(repo) ||
     typeof poolId !== 'string' ||
     !/^[a-zA-Z0-9][\w.-]{0,39}$/.test(poolId) ||
     !Array.isArray(labels) ||
@@ -292,6 +293,7 @@ interface Snapshot {
   revision: string;
   policy: string;
   expiresAt: number;
+  expiresAtMono: number;
 }
 
 function poolKey({ repo, poolId }: Snapshot['report']['runner']) {
@@ -313,6 +315,7 @@ export class RunnerFleet {
   constructor(
     private readonly store: SqliteGatewayStore,
     private readonly now: () => number,
+    private readonly monotonic: () => number = () => performance.now(),
   ) {}
 
   #clock() {
@@ -327,18 +330,28 @@ export class RunnerFleet {
 
   sweep() {
     const now = this.#clock();
+    const mono = this.monotonic();
     for (const [id, report] of this.#reports) {
-      if (report.expiresAt <= now) this.#reports.delete(id);
+      if (report.expiresAt <= now || report.expiresAtMono <= mono)
+        this.#reports.delete(id);
     }
   }
 
-  #current(node: AuthenticatedWorkerNode, now = this.#clock()) {
+  #current(
+    node: AuthenticatedWorkerNode,
+    now = this.#clock(),
+    mono = this.monotonic(),
+  ) {
     const current = this.#reports.get(key(node));
-    return current && current.expiresAt > now ? current : undefined;
+    return current && current.expiresAt > now && current.expiresAtMono > mono
+      ? current
+      : undefined;
   }
 
   report(node: AuthenticatedWorkerNode, body: Record<string, unknown>) {
-    const report = parseReport(body, this.now());
+    const now = this.#clock();
+    const mono = this.monotonic();
+    const report = parseReport(body, now);
     const { repo, poolId, labels } = report.runner;
     const policy = JSON.stringify([
       node.actorId,
@@ -347,8 +360,7 @@ export class RunnerFleet {
       [...labels].sort(),
       report.resources.slots,
     ]);
-    const now = this.#clock();
-    const previous = this.#current(node, now);
+    const previous = this.#current(node, now, mono);
     const revision =
       previous?.policy === policy ? previous.revision : randomUUID();
     const grant = this.store.runnerGrant(node.tenantId, node.nodeId);
@@ -370,16 +382,23 @@ export class RunnerFleet {
       revision,
       policy,
       expiresAt: now + 30_000,
+      expiresAtMono: mono + 30_000,
     });
     return { enabled: grant === policy };
   }
 
   describe(node: AuthenticatedWorkerNode) {
     const now = this.#clock();
-    const current = this.#current(node, now);
+    const mono = this.monotonic();
+    const current = this.#current(node, now, mono);
     const enabled = !!this.store.runnerGrant(node.tenantId, node.nodeId);
     if (!current) return enabled ? { enabled } : undefined;
-    const remainingMs = Math.min(30_000, current.expiresAt - now);
+    const remainingMs = Math.max(
+      1,
+      Math.floor(
+        Math.min(30_000, current.expiresAt - now, current.expiresAtMono - mono),
+      ),
+    );
     const age = 30_000 - remainingMs;
     for (const runner of current.report.resources.busyRunners ?? []) {
       if (runner.job && Math.min(runner.validMs, runner.job.validMs) <= age)
