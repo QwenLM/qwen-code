@@ -53,6 +53,8 @@ describe('getWaitReason', () => {
     'sleep 6 [timeout: 9000ms]',
     'Bash: `sleep 6` [in /tmp] [timeout: 9000ms]',
     'Shell: `Sleep 6 # private`',
+    'Shell: ` sleep 6 # private `',
+    'Shell : ` sleep 6 ` [in /tmp] [timeout: 9000ms]',
   ])('rejects missing descriptions and command echoes: %j', (description) => {
     expect(
       getWaitReason({ ...wait, args: { command, description } }),
@@ -62,6 +64,7 @@ describe('getWaitReason', () => {
   it.each([
     'Briefly sleep 30s for DNS propagation',
     'sleep 30 seconds before retrying',
+    'sleep 30 [let CI finish]',
     'Use `sleep 30` to let the deployment settle',
   ])('keeps prose that mentions the command: %s', (description) => {
     const args = {

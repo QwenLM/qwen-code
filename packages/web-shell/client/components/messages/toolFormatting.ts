@@ -765,14 +765,20 @@ export function getWaitReason(tool: ACPToolCall): string | undefined {
   const core = command.split(' #', 1)[0];
   const candidate = description
     .replaceAll('`', '')
+    .replace(/ +/g, ' ')
     .trim()
+    .toLowerCase()
     .replace(
-      /^(?:shell(?: command)?|bash|run_shell_command|execute_command)(?:: ?| )/i,
+      /^(?:shell(?: command)?|bash|run_shell_command|execute_command)(?: ?: ?| )/,
       '',
     );
-  if (!candidate.toLowerCase().startsWith(core)) return description;
+  if (!candidate.startsWith(core)) return description;
   const suffix = candidate.slice(core.length);
-  return /^(?: \[[^\]]*\])*(?: #.*)?$/.test(suffix) ? undefined : description;
+  return /^(?: \[in .+\])?(?: \[(?:background|timeout: \d+ms)\])?(?: #.*)?$/.test(
+    suffix,
+  )
+    ? undefined
+    : description;
 }
 
 /**
