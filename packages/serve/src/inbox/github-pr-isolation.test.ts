@@ -15,9 +15,9 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { it, expect } from 'vitest';
+import { it, expect, vi, onTestFinished } from 'vitest';
 import {
-  diffPrCommits,
+  diffPatch,
   dockerPrIsolation,
   fetchPrCommits,
   materializePrHead,
@@ -52,7 +52,7 @@ it.skipIf(process.platform === 'win32')(
       git('config', 'diff.noprefix', 'true');
       git('config', 'diff.srcPrefix', 'x/');
       git('config', 'diff.dstPrefix', 'y/');
-      const patch = await diffPrCommits(
+      const patch = await diffPatch(
         root,
         base,
         head,
@@ -244,5 +244,204 @@ it.skipIf(process.platform === 'win32')(
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'materializes only diff-touched blobs and writes a tree listing',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-sparse-'));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync(
+          'git',
+          [
+            '-c',
+            'user.name=test',
+            '-c',
+            'user.email=test@example.invalid',
+            ...args,
+          ],
+          { cwd: root, encoding: 'utf8' },
+        ).trim();
+      git('init', '--template=', '-q', '-b', 'main');
+      await mkdir(join(root, '.qwen'));
+      await writeFile(join(root, '.qwen/settings.json'), '{}');
+      await writeFile(join(root, 'unchanged'), 'keep');
+      await writeFile(join(root, 'changed'), 'old');
+      git('add', '-f', '.qwen', 'unchanged', 'changed');
+      git('commit', '--no-gpg-sign', '-qm', 'base');
+      const base = git('rev-parse', 'HEAD');
+      git('switch', '-qc', 'topic');
+      await writeFile(join(root, 'changed'), 'new');
+      await writeFile(join(root, 'added'), 'added');
+      await writeFile(join(root, '.qwen/settings.json'), '{"secret":true}');
+      git('add', '-f', 'changed', 'added', '.qwen/settings.json');
+      git('commit', '--no-gpg-sign', '-qm', 'change');
+      const head = git('rev-parse', 'HEAD');
+      git('update-ref', 'refs/heads/main', base);
+      git('update-ref', 'refs/pull/42/head', head);
+      const bare = join(root, 'objects.git');
+      await mkdir(bare);
+      const signal = new AbortController().signal;
+      await fetchPrCommits(bare, `file://${root}`, 42, head, signal, {
+        baseRefName: 'main',
+        baseRefOid: base,
+      });
+      const snapshot = join(root, 'snapshot');
+      await mkdir(snapshot);
+      const manifest = join(root, 'tree.txt');
+      await materializePrHead(
+        bare,
+        head,
+        snapshot,
+        signal,
+        [Buffer.from('changed'), Buffer.from('added')],
+        manifest,
+      );
+      expect(await readFile(join(snapshot, 'changed'), 'utf8')).toBe('new');
+      expect(await readFile(join(snapshot, 'added'), 'utf8')).toBe('added');
+      await expect(readFile(join(snapshot, 'unchanged'))).rejects.toMatchObject(
+        { code: 'ENOENT' },
+      );
+      await expect(
+        readFile(join(snapshot, '.qwen/settings.json')),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+      const listing = await readFile(manifest, 'utf8');
+      expect(listing).toContain('changed\n');
+      expect(listing).toContain('added\n');
+      expect(listing).toContain('unchanged\n');
+      expect(listing).not.toContain('.qwen');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'preserves non-UTF-8 paths when decoding the tree listing per record',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-raw-path-'));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync(
+          'git',
+          [
+            '-c',
+            'user.name=test',
+            '-c',
+            'user.email=test@example.invalid',
+            ...args,
+          ],
+          { cwd: root, encoding: 'utf8' },
+        ).trim();
+      git('init', '--template=', '-q');
+      const rawName = Buffer.concat([
+        Buffer.from(root.endsWith('/') ? root : `${root}/`),
+        Buffer.from([0x62, 0x61, 0x64, 0xff]),
+      ]);
+      await writeFile(rawName, 'raw');
+      await writeFile(join(root, 'ok'), 'ok');
+      git('add', '-f', '--', '.');
+      git('commit', '--no-gpg-sign', '-qm', 'raw');
+      const head = git('rev-parse', 'HEAD');
+      const snapshot = join(root, 'snapshot');
+      await mkdir(snapshot);
+      const signal = new AbortController().signal;
+      await materializePrHead(root, head, snapshot, signal);
+      expect(await readFile(join(snapshot, 'ok'), 'utf8')).toBe('ok');
+      expect(
+        await readFile(
+          Buffer.concat([
+            Buffer.from(snapshot.endsWith('/') ? snapshot : `${snapshot}/`),
+            Buffer.from([0x62, 0x61, 0x64, 0xff]),
+          ]),
+          'utf8',
+        ),
+      ).toBe('raw');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'rejects a diff over 4 MiB with a named error',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-large-diff-'));
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    });
+    vi.stubEnv('HOME', root);
+    vi.stubEnv('GIT_ALLOW_PROTOCOL', 'file');
+    const repository = 'example.invalid/team/repo';
+    await writeFile(
+      join(root, '.gitconfig'),
+      `[url "file://${root}"]\n insteadOf = https://${repository}.git\n`,
+    );
+    const git = (...args: string[]) =>
+      execFileSync(
+        'git',
+        [
+          '-c',
+          'user.name=test',
+          '-c',
+          'user.email=test@example.invalid',
+          ...args,
+        ],
+        { cwd: root, encoding: 'utf8' },
+      ).trim();
+    git('init', '--template=', '-q', '-b', 'main');
+    await writeFile(join(root, 'a'), 'old\n');
+    git('add', 'a');
+    git('commit', '-q', '-m', 'base');
+    const baseRefOid = git('rev-parse', 'HEAD');
+    git('switch', '-qc', 'change');
+    await writeFile(join(root, 'a'), 'x'.repeat(4 * 1024 * 1024 + 100));
+    git('add', 'a');
+    git('commit', '-q', '-m', 'large');
+    const headSha = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/pull/42/head', headSha);
+    const isolation = dockerPrIsolation({
+      image: '',
+      bundleDir: '',
+      usageDir: join(root, 'usage'),
+      maxRequests: 1,
+      maxTokens: 10,
+      flashCatalog: new Map([
+        [
+          'flash(openai)',
+          {
+            model: 'flash',
+            upstream: new URL('https://example.invalid/v1'),
+            apiKey: 'fixture',
+          },
+        ],
+      ]),
+      budgetError: (code) => new Error(code),
+      readRevision: async () => ({
+        state: 'open',
+        headSha,
+        baseRefName: 'main',
+        baseRefOid,
+      }),
+      verifyAction: async () => {},
+    });
+    await expect(
+      isolation.prepareIsolation(
+        { workspaceCwd: '/work' },
+        {
+          repository,
+          headSha,
+          prNumber: 42,
+          action: 'review',
+          modelServiceId: 'flash(openai)',
+          sessionId: 'test',
+          publish: false,
+        },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/PR diff too large: \d+ over 4 MiB/);
   },
 );

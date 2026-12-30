@@ -8,7 +8,7 @@
 
 ## 执行
 
-通过 `gh pr view` 固定开放 PR 的 head 和目标（`baseRefName`、`baseRefOid`）。按 32/128/512/2048 的深度将两个引用原子抓取到临时裸仓，每轮核对两端提交。要求唯一 merge-base，且其自身和祖先之外不得存在浅历史边界，否则拒绝。以该 `baseSha` 到 `headSha` 生成有大小限制的差异。按这两个端点和改动行校验报告，写入前复核开放状态、head 和目标，私有回执同时记录两个目标字段和 `patchSha256`。仅展开普通文件，排除项目配置。`github-pr-docker.ts` 在非 root、禁用网络、使用临时家目录的容器中只读挂载快照、差异、CLI 和 Unix 套接字。只开放 `read_file`、`grep_search` 和 `glob`，输出上限为 4096 tokens，关闭后续建议。仅宿主持有上游凭证。
+通过 `gh pr view` 固定开放 PR 的 head 和目标（`baseRefName`、`baseRefOid`）。按 32/128/512/2048 的深度将两个引用原子抓取到临时裸仓，每轮核对两端提交。要求唯一 merge-base，且其自身和祖先之外不得存在浅历史边界，否则拒绝。以该 `baseSha` 到 `headSha` 生成上限 4 MiB 的差异。按这两个端点和改动行校验报告，写入前复核开放状态、head 和目标，私有回执同时记录两个目标字段和 `patchSha256`（对写入 `review.diff` 的同一份补丁计算）。仅针对差异涉及的路径批量展开普通文件，并将树清单写入 `/trusted/tree.txt`，排除项目配置。`github-pr-docker.ts` 在非 root、禁用网络、使用临时家目录的容器中只读挂载快照、受信目录（差异和树清单）、CLI 和短路径 Unix 套接字。只开放 `read_file`、`grep_search` 和 `glob`，输出上限为 4096 tokens，关闭后续建议。仅宿主持有上游凭证。
 
 ## 验收
 
