@@ -106,6 +106,7 @@ describe('ChatCompressionService token accounting across count scales', () => {
 
     expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
     expect(result.info.newTokenCount).toBe(50);
+    expect(result.info).not.toHaveProperty('summaryExceedsSummarizedHistory');
   });
 
   it('does not let a larger provider count wipe out the summary', async () => {
@@ -156,5 +157,26 @@ describe('ChatCompressionService token accounting across count scales', () => {
       CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
     );
     expect(result.newHistory).toBeNull();
+    expect(result.info.summaryExceedsSummarizedHistory).toBe(true);
+  });
+
+  it('counts the restored blocks as added cost when judging the summary', async () => {
+    // Summarized history 500 by the provider's count and the summary 480: the
+    // smaller on its own. A transcript hint restores some twenty tokens more,
+    // and with them the summary is not smaller than what it replaced.
+    mockGenerate(SNAPSHOT, usage(1_500, 480));
+    const withTranscript = {
+      getExistingTranscriptPath: async () =>
+        '/tmp/test-workspace/chats/p.jsonl',
+    };
+
+    const bare = await arrange(msgs(2), 300)();
+    const hinted = await arrange(msgs(2), 300)(withTranscript);
+
+    expect(bare.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(hinted.info.compressionStatus).toBe(
+      CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
+    );
+    expect(hinted.info.summaryExceedsSummarizedHistory).toBe(true);
   });
 });

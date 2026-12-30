@@ -2304,6 +2304,14 @@ export class ChatCompressionService {
           newTokenCount,
           compressionStatus:
             CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
+          // The two counts do not show this rejection: newTokenCount is then
+          // a local estimate below the original count. Say it outright for
+          // a caller that settles the outcome from the counts.
+          ...(!opts.repetitiveToolCalls &&
+            !coldToolCallsFolded &&
+            countsOnDifferentScales && {
+              summaryExceedsSummarizedHistory: true,
+            }),
         },
       };
     } else {

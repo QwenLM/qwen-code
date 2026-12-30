@@ -581,6 +581,15 @@ export interface ChatCompressionInfo {
    * Derived via `toRetryDiagnostics` so raw provider bodies never reach UIs.
    */
   apiErrorDetail?: string;
+  /**
+   * Set when a compaction was rejected because its summary was not smaller
+   * than the history it replaced, judged on the provider's own numbers. The
+   * original count and the provider's count were then not on one scale, so
+   * `newTokenCount` is a local estimate that says nothing beside
+   * `originalTokenCount`. The history is left unchanged, as for any other
+   * inflated-count rejection.
+   */
+  summaryExceedsSummarizedHistory?: boolean;
 }
 
 export type ServerLlmChatCompressedEvent = {
