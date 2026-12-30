@@ -294,6 +294,7 @@ class CloneEgressLeaseTest {
         now++;
         lease.renew(new Proof(BASE, 2, now, 10));
         failing.set(false);
+        lease.renew(new Proof(BASE, 3, now, 10));
         assertThat(allowed(lease)).isFalse();
     }
 
@@ -302,13 +303,15 @@ class CloneEgressLeaseTest {
         var lease = new CloneEgressLease(BASE, settings, () -> now);
         lease.renew(new Proof(BASE, 1, now, 10));
         assertThat(lease.githubOnly("t", "a", "v", SOCKET, "9:9")).isFalse();
+        now++;
+        lease.renew(new Proof(BASE, 2, now, 10));
         assertThat(allowed(lease)).isFalse();
     }
 
     @Test
     void defaultConstructorUsesTheMonotonicClock() {
         var lease = new CloneEgressLease(BASE, settings);
-        lease.renew(new Proof(BASE, 1, System.nanoTime(), TimeUnit.SECONDS.toNanos(1)));
+        lease.renew(new Proof(BASE, 1, System.nanoTime(), TimeUnit.SECONDS.toNanos(30)));
         assertThat(allowed(lease)).isTrue();
     }
 }
