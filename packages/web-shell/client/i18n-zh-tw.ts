@@ -803,6 +803,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.skill': '檢視技能',
   'toolName.enter_plan_mode': '進入計劃模式',
   'toolName.exit_plan_mode': '確認執行計劃',
+  'plan.result.started': (v) =>
+    `已在[子工作階段 ${v?.id}](${v?.href}) 中開始執行。目前的工作階段仍處於計畫模式。`,
+  'plan.result.unconfirmed': (v) =>
+    `無法確認子工作階段是否已啟動（${v?.reason}）。目前的工作階段仍處於計畫模式。再次請求核准前，請先檢查是否已有子工作階段正在執行。`,
   'toolName.web_fetch': '網路搜尋',
   'toolName.webfetch': '網路搜尋',
   'toolName.fetch': '網路搜尋',
