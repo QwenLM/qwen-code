@@ -25,6 +25,7 @@ import type {
   ShellPostPromoteSettleInfo,
 } from './shellExecutionService.js';
 import {
+  FORCE_STOP_SHELL,
   getShellAbortReasonKind,
   ShellExecutionService,
 } from './shellExecutionService.js';
@@ -3068,6 +3069,17 @@ describe('ShellExecutionService child_process fallback', () => {
           );
         }
       });
+    });
+
+    it('kills the process group directly at a forced stop', async () => {
+      const { result } = await simulateExecution('sleep 10', (_cp, ac) => {
+        ac.abort(FORCE_STOP_SHELL);
+        finish(null, 'SIGKILL');
+      });
+
+      expect(result.aborted).toBe(true);
+      expect(mockProcessKill).toHaveBeenCalledWith(...groupKill('SIGKILL'));
+      expect(mockProcessKill).not.toHaveBeenCalledWith(...groupKill('SIGTERM'));
     });
 
     // Cancel on win32 and check the aborted flag. performCancelKill's taskkill

@@ -338,7 +338,7 @@ test('rejects malformed repository and pool identifiers', async (t) => {
     );
 });
 
-test('mixed UUID and legacy container labels fail closed as disagreeing', async (t) => {
+test('mixed UUID and foreign container labels fail closed as disagreeing', async (t) => {
   const f = await managerFixture(t);
   const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
   f.addOrphanContainer({
@@ -347,7 +347,7 @@ test('mixed UUID and legacy container labels fail closed as disagreeing', async 
   });
   f.addOrphanContainer({
     ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-deadbeef',
+    'qwen.instance': 'ecs-qwen-other-1-deadbeef',
   });
   f.setRunner({ id: 77, name: 'ecs-qwen-trial-01-deadbeef' });
   await assert.rejects(

@@ -513,6 +513,9 @@ shows the configured ID. In fleet mode the manager uses a stable
 and pool ID for GitHub registrations, Docker labels and logs. This keeps
 orphan cleanup scoped to the pairing. Stop the old manager before re-pairing.
 Fleet records the repository and derived name in `stateDir/fleet-pool.json`.
+It keeps retired pool IDs there while their diagnostics remain in `logDir`.
+Current and retired pools from that state directory share the seven-day,
+100 MiB retention limit. Other pools sharing `logDir` are excluded.
 On the same host, keep that directory, Docker daemon and access to the old
 repository so a replacement can retire crash leftovers before taking over.
 If upgrading from a version without this file, finish cleanup under the old

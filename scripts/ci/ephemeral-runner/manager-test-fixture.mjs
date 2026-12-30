@@ -174,7 +174,10 @@ export async function managerFixture(t) {
       const id = options.env?.DOCKER_HOST?.startsWith('ssh://')
         ? containerId.toString(16).padStart(64, '0')
         : `container-${containerId}`;
-      containers.set(id, { labels: labelsFromArgs(args) });
+      containers.set(id, {
+        labels: labelsFromArgs(args),
+        network: args[args.indexOf('--network') + 1],
+      });
       return id;
     }
     if (args[0] === 'logs') {
@@ -214,6 +217,8 @@ export async function managerFixture(t) {
       return id;
     },
     networkIds: () => [...networks.keys()],
+    containerNetworkSlot: (id) =>
+      networks.get(containers.get(id)?.network)?.labels['qwen.slot'],
     setFailRemove: (v) => {
       failRemove = v;
     },

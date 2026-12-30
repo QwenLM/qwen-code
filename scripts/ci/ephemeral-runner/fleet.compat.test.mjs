@@ -429,7 +429,7 @@ test('pre-aborted fleet runs only startup cleanup and sends no reports', async (
 test('re-pairing prunes logs of the recorded predecessor pool', async (t) => {
   const f = await managerFixture(t);
   const oldPool = `fleet-${'a'.repeat(32)}`;
-  const oldLog = join(f.config.logDir, `qwen-${oldPool}-old.log`);
+  const oldLog = join(f.config.logDir, `qwen-${oldPool}-1-orphan-pred.log`);
   await writeFile(oldLog, 'old');
   const old = new Date(Date.now() - 30 * 86400000);
   await utimes(oldLog, old, old);

@@ -49,11 +49,15 @@ async function expectNotLive(pid: number) {
 }
 describe('managed command admission', () => {
   it('does not drain a removed unit after a launcher spawn error has settled', async () => {
-    const child = childProcess.spawn(process.execPath, ['--eval', ''], {
-      cwd: path.join(cwd, 'missing'),
+    const { spawn } =
+      await vi.importActual<typeof childProcess>('node:child_process');
+    const closed = new Promise<void>((resolve) => {
+      vi.mocked(childProcess.spawn).mockImplementationOnce(() =>
+        spawn(process.execPath, ['--eval', ''], {
+          cwd: path.join(cwd, 'missing'),
+        }).once('close', resolve),
+      );
     });
-    const closed = new Promise<void>((resolve) => child.once('close', resolve));
-    vi.mocked(childProcess.spawn).mockReturnValueOnce(child);
     const waitForEmpty = vi.fn(async () => false);
     const terminate = vi.fn(async () => undefined);
     const remove = vi.fn();

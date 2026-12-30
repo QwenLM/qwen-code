@@ -129,7 +129,7 @@ test('blocked orphan sweep keeps labelled networks as retry anchors', async (t) 
   const f = await managerFixture(t);
   f.addOrphanContainer({
     ...labels,
-    'qwen.instance': 'ecs-qwen-trial-1-deadbeef',
+    'qwen.instance': 'ecs-qwen-other-1-deadbeef',
   });
   const network = f.addForeignNetwork(labels);
   f.setRunner(runner);
