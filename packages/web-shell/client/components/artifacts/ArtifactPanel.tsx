@@ -152,8 +152,6 @@ import {
   MAX_WORKSPACE_FILE_BLOB_BYTES,
   normalizeArtifactMimeType,
   readWorkspaceFileAsBlob,
-  loadArtifactPreviewBody,
-  wrapArtifactPreview,
 } from './artifactUtils';
 import {
   displayPath,
@@ -175,7 +173,7 @@ import {
   type WebShellSessionArtifact,
 } from './session-artifact-contract';
 import { ArtifactIcon } from './ArtifactIcon';
-import { HtmlArtifactPreviewWorkbench } from './HtmlArtifactPreviewWorkbench';
+import { HtmlArtifactPreviewSurface } from './HtmlArtifactPreviewSurface';
 import {
   useWorkspaceFileDownload,
   WorkspaceFileDownloadFrame,
@@ -5348,16 +5346,9 @@ function HtmlArtifactPreview({
           workspaceActions={workspaceActions}
         >
           {() => (
-            <HtmlArtifactPreviewWorkbench
+            <HtmlArtifactPreviewSurface
               content={content}
               workspacePath={workspacePath}
-              renderPreview={(revision) => (
-                <RenderedHtmlPreview
-                  key={revision}
-                  content={content}
-                  workspacePath={workspacePath}
-                />
-              )}
               showRefreshControl={showWorkbenchRefreshControl}
               showSourceControl={showWorkbenchSourceControl}
               renderSource={(source) => (
@@ -5374,55 +5365,6 @@ function HtmlArtifactPreview({
       )}
       {error && <div className={styles.previewError}>{error}</div>}
     </div>
-  );
-}
-
-function RenderedHtmlPreview({
-  content,
-  workspacePath,
-}: {
-  content: string;
-  workspacePath: string;
-}) {
-  const { t } = useI18n();
-  const title = t('artifact.previewTitle', { path: workspacePath });
-  const [previewBody, setPreviewBody] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    setPreviewBody(null);
-    setError(null);
-    void loadArtifactPreviewBody(content, controller.signal).then(
-      (body) => {
-        if (!controller.signal.aborted) setPreviewBody(body);
-      },
-      (loadError: unknown) => {
-        if (!controller.signal.aborted) setError(extractErrorDetail(loadError));
-      },
-    );
-    return () => controller.abort();
-  }, [content]);
-  const document = useMemo(
-    () =>
-      previewBody === null ? null : wrapArtifactPreview(previewBody, title),
-    [previewBody, title],
-  );
-  if (error)
-    return (
-      <div className={styles.previewError}>
-        {t('artifact.previewFailed', { message: error })}
-      </div>
-    );
-  if (document === null)
-    return <div className={styles.empty}>{t('attachment.loadingPreview')}</div>;
-  return (
-    <iframe
-      className={styles.htmlPreview}
-      referrerPolicy="no-referrer"
-      sandbox="allow-scripts"
-      srcDoc={document}
-      title={title}
-    />
   );
 }
 
