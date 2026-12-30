@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -105,5 +107,18 @@ describe('PersonalWorkerWorkspaceBadge load', () => {
     );
     expect(badge.querySelector('svg.lucide-hourglass')).not.toBeNull();
     expect(badge.textContent).not.toContain('Занят');
+  });
+
+  it('lets inline status host text grow into leftover badge space', () => {
+    const cssPath = [
+      'client/components/managed/compute-nodes/PersonalWorkerWorkspaceBadge.module.css',
+      'components/managed/compute-nodes/PersonalWorkerWorkspaceBadge.module.css',
+    ]
+      .map((relative) => resolve(process.cwd(), relative))
+      .find((candidate) => existsSync(candidate));
+    expect(cssPath).toBeTruthy();
+    const badgeCss = readFileSync(cssPath!, 'utf8');
+    expect(badgeCss).toMatch(/\.inlineStatusHost\s*\{\s*flex:\s*1 1 0px;/);
+    expect(badgeCss).not.toMatch(/\.inlineStatusHost\s*\{[^}]*flex-grow:\s*0/);
   });
 });

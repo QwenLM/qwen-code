@@ -206,6 +206,10 @@ export function usePersonalWorkerCatalogController({
             setWorkspaces(wsResult.workspaces);
             workspacesFailedRef.current = false;
             setWorkspacesFailed(false);
+          } else if (!controller.signal.aborted) {
+            setWorkspaces([]);
+            workspacesFailedRef.current = false;
+            setWorkspacesFailed(false);
           }
         } catch {
           // Supplemental metadata lookup; retry on background polls while nodes stay available.
@@ -221,6 +225,8 @@ export function usePersonalWorkerCatalogController({
           setSupported(false);
           setNodes([]);
           setWorkspaces([]);
+          workspacesFailedRef.current = false;
+          setWorkspacesFailed(false);
           return;
         }
         // Preserve identity and limits for retries, but don't display stale occupancy.
