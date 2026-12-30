@@ -12,6 +12,7 @@ import {
   clipToWidth,
   getCachedStringWidth,
   sanitizeTerminalLine,
+  sanitizeTerminalText,
   toCodePoints,
 } from './terminal-text.js';
 
@@ -56,6 +57,20 @@ describe('terminal-text', () => {
 
     it('still strips ANSI sequences and the remaining control bytes', () => {
       expect(sanitizeTerminalLine('\u001b[31mred\u001b[0m\x07')).toBe('red');
+    });
+  });
+
+  describe('terminal text sanitization', () => {
+    it('strips ALM and every shared bidi control from text and rows', () => {
+      const marks = [
+        0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066,
+        0x2067, 0x2068, 0x2069,
+      ];
+      for (const mark of marks) {
+        const char = String.fromCharCode(mark);
+        expect(sanitizeTerminalText(`left${char}right`)).toBe('leftright');
+        expect(sanitizeTerminalLine(`left${char}right`)).toBe('leftright');
+      }
     });
   });
 

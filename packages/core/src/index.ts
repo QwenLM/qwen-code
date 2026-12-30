@@ -568,6 +568,7 @@ export * from './services/session-followup-sidecar.js';
 export {
   stripTerminalControlSequences,
   stripDisplayControlChars,
+  stripBidiControls,
   truncateNotificationLabel,
   TERMINAL_OSC_REGEX,
   TERMINAL_CSI_REGEX,
