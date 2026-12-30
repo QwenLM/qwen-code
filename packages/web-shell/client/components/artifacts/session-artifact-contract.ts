@@ -156,6 +156,21 @@ export function isArtifactContentReadBlocked(
   return false;
 }
 
+export function isSafeRelativeWorkspacePath(value: string): boolean {
+  if (
+    !value ||
+    value.startsWith('/') ||
+    value.endsWith('/') ||
+    value.includes('\\') ||
+    /^[A-Za-z]:/.test(value)
+  ) {
+    return false;
+  }
+  return !value
+    .split('/')
+    .some((segment) => segment === '' || segment === '.' || segment === '..');
+}
+
 export interface DeliverableDetailField {
   key: 'turn' | 'revision' | 'content';
   label: string;

@@ -7,10 +7,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellCustomizationProvider } from '../../customization';
-import type { WebShellSessionArtifact } from './session-artifact-contract';
+import type {
+  WebShellLinkedSourceArtifact,
+  WebShellSessionArtifact,
+} from './session-artifact-contract';
 import { ArtifactSourceProvider } from './artifact-source-context';
 import {
   buildLinkedSourcesByArtifactId,
+  resolveArtifactTabLinkedSource,
   syncPaneArtifactTabs,
   updatePaneArtifactSnapshots,
 } from './artifact-source-map';
@@ -546,6 +550,27 @@ describe('TurnOutputs linked HTML source + saved preview card', () => {
     anchorClick.mockRestore();
   });
 
+  it('keeps missing linked source downloads disabled even with a host provider downloader', () => {
+    const providerDownload = vi.fn(async () => {});
+    const container = renderOutputs(
+      [
+        makeLinkedCard('missing', {
+          ...sourceHtmlArtifact,
+          canReadContent: true,
+        }),
+      ],
+      { onDownloadArtifact: providerDownload },
+    );
+    const download = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Download',
+    );
+    expect(download).toBeDefined();
+    expect(download?.disabled).toBe(true);
+    act(() => download?.click());
+    expect(providerDownload).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Source file missing');
+  });
+
   it('requires an explicit current-source download for a same-size edit after listing', async () => {
     mockWorkspaceHtmlDownload('<!doctype html><h1>Edited</h1>');
     const click = vi
@@ -722,5 +747,48 @@ describe('TurnOutputs linked HTML source + saved preview card', () => {
     expect(map.get('snap-unlinked')).toBeUndefined();
     expect(map.has('snap-list-only')).toBe(true);
     expect(map.get('snap-list-only')).toBeUndefined();
+  });
+
+  it('prefers live session-map linkedSource for active-session tabs and keeps the tab projection otherwise', () => {
+    const tabSource = makeLinkedCard(
+      'current',
+      sourceHtmlArtifact,
+    ).linkedSource!;
+    const live: WebShellLinkedSourceArtifact = {
+      ...tabSource,
+      workspacePath: 'reports/live.html',
+      state: 'changed',
+    };
+    const map = new Map<string, WebShellLinkedSourceArtifact | undefined>([
+      ['snap-report', live],
+      ['snap-cleared', undefined],
+    ]);
+    const tab = {
+      artifactId: 'snap-report',
+      sourceSessionId: 'session-1',
+      linkedSource: tabSource,
+    };
+    expect(resolveArtifactTabLinkedSource(tab, 'session-1', map)).toBe(live);
+    expect(
+      resolveArtifactTabLinkedSource(
+        { ...tab, artifactId: 'snap-cleared' },
+        'session-1',
+        map,
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveArtifactTabLinkedSource(
+        { ...tab, sourceSessionId: 'session-2' },
+        'session-1',
+        map,
+      ),
+    ).toBe(tabSource);
+    expect(
+      resolveArtifactTabLinkedSource(
+        { ...tab, artifactId: 'snap-absent' },
+        'session-1',
+        map,
+      ),
+    ).toBe(tabSource);
   });
 });

@@ -7,6 +7,7 @@ import { useSourceObservation } from './artifact-source-context';
 import type { ArtifactWorkspaceActions } from './artifact-workspace-target.js';
 import {
   isArtifactContentReadBlocked,
+  isSafeRelativeWorkspacePath,
   type WebShellSessionArtifact,
 } from './session-artifact-contract';
 import {
@@ -33,21 +34,6 @@ function canDownloadWorkspaceArtifact(
     (artifact.status === 'available' || artifact.status === 'changed') &&
     Boolean(artifact.workspacePath)
   );
-}
-
-export function isSafeRelativeWorkspacePath(value: string): boolean {
-  if (
-    !value ||
-    value.startsWith('/') ||
-    value.endsWith('/') ||
-    value.includes('\\') ||
-    /^[A-Za-z]:/.test(value)
-  ) {
-    return false;
-  }
-  return !value
-    .split('/')
-    .some((segment) => segment === '' || segment === '.' || segment === '..');
 }
 
 export function canDownloadLinkedWorkspaceSource(

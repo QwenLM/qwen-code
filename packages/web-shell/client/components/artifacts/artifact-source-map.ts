@@ -12,6 +12,28 @@ import type {
   WebShellLinkedSourceArtifact,
 } from './session-artifact-contract';
 
+export interface ArtifactTabLinkedSourceInput {
+  artifactId: string;
+  sourceSessionId?: string;
+  linkedSource?: WebShellLinkedSourceArtifact;
+}
+
+export function resolveArtifactTabLinkedSource(
+  tab: ArtifactTabLinkedSourceInput,
+  currentSessionId: string | undefined,
+  linkedSourcesByArtifactId:
+    | ReadonlyMap<string, WebShellLinkedSourceArtifact | undefined>
+    | undefined,
+): WebShellLinkedSourceArtifact | undefined {
+  if (
+    (!tab.sourceSessionId || tab.sourceSessionId === currentSessionId) &&
+    linkedSourcesByArtifactId?.has(tab.artifactId)
+  ) {
+    return linkedSourcesByArtifactId.get(tab.artifactId);
+  }
+  return tab.linkedSource;
+}
+
 export function buildLinkedSourcesByArtifactId(
   artifacts: readonly WebShellSessionArtifact[],
   artifactsByTurn: ReadonlyMap<string, readonly WebShellSessionArtifact[]>,

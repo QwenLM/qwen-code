@@ -813,6 +813,58 @@ describe('SavedWebPreview', () => {
     );
   });
 
+  it('ignores stale source failures after switching snapshots', async () => {
+    readContent.mockResolvedValue('<h1>Saved one</h1>');
+    let rejectStat!: (reason?: unknown) => void;
+    const workspaceActions = {
+      readFileBytes: vi.fn(),
+      stat: vi.fn(
+        () =>
+          new Promise<{
+            type: 'file';
+            sizeBytes: number;
+            modifiedMs: number;
+          }>((_, reject) => {
+            rejectStat = reject;
+          }),
+      ),
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root.render(sourceView('current', workspaceActions)));
+    const preview = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('View current source'),
+    );
+    act(() => preview?.click());
+
+    readContent.mockResolvedValue('<h1>Saved two</h1>');
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <SavedWebPreview
+            artifact={artifact('source-two')}
+            sourceSessionId="original-session"
+            linkedSource={{
+              ...linkedSource('current'),
+              workspacePath: 'reports/two.html',
+            }}
+            workspaceActions={workspaceActions}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => {
+      rejectStat(new Error('stale source failure'));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(container.querySelector('iframe')?.srcdoc).toContain('Saved two');
+    expect(container.textContent).not.toContain('stale source failure');
+    expect(
+      container.querySelector('[data-source-state="current"]'),
+    ).not.toBeNull();
+  });
+
   it('localizes linked source strip copy across all six supported languages', async () => {
     readContent.mockResolvedValue('<h1>Saved</h1>');
     const workspaceActions = {

@@ -103,6 +103,7 @@ import {
 } from './artifact-composer';
 import { ArtifactPanelHeaderLeading } from './ArtifactPanelHeaderLeading';
 import { ArtifactDetailTab } from './ArtifactDetailTab';
+import { resolveArtifactTabLinkedSource } from './artifact-source-map';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -1894,13 +1895,11 @@ export function ArtifactPanel({
                 <ArtifactDetail
                   artifact={artifact}
                   {...props}
-                  linkedSource={
-                    (!activeTab.sourceSessionId ||
-                      activeTab.sourceSessionId === currentSessionId) &&
-                    linkedSourcesByArtifactId?.has(activeTab.artifactId)
-                      ? linkedSourcesByArtifactId.get(activeTab.artifactId)
-                      : activeTab.linkedSource
-                  }
+                  linkedSource={resolveArtifactTabLinkedSource(
+                    activeTab,
+                    currentSessionId,
+                    linkedSourcesByArtifactId,
+                  )}
                 />
               )}
             />
