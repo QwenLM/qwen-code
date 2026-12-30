@@ -592,6 +592,7 @@ export interface RunNonInteractiveOptions {
   captureMonitorRegistrations?: boolean;
   /** The prompt's own run follows, which takes over the background shells. */
   promptFollows?: boolean;
+  oneShotShells?: OneShotShells;
   sessionTurn?: true;
   onResultEmitted?: () => void;
   /** Stop memory waiting at the session EOF deadline without cancelling a turn. */
@@ -753,6 +754,7 @@ export async function runNonInteractive(
     ): Promise<void> => {
       try {
         await settleBeforeTerminalOutput();
+        closeShellOutput(!result.isError);
         // Fire the callback only after a successful emit. The continue caller
         // (session.ts) uses it to mark the result as delivered and swallow any
         // later error; if emitResult itself throws, the flag must stay unset so
@@ -1090,6 +1092,7 @@ export async function runNonInteractive(
       }
       flushQueuedNotificationsToSdk(localQueue);
       finalizeOneShotTasks();
+      closeShellOutput(false);
       const metrics = uiTelemetryService.getMetrics();
       try {
         adapter.emitResult({
@@ -1243,13 +1246,58 @@ export async function runNonInteractive(
     };
     let captureMonitorTurnsInLocalQueue = true;
     let oneShotMonitorsFinalized = false;
-    const shells =
-      isOneShot && !options.promptFollows
-        ? new OneShotShells(config.getBackgroundShellRegistry())
-        : undefined;
-    const finalizeOneShotTasks = () => {
+    let shells = isOneShot
+      ? (options.oneShotShells ??
+        new OneShotShells(config.getBackgroundShellRegistry()))
+      : undefined;
+    const listenToShells = () =>
+      shells?.listen(
+        (shell) => {
+          adapter.emitSystemMessage('task_started', {
+            task_id: shell.shellId,
+            tool_use_id: shell.toolUseId,
+            description: shell.description,
+          });
+        },
+        (shellNotice) => {
+          const { displayText, modelText, meta } = shellNotice;
+          localQueue.push({
+            displayText,
+            modelText,
+            sendMessageType: SendMessageType.Notification,
+            todoWorkChainId: meta.todoWorkChainId,
+            shellNotice,
+            sdkNotification: {
+              task_id: meta.shellId,
+              tool_use_id: meta.toolUseId,
+              status: meta.status,
+            },
+          });
+        },
+      );
+    const closeShellOutput = (canHandOff: boolean) => {
+      if (!shells || (canHandOff && options.promptFollows)) return;
+      listenToShells();
+      shells.stopAll();
+      flushQueuedNotificationsToSdk(localQueue);
+      shells.close();
+      shells = undefined;
+    };
+    const emitLocalResult = (message: string, isError: boolean) =>
+      emitNonInteractiveFinalMessage({
+        message,
+        isError,
+        adapter,
+        config,
+        startTimeMs: startTime,
+        beforeEmit: async () => {
+          await settleBeforeTerminalOutput();
+          closeShellOutput(!isError);
+        },
+      });
+    const finalizeOneShotTasks = (leaveShellsForPrompt = false) => {
       // Each time, as work that is still ending can start another command.
-      shells?.stopAll();
+      if (!leaveShellsForPrompt) shells?.stopAll();
       flushQueuedNotificationsToSdk(localQueue);
       if (
         options.captureMonitorNotifications === false ||
@@ -1526,14 +1574,7 @@ export async function runNonInteractive(
           hasContinuation: recoveryPlan.continuation !== undefined,
         });
         if (!recoveryPlan.continuation) {
-          await emitNonInteractiveFinalMessage({
-            message: 'No interrupted turn to continue.',
-            isError: false,
-            adapter,
-            config,
-            startTimeMs: startTime,
-            beforeEmit: settleBeforeTerminalOutput,
-          });
+          await emitLocalResult('No interrupted turn to continue.', false);
           return 0;
         }
 
@@ -1665,14 +1706,7 @@ export async function runNonInteractive(
                 slashCommandResult.operation.kind,
               );
               if (!shouldRunGoalWorker) {
-                await emitNonInteractiveFinalMessage({
-                  message,
-                  isError: false,
-                  adapter,
-                  config,
-                  startTimeMs: startTime,
-                  beforeEmit: settleBeforeTerminalOutput,
-                });
+                await emitLocalResult(message, false);
                 return 0;
               }
 
@@ -1713,14 +1747,10 @@ export async function runNonInteractive(
                 break;
               }
               // systemMessage already emitted above
-              await emitNonInteractiveFinalMessage({
-                message: slashCommandResult.content,
-                isError: slashCommandResult.messageType === 'error',
-                adapter,
-                config,
-                startTimeMs: startTime,
-                beforeEmit: settleBeforeTerminalOutput,
-              });
+              await emitLocalResult(
+                slashCommandResult.content,
+                slashCommandResult.messageType === 'error',
+              );
               return slashCommandResult.messageType === 'error' ? 1 : 0;
             }
             case 'stream_messages':
@@ -1728,14 +1758,7 @@ export async function runNonInteractive(
                 'Stream messages mode is not supported in non-interactive CLI',
               );
             case 'unsupported': {
-              await emitNonInteractiveFinalMessage({
-                message: slashCommandResult.reason,
-                isError: true,
-                adapter,
-                config,
-                startTimeMs: startTime,
-                beforeEmit: settleBeforeTerminalOutput,
-              });
+              await emitLocalResult(slashCommandResult.reason, true);
               return 1;
             }
             case 'no_command':
@@ -1770,14 +1793,7 @@ export async function runNonInteractive(
               throw error;
             }
             if ('drop' in submitted) {
-              await emitNonInteractiveFinalMessage({
-                message: submitted.drop,
-                isError: true,
-                adapter,
-                config,
-                startTimeMs: startTime,
-                beforeEmit: settleBeforeTerminalOutput,
-              });
+              await emitLocalResult(submitted.drop, true);
               return 1;
             }
             if (submitted.text !== heard) {
@@ -2124,30 +2140,7 @@ export async function runNonInteractive(
         });
       }
 
-      shells?.listen(
-        (shell) => {
-          adapter.emitSystemMessage('task_started', {
-            task_id: shell.shellId,
-            tool_use_id: shell.toolUseId,
-            description: shell.description,
-          });
-        },
-        (shellNotice) => {
-          const { displayText, modelText, meta } = shellNotice;
-          localQueue.push({
-            displayText,
-            modelText,
-            sendMessageType: SendMessageType.Notification,
-            todoWorkChainId: meta.todoWorkChainId,
-            shellNotice,
-            sdkNotification: {
-              task_id: meta.shellId,
-              tool_use_id: meta.toolUseId,
-              status: meta.status,
-            },
-          });
-        },
-      );
+      if (!options.promptFollows) listenToShells();
       // With the tool results, the model knows of an end before it answers.
       // Afterwards, its reply to the notice would take the answer's place.
       const takeShellNotices = (): Part[] => {
@@ -2278,7 +2271,7 @@ export async function runNonInteractive(
           await new Promise((r) => setTimeout(r, 50));
         }
         flushQueuedNotificationsToSdk(localQueue);
-        finalizeOneShotTasks();
+        finalizeOneShotTasks(options.promptFollows && !isError);
         const metrics = uiTelemetryService.getMetrics();
         const usage = computeUsageFromMetrics(metrics);
         const stats =
@@ -3463,11 +3456,13 @@ export async function runNonInteractive(
             await new Promise<void>((resolve, reject) => {
               // Background work can end long before the next job fires.
               // Monitor events alone still wait for it.
-              const queuePoll = setInterval(() => {
-                if (!drainPromise && localQueue.some((i) => !i.monitorId)) {
-                  drainLocalQueue().then(checkCronDone, onDrainError);
-                }
-              }, HOLDBACK_POLL_MS);
+              const queuePoll = isOneShot
+                ? setInterval(() => {
+                    if (!drainPromise && localQueue.some((i) => !i.monitorId)) {
+                      drainLocalQueue().then(checkCronDone, onDrainError);
+                    }
+                  }, HOLDBACK_POLL_MS)
+                : undefined;
               const stopScheduler = () => {
                 clearInterval(queuePoll);
                 scheduler.setJobCancelledListener?.(null);
@@ -3615,13 +3610,13 @@ export async function runNonInteractive(
                 ) &&
               localQueue.length === 0
             ) {
-              if (!shells?.hasRunning()) break;
+              if (options.promptFollows || !shells?.hasRunning()) break;
               shells.addWait(HOLDBACK_POLL_MS);
             }
             await new Promise((r) => setTimeout(r, HOLDBACK_POLL_MS));
           }
 
-          finalizeOneShotTasks();
+          finalizeOneShotTasks(options.promptFollows);
 
           const metrics = uiTelemetryService.getMetrics();
           const usage = computeUsageFromMetrics(metrics);
@@ -3907,7 +3902,7 @@ export async function runNonInteractive(
       if (options.captureMonitorRegistrations !== false) {
         monReg.setRegisterCallback(undefined);
       }
-      shells?.close();
+      if (!options.promptFollows) shells?.close();
 
       unsubscribeRecordingFailure?.();
 

@@ -289,7 +289,7 @@ A one-shot run does not end while work that it started is still going on. When s
 - **Background agents and workflows** are waited for until they are done.
 - **Background shell commands** are waited for until they exit, for at most 10 minutes each. Only time in which the run has nothing else to do counts: not while the model answers or uses a tool, while a background agent or workflow works, or while a scheduled task is still to come. A command that reaches the limit is stopped and stderr names it; the exit code does not change. The model is told to stop servers and watchers before it answers.
 
-A command that a `SessionStart` hook's message starts keeps running for the prompt that follows, and the run then waits for it in the same way.
+A command started while processing a `SessionStart` message keeps running for the prompt that follows, and the run waits for it after the model answers. If the prompt returns locally or the hook message fails, the run stops the remaining commands and reports their final status before the result.
 
 In JSON and stream-JSON output, each background agent and command has a `task_started` and a `task_notification` system message. A command that the model stops itself starts no further turn.
 

@@ -742,6 +742,24 @@ describe('The end of a one-shot run', () => {
     ).toEqual(['task_started', 'task_notification', 'result']);
   }, 60_000);
 
+  it('reports the startup hook shell when the prompt returns locally', async () => {
+    const { ended } = await start(
+      'a hook starts a background command',
+      ['--output-format', 'json', '--max-wall-time', '15s'],
+      { prompt: '/goal' },
+    );
+    const run = await ended;
+    expect(run.exitCode).toBe(0);
+    expect(
+      run.frames
+        .filter(
+          ({ type, subtype }) =>
+            type === 'result' || subtype?.startsWith('task_'),
+        )
+        .map(({ type, subtype }) => (type === 'result' ? type : subtype)),
+    ).toEqual(['task_started', 'task_notification', 'result']);
+  }, 60_000);
+
   it('prints the reply of each Goal turn', async () => {
     const { ended } = await start('a Goal is reached', [], {
       prompt: '/goal Report the weather.',

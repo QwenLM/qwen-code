@@ -219,6 +219,31 @@ describe('background shells of a one-shot run', () => {
     ]);
   });
 
+  it('keeps the cron notification timing of a reusable session', async () => {
+    const { mockConfig, mockBackgroundTaskRegistry } = fixture;
+    const scheduler = new CronScheduler();
+    const job = scheduler.create('* * * * *', 'Later.', true);
+    job.lastFiredAt = Date.now() + 60 * MINUTE;
+    vi.mocked(mockConfig.isCronEnabled).mockReturnValue(true);
+    vi.mocked(mockConfig.getCronScheduler).mockReturnValue(scheduler);
+    const exitCode = run({ sessionTurn: true });
+    await until(() => stdout().includes('The answer.'));
+
+    const [[notify]] =
+      mockBackgroundTaskRegistry.setNotificationCallback.mock.calls;
+    notify('Agent finished.', 'Agent finished.', {
+      agentId: 'agent_1',
+      status: 'completed',
+    });
+    await pass(500);
+    const noticesBeforeCron = notices();
+    scheduler.delete(job.id);
+    await until(() => exitCode() !== undefined, 100);
+
+    expect(noticesBeforeCron).toEqual([]);
+    expect(notices()).toEqual([expect.stringContaining('Agent finished.')]);
+  });
+
   it('gives the model a notice with the results of its tools', async () => {
     const { backgroundShellRegistry: shells, mockLlmClient } = fixture;
     const running = ['bg_1', 'bg_2', 'bg_3'];
@@ -369,6 +394,85 @@ describe('background shells of a one-shot run', () => {
     ]);
   });
 
+  it('keeps the events of hook commands after they leave the registry', async () => {
+    const { backgroundShellRegistry: shells, mockLlmClient } = fixture;
+    vi.mocked(fixture.mockConfig.getOutputFormat).mockReturnValue(
+      OutputFormat.JSON,
+    );
+    mockLlmClient.sendMessageStream.mockImplementation(() => {
+      const request = mockLlmClient.sendMessageStream.mock.calls.length;
+      if (request === 1) {
+        for (let i = 0; i < 33; i++) {
+          startShell(`bg_${i}`);
+          shells.complete(`bg_${i}`, 0, Date.now());
+        }
+      }
+      return createStreamFromEvents([
+        { type: LlmEventType.Content, value: replies.shift()! },
+      ]);
+    });
+    const exitCode = await runWithSessionStartMessage(
+      runNonInteractive,
+      fixture.mockConfig,
+      fixture.mockSettings,
+      'Start commands',
+      'Prompt',
+      'startup#0',
+    );
+
+    expect(exitCode).toBe(0);
+    expect(
+      notices().some((notice) => notice.includes('<task-id>bg_0</task-id>')),
+    ).toBe(true);
+    const frames = taskFrames().map(([type]) => type);
+    expect(frames.filter((type) => type === 'task_started')).toHaveLength(33);
+    expect(frames.filter((type) => type === 'task_notification')).toHaveLength(
+      33,
+    );
+    expect(frames.at(-1)).toBe('result');
+  });
+
+  it('keeps shell tracking after the hook submits structured output', async () => {
+    const {
+      mockConfig,
+      mockLlmClient,
+      backgroundShellRegistry: shells,
+    } = fixture;
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
+    vi.mocked(mockConfig.getJsonSchema).mockReturnValue({ type: 'object' });
+    useSharedLoopWithModToolHooks();
+    fixture.mockCoreExecuteToolCall.mockResolvedValue({
+      callId: 'call',
+      responseParts: [{ text: 'OK' }],
+    });
+    mockLlmClient.sendMessageStream.mockImplementation(() => {
+      if (mockLlmClient.sendMessageStream.mock.calls.length === 1) {
+        startShell('bg_hook');
+      } else {
+        expect(shells.get('bg_hook')?.status).toBe('running');
+        startShell('bg_prompt');
+      }
+      return toolCall(ToolNames.STRUCTURED_OUTPUT);
+    });
+
+    const exitCode = await runWithSessionStartMessage(
+      runNonInteractive,
+      mockConfig,
+      fixture.mockSettings,
+      'Hook message',
+      'Prompt',
+      'startup#0',
+    );
+    expect(exitCode).toBe(0);
+    expect(taskFrames()).toEqual([
+      ['task_started', undefined],
+      ['task_started', undefined],
+      ['task_notification', 'cancelled'],
+      ['task_notification', 'cancelled'],
+      ['result', '{}'],
+    ]);
+  });
+
   it('stops a command that starts while structured output ends the run', async () => {
     const { mockConfig, mockLlmClient, mockBackgroundTaskRegistry } = fixture;
     vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
@@ -394,13 +498,11 @@ describe('background shells of a one-shot run', () => {
       startShell('bg_1');
       startShell('bg_2');
     };
-    const exitCode = run();
+    const exitCode = run({ onResultEmitted: () => startShell('bg_after') });
     await until(() => stdout().includes('The answer.'));
     fixture.backgroundShellRegistry.complete('bg_1', 0, Date.now());
     await until(() => exitCode() !== undefined, 100);
     expect(exitCode()).toBe(0);
-    // Nothing follows the result.
-    startShell('bg_after');
     expect(taskFrames()).toEqual([
       ['task_started', undefined],
       ['task_started', undefined],
@@ -431,40 +533,53 @@ describe('background shells of a one-shot run', () => {
     ]);
   });
 
-  it('stops the commands before the result when the run ends early', async () => {
-    vi.mocked(fixture.mockConfig.getOutputFormat).mockReturnValue(
-      OutputFormat.STREAM_JSON,
-    );
-    fixture.mockLlmClient.sendMessageStream.mockImplementation(() => {
-      startShell('bg_1');
-      startShell('bg_2');
-      // This one has exited, and only its output is still being written.
-      const { backgroundShellRegistry: shells } = fixture;
-      shells.registerPendingExitSettler('bg_2', () =>
-        shells.complete('bg_2', 0, Date.now()),
+  it.each([false, true])(
+    'stops the commands before the result on error (startup message: %s)',
+    async (startupMessage) => {
+      vi.mocked(fixture.mockConfig.getOutputFormat).mockReturnValue(
+        OutputFormat.STREAM_JSON,
       );
-      throw new Error('broken');
-    });
-    let ended = false;
-    void runNonInteractive(
-      fixture.mockConfig,
-      fixture.mockSettings,
-      'Prompt',
-      'prompt-id',
-    ).catch(() => (ended = true));
-    await until(() => ended, 100);
-    expect(
-      fixture.backgroundShellRegistry.get('bg_1')?.abortController.signal
-        .aborted,
-    ).toBe(true);
-    expect(taskFrames()).toEqual([
-      ['task_started', undefined],
-      ['task_started', undefined],
-      ['task_notification', 'completed'],
-      ['task_notification', 'cancelled'],
-      ['result', undefined],
-    ]);
-  });
+      fixture.mockLlmClient.sendMessageStream.mockImplementation(() => {
+        startShell('bg_1');
+        startShell('bg_2');
+        // This one has exited, and only its output is still being written.
+        const { backgroundShellRegistry: shells } = fixture;
+        shells.registerPendingExitSettler('bg_2', () =>
+          shells.complete('bg_2', 0, Date.now()),
+        );
+        throw new Error('broken');
+      });
+      let ended = false;
+      const run = startupMessage
+        ? runWithSessionStartMessage(
+            runNonInteractive,
+            fixture.mockConfig,
+            fixture.mockSettings,
+            'Hook message',
+            'Prompt',
+            'startup#0',
+          )
+        : runNonInteractive(
+            fixture.mockConfig,
+            fixture.mockSettings,
+            'Prompt',
+            'prompt-id',
+          );
+      void run.catch(() => (ended = true));
+      await until(() => ended, 100);
+      expect(
+        fixture.backgroundShellRegistry.get('bg_1')?.abortController.signal
+          .aborted,
+      ).toBe(true);
+      expect(taskFrames()).toEqual([
+        ['task_started', undefined],
+        ['task_started', undefined],
+        ['task_notification', 'completed'],
+        ['task_notification', 'cancelled'],
+        ['result', undefined],
+      ]);
+    },
+  );
 
   it('leaves the commands of a session alone', async () => {
     startShell('bg_1');
