@@ -198,6 +198,10 @@ describe('serializeHookConfig wire boundary', () => {
     ['https://user:s3@cret@h.invalid/', 'https://***REDACTED***@h.invalid/'],
     ['https://user:s3 cret@h.invalid/', 'https://***REDACTED***@h.invalid/'],
     ['https:user:s3cret@h.invalid/', 'https:***REDACTED***@h.invalid/'],
+    [
+      'https:\n/\t/user:s3cret@h.invalid/',
+      'https:\n/\t/***REDACTED***@h.invalid/',
+    ],
     ['https://user:s3cret@${HOST}/x', 'https://***REDACTED***@${HOST}/x'],
     ['https://${USER}:s3cret@h.invalid/', 'https://***REDACTED***@h.invalid/'],
     [
@@ -206,12 +210,56 @@ describe('serializeHookConfig wire boundary', () => {
     ],
     ['https://h.invalid/a@b?to=c@d', 'https://h.invalid/a@b?to=c@d'],
     ['https://h.invalid?to=c@d', 'https://h.invalid?to=c@d'],
+    ['https://:@h.invalid/', 'https://:@h.invalid/'],
     ['${BASE_URL}/hook', '${BASE_URL}/hook'],
   ])('shows the HTTP URL %s as %s', (url, shown) => {
     expect(serializeHookConfig({ type: HookType.Http, url })).toEqual({
       type: 'http',
       url: shown,
     });
+  });
+
+  it.each([
+    [
+      '${PREFIX}user:s3cret@h.invalid/hook',
+      'https://',
+      '${PREFIX}***REDACTED***@h.invalid/hook',
+    ],
+    [
+      '$PREFIX://user:s3cret@h.invalid/hook',
+      'https',
+      '$PREFIX://***REDACTED***@h.invalid/hook',
+    ],
+    [
+      'https://user:s3cret@label-${PREFIX}/hook',
+      '@h.invalid',
+      '***REDACTED***',
+    ],
+    ['${PREFIX}team@org', 'https://h.invalid/hooks/', '${PREFIX}team@org'],
+  ])('uses the resolved URL to interpret %s', (url, prefix, shown) => {
+    const hook: HookConfig = { type: HookType.Http, url };
+    const { hooks } = resolveEnvVarsInObjectWithHooks(
+      { hooks: { Notification: [{ hooks: [hook] }] } },
+      { PREFIX: prefix },
+      { processEnvFallback: false },
+    );
+    expect(serializeHookConfig(hooks.Notification[0].hooks[0])).toEqual({
+      type: 'http',
+      url: shown,
+    });
+  });
+
+  it('keeps @ in the path when the base URL expands at runtime', () => {
+    const url = '${HOOK_BASE_URL}team@org';
+    const allowedEnvVars = ['HOOK_BASE_URL'];
+    vi.stubEnv('HOOK_BASE_URL', 'https://h.invalid/hooks/');
+    try {
+      expect(
+        serializeHookConfig({ type: HookType.Http, url, allowedEnvVars }),
+      ).toEqual({ type: 'http', url, allowedEnvVars });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('omits commandText for a shell-form command and passes other types through', () => {

@@ -244,6 +244,7 @@ describe('hook error text projection', () => {
       eventName: HookEventName.Notification,
       hookId: 'failure',
       source: 'user',
+      enabled: true,
       config,
     };
     const hookSystem = {
@@ -393,6 +394,38 @@ describe('hook error text projection', () => {
       expect(status.hooks[0]?.muteMessage).toBeUndefined();
       expect(JSON.stringify(status)).not.toContain('url-secret');
     }
+  });
+
+  it('suppresses mute details when runtime interpolation provides the URL', () => {
+    const url = '${HOOK_URL}';
+    const error = new Error('refused request with a private expanded URL');
+    const { rawMuteMessage, workspace, session } = afterFailure(
+      { type: HookType.Http, url, allowedEnvVars: ['HOOK_URL'] },
+      error,
+      '/work/current',
+    );
+    expect(rawMuteMessage).toContain(error.message);
+    for (const status of [workspace, session]) {
+      expect(status.hooks[0]).toMatchObject({
+        config: { type: 'http', url },
+        disabledReason: 'autoMuted',
+        enabled: false,
+      });
+      expect(status.hooks[0]?.muteMessage).toBeUndefined();
+    }
+  });
+
+  it('keeps mute details for an HTTP URL with empty userinfo', () => {
+    const url = 'https://:@example.invalid/hook';
+    const error = new Error('HTTP hook returned 503');
+    const { rawMuteMessage, workspace, session } = afterFailure(
+      { type: HookType.Http, url },
+      error,
+      '/work/current',
+    );
+    expect(rawMuteMessage).toContain(error.message);
+    expect(workspace.hooks[0]?.muteMessage).toBe(rawMuteMessage);
+    expect(session.hooks[0]?.muteMessage).toBe(rawMuteMessage);
   });
 
   it('suppresses mute messages when expanded HTTP headers can carry secrets', () => {

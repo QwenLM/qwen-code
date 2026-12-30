@@ -26,26 +26,80 @@ import {
 } from '@qwen-code/serve/support/runtime/hook-wire-shape.js';
 import { REDACTED_URL_CREDENTIAL } from '@qwen-code/qwen-code-core/extension/redaction.js';
 import {
+  hasEnvVarReferences,
+  interpolateUrl,
+  sanitizeHeaderValue,
+} from '@qwen-code/qwen-code-core/hooks/envInterpolator.js';
+import {
   getHookOriginalStringArray,
   getHookOriginalText,
 } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
 import {
   formatCommandHook,
   type HookConfig,
+  type HttpHookConfig,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 
-// Matches the text, not a parsed URL: placeholders can make it unparsable.
-const URL_CREDENTIALS = /^((?:[^:\\/?#]*:)?[\\/]*)([^\\/?#]*)@/;
+// Locate the authority in the original text so redaction preserves its formatting.
+const URL_AUTHORITY =
+  // eslint-disable-next-line no-control-regex
+  /^([\x00-\x20]*(?:(?:[a-z][a-z\d+.\x00\t\r\n-]*|\$(?:\{\w+\}|\w+)):|\$(?:\{\w+\}|\w+))?[\\/\x00\t\r\n]*)([^\\/?#]*)/i;
 const PLACEHOLDERS = /^\$\{\w+\}(?::\$\{\w+\})?$/;
 
-export function hasUrlCredentials(url: string): boolean {
-  return URL_CREDENTIALS.test(url);
+function parsedUrlHasCredentials(url: string): boolean | undefined {
+  try {
+    const { protocol, username, password } = new URL(sanitizeHeaderValue(url));
+    if (username || password) return true;
+    return protocol === 'http:' || protocol === 'https:' ? false : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-function redactHookUrl(url: string): string {
-  return url.replace(URL_CREDENTIALS, (text, start: string, value: string) =>
-    PLACEHOLDERS.test(value) ? text : `${start}${REDACTED_URL_CREDENTIAL}@`,
-  );
+export function hasUrlCredentials(url: string): boolean {
+  return parsedUrlHasCredentials(url) === true;
+}
+
+function redactHookUrl(url: string, config: HttpHookConfig): string {
+  const runtimeUrl =
+    typeof config.url === 'string' && hasEnvVarReferences(config.url)
+      ? interpolateUrl(
+          config.url,
+          Array.isArray(config.allowedEnvVars) ? config.allowedEnvVars : [],
+        )
+      : config.url;
+  const configuredCredentials = parsedUrlHasCredentials(config.url);
+  const hasCredentials =
+    configuredCredentials === true || runtimeUrl === config.url
+      ? configuredCredentials
+      : (parsedUrlHasCredentials(runtimeUrl) ?? configuredCredentials);
+  if (hasCredentials === false) return url;
+
+  const [, prefix = '', authority = ''] = URL_AUTHORITY.exec(url) ?? [];
+  const at = authority.lastIndexOf('@');
+  if (at < 0) {
+    if (!hasCredentials) return url;
+    const suffix = url.slice(prefix.length + authority.length);
+    // Expansion can supply the separators, leaving no reliable userinfo span.
+    if (suffix.includes('@') || hasEnvVarReferences(suffix)) {
+      return REDACTED_URL_CREDENTIAL;
+    }
+  } else if (hasCredentials && hasEnvVarReferences(authority.slice(at + 1))) {
+    // Expansion after the last literal @ can extend the userinfo past it.
+    const parts = authority.split('@').length;
+    if (
+      [config.url, runtimeUrl].some(
+        (expanded) =>
+          (URL_AUTHORITY.exec(expanded)?.[2] ?? '').split('@').length > parts,
+      )
+    ) {
+      return REDACTED_URL_CREDENTIAL;
+    }
+  }
+  const userinfo = at < 0 ? authority : authority.slice(0, at);
+  return !userinfo || PLACEHOLDERS.test(userinfo)
+    ? url
+    : `${prefix}${REDACTED_URL_CREDENTIAL}${url.slice(prefix.length + userinfo.length)}`;
 }
 
 function displayHookText(
@@ -143,6 +197,7 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
             'url',
             typeof urlForDisplay === 'string' ? urlForDisplay : config.url,
           ) ?? '',
+          config,
         ),
         ...definedFields({
           name: displayHookText(config, 'name', config.name),

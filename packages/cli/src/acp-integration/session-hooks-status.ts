@@ -6,6 +6,7 @@
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { hasEnvVarReferences } from '@qwen-code/qwen-code-core/hooks/envInterpolator.js';
 import { buildHooksListing } from '@qwen-code/qwen-code-core/hooks/hooks-listing.js';
 import {
   HOOK_PUBLIC_PROJECTION,
@@ -48,7 +49,8 @@ function mayContainExpandedHookSecrets(config: HookConfig): boolean {
     (config.type === 'http' &&
       ('urlForDisplay' in config ||
         hasMapEntries(config.headers) ||
-        // The error of a refused request repeats the URL.
+        // The refused request can echo the URL after runtime interpolation.
+        hasEnvVarReferences(config.url) ||
         hasUrlCredentials(config.url))) ||
     (config.type === 'prompt' && 'promptForDisplay' in config)
   );
