@@ -164,6 +164,7 @@ function isAmbiguousContinuationLine(line: string): boolean {
   );
 }
 
+const MAX_BODY_LENGTH = 20_000;
 const MAX_EMPHASIS_RUN = 1024;
 const MAX_EMPHASIS_MARKERS = 4096;
 
@@ -254,7 +255,8 @@ export function prBodyDependencyCandidate(
   baseRepository: string,
   childNumber: number,
 ): number | undefined {
-  if (hasPathologicalEmphasisRun(body)) return undefined;
+  if (body.length > MAX_BODY_LENGTH || hasPathologicalEmphasisRun(body))
+    return undefined;
   const { children } = markdown.parse(body);
   const blocks = children.flatMap((block): typeof children =>
     block.type === 'list'

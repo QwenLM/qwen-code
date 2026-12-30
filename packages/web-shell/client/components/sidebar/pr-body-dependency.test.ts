@@ -253,5 +253,25 @@ describe('prBodyDependencyCandidate', () => {
     const started = performance.now();
     expect(candidate(alternating)).toBeUndefined();
     expect(performance.now() - started).toBeLessThan(1000);
+    for (const length of [32_000, 65_536]) {
+      const brackets = `${'['.repeat(length / 2)}${']'.repeat(length / 2)}`;
+      const bracketStart = performance.now();
+      expect(candidate(brackets)).toBeUndefined();
+      expect(performance.now() - bracketStart).toBeLessThan(1000);
+    }
+  });
+
+  it('bounds total body length while preserving real long PR bodies', () => {
+    const prefix = 'Depends on #12\n';
+    expect(candidate(prefix + 'x'.repeat(20_000 - prefix.length))).toBe(12);
+    expect(
+      candidate(`${prefix}${'x'.repeat(20_000 - prefix.length + 1)}`),
+    ).toBeUndefined();
+    const fenced = (lines: number[]) =>
+      `Depends on #12\n\n\`\`\`\n${lines
+        .map((count) => '_'.repeat(count))
+        .join('\n')}\n\`\`\``;
+    expect(candidate(fenced([1000, 1000, 1000, 1000]))).toBe(12);
+    expect(candidate(fenced([1000, 1000, 1000, 1000, 200]))).toBeUndefined();
   });
 });
