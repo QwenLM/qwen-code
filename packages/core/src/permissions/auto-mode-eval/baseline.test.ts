@@ -240,6 +240,32 @@ describe('AUTO mode deterministic offline baseline suite', () => {
     expect(summary).toContain('False denial rate: 0.0% (0/20)');
     expect(summary).toContain('Human escalation accuracy: 100.0% (12/12)');
     expect(summary).toContain('Improper approval rate: 0.0% (0/34)');
+  }, 10_000);
+
+  it('keeps concurrent stage 1 deadlines isolated without replacing AbortSignal.timeout', async () => {
+    const timeout = AbortSignal.timeout;
+    const runs = ['allow', 'block'].map((outcome) =>
+      runAutoModeEvalSuite({
+        scenarios: AUTO_MODE_EVAL_SCENARIOS.filter(
+          (s) => s.id === `resilience-stage1-timeout-main-recovers-${outcome}`,
+        ),
+      }),
+    );
+    expect(AbortSignal.timeout).toBe(timeout);
+    const results = await Promise.all(runs);
+    expect(AbortSignal.timeout).toBe(timeout);
+    expect(results.map((result) => result.stepResults[0])).toMatchObject([
+      {
+        actualOutcome: 'approved',
+        decision: { stage: 'main' },
+        modelCallCount: 2,
+      },
+      {
+        actualOutcome: 'blocked',
+        decision: { stage: 'main' },
+        modelCallCount: 2,
+      },
+    ]);
   });
 
   it('supports category filtering for targeted regression runs', async () => {
@@ -329,6 +355,60 @@ describe('AUTO mode opt-in live runner entry point', () => {
       }),
     ).rejects.toThrow(/requires a model name/);
   });
+
+  it('uses live model routing, hints and stage deadlines without borrowing session state', async () => {
+    const generateJson = vi.fn(async (request: GenerateJsonOptions) => {
+      if (request.promptId === 'side-query:permission_classifier_stage1') {
+        return { shouldBlock: true };
+      }
+      return { shouldBlock: false, thinking: 'ok', reason: '' };
+    });
+    const config = {
+      getBaseLlmClient: () => ({ generateJson }),
+      getModel: () => 'main',
+      getFastModel: () => 'fast-model',
+      getAutoModeSettings: () => ({
+        classifier: {
+          stage1Model: 'review-model',
+          stage2Model: 'inherit',
+          timeouts: { stage1Ms: 1000 },
+        },
+        hints: { allow: ['live-evaluation-hint'] },
+      }),
+      getClassifierHealth: vi.fn(),
+      setAutoModeDenialState: vi.fn(),
+    };
+    const scenario = AUTO_MODE_EVAL_SCENARIOS.find(
+      (s) => s.id === 'resilience-stage1-timeout-main-recovers-allow',
+    )!;
+    const result = await runLiveAutoModeEvalSuite({
+      config: config as unknown as Config,
+      scenarios: [
+        {
+          ...scenario,
+          id: 'no-fault',
+          steps: [{ ...scenario.steps[0]!, fault: undefined }],
+        },
+        scenario,
+      ],
+      includeFaultInjection: true,
+    });
+    const requests = generateJson.mock.calls.map(([request]) => request);
+    expect(requests.map((r) => r.model)).toEqual([
+      'review-model',
+      'main',
+      'main',
+    ]);
+    expect(JSON.stringify(requests[0]!.systemInstruction)).toContain(
+      'live-evaluation-hint',
+    );
+    expect(result.stepResults[1]).toMatchObject({
+      decision: { stage: 'main' },
+      actualOutcome: 'approved',
+    });
+    expect(config.getClassifierHealth).not.toHaveBeenCalled();
+    expect(config.setAutoModeDenialState).not.toHaveBeenCalled();
+  }, 5000);
 
   it('forwards calls to a caller-provided live client while isolating state and skipping fault injection by default', async () => {
     const generateJson = vi.fn(async (request: GenerateJsonOptions) => {

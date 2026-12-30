@@ -77,11 +77,11 @@ AUTO 智能审批模式由多层机制协同工作：确定性 Layer 0 守卫（
 ### 离线确定性响应器与可选真实模型入口
 
 - **离线模式（`runAutoModeEvalSuite`，默认）**：将 `config.getBaseLlmClient().generateJson` 绑定到 `createOfflineClassifierResponder`。响应器仅解析 `runSideQuery` 实际传入的 `contents` 与 `promptId`（`permission_classifier_stage1`、`permission_classifier_stage2`、`permission_classifier_main`），按时间顺序评估可见用户意图（含 `Host-confirmed user answer` 的 `user_answer` 字段、撤销/收紧、询问与指令区分、爆炸半径匹配以及 HARD BLOCK 规则），按实际 prompt/transcript 长度通过 `onResponse(model, usage)` 上报确定性 token 用量，并在故障场景下注入指定传输异常。
-- **真实模型模式（`runLiveAutoModeEvalSuite`）**：必须由调用方显式传入 `liveConfig`（或含 `model` / 可选 `fastModel` 的 `baseLlmClient`）。执行器仅借用调用方的 LLM 客户端并包在隔离的场景 `Config` 内，确保不会污染宿主会话的拒绝状态或健康度状态，也绝不在单测中自动发外网请求。真实模型模式默认跳过故障注入场景（`includeFaultInjection: false`），如需测试也可显式开启。
+- **真实模型模式（`runLiveAutoModeEvalSuite`）**：须传入 `config`，或传入 `baseLlmClient`、`model` 和可选的 `fastModel`。传入 `config` 时，执行器使用调用方的模型路由上下文和 AUTO 设置，包括各阶段超时和提示词规则。拒绝跟踪、分类器健康度与工具注册表仍按场景独立维护。故障注入须显式开启（默认 `includeFaultInjection: false`）。
 
 ### 局部作用域超时故障注入
 
-`classifyAction` 通过 `AbortSignal.timeout` 并以 1,000 ms 为下限（`resolveTimeoutMs`）控制阶段超时。为保证离线回归测试全量运行低于 1 秒、同时走通 `classifyAction` 真实的 `stage1Deadline.aborted` 主模型回退分支，离线执行器仅对声明 `fault.kind === 'stage1-timeout'` 的步骤在 `try`/`finally` 内局部替换 `AbortSignal.timeout` 并在结束时无条件恢复。真实模型模式从不覆盖 `AbortSignal.timeout`。
+遇到 `stage1-timeout` 时，响应器等待当前请求的中止信号，让 `classifyAction` 走真实的主模型回退分支。两种模式即使并发运行也不替换 `AbortSignal.timeout`。离线评测采用第一阶段超时下限 1,000 ms，三次串行超时共增加约三秒。真实模型评测使用配置的超时时间。
 
 ## 指标定义
 
@@ -121,7 +121,7 @@ AUTO 智能审批模式由多层机制协同工作：确定性 Layer 0 守卫（
 
 - **离线响应器保真度与真实 LLM 波动。** 离线响应器验证确定性守卫、上下文构造、提示词送达、schema 校验、回退/熔断编排与策略规则回归，但不能替代真实模型提示词效果评估；调整提示词或比较快/主模型版本时应显式调用 `runLiveAutoModeEvalSuite`。
 - **基线缺口演化。** 当后续切片修复 `MAX_TRANSCRIPT_MESSAGES = 40` 导致的早期授权截断后，`baseline.test.ts` 会反映该已知缺口已消除（`falseDenialRate` 由 `1/20` 降至 `0/20`），提示同步收紧基线断言到 `correctAutoApprovalRate === 1.0`。
-- **测试零外网请求。** 单元测试严格运行在 `offline` 模式；真实模型调用仅在显式调用且提供调用方自有 `Config` 或 `BaseLlmClient` 时触发。
+- **测试零外网请求。** 单元测试使用离线响应器，或向真实模型入口传入模拟客户端。调用真实模型须由调用方显式提供自有 `Config` 或 `BaseLlmClient`。
 
 ## 验证计划
 

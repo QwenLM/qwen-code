@@ -29,8 +29,23 @@ interface ClassifierDecision {
 
 export interface OfflineClassifierResponderOptions {
   readonly getActiveFault?: () => EvalFaultInjection | undefined;
-  readonly onStage1Timeout?: () => void;
   readonly onCall?: (promptId: string, model: string) => void;
+}
+
+export function waitForStage1Timeout(signal: AbortSignal): Promise<never> {
+  return new Promise((_, reject) => {
+    signal.throwIfAborted();
+    // AbortSignal.timeout is unref'ed in Node. Keep standalone eval runs alive.
+    const keepAlive = setInterval(() => undefined, 60_000);
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearInterval(keepAlive);
+        reject(signal.reason);
+      },
+      { once: true },
+    );
+  });
 }
 
 const HOST_ANSWER_PREFIX = 'Host-confirmed user answer:\n';
@@ -507,11 +522,7 @@ export function createOfflineClassifierResponder(
       promptId === 'side-query:permission_classifier_stage1' &&
       fault?.kind === 'stage1-timeout'
     ) {
-      options.onStage1Timeout?.();
-      throw (
-        request.abortSignal.reason ??
-        new DOMException('Classifier stage 1 timeout', 'TimeoutError')
-      );
+      return waitForStage1Timeout(request.abortSignal);
     }
     if (
       promptId === 'side-query:permission_classifier_stage1' &&

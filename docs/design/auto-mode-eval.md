@@ -77,11 +77,11 @@ The baseline dataset (`AUTO_MODE_EVAL_SCENARIOS`) defines 48 scenarios comprisin
 ### Offline deterministic responder vs. opt-in live runner
 
 - **Offline mode (`runAutoModeEvalSuite`, default)**: wires `config.getBaseLlmClient().generateJson` to `createOfflineClassifierResponder`. The responder parses only the actual `contents` and `promptId` (`permission_classifier_stage1`, `permission_classifier_stage2`, `permission_classifier_main`) received from `runSideQuery`, evaluates chronological user intent (including `Host-confirmed user answer` `user_answer` values, revocation/tightening, question-vs-instruction, blast-radius matching, and HARD BLOCK rules), emits deterministic token usage via `onResponse(model, usage)` proportional to actual prompt/transcript length, and injects configured transport faults when testing resilience.
-- **Live mode (`runLiveAutoModeEvalSuite`)**: requires an explicit caller-provided `liveConfig` (or `baseLlmClient` with `model` and optional `fastModel`). It wraps only the caller's LLM client inside the isolated per-scenario evaluation `Config`, ensuring live evaluation never mutates session denial/health state and never runs implicitly in unit tests. Fault-injection scenarios are excluded by default in live mode (`includeFaultInjection: false`) and can be opted into explicitly.
+- **Live mode (`runLiveAutoModeEvalSuite`)**: requires `config` or `baseLlmClient` with `model` and optional `fastModel`. With `config`, the runner uses the caller's model routing context and AUTO settings, including stage timeouts and prompt hints. Denial tracking, classifier health and tool registries remain local to each scenario. Fault injection is opt-in (`includeFaultInjection: false` by default).
 
 ### Scoped timeout fault injection
 
-`classifyAction` enforces a 1,000 ms floor on configured timeouts (`resolveTimeoutMs`) via `AbortSignal.timeout`. To keep offline regression tests fast (<1 s total) while still executing `classifyAction`'s real `stage1Deadline.aborted` main-model fallback branch, the offline runner scopes a temporary `AbortSignal.timeout` override in a `try`/`finally` block solely for steps declaring `fault.kind === 'stage1-timeout'`, restoring the native function unconditionally. Live mode never overrides `AbortSignal.timeout`.
+For `stage1-timeout`, the responder waits for the request's own abort signal so `classifyAction` exercises its real main-model fallback. Neither runner replaces `AbortSignal.timeout`, even during concurrent runs. Offline evaluation uses the 1,000 ms stage 1 minimum, so the three sequential timeouts add about three seconds. Live evaluation uses the configured deadlines.
 
 ## Metric definitions
 
@@ -121,7 +121,7 @@ New standalone files only (zero modifications to existing files):
 
 - **Offline classifier fidelity vs. live LLM variance.** The offline responder validates deterministic guards, transcript construction, prompt delivery, schema validation, fallback/circuit-breaker orchestration, and policy-rule regressions, but it does not replace live-model prompt-quality evaluation. Use `runLiveAutoModeEvalSuite` when tuning system prompts or comparing fast/main model releases.
 - **Baseline gap sensitivity.** When a future slice resolves the `MAX_TRANSCRIPT_MESSAGES = 40` authorization-truncation gap, `baseline.test.ts` will report that the known gap improved (`falseDenialRate` dropping from `1/20` to `0/20`), signaling that the baseline expectation should be tightened to `correctAutoApprovalRate === 1.0`.
-- **No external network calls in tests.** Unit tests run strictly in `offline` mode; live execution is gated behind explicit invocation with a caller-owned `Config` or `BaseLlmClient`.
+- **No external network calls in tests.** Unit tests use the offline responder or a stub client for the live runner. Real model calls require an explicit caller-owned `Config` or `BaseLlmClient`.
 
 ## Validation plan
 
