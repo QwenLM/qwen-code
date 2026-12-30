@@ -83,11 +83,17 @@ export function SessionTitle({
   desktop?: boolean;
   snippet?: string;
 }) {
-  const suffix = desktop
+  const suffixMatch = desktop
     ? / (?:· ([\p{L}\p{N}_-]{1,10}|\d{2}-\d{2} \d{2}:\d{2})|(#\d{1,10}|S\d{1,3}\.\d{1,3}))$/u.exec(
         label,
       )
     : null;
+  // `$` can match before a trailing line break; only split at the true end so
+  // the original label (including whitespace) is preserved.
+  const suffix =
+    suffixMatch && suffixMatch.index + suffixMatch[0].length === label.length
+      ? suffixMatch
+      : null;
   return (
     <span
       className={styles.sessionText}

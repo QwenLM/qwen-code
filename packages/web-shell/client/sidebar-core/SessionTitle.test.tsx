@@ -48,6 +48,8 @@ it.each([
   'CSS4.6',
   'S4.6',
   ' · 桌面端',
+  '修复工作区切换后会话列表丢失的问题 · 桌面端\n',
+  'Fix #23104\n',
 ])('leaves %s intact for end truncation', (label) => {
   const inner = title(label);
   expect(inner.textContent).toBe(label);
