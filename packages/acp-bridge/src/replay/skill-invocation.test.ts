@@ -5,6 +5,7 @@
  */
 
 import { it, expect } from 'vitest';
+import { summarizeReplay } from './replay-summary.js';
 import {
   createTranscriptReplayMachine,
   createTranscriptToolCallStartUpdate,
@@ -85,6 +86,57 @@ it('projects bounded Skill diagnostics identically live and from the transcript'
     expect(
       createTranscriptToolCallResultUpdate({ ...params, ...override })._meta,
     ).not.toHaveProperty('skillActivation');
+});
+
+it('keeps Agent Skill IDs through compacted result replay without child arguments', () => {
+  const skillCalls = [{ callId: 'child', skill: 'probe' }];
+  const resultDisplay = {
+    type: 'task_execution',
+    status: 'completed',
+    subagentName: 'general-purpose',
+    skillCalls,
+    toolCalls: [{ name: 'skill', callId: 'child', args: { args: 'private' } }],
+  };
+  const live = createTranscriptToolCallResultUpdate({
+    toolName: 'agent',
+    callId: 'parent',
+    success: true,
+    resultDisplay,
+  });
+  if (live.sessionUpdate !== 'tool_call_update') throw new Error('No result');
+  expect(JSON.stringify(live)).not.toContain('private');
+  const [restored] = createTranscriptReplayMachine().project({
+    uuid: 'r',
+    sessionId: 's',
+    parentUuid: null,
+    type: 'tool_result',
+    toolCallResult: {
+      callId: 'parent',
+      status: 'success',
+      resultDisplay: live.rawOutput,
+    },
+    message: {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            name: 'agent',
+            id: 'parent',
+            response: { output: 'done' },
+          },
+        },
+      ],
+    },
+  });
+  for (const update of [live, restored.update]) {
+    const [summary] = summarizeReplay([
+      { id: 1, v: 1, type: 'session_update', data: { sessionId: 's', update } },
+    ]);
+    expect(summary.data).toMatchObject({
+      update: { toolCallId: 'parent', rawOutput: { skillCalls } },
+    });
+    expect(summary.data).not.toHaveProperty('update.rawOutput.toolCalls');
+  }
 });
 
 it('matches live and replay call identity without labelling skill discovery', () => {

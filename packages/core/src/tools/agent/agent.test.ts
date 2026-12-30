@@ -4883,6 +4883,28 @@ describe('AgentTool', () => {
         expect(toolCall).not.toHaveProperty(key);
     });
 
+    it('records only direct Skill requests by call ID without arguments', async () => {
+      const invocation = createInvocationWithEventDrivenAgent((emitter) => {
+        for (const id of ['one', 'two', 'one']) {
+          emitCall(
+            emitter,
+            id,
+            'skill',
+            { skill: 'probe', args: 'private' },
+            '',
+          );
+        }
+        emitCall(emitter, 'q', 'skill', { skill: 'probe', query: '' }, '');
+        emitCall(emitter, 'other', 'shell', { skill: 'probe' }, '');
+        emitCall(emitter, 'bad', 'skill', { skill: '/private/path' }, '');
+      });
+      const result = await invocation.execute(new AbortController().signal);
+      expect((result.returnDisplay as AgentResultDisplay).skillCalls).toEqual([
+        { callId: 'one', skill: 'probe' },
+        { callId: 'two', skill: 'probe' },
+      ]);
+    });
+
     it('retains invoked skill names for Session Workflow agents', async () => {
       vi.mocked(config.getSessionWorkflowPlanRevision).mockReturnValue({
         planId: 'plan-1',

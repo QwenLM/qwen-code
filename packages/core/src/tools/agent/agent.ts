@@ -16,6 +16,7 @@ import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from '../tools.js';
 import { ToolNames, ToolDisplayNames } from '../tool-names.js';
+import { SKILL_NAME_PATTERN } from '../../skills/types.js';
 import { buildTranscriptMarker } from './transcript-marker.js';
 import {
   buildInheritedForkExecutionToolNames,
@@ -1788,9 +1789,29 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       };
       this.currentToolCalls!.push(newToolCall);
 
+      // Summary replay drops nested frames and recording strips their args.
+      const calls = this.currentDisplay?.skillCalls ?? [];
+      const request =
+        event.name === ToolNames.SKILL &&
+        !('query' in event.args) &&
+        typeof skill === 'string' &&
+        skill.length <= 128 &&
+        SKILL_NAME_PATTERN.test(skill) &&
+        !/(?:gh[pousr]_|github_pat_|npm_)[\w-]{16}|glpat-|xox[baprs]-|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{20}|[sr]k_(?:live|test)_|\bsk-|eyJ[\w-]{10}/i.test(
+          skill,
+        ) &&
+        calls.length < 32 &&
+        typeof event.callId === 'string' &&
+        event.callId.trim() &&
+        event.callId.length <= 256 &&
+        event.callId !== this.callId &&
+        !calls.some((c) => c.callId === event.callId && c.skill === skill)
+          ? { callId: event.callId, skill }
+          : undefined;
       this.updateDisplay(
         {
           toolCalls: [...this.currentToolCalls!],
+          ...(request && { skillCalls: [...calls, request] }),
           ...(captureWorkflowDetails &&
           typeof skill === 'string' &&
           skill.trim()

@@ -1340,7 +1340,18 @@ export function transcriptBlocksToDaemonMessages(
         const parentSubAgent = toolCall.parentToolCallId
           ? toolsByCallId.get(toolCall.parentToolCallId)
           : undefined;
-        const existingTool = toolsByCallId.get(toolCall.callId);
+        let existingTool = toolsByCallId.get(toolCall.callId);
+        if (
+          import.meta.env.MODE !== 'transcript' &&
+          existingTool &&
+          (toolCall.toolName === 'skill' ||
+            existingTool.toolName === 'skill') &&
+          existingTool.parentToolCallId !== toolCall.parentToolCallId
+        ) {
+          existingTool = parentSubAgent?.subTools?.find(
+            (t) => t.callId === toolCall.callId,
+          );
+        }
 
         if (existingTool) {
           existingTool.backgroundResultPending =

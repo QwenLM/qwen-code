@@ -3053,7 +3053,14 @@ describe('ChatRecordingService', () => {
           taskPrompt: 'Run task',
           status: 'completed' as const,
           result: 'done',
+          skillCalls: [{ callId: 'nested-skill', skill: 'probe' }],
           toolCalls: [
+            {
+              callId: 'nested-skill',
+              name: 'skill',
+              status: 'success' as const,
+              args: { skill: 'probe', args: 'private' },
+            },
             {
               callId: 'nested-call',
               name: 'read_file',
@@ -3067,6 +3074,7 @@ describe('ChatRecordingService', () => {
 
       expect(record.toolCallResult?.resultDisplay).toMatchObject({
         type: 'task_execution',
+        skillCalls: [{ callId: 'nested-skill', skill: 'probe' }],
         toolCalls: [],
       });
       expect(inputMutated()).toBe(true);

@@ -402,6 +402,31 @@ describe('SubAgentTracker', () => {
       );
     });
 
+    it('attributes a Skill request to the tracking Agent call', async () => {
+      tracker.setup(eventEmitter, abortController.signal);
+      eventEmitter.emit(
+        AgentEventType.TOOL_CALL,
+        createToolCallEvent({
+          name: 'skill',
+          callId: 'child',
+          args: { skill: 'probe' },
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(sendUpdateSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            sessionUpdate: 'tool_call',
+            toolCallId: 'child',
+            rawInput: { skill: 'probe' },
+            _meta: expect.objectContaining({
+              parentToolCallId: 'parent-call-123',
+              skillActivation: { trigger: 'auto' },
+            }),
+          }),
+        ),
+      );
+    });
+
     it('should skip tool_call for TodoWriteTool', async () => {
       tracker.setup(eventEmitter, abortController.signal);
 
