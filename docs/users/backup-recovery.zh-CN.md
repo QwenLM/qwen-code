@@ -18,6 +18,8 @@
 
 以下 Bash 示例使用 POSIX 路径，请替换为实际值。使用不含符号链接或 `..` 的规范绝对路径，先创建私有父目录。密钥、调度配置和 STS 凭据必须**分开**保存在工作区、数据根目录、日志目录和备份仓库之外的普通文件中。文件归运行账户所有，权限设为 `0600`，链接数为一，每个文件不超过 64 KiB。不要把秘密值写入命令参数、日志或 Git。
 
+使用 OSS 或定时备份时，请检查恢复密钥、STS 凭据和调度配置文件的路径。从文件的父目录到文件系统根目录，每一级目录都必须归运行账户或 root 所有。组或其他用户可写的目录必须设置 sticky 位。初始化 OSS 仓库时，`init --generate-key` 会在创建文件或访问 OSS 前检查密钥路径。
+
 `init --generate-key` 在 POSIX 上创建新的私有 **32 字节二进制密钥**，不会覆盖已有文件。若已有 32 字节二进制密钥，省略 `--generate-key`；不要使用口令、十六进制或 Base64 文本。初始化时省略 `--repository-id` 可随机生成 ID，也可像示例一样指定唯一的 32 位小写十六进制 ID。后续命令均使用返回的 `repositoryId`。
 
 **创建快照前**，记下位置、地域（如适用）和 ID，并在本机和仓库之外安全保管密钥的离线副本。即使初始化失败，也要保留已生成的密钥。新密钥无法恢复旧快照。保留包含 `repository.json` 在内的整个 `qwen-code/<repositoryId>/` 目录树，不能只保存快照清单。
@@ -125,7 +127,7 @@ qwen backup doctor --from "$target" "${opts[@]}"
 
 ## 定时备份普通数据到目录
 
-默认不调度。在可信的单用户 POSIX 主机上私密保存 `/srv/private/schedule.json`，与已初始化的目录示例保持一致。仅支持目录目标，不支持 OSS 或 Managed 数据库导出。仅对获准保存对话的目标将 `includeSessions` 设为 `true`。
+默认不调度。在可信的单用户 POSIX 主机上私密保存 `/srv/private/schedule.json`。下例使用已初始化的目录仓库。若目标是已初始化的 OSS 仓库，请使用该仓库的 `repositoryId` 和 `keyFile`，将 `type` 设为 `"oss"`，并将 `directory` 替换为 `bucket`、`region`、`prefix` 和 `credentialsFile`。Managed 数据库需手动备份。仅对获准保存对话的目标将 `includeSessions` 设为 `true`。
 
 ```json
 {
@@ -156,6 +158,6 @@ qwen serve --hostname 127.0.0.1 --backup-config /srv/private/schedule.json
 
 ### 处理告警
 
-- 无效的私有 `--backup-config` 文件或含不支持文件名的全局 `context.fileName` 会阻止守护进程启动（`Invalid or inaccessible private --backup-config file` 或 `Unsupported context.fileName for --backup-config`）。出现 `Invalid or duplicate backup schedules disabled` 时检查 ID、名称和周期。出现 `Backup failed` 时检查挂载、空间、权限、密钥、ID 和源文件稳定性。出现 `Backup cancelled` 或 `Backup shutdown timeout` 时核对最后发布的快照，不要假定成功。
+- 无效的私有 `--backup-config` 文件或含不支持文件名的全局 `context.fileName` 会阻止守护进程启动（`Invalid or inaccessible private --backup-config file` 并附固定类别（如 `Unsafe private directory` 或 `Invalid configuration format`） 或 `Unsupported context.fileName for --backup-config`）。出现 `Invalid or duplicate backup schedules disabled` 时检查 ID、名称和周期。出现 `Backup failed` 时检查挂载、空间、权限、密钥、ID 和源文件稳定性。出现 `Backup cancelled` 或 `Backup shutdown timeout` 时核对最后发布的快照，不要假定成功。
 - `Backup target disk: Possible backup source loss` 会阻止发布。相较最近一次普通快照，非会话来源消失、要求包含会话但原有会话全部消失、文件数减少**超过 50%** 或总字节数减少**超过 70%** 都可能触发。统计时排除会话；若两份快照都有会话，还会比较包含会话的总量。
 - 暂停调度，检查挂载、根目录、环境和误删情况后再重试。手动 `create` **不执行**该检查，可能改变比较基准。保留完好的快照。失败的任务可能留下没有已发布清单的加密块，请监测容量，不要仅凭对象存在就判断备份成功。`publicationResidue.orphanCandidates` 计数的是快照 ID 从未出现在列举中、且只含单链接块的 `objects/<snapshotId>` 目录——它只是中断任务可能留下的东西的子集，是下限而非空间可回收的证明——见[只校验仓库而不恢复](#只校验仓库而不恢复)。
