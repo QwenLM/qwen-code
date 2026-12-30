@@ -38,8 +38,11 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
         String identity = options.get("git-clone-relay-id");
         String digest = options.get("git-clone-sha256");
         String limit = options.get("git-clone-max-bytes");
-        if (StringUtils.isAnyBlank(socket, identity, digest, limit) || !limit.matches("[1-9][0-9]{0,17}")) {
-            throw new IOException("Incomplete Clone deployment options.");
+        String root = broker.getWorkspaceCreationRoot();
+        if (StringUtils.isAnyBlank(socket, identity, digest, limit, root)
+                || !socket.startsWith("/") || !root.startsWith("/") || !identity.matches("[0-9]+:[0-9]+")
+                || !digest.matches("[0-9a-f]{64}") || !limit.matches("[1-9][0-9]{0,17}")) {
+            throw new IOException("Invalid Clone deployment options.");
         }
         return new LinuxGitCloneSupervisor(groups, Path.of(broker.privateRootfs()),
                 Path.of(socket), identity, digest, Path.of(broker.getWorkspaceCreationRoot()), Long.parseLong(limit));

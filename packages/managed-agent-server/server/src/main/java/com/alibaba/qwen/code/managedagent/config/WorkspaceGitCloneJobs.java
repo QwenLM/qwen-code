@@ -15,16 +15,27 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 
 final class WorkspaceGitCloneJobs implements SmartLifecycle, JobCommands {
     record Grant(String tenant, String actor, String version, LocalGitCloneSupervisor supervisor,
-            BooleanSupplier authorized) {
+            BooleanSupplier authorized, AtomicLong lastFailureLog) {
+        Grant(String tenant, String actor, String version, LocalGitCloneSupervisor supervisor,
+                BooleanSupplier authorized) {
+            this(tenant, actor, version, supervisor, authorized, new AtomicLong());
+        }
+
         boolean allows(String callerTenant, String caller) {
             try {
                 return tenant.equals(callerTenant) && actor.equals(caller) && authorized.getAsBoolean() && supervisor.available();
             } catch (RuntimeException | AssertionError | LinkageError unavailable) {
+                long now = System.currentTimeMillis();
+                long last = lastFailureLog.get();
+                if (now - last >= TimeUnit.MINUTES.toMillis(1) && lastFailureLog.compareAndSet(last, now)) {
+                    LOG.log(System.Logger.Level.WARNING, "Workspace Git Clone attestation check failed.", unavailable);
+                }
                 return false;
             }
         }

@@ -10,6 +10,8 @@ import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import org.apache.commons.lang3.StringUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.lang.Nullable;
@@ -20,6 +22,8 @@ import java.util.function.BooleanSupplier;
 
 @Configuration(proxyBeanMethods = false)
 public class ManagedGitCloneConfiguration {
+    private static final Logger LOG = LoggerFactory.getLogger(ManagedGitCloneConfiguration.class);
+
     public interface CloneEgress {
         boolean githubOnly(String tenant, String actor, String version, Path socket, String identity);
     }
@@ -42,6 +46,7 @@ public class ManagedGitCloneConfiguration {
             return selected instanceof LocalGitCloneSupervisor.Factory factory
                     ? grant(settings, egress, capacity, factory) : null;
         } catch (IOException | RuntimeException | AssertionError | LinkageError unavailable) {
+            LOG.warn("Clone grant disabled by configuration or isolation validation", unavailable);
             return null;
         }
     }

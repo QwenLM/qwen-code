@@ -19,6 +19,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -164,6 +165,70 @@ class WorkspaceGitCloneJobsTest {
         }
         assertThat(interrupted.getCount()).isZero();
         verifyNoMoreInteractions(channel);
+    }
+
+    @Test
+    void staleOwnerScanDoesNotDispatchAfterRestartAndNewOwnerRunsOnce() {
+        var oldOwner = mock(ScheduledExecutorService.class);
+        var newOwner = mock(ScheduledExecutorService.class);
+        var job = new Entry("t", "a", "job", 0, "queued", Map.of(), "cloneStart");
+        when(journal.pending(32)).thenReturn(List.of(job));
+        when(oldOwner.isShutdown()).thenReturn(false);
+        when(newOwner.isShutdown()).thenReturn(false);
+        when(supervisor.available()).thenAnswer(invocation -> {
+            when(oldOwner.isShutdown()).thenReturn(true);
+            return true;
+        });
+        var channel = mock(WorkspaceGitCloneChannel.class);
+        var jobs = new WorkspaceGitCloneJobs(grant, store, mock(WorkspaceStorageGuard.class), channel, journal);
+        jobs.scan(oldOwner);
+        verifyNoMoreInteractions(channel);
+        jobs.scan(newOwner);
+        verify(channel).execute(any(), eq(journal), eq("t"), eq("a"), eq("job"));
+        verifyNoMoreInteractions(channel);
+    }
+
+    @Test
+    void rejectsMalformedOptionsBeforeBuildingSupervisorAndPropagatesFactoryFailure() throws Exception {
+        var settings = new ManagedAgentProperties();
+        settings.getRuntimeBroker().setWorkspaceCreationRoot("/data");
+        var valid = Map.of("git-clone-tenant", "t", "git-clone-actor", "a", "git-clone-version", "v",
+                "git-clone-relay", "/relay", "git-clone-relay-id", "1:2", "git-clone-sha256", "a".repeat(64),
+                "git-clone-max-bytes", "1024");
+        var route = mock(CloneEgress.class);
+        var quota = mock(CloneCapacity.class);
+        var variants = List.<Map<String, String>>of(
+                withOption(valid, "git-clone-relay", "relay.sock"),
+                withOption(valid, "git-clone-relay-id", "1:x"),
+                withOption(valid, "git-clone-relay-id", "dev"),
+                withOption(valid, "git-clone-sha256", "abc"),
+                withOption(valid, "git-clone-sha256", "A".repeat(64)),
+                withOption(valid, "git-clone-max-bytes", "0"),
+                withOption(valid, "git-clone-max-bytes", "01"),
+                withOption(valid, "git-clone-max-bytes", "1234567890123456789"),
+                withOption(valid, "git-clone-tenant", ""),
+                withOption(valid, "git-clone-actor", " "),
+                withOption(valid, "git-clone-version", ""));
+        var config = new ManagedGitCloneConfiguration();
+        for (var options : variants) {
+            settings.getRuntimeBroker().setProviderOptions(options);
+            var factory = mock(LocalGitCloneSupervisor.Factory.class);
+            assertThat(ManagedGitCloneConfiguration.grant(settings, route, quota, factory)).as(options.toString()).isNull();
+            verifyNoMoreInteractions(factory);
+        }
+        settings.getRuntimeBroker().setProviderOptions(valid);
+        var broken = mock(LocalGitCloneSupervisor.Factory.class);
+        when(broken.createCloneSupervisor(settings)).thenThrow(new IOException("unavailable"));
+        when(route.githubOnly(any(), any(), any(), any(), any())).thenReturn(true);
+        when(quota.hardLimit(Path.of("/data"), 1024L)).thenReturn(true);
+        assertThatThrownBy(() -> ManagedGitCloneConfiguration.grant(settings, route, quota, broken))
+                .isInstanceOf(IOException.class);
+    }
+
+    private static Map<String, String> withOption(Map<String, String> base, String key, String value) {
+        var copy = new HashMap<>(base);
+        copy.put(key, value);
+        return Map.copyOf(copy);
     }
 
     @Test
