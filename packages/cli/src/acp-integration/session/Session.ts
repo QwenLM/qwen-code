@@ -147,7 +147,7 @@ import type {
   Part,
 } from '@google/genai';
 import {
-  applyAutoModeDecision,
+  type applyAutoModeDecision,
   createToolLifecycle,
   type Config,
   type ContentGeneratorConfig,
