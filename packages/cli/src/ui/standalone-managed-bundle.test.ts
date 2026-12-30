@@ -26,7 +26,9 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('@qwen-code/serve/managed-local-update.js', () => mocks);
 vi.mock('@qwen-code/serve/managed-local-runtime.js', () => mocks);
-vi.mock('../utils/load-undici.js', () => ({ loadUndici: async () => mocks }));
+vi.mock('@qwen-code/serve/support/utils/load-undici.js', () => ({
+  loadUndici: async () => mocks,
+}));
 
 const target = `${process.platform}-${process.arch}`;
 const dedicated = `qwen-code-managed-local-${target}.tar.gz`;
