@@ -187,7 +187,7 @@ it('scans authorized pages on demand, retains partial results and routes a child
   ]);
   expect(queue().textContent).toContain('Only loaded');
   expect(queue().querySelectorAll('li')).toHaveLength(1);
-  expect(queue().textContent).toContain('Human input needed · CI failed');
+  expect(queue().textContent).toContain('Approval · CI failed');
   offline = false;
   await click('Retry');
   expect(queue().textContent).not.toContain('Only loaded');
@@ -275,7 +275,9 @@ it.each([false, true])(
         await tick({ hasActivePrompt: true, [reason]: true });
         expect(queue().textContent).toContain('Secondary');
         expect(queue().textContent).not.toContain('Primary');
-        expect(queue().textContent).toContain('Human input needed');
+        expect(queue().textContent).toContain(
+          reason === 'isWaitingForPermission' ? 'Approval' : 'Input',
+        );
         await tick();
         expect(queue().textContent).toContain(fallback);
       }
@@ -347,7 +349,7 @@ it('refreshes only standalone rows when a standalone turn ends in Needs me', asy
   mocks.connection.sessionId = 'solo';
   try {
     await mount(props);
-    expect(queue().textContent).toContain('Human input needed');
+    expect(queue().textContent).toContain('Approval');
     streamingState = 'idle';
     await render(props);
     expect(standalone).toHaveBeenCalledTimes(2);

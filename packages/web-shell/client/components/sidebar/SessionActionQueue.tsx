@@ -40,6 +40,7 @@ export interface SessionActionQueueRow {
   state: (typeof states)[number];
   primaryPriority: number;
   reasons: readonly Reason[];
+  manualReasons?: readonly ('permission' | 'question' | 'needsHuman')[];
   pullRequests?: readonly string[];
   current?: boolean;
 }
@@ -96,8 +97,28 @@ export function SessionActionQueue({
   onRetry,
   children,
 }: SessionActionQueueProps) {
-  const { language, isRtl } = useI18n();
+  const { language, isRtl, t } = useI18n();
   const labels = sessionActionMessages[language] ?? sessionActionMessages.en;
+  const manualLabels = {
+    permission: t('sidebar.waitingForApprovalShort'),
+    question: t('sidebar.userInputNeededShort'),
+    needsHuman: labels.manual,
+  };
+  function reasonLabel(row: SessionActionQueueRow) {
+    const label = Array.from(new Set(row.reasons), (reason) =>
+      reason === 'manual' && row.manualReasons?.length
+        ? row.manualReasons.map((key) => manualLabels[key]).join(' · ')
+        : labels[reason],
+    ).join(' · ');
+    return (
+      <span
+        className="min-w-0 truncate font-medium pointer-coarse:whitespace-normal"
+        title={label}
+      >
+        {label}
+      </span>
+    );
+  }
   const { filter, open } = view;
   const complete = coverage === 'complete';
   const status = useRef<HTMLDivElement>(null);
@@ -266,22 +287,18 @@ export function SessionActionQueue({
               <li key={JSON.stringify([row.workspaceCwd, row.sessionId])}>
                 <button
                   type="button"
-                  className="grid min-h-11 w-full gap-0.5 rounded-md px-2 py-2 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-accent"
+                  className="grid min-h-11 w-full grid-cols-[minmax(0,1fr)_fit-content(50%)] items-center gap-x-2 gap-y-0.5 rounded-md px-2 py-1.5 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-accent"
                   aria-current={row.current ? 'page' : undefined}
                   onClick={() => onSelect(row)}
                 >
-                  <bdi className="text-sm font-medium">
+                  <bdi
+                    className="truncate text-sm font-medium"
+                    title={row.title || row.sessionId}
+                  >
                     {row.title || row.sessionId}
                   </bdi>
-                  {row.reasons.length > 0 && (
-                    <span>
-                      {Array.from(
-                        new Set(row.reasons),
-                        (reason) => labels[reason],
-                      ).join(' · ')}
-                    </span>
-                  )}
-                  <span className="text-muted-foreground">
+                  {row.reasons.length > 0 && reasonLabel(row)}
+                  <span className="col-span-2 truncate text-muted-foreground">
                     <bdi>{row.workspaceLabel || row.workspaceCwd}</bdi>
                     {row.pullRequests?.map((pr) => (
                       <span key={pr}>
