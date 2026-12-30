@@ -4,14 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
-import type {
-  Actions,
-  ChildUnderTest,
-  MethodName,
-} from './child-under-test.js';
+import type { MethodName } from '../src/child/contract.js';
+import type { Actions, ChildUnderTest } from './child-under-test.js';
 import {
   NotReceivedError,
   startDaemon,
@@ -20,21 +18,40 @@ import {
 } from './daemon.js';
 import {
   callTool,
+  reply,
   startFakeModel,
   type FakeModel,
   type Step,
 } from './fake-model.js';
+import {
+  startFakeVideoService,
+  type FakeVideoService,
+} from './fake-video-service.js';
 import { createSandbox, type Sandbox } from './sandbox.js';
 
 /** What a case works with. The cases of one file share one child. */
 interface CaseContext {
   daemon: Daemon;
   model: FakeModel;
+  /** The user's home directory, with the settings in `.qwen`. */
+  home: string;
   /** The workspace the child runs in. */
   project: string;
+  runtimeDir: string;
   child: ChildUnderTest;
   /** A model answer that does this with the child's own tool. */
   act<A extends keyof Actions>(action: A, input: Actions[A]): Step;
+  /** Has the model take these steps in a turn of its own, and then end it. */
+  take(
+    sessionId: string,
+    steps: Step | Step[],
+    /** The prompt, without the marker of the steps. */
+    text?: string,
+  ): Promise<{
+    promptId: string;
+    /** What the model was sent last, the results of its tools included. */
+    told: string;
+  }>;
 }
 
 type Case = (context: CaseContext) => Promise<void>;
@@ -46,12 +63,23 @@ const child = await loadChild();
 const startup = new AbortController();
 let sandbox: Sandbox | undefined;
 let model: FakeModel | undefined;
+let videos: FakeVideoService | undefined;
 let daemon: Daemon | undefined;
 
 beforeAll(async () => {
   sandbox = await createSandbox();
   model = await startFakeModel();
-  daemon = await startDaemon(child, sandbox, model.baseUrl, startup.signal);
+  videos = await startFakeVideoService(sandbox.home);
+  daemon = await startDaemon(
+    child,
+    sandbox,
+    {
+      modelBaseUrl: model.baseUrl,
+      videoBaseUrl: videos.baseUrl,
+      videoCaFile: videos.caFile,
+    },
+    startup.signal,
+  );
   await daemon.handshake;
 });
 beforeEach(async () => {
@@ -64,6 +92,7 @@ afterAll(async () => {
   startup.abort();
   await daemon?.stop();
   await model?.close();
+  await videos?.close();
   await sandbox?.cleanup();
 });
 
@@ -79,7 +108,16 @@ const run = (body: Case) =>
   body({
     daemon: daemon!,
     model: model!,
+    async take(sessionId, steps, text = 'Do it') {
+      const promptId = randomUUID();
+      const marker = model!.script(...[steps].flat(), reply('done'));
+      await daemon!.prompt(sessionId, `${text} ${marker}`, promptId);
+      const told = JSON.stringify(model!.requests(marker).at(-1)?.messages);
+      return { promptId, told };
+    },
+    home: sandbox!.home,
     project: sandbox!.project,
+    runtimeDir: sandbox!.runtimeDir,
     child,
     act(action, input) {
       const call = child.toolCalls[action];

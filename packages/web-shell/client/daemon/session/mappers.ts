@@ -454,11 +454,119 @@ export function mergeModelMetadata(
   });
 }
 
+export function applyUnavailableSessionContext(
+  current: DaemonConnectionState,
+  context: DaemonSessionContextStatus,
+): DaemonConnectionState {
+  return {
+    ...current,
+    context: current.context ?? context,
+    ...(current.workflowModeStatus === 'syncing'
+      ? { workflowModeStatus: 'unknown' as const }
+      : {}),
+  };
+}
+
+export function hasSessionContextModelCatalog(
+  context: DaemonSessionContextStatus | undefined,
+): boolean {
+  if (!context || context.unavailable) return false;
+  const models = mapSessionContextModels(context);
+  const rawModels = getRecord(context.state.models);
+  return Boolean(
+    models &&
+      (models.models.length > 0 ||
+        Array.isArray(rawModels?.['availableModels'])),
+  );
+}
+
+export function applyUnavailableModelRefresh(
+  current: DaemonConnectionState,
+  providers: NonNullable<DaemonConnectionState['providers']>,
+  providerModels: DaemonModelInfo[],
+  readOnly: boolean,
+  modelCatalogWarning: string | undefined,
+): DaemonConnectionState {
+  if (!hasSessionContextModelCatalog(current.context)) {
+    if (providerModels.length > 0) {
+      return {
+        ...current,
+        providers,
+        models: providerModels,
+        contextWindow:
+          providerModels.find((model) => model.id === current.currentModel)
+            ?.contextWindow ?? current.contextWindow,
+      };
+    }
+    if (!readOnly && !modelCatalogWarning && !providers.current?.authType) {
+      return { ...current, providers, models: [] };
+    }
+    return { ...current, providers };
+  }
+  return {
+    ...current,
+    providers,
+    ...(current.models
+      ? { models: mergeModelMetadata(current.models, providerModels) }
+      : {}),
+  };
+}
+
+export function resolveSessionModelRefresh(
+  status: DaemonSessionContextStatus,
+  sessionId: string,
+  currentContext: DaemonSessionContextStatus | undefined,
+  providers: NonNullable<DaemonConnectionState['providers']>,
+  readOnly: boolean,
+  modelCatalogWarning: string | undefined,
+) {
+  if (status.sessionId !== sessionId) {
+    throw new Error('Unable to read the refreshed session model list.');
+  }
+  const providerModels = mapProviderStatus(providers).models;
+  if (status.unavailable) {
+    if (!readOnly && hasSessionContextModelCatalog(currentContext)) {
+      throw new Error('Unable to read the refreshed session model list.');
+    }
+    if (
+      !readOnly &&
+      providerModels.length === 0 &&
+      providers.current?.authType &&
+      !modelCatalogWarning
+    ) {
+      throw new Error(
+        providers.errors?.[0]?.error ??
+          'Unable to read the refreshed model list.',
+      );
+    }
+    return {
+      refreshed: undefined,
+      providerModels,
+      applyUnavailable: (current: DaemonConnectionState) =>
+        applyUnavailableModelRefresh(
+          current,
+          providers,
+          providerModels,
+          readOnly,
+          modelCatalogWarning,
+        ),
+    };
+  }
+  const refreshed = mapSessionContextModels(status);
+  if (!refreshed && providers.current?.authType) {
+    throw new Error('Unable to read the refreshed session model list.');
+  }
+  return { refreshed, providerModels, applyUnavailable: undefined };
+}
+
 export function applySessionConfigContext(
   current: DaemonConnectionState,
   context: DaemonSessionContextStatus,
   modelsAtReadStart: DaemonConnectionState['models'],
 ): DaemonConnectionState {
+  if (context.unavailable) {
+    return applyUnavailableSessionContext(current, context);
+  }
   const models =
     current.models === modelsAtReadStart
       ? mapSessionContextModels(context)

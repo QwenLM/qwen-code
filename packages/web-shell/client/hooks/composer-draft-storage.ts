@@ -1,14 +1,17 @@
+import type { ChangeDesc } from '@codemirror/state';
+import type { WebShellComposerTag } from '../customization';
 import {
   type ComposerReferenceDraft,
   type InlineTagPlacement,
   hoistInlineDraftReferences,
   isValidComposerTag,
 } from '../utils/composerTag';
+import { hasCodexReference, normalizeDraftTags } from './composer-codex-tags';
 import { findComposerDraftSession } from './composer-draft-session';
 
 const SESSION_DRAFT_STORAGE_PREFIX = 'qwen-web-shell-session-draft:';
 const PENDING_TASK_DRAFT_STORAGE_PREFIX = 'qwen-web-shell-pending-task-draft:';
-const REFERENCE_DRAFT_PREFIX = '\0qwen-file-draft:1:';
+export const REFERENCE_DRAFT_PREFIX = '\0qwen-file-draft:1:';
 
 export function getComposerDraftStorageKey(
   sessionId: string | undefined,
@@ -23,18 +26,67 @@ export function getComposerDraftStorageKey(
   return undefined;
 }
 
+type DraftReferenceRange = Pick<InlineTagPlacement, 'start' | 'end'>;
+
+export interface PendingComposerDraftReferences {
+  draft: StoredComposerReferenceDraft;
+  changes?: ChangeDesc;
+}
+
 export type StoredComposerReferenceDraft = ComposerReferenceDraft & {
-  customInlineRanges?: Array<Pick<InlineTagPlacement, 'start' | 'end'>>;
+  customInlineRanges?: DraftReferenceRange[];
 };
+
+export function mapPendingDraftRange<T extends DraftReferenceRange>(
+  range: T,
+  pending: PendingComposerDraftReferences,
+  text: string,
+): T[] {
+  if (
+    !Number.isInteger(range?.start) ||
+    !Number.isInteger(range?.end) ||
+    range.start < 0 ||
+    range.end <= range.start ||
+    range.end > pending.draft.text.length
+  ) {
+    return [];
+  }
+  const changes = pending.changes;
+  if (!changes) return [range];
+  const start = changes.mapPos(range.start, 1);
+  const end = changes.mapPos(range.end, -1);
+  return end > start &&
+    text.slice(start, end) === pending.draft.text.slice(range.start, range.end)
+    ? [{ ...range, start, end }]
+    : [];
+}
+
+export function restorableDraftTags(
+  draft: ComposerReferenceDraft,
+  persistFileReferences: boolean,
+): WebShellComposerTag[] {
+  if (hasCodexReference(draft)) return draft.tags;
+  return persistFileReferences
+    ? draft.tags.filter((tag) => tag.kind === 'file')
+    : [];
+}
 
 export function loadComposerDraftData(
   storageKey: string | undefined,
   moveInlineToTop = false,
+  persistFileReferences = false,
 ): StoredComposerReferenceDraft | null {
   if (!storageKey) return null;
+  const tune = (draft: StoredComposerReferenceDraft) =>
+    moveInlineToTop
+      ? hoistInlineDraftReferences(
+          draft,
+          persistFileReferences || hasCodexReference(draft),
+          hasCodexReference(draft),
+        )
+      : draft;
   const shared = findComposerDraftSession(storageKey)?.content;
-  if (shared)
-    return moveInlineToTop ? hoistInlineDraftReferences(shared) : shared;
+  if (shared) return tune(shared);
   try {
     const text = localStorage.getItem(storageKey);
     if (text === null) return null;
@@ -53,13 +105,16 @@ export function loadComposerDraftData(
         Array.isArray(saved.tags) &&
         saved.tags.every(isValidComposerTag)
       ) {
-        const draft: StoredComposerReferenceDraft = {
+        return tune({
           ...saved,
-          inlineTags: saved.inlineTags.filter(
-            ({ tag }: InlineTagPlacement) => tag.kind === 'file',
+          ...normalizeDraftTags(
+            {
+              inlineTags: saved.inlineTags as InlineTagPlacement[],
+              tags: saved.tags as WebShellComposerTag[],
+            },
+            persistFileReferences,
           ),
-        };
-        return moveInlineToTop ? hoistInlineDraftReferences(draft) : draft;
+        });
       }
       return null;
     }
@@ -87,7 +142,8 @@ export function saveComposerDraft(
       (references.inlineTags.length ||
         references.tags.length ||
         (text &&
-          (references.customInlineRanges ||
+          (references.previewValueIndices?.length ||
+            references.customInlineRanges ||
             references.suppressSessionSuggestion)))
     ) {
       localStorage.setItem(

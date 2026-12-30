@@ -922,3 +922,33 @@ it('forwards setMultiplexEnabled through wrapTransport when capabilities adverti
     client.transport.dispose();
   }
 });
+
+it('recovers and normalizes standby-only boolean-map capabilities features without TypeError', async () => {
+  const native = vi
+    .fn()
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          v: 1,
+          mode: 'http-bridge',
+          features: {
+            session_events: true,
+            standbyBind: true,
+            bootstrapAndPromptV1: false,
+          },
+          modelServices: [],
+          workspaceCwd: '/ws',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+  const connection = connectionWith(native);
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('available');
+  expect(connection.recoveredCapabilities?.features).toEqual([
+    'session_events',
+    'standbyBind',
+  ]);
+  connection.dispose();
+});

@@ -85,6 +85,75 @@ test('aggregates goals from every workspace and badges each card @smoke', async 
   expect(paths).toContain('GET /workspaces/ws-secondary/goals');
 });
 
+test('refresh preserves search and status until filters are reset', async ({
+  page,
+  baseURL,
+}) => {
+  const daemon = await openGoals(page, baseURL!, multiWorkspaceOverrides);
+  const goals = page.getByTestId('goals-page');
+  const search = goals.getByRole('searchbox');
+  await expect(goals.getByTestId('goal-workspace')).toHaveCount(2);
+  await search.fill('SESS-SECONDARY');
+  await expect(goals.getByText('secondary goal')).toBeVisible();
+  await expect(goals.getByText('primary goal')).toHaveCount(0);
+  const paused = goals.getByRole('button', { name: 'Paused 0' });
+  await paused.click();
+  await expect(goals.getByText('secondary goal')).toHaveCount(0);
+
+  const before = daemon.requests.length;
+  await goals.getByRole('button', { name: 'Refresh' }).click();
+  await expect
+    .poll(() => daemon.requests.slice(before).map((r) => r.path))
+    .toEqual(
+      expect.arrayContaining(['/goals', '/workspaces/ws-secondary/goals']),
+    );
+  await expect(search).toHaveValue('SESS-SECONDARY');
+  await expect(paused).toHaveAttribute('aria-pressed', 'true');
+  await goals.getByRole('button', { name: 'Reset filters' }).click();
+  await expect(search).toHaveValue('');
+  await expect(goals.getByRole('button', { name: 'All 2' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(goals.getByTestId('goal-workspace')).toHaveCount(2);
+});
+
+test('clearing from More actions only affects the confirmed session', async ({
+  page,
+  baseURL,
+}) => {
+  const daemon = await openGoals(page, baseURL!, multiWorkspaceOverrides);
+  const card = page
+    .locator('[role="listitem"]')
+    .filter({ hasText: 'secondary goal' });
+  const more = card.getByLabel('More actions');
+  const clear = page.getByRole('menuitem', { name: 'Clear goal' });
+  const confirm = page.getByRole('alertdialog', { name: 'Clear goal' });
+  const controls = () =>
+    daemon.requests.filter(
+      (r) => r.method === 'POST' && r.path.endsWith('/goal'),
+    );
+  await more.focus();
+  await page.keyboard.press('Enter');
+  await expect(clear).toBeVisible();
+  await clear.click();
+  await expect(confirm).toContainText('secondary goal');
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await expect(confirm).toBeHidden();
+  await expect(more).toBeFocused();
+  await expect(card).toBeVisible();
+  expect(controls()).toHaveLength(0);
+
+  await more.click();
+  await clear.click();
+  await confirm.getByRole('button', { name: 'Clear goal' }).click();
+  await expect(card).toHaveCount(0);
+  await expect(page.getByText('primary goal')).toBeVisible();
+  expect(controls()).toMatchObject([
+    { path: '/session/sess-secondary/goal', body: { action: 'clear' } },
+  ]);
+});
+
 test('opening a goal from the card header loads its session @smoke', async ({
   page,
   baseURL,
@@ -105,17 +174,17 @@ test('opening a goal from the card header loads its session @smoke', async ({
     .evaluate((el) => getComputedStyle(el).color);
   // The header action's colour cue must be painted: it reads the interactive
   // blue, distinct from the grey control icons beside it.
-  const [headerColor, editColor] = await secondaryCard.evaluate((card) => {
-    const header = card.querySelector(
-      '[data-testid="goal-open-session"]',
-    ) as HTMLElement;
-    const edit = card.querySelector(
-      'button[aria-label="Edit goal"]',
-    ) as HTMLElement;
-    return [getComputedStyle(header).color, getComputedStyle(edit).color];
-  });
+  const more = secondaryCard.getByLabel('More actions');
+  await more.click();
+  const editItem = page.getByRole('menuitem', { name: 'Edit goal' });
+  await expect(editItem).toBeVisible();
+  const headerColor = await secondaryCard
+    .getByTestId('goal-open-session')
+    .evaluate((el) => getComputedStyle(el).color);
+  const editColor = await editItem.evaluate((el) => getComputedStyle(el).color);
   expect(headerColor).not.toBe(editColor);
   expect(headerColor).not.toBe(untintedFg);
+  await more.press('Escape');
   await secondaryCard.getByTestId('goal-open-session').click();
 
   // The transcript IS the goal's history: the header action must land on the
@@ -140,6 +209,8 @@ test('opening a goal from the card header loads its session @smoke', async ({
   // Identify which goal the strip shows — the route alone could be satisfied
   // by an unrelated session's strip.
   await expect(strip).toContainText('secondary goal');
+  await strip.getByTitle('Goal details').click();
+  await expect(strip.getByRole('button', { name: 'Edit goal' })).toBeVisible();
   const [stripStatusColor, stripActivityColor] = await strip.evaluate(
     (root) => {
       const status = root.querySelector('[data-status]') as HTMLElement;
@@ -292,7 +363,14 @@ test('a paused goal strip paints the attention tone', async ({
   await openGoals(page, baseURL!, {
     goalSnapshot: {
       ...base,
-      goal: { ...base.goal, status: 'paused' as const },
+      goal: {
+        ...base.goal,
+        status: 'paused' as const,
+        turnCount: 2,
+        turnBudget: 20,
+        tokensUsed: 1234,
+        tokenBudget: 5000,
+      },
     },
   });
 
@@ -311,6 +389,11 @@ test('a paused goal strip paints the attention tone', async ({
   const strip = page.getByTestId('goal-status-strip');
   await expect(strip).toBeVisible();
   await expect(strip).toContainText('paused strip goal');
+  await expect(strip.getByTestId('goal-active-turns')).toBeHidden();
+  await expect(strip.getByTestId('goal-active-tokens')).toBeHidden();
+  await strip.getByTitle('Goal details').click();
+  await expect(strip.getByTestId('goal-active-turns')).toBeVisible();
+  await expect(strip.getByTestId('goal-active-tokens')).toBeVisible();
   await expect(strip.locator('[data-status]')).toHaveAttribute(
     'data-status',
     'attention',

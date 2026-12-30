@@ -11,6 +11,16 @@ import { subSessionCreateParams } from './sub-session-request.js';
 const base: SubSessionSpawnRequest = { prompt: 'edit', completion: 'sent' };
 
 describe('subSessionCreateParams', () => {
+  it('passes a plan approval without a client-selected mode or model', () => {
+    const approved = { ...base, planApprovalId: 'req' };
+    expect(subSessionCreateParams(approved)).toEqual(approved);
+  });
+
+  it('forwards the request for a completion notice', () => {
+    const asked = { ...base, notifyOnCompletion: true } as const;
+    expect(subSessionCreateParams(asked)).toEqual(asked);
+  });
+
   it('omits the stack parameters when unset', () => {
     expect(subSessionCreateParams(base)).toEqual({
       prompt: 'edit',
@@ -32,6 +42,21 @@ describe('subSessionCreateParams', () => {
       isolation: 'worktree',
       baseSessionId: 'upstream',
       dependsOnSessionIds: ['upstream', 'sibling'],
+    });
+  });
+
+  it('forwards reasoningEffort with the model', () => {
+    expect(
+      subSessionCreateParams({
+        ...base,
+        model: 'm1',
+        reasoningEffort: 'low',
+      }),
+    ).toEqual({
+      prompt: 'edit',
+      completion: 'sent',
+      model: 'm1',
+      reasoningEffort: 'low',
     });
   });
 

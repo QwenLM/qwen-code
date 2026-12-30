@@ -373,6 +373,22 @@ describe('Managed local front-door HTTPS, non-loopback, multi-workspace, and WSS
       });
       expect(wrongToken.status).toBe(401);
 
+      const audit = await sendHttpsRequest(port, '/daemon/audit', {
+        headers: { ...authHeader, Host: `127.0.0.1:${port}` },
+      });
+      expect(audit.status).toBe(200);
+      expect(JSON.parse(audit.body).records).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            status: 401,
+            auth: 'rejected',
+            remote: false,
+          }),
+        ]),
+      );
+      expect(audit.body).not.toContain('wrong-token');
+      expect(audit.body).not.toContain(frontDoorToken);
+
       // 2. Authenticated /managed/boot works over HTTPS and never leaks signingKey / javaUrl.
       const boot = await sendHttpsRequest(port, '/managed/boot', {
         headers: {

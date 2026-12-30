@@ -11,7 +11,7 @@
  * using the tool() and createSdkMcpServer() APIs.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { z } from 'zod';
 import {
   query,
@@ -226,6 +226,76 @@ describe('SDK MCP Server Integration (E2E)', () => {
             (server) => server.name === 'sdk-calculator',
           ),
         ).toBe(true);
+        assertSuccessfulCompletion(messages);
+      } finally {
+        await q.close();
+      }
+    });
+
+    it('asks the SDK host before running an embedded MCP tool by default', async () => {
+      const calculate = vi.fn(async () => ({
+        content: [{ type: 'text' as const, text: '42' }],
+      }));
+      const canUseTool = vi.fn(async () => ({
+        behavior: 'deny' as const,
+        message: 'Denied by the SDK host',
+      }));
+      const server = createSdkMcpServer({
+        name: 'sdk-calculator',
+        tools: [
+          tool(
+            'calculate_sum',
+            'Calculate a sum',
+            { a: z.number(), b: z.number() },
+            calculate,
+          ),
+        ],
+      });
+      let streamingRequestIndex = 0;
+      fakeResponse = ({ body }) => {
+        if (body['stream'] !== true) {
+          return { content: '{"selected_memories":[]}' };
+        }
+        switch (streamingRequestIndex++) {
+          case 0:
+            return {
+              toolCalls: [
+                fakeToolCall('tool_search', {
+                  query: `select:${MCP_CALCULATE_SUM}`,
+                }),
+              ],
+            };
+          case 1:
+            return {
+              toolCalls: [fakeToolCall(MCP_CALCULATE_SUM, { a: 25, b: 17 })],
+            };
+          default:
+            return { content: 'Done.' };
+        }
+      };
+
+      const q = query({
+        prompt: 'Calculate 25 + 17.',
+        options: {
+          ...createSharedTestOptions(),
+          ...fakeModelOptions(fakeServer.baseUrl),
+          cwd: testDir,
+          mcpServers: { 'sdk-calculator': server },
+          canUseTool,
+        },
+      });
+      const messages: SDKMessage[] = [];
+      try {
+        for await (const message of q) messages.push(message);
+        expect(canUseTool).toHaveBeenCalledExactlyOnceWith(
+          MCP_CALCULATE_SUM,
+          { a: 25, b: 17 },
+          expect.any(Object),
+        );
+        expect(calculate).not.toHaveBeenCalled();
+        expect(findToolResults(messages, MCP_CALCULATE_SUM)).toEqual([
+          expect.objectContaining({ isError: true }),
+        ]);
         assertSuccessfulCompletion(messages);
       } finally {
         await q.close();

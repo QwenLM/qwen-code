@@ -264,4 +264,53 @@ describe('shard broadcast result merging', () => {
     );
     expect(warnings.some((w) => w.includes('reload failed'))).toBe(true);
   });
+
+  it('validates fulfilled sibling acknowledgements on compiledIndexReload and retires mismatches or refusals', async () => {
+    const primary = makeTarget('primary', async () => ({}));
+    const okSibling = makeTarget('sibling-ok', async () => ({
+      accepted: true,
+      rev: 'revA',
+    }));
+    const retireOk = vi.fn(async () => {});
+    const okResult = await fanOutWorkspaceCommandToShards(
+      makeContext([primary, okSibling], { retireUnacknowledged: retireOk }),
+      primary,
+      { accepted: true, rev: 'revA' },
+      SERVE_CONTROL_EXT_METHODS.compiledIndexReload,
+      { compiledIndexPath: '/store/compiled-index.revA.json' },
+      1000,
+    );
+    expect(okResult).toEqual({ accepted: true, rev: 'revA' });
+    expect(retireOk).not.toHaveBeenCalled();
+
+    for (const [label, badResponse, expectedWarning] of [
+      ['rev mismatch', { accepted: true, rev: 'revB' }, 'revB instead of revA'],
+      ['not accepted', { accepted: false }, 'did not accept'],
+    ] as const) {
+      const badSibling = makeTarget(`sibling-${label}`, async () => ({
+        ...badResponse,
+      }));
+      const retired: string[] = [];
+      const warnings: string[] = [];
+      const err = await fanOutWorkspaceCommandToShards(
+        makeContext([primary, badSibling], {
+          onWarning: (msg) => warnings.push(msg),
+          retireUnacknowledged: async (target) => {
+            retired.push(target.id);
+          },
+        }),
+        primary,
+        { accepted: true, rev: 'revA' },
+        SERVE_CONTROL_EXT_METHODS.compiledIndexReload,
+        { compiledIndexPath: '/store/compiled-index.revA.json' },
+        1000,
+      ).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(WorkspaceChangePartiallyAppliedError);
+      expect((err as WorkspaceChangePartiallyAppliedError).kind).toBe(
+        'compiledIndexReload',
+      );
+      expect(retired).toEqual([badSibling.id]);
+      expect(warnings.some((w) => w.includes(expectedWarning))).toBe(true);
+    }
+  });
 });

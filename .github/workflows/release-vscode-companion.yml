@@ -31,7 +31,22 @@ on:
         default: false
 
 concurrency:
-  group: '${{ github.workflow }}'
+  group: >-
+    ${{
+      github.event_name == 'release' && (
+        github.repository != 'QwenLM/qwen-code' ||
+        vars.RELEASE_VSCODE_SYNC_PUBLISH == 'false' ||
+        !startsWith(github.event.release.tag_name, 'v') ||
+        github.event.release.prerelease != false
+      ) && format('release-vscode-companion-skip-{0}', github.event.release.tag_name) ||
+      inputs.dry_run && format('release-vscode-companion-dry-{0}', github.run_id) ||
+      format(
+        'release-vscode-companion-{0}',
+        github.event.release.tag_name ||
+        (inputs.version && (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version))) ||
+        inputs.ref
+      )
+    }}
   cancel-in-progress: false
 
 jobs:
@@ -321,6 +336,19 @@ jobs:
     needs:
       - 'prepare'
       - 'build'
+    # Serialize non-dry marketplace uploads against the single Microsoft
+    # Marketplace and OpenVSX extension items while letting multi-OS builds
+    # run side by side across versions.
+    concurrency:
+      group: >-
+        ${{
+          needs.prepare.result == 'success' &&
+          needs.build.result == 'success' &&
+          needs.prepare.outputs.is_dry_run == 'false' &&
+          'release-vscode-companion-job:publish' ||
+          format('release-vscode-companion-job:skip-{0}', github.run_id)
+        }}
+      cancel-in-progress: false
     runs-on: 'ubuntu-latest'
     environment:
       name: 'production-release'

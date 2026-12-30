@@ -106,6 +106,7 @@ import {
   isSkillToolName,
   isShellToolName,
   localizeAgentTypeName,
+  parseMcpToolName,
   toolContainsCallId,
   isWorkflowToolName,
 } from './toolFormatting';
@@ -150,6 +151,10 @@ import {
   TeamOpenActionRow,
   TeamOpenInlineButton,
 } from '../team/TeamOpenActions';
+import {
+  SwarmOpenActionRow,
+  SwarmOpenInlineButton,
+} from '../swarm/SwarmOpenActions';
 
 interface ToolGroupProps {
   tools: ACPToolCall[];
@@ -227,6 +232,52 @@ function isEditToolName(toolName: string): boolean {
     name === 'write' ||
     name === 'write_file' ||
     name === 'writefile'
+  );
+}
+
+function fileLocationBadge(
+  toolName: string,
+  t: ReturnType<typeof useI18n>['t'],
+) {
+  const mcp = parseMcpToolName(toolName);
+  let label: string;
+  if (mcp) {
+    if (
+      mcp.server === 'local-files' &&
+      ['list_directory', 'read_file', 'write_file', 'search_files'].includes(
+        mcp.tool,
+      )
+    ) {
+      label = t('localFiles.device');
+    } else {
+      return null;
+    }
+  } else {
+    const name = toolName.toLowerCase();
+    if (
+      isEditToolName(name) ||
+      [
+        'read_file',
+        'readfile',
+        'read',
+        'list_directory',
+        'listfiles',
+        'glob',
+        'grep_search',
+        'grep',
+        'notebook_edit',
+        'notebookedit',
+      ].includes(name)
+    ) {
+      label = t('localFiles.workspace');
+    } else {
+      return null;
+    }
+  }
+  return (
+    <span className="shrink-0 rounded bg-muted px-1 text-xs text-muted-foreground">
+      {label}
+    </span>
   );
 }
 
@@ -2056,6 +2107,7 @@ export const ToolLine = memo(function ToolLine({
           {mcpSummary?.phase !== 'cancelled' && (
             <StatusIcon status={tool.status} />
           )}
+          {fileLocationBadge(tool.toolName, t)}
           {!mcpSummary && (
             <span className={styles.lineName}>{displayName}</span>
           )}
@@ -2086,6 +2138,13 @@ export const ToolLine = memo(function ToolLine({
             workspaceCwd={workspaceCwd}
             onTurnOutputOpen={onTurnOutputOpen}
           />
+          {import.meta.env.MODE !== 'transcript' && (
+            <SwarmOpenInlineButton
+              tool={tool}
+              workspaceCwd={workspaceCwd}
+              onTurnOutputOpen={onTurnOutputOpen}
+            />
+          )}
           {interactive && (
             <span
               className={
@@ -2697,6 +2756,10 @@ export const ToolGroup = memo(function ToolGroup({
             )}
           </span>
           {showCollapsedMcpFailure && <StatusIcon status="failed" />}
+          {singleTool &&
+            !streamingThought &&
+            !(compactToolLines && showGroupContent) &&
+            fileLocationBadge(singleTool.toolName, t)}
           <span
             className={[
               styles.chatSummaryText,
@@ -2749,6 +2812,13 @@ export const ToolGroup = memo(function ToolGroup({
           workspaceCwd={workspaceCwd}
           onTurnOutputOpen={onTurnOutputOpen}
         />
+        {import.meta.env.MODE !== 'transcript' && (
+          <SwarmOpenActionRow
+            tools={tools}
+            workspaceCwd={workspaceCwd}
+            onTurnOutputOpen={onTurnOutputOpen}
+          />
+        )}
         {import.meta.env.MODE !== 'transcript' && history && (
           <ShellHistory
             history={history}

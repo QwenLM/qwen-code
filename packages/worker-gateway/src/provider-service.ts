@@ -18,6 +18,10 @@ import type { WorkerStreamRegistry } from './stream-registry.js';
 import type { PersonalWorkspaceRecord, RuntimeLeaseRecord } from './types.js';
 import type { WorkerService } from './worker-service.js';
 
+const EXTERNAL_SHELL_CAPABILITY_DIGEST = `sha256:${sha256Hex(
+  'managed-workspace-execution/1;external-shell/1',
+)}`;
+
 export type ProviderRuntimeState = 'RUNNING' | 'STARTING' | 'GONE' | 'UNKNOWN';
 export type StorageContinuity = 'confirms' | 'denies' | 'unknown';
 export type ExternalProviderHandle = string | Record<string, unknown>;
@@ -288,6 +292,21 @@ export class ExternalProviderService {
         503,
         'personal_worker_offline',
         'Personal worker device is currently offline.',
+      );
+    }
+
+    const requestedCapabilityDigest =
+      asNonEmptyString(bootObj?.['capabilityDigest']) ??
+      asNonEmptyString(scope?.['capabilityDigest']) ??
+      asNonEmptyString(bootContext?.['capabilityDigest']);
+    if (
+      requestedCapabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST &&
+      !node.capabilities.includes('fg-shell/1')
+    ) {
+      throw new GatewayError(
+        409,
+        'personal_worker_shell_disabled',
+        'Owning personal worker does not allow foreground Shell (--no-shell).',
       );
     }
 

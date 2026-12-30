@@ -30,6 +30,7 @@ import {
 } from './virtual-subagent-sessions.js';
 import { getActiveSseCount } from './routes/sse-events.js';
 import { expectSseSlotReleased } from './__tests__/server-sse-fixture.js';
+import { createAccessAuditSink } from './server/access-audit.js';
 
 describe('GET /session/:id/events (SSE)', () => {
   let handle: RunHandle | undefined;
@@ -851,10 +852,13 @@ describe('GET /session/:id/events (SSE)', () => {
           await new Promise(() => {});
         },
       });
+      const accessAudit = createAccessAuditSink('private/daemon.log', {
+        maxPendingBytes: 0,
+      });
       const app = createServeApp(
         { ...baseOpts, writerIdleTimeoutMs: 200 },
         undefined,
-        { bridge, daemonLog },
+        { bridge, daemonLog, accessAudit },
       );
 
       const res = await request(app)
@@ -878,6 +882,17 @@ describe('GET /session/:id/events (SSE)', () => {
       expect(
         (closed?.[1] as { maxDrainWaitMs: number }).maxDrainWaitMs,
       ).toBeGreaterThan(0);
+      await vi.waitFor(() =>
+        expect(accessAudit.recent()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              transport: 'sse',
+              outcome: 'closed',
+              closeReason: 'writer_idle_timeout',
+            }),
+          ]),
+        ),
+      );
       // The eviction must also free the shared occupancy slot
       // (issue #17554 follow-up 4).
       await expectSseSlotReleased(beforeActive);

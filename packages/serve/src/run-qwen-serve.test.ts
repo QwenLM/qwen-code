@@ -74,6 +74,7 @@ import {
   resetServeFastPathHomeEnvBootstrapForTesting,
 } from './fast-path-settings.js';
 import { loadEnvironment } from '@qwen-code/settings/config/environment.js';
+import { isLazyMaterializationPathTrusted as lazyTrust } from '@qwen-code/qwen-code-core/config/lazy-materialization-trust.js';
 import { RUNTIME_STARTUP_CANCELLED_MESSAGE } from './runtime-startup-errors.js';
 import { isLoopbackBind } from './loopback-binds.js';
 import { isOwnInterfaceAddress } from './local-bind-addresses.js';
@@ -8567,13 +8568,23 @@ describe('runQwenServe deployment profiles', () => {
       // live marker; a co-resident independent daemon must not clear it.
       expect(process.env[QWEN_CODE_MANAGED_RUNTIME_ENV]).toBe('1');
       const { loadCliConfig } = await import('./support/config/config.js');
-      const turnConfig = await loadCliConfig({}, {
+      const trustEnabled = {
+        security: { folderTrust: { enabled: true } },
+      };
+      const turnConfig = await loadCliConfig(trustEnabled, {
         acp: true,
         sessionId: 'co-resident-turn',
         sessionIdGenerated: true,
       } as CliArgs);
       expect(turnConfig.getChannel()).toBe('managed');
       expect(turnConfig.getProxy()).toBeUndefined();
+      const folders = vi.spyOn(trustedFoldersRuntime, 'loadTrustedFolders');
+      folders.mockReturnValue({
+        isPathTrusted: (candidate: string) => candidate === workspaceA,
+      } as never);
+      expect(lazyTrust(turnConfig, workspaceA)).toBe(true);
+      expect(lazyTrust(turnConfig, workspaceB)).toBe(false);
+      folders.mockRestore();
       await b.close();
       b = undefined;
       await a.close();
@@ -13206,7 +13217,7 @@ describe('runQwenServe runtime startup failures', () => {
       const daemonDir = path.join(logBaseDir, 'daemon');
       const [logFile] = fs
         .readdirSync(daemonDir)
-        .filter((fileName) => fileName.endsWith('.log'));
+        .filter((fileName) => fileName === 'daemon.log');
       expect(logFile).toBeDefined();
       const logContent = fs.readFileSync(
         path.join(daemonDir, logFile!),
@@ -13747,6 +13758,14 @@ describe('runQwenServe runtime startup failures', () => {
       const res = await parked;
       expect(res.status).toBe(503);
       expect(res.retryAfter).toBeUndefined();
+      const auditPath = readDaemonDiscoveries().entries.find(
+        (entry) => entry.record.port === Number(new URL(handle.url).port),
+      )?.record.auditLogPath;
+      await vi.waitFor(() =>
+        expect(fs.readFileSync(auditPath!, 'utf8')).toContain(
+          '"route":"/acp","status":503,"outcome":"error"',
+        ),
+      );
     } finally {
       await handle.close();
     }
@@ -13879,6 +13898,7 @@ describe('runQwenServe runtime startup failures', () => {
     try {
       // Start both probes before awaiting anything so both are parked while
       // the boot is gated.
+      const startedAt = new Date().toISOString();
       const first = probeAcpUpgradeWireResponse(handle);
       const second = probeAcpUpgradeWireResponse(handle);
       await bootStarted;
@@ -13892,6 +13912,23 @@ describe('runQwenServe runtime startup failures', () => {
       // is idempotent while one is in flight).
       expect(createBridge).toHaveBeenCalledTimes(1);
       await expect(handle.runtimeReady).resolves.toBeUndefined();
+      const auditPath = readDaemonDiscoveries().entries.find(
+        (entry) => entry.record.port === Number(new URL(handle.url).port),
+      )?.record.auditLogPath;
+      await vi.waitFor(() => {
+        const records = fs
+          .readFileSync(auditPath!, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line))
+          .filter((r) => r.timestamp >= startedAt);
+        const matching = (outcome: string) =>
+          records.filter((r) => r.route === '/acp' && r.outcome === outcome);
+        expect(matching('opened')).toHaveLength(2);
+        const closed = matching('closed');
+        expect(closed).toHaveLength(2);
+        expect(closed.every((r) => r.auth === 'bearer')).toBe(true);
+      });
     } finally {
       await handle.close();
     }
@@ -15095,7 +15132,7 @@ describe('runQwenServe runtime startup failures', () => {
     const daemonDir = path.join(logBaseDir, 'daemon');
     const [logFile] = fs
       .readdirSync(daemonDir)
-      .filter((fileName) => fileName.endsWith('.log'));
+      .filter((fileName) => fileName === 'daemon.log');
     expect(logFile).toBeDefined();
     const logContent = fs.readFileSync(path.join(daemonDir, logFile!), 'utf8');
     expect(logContent).toContain(
@@ -15551,7 +15588,7 @@ describe('runQwenServe runtime startup failures', () => {
       const daemonDir = path.join(tmpDir, 'debug', 'daemon');
       const logFile = fs
         .readdirSync(daemonDir)
-        .find((file) => file.endsWith('.log'));
+        .find((file) => file === 'daemon.log');
       expect(logFile).toBeDefined();
       const logContent = fs.readFileSync(
         path.join(daemonDir, logFile!),
@@ -25362,7 +25399,7 @@ describe('runQwenServe startup observability', () => {
       if (fs.existsSync(daemonDir)) {
         const logFile = fs
           .readdirSync(daemonDir)
-          .find((file) => file.endsWith('.log'));
+          .find((file) => file === 'daemon.log');
         if (logFile) {
           const content = fs.readFileSync(
             path.join(daemonDir, logFile),

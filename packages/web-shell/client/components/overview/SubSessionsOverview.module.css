@@ -383,6 +383,8 @@
 }
 
 .resultsSummary {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
   color: var(--muted-foreground);
 }
 
@@ -415,13 +417,21 @@
   overflow-wrap: anywhere;
 }
 
-.resultSuccess {
+.resultStatus {
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+[data-web-shell-subsession-batch-result='success'] .resultStatus {
   color: var(--success-color);
 }
 
-.resultFailure {
+[data-web-shell-subsession-batch-result='failure'] .resultStatus {
   color: var(--destructive);
-  overflow-wrap: anywhere;
+}
+
+[data-web-shell-subsession-batch-result='unknown'] .resultStatus {
+  color: var(--warning-color);
 }
 
 @media (max-width: 767px) {

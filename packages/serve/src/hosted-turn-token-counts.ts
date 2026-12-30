@@ -92,7 +92,12 @@ export function resolveHostedResumeTokenCounts(
       return {
         promptTokenCount: payload.info.newTokenCount,
         outputTokenCount: 0,
-        isEstimated: payload.info.newTokenCountIsEstimated ?? true,
+        isEstimated:
+          tailRecord.model !== undefined &&
+          contentGeneratorConfig?.model !== undefined &&
+          tailRecord.model !== contentGeneratorConfig.model
+            ? true
+            : (payload.info.newTokenCountIsEstimated ?? true),
       };
     }
     return undefined;

@@ -21,7 +21,10 @@ import {
 import { useI18n } from '../../i18n';
 import { useInteractionBlocker } from '../../interactionBlockContext';
 import { hidden, parent } from '../../utils/dom-visibility';
-import type { TableSelection } from '../table-selection/selection';
+import {
+  isDataResultSelection,
+  type TableSelection,
+} from '../table-selection/selection';
 import type { TableComposer } from '../table-selection/TableSelectionAction';
 import { Button } from '../ui/button';
 import {
@@ -240,7 +243,12 @@ export function TableChartAction({
     className:
       'h-7 shrink-0 gap-1 px-2 text-xs [@media(any-pointer:coarse)]:h-9',
   } as const;
-  const renderPanel = (sample: ChartSample, content?: React.ReactNode) =>
+  const canExport = () => !!available() && matchesSelection();
+  const renderPanel = (
+    sample: ChartSample,
+    content?: React.ReactNode,
+    snapshot?: () => string,
+  ) =>
     panel &&
     destination &&
     TableAnalysisPanel && (
@@ -255,6 +263,9 @@ export function TableChartAction({
         preview={preview}
         closeRef={panelClose}
         sample={panel}
+        source={selection.source}
+        canReport={canExport}
+        snapshot={snapshot}
         valid={sameSample(panel, sample)}
         onInvalidate={() => setChart(null)}
         onClose={closePanel}
@@ -353,6 +364,7 @@ export function TableChartAction({
       {open && chart && !chart.profile && (
         <TableChart
           selection={chart.selection}
+          canExport={canExport}
           onAdd={sameRange ? add : undefined}
           onDraft={sameRange ? (draft) => add(draft) === true : undefined}
           highlighted={(index) => {
@@ -361,7 +373,7 @@ export function TableChartAction({
               index -
               (selection.startRow ?? 0);
             return (
-              selection.source !== 'data-result/v1' &&
+              !isDataResultSelection(selection.source) &&
               !selection.filtered &&
               offset >= 0 &&
               offset < selection.rowCount
@@ -374,9 +386,9 @@ export function TableChartAction({
             })
           }
         >
-          {(chartNode, sample) =>
+          {(chartNode, sample, snapshot) =>
             panel ? (
-              renderPanel(sample, chartNode)
+              renderPanel(sample, chartNode, snapshot)
             ) : (
               <DialogContent
                 data-web-shell-table-chart-dialog=""

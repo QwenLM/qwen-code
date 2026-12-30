@@ -522,6 +522,10 @@ public final class HostedHarnessClient implements AutoCloseable {
                 && !capabilities.getFeatures().contains("session-model-config/1")) {
             throw new DaemonProtocolException("Hosted Session model configuration capability is required");
         }
+        if (Boolean.FALSE.equals(request.get("askUserQuestionEnabled"))
+                && !capabilities.getFeatures().contains("ask-user-question-control/1")) {
+            throw new DaemonProtocolException("Hosted ask_user_question control capability is required");
+        }
         if (Boolean.TRUE.equals(request.get("externalPackageChildren"))
                 && (!capabilities.getFeatures().contains("external-workspace-package-children/1")
                         || !capabilities.getFeatures().contains("public-child-agents/1")
@@ -658,6 +662,11 @@ public final class HostedHarnessClient implements AutoCloseable {
                 && !capabilities().getFeatures().contains("reasoning-effort/1")) {
             throw new DaemonException("Hosted reasoning effort is unavailable");
         }
+        if (request.getModelSelection() != null
+                && requiresHostModelCatalog(request.getModelSelection())
+                && !capabilities().getFeatures().contains("host-model-catalog/1")) {
+            throw new DaemonException("Hosted host model catalog is unavailable");
+        }
         if (request.getApprovalSelection() != null
                 && !capabilities().getFeatures().contains("approval-selection/1")) {
             throw new DaemonException("Hosted approval selection is unavailable");
@@ -674,13 +683,17 @@ public final class HostedHarnessClient implements AutoCloseable {
                 && !capabilities().getFeatures().contains("permission-rules/1")) {
             throw new DaemonException("Hosted permission rules are unavailable");
         }
+        if (request.getShellEnvironment() != null
+                && !capabilities().getFeatures().contains("shell-environment/1")) {
+            throw new DaemonException("Hosted Shell environment is unavailable");
+        }
         if (request.getPromptContent().stream().anyMatch(block -> List.of("image", "resource").contains(block.get("type")))
                 && !capabilities().getFeatures().contains("input-attachments/1")) {
             throw new DaemonException("Hosted input attachments are unavailable");
         }
         ActivePrompt candidate = new ActivePrompt(request.getPromptId(),
                 request.getPayloadDigest(), session.getHarnessClientId(),
-                request.getModelSelection(), request.getApprovalSelection());
+                request.getModelSelection(), request.getApprovalSelection(), request.getShellEnvironment());
         // Publish (or join) the admission marker and open this call's send
         // attempt under the same bin lock: a status read may clear the
         // marker only while no send attempt is in flight, so the attempt
@@ -1242,10 +1255,16 @@ public final class HostedHarnessClient implements AutoCloseable {
             throw new DaemonProtocolException("Hosted context compression capability is required");
         }
         Object selection = body == null ? null : body.get("modelSelection");
-        if (selection instanceof Map<?, ?>
-                && ((Map<?, ?>) selection).get("reasoningEffort") != null
-                && !capabilities().getFeatures().contains("reasoning-effort/1")) {
-            throw new DaemonProtocolException("Hosted reasoning effort capability is required");
+        if (selection instanceof Map<?, ?>) {
+            Map<?, ?> selectionMap = (Map<?, ?>) selection;
+            if (selectionMap.get("reasoningEffort") != null
+                    && !capabilities().getFeatures().contains("reasoning-effort/1")) {
+                throw new DaemonProtocolException("Hosted reasoning effort capability is required");
+            }
+            if (requiresHostModelCatalog(selectionMap)
+                    && !capabilities().getFeatures().contains("host-model-catalog/1")) {
+                throw new DaemonProtocolException("Hosted host model catalog capability is required");
+            }
         }
         String operation = "POST /session/:id/context/compress";
         HttpSupport.Response response = sendMutation(sessionPath(ref.getHarnessSessionId()) + "/context/compress",
@@ -1266,6 +1285,12 @@ public final class HostedHarnessClient implements AutoCloseable {
                 + "/context/compressions/" + java.net.URLEncoder.encode(id, StandardCharsets.UTF_8), ref, operation);
         DaemonClient.requireStatus(response, 200, operation);
         return contextCompressionResponse(response, id);
+    }
+
+    private static boolean requiresHostModelCatalog(Map<?, ?> selection) {
+        return Boolean.TRUE.equals(selection.get("hostCatalog"))
+                || selection.get("contextWindowSize") != null
+                || selection.get("reasoningEfforts") != null;
     }
 
     private static Map<String, Object> contextCompressionResponse(HttpSupport.Response response, Object operationId) {
@@ -1596,6 +1621,40 @@ public final class HostedHarnessClient implements AutoCloseable {
                 Map.of("promptId", targetPromptId), ref.getHarnessSessionId(),
                 ref.getHarnessClientId(), operation);
         requireMutationStatus(response, 204, operation);
+    }
+
+    public boolean sendUserMessagesNow(HarnessSessionRef session) {
+        HarnessSessionRef ref = requireSessionRef(session);
+        return doSendUserMessagesNow(ref.getHarnessSessionId(),
+                ref.getHarnessClientId());
+    }
+
+    public boolean sendUserMessagesNow(String harnessSessionId) {
+        ensureOpen();
+        return doSendUserMessagesNow(
+                requireUuid(harnessSessionId, "harnessSessionId"), null);
+    }
+
+    private boolean doSendUserMessagesNow(String sessionId, String clientId) {
+        if (!capabilities().getFeatures().contains("user-message-send-now/1")) {
+            throw new DaemonException(
+                    "Hosted mid-turn send-now is unavailable");
+        }
+        String operation = "POST /session/:id/user-messages:send-now";
+        HttpSupport.Response response = sendMutation(
+                sessionPath(sessionId) + "/user-messages:send-now",
+                Collections.emptyMap(), sessionId, clientId, operation);
+        DaemonClient.requireStatus(response, 200, operation);
+        Map<String, Object> json = JsonSupport.parseObject(
+                response.getBody(), "Hosted Harness send-now response");
+        String responseSessionId = parseWireUuid(
+                JsonSupport.requiredString(json, "sessionId", "sendNow"),
+                "sendNow.sessionId");
+        if (!sessionId.equals(responseSessionId)) {
+            throw new DaemonProtocolException(
+                    "Hosted Harness send-now response sessionId does not match");
+        }
+        return JsonSupport.requiredBoolean(json, "requested", "sendNow");
     }
 
     public HarnessHeartbeat heartbeat(HarnessSessionRef session) {
@@ -3182,6 +3241,7 @@ public final class HostedHarnessClient implements AutoCloseable {
         private final String clientId;
         private final Map<String, Object> modelSelection;
         private final Map<String, Object> approvalSelection;
+        private final Map<String, String> shellEnvironment;
         // The identity of the latest same-identity retry that joined this
         // entry from a different client id (a re-load's dispatcher retrying
         // the prompt): the entry then speaks for that identity's attempt
@@ -3210,12 +3270,13 @@ public final class HostedHarnessClient implements AutoCloseable {
 
         ActivePrompt(String promptId, String payloadDigest,
                 String clientId, Map<String, Object> modelSelection,
-                Map<String, Object> approvalSelection) {
+                Map<String, Object> approvalSelection, Map<String, String> shellEnvironment) {
             this.promptId = promptId;
             this.payloadDigest = payloadDigest;
             this.clientId = clientId;
             this.modelSelection = modelSelection;
             this.approvalSelection = approvalSelection;
+            this.shellEnvironment = shellEnvironment;
         }
 
         void beginSend() {
@@ -3247,7 +3308,8 @@ public final class HostedHarnessClient implements AutoCloseable {
             return promptId.equals(other.promptId)
                     && payloadDigest.equals(other.payloadDigest)
                     && java.util.Objects.equals(modelSelection, other.modelSelection)
-                    && java.util.Objects.equals(approvalSelection, other.approvalSelection);
+                    && java.util.Objects.equals(approvalSelection, other.approvalSelection)
+                    && java.util.Objects.equals(shellEnvironment, other.shellEnvironment);
         }
     }
 

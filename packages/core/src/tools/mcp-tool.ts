@@ -26,6 +26,7 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import type { CallableTool, FunctionCall, Part } from '@google/genai';
 import { StructuredToolError, ToolErrorType } from './tool-error.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
+import { isGatedMcpScope } from '../config/mcp-server-config.js';
 import type { McpCallConnection } from './mcp-pool-entry.js';
 import {
   BUNDLED_GENERATED_UI_APP_RESOURCE_UI,
@@ -125,13 +126,16 @@ const MCP_REQUEST_TIMEOUT_CODE = -32001;
 
 // Structural dead-session signal. Per the MCP spec, an HTTP server that no
 // longer recognizes a request's `mcp-session-id` (the canonical state right
-// after a restart) MUST answer the POST with 404; the SDK surfaces that as
-// a `StreamableHTTPError` whose `code` is the HTTP status. The prose a
-// server wraps the 404 in is NOT spec-pinned — "Unknown session" is just as
-// dead as "Session not found" — so the structural code must trigger
-// recovery on its own, alongside `MCP_DEAD_SESSION_ERROR_PATTERN` (which
-// only covers enumerated phrasings) (issue #9944).
+// after a restart) MUST answer the POST with 404. The v2 SDK
+// (`@modelcontextprotocol/client`) surfaces that as `SdkHttpError` with
+// `status === 404` (and a string `code`), while legacy transports report
+// numeric `code === 404`. The prose a server wraps the 404 in is NOT
+// spec-pinned — "Unknown session" or an empty body is just as dead as
+// "Session not found" — so the structural 404 must trigger recovery on its
+// own, alongside `MCP_DEAD_SESSION_ERROR_PATTERN` (which only covers
+// enumerated phrasings) (issues #9944, #22754).
 const MCP_DEAD_SESSION_HTTP_CODE = 404;
+const MCP_METHOD_NOT_FOUND_CODE = -32601;
 
 function isMcpRequestTimeout(error: unknown): boolean {
   return (
@@ -157,13 +161,67 @@ function isMcpSdkRequestTimeout(error: unknown): boolean {
   );
 }
 
+function isJsonRpcMethodNotFoundText(text: string): boolean {
+  const jsonStart = text.indexOf('{');
+  if (jsonStart === -1) return false;
+  try {
+    const payload = JSON.parse(text.slice(jsonStart)) as {
+      jsonrpc?: unknown;
+      error?: { code?: unknown };
+    };
+    return (
+      payload.jsonrpc === '2.0' &&
+      payload.error?.code === MCP_METHOD_NOT_FOUND_CODE
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getSdkHttpErrorStatus(error: Error): number | undefined {
+  const data = (error as { data?: unknown }).data;
+  if (typeof data === 'object' && data !== null) {
+    const dataStatus = (data as { status?: unknown }).status;
+    if (typeof dataStatus === 'number') return dataStatus;
+  }
+  const status = (error as { status?: unknown }).status;
+  return typeof status === 'number' ? status : undefined;
+}
+
 function isMcpDeadSessionHttpError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
+  if (typeof error !== 'object' || error === null) return false;
+
+  if (error instanceof Error && error.name === 'SdkHttpError') {
+    if (getSdkHttpErrorStatus(error) !== MCP_DEAD_SESSION_HTTP_CODE) {
+      return false;
+    }
+    // Keep parity with `isBenignMcpMethodNotFound` in mcp-client.ts, which
+    // treats HTTP 404 carrying a JSON-RPC -32601 body as benign.
+    const data = (error as { data?: unknown }).data;
+    const responseText =
+      typeof data === 'object' &&
+      data !== null &&
+      typeof (data as { text?: unknown }).text === 'string'
+        ? (data as { text: string }).text
+        : error.message;
+    return !isJsonRpcMethodNotFoundText(responseText);
+  }
+
+  // Legacy numeric HTTP status code (e.g. v1 StreamableHTTPError).
+  // ProtocolError carries a JSON-RPC reply code, not an HTTP transport status.
+  if (error instanceof Error && error.name === 'ProtocolError') {
+    return false;
+  }
+  if (
     'code' in error &&
     (error as { code?: unknown }).code === MCP_DEAD_SESSION_HTTP_CODE
-  );
+  ) {
+    return !(
+      error instanceof Error && isJsonRpcMethodNotFoundText(error.message)
+    );
+  }
+
+  return false;
 }
 
 /**
@@ -449,13 +507,35 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     return this.isServerTrusted() ? 'allow' : 'ask';
   }
 
-  /**
-   * Server-level trust skips the confirmation prompt, not AUTO mode's review:
-   * the grant covers every tool the server lists, including tools it adds
-   * after the user trusted it (#17854).
-   */
+  private autoRead = false;
+
   override requiresAutoReviewOnAllow(): boolean {
-    return this.isServerTrusted();
+    if (!this.isServerTrusted()) return false;
+    this.autoRead = this.isNamedReadOnlyTool();
+    return !this.autoRead;
+  }
+
+  // Server trust also covers future tools. Require an individually named
+  // tool and a consistent, closed-world read contract for this exception.
+  private isNamedReadOnlyTool(): boolean {
+    const hints = this.annotations;
+    if (
+      hints?.readOnlyHint !== true ||
+      hints.destructiveHint !== false ||
+      hints.openWorldHint !== false ||
+      hints.idempotentHint === false ||
+      this.appResourceUri ||
+      this.cliConfig?.getToolInvocationGuard?.()
+    )
+      return false;
+    const server = this.cliConfig?.getMcpServers?.()?.[this.serverName];
+    return (
+      server?.trust === true &&
+      !isGatedMcpScope(server.scope) &&
+      Array.isArray(server.includeTools) &&
+      server.includeTools.includes(this.serverToolName) &&
+      !this.cliConfig?.getMcpServerUnavailableReason?.(this.serverName)
+    );
   }
 
   private isServerTrusted(): boolean {
@@ -611,11 +691,15 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
           this.retryCount + 1,
           newTool.appResourceLimits,
         );
-        if (!newInvocation.canSafelyReplay()) {
+        if (
+          !newInvocation.canSafelyReplay() ||
+          (this.autoRead && !newInvocation.isNamedReadOnlyTool())
+        ) {
           throw new Error(
             DiscoveredMCPToolInvocation.UNSAFE_REPLAY_ERROR_MESSAGE,
           );
         }
+        newInvocation.autoRead = this.autoRead;
         return newInvocation.execute(signal, updateOutput);
       }
     } else if (

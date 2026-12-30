@@ -31,11 +31,10 @@ import {
   createIdleAcpPreflightCells,
   mapDomainErrorToErrorKind,
   type ServeWorkspacePreflightStatus,
-  type ServeWorkspaceSkillsRefreshResult,
   type ServeWorkspaceSkillsStatus,
-  type ServeWorkspaceProvidersStatus,
 } from '@qwen-code/acp-bridge/status';
 import type { WorkspaceReloadResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type { WorkspaceMcpRestartParams } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import { PERMISSIONS_SET_RULES_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 
 import {
@@ -100,6 +99,12 @@ import {
   enrichWorkspaceHooksStatus,
   sanitizeChildHooksStatus,
 } from '../workspace-hooks-status.js';
+import {
+  acpMethodNotFoundPayload,
+  errorMessage,
+  fallbackOnAcpMethodNotFound,
+  isAcpMethodNotFoundError,
+} from '../server/acp-method-not-found.js';
 
 import {
   WorkspacePermissionRulesSessionRequiredError,
@@ -409,9 +414,11 @@ export function createDaemonWorkspaceService(
       // like "no live child" and fall back to the cache / daemon-local
       // enumeration below instead of failing the request — matching
       // getWorkspaceEnvStatus / getWorkspacePreflightStatus.
-      writeStderrLine(
-        `qwen serve: getWorkspaceSkillsStatus query failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (!isAcpMethodNotFoundError(err)) {
+        writeStderrLine(
+          `qwen serve: getWorkspaceSkillsStatus query failed: ${errorMessage(err)}`,
+        );
+      }
       status = createIdleWorkspaceSkillsStatus(boundWorkspace);
     }
     if (
@@ -552,10 +559,10 @@ export function createDaemonWorkspaceService(
     invalidateWorkspaceSkillsInventory();
     if (!(isChannelLive?.() ?? false)) return;
     try {
-      const refreshed = (await invokeWorkspaceCommand(
+      const refreshed = await invokeWorkspaceCommand(
         SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
         { cwd: boundWorkspace, reason: 'content' },
-      )) as ServeWorkspaceSkillsRefreshResult;
+      );
       // `content` is the only reason that refreshes skill caches, so this is
       // the one path where a non-zero count is meaningful. The mutation itself
       // still succeeded; surface the partial refresh rather than dropping it.
@@ -636,15 +643,14 @@ export function createDaemonWorkspaceService(
         );
         if (!subscriptionModelCatalog.available) return { ...local, providers };
         try {
-          const child =
-            await queryWorkspaceStatus<ServeWorkspaceProvidersStatus>(
-              SERVE_STATUS_EXT_METHODS.workspaceProviders,
-              () => createIdleWorkspaceProvidersStatus(boundWorkspace),
-              {
-                workspaceModelPreferences:
-                  workspaceModelPreferences && isWorkspaceTrusted(),
-              },
-            );
+          const child = await queryWorkspaceStatus(
+            SERVE_STATUS_EXT_METHODS.workspaceProviders,
+            () => createIdleWorkspaceProvidersStatus(boundWorkspace),
+            {
+              workspaceModelPreferences:
+                workspaceModelPreferences && isWorkspaceTrusted(),
+            },
+          );
           assertActiveGeneration();
           if (new QwenSubscriptionSession().getIdentity() !== identity)
             return local;
@@ -667,8 +673,12 @@ export function createDaemonWorkspaceService(
         }
         return { ...local, providers };
       }
-      return queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceProviders,
+      return fallbackOnAcpMethodNotFound(
+        () =>
+          queryWorkspaceStatus(
+            SERVE_STATUS_EXT_METHODS.workspaceProviders,
+            () => createIdleWorkspaceProvidersStatus(boundWorkspace),
+          ),
         () => createIdleWorkspaceProvidersStatus(boundWorkspace),
       );
     },
@@ -809,26 +819,29 @@ export function createDaemonWorkspaceService(
           );
           // The ACP response may contain only ACP-locality cells.
           if (acpResult && 'cells' in acpResult) {
-            const result = acpResult as {
-              cells: ServeWorkspacePreflightStatus['cells'];
-              errors?: ServeWorkspacePreflightStatus['errors'];
-            };
             // Filter to only ACP cells from the ACP response (daemon cells come from our provider).
-            acpCells = result.cells.filter((c) => c.locality !== 'daemon');
-            errors = result.errors;
+            acpCells = acpResult.cells.filter((c) => c.locality !== 'daemon');
+            errors = acpResult.errors;
           }
         } catch (err) {
-          // ACP query failed — fall back to idle placeholders and report error.
-          acpCells = idleCells;
-          const errorKind = mapDomainErrorToErrorKind(err);
-          errors = [
-            {
-              kind: 'preflight',
-              status: 'error',
-              error: err instanceof Error ? err.message : String(err),
-              ...(errorKind ? { errorKind } : {}),
-            },
-          ];
+          if (isAcpMethodNotFoundError(err)) {
+            acpCells = idleCells.map((cell) => ({
+              ...cell,
+              hint: 'not supported by this ACP engine',
+            }));
+          } else {
+            // ACP query failed — fall back to idle placeholders and report error.
+            acpCells = idleCells;
+            const errorKind = mapDomainErrorToErrorKind(err);
+            errors = [
+              {
+                kind: 'preflight',
+                status: 'error',
+                error: errorMessage(err),
+                ...(errorKind ? { errorKind } : {}),
+              },
+            ];
+          }
         }
       }
 
@@ -844,10 +857,14 @@ export function createDaemonWorkspaceService(
 
     async getWorkspaceHooksStatus(_ctx: WorkspaceRequestContext, options) {
       const { includeHealth, environment } = options ?? {};
-      let status = await queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceHooks,
+      let status = await fallbackOnAcpMethodNotFound(
+        () =>
+          queryWorkspaceStatus(
+            SERVE_STATUS_EXT_METHODS.workspaceHooks,
+            () => createIdleWorkspaceHooksStatus(boundWorkspace),
+            includeHealth !== undefined ? { includeHealth } : undefined,
+          ),
         () => createIdleWorkspaceHooksStatus(boundWorkspace),
-        includeHealth !== undefined ? { includeHealth } : undefined,
       );
       // Project child data before any fallback that could return it directly.
       status = sanitizeChildHooksStatus(status);
@@ -908,8 +925,12 @@ export function createDaemonWorkspaceService(
     },
 
     async getWorkspaceExtensionsStatus(_ctx: WorkspaceRequestContext) {
-      return queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceExtensions,
+      return fallbackOnAcpMethodNotFound(
+        () =>
+          queryWorkspaceStatus(
+            SERVE_STATUS_EXT_METHODS.workspaceExtensions,
+            () => createIdleWorkspaceExtensionsStatus(boundWorkspace),
+          ),
         () => createIdleWorkspaceExtensionsStatus(boundWorkspace),
       );
     },
@@ -1069,7 +1090,7 @@ export function createDaemonWorkspaceService(
           data: { key, value: request.rules, scope: request.scope },
           originatorClientId: ctx.originatorClientId,
         });
-        return result as ReturnType<typeof buildPermissionSettings>;
+        return result;
       } catch (err) {
         if (
           err instanceof WorkspaceChangePartiallyAppliedError &&
@@ -1271,10 +1292,10 @@ export function createDaemonWorkspaceService(
         invalidateWorkspaceSkillsInventory();
         if (channelLive && refreshRuntime) {
           try {
-            const refreshed = (await invokeWorkspaceCommand(
+            const refreshed = await invokeWorkspaceCommand(
               SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
               { cwd: boundWorkspace, reason: 'settings' },
-            )) as ServeWorkspaceSkillsRefreshResult;
+            );
             assertActiveGeneration();
             sessionsRefreshed = refreshed.sessionsRefreshed;
             // `reason: 'settings'` never touches skill caches, so
@@ -1386,10 +1407,10 @@ export function createDaemonWorkspaceService(
         invalidateWorkspaceSkillsInventory();
         if (channelLive) {
           try {
-            const refreshed = (await invokeWorkspaceCommand(
+            const refreshed = await invokeWorkspaceCommand(
               SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
               { cwd: boundWorkspace, reason: 'settings' },
-            )) as ServeWorkspaceSkillsRefreshResult;
+            );
             assertActiveGeneration();
             sessionsRefreshed = refreshed.sessionsRefreshed;
             // `reason: 'settings'` never touches skill caches, so
@@ -1714,18 +1735,18 @@ export function createDaemonWorkspaceService(
       opts?: { entryIndex?: number },
     ) {
       assertActiveGeneration();
-      const params: Record<string, unknown> = { serverName };
+      const params: WorkspaceMcpRestartParams = { serverName };
       if (opts?.entryIndex !== undefined) {
-        params['entryIndex'] = opts.entryIndex;
+        params.entryIndex = opts.entryIndex;
       }
 
       let result: RestartMcpServerResult;
       try {
-        result = (await invokeWorkspaceCommand(
+        result = await invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
           params,
           { timeoutMs: MCP_RESTART_SERVER_DEADLINE_MS },
-        )) as RestartMcpServerResult;
+        );
       } catch (err) {
         const data = (err as { data?: unknown })?.data;
         if (data && typeof data === 'object') {
@@ -1814,7 +1835,10 @@ export function createDaemonWorkspaceService(
       return result;
     },
 
-    async reload(ctx: WorkspaceRequestContext) {
+    async reload(
+      ctx: WorkspaceRequestContext,
+      options?: { beforeChildReload?: () => Promise<void> },
+    ) {
       assertActiveGeneration();
       let runtimeEnvironmentApplied: boolean | undefined;
       if (deps.reloadDaemonEnv) {
@@ -1851,6 +1875,8 @@ export function createDaemonWorkspaceService(
         sessionsSkipped = childResult.sessionsSkipped;
       };
       try {
+        await options?.beforeChildReload?.();
+        assertActiveGeneration();
         applyChildResult(
           (await invokeWorkspaceCommand(
             SERVE_CONTROL_EXT_METHODS.workspaceReload,
@@ -1867,8 +1893,10 @@ export function createDaemonWorkspaceService(
         }
         if (err instanceof SessionNotFoundError) {
           childError = 'ACP child not running';
+        } else if (isAcpMethodNotFoundError(err)) {
+          childError = acpMethodNotFoundPayload(err).error;
         } else {
-          childError = err instanceof Error ? err.message : String(err);
+          childError = errorMessage(err);
           writeStderrLine(`qwen serve: reload failed: ${childError}`);
         }
       }
@@ -1944,7 +1972,7 @@ export function createDaemonWorkspaceService(
       assertActiveGeneration();
 
       try {
-        const child = (await invokeWorkspaceCommand(
+        const child = await invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
           {
             cwd: boundWorkspace,
@@ -1954,7 +1982,7 @@ export function createDaemonWorkspaceService(
               : {}),
           },
           { timeoutMs: 30_000 },
-        )) as { configsFailed?: number; modelCatalogWarning?: string };
+        );
         if ((child.configsFailed ?? 0) > 0) failed = true;
         if (
           refreshIdentity &&
@@ -1999,14 +2027,14 @@ export function createDaemonWorkspaceService(
     async refreshWorkspaceSkills(_ctx, sessionIds) {
       assertActiveGeneration();
       try {
-        const result = (await invokeWorkspaceCommand(
+        const result = await invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
           {
             cwd: boundWorkspace,
             reason: 'all',
             ...(sessionIds !== undefined ? { sessionIds } : {}),
           },
-        )) as ServeWorkspaceSkillsRefreshResult;
+        );
         assertActiveGeneration();
         return result;
       } finally {

@@ -1030,6 +1030,18 @@ export function useAtMentionMenu({
         !shellMode &&
         sessionProviderEnabled &&
         parsed.query.startsWith(SESSION_REFERENCE_PREFIX);
+      const selectedProviderView = current?.selectedProviderId
+        ? activeProviderViews.find(
+            (provider) => provider.id === current.selectedProviderId,
+          )
+        : undefined;
+      const selectedTypedClaimActive =
+        !selectedProviderView ||
+        current?.inputMode !== 'context' ||
+        isBuiltinProviderId(selectedProviderView.id, sessionProviderEnabled) ||
+        selectedProviderView.provider.claimsTypedQuery === undefined ||
+        parsed.query.startsWith(`${selectedProviderView.id}:`) ||
+        selectedProviderView.provider.claimsTypedQuery(parsed.query);
       const keepItemsLevel =
         current?.level === 'items' &&
         current.from === parsed.from &&
@@ -1037,6 +1049,7 @@ export function useAtMentionMenu({
           (current.inputMode === 'search' && parsed.to >= current.to) ||
           (current.inputMode === 'context' && parsed.to >= current.to)) &&
         current.selectedProviderId !== undefined &&
+        selectedTypedClaimActive &&
         (!typedSessionReference ||
           current.inputMode === 'search' ||
           current.selectedProviderId === SESSION_PROVIDER_ID) &&
