@@ -181,11 +181,7 @@ function resolveLayer(
     if (upstreams.length !== 1) return null;
     const edge = deriveStackLifecycle(deliveries, target);
     if (edge) {
-      if (
-        edge.targetPr !== down ||
-        edge.upstream.sessionId !== upstreams[0] ||
-        !edge.upstreamPr
-      )
+      if (edge.upstream.sessionId !== upstreams[0] || !edge.upstreamPr)
         return null;
       const edgeUpstream = edge.upstreamPr;
       const edgeHead = branchName(edgeUpstream.headRefName);

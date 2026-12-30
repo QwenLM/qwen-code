@@ -47,6 +47,12 @@ export function useWorkspacePrSessionLinks(
     sessions?: readonly DaemonSessionSummary[];
     complete?: boolean;
   }>();
+  const linksRef = useRef<ReadonlyMap<string, readonly LinkedPrSession[]>>(
+    new Map(),
+  );
+  const activityRef = useRef<ReadonlyMap<string, DaemonSessionPrActivity>>(
+    new Map(),
+  );
   const sessionTitlesRef = useRef<Map<string, string>>(new Map());
   const optimisticBoundSessionsRef = useRef<{
     workspaceCwd: string;
@@ -66,6 +72,8 @@ export function useWorkspacePrSessionLinks(
       scopeRef.current = { client, workspaceCwd };
       optimisticBoundSessionsRef.current = { workspaceCwd, entries: [] };
       sessionTitlesRef.current = new Map();
+      linksRef.current = new Map();
+      activityRef.current = new Map();
       setLinksByPrUrl(new Map());
       setActivityByPrUrl(new Map());
       setSnapshot(undefined);
@@ -169,15 +177,20 @@ export function useWorkspacePrSessionLinks(
           ? indexPrLinksFromSessions(sessions)
           : new Map<string, LinkedPrSession[]>();
         const mergedLinks = mergePrSessionLinkMaps(fromLinks, fromSessions);
+        const preserveMissing =
+          !prLinksUsable || !sessionsOk || !sessionResult.value?.complete;
+        const finalLinks = preserveMissing
+          ? mergePrSessionLinkMaps(mergedLinks, linksRef.current)
+          : mergedLinks;
         const retainedOptimistic: typeof optimisticBoundSessionsRef.current.entries =
           [];
         for (const entry of optimisticBoundSessionsRef.current.entries) {
-          const confirmed = mergedLinks
+          const confirmed = finalLinks
             .get(entry.key)
             ?.some((item) => item.sessionId === entry.sessionId);
           if (confirmed) continue;
           if (entry.fresh) {
-            appendUniqueSession(mergedLinks, entry.key, {
+            appendUniqueSession(finalLinks, entry.key, {
               sessionId: entry.sessionId,
               label: shortSessionLabel(
                 entry.sessionId,
@@ -188,7 +201,8 @@ export function useWorkspacePrSessionLinks(
           }
         }
         optimisticBoundSessionsRef.current.entries = retainedOptimistic;
-        setLinksByPrUrl(mergedLinks);
+        linksRef.current = finalLinks;
+        setLinksByPrUrl(finalLinks);
 
         const activitiesFromLinks = prLinksRes?.links
           ? indexPrActivitiesFromLinks(prLinksRes.links)
@@ -196,9 +210,15 @@ export function useWorkspacePrSessionLinks(
         const activitiesFromSessions = sessionsOk
           ? indexPrActivitiesFromSessions(sessions)
           : new Map<string, DaemonSessionPrActivity>();
-        setActivityByPrUrl(
-          mergePrActivityMaps(activitiesFromLinks, activitiesFromSessions),
+        const mergedActivities = mergePrActivityMaps(
+          activitiesFromLinks,
+          activitiesFromSessions,
         );
+        const finalActivities = preserveMissing
+          ? mergePrActivityMaps(mergedActivities, activityRef.current)
+          : mergedActivities;
+        activityRef.current = finalActivities;
+        setActivityByPrUrl(finalActivities);
       },
     );
 

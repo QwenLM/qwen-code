@@ -279,33 +279,37 @@ function explicitPrDependency(
       pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined,
   );
   if (allDeclaring.length === 0) return undefined;
+  const primary = stackPr(target);
   const activeDeclaring = allDeclaring.filter(isActivePr);
+  const terminalDeclaring = allDeclaring.filter((pr) => !isActivePr(pr));
   const hasActiveDeclaration = activeDeclaring.length > 0;
-  const declaring = hasActiveDeclaration ? activeDeclaring : allDeclaring;
+  const declaring = hasActiveDeclaration ? activeDeclaring : terminalDeclaring;
   const refs: string[] = [];
+  const validDeclaring: StackPrInfo[] = [];
   for (const declaringPr of declaring) {
     const raw = declaringPr.dependsOnPrs;
     if (raw === undefined) {
-      if (hasActiveDeclaration) return null;
+      if (hasActiveDeclaration && declaringPr === primary) return null;
       continue;
     }
     if (!Array.isArray(raw) || raw.length !== 1) {
-      if (hasActiveDeclaration) return null;
+      if (hasActiveDeclaration && declaringPr === primary) return null;
       continue;
     }
     const ref = raw[0];
     if (!ref || typeof ref !== 'object') {
-      if (hasActiveDeclaration) return null;
+      if (hasActiveDeclaration && declaringPr === primary) return null;
       continue;
     }
     const identity = prBindingIdentity(ref);
     if (!identity) {
-      if (hasActiveDeclaration) return null;
+      if (hasActiveDeclaration && declaringPr === primary) return null;
       continue;
     }
     refs.push(identity.url);
+    validDeclaring.push(declaringPr);
   }
-  if (refs.length === 0) return hasActiveDeclaration ? null : undefined;
+  if (refs.length === 0) return undefined;
   const uniqueRefs = new Set(refs);
   if (uniqueRefs.size !== 1) {
     if (candidates.length === 0) return undefined;
@@ -318,8 +322,8 @@ function explicitPrDependency(
   }
   const refUrl = [...uniqueRefs][0]!;
   const targetPr =
-    [...declaring].reverse().find(isActivePr) ??
-    declaring[declaring.length - 1]!;
+    [...validDeclaring].reverse().find(isActivePr) ??
+    validDeclaring[validDeclaring.length - 1]!;
   const matches: Array<{ upstream: StackSession; matchedPr: StackPrInfo }> = [];
   const seen = new Set<string>();
   for (const upstream of candidates) {
@@ -332,7 +336,7 @@ function explicitPrDependency(
       matches.push({ upstream, matchedPr: pr });
     }
   }
-  if (matches.length === 0) return undefined;
+  if (matches.length === 0) return hasActiveDeclaration ? null : undefined;
   if (matches.length === 1) {
     return {
       ...matches[0],
