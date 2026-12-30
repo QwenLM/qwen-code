@@ -67,7 +67,8 @@ function copyTitleSelection(event: ClipboardEvent<HTMLSpanElement>) {
   const selection = event.currentTarget.ownerDocument.getSelection();
   if (selection?.rangeCount !== 1 || selection.isCollapsed) return;
   const range = selection.getRangeAt(0);
-  if (!event.currentTarget.contains(range.commonAncestorContainer)) return;
+  const title = event.currentTarget.querySelector('[data-desktop-title]');
+  if (!title || !title.contains(range.commonAncestorContainer)) return;
   // Native copy inserts a line break between the two flex items.
   event.clipboardData.setData('text/plain', range.toString());
   event.preventDefault();
@@ -88,11 +89,14 @@ export function SessionTitle({
       )
     : null;
   return (
-    <span className={styles.sessionText} data-web-shell-session-title>
+    <span
+      className={styles.sessionText}
+      data-web-shell-session-title
+      onCopy={suffix ? copyTitleSelection : undefined}
+    >
       <span
         className={styles.sessionTextInner}
         data-desktop-title={desktop || undefined}
-        onCopy={suffix ? copyTitleSelection : undefined}
       >
         {suffix && suffix.index > 0 ? (
           <>

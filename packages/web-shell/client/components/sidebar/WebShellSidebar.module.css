@@ -1828,15 +1828,13 @@ button.livePendingSession:hover {
   padding: 12px 14px;
   font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.66667;
-}
-
-/* When the trigger overhangs the row edge, keep the details card clear of
-   it: clamp width without a layout transition and skip lateral entry slide
-   so the arrow does not cross the trigger hit area while it animates in. */
-.sessionDetailsTooltip[data-trigger-overhang] {
+  /* Tailwind's duration utility also gives the popover an implicit 100ms
+     transition on every property, delaying Radix's available-width clamp. */
   transition-property: none;
 }
 
+/* When the trigger overhangs the row edge, skip lateral entry slide so the
+   arrow does not cross the trigger hit area while it fades and scales in. */
 .sessionDetailsTooltip[data-trigger-overhang][data-side='left'],
 .sessionDetailsTooltip[data-trigger-overhang][data-side='right'] {
   --tw-enter-translate-x: 0px;
@@ -2672,6 +2670,17 @@ button.livePendingSession:hover {
         > button:only-child
     ) {
     padding-inline-end: 8px;
+  }
+
+  /* Unified sidebar and collapsed popover rows use the container gutter, so
+     Managed rows keep the same title width and trigger alignment as local rows. */
+  :is(.sidebar, .collapsedSessionPopover)
+    .sessionRow[data-managed-session-id]:has([data-desktop-title]):has(
+      > .sessionMetaSlot:not(.sessionMetaSlotReserved)
+        > .sessionActions:only-child
+        > button:only-child
+    ) {
+    padding-inline-end: 0;
   }
 
   :is(.sidebar, .collapsedSessionPopover)

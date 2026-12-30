@@ -73,7 +73,9 @@ it('handles only nonempty selections contained in the split title', () => {
     const copy = () => {
       const event = new Event('copy', { bubbles: true, cancelable: true });
       Object.assign(event, { clipboardData: { setData } });
-      inner.dispatchEvent(event);
+      // Browser copy targets the selection-start text element, not the
+      // focusable row; let the event bubble from the prefix span.
+      inner.querySelector('span')!.dispatchEvent(event);
       return event.defaultPrevented;
     };
     expect(copy()).toBe(true);
