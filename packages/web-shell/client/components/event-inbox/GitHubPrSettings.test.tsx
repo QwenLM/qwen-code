@@ -242,6 +242,14 @@ it('keeps save focusable and blocks double submit while saving', async () => {
   expect(save.disabled).toBe(false);
   expect(save.closest('fieldset')!.disabled).toBe(false);
   expect(save.closest('form')!.getAttribute('aria-busy')).toBe('true');
+  const checkbox = screen.getByRole('checkbox') as HTMLButtonElement;
+  const repo = screen.getByLabelText('GitHub repository') as HTMLInputElement;
+  const remove = screen.getByRole('button', {
+    name: 'Remove mapping 1 (github.com/team/a)',
+  }) as HTMLButtonElement;
+  expect(checkbox.disabled).toBe(true);
+  expect(repo.disabled).toBe(true);
+  expect(remove.disabled).toBe(true);
   fireEvent.click(save);
   expect(inboxPrSettings).toHaveBeenCalledTimes(2);
   await act(async () => {
@@ -251,6 +259,17 @@ it('keeps save focusable and blocks double submit while saving', async () => {
     expect(save.closest('form')!.getAttribute('aria-busy')).toBe('false'),
   );
   expect(document.activeElement).toBe(save);
+  expect(checkbox.disabled).toBe(false);
+  expect(
+    (screen.getByLabelText('GitHub repository') as HTMLInputElement).disabled,
+  ).toBe(false);
+  expect(
+    (
+      screen.getByRole('button', {
+        name: 'Remove mapping 1 (github.com/team/a)',
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(false);
 });
 
 it('validates maxConcurrentTasks range and keeps typed zero visible', async () => {

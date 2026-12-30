@@ -242,6 +242,7 @@ function ReviewForm({
           <label className="flex min-w-0 items-center gap-2">
             <Checkbox
               checked={draft.enabled}
+              disabled={busy}
               onCheckedChange={(checked) => {
                 setDraft({ ...draft, enabled: checked === true });
                 setStatus('');
@@ -257,6 +258,7 @@ function ReviewForm({
               aria-label={t('eventInbox.prSettings.model')}
               className="max-w-full min-h-9 rounded-md border bg-background"
               value={draft.modelServiceId}
+              disabled={busy}
               onChange={(e) => {
                 setDraft({ ...draft, modelServiceId: e.target.value });
                 setStatus('');
@@ -280,6 +282,7 @@ function ReviewForm({
               min={1}
               max={16}
               required
+              disabled={busy}
               value={
                 Number.isNaN(draft.maxConcurrentTasks)
                   ? ''
@@ -320,6 +323,7 @@ function ReviewForm({
                         repo: row.repo,
                       })}
                       ref={registerFocus(`remove:${row.key}`)}
+                      disabled={busy}
                       onClick={() => removeRow(row)}
                     >
                       −
@@ -329,6 +333,7 @@ function ReviewForm({
                   <div className="flex flex-wrap gap-1">
                     <Input
                       required
+                      disabled={busy}
                       aria-label={t('eventInbox.prSettings.repositoryLabel')}
                       ref={registerFocus(`repo:${row.key}`)}
                       placeholder="github.com/owner/repo"
@@ -348,6 +353,7 @@ function ReviewForm({
                       aria-label={t('eventInbox.prTasks.workspace')}
                       className="max-w-full rounded-md border bg-background"
                       value={row.workspace}
+                      disabled={busy}
                       onChange={(e) =>
                         editRows(
                           rows.map((candidate) =>
@@ -379,6 +385,7 @@ function ReviewForm({
                         repo: row.repo,
                       })}
                       ref={registerFocus(`remove:${row.key}`)}
+                      disabled={busy}
                       onClick={() => removeRow(row)}
                     >
                       −
@@ -392,7 +399,7 @@ function ReviewForm({
             type="button"
             variant="outline"
             ref={registerAdd}
-            disabled={!editable.length}
+            disabled={busy || !editable.length}
             onClick={addRow}
           >
             {t('eventInbox.prSettings.addMapping')}
