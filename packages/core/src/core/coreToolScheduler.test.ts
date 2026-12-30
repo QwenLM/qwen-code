@@ -6662,7 +6662,8 @@ describe('CoreToolScheduler', () => {
       errorType: ToolErrorType.EXECUTION_DENIED,
       executionStatus: 'error',
       error: {
-        message: 'Approval mode changed before execution. Please retry.',
+        message:
+          'Sub-session creation: Prompt not sent. Approval mode changed before execution. Please retry.',
       },
     });
   });

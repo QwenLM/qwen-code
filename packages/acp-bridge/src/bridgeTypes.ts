@@ -1502,6 +1502,9 @@ export interface SessionPrActivityInfo {
 }
 
 export interface SessionPrInfo {
+  dependsOnPrs?: ReadonlyArray<{ number: number; url: string }>;
+  /** Last explicit dependency set/clear write; orders stale snapshot merges. */
+  dependsOnPrsUpdatedAt?: string;
   number: number;
   url: string;
   /** Snapshot of the PR's state at last bind/refresh; optional. */
@@ -1549,7 +1552,10 @@ export interface SessionMetadataUpdate {
    */
   initialTitle?: boolean;
   /** Observations are daemon-derived, never client-bound — input omits them. */
-  pr?: Omit<SessionPrInfo, 'issues' | 'activity'>;
+  pr?: Omit<
+    SessionPrInfo,
+    'issues' | 'activity' | 'dependsOnPrs' | 'dependsOnPrsUpdatedAt'
+  >;
   /** Remove an existing PR binding from the session. Mutually exclusive with `pr`. */
   unbindPr?: SessionPrUnbindTarget;
   /** Full binding list after the update (return value only; ignored on input). */

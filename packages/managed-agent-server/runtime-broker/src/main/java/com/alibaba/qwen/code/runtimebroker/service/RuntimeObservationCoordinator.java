@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
@@ -321,17 +322,14 @@ final class RuntimeObservationCoordinator {
     }
 
     CompletionStage<List<Map<String, Object>>> listStagedDeliveries(
-            String harnessSessionId, String writerId, long writerGeneration) {
+            String harnessSessionId, String writerId, long writerGeneration, RuntimeLifecycleAuthority authority) {
         requireOpen(closed);
         String sessionId = BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId");
         String validWriter = BrokerValues.requireId(writerId, "writerId");
         if (writerGeneration < 1) {
             throw new IllegalArgumentException("writerGeneration must be positive");
         }
-        return mapFailure(
-                safeStage(() -> sessionResolver.resolveTenant(sessionId)),
-                "runtime_scope_resolution_failed",
-                "Runtime scope resolution failed")
+        return stagedDeliveryTenant(sessionId, authority)
                 .thenApply(tenantId -> stageStore.listStagedDeliveries(
                         tenantId, sessionId, validWriter, writerGeneration));
     }
@@ -341,7 +339,8 @@ final class RuntimeObservationCoordinator {
             String writerId,
             long writerGeneration,
             String executionCallId,
-            long throughSeq) {
+            long throughSeq,
+            RuntimeLifecycleAuthority authority) {
         requireOpen(closed);
         String sessionId = BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId");
         String validWriter = BrokerValues.requireId(writerId, "writerId");
@@ -349,15 +348,26 @@ final class RuntimeObservationCoordinator {
         if (writerGeneration < 1 || throughSeq < 0) {
             throw new IllegalArgumentException("writerGeneration and throughSeq must be valid");
         }
-        return mapFailure(
-                safeStage(() -> sessionResolver.resolveTenant(sessionId)),
-                "runtime_scope_resolution_failed",
-                "Runtime scope resolution failed")
+        return stagedDeliveryTenant(sessionId, authority)
                 .thenAccept(tenantId -> {
                     stageStore.acknowledgeStagedDeliveries(
                             tenantId, sessionId, validWriter, writerGeneration, validCallId, throughSeq);
                     kick();
                 });
+    }
+
+    /** A Harness that is closing the Session sends its lifecycle claim, which must be the current one. */
+    private CompletionStage<String> stagedDeliveryTenant(String sessionId, RuntimeLifecycleAuthority authority) {
+        if (authority == null) {
+            return mapFailure(
+                    safeStage(() -> sessionResolver.resolveTenant(sessionId)),
+                    "runtime_scope_resolution_failed",
+                    "Runtime scope resolution failed");
+        }
+        return RuntimeBrokerSupport.resolveScope(sessionResolver, sessionId, false, authority).thenApply(scope -> {
+            bindingRepository.requireHarnessCleanup(scope, sessionId, authority);
+            return scope.getTenantId();
+        });
     }
 
     void close() {

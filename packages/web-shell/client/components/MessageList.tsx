@@ -63,6 +63,7 @@ import {
 } from '../customization';
 import { useI18n } from '../i18n';
 import { isAutomaticTriggerSource } from '../utils/automatic-trigger';
+import { isBackgroundMarkerOwnedByTurn } from '../utils/background-turn';
 import { formatDuration } from './messages/StatsMessage';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useTranscriptRenderMode } from '../transcriptRenderMode';
@@ -1994,15 +1995,16 @@ export function applyTurnCollapse(
     const answerIdx = findFinalAnswerIndex(items, start, end);
     const answerStartIdx = findAnswerStartIndex(items, start, answerIdx);
     const exchangeAnswers: Array<[number, number]> = [];
-    const keepExchangeAnswer = (from: number, to: number) => {
-      const idx = findFinalAnswerIndex(items, from, to);
+    const keepExchangeAnswer = (from: number, to: number, includeBg = true) => {
+      const idx = findFinalAnswerIndex(items, from, to, includeBg);
       if (idx >= 0) {
         exchangeAnswers.push([findAnswerStartIndex(items, from, idx), idx]);
       }
     };
-    let promptAnswerEnd: number | undefined;
+    let promptAnswerEnd = start;
     let exchangeStart = start;
     let exchangeFromSession = false;
+    let segmentOwnedByTurn = true;
     for (let i = start + 1; i <= end; i++) {
       const item = items[i]!;
       if (
@@ -2013,12 +2015,38 @@ export function applyTurnCollapse(
         continue;
       }
       const nextFromSession = isTurnFromSession(item.message.data);
+      const owned =
+        !nextFromSession &&
+        isBackgroundMarkerOwnedByTurn(
+          item.message,
+          turnId,
+          items,
+          start,
+          i - 1,
+          (toolUseId, taskId) =>
+            someTurnToolCall(
+              items,
+              start,
+              i - 1,
+              (tool) =>
+                (toolUseId !== undefined &&
+                  toolContainsCallId(tool, toolUseId)) ||
+                (taskId !== undefined &&
+                  backgroundShellTaskId(tool) === taskId),
+            ),
+        );
       if (exchangeStart === start) promptAnswerEnd = i - 1;
-      if (nextFromSession && promptAnswerEnd !== undefined) {
-        keepExchangeAnswer(start, promptAnswerEnd);
-        promptAnswerEnd = undefined;
+      if (segmentOwnedByTurn && !exchangeFromSession) {
+        if (nextFromSession) {
+          // A relay only takes over the prompt segment, so an owned marker's
+          // own status row must not displace that segment's answer.
+          keepExchangeAnswer(start, promptAnswerEnd, false);
+        } else if (!owned) {
+          keepExchangeAnswer(exchangeStart, i - 1, false);
+        }
       }
       if (exchangeFromSession) keepExchangeAnswer(exchangeStart, i - 1);
+      segmentOwnedByTurn = owned;
       exchangeStart = i;
       exchangeFromSession = nextFromSession;
     }
