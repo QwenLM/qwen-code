@@ -1086,7 +1086,16 @@ export function runCleanup(target: string, fileReview = false): void {
   const { failed: sweepFailed } = reapOrphanedCaptureServers();
 
   // Keep rejecting the ambiguous legacy token. A file named pr uses --file.
-  if (!fileReview && safeTarget(target) === 'pr') {
+  const token = safeTarget(target);
+  // A PR alias must not reach the PR sweep without the exact-name lease gate.
+  if (!fileReview && token !== target && /^pr-\d+$/.test(token)) {
+    writeStderrLine(
+      `Refusing ambiguous target. Use ${token} for the PR or --file for a file.`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+  if (!fileReview && token === 'pr') {
     writeStderrLine(
       'Refusing to clean target "pr": use pr-<n> for a PR or --file for a file.',
     );
@@ -1451,7 +1460,7 @@ export function runCleanup(target: string, fileReview = false): void {
   }
 
   for (const file of tmpEntries) {
-    // Only clearReviewWorktreeLease may remove a lease.
+    // No current prefix reaches a lease. Keep this guard for future families.
     if (isReviewLeaseFile(file)) {
       continue;
     }

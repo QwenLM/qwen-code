@@ -199,7 +199,10 @@ describe('review artifact upload — naming contract', () => {
   it('pins the CLI side of the contract the patterns were derived from', () => {
     // A rename in run.ts or SKILL.md must fail HERE, not in a silent empty
     // artifact on the next run.
-    expect(runTs).toContain('qwen-review-pr-${cls.number}-composed.json');
+    expect(runTs).toContain('`qwen-review-${tmpTargetFor(cls)}-composed.json`');
+    expect(runTs).toMatch(
+      /function tmpTargetFor\([^}]+case 'pr':\s*return `pr-\$\{cls\.number\}`;/,
+    );
     expect(runTs).toContain('-pr-${cls.number}\\\\.md$');
     expect(skillMd).toContain('-cost-ledger.json');
     expect(skillMd).toContain(findingsTemplate);

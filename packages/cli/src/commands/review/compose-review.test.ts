@@ -19499,7 +19499,7 @@ describe('composeReview — the decided-stop re-rule', () => {
     // A sidecar stamped by one test must not vouch for the next: the fence
     // now binds every stop compose (run id or not), so a leftover stamp is
     // cross-test state.
-    for (const stem of ['local', 'other']) {
+    for (const stem of ['local', 'other', 'pr-42', '+local+', '+pr-42+']) {
       rmSync(join(dir, `.qwen/tmp/qwen-review-${stem}-stop.json`), {
         force: true,
       });
@@ -19511,6 +19511,7 @@ describe('composeReview — the decided-stop re-rule', () => {
 
   function stopPlan(
     opts: {
+      fileTarget?: string;
       stop?: boolean;
       ledger?: unknown[];
       name?: string;
@@ -19557,7 +19558,8 @@ describe('composeReview — the decided-stop re-rule', () => {
         diffLines: 0,
         srcDiffLines: 0,
         skippedFiles: [],
-        target: 'local',
+        target: opts.fileTarget ?? 'local',
+        ...(opts.fileTarget ? { tmpTarget: '+' + opts.fileTarget + '+' } : {}),
         cachePath: opts.cacheFile ?? cachePath,
         ...(opts.prNumber !== undefined ? { prNumber: opts.prNumber } : {}),
         ...(opts.supersededPaths
@@ -20308,6 +20310,37 @@ describe('composeReview — the decided-stop re-rule', () => {
         bodyCriticals: [],
       }),
     ).toThrow(/depart from the split the capture stamped/);
+  });
+
+  it.each(['local', 'pr-42'])(
+    'fences FILE %s against a matching non-file stamp',
+    (target) => {
+      const planPath = stopPlan({ fileTarget: target, sidecar: false });
+      const other = stampStopSidecar({ target });
+      const before = readFileSync(other, 'utf8');
+      expect(() => reRule({ planPath })).toThrow(/no stop sidecar/);
+      stampStopSidecar({ target: '+' + target + '+' });
+      expect(reRule({ planPath }).event).toBe('REQUEST_CHANGES');
+      expect(readFileSync(other, 'utf8')).toBe(before);
+      expect(() => reRule({ planPath })).toThrow(/no stop sidecar/);
+    },
+  );
+
+  it('refuses a mismatched tmpTarget without consuming a local stop', () => {
+    const planPath = stopPlan();
+    const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+    writeFileSync(planPath, JSON.stringify({ ...plan, tmpTarget: '+other+' }));
+    expect(() => reRule({ planPath })).toThrow(/no usable target/);
+    writeFileSync(planPath, JSON.stringify(plan));
+    expect(reRule({ planPath }).event).toBe('REQUEST_CHANGES');
+  });
+
+  it.each(['local', 'pr-42'])('keeps FILE %s stop for the parent', (target) => {
+    const planPath = stopPlan({ fileTarget: target, sidecar: false });
+    const env = { ...ENV, QWEN_REVIEW_RUN_ID: 'run-X' };
+    stampStopSidecar({ target: '+' + target + '+', runId: 'run-X' });
+    expect(reRule({ planPath, env }).event).toBe('REQUEST_CHANGES');
+    expect(reRule({ planPath, env }).event).toBe('REQUEST_CHANGES');
   });
 
   it('consumes an interactive sidecar on grant — a replay is refused', () => {

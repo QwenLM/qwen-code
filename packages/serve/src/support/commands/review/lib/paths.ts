@@ -464,10 +464,11 @@ export function fileTmpTarget(token: string): string {
 
 /** Filename prefix used by `tmpFile`; useful for cleanup globbing. */
 export function tmpPrefix(target: string, file = false): string {
-  if (!file && (target === 'local' || /^pr-\d+$/.test(target))) {
-    return `qwen-review-${safeTarget(target)}-`;
+  const token = safeTarget(target);
+  if (!file && (token === 'local' || /^pr-\d+$/.test(token))) {
+    return `qwen-review-${token}-`;
   }
-  return `qwen-review-${fileTmpTarget(target)}-`;
+  return `qwen-review-${fileTmpTarget(token)}-`;
 }
 
 /**

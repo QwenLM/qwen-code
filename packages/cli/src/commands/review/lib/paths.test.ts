@@ -200,6 +200,32 @@ describe('tmpFile — target is a single safe component', () => {
     );
   });
 
+  it.each(['./local', '_local', './pr-42', '_pr-42'])(
+    'normalizes %s before selecting a family',
+    (alias) => {
+      const token = alias.endsWith('local') ? 'local' : 'pr-42';
+      expect(tmpPrefix(alias)).toBe('qwen-review-' + token + '-');
+      expect(tmpPrefix(alias, true)).toBe('qwen-review-+' + token + '+-');
+    },
+  );
+
+  it('keeps the lease mirror outside all sweep families', () => {
+    for (const target of [
+      'lease',
+      './lease',
+      'lease-pr',
+      'lease-pr-42',
+      'pr-42',
+      'local',
+    ]) {
+      for (const file of [true, false]) {
+        expect(
+          'qwen-review-lease-pr-42.json'.startsWith(tmpPrefix(target, file)),
+        ).toBe(false);
+      }
+    }
+  });
+
   it('separates dash siblings and the 55-character head of a capped token', () => {
     const head = 'a'.repeat(55);
     for (const [a, b] of [

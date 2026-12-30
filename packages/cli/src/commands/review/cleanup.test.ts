@@ -359,6 +359,19 @@ describe('runCleanup', () => {
     }
   });
 
+  it('refuses a PR alias before an unguarded sweep', () => {
+    mocks.existsSync.mockReturnValue(true);
+    mocks.readdirSync.mockReturnValue([
+      'qwen-review-pr-42-diff.txt',
+      'qwen-review-+pr-42+-diff.txt',
+    ]);
+    runCleanup('./pr-42');
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+    expect(mocks.rmSync).not.toHaveBeenCalled();
+    expect(mocks.clearReviewWorktreeLease).not.toHaveBeenCalled();
+  });
+
   it('still refuses the ambiguous bare `pr` target', () => {
     runCleanup('pr');
     expect(process.exitCode).toBe(1);
