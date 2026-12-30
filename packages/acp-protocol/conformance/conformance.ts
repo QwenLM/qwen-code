@@ -210,7 +210,7 @@ export const conformance = {
 // One name can be both a request and a notification.
 const isNeverSent =
   (kind: MessageKind, method: MethodName) => (failure: unknown) =>
-    failure instanceof NoToolError ||
+    (failure instanceof NoToolError && !daemon!.hasReceived(kind, method)) ||
     (failure instanceof NotReceivedError &&
       failure.kind === kind &&
       failure.method === method &&
