@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { isShellResultDisplay } from '../../../utils/shell-result-display';
 import type { ACPToolCall } from '../../../adapters/types';
+import type { TurnOutputOpenRequest } from '../../artifacts/TurnOutputs';
 import { isActiveToolStatus } from '../toolFormatting';
 import { useI18n } from '../../../i18n';
 import { TrajectoryLink } from '../../../trajectory/TrajectoryLink';
@@ -16,6 +17,7 @@ import styles from './ToolChrome.module.css';
 export interface ToolDetailsActionProps {
   tool: ACPToolCall;
   target: { callId: string; records?: readonly string[] };
+  onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
 }
 
 export const ToolTurnContext = createContext<string | null>(null);
@@ -23,6 +25,7 @@ export const ToolTurnContext = createContext<string | null>(null);
 export const ToolDetailsActionContext = createContext<
   | {
       owner: string;
+      workspaceCwd?: string;
       collapsedTurns: Map<string, HTMLElement>;
       Action: ComponentType<ToolDetailsActionProps>;
     }
@@ -32,8 +35,8 @@ export const ToolDetailsActionContext = createContext<
 export function ToolRowActions({
   tool,
   sourceRecordIds,
-}: {
-  tool: ACPToolCall;
+  onTurnOutputOpen,
+}: Pick<ToolDetailsActionProps, 'tool' | 'onTurnOutputOpen'> & {
   sourceRecordIds?: readonly string[];
 }) {
   const scope = useContext(ToolDetailsActionContext);
@@ -50,6 +53,7 @@ export function ToolRowActions({
           key={JSON.stringify([scope.owner, tool.callId, tool.toolName])}
           tool={tool}
           target={target}
+          onTurnOutputOpen={onTurnOutputOpen}
         />
       )}
     </>

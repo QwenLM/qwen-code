@@ -10,6 +10,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ACPToolCall } from '../../../adapters/types';
 import { I18nProvider } from '../../../i18n';
+import { MODEL_SHEET_QUERY } from '../../../hooks/useIsTouchComposer';
+import { registerOverlay } from '../../overlays/overlay-stack';
 import { WebShellPortalRootContext } from '../../../portalRoot';
 import { OpenTrajectory } from '../../../trajectory/TrajectoryLink';
 import {
@@ -61,7 +63,9 @@ function render(
     workspaceCwd = '/a',
     jump,
     load,
+    language = 'en',
   }: {
+    language?: 'en' | 'ar';
     sessionId?: string;
     workspaceCwd?: string;
     jump?: () => void;
@@ -70,7 +74,7 @@ function render(
 ) {
   act(() =>
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <WebShellPortalRootContext.Provider value={portal}>
           <OpenTrajectory.Provider value={jump}>
             <ToolDetailsContext.Provider value={load}>
@@ -228,7 +232,58 @@ it.each([{ sessionId: 'two' }, { workspaceCwd: '/b' }])(
   },
 );
 
-it('uses the latest provider ID and call records in a group', () => {
+it.each([
+  ['en', false, 'right'],
+  ['ar', false, 'left'],
+  ['ar', true, 'bottom'],
+] as const)('opens %s mobile=%s from the %s', (language, mobile, direction) => {
+  const match = window.matchMedia.bind(window);
+  const spy = vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...match(query),
+    matches: mobile && query === MODEL_SHEET_QUERY,
+  }));
+  try {
+    render([tool], { language });
+    act(() =>
+      host
+        .querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!
+        .click(),
+    );
+    expect(dialog()?.getAttribute('data-vaul-drawer-direction')).toBe(
+      direction,
+    );
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('delegates Escape to a modal above the drawer', () => {
+  render([tool]);
+  act(() => details()!.click());
+  const onEscape = vi.fn();
+  const unregister = registerOverlay({
+    id: 'upper-modal',
+    band: 'modal',
+    onEscape,
+  });
+  try {
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(onEscape).toHaveBeenCalledOnce();
+    expect(dialog()).not.toBeNull();
+  } finally {
+    unregister();
+  }
+});
+
+it('uses the latest provider ID and call records in a group', async () => {
   const jump = vi.fn();
   const other = { ...tool, callId: 'other' };
   render([tool, other], { jump });
@@ -244,7 +299,13 @@ it('uses the latest provider ID and call records in a group', () => {
   const locate = Array.from(portal.querySelectorAll('button')).find((el) =>
     el.textContent?.includes('Show in trajectory'),
   );
+  const trigger = details()!;
   act(() => locate!.click());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(trigger.isConnected).toBe(true);
+  expect(document.activeElement).not.toBe(trigger);
   expect(jump).toHaveBeenCalledWith({
     callId: 'provider',
     records: ['record'],
@@ -262,9 +323,26 @@ it('shows the display path and read content, not hidden payload fields', () => {
     },
   ]);
   act(() => details()!.click());
-  expect(dialog()?.textContent).toContain('notes.txt');
+  expect(dialog()?.textContent?.match(/notes\.txt/g)).toHaveLength(1);
   expect(dialog()?.textContent).toContain('visible content');
   expect(dialog()?.textContent).not.toMatch(/outside|hidden/);
+});
+
+it('retains the workspace-relative edit path', () => {
+  render([
+    {
+      ...tool,
+      toolName: 'edit',
+      args: {
+        file_path: '/a/src/demo.ts',
+        old_string: 'before',
+        new_string: 'after',
+      },
+    },
+  ]);
+  act(() => details()!.click());
+  expect(dialog()?.textContent).toContain('src/demo.ts');
+  expect(dialog()?.textContent).not.toContain('/a/');
 });
 
 it('never substitutes cancelled input echoes for output', () => {
@@ -288,13 +366,37 @@ it('does not load missing fields or opt managed rows in', () => {
   expect(load).not.toHaveBeenCalled();
   render([empty]);
   act(() => details()!.click());
+  expect(dialog()?.textContent).toContain('weather_lookup · Completed');
+  expect(dialog()?.textContent).toContain('Call ID: local');
   expect(dialog()?.textContent).toContain('Output is unavailable');
 });
 
-it.each(['agent', 'Monitor'])(
-  'keeps the dedicated %s interaction',
-  (toolName) => {
-    render([{ ...tool, toolName }]);
-    expect(details()).toBeNull();
-  },
-);
+it('keeps the dedicated MCP app interaction', () => {
+  render([
+    {
+      ...tool,
+      rawOutput: {
+        type: 'mcp_app',
+        serverName: 'demo',
+        resourceUri: 'ui://demo',
+        html: '',
+        fallbackText: 'demo',
+        toolResult: {},
+        toolArguments: {},
+      },
+    },
+  ]);
+  expect(details()).toBeNull();
+});
+
+it.each([
+  'agent',
+  'Monitor',
+  'ask_user_question',
+  'todo_write',
+  'video_gen',
+  'workflow',
+])('keeps the dedicated %s interaction', (toolName) => {
+  render([{ ...tool, toolName }]);
+  expect(details()).toBeNull();
+});

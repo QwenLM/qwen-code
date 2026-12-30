@@ -8,7 +8,8 @@ import { I18nProvider } from '../../i18n';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 import { WorkspaceRuntimeContext } from '../../utils/workspace-context.js';
 import { MessageItem } from '../MessageItem';
-import { ToolLine } from './ToolGroup';
+import { ToolGroup, ToolLine } from './ToolGroup';
+import { ToolDetailsDrawerScope } from './tools/ToolDetailsDrawer';
 import {
   ToolDetailsContext,
   type ToolDetailsLoader,
@@ -107,6 +108,59 @@ async function clickView() {
 }
 
 describe('tool file preview', () => {
+  it('hands off from the drawer to the current file in its own workspace', async () => {
+    const onOpen = vi.fn();
+    const workspace = {
+      ...state.workspace,
+    } as unknown as DaemonWorkspaceContextValue;
+    const show = (rawOutput: string) =>
+      act(() =>
+        root.render(
+          <WorkspaceRuntimeContext.Provider value={workspace}>
+            <I18nProvider language="en">
+              <ToolDetailsDrawerScope sessionId="one" workspaceCwd="/secondary">
+                <ToolGroup
+                  tools={[{ ...tool, rawOutput }]}
+                  workspaceCwd="/secondary"
+                  onTurnOutputOpen={onOpen}
+                />
+              </ToolDetailsDrawerScope>
+            </I18nProvider>
+          </WorkspaceRuntimeContext.Provider>,
+        ),
+      );
+    show('saved contents');
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Tool details"]')!
+        .click(),
+    );
+    const drawer = document.querySelector('[role="dialog"]')!;
+    let finish!: (value: typeof fileStat) => void;
+    state.secondaryStat.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    act(() =>
+      drawer
+        .querySelector<HTMLButtonElement>(
+          'button[title="View the current file"]',
+        )!
+        .click(),
+    );
+    show('updated contents');
+    expect(drawer.textContent).toContain('updated contents');
+    await act(async () => finish(fileStat));
+    expect(onOpen).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceCwd: '/secondary',
+        workspacePath: '/secondary/src/current.ts',
+      }),
+    );
+    expect(drawer.isConnected).toBe(false);
+  });
+
   it('opens the file path recovered by an expanded ReadFile card', async () => {
     const load = vi.fn<ToolDetailsLoader>().mockResolvedValue({
       args: { file_path: '/secondary/src/current.ts' },
