@@ -17,10 +17,54 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it, expect } from 'vitest';
 import {
+  diffPrCommits,
   dockerPrIsolation,
   fetchPrCommits,
   materializePrHead,
 } from './github-pr-isolation.js';
+
+it.skipIf(process.platform === 'win32')(
+  'pins diff prefixes and keeps quoted paths for review',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-diff-'));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync(
+          'git',
+          [
+            '-c',
+            'user.name=test',
+            '-c',
+            'user.email=test@example.invalid',
+            ...args,
+          ],
+          { cwd: root, encoding: 'utf8' },
+        ).trim();
+      git('init', '--template=', '-q');
+      await writeFile(join(root, 'quote"file.txt'), 'old\n');
+      git('add', '-A');
+      git('commit', '--no-gpg-sign', '-qm', 'base');
+      const base = git('rev-parse', 'HEAD');
+      await writeFile(join(root, 'quote"file.txt'), 'new\n');
+      git('add', '-A');
+      git('commit', '--no-gpg-sign', '-qm', 'head');
+      const head = git('rev-parse', 'HEAD');
+      git('config', 'diff.noprefix', 'true');
+      git('config', 'diff.srcPrefix', 'x/');
+      git('config', 'diff.dstPrefix', 'y/');
+      const patch = await diffPrCommits(
+        root,
+        base,
+        head,
+        new AbortController().signal,
+      );
+      expect(patch).toContain('+++ "b/quote\\"file.txt"');
+      expect(patch).not.toContain('+++ "quote');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 it('rejects verify-pr before route lookup or fetch', async () => {
   const isolation = dockerPrIsolation({

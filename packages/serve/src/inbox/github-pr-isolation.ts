@@ -181,6 +181,40 @@ export async function materializePrHead(
   }
 }
 
+export async function diffPrCommits(
+  directory: string,
+  base: string,
+  head: string,
+  signal: AbortSignal,
+) {
+  return (
+    await execute(
+      'git',
+      [
+        '-c',
+        'core.quotePath=false',
+        'diff',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--no-renames',
+        '--no-color',
+        '--unified=0',
+        '--src-prefix=a/',
+        '--dst-prefix=b/',
+        base,
+        head,
+        '--',
+      ],
+      {
+        cwd: directory,
+        env: gitEnv(),
+        signal,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+    )
+  ).stdout;
+}
+
 export function dockerPrIsolation(options: {
   image: string;
   bundleDir: string;
@@ -268,30 +302,7 @@ export function dockerPrIsolation(options: {
         await materializePrHead(objects, head, snapshotDir, signal);
         const trustedDir = join(root, 'trusted');
         await mkdir(trustedDir);
-        const patch = (
-          await execute(
-            'git',
-            [
-              '-c',
-              'core.quotePath=false',
-              'diff',
-              '--no-ext-diff',
-              '--no-textconv',
-              '--no-renames',
-              '--no-color',
-              '--unified=0',
-              base,
-              head,
-              '--',
-            ],
-            {
-              cwd: objects,
-              env: gitEnv(),
-              signal,
-              maxBuffer: 4 * 1024 * 1024,
-            },
-          )
-        ).stdout;
+        const patch = await diffPrCommits(objects, base, head, signal);
         if (!patch.trim()) throw new Error('No review diff');
         await writeFile(join(trustedDir, 'review.diff'), patch, {
           mode: 0o400,
