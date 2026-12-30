@@ -97,10 +97,14 @@ function buildFeed() {
   for (let index = 0; index < PADDING_RELEASES; index += 1) {
     releases.push(release(`v0.${index}.0`));
   }
-  // Three tags that all outrank NEWEST_TAG, each rejected for its own reason.
+  // Four tags that all outrank NEWEST_TAG, each rejected for its own reason.
   releases.push(release('bun-aot-preview-v9.99.99', { draft: true }));
   releases.push(release('bun-aot-preview-v9.99.98', { withSums: false }));
   releases.push(release('bun-aot-preview-v9.99.97', { withArchive: false }));
+  // Otherwise a complete release whose only defect is the leading zero, which
+  // compares as 1.0.0 and so would win outright if discovery ever stopped
+  // requiring canonical numeric components.
+  releases.push(release('bun-aot-preview-v1.00.0'));
   releases.push(release(NEWEST_TAG));
   return JSON.stringify(releases);
 }
