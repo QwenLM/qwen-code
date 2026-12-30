@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.cli.protocol.data.AssistantContent.TextAssistantCon
 import com.alibaba.qwen.code.cli.protocol.data.AssistantContent.ThinkingAssistantContent;
 import com.alibaba.qwen.code.cli.protocol.data.AssistantContent.ToolResultAssistantContent;
 import com.alibaba.qwen.code.cli.protocol.data.AssistantContent.ToolUseAssistantContent;
+import com.alibaba.qwen.code.cli.protocol.data.behavior.Behavior.Operation;
 import com.alibaba.qwen.code.cli.session.Session;
 import com.alibaba.qwen.code.cli.session.event.consumers.AssistantContentConsumers;
 import com.alibaba.qwen.code.cli.session.event.consumers.AssistantContentSimpleConsumers;
@@ -80,7 +81,7 @@ public class QwenCodeCli {
             public void onUsage(Session session, AssistantUsage assistantUsage) {
                 log.info("received usage {} of message {}", assistantUsage.getUsage(), assistantUsage.getMessageId());
             }
-        }), Timeout.TIMEOUT_30_MINUTES);
+        }.setDefaultPermissionOperation(Operation.allow)), Timeout.TIMEOUT_30_MINUTES);
         return response;
     }
 

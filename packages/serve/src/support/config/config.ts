@@ -1600,15 +1600,10 @@ export async function loadCliConfig(
   } else if (!bareMode && !safeMode && settings.tools?.approvalMode) {
     approvalMode = parseApprovalModeValue(settings.tools.approvalMode);
     approvalModeRequested = true;
-  } else if (
-    bareMode ||
-    safeMode ||
-    (inputFormat === InputFormat.STREAM_JSON &&
-      !process.stdin.isTTY &&
-      !isAcpMode)
-  ) {
-    // Restricted modes strip permissions and allowlists. Stream-JSON hosts
-    // decide what they approve. Terminal stdin and ACP use other entry points.
+  } else if (bareMode || safeMode) {
+    // Restricted modes strip permissions/allowlists and are meant to be
+    // maximally restrictive, so they keep manual approval rather than the
+    // AUTO default that normal sessions now get.
     approvalMode = ApprovalMode.DEFAULT;
   } else {
     approvalMode = ApprovalMode.AUTO;
@@ -2492,6 +2487,12 @@ export async function loadCliConfig(
       ? Array.from(excludedMcpServers)
       : undefined,
     approvalMode,
+    sdkMayChooseApprovalDefault:
+      approvalMode === ApprovalMode.AUTO &&
+      !approvalModeRequested &&
+      inputFormat === InputFormat.STREAM_JSON &&
+      !process.stdin.isTTY &&
+      !isAcpMode,
     accessibility: {
       ...settings.ui?.accessibility,
       screenReader,

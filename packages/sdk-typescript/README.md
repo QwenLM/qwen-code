@@ -353,9 +353,9 @@ await q.close();
 
 ## Permission Modes
 
-The SDK supports different permission modes for controlling tool execution. A session that names none uses `tools.approvalMode` from the settings files, or `default` if that is not set either:
+The SDK supports different permission modes for controlling tool execution. On supported CLI versions, a session without a `permissionMode` uses `tools.approvalMode` from the settings files, then falls back to `default`.
 
-- **`default`**: Read-only tools execute without confirmation. Calls that need approval, such as file edits, web access, subagents, skills and MCP tools, are denied unless approved via `canUseTool` callback or in `allowedTools`.
+- **`default`**: Read-only tools execute without confirmation. Calls that need approval, such as file edits or web access, go to `canUseTool` unless an allow rule already approves them. When the SDK selects this mode by default, embedded MCP tools follow the same approval rules.
 - **`plan`**: Blocks all write tools, instructing AI to present a plan first.
 - **`auto-edit`**: Auto-approve edit tools (`edit`, `write_file`, `notebook_edit`) while other tools require confirmation.
 - **`auto`**: Uses the built-in classifier to auto-approve safe tool calls and block risky ones, with manual-approval fallback after repeated policy blocks or classifier outages.

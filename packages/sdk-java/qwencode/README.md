@@ -269,9 +269,9 @@ The daemon implementation does not reuse the legacy process transport, session m
 
 ### Permission Modes
 
-The SDK supports different permission modes for controlling tool execution. A session that names none uses `tools.approvalMode` from the settings files, or `default` if that is not set either:
+The SDK supports different permission modes for controlling tool execution:
 
-- **`default`**: Read-only tools execute without confirmation. Calls that need approval, such as file edits, web access, subagents, skills and MCP tools, are denied unless approved via `canUseTool` callback or in `allowedTools`.
+- **`default`**: Write tools are denied unless approved via `canUseTool` callback or in `allowedTools`. Read-only tools execute without confirmation.
 - **`plan`**: Blocks all write tools, instructing AI to present a plan first.
 - **`auto-edit`**: Auto-approve edit tools (`edit`, `write_file`, `notebook_edit`) while other tools require confirmation.
 - **`auto`**: An LLM classifier approves tool calls.

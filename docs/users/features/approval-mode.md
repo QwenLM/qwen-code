@@ -128,7 +128,7 @@ You can switch into Ask Permissions Mode during a session usingÂ **Shift+Tab**â€
 
 **Start a new session in Ask Permissions Mode**
 
-Standard sessions in trusted folders default to Auto Mode. The built-in default is Ask Permissions Mode in untrusted folders, when using `--bare` or `--safe-mode`, and with `--input-format stream-json`, which the SDKs use.
+Standard sessions in trusted folders default to Auto Mode. The built-in default is Ask Permissions Mode in untrusted folders and when using `--bare` or `--safe-mode`.
 
 To [set Ask Permissions Mode as the default](#configure-ask-permissions-mode-as-default), set `tools.approvalMode` to `"default"` in `~/.qwen/settings.json` for your user account or in `.qwen/settings.json` for the current project. To select it for a single launch, pass `--approval-mode default`. To switch the current session, use:
 
@@ -142,7 +142,7 @@ Headless runs with text input use the same startup defaults as interactive sessi
 
 An explicit allow rule in `permissions.allow` or `--allowed-tools` can keep a tool available. The selected approval mode and permission rules then determine which calls can run. For example, a path-scoped allow rule can keep `edit` available, and Auto Mode can still approve ordinary workspace edits outside that rule.
 
-With both `--input-format stream-json` and `--output-format stream-json`, the host can respond to approval requests through the protocol. Such a session starts in Ask Permissions. To let the classifier decide instead, pass `--approval-mode auto` or set `tools.approvalMode` to `"auto"`.
+With both `--input-format stream-json` and `--output-format stream-json`, the host can respond to approval requests through the protocol. Updated TypeScript and Python SDKs request Ask Permissions as their session default on supported CLI versions. An explicit approval mode from the SDK options, a CLI flag, or `tools.approvalMode` takes precedence.
 
 To run in Ask Permissions Mode explicitly:
 

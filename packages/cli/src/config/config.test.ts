@@ -8137,14 +8137,14 @@ describe('loadCliConfig approval mode', () => {
   });
 
   it.each([
-    { name: 'piped stdin', mode: ApprovalMode.DEFAULT },
-    { name: 'terminal stdin', mode: ApprovalMode.AUTO, tty: true },
-    { name: 'ACP', mode: ApprovalMode.AUTO, flag: '--acp' },
-    { name: 'a flag', mode: ApprovalMode.AUTO, flag: '--approval-mode=auto' },
-    { name: 'settings', mode: ApprovalMode.AUTO, fromSettings: true },
+    { name: 'piped stdin', sdkDefault: true },
+    { name: 'terminal stdin', tty: true },
+    { name: 'ACP', flag: '--acp' },
+    { name: 'a flag', flag: '--approval-mode=auto' },
+    { name: 'settings', fromSettings: true },
   ])(
-    'should use $mode with stream-JSON flags and $name',
-    async ({ mode, tty = false, flag, fromSettings }) => {
+    'preserves the CLI mode and eligibility for an SDK default with $name',
+    async ({ sdkDefault = false, tty = false, flag, fromSettings }) => {
       process.stdin.isTTY = tty;
       process.argv = [
         'node',
@@ -8158,7 +8158,8 @@ describe('loadCliConfig approval mode', () => {
         ? { tools: { approvalMode: ApprovalMode.AUTO } }
         : {};
       const config = await loadCliConfig(settings, argv, undefined, []);
-      expect(config.getApprovalMode()).toBe(mode);
+      expect(config.getApprovalMode()).toBe(ApprovalMode.AUTO);
+      expect(config.sdkMayChooseApprovalDefault).toBe(sdkDefault);
     },
   );
 
