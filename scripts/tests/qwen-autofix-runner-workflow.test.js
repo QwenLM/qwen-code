@@ -1244,8 +1244,6 @@ describe('qwen-autofix workflow', () => {
     // Both lists stay exact: an unrecognised site lands in `leaking` and
     // forces a recorded decision.
     const MINT = /mktemp[^\n]*autofix-gh-config\.XXXXXX/g;
-    const jobStarts = [...workflow.matchAll(/\n {2}([a-z][a-z0-9-]*):\n/g)];
-    const stepStarts = [...workflow.matchAll(/\n {6}- name: '([^']+)'/g)];
     const ownerOf = (starts, pos) => {
       let current = '(none)';
       for (const m of starts) {
