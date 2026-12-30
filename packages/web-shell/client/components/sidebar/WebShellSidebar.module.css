@@ -5000,7 +5000,6 @@ button.livePendingSession:hover {
 .moreMenu .footerVersion,
 .moreMenu .footerPrimary,
 .moreMenu .footerActions,
-.moreMenu .moreSettingsSection,
 .moreMenu .moreBridgeSection,
 .moreMenu .moreAppearanceSection,
 .moreMenu .moreExtraSection {
@@ -5049,7 +5048,6 @@ button.livePendingSession:hover {
 .moreMenu:not(.navigationSheet)
   .footer
   > :is(
-    [data-web-shell-more-section='settings']:has(button),
     [data-web-shell-more-section='views']:has(button),
     [data-web-shell-more-section='bridge']:has(button),
     [data-web-shell-more-section='appearance']:has(
@@ -5073,10 +5071,6 @@ button.livePendingSession:hover {
   margin-top: 4px;
   padding-top: 5px;
   border-top: 1px solid var(--sidebar-border);
-}
-
-.moreSettingsButton {
-  font-weight: 500;
 }
 
 .moreMenu:not(.navigationSheet) .footerVersion {

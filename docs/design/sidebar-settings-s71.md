@@ -4,7 +4,7 @@
 
 ## Decision
 
-The gear and More currently invoke the same handler. Let the rail own Settings in both widths, including the expanded host dock and the phone navigation sheet. Keep the footer entry in non-rail layouts and respect host overrides and exclusions. No configuration or routing changes.
+The gear and More currently invoke the same handler. Let the rail own Settings in both widths, including the expanded host dock and the phone navigation sheet. This removes the More entry retained by [sidebar-resource-dock](sidebar-resource-dock.md). Keep the footer entry in non-rail layouts and respect host overrides and exclusions. No configuration or routing changes.
 
 ## Acceptance
 

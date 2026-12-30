@@ -9217,7 +9217,6 @@ export function WebShellSidebar({
       }
       primaryExtra={!railLayout && footerOptions?.render?.()}
       settingsVisible={settingsEntryEnabled && !railLayout}
-      settingsActive={activePage === 'settings'}
       moreExtra={moreExtra}
       onSettingsClick={handleSettingsClick}
       themeControl={phoneNav ? null : themeControl}
