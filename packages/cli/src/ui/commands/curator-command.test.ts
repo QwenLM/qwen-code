@@ -410,17 +410,21 @@ describe('curator command', () => {
       'auto-skill-active',
       true,
     );
+    mocks.getStatus.mockClear();
     expect(await pinSub.completion!(subdirContext, 'auto-')).toEqual([
       'auto-skill-active',
     ]);
+    expect(mocks.getStatus).toHaveBeenCalledWith(workspaceRoot);
 
     await restoreSub.action!(subdirContext, 'auto-skill-archived');
     expect(mocks.restore).toHaveBeenCalledWith(
       workspaceRoot,
       'auto-skill-archived',
     );
+    mocks.getStatus.mockClear();
     expect(await restoreSub.completion!(subdirContext, 'auto-')).toEqual([
       'auto-skill-archived',
     ]);
+    expect(mocks.getStatus).toHaveBeenCalledWith(workspaceRoot);
   });
 });

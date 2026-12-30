@@ -56,14 +56,6 @@ function extractWorktreeRootIfInside(
   anchor: string,
   configuredWorktreeRoot?: string,
 ): string | null {
-  const defaultMatch = extractWorktreeFromPath(
-    candidate,
-    DEFAULT_WORKTREE_ROOT,
-    anchor,
-  );
-  if (defaultMatch) {
-    return defaultMatch.worktreePath;
-  }
   if (configuredWorktreeRoot) {
     try {
       const configuredMatch = extractWorktreeFromPath(
@@ -77,6 +69,14 @@ function extractWorktreeRootIfInside(
     } catch {
       // Ignore invalid worktree.root values in defensive/test configs.
     }
+  }
+  const defaultMatch = extractWorktreeFromPath(
+    candidate,
+    DEFAULT_WORKTREE_ROOT,
+    anchor,
+  );
+  if (defaultMatch) {
+    return defaultMatch.worktreePath;
   }
   return null;
 }

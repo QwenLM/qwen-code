@@ -346,6 +346,45 @@ describe('SkillManager workspace project root anchoring', () => {
     expect(wtScheduleSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ projectRoot: defaultWorktree }),
     );
+
+    // A custom `worktree.root` nested inside `.qwen/worktrees` must take
+    // precedence over the default root so it resolves to the actual worktree
+    // rather than its parent container directory.
+    const nestedCustomWorktree = path.join(
+      repoRoot,
+      '.qwen',
+      'worktrees',
+      'team',
+      't3',
+    );
+    const nestedCustomSubdir = path.join(
+      nestedCustomWorktree,
+      'packages',
+      'app',
+    );
+    await fs.mkdir(nestedCustomSubdir, { recursive: true });
+    await writeSkill(nestedCustomWorktree, '.qwen', 'team-branch-skill');
+
+    for (const targetDir of [nestedCustomWorktree, nestedCustomSubdir]) {
+      const nestedCfg = new Config({
+        sessionId: 'skill-nested-custom-wt-test',
+        targetDir,
+        storageTargetDir: repoRoot,
+        cwd: targetDir,
+        worktree: { root: '.qwen/worktrees/team' },
+        debugMode: false,
+        model: 'test-model',
+        trustedFolder: true,
+        disabledSkillLevels: ['user', 'extension', 'bundled'],
+      });
+      const nestedManager = new SkillManager(nestedCfg);
+      expect(resolveSkillProjectRoot(nestedCfg)).toBe(nestedCustomWorktree);
+      expect(
+        (await nestedManager.listSkills({ level: 'project' })).map(
+          (s) => s.name,
+        ),
+      ).toEqual(['team-branch-skill']);
+    }
   });
 
   it('unifies write-side auto-skill staging, acceptance, usage recording, and path detection with SkillManager discovery', async () => {
