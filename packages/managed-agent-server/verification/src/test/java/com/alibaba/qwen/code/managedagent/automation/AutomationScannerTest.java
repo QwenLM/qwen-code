@@ -480,6 +480,33 @@ class AutomationScannerTest {
     }
 
     @Test
+    void revisedCronRejectsOldCoverageAndBlockUnderTheSameLease() {
+        var item = define("0 8 * * *", "allow", "none", null, true);
+        var original = ledger.findSchedule(tenant, item.id()).orElseThrow();
+        long revision = original.definitionRevision();
+        long fence = ledger.claim(tenant, item.id(), "old", MINUTE, T0);
+        assertThat(fence).isNotNegative();
+        service.update(tenant, ACTOR, item.id(), "revise-" + UUID.randomUUID(),
+                new AutomationDefinitionRequest(null, null, "* * * * *", null, null,
+                        null, null, null, null, null, null));
+        var stale = JdbcAutomationLedgerStore.OccurrenceRow.decision(original,
+                CronSlots.occurrenceKey(T0), T0, AutomationScanner.TRIGGER_SCHEDULED,
+                JdbcAutomationLedgerStore.OUTCOME_FIRING, null, fence, T0);
+        assertThat(ledger.recordOccurrence(stale, "old")).isEmpty();
+        assertThat(ledger.advanceWatermark(tenant, item.id(), "old", fence, revision,
+                T0, T0 + 86_400_000L, T0)).isFalse();
+        ledger.block(tenant, item.id(), "old", fence, revision, "stale", T0);
+        var revised = ledger.findSchedule(tenant, item.id()).orElseThrow();
+        assertThat(revised.definitionRevision()).isGreaterThan(revision);
+        assertThat(revised.nextFireAt()).isNull();
+        assertThat(revised.watermarkSlot()).isNull();
+        assertThat(revised.blockedReason()).isNull();
+        ledger.release(tenant, item.id(), "old", fence, T0);
+        clock.set(T0 + MINUTE);
+        assertThat(scanner.tick(clock.get())).isOne();
+    }
+
+    @Test
     void anOutcomeOfAReplacedGateDoesNotLandOnTheNewOne() {
         // The gate is revised while its probe runs: the old command's answer
         // must not count on the new command's freshly reset status.
@@ -630,9 +657,14 @@ class AutomationScannerTest {
 
     /** A real bounded row pool, shut down by each test that opens one. */
     private ThreadPoolTaskExecutor rowPool(int threads) {
+        return rowPool(threads, Integer.MAX_VALUE);
+    }
+
+    private ThreadPoolTaskExecutor rowPool(int threads, int queueCapacity) {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(threads);
         executor.setMaxPoolSize(threads);
+        executor.setQueueCapacity(queueCapacity);
         executor.setThreadNamePrefix("automation-scan-test-");
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.afterPropertiesSet();
@@ -914,6 +946,22 @@ class AutomationScannerTest {
     }
 
     @Test
+    void skipsSchedulesWhoseNextHintIsStillInTheFuture() {
+        PublicAutomation automation = define("* * * * *", "skip", "none", null,
+                true);
+        clock.set(T0 + MINUTE + 1_000);
+        assertThat(scanner.tick(clock.get())).isEqualTo(1);
+        ScheduleRow initialized = ledger.findSchedule(tenant, automation.id())
+                .orElseThrow();
+        assertThat(initialized.nextFireAt()).isEqualTo(T0 + 2 * MINUTE);
+        assertThat(ledger.findArmed(clock.get(), 10)).noneMatch(
+                row -> row.scheduleId().equals(automation.id()));
+        clock.set(T0 + 2 * MINUTE + 1_000);
+        assertThat(ledger.findArmed(clock.get(), 10)).extracting(
+                ScheduleRow::scheduleId).contains(automation.id());
+    }
+
+    @Test
     void blocksADefinitionWhoseZoneStopsResolving() {
         PublicAutomation automation = define("* * * * *", "skip", "none", null,
                 true);
@@ -924,7 +972,9 @@ class AutomationScannerTest {
         assertThat(scanner.tick(clock.get())).isEqualTo(0);
         assertThat(ledger.findSchedule(tenant, automation.id()).orElseThrow()
                 .blockedReason()).contains("does not resolve");
-        assertThat(ledger.findArmed(10)).noneMatch(
+        assertThat(ledger.findSchedule(tenant, automation.id()).orElseThrow()
+                .nextFireAt()).isNull();
+        assertThat(ledger.findArmed(clock.get(), 10)).noneMatch(
                 row -> row.scheduleId().equals(automation.id()));
     }
 
@@ -1205,7 +1255,7 @@ class AutomationScannerTest {
         assertThat(ledger.recordGateOutcome(row, row.definitionRevision(),
                 "scanner-a", fence, JdbcAutomationLedgerStore.GATE_FAILED,
                 "probe exited 2", late)).isTrue();
-        ledger.block(tenant, id, "scanner-a", fence, "cron * does not compile",
+        ledger.block(tenant, id, "scanner-a", fence, row.definitionRevision(), "cron * does not compile",
                 late);
         ScheduleRow held = ledger.findSchedule(tenant, id).orElseThrow();
         assertThat(held.gateLastError()).isEqualTo("probe exited 2");
@@ -1311,6 +1361,24 @@ class AutomationScannerTest {
         assertThat(scanner.tick(clock.get())).isEqualTo(0);
         assertThat(outcomes(id).values().stream().mapToInt(List::size).sum())
                 .isEqualTo(1);
+    }
+
+    @Test
+    void delayedScheduledDecisionCannotRepinAcrossRearming() {
+        var item = define("* * * * *", "allow", "none", null, true);
+        clock.set(T0 + MINUTE + 1_000);
+        List<Runnable> held = new ArrayList<>();
+        new AutomationScanner(ledger, connector, settings, clock::get, "held",
+                Runnable::run, held::add).scan();
+        assertThat(held).hasSize(1);
+        service.update(tenant, ACTOR, item.id(), "reschedule-" + UUID.randomUUID(),
+                new AutomationDefinitionRequest(null, null, "0 8 * * *", null, null,
+                        null, null, null, null, null, null));
+        held.getFirst().run();
+        assertThat(fake.fires()).isOne();
+        assertThat(fake.runCount(sessionId)).isZero();
+        assertThat(ledger.findOccurrence(tenant, item.id(), CronSlots.occurrenceKey(T0 + MINUTE))
+                .orElseThrow().reason()).isEqualTo(AutomationScanner.REASON_REVISION_STALE);
     }
 
     @Test
@@ -2912,6 +2980,150 @@ class AutomationScannerTest {
                 .isEqualTo(JdbcAutomationLedgerStore.OUTCOME_FIRED);
         assertThat(occurrence(thirdAutomation.id(), slot).outcome())
                 .isEqualTo(JdbcAutomationLedgerStore.OUTCOME_FIRED);
+    }
+
+    @Test
+    void rejectedDeliverySurvivesRestartWhileAnotherDeliveryIsHeld() {
+        var first = define("* * * * *", "allow", "none", null, true);
+        var second = define("* * * * *", "allow", "none", null, true);
+        List<Runnable> held = new ArrayList<>();
+        var producer = new AutomationScanner(ledger, connector, settings, clock::get,
+                "producer", Runnable::run, task -> {
+                    if (!held.isEmpty()) {
+                        throw new java.util.concurrent.RejectedExecutionException();
+                    }
+                    held.add(task);
+                });
+        clock.set(T0 + MINUTE + 1_000);
+        producer.scan();
+        assertThat(held).hasSize(1);
+        assertThat(fake.fires()).isZero();
+        for (var item : List.of(first, second)) {
+            var row = ledger.findSchedule(tenant, item.id()).orElseThrow();
+            assertThat(row.leaseOwner()).isNull();
+            assertThat(row.watermarkSlot()).isEqualTo(T0 + MINUTE);
+            assertThat(ledger.findFiring(tenant, item.id(), clock.get()))
+                    .singleElement().satisfies(o -> assertThat(o.attempts()).isZero());
+        }
+        scanner("replacement").scan();
+        held.getFirst().run();
+        assertThat(fake.fires()).isEqualTo(2);
+        assertThat(ledger.findFiringSchedules(clock.get(), 10)).isEmpty();
+    }
+
+    @Test
+    void scheduledScansReturnAndDeduplicateAnInFlightRow() throws Exception {
+        PublicAutomation automation = define("* * * * *", "allow", "none", null,
+                true);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        HookedConnector hooked = new HookedConnector(fake);
+        hooked.onFire = body -> {
+            calls.incrementAndGet();
+            entered.countDown();
+            try {
+                assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(error);
+            }
+        };
+        ThreadPoolTaskExecutor rows = rowPool(1);
+        try {
+            AutomationScanner scheduled = new AutomationScanner(ledger, hooked,
+                    settings, clock::get, "scanner-continuous",
+                    rows.getThreadPoolExecutor());
+            clock.set(T0 + MINUTE + 1_000);
+            scheduled.scan();
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            scheduled.scan();
+            assertThat(calls).hasValue(1);
+            release.countDown();
+            for (int attempt = 0; attempt < 50 && fake.fires() == 0; attempt++) {
+                Thread.sleep(20);
+            }
+            assertThat(fake.fires()).isEqualTo(1);
+        } finally {
+            release.countDown();
+            rows.destroy();
+        }
+    }
+
+    @Test
+    void aFullScannerQueueLeavesTheRowRetryable() throws Exception {
+        define("* * * * *", "allow", "none", null, true);
+        define("* * * * *", "allow", "none", null, true);
+        CountDownLatch firstEntered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch secondEntered = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        HookedConnector hooked = new HookedConnector(fake);
+        hooked.onFire = body -> {
+            if (calls.incrementAndGet() == 1) {
+                firstEntered.countDown();
+                try {
+                    assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(error);
+                }
+            } else {
+                secondEntered.countDown();
+            }
+        };
+        ThreadPoolTaskExecutor rows = rowPool(1, 0);
+        try {
+            AutomationScanner scheduled = new AutomationScanner(ledger, hooked,
+                    settings, clock::get, "scanner-backpressure",
+                    rows.getThreadPoolExecutor());
+            clock.set(T0 + MINUTE + 1_000);
+            scheduled.scan();
+            assertThat(firstEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(calls).hasValue(1);
+            scheduled.scan();
+            assertThat(calls).hasValue(1);
+            release.countDown();
+            for (int attempt = 0; attempt < 50 && fake.fires() == 0; attempt++) {
+                Thread.sleep(20);
+            }
+            scheduled.scan();
+            assertThat(secondEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(calls).hasValue(2);
+        } finally {
+            release.countDown();
+            rows.destroy();
+        }
+    }
+
+    @Test
+    void scheduledScanDrainsASecondCandidatePage() throws Exception {
+        for (int index = 0; index < 32; index++) {
+            define("* * * * *", "allow", "none", null, true);
+        }
+        for (int sessionIndex = 0; sessionIndex < 4; sessionIndex++) {
+            String otherSession = activeOtherSession();
+            for (int index = 0; index < 32; index++) {
+                service.create(tenant, ACTOR, "page-two-" + UUID.randomUUID(),
+                        new AutomationDefinitionRequest(otherSession, "Goal", "* * * * *",
+                                "UTC", "Run it.", null, "allow", "none", null, true));
+            }
+        }
+        settings.setScannerPagesPerScan(2);
+        ThreadPoolTaskExecutor rows = rowPool(8, 200);
+        try {
+            AutomationScanner scheduled = new AutomationScanner(ledger, connector,
+                    settings, clock::get, "scanner-pages",
+                    rows.getThreadPoolExecutor());
+            clock.set(T0 + MINUTE + 1_000);
+            scheduled.scan();
+            for (int attempt = 0; attempt < 100 && fake.fires() < 160; attempt++) {
+                Thread.sleep(20);
+            }
+            assertThat(fake.fires()).isEqualTo(160);
+        } finally {
+            rows.destroy();
+        }
     }
 
     @Test

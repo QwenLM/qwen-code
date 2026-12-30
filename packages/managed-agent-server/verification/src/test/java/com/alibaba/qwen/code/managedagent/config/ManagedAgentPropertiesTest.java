@@ -1400,6 +1400,10 @@ public class ManagedAgentPropertiesTest {
                     + ".concurrency")).isTrue();
             assertThat(source.containsProperty("qwen.managed-agent.automation"
                     + ".scanner-threads")).isTrue();
+            assertThat(source.containsProperty("qwen.managed-agent.automation"
+                    + ".scanner-queue-capacity")).isTrue();
+            assertThat(source.containsProperty("qwen.managed-agent.automation"
+                    + ".scanner-pages-per-scan")).isTrue();
         });
         var runner = new ApplicationContextRunner()
                 .withUserConfiguration(PropertiesConfiguration.class)
@@ -1431,6 +1435,8 @@ public class ManagedAgentPropertiesTest {
             assertThat(automation.getMaxSlotsPerTick()).isEqualTo(1000);
             assertThat(automation.getConcurrency()).isEqualTo(4);
             assertThat(automation.getScannerThreads()).isEqualTo(4);
+            assertThat(automation.getScannerQueueCapacity()).isEqualTo(100);
+            assertThat(automation.getScannerPagesPerScan()).isEqualTo(1);
         });
         for (String override : List.of(
                 "QWEN_MANAGED_AGENT_AUTOMATION_ENABLED=false",
@@ -1449,6 +1455,8 @@ public class ManagedAgentPropertiesTest {
                 p -> p.getAutomation().setMaxSlotsPerTick(0),
                 p -> p.getAutomation().setConcurrency(0),
                 p -> p.getAutomation().setScannerThreads(0),
+                p -> p.getAutomation().setScannerQueueCapacity(0),
+                p -> p.getAutomation().setScannerPagesPerScan(0),
                 p -> p.getAutomation().setScanDelay(
                         java.time.Duration.ZERO),
                 p -> p.getAutomation().setLease(java.time.Duration.ZERO),

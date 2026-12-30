@@ -75,7 +75,7 @@ class ManagedSchemaTextNarrowingMySqlIT {
             var flyway = Flyway.configure().dataSource(fresh.source()).locations(ManagedSchema.FLYWAY_LOCATION).load();
             new ManagedSchemaConfiguration().freshManagedSchema(fresh.source()).migrate(flyway);
             ManagedSchema.validate(fresh.source());
-            assertThat(ManagedSchema.schemaVersion(fresh.source())).isEqualTo(21);
+            assertThat(ManagedSchema.schemaVersion(fresh.source())).isEqualTo(22);
             var freshJdbc = new ManagedSchemaJdbcTemplate(fresh.source());
             assertAllGroupAColumnsAreText(freshJdbc);
             assertAllBatch3ColumnsAreMediumtext(freshJdbc);
@@ -91,7 +91,7 @@ class ManagedSchemaTextNarrowingMySqlIT {
             new ManagedSchemaConfiguration().freshManagedSchema(upgraded.source()).migrate(flyway);
 
             ManagedSchema.validate(upgraded.source());
-            assertThat(ManagedSchema.schemaVersion(upgraded.source())).isEqualTo(21);
+            assertThat(ManagedSchema.schemaVersion(upgraded.source())).isEqualTo(22);
             assertAllGroupAColumnsAreText(jdbc);
             assertAllBatch3ColumnsAreMediumtext(jdbc);
             assertThat(jdbc.queryForMap(
@@ -122,7 +122,7 @@ class ManagedSchemaTextNarrowingMySqlIT {
             new ManagedSchemaConfiguration().freshManagedSchema(upgraded.source()).migrate(flyway);
 
             ManagedSchema.validate(upgraded.source());
-            assertThat(ManagedSchema.schemaVersion(upgraded.source())).isEqualTo(21);
+            assertThat(ManagedSchema.schemaVersion(upgraded.source())).isEqualTo(22);
             assertAllGroupAColumnsAreText(jdbc);
             assertAllBatch3ColumnsAreMediumtext(jdbc);
 
@@ -236,7 +236,7 @@ class ManagedSchemaTextNarrowingMySqlIT {
             new ManagedSchemaConfiguration().freshManagedSchema(upgraded.source()).migrate(flyway);
 
             ManagedSchema.validate(upgraded.source());
-            assertThat(ManagedSchema.schemaVersion(upgraded.source())).isEqualTo(21);
+            assertThat(ManagedSchema.schemaVersion(upgraded.source())).isEqualTo(22);
             assertAllGroupAColumnsAreText(jdbc);
             assertAllBatch3ColumnsAreMediumtext(jdbc);
             assertThat(jdbc.queryForObject(
@@ -467,7 +467,7 @@ class ManagedSchemaTextNarrowingMySqlIT {
             var source = database.source();
             var v20Flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
             new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(v20Flyway);
-            assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(21);
+            assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(22);
 
             for (String[] pair : new String[][] {{"17", "18"}, {"18", "19"}, {"19", "20"}}) {
                 String olderVersion = pair[0];

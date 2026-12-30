@@ -65,6 +65,8 @@ class ManagedArtifactConfigurationTest {
         try {
             assertThat(executor.getCorePoolSize()).isEqualTo(3);
             assertThat(executor.getMaxPoolSize()).isEqualTo(3);
+            assertThat(executor.getThreadPoolExecutor().getQueue().remainingCapacity())
+                    .isEqualTo(100);
             assertThat(executor.getThreadNamePrefix())
                     .isEqualTo("automation-scan-");
             CountDownLatch started = new CountDownLatch(1);

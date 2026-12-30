@@ -262,23 +262,33 @@ class HostedAutomationSpringCrashIT {
         builder.environment().putAll(extraEnv);
         Process process = builder.redirectErrorStream(true)
                 .redirectOutput(log.toFile()).start();
-        await("fixture ready", 90, () -> {
-            if (!process.isAlive()) {
-                return new IllegalStateException("fixture exited:\n"
-                        + HostedChannelGateSupport.safeRead(log));
+        try {
+            await("fixture ready", 90, () -> {
+                if (!process.isAlive()) {
+                    return new IllegalStateException("fixture exited:\n"
+                            + HostedChannelGateSupport.safeRead(log));
+                }
+                return Files.exists(root.resolve("ready.json")) ? true : null;
+            });
+            JsonNode ready = json.readTree(
+                    Files.readString(root.resolve("ready.json")));
+            String childControlUrl = ready.path("controlUrl").asText();
+            if (!"publisher".equals(role) && internalPort != 0
+                    && harness != null && harness.isAlive()) {
+                await("harness contract ready", 60,
+                        () -> harnessContractReady(childControlUrl) ? true : null);
             }
-            return Files.exists(root.resolve("ready.json")) ? true : null;
-        });
-        JsonNode ready = json.readTree(
-                Files.readString(root.resolve("ready.json")));
-        String childControlUrl = ready.path("controlUrl").asText();
-        if (!"publisher".equals(role) && internalPort != 0
-                && harness != null && harness.isAlive()) {
-            await("harness contract ready", 60,
-                    () -> harnessContractReady(childControlUrl) ? true : null);
+            return new Child(process, childControlUrl,
+                    ready.path("publicUrl").asText());
+        } catch (Exception | AssertionError failure) {
+            process.destroyForcibly();
+            if (!process.waitFor(15, TimeUnit.SECONDS)) {
+                failure.addSuppressed(new IllegalStateException("fixture did not exit"));
+            }
+            failure.addSuppressed(new IllegalStateException("fixture log:\n"
+                    + HostedChannelGateSupport.safeRead(log)));
+            throw failure;
         }
-        return new Child(process, childControlUrl,
-                ready.path("publicUrl").asText());
     }
 
     private void startFixture(Path root, String tenant) throws Exception {
@@ -615,12 +625,11 @@ class HostedAutomationSpringCrashIT {
                 "fg11c2-kw-def", 202).path("id").asText();
         control("arm-watermark", "");
         triggerScanAsync();
-        await("the occurrence settled before the watermark move", 120,
-                () -> "fired".equals(occurrenceOutcome(definition))
-                        ? true : null);
-        await("the watermark advance reached the hold", 60,
+        await("the watermark advance reached the hold", 120,
                 () -> watermarkReached() ? true : null);
-        // The answer landed; the covered marker has not moved yet.
+        assertThat(occurrenceOutcome(definition)).isEqualTo("firing");
+        assertThat(committedRuns(session)).isZero();
+        Long before = watermarkSlot(definition);
         killFixture();
         startFixture(root, tenantName);
         await("the watermark catches up without a second fire", 240, () -> {
@@ -629,8 +638,9 @@ class HostedAutomationSpringCrashIT {
                             + " WHERE tenant_id = ? AND schedule_id = ?"
                             + " AND outcome = 'fired'",
                     Integer.class, tenant, definition);
-            return watermarkSlot(definition) != null && chains != null
-                    && chains == 1 ? true : null;
+            Long after = watermarkSlot(definition);
+            return after != null && (before == null || after > before)
+                    && chains != null && chains == 1 ? true : null;
         });
         String runId = runIdOf(definition);
         assertThat(committedRuns(session))

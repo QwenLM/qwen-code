@@ -59,6 +59,17 @@ public class ManagedArtifactConfiguration {
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskExecutor automationScannerExecutor(
             ManagedAgentProperties properties) {
+        return automationPool(properties, "automation-scan-");
+    }
+
+    @Bean(defaultCandidate = false)
+    public ThreadPoolTaskExecutor automationDeliveryExecutor(
+            ManagedAgentProperties properties) {
+        return automationPool(properties, "automation-delivery-");
+    }
+
+    private ThreadPoolTaskExecutor automationPool(ManagedAgentProperties properties,
+            String prefix) {
         // With automation off the positive-count validation stays out, so a
         // dormant value must still boot: the JDK refuses a 0-size pool, and
         // the pool goes unused while the scanner is off.
@@ -67,7 +78,9 @@ public class ManagedArtifactConfiguration {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(threads);
         executor.setMaxPoolSize(threads);
-        executor.setThreadNamePrefix("automation-scan-");
+        executor.setQueueCapacity(properties.getAutomation()
+                .getScannerQueueCapacity());
+        executor.setThreadNamePrefix(prefix);
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(0);
         return executor;
