@@ -25,6 +25,8 @@ export default {
     '自動モードで操作の分類に連続して失敗しました。この操作を手動で確認してください。',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     '自動モードでこの操作を分類できませんでした{{detail}}。手動で確認してください。分類器を使わずに続行する場合は、デフォルトモードへの切り替えをお勧めします。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    '自動モードでこの操作を分類できませんでした{{detail}}。手動で確認してください。',
   'Media upload failed. No video generation request was sent.':
     'メディアのアップロードに失敗しました。動画生成リクエストは送信されていません。',
   'Video submission timed out.': '動画の送信がタイムアウトしました。',

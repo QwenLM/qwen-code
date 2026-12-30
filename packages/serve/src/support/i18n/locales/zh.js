@@ -25,6 +25,8 @@ export default {
     '自动模式连续多次无法判断操作是否安全。请手动审核本次操作。',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     '自动模式无法判断此操作是否安全{{detail}}。请手动审核。如需在不使用分类器的情况下继续，建议切换到默认模式。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    '自动模式无法判断此操作是否安全{{detail}}。请手动审核。',
   'Media upload failed. No video generation request was sent.':
     '媒体上传失败，未发送视频生成请求。',
   'Video submission timed out.': '视频提交超时。',

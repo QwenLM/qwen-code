@@ -841,7 +841,7 @@ class WorkspaceLifecycleStoreTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"channel", "automation"})
+    @ValueSource(strings = {"channel", "automation", "session_delegation"})
     void queuedWakeInputDoesNotBlockClose(String source) throws Exception {
         var fixture = fixture();
         fixture.jdbc.update("UPDATE ma_session SET tool_profile = ?", WorkspaceToolProfiles.SHELL);

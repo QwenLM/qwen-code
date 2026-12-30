@@ -25,6 +25,8 @@ export default {
     '자동 모드에서 여러 작업을 연속으로 분류하지 못했습니다. 이 작업을 직접 검토하세요.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     '자동 모드에서 이 작업을 분류하지 못했습니다{{detail}}. 직접 검토하세요. 분류기 없이 계속하려면 기본 모드로 전환하는 것이 좋습니다.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    '자동 모드에서 이 작업을 분류하지 못했습니다{{detail}}. 직접 검토하세요.',
   'Media upload failed. No video generation request was sent.':
     '미디어 업로드에 실패했습니다. 동영상 생성 요청을 보내지 않았습니다.',
   'Video submission timed out.': '동영상 제출 시간이 초과되었습니다.',

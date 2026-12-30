@@ -862,6 +862,36 @@ function deferred<T>() {
 }
 
 describe('ChatPane', () => {
+  it.each([{ embedded: false }, { embedded: true }])(
+    'updates command and skill suggestions and still forwards /approval-mode (embedded=$embedded)',
+    (pane) => {
+      connectionState.commands = [{ name: 'Deploy', source: 'skill' }];
+      connectionState.skills = ['Deploy', 'review'];
+      const hiddenCommands = new Set(['approval-mode', 'deploy']);
+      const names = (key: 'commands' | 'skills') =>
+        latestChatEditorProps[key].map((item: { name: string }) => item.name);
+      render(pane, { hiddenCommands, hiddenSlashCommandScope: 'builtins' });
+      expect(names('commands')).not.toContain('approval-mode');
+      expect(names('commands')).toContain('Deploy');
+      expect(names('skills')).toContain('Deploy');
+
+      rerender(pane, { hiddenCommands });
+      expect(names('commands')).not.toContain('approval-mode');
+      expect(names('commands')).not.toContain('Deploy');
+      expect(names('commands')).toContain('help');
+      expect(names('skills')).toEqual(['review']);
+      const input = '/approval-mode';
+      act(() => void latestOnSubmit!(input));
+      expect(sendPrompt).toHaveBeenCalledWith(input, expect.anything());
+      expect(setApprovalMode).not.toHaveBeenCalled();
+
+      rerender(pane);
+      expect(names('commands')).toContain('approval-mode');
+      expect(names('commands')).toContain('Deploy');
+      expect(names('skills')).toContain('Deploy');
+    },
+  );
+
   it('rejects /approval-mode in a pane when the backend disables approval', () => {
     // Panes must gate through the same predicate the primary composer uses.
     const onError = vi.fn();

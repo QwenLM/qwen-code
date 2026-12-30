@@ -25,6 +25,8 @@ export default {
     'El mode automàtic no ha pogut classificar diverses accions consecutives. Reviseu aquesta acció manualment.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     'El mode automàtic no ha pogut classificar aquesta acció{{detail}}. Reviseu-la manualment. Per continuar sense el classificador, es recomana canviar al mode predeterminat.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'El mode automàtic no ha pogut classificar aquesta acció{{detail}}. Reviseu-la manualment.',
   'Media upload failed. No video generation request was sent.':
     'No s’ha pogut pujar el fitxer multimèdia. No s’ha enviat cap sol·licitud de generació de vídeo.',
   'Video submission timed out.':
