@@ -64,11 +64,11 @@ ledger names the group               process row                      record of 
 
 A second supervisor stands next to the cgroup supervisor, with the same operations: start, stop, and wait for the end. The registries, the capture and the Monitor watcher stay as they are.
 
-- **Start.** The Worker starts a small launcher as the leader of a new process group. The launcher waits. The Worker writes the group into its ledger and then lets the launcher replace itself with the command (`exec`), so the exit code and the signal are those of the command. If the group cannot be written, or if the Worker dies first, the launcher exits and the command never ran. Extension processes on this profile already wait in this way. Their launcher does not pass on the exit signal, so it cannot be used unchanged.
+- **Start.** The Worker starts a small launcher as the leader of a new process group. The launcher is the shell of the command itself, which waits for a line on file descriptor 3. The Worker writes the group into its ledger and then lets the launcher replace itself with the command (`exec`), so the exit code and the signal are those of the command. If the group cannot be written, or if the Worker dies first, the launcher exits and the command never ran. Extension processes on this profile already wait in this way. Their launcher does not pass on the exit signal, so it cannot be used unchanged.
 - **End.** A run ends when its first process has exited **and** its process group is empty. A child that stays behind in the group keeps the run alive, as with a cgroup.
 - **Stop.** The Worker sends `SIGTERM` to the group, waits up to 5 seconds, sends `SIGKILL`, and confirms that the group is empty. It uses the identity checks of the ledger, so a reused process ID is not killed.
 
-The groups are in the same ledger as the foreground commands. A restarted Worker therefore finds and stops them without any new code.
+The groups are in the same ledger as the foreground commands. A restarted Worker therefore finds and stops them without any new code. The ledger recognizes a group by a process that is at least as old as its entry. When the first process of a run has ended, only younger ones may be left, so the Worker renews the entry every 5 seconds while the group lives.
 
 A command that leaves its group with `setsid` is not found and can survive a stop. This was accepted for this profile, and it is already true for foreground commands.
 
@@ -88,10 +88,10 @@ This closes gap 4: when the row is settled, all output that the Worker still had
 
 While a Session has a run on an external Worker that is not finished, its Harness asks the Broker for staged entries, applies them in order and acknowledges them. It uses the existing requests and the existing code that applies entries.
 
-- **When.** Every second while output arrives, up to every 5 seconds when nothing does. During a cancel or a close it reads without a pause. The measurements in [Acceptance](#acceptance) confirm or correct these values.
+- **When.** Every second while output arrives, up to every 5 seconds when nothing does. A cancel goes from the server to the Broker and the Harness is not told, so the next regular read applies its end. A close stops the runs itself and then reads once more, after the Broker has confirmed that every process row has ended. The measurements in [Acceptance](#acceptance) confirm or correct these values.
 - **Start.** Reading starts when the record has its start receipt, and stops when no such run is left. A Session without background work causes no extra requests.
 - **After a takeover.** The next Harness starts reading after it has recovered an unsettled Turn. Today it would skip the entries in this case (gap 3).
-- **During a stop.** The Harness has to keep reading while it waits. The Broker does not pull the runs of a Session whose staged bytes are at the hard limit, so nobody would fetch the last entry otherwise.
+- **During a stop.** The Harness keeps reading while it waits. The Broker does not pull the runs of a Session whose staged bytes are at the hard limit, so nobody would fetch the last entry otherwise.
 
 ### 5. The Worker restarts in place
 
@@ -103,6 +103,8 @@ While a Session has a run on an external Worker that is not finished, its Harnes
 6. **The Harness ends the record.** It applies the staged entries of the same answer first. Then it ends the record as `failed`, with the existing reason `process_failed` for a Shell and `watch_failed` for a Monitor. The output stays readable up to the last stored entry.
 
 The start call itself is not affected. Its result was saved long before, and nothing is started again.
+
+A restarted Broker does not know the way to the Worker until a request needs it. The run goes on without requests, so the Broker that holds the pull claim attaches to the Worker itself, and tries again every 15 seconds.
 
 The last output manifest of a lost run stays open. Its running digest ended with the old process, and no other process can continue it.
 
@@ -116,7 +118,7 @@ Without the confirmation, the run stays `running` and the Workspace stays blocke
 
 - **Cancel one run.** The path is the same as on other Workers. The Broker sends the stop, pulls the last entry (section 3), and the Harness ends the record as `cancelled`.
 - **Close.** The close stops all runs, waits until every process row is `SETTLED` or `ABANDONED`, reads the staged entries with its lifecycle claim, ends the records, and releases the Runtime. #23162 already lets a closing Harness read staged entries.
-- **The check of the close.** Today it wants exit evidence for each run. The new rule: a run whose process row is `ABANDONED` with proof owes no exit evidence and no final manifest. Its record must be ended as in section 5. The only exception is a record without a start receipt: it may be `recovery_blocked` with `outcome_unknown` (see [Limits](#limits)). Today the check refuses every record in this state. This extends the rule for [calls that were given up](workspace-profile-lifecycle.md#calls-that-were-given-up) to background runs, and that document changes with the code.
+- **The check of the close.** Today it wants exit evidence for each run. The new rule: a run whose process row is `ABANDONED` with proof owes no exit evidence and no final manifest. Its record must be ended as in section 5. The only exception is a record without a start receipt, which says no more than that the start was sent (see [Limits](#limits)). Today the check refuses every record in this state. This extends the rule for [calls that were given up](workspace-profile-lifecycle.md#calls-that-were-given-up) to background runs, and that document changes with the code.
 
 ### 8. Monitor
 
@@ -128,7 +130,7 @@ A Monitor that is lost ends as `watch_failed` and sends no notification, like a 
 
 ### 9. The Worker declares its support
 
-The Worker names its support in a response header of its authenticated answers. It already names its incarnation in this way. The body does not change, because older Brokers refuse unknown fields.
+The Worker names its support in a response header of its answers to the attestation and to the install of a Session context. It already names its incarnation in this way. The body does not change, because older Brokers refuse unknown fields.
 
 The Worker declares support only if all of this is true:
 
@@ -158,7 +160,9 @@ If an older Worker starts in the same place between the acquire and the call, it
 
 ### 11. Is a Worker still in use?
 
-A platform that deletes idle containers must be able to ask whether work is still running. The server answers, because it holds the process rows of all Sessions, also when the Worker cannot be reached. The request names the `provisionRequestId` and the `runtimeIncarnation` that the platform already stores. The answer gives the number of running tool calls and of background runs.
+A platform that deletes idle containers must be able to ask whether work is still running. The server answers, because it holds the process rows of all Sessions, also when the Worker cannot be reached.
+
+`GET /internal/managed-ops/v1/runtime/work?provisionRequestId=…` with the operator credential answers `{capturedAt, provisionRequestId, runningToolCalls, backgroundRuns}`. The platform already stores the `provisionRequestId`, and this ID names exactly one Runtime generation. A tool call with an unknown result counts as running, because it may still be. An ID that the server does not know gets `404 runtime_not_found`, never zero.
 
 The answer describes one moment. A command can start right after it. A platform that deletes the container anyway confirms the termination, and the runs then end as in section 6.
 
@@ -192,7 +196,7 @@ This is needed before production use, not before the other parts.
 - **`setsid`.** A command that leaves its process group can survive a stop, a close and a restart.
 - **Output at the moment of a loss.** What the Broker had not pulled yet is lost. This also applies to a normal stop of the Worker, which kills its background commands.
 - **No proof after a restart.** The run stays `running` and the Session cannot close, as for a foreground call today. This happens if the ledger is lost or unreadable, if the old container was killed and a new one started under the same identity, or if the Worker was killed between the start of a foreground command and its entry in the ledger. One such entry takes the proof from all runs of that Worker.
-- **A restart during the start call.** If nobody knows whether the command had started, the record has no start receipt, and the rules of the record do not allow `failed`. It stays at `recovery_blocked` with `outcome_unknown`, which is not a final state. The Session can still close, because the process row has the proof and the check of the close accepts this case (section 7).
+- **A restart during the start call.** If nobody knows whether the command had started, the record has no start receipt, and the rules of the record do not allow `failed`. It keeps its state from before the start, which is not a final one. The same happens on every Worker when a new Harness takes over during the start call. The Session can still close, because the process row has the proof and the check of the close accepts this case (section 7).
 - **A lost Monitor sends no notification.** The model may wait for an event that can no longer come. The user sees the failed task.
 - **The Harness is gone and nobody uses the Session.** A run that is lost then stays `running` in the task view until the next message or the close loads the Session.
 - **Rollback.** An older Harness reads staged entries only at a load and does not know `givenUp`. Roll the Harness back only after the background runs have ended. The same rule exists for 3b.
