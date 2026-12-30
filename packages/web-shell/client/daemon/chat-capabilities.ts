@@ -193,6 +193,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   prompt_absolute_deadline: [],
   writer_idle_timeout: [],
   non_blocking_prompt: [],
+  caller_prompt_id: [],
   session_language: [],
   user_language_sync: [],
   session_message_deletion: [],

@@ -623,7 +623,7 @@ export function registerSessionRoutes(
   deps: RegisterSessionRoutesDeps,
 ): { resolveSubagentSessionRuntime: ResolveSubagentSessionRuntime } {
   const btwStreams = new BtwStreamRequests();
-  const skillPreparations = new Map<string, Promise<void>>();
+  const promptPreparations = new Map<string, Promise<void>>();
   const restartRecoveryCache = new RestartRecoveryCache();
   const recoveryContinueFailureCache =
     new RecoveryContinuePermanentFailureCache();
@@ -7140,6 +7140,18 @@ export function registerSessionRoutes(
           }
           requestDeadlineMs = rawRequestDeadline;
         }
+        const promptId = body['promptId'];
+        if (
+          promptId !== undefined &&
+          (typeof promptId !== 'string' ||
+            !z.uuidv4().lowercase().safeParse(promptId).success)
+        ) {
+          res.status(400).json({
+            code: 'invalid_prompt_id',
+            error: 'promptId must be a lowercase UUID v4',
+          });
+          return;
+        }
         const rawIdempotencyKey = body['idempotencyKey'];
         let idempotencyKey: string | undefined;
         if (rawIdempotencyKey !== undefined && rawIdempotencyKey !== null) {
@@ -7155,6 +7167,16 @@ export function registerSessionRoutes(
             return;
           }
           idempotencyKey = rawIdempotencyKey;
+        }
+        if (promptId !== undefined) {
+          if (idempotencyKey !== undefined && idempotencyKey !== promptId) {
+            res.status(400).json({
+              code: 'invalid_idempotency_key',
+              error: 'When promptId is supplied, idempotencyKey must match it',
+            });
+            return;
+          }
+          idempotencyKey = promptId;
         }
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
@@ -7282,8 +7304,9 @@ export function registerSessionRoutes(
           delete forwardedBody['requireSessionSkillEffects'];
           delete forwardedBody['expectedSkillDigest'];
           const reserveResources = pinExtensions === true;
-          const extensionPromptHash =
-            reserveResources && idempotencyKey !== undefined
+          const promptHash =
+            (reserveResources || promptId !== undefined) &&
+            idempotencyKey !== undefined
               ? crypto
                   .createHash('sha256')
                   .update(JSON.stringify(prompt))
@@ -7304,28 +7327,43 @@ export function registerSessionRoutes(
           // publishes its receipt before waiting retries can capture again.
           if (key && !findPromptReceipt(receiptScope, idempotencyKey)) {
             for (
-              let pending = skillPreparations.get(key);
+              let pending = promptPreparations.get(key);
               pending;
-              pending = skillPreparations.get(key)
+              pending = promptPreparations.get(key)
             ) {
               await pending;
               abort.signal.throwIfAborted();
             }
             if (
-              reserveResources &&
+              (reserveResources || promptId !== undefined) &&
               !findPromptReceipt(receiptScope, idempotencyKey)
             ) {
               const pending = new Promise<void>((resolve) => {
                 releasePreparation = () => {
-                  skillPreparations.delete(key);
+                  promptPreparations.delete(key);
                   resolve();
                 };
               });
-              skillPreparations.set(key, pending);
+              promptPreparations.set(key, pending);
             }
           }
+          const rejectPromptId = () => {
+            res.status(409).json({
+              code: 'prompt_id_conflict',
+              error: 'This promptId is already in use in this session',
+            });
+            return true;
+          };
           const hasIncompatibleReceipt = () => {
             const previous = findPromptReceipt(receiptScope, idempotencyKey);
+            if (
+              previous &&
+              promptId !== undefined &&
+              (previous.promptId !== promptId ||
+                previous.promptHash !== promptHash)
+            ) {
+              return rejectPromptId();
+            }
             if (
               !previous ||
               (!reserveResources &&
@@ -7334,7 +7372,7 @@ export function registerSessionRoutes(
                 previous.replayCursor?.eventEpoch ===
                   runtime.bridge.getSessionEventEpoch(sessionId) &&
                 previous.extensionGeneration === extensionGeneration &&
-                previous.extensionPromptHash === extensionPromptHash)
+                previous.promptHash === promptHash)
             )
               return false;
             res.status(409).json({
@@ -7345,6 +7383,24 @@ export function registerSessionRoutes(
             return true;
           };
           if (hasIncompatibleReceipt()) return;
+          // A receipt can be evicted or lost on restart. Never enqueue over
+          // a known turn, and do not guess that a failed lookup means absent.
+          const replayingCallerId =
+            promptId !== undefined &&
+            !!findPromptReceipt(receiptScope, idempotencyKey);
+          if (promptId !== undefined && !replayingCallerId) {
+            const existing = await runtime.bridge.getSessionTurnStatus(
+              sessionId,
+              clientId !== undefined ? { clientId } : undefined,
+              promptId,
+            );
+            abort.signal.throwIfAborted();
+            runtime.generationGuard?.assertOpen();
+            if (existing) {
+              rejectPromptId();
+              return;
+            }
+          }
           // An accepted retry uses its original receipt even after an update.
           if (
             reserveResources &&
@@ -7399,6 +7455,14 @@ export function registerSessionRoutes(
             await releaseLease().catch(() => {});
             return;
           }
+          // A cached replay must not turn into a fresh enqueue after an await.
+          if (
+            replayingCallerId &&
+            !findPromptReceipt(receiptScope, idempotencyKey)
+          ) {
+            rejectPromptId();
+            return;
+          }
           admission = withPrimedTranscriptTailUuid(
             runtime.bridge,
             sessionId,
@@ -7417,8 +7481,9 @@ export function registerSessionRoutes(
                   sessionId,
                   prompt,
                   request: forwardedBody,
+                  promptId,
                   turnSkillLease,
-                  extensionPromptHash,
+                  promptHash,
                   extensionGeneration,
                   classification,
                   idempotencyKey,

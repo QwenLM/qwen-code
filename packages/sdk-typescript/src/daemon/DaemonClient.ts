@@ -905,6 +905,8 @@ export interface PromptRequest {
    * instead of enqueueing a duplicate turn.
    */
   idempotencyKey?: string;
+  /** Lowercase UUID v4. Requires caller_prompt_id. Also serves as the idempotency key. */
+  promptId?: string;
   promptLinkId?: string;
   promptLinkEdited?: boolean;
   [key: string]: unknown;
@@ -8088,7 +8090,7 @@ export class DaemonClient {
     signal?: AbortSignal,
     clientId?: string,
   ): Promise<PromptResult> {
-    const capabilityCheck = this.requirePinnedPromptCapability(req, signal);
+    const capabilityCheck = this.requirePromptCapabilities(req, signal);
     if (capabilityCheck) await capabilityCheck;
     const releasePromptSlot = this.reservePromptSlot(sessionId);
     let releaseOnExit = true;
@@ -8130,9 +8132,13 @@ export class DaemonClient {
           sessionId,
         );
       }
-      if (req.pinExtensions) {
+      if (req.pinExtensions || req.promptId !== undefined) {
         void discardResponseBody(res);
-        throw new Error('Expected an extension generation admission receipt');
+        throw new Error(
+          req.pinExtensions
+            ? 'Expected an extension generation admission receipt'
+            : 'Expected a prompt ID admission receipt',
+        );
       }
       return (await res.json()) as PromptResult;
     } finally {
@@ -8164,7 +8170,7 @@ export class DaemonClient {
     signal?: AbortSignal,
     clientId?: string,
   ): Promise<NonBlockingPromptAccepted | PromptResult> {
-    const capabilityCheck = this.requirePinnedPromptCapability(req, signal);
+    const capabilityCheck = this.requirePromptCapabilities(req, signal);
     if (capabilityCheck) await capabilityCheck;
     const res = await this.transport.fetch(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/prompt`,
@@ -8183,9 +8189,13 @@ export class DaemonClient {
     if (!res.ok) {
       throw await this.failOnError(res, 'POST /session/:id/prompt', sessionId);
     }
-    if (req.pinExtensions) {
+    if (req.pinExtensions || req.promptId !== undefined) {
       void discardResponseBody(res);
-      throw new Error('Expected an extension generation admission receipt');
+      throw new Error(
+        req.pinExtensions
+          ? 'Expected an extension generation admission receipt'
+          : 'Expected a prompt ID admission receipt',
+      );
     }
     return (await res.json()) as PromptResult;
   }
@@ -8200,7 +8210,7 @@ export class DaemonClient {
     });
   }
 
-  private requirePinnedPromptCapability(
+  private requirePromptCapabilities(
     req: PromptRequest,
     signal?: AbortSignal,
   ): Promise<void> | undefined {
@@ -8232,11 +8242,11 @@ export class DaemonClient {
       throw new Error(
         'pinExtensions requires a nonnegative safe expectedExtensionGeneration',
       );
-    if (!req.pinExtensions) return undefined;
-    const features = [
-      'turn_extension_lease_only',
-      'turn_extension_store_lease',
-    ];
+    if (!req.pinExtensions && req.promptId === undefined) return undefined;
+    const features = req.pinExtensions
+      ? ['turn_extension_lease_only', 'turn_extension_store_lease']
+      : [];
+    if (req.promptId !== undefined) features.push('caller_prompt_id');
 
     return this.capabilities().then((caps) => {
       signal?.throwIfAborted();
@@ -8257,6 +8267,9 @@ export class DaemonClient {
     req: PromptRequest,
   ): Promise<NonBlockingPromptAccepted> {
     const accepted = (await res.json()) as NonBlockingPromptAccepted;
+    if (req.promptId !== undefined && accepted?.promptId !== req.promptId) {
+      throw new Error('Daemon did not confirm the requested promptId');
+    }
     if (
       req.pinExtensions &&
       (!accepted ||

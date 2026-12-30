@@ -14,6 +14,33 @@ function recordingFetch(reply: (req: { url: string }) => Response) {
   return { fetch, calls: fetch.mock.calls };
 }
 
+describe('caller-supplied prompt IDs', () => {
+  it.each(['prompt', 'promptNonBlocking'] as const)(
+    'checks support before %s and verifies the receipt',
+    async (method) => {
+      const promptId = 'b6d907a6-f0ab-44e0-8f45-86ddfa28ba68';
+      for (const supported of [false, true]) {
+        const { fetch, calls } = recordingFetch(({ url }) =>
+          url.endsWith('/capabilities')
+            ? Response.json({ features: supported ? ['caller_prompt_id'] : [] })
+            : Response.json(
+                { promptId: 'unexpected', lastEventId: 0 },
+                { status: 202 },
+              ),
+        );
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        onTestFinished(() => client.dispose());
+        await expect(
+          client[method]('s', { promptId, prompt: [] }),
+        ).rejects.toThrow(
+          supported ? 'requested promptId' : 'caller_prompt_id',
+        );
+        expect(calls).toHaveLength(supported ? 2 : 1);
+      }
+    },
+  );
+});
+
 describe('extension generation admission', () => {
   it.each(['prompt', 'promptNonBlocking'] as const)(
     'rejects obsolete snapshot constraints before %s reaches an older server',

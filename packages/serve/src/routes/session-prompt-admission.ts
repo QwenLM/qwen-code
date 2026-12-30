@@ -70,7 +70,7 @@ const PROMPT_IDEMPOTENCY_MAX_SESSIONS = 1024;
 interface PromptReceipt {
   modelRouting?: InboxModelRoutingAudit;
   promptId: string;
-  extensionPromptHash?: string;
+  promptHash?: string;
   extensionGeneration?: number;
   replayCursor?: { lastEventId: number; eventEpoch: string };
 }
@@ -202,6 +202,7 @@ export function classifyPromptRequest(
   delete forwardedBody['deadlineMs'];
   delete forwardedBody['delivery'];
   delete forwardedBody['idempotencyKey'];
+  delete forwardedBody['promptId'];
   delete forwardedBody['suppressInputHistory'];
   delete forwardedBody['promptLinkId'];
   delete forwardedBody['promptLinkEdited'];
@@ -327,7 +328,7 @@ export interface SessionPromptAdmissionInput {
   turnSkillLease?: string;
   turnModelOverride?: TurnModelOverride;
   modelRouting?: InboxModelRoutingAudit;
-  extensionPromptHash?: string;
+  promptHash?: string;
   extensionGeneration?: number;
   onPromptAdmitted?: (promptId: string) => void;
   onTurnFailed?: (outcome?: 'cancelled' | 'failed') => void;
@@ -536,9 +537,10 @@ export function admitSessionPrompt(
     rememberPromptIdempotencyKey(receiptScope, idempotencyKey, {
       promptId,
       extensionGeneration: input.extensionGeneration,
-      extensionPromptHash: input.extensionPromptHash,
+      promptHash: input.promptHash,
       modelRouting: input.modelRouting,
-      ...(input.extensionGeneration !== undefined
+      ...(input.extensionGeneration !== undefined ||
+      input.promptId !== undefined
         ? { replayCursor: { lastEventId, eventEpoch } }
         : {}),
     });

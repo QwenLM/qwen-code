@@ -251,7 +251,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'mcp_workspace_pool', 'mcp_pool_restart',
  'require_auth', 'allow_origin', 'auth_device_flow',
  'permission_mediation', 'prompt_absolute_deadline', 'writer_idle_timeout',
- 'non_blocking_prompt', 'session_language', 'user_language_sync', 'session_message_deletion', 'session_rewind',
+ 'non_blocking_prompt', 'caller_prompt_id', 'session_language', 'user_language_sync', 'session_message_deletion', 'session_rewind',
  'workspace_hooks', 'session_hooks', 'workspace_extensions',
  'session_branch', 'rate_limit', 'workspace_reload', 'workspace_model_reload', 'channel_delivery',
  'scheduled_task_multi_delivery',
@@ -4965,7 +4965,33 @@ rules still apply.
 Any result arrives asynchronously as `followup_suggestion` on the session SSE
 stream. Match its `daemonPromptId` to the `promptId` from the 202 receipt.
 
-`idempotencyKey` is an optional non-empty string of at most 200 characters
+Clients that assign an ID before dispatch must check for `caller_prompt_id`
+in `GET /capabilities` first. Older daemons may silently ignore `promptId`.
+Omit it to keep server-generated IDs. Otherwise choose a fresh lowercase
+UUID v4 per logical turn and keep it across retries in the same session.
+The supplied ID doubles as the idempotency key. Omit `idempotencyKey` or
+set it to the same value. An invalid ID returns `400 invalid_prompt_id`
+and conflicting keys return `400 invalid_idempotency_key`.
+
+```json
+{
+  "promptId": "b6d907a6-f0ab-44e0-8f45-86ddfa28ba68",
+  "prompt": [{ "type": "text", "text": "Summarize the report" }]
+}
+```
+
+The `202` response echoes the supplied ID. While the receipt is cached,
+an identical retry returns the original cursor and `deduplicated: true`.
+Reuse with a different serialized prompt or a key bound to another ID
+returns `409 prompt_id_conflict`. Keep all other options unchanged.
+On a cache miss, the daemon checks live and persisted turn status before
+enqueueing. A known turn without a matching receipt also returns
+`409 prompt_id_conflict`. Query `GET /session/:id/turns/:promptId` to
+reconcile it. This check can incur a transcript read. An interrupted or
+removed turn may leave no visible record, so callers that require durable
+deduplication must retain their own admission state across daemon restarts.
+
+For requests without `promptId`, `idempotencyKey` is an optional non-empty string of at most 200 characters
 (invalid values return `400 invalid_idempotency_key`). It identifies the
 caller's EVENT, not the HTTP request: the first admission remembers the key
 per session, and a repeat POST with the same key returns the original
