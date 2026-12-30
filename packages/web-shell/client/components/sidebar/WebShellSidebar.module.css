@@ -2221,6 +2221,9 @@ button.livePendingSession:hover {
 
 .sessionTextInner[data-desktop-title] > span:last-child {
   flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: pre;
 }
 
@@ -2651,9 +2654,23 @@ button.livePendingSession:hover {
   .sessionRow:has([data-desktop-title])
     .sessionMetaSlot:not(.sessionMetaSlotReserved)
     > .sessionActions:only-child
+    > button:only-child,
+  .compactTreeRow
+    .sessionMetaSlotReserved
+    > .sessionActions:only-child
     > button:only-child {
     flex-basis: 24px;
     margin-inline-end: -8px;
+  }
+
+  /* Compact rows order a nonempty status slot after the title. Move the
+     title's trailing clearance with it, without consuming another 4px. */
+  .compactTreeRow:has(> .sessionStatusSlot:not(:empty)) > .sessionText {
+    margin-inline-end: 0;
+  }
+
+  .compactTreeRow > .sessionStatusSlot:not(:empty) {
+    margin-inline-end: 4px;
   }
 
   /* Rows with a PR badge hold the overlay's width at rest, so revealing the

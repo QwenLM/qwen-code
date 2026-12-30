@@ -96,6 +96,7 @@ import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisio
 import {
   SidebarHoverSuppressionContext,
   dismissPrBadgeTooltips,
+  dismissSessionDetailsHover,
   subscribeSessionDetailsHoverDismiss,
 } from './sidebar-hover-suppression';
 
@@ -1371,6 +1372,9 @@ export function SessionDetailsTooltip({
         anchor?.focus({ preventScroll: true });
       }
       dismissPrBadgeTooltips();
+      if (anchor?.querySelector('[data-desktop-title]')) {
+        dismissSessionDetailsHover();
+      }
       setOpen(true);
     }, 300);
   };
@@ -1539,6 +1543,24 @@ export function SessionDetailsTooltip({
             anchorRef.current = node;
           }}
           asChild
+          onFocus={(event) => {
+            if (
+              event.target === event.currentTarget &&
+              event.currentTarget.matches(':focus-visible') &&
+              event.currentTarget.querySelector('[data-desktop-title]')
+            ) {
+              openAfterDelay();
+            }
+          }}
+          onBlur={(event) => {
+            if (
+              event.target === event.currentTarget &&
+              !pointerInsideRef.current &&
+              event.currentTarget.querySelector('[data-desktop-title]')
+            ) {
+              dismissForNavigation();
+            }
+          }}
           onPointerEnter={(event) => {
             if (event.pointerType === 'touch') return;
             pointerInsideRef.current = true;

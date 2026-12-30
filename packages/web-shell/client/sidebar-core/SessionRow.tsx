@@ -83,7 +83,9 @@ export function SessionTitle({
   snippet?: string;
 }) {
   const suffix = desktop
-    ? / (?:· [\p{L}\p{N}_-]{1,10}|#\d{1,10}|S\d{1,3}\.\d{1,3})$/u.exec(label)
+    ? / (?:· ([\p{L}\p{N}_-]{1,10}|\d{2}-\d{2} \d{2}:\d{2})|(#\d{1,10}|S\d{1,3}\.\d{1,3}))$/u.exec(
+        label,
+      )
     : null;
   return (
     <span className={styles.sessionText} data-web-shell-session-title>
@@ -96,8 +98,10 @@ export function SessionTitle({
           <>
             <span>{label.slice(0, suffix.index)}</span>
             <span>
-              {' '}
-              <bdi dir="ltr">{suffix[0].slice(1)}</bdi>
+              {suffix[1] ? ' · ' : ' '}
+              <bdi dir={suffix[1] ? 'auto' : 'ltr'}>
+                {suffix[1] ?? suffix[2]}
+              </bdi>
             </span>
           </>
         ) : (

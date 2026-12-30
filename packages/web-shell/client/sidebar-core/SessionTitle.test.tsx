@@ -21,17 +21,24 @@ function title(label: string, desktop = true) {
     .firstElementChild!;
 }
 
-it.each([' · 桌面端', ' · 移动端', ' #23104', ' S4.6'])(
-  'keeps %s separate without rewriting the label or snippet',
-  (suffix) => {
-    const prefix = '修复工作区切换后会话列表丢失的问题';
-    const inner = title(prefix + suffix);
-    expect(inner.textContent).toBe(prefix + suffix);
-    expect(inner.firstElementChild?.textContent).toBe(prefix);
-    expect(inner.lastElementChild?.textContent).toBe(suffix);
-    expect(inner.nextElementSibling?.textContent).toBe('match');
-  },
-);
+it.each([
+  ' · 桌面端',
+  ' · 移动端',
+  ' · تجربة',
+  ' · 12-30 09:05',
+  ' #23104',
+  ' S4.6',
+])('keeps %s separate without rewriting the label or snippet', (suffix) => {
+  const prefix = '修复工作区切换后会话列表丢失的问题';
+  const inner = title(prefix + suffix);
+  expect(inner.textContent).toBe(prefix + suffix);
+  expect(inner.firstElementChild?.textContent).toBe(prefix);
+  expect(inner.lastElementChild?.textContent).toBe(suffix);
+  const token = inner.querySelector('bdi')!;
+  expect(token.textContent).toBe(suffix.replace(/^ (?:· )?/, ''));
+  expect(token.dir).toBe(suffix.includes('·') ? 'auto' : 'ltr');
+  expect(inner.nextElementSibling?.textContent).toBe('match');
+});
 
 it.each([
   '短标题',
@@ -46,7 +53,7 @@ it.each([
   expect(inner.childElementCount).toBe(0);
 });
 
-it('copies just the selected text across the split, not the snippet', () => {
+it('handles only nonempty selections contained in the split title', () => {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -63,11 +70,19 @@ it('copies just the selected text across the split, not the snippet', () => {
     range.setStart(inner.firstChild!.firstChild!, 4);
     selection.addRange(range);
     const setData = vi.fn();
-    const copy = new Event('copy', { bubbles: true, cancelable: true });
-    Object.assign(copy, { clipboardData: { setData } });
-    inner.dispatchEvent(copy);
-    expect(copy.defaultPrevented).toBe(true);
+    const copy = () => {
+      const event = new Event('copy', { bubbles: true, cancelable: true });
+      Object.assign(event, { clipboardData: { setData } });
+      inner.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(copy()).toBe(true);
     expect(setData).toHaveBeenCalledWith('text/plain', 'list #23104');
+    range.setEndAfter(inner.nextElementSibling!);
+    expect(copy()).toBe(false);
+    range.collapse(true);
+    expect(copy()).toBe(false);
+    expect(setData).toHaveBeenCalledTimes(1);
   } finally {
     selection.removeAllRanges();
     act(() => root.unmount());

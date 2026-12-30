@@ -1,6 +1,7 @@
 import { useContext, type CSSProperties, type ReactNode } from 'react';
 import { ManagedSheetContext } from './ManagedStandaloneSidebar';
 import { useI18n } from '../../i18n';
+import { isCoarsePointerDevice } from '../../hooks/useIsTouchComposer';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
 import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
@@ -29,6 +30,8 @@ export function ManagedSessionNavigationRow({
 }) {
   const { t } = useI18n();
   const touch = useContext(ManagedSheetContext);
+  // Embedded navigation can stay inline on phones without an action sheet.
+  const desktopTitle = !touch && !isCoarsePointerDevice();
   const statusLabel = t(
     session.lifecycleStatus && session.lifecycleStatus !== 'active'
       ? `managed.sessionState.${session.lifecycleStatus}`
@@ -47,7 +50,7 @@ export function ManagedSessionNavigationRow({
   const title = (
     <SessionTitle
       label={label}
-      desktop={!touch}
+      desktop={desktopTitle}
       snippet={touch ? statusLabel : undefined}
     />
   );
@@ -79,7 +82,7 @@ export function ManagedSessionNavigationRow({
     >
       <SessionRow
         active={active}
-        scrollTitle={false}
+        scrollTitle={!desktopTitle}
         running={running}
         className={attention ? styles.sessionRowTwoLine : undefined}
         data-managed-session-id={session.sessionId}
@@ -115,7 +118,11 @@ export function ManagedSessionNavigationRow({
           <SessionPrBadge prs={session.prs} />
         )}
         <div
-          className={styles.sessionMetaSlot}
+          className={
+            session.prs?.length && actions
+              ? `${styles.sessionMetaSlot} ${styles.sessionMetaSlotReserved}`
+              : styles.sessionMetaSlot
+          }
           style={
             {
               '--session-actions-width': actions ? '26px' : '0px',
