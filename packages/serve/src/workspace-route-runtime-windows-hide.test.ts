@@ -16,17 +16,8 @@ import {
   createManagedWorktreeSession,
 } from './__tests__/managed-worktree-fixture.js';
 
-// The worktree-session poll shape the Web Shell actually sends
-// (`GET /workspaces/:workspace/git?cwd=<worktree path>&sessionId=<id>`)
-// resolves the requested cwd through the direct `execFileAsync('git', …)`
-// call sites in `workspace-route-runtime.ts` (`resolveSessionManagedGitCwd`,
-// `resolveGitCommonDir`, `resolveAbsoluteGitDir`); the plain contained-
-// subdirectory shape additionally reaches `isLinkedWorktreeOrUnknown` and
-// its combined `--git-common-dir --absolute-git-dir` probe. Each of the four
-// sites must pass `windowsHide: true`: a detached daemon on Windows
-// raises a visible console window per console-subsystem child otherwise
-// (#17266). The shared recorder mock delegates to the real implementation,
-// so the real-git fixtures in this file keep running unchanged.
+// Record real Git probes across poll paths. Without windowsHide a detached
+// daemon can open a console window for each probe on Windows (#17266).
 vi.mock('node:child_process', () =>
   import('./__tests__/exec-file-recorder.js').then((m) =>
     m.createExecFileMockModule(),
@@ -68,20 +59,14 @@ describe('resolveSessionManagedGitCwd spawn options (worktree poll shape)', () =
       fs.realpathSync(worktree),
     );
 
-    // Completeness anchors: the happy path must have exercised the three
-    // rev-parse shapes this poll shape spawns (`--show-toplevel` from
-    // `resolveSessionManagedGitCwd`, `--git-common-dir` from
-    // `resolveGitCommonDir`, `--absolute-git-dir` from
-    // `resolveAbsoluteGitDir`), so the assertion below is not vacuous.
-    // `isLinkedWorktreeOrUnknown` is deliberately not on this shape's path
-    // (the managed-worktree location bypasses it); the sibling test below
-    // pins its combined invocation.
+    // The prefixed --absolute-git-dir here comes from resolveGitOwnershipPath.
     const gitSpawns = recordedExecFileCalls.filter(
       (call) => call.file === 'git',
     );
     expect(gitSpawns.length).toBeGreaterThan(0);
-    // Global Git options may precede the subcommand.
-    const argLists = gitSpawns.map((call) => call.args.slice(-2));
+    const argLists = gitSpawns
+      .filter((call) => call.args[0] === '--no-optional-locks')
+      .map((call) => call.args.slice(-2));
     expect(argLists).toContainEqual(['rev-parse', '--show-toplevel']);
     expect(argLists).toContainEqual(['rev-parse', '--git-common-dir']);
     expect(argLists).toContainEqual(['rev-parse', '--absolute-git-dir']);
@@ -91,6 +76,39 @@ describe('resolveSessionManagedGitCwd spawn options (worktree poll shape)', () =
         call.options['windowsHide'],
         `git ${call.args.join(' ')} must pass windowsHide: true`,
       ).toBe(true);
+    }
+  });
+
+  it('hides both absolute Git directory probes for a subdirectory of a linked workspace', async () => {
+    const { worktree, runtime } = createManagedWorktreeSession(
+      repo,
+      runtimeBase,
+      sessionId,
+    );
+    const subdir = path.join(worktree, 'src');
+    fs.mkdirSync(subdir);
+    const pollRequest = { query: { cwd: subdir } } as unknown as Request;
+    expect(
+      await resolveSessionManagedGitCwd(pollRequest, {
+        ...runtime,
+        workspaceCwd: worktree,
+      }),
+    ).toBe(fs.realpathSync(subdir));
+
+    // Only resolveAbsoluteGitDir uses this exact, unprefixed argument list.
+    const probes = recordedExecFileCalls
+      .filter((call) => call.file === 'git')
+      .map(({ args, options }) => ({
+        args,
+        cwd: options['cwd'],
+        windowsHide: options['windowsHide'],
+      }));
+    for (const cwd of [worktree, subdir]) {
+      expect.soft(probes).toContainEqual({
+        args: ['rev-parse', '--absolute-git-dir'],
+        cwd: fs.realpathSync(cwd),
+        windowsHide: true,
+      });
     }
   });
 
