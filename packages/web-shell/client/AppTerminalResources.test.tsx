@@ -14,7 +14,7 @@ import {
   testState,
 } from './test/app-fixture';
 import { act } from 'react';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 const cwd = '/tmp/project';
 const storageKey = 'qwen-code-web-shell-right-panel-state';
@@ -32,12 +32,23 @@ const activeTerminal = () =>
     .querySelector('[data-terminal-id][data-enabled="true"]')
     ?.getAttribute('data-terminal-id');
 
-async function jumpToTests(targetOpen = false, direct = false) {
+async function jumpToTests(
+  targetOpen = false,
+  direct = false,
+  fullscreen = false,
+  legacy = false,
+) {
   mockConnection.capabilities.features = ['web_terminal'];
   mockWorkspace.capabilities = {
     workspaceCwd: cwd,
+    features: legacy ? [] : ['workspace_qualified_rest_core'],
     workspaces: [{ id: 'primary', cwd, primary: true, trusted: true }],
   } as typeof mockWorkspace.capabilities;
+  if (legacy) {
+    mockWorkspace.client.listWorkspaceSessions.mockResolvedValue([
+      { sessionId: 'session-2', workspaceCwd: cwd, displayName: 'Project B' },
+    ]);
+  }
   const scoped = {
     ...mockWorkspace.client.workspaceByCwd(),
     listWorkspaceSessions: async () => [
@@ -61,13 +72,21 @@ async function jumpToTests(targetOpen = false, direct = false) {
       },
     }),
   );
-  const { container, rerender } = renderApp({
+  const { rerender } = renderApp({
     rightPanel: { items: ['terminal'] },
   });
   await flush();
   expect(activeTerminal()).toBe('terminal:Source');
+  if (fullscreen) {
+    const fullscreenButton = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Fullscreen"]',
+    );
+    expect(fullscreenButton).not.toBeNull();
+    act(() => fullscreenButton!.click());
+    await flush();
+  }
   act(() => {
-    container
+    document
       .querySelector('button[aria-label="Add panel"]')!
       .dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
@@ -123,6 +142,96 @@ it.each([true, false])(
     });
   },
 );
+
+it('loads the cross-session catalog while the right panel is fullscreen', async () => {
+  const startRestore = await jumpToTests(false, false, true);
+  startRestore();
+  await flush();
+  expect(activeTerminal()).toBe('terminal:Tests');
+  expect(targetPanel()).toMatchObject({
+    open: true,
+    activeTabId: 'terminal:Tests',
+  });
+});
+
+it('falls back to the legacy session route on daemons without qualified REST', async () => {
+  const startRestore = await jumpToTests(false, false, false, true);
+  expect(mockWorkspace.client.listWorkspaceSessions).toHaveBeenCalledWith(
+    cwd,
+    expect.objectContaining({ archiveState: 'active' }),
+  );
+  startRestore();
+  await flush();
+  expect(activeTerminal()).toBe('terminal:Tests');
+});
+
+it('shows a localized message when opening a remote terminal fails', async () => {
+  mockConnection.capabilities.features = ['web_terminal'];
+  mockWorkspace.capabilities = {
+    workspaceCwd: cwd,
+    features: ['workspace_qualified_rest_core'],
+    workspaces: [{ id: 'primary', cwd, primary: true, trusted: true }],
+  } as typeof mockWorkspace.capabilities;
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...mockWorkspace.client.workspaceByCwd(),
+    listWorkspaceSessions: async () => [
+      { sessionId: 'session-2', workspaceCwd: cwd, displayName: 'Project B' },
+    ],
+  });
+  localStorage.setItem(
+    storageKey,
+    JSON.stringify({
+      v: 1,
+      [`${cwd}\0session-1`]: {
+        open: true,
+        activeTabId: 'terminal:Source',
+        tabs: [terminal('Source')],
+      },
+      [targetKey]: {
+        open: false,
+        activeTabId: 'terminal:Build',
+        tabs: [terminal('Build'), terminal('Tests')],
+      },
+    }),
+  );
+  mockSessionActions.loadSession.mockRejectedValueOnce(
+    new Error('POST /session/session-2/load: boomxx'),
+  );
+  const onToast = vi.fn();
+  renderApp({
+    language: 'zh-CN',
+    onToast,
+    rightPanel: { items: ['terminal'] },
+  });
+  await flush();
+  act(() => {
+    document
+      .querySelector('button[aria-label="添加页签"]')!
+      .dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+  });
+  await flush();
+  act(() => {
+    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      .find((node) => node.textContent === '管理终端')!
+      .click();
+  });
+  await flush();
+  act(() =>
+    document
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="打开: Project B · Tests"]',
+      )!
+      .click(),
+  );
+  await flush();
+  expect(onToast).toHaveBeenCalledWith('error', '会话加载失败');
+  expect(onToast).not.toHaveBeenCalledWith(
+    'error',
+    expect.stringContaining('boomxx'),
+  );
+});
 
 it('keeps a terminal manually opened while the jump target is restoring', async () => {
   const startRestore = await jumpToTests();

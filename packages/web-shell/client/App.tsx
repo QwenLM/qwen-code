@@ -28441,13 +28441,21 @@ export function App({
         panelReady,
       cwd: panelWorkspaceCwd,
       sessionId: connection.sessionId,
-      client:
-        sidebarOptions.enabled && chatActive ? workspace.client : undefined,
+      routeKind: resolveSessionCatalogRouteKind(
+        workspace.client,
+        workspace.capabilities,
+        panelWorkspaceCwd,
+      ),
+      client: sidebarOptions.enabled ? workspace.client : undefined,
       panels: artifactPanelPersistedStatesRef,
       keyFor: getLogicalSessionKey,
       load: loadSidebarSession,
       invocation: sessionOpenInvocationRef,
-      report: (error) => reportError(error, t('session.loadFailed')),
+      report: (error) => {
+        if (isAbortError(error)) return;
+        console.error('[web-shell]', error);
+        pushToast('error', t('session.loadFailed'));
+      },
     }),
     terminalBridge: terminalAi.panel,
     terminalLinks: canPreviewTerminal

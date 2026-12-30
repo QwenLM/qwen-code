@@ -209,7 +209,8 @@ import type {
 } from '../terminal/TerminalLinks';
 import { TerminalPanel } from '../terminal/TerminalPanel';
 import {
-  TerminalResources,
+  TerminalManagerHost,
+  terminalManagerMenuEntries,
   type TerminalScope,
   useTerminalManager,
 } from './TerminalResources';
@@ -1276,7 +1277,7 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...(manager.item ? [manager.item] : []),
+    ...terminalManagerMenuEntries(manager, addButtonRef.current),
     ...rename.items,
     ...(showWebPreviewMenuItem
       ? [
@@ -1656,8 +1657,8 @@ export function ArtifactPanel({
                 terminalId={tab.id}
                 focusRef={tab.id === activeTab?.id ? manager.focus : null}
                 onManage={
-                  tab.workspaceCwd === workspaceCwd
-                    ? manager.item?.onSelect
+                  terminalScope && tab.workspaceCwd === workspaceCwd
+                    ? (trigger?: HTMLElement) => manager.show(trigger)
                     : undefined
                 }
                 unavailable={tab.unavailable}
@@ -2138,15 +2139,13 @@ export function ArtifactPanel({
       {panel}
       {rename.dialog}
       {terminalScope && manager.open && (
-        <TerminalResources
-          key={`${terminalScope.cwd}\0${terminalScope.sessionId ?? ''}`}
+        <TerminalManagerHost
+          manager={manager}
           scope={terminalScope}
           tabs={tabs}
           onSelect={onSelectTab}
           onClose={onCloseTab}
-          focusSelected={() => manager.focus.current?.()}
-          restoreFocus={() => addButtonRef.current?.focus()}
-          dismiss={manager.dismiss}
+          fallbackFocus={addButtonRef.current}
         />
       )}
     </TableComposerProvider>

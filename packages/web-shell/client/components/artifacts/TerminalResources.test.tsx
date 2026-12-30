@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
@@ -43,7 +43,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
-async function render(allowCatalog = true, localTabs = [tab]) {
+async function render(
+  allowCatalog = true,
+  localTabs = [tab],
+  routeKind?: 'legacy' | 'qualified',
+) {
   await act(async () =>
     root.render(
       <I18nProvider language="en">
@@ -51,6 +55,7 @@ async function render(allowCatalog = true, localTabs = [tab]) {
           scope={{
             cwd,
             sessionId: 'current',
+            routeKind,
             catalog: allowCatalog ? catalog : undefined,
           }}
           tabs={[
@@ -103,6 +108,75 @@ it('intersects active session visibility with exact workspace and only locates r
   expect(catalog.locate).toHaveBeenCalledWith('visible', 'terminal:two');
   expect(onClose).not.toHaveBeenCalled();
   expect(onSelect).not.toHaveBeenCalled();
+});
+it('uses the legacy session route when the daemon lacks qualified routing', async () => {
+  vi.mocked(loadSessionCatalogOnce).mockResolvedValueOnce({ sessions: [] });
+  await render(true, [tab], 'legacy');
+  expect(loadSessionCatalogOnce).toHaveBeenCalledWith(
+    catalog.client,
+    expect.objectContaining({
+      workspaceCwd: cwd,
+      routeKind: 'legacy',
+      options: expect.objectContaining({ archiveState: 'active' }),
+    }),
+    { fresh: true },
+  );
+});
+it('returns fallback focus when a remote terminal open closes the manager', async () => {
+  vi.mocked(loadSessionCatalogOnce).mockResolvedValueOnce({
+    sessions: [
+      { workspaceCwd: cwd, sessionId: 'visible', displayName: 'Project B' },
+    ],
+  });
+  const restoreFocus = vi.fn();
+  function Manager() {
+    const [open, setOpen] = useState(true);
+    return open ? (
+      <I18nProvider language="en">
+        <TerminalResources
+          scope={{ cwd, sessionId: 'current', catalog }}
+          tabs={[tab]}
+          onClose={onClose}
+          onSelect={onSelect}
+          restoreFocus={restoreFocus}
+          dismiss={() => setOpen(false)}
+        />
+      </I18nProvider>
+    ) : null;
+  }
+  await act(async () => root.render(<Manager />));
+  const open = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Open: Project B · Tests"]',
+  )!;
+  await act(async () => {
+    open.click();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(catalog.locate).toHaveBeenCalledWith('visible', 'terminal:two');
+  expect(restoreFocus).toHaveBeenCalledOnce();
+});
+it('reloads the catalog when the available route changes for the same client', async () => {
+  vi.mocked(loadSessionCatalogOnce)
+    .mockResolvedValueOnce({ sessions: [] })
+    .mockResolvedValueOnce({ sessions: [] });
+  const tree = (routeKind: 'legacy' | 'qualified') => (
+    <I18nProvider language="en">
+      <TerminalResources
+        scope={{ cwd, sessionId: 'current', routeKind, catalog }}
+        tabs={[tab]}
+        onClose={onClose}
+        onSelect={onSelect}
+        dismiss={vi.fn()}
+      />
+    </I18nProvider>
+  );
+  await act(async () => root.render(tree('legacy')));
+  await act(async () => root.render(tree('qualified')));
+  expect(loadSessionCatalogOnce).toHaveBeenLastCalledWith(
+    catalog.client,
+    expect.objectContaining({ routeKind: 'qualified' }),
+    { fresh: true },
+  );
 });
 it('distinguishes identical terminal names in sessions with the same title', async () => {
   const ids = ['12345678-a', '12345678-b'];
@@ -204,7 +278,13 @@ it('restores only the requested owner and tab once, ignoring superseded navigati
     report: vi.fn(),
   };
   expect(jump.scope({ ...options, enabled: false })).toBeUndefined();
-  const remote = jump.scope({ ...options, enabled: true })!.catalog!;
+  const scoped = jump.scope({
+    ...options,
+    enabled: true,
+    routeKind: 'legacy',
+  })!;
+  expect(scoped.routeKind).toBe('legacy');
+  const remote = scoped.catalog!;
   expect(remote.saved('other')).toEqual([tab]);
   remote.locate('other', tab.id);
   expect(load).toHaveBeenCalledWith('other', cwd);

@@ -54,7 +54,7 @@ interface TerminalPanelProps {
   bridge?: TerminalBridge;
   links?: TerminalLinkActions;
   focusRef?: React.Ref<() => void>;
-  onManage?: () => void;
+  onManage?: (trigger?: HTMLElement) => void;
 }
 
 const releaseCallbacks = new Map<string, () => void>();
@@ -567,7 +567,11 @@ export function TerminalPanel({
             <span className="flex-[1_1_12rem]">
               {terminalResources[language][capacity]}
             </span>
-            <Button size="sm" variant="outline" onClick={onManage}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={(event) => onManage(event.currentTarget)}
+            >
               {terminalResources[language].manage}
             </Button>
           </div>

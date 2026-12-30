@@ -11,7 +11,23 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { ArtifactPanel } from './ArtifactPanel';
 
-vi.mock('../terminal/TerminalPanel', () => ({ TerminalPanel: () => null }));
+vi.mock('../terminal/TerminalPanel', () => ({
+  TerminalPanel: ({
+    onManage,
+  }: {
+    onManage?: (trigger?: HTMLElement) => void;
+  }) =>
+    onManage ? (
+      <div role="alert">
+        <button
+          type="button"
+          onClick={(event) => onManage(event.currentTarget)}
+        >
+          Manage from alert
+        </button>
+      </div>
+    ) : null,
+}));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   useWorkspace: () => ({ capabilities: {} }),
@@ -29,7 +45,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderMenu() {
+function renderMenu(openMenu = true) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const create = vi.fn();
   const rename = vi.fn();
@@ -40,8 +56,16 @@ function renderMenu() {
       <I18nProvider language="en">
         <ArtifactPanel
           artifacts={[]}
-          tabs={[{ id: 'term', kind: 'terminal', title: 'Shell' }]}
+          tabs={[
+            {
+              id: 'term',
+              kind: 'terminal',
+              title: 'Shell',
+              workspaceCwd: '/workspace',
+            },
+          ]}
           terminalScope={{ cwd: '/workspace' }}
+          workspaceCwd="/workspace"
           activeTabId="term"
           reviewChanges={[]}
           selectedReviewPath={null}
@@ -55,13 +79,15 @@ function renderMenu() {
       </I18nProvider>,
     ),
   );
-  act(() => {
-    container
-      .querySelector('button[aria-label="Add panel"]')!
-      .dispatchEvent(
-        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
-      );
-  });
+  if (openMenu) {
+    act(() => {
+      container
+        .querySelector('button[aria-label="Add panel"]')!
+        .dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+        );
+    });
+  }
   return { create, rename };
 }
 
@@ -84,6 +110,27 @@ it('returns focus to Add panel when Escape dismisses the terminal manager', asyn
   });
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(
+    container.querySelector('button[aria-label="Add panel"]'),
+  );
+});
+
+it('returns focus to Add panel for a transient capacity alert trigger', async () => {
+  renderMenu(false);
+  const trigger = Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Manage from alert',
+  )!;
+  act(() => trigger.click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog).not.toBeNull();
+  act(() => trigger.parentElement!.remove());
+  await act(async () => {
+    dialog.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
   });
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(document.activeElement).toBe(

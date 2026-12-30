@@ -28,6 +28,7 @@ type Tab = { kind: string; id: string; title: string; workspaceCwd?: string };
 export interface TerminalScope {
   cwd: string;
   sessionId?: string;
+  routeKind?: 'legacy' | 'qualified';
   catalog?: {
     client: DaemonClient;
     saved: (sessionId: string) => readonly Tab[];
@@ -39,18 +40,81 @@ export function useTerminalManager(scope?: TerminalScope) {
   const { language } = useI18n();
   const [open, setOpen] = useState(false);
   const focus = useRef<(() => void) | null>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
   useEffect(
     () => setOpen(false),
     [scope?.cwd, scope?.sessionId, scope?.catalog?.client],
   );
+  const show = (trigger?: HTMLElement | null) => {
+    returnFocus.current =
+      trigger ??
+      (document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null);
+    setOpen(true);
+  };
   const item = scope
     ? {
         key: 'manage-terminals',
         label: terminalResources[language].manage,
-        onSelect: () => setOpen(true),
+        onSelect: () => show(),
       }
     : undefined;
-  return { item, open, focus, dismiss: () => setOpen(false) };
+  return {
+    item,
+    open,
+    focus,
+    returnFocus,
+    show,
+    dismiss: () => setOpen(false),
+  };
+}
+
+export function terminalManagerMenuEntries(
+  manager: ReturnType<typeof useTerminalManager>,
+  trigger: HTMLElement | null,
+) {
+  return manager.item
+    ? [{ ...manager.item, onSelect: () => manager.show(trigger) }]
+    : [];
+}
+
+export function TerminalManagerHost({
+  manager,
+  scope,
+  tabs,
+  onSelect,
+  onClose,
+  fallbackFocus,
+}: {
+  manager: ReturnType<typeof useTerminalManager>;
+  scope: TerminalScope;
+  tabs: readonly ArtifactPanelTab[];
+  onSelect: (id: string) => void;
+  onClose: (id: string) => void;
+  fallbackFocus: HTMLElement | null;
+}) {
+  const restoreFocus = () => {
+    const returnTarget = manager.returnFocus.current;
+    const target =
+      returnTarget && !returnTarget.closest('[role="alert"]')
+        ? returnTarget
+        : fallbackFocus;
+    if (target?.isConnected) target.focus();
+    if (document.activeElement !== target) fallbackFocus?.focus();
+  };
+  return (
+    <TerminalResources
+      key={`${scope.cwd}\0${scope.sessionId ?? ''}`}
+      scope={scope}
+      tabs={tabs}
+      onSelect={onSelect}
+      onClose={onClose}
+      focusSelected={() => manager.focus.current?.()}
+      restoreFocus={restoreFocus}
+      dismiss={manager.dismiss}
+    />
+  );
 }
 
 export function createTerminalJump() {
@@ -62,6 +126,7 @@ export function createTerminalJump() {
       enabled,
       cwd,
       sessionId,
+      routeKind,
       client,
       panels,
       keyFor,
@@ -72,6 +137,7 @@ export function createTerminalJump() {
       enabled: boolean;
       cwd?: string;
       sessionId?: string;
+      routeKind?: 'legacy' | 'qualified';
       client?: DaemonClient;
       panels: { current: Record<string, { tabs: readonly Tab[] }> };
       keyFor: (id: string, cwd: string) => string | undefined;
@@ -80,10 +146,11 @@ export function createTerminalJump() {
       report: (error: unknown) => void;
     }): TerminalScope | undefined {
       if (!enabled || !cwd) return;
-      if (!client) return { cwd, sessionId };
+      if (!client) return { cwd, sessionId, routeKind };
       return {
         cwd,
         sessionId,
+        routeKind,
         catalog: {
           client,
           saved: (id) => panels.current[keyFor(id, cwd)!]?.tabs ?? [],
@@ -145,15 +212,17 @@ export function TerminalResources({
   const afterClose = useRef<(() => void) | undefined>(undefined);
   const m = terminalResources[language];
   const { cwd, sessionId, catalog } = scope;
+  const routeKind = scope.routeKind ?? 'qualified';
   const client = catalog?.client;
   const [page, setPage] = useState<DaemonSessionListPage | 'failed'>();
   useEffect(() => {
     if (!client) return;
     let cancelled = false;
+    setPage(undefined);
     void loadSessionCatalogOnce(
       client,
       {
-        routeKind: 'qualified',
+        routeKind,
         workspaceCwd: cwd,
         options: { archiveState: 'active', pageSize: SESSION_LIST_PAGE_SIZE },
       },
@@ -169,7 +238,7 @@ export function TerminalResources({
     return () => {
       cancelled = true;
     };
-  }, [client, cwd]);
+  }, [client, cwd, routeKind]);
 
   const matches = (tab: Tab) =>
     tab.kind === 'terminal' && tab.workspaceCwd === cwd;
@@ -226,7 +295,7 @@ export function TerminalResources({
         className="grid-cols-1 sm:max-w-lg"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          afterClose.current?.();
+          (afterClose.current ?? restoreFocus)?.();
         }}
       >
         <DialogTitle className="pe-8">{m.manage}</DialogTitle>
@@ -256,7 +325,12 @@ export function TerminalResources({
                   variant="outline"
                   aria-label={`${t('common.open')}: ${owner} · ${tab.title}`}
                   onClick={() => {
-                    if (!target) afterClose.current = focusSelected;
+                    afterClose.current = target
+                      ? restoreFocus
+                      : () => {
+                          restoreFocus?.();
+                          focusSelected?.();
+                        };
                     dismiss();
                     if (target) catalog?.locate(target, tab.id);
                     else onSelect(tab.id);
