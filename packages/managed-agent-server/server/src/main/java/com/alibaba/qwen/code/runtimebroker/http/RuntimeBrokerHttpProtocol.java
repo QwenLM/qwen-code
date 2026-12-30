@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
@@ -67,9 +68,16 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     private final ConcurrentHashMap<BrokerHttpExchange, TracedExchange> activeExchanges =
             new ConcurrentHashMap<>();
 
+    private final WorkerEnvironmentRouting environments;
+
     RuntimeBrokerHttpProtocol(String token, RuntimeBrokerService service,
-            ChildResultRelayStore childRelays,
-            ManagedTracer tracer) {
+            ChildResultRelayStore childRelays, ManagedTracer tracer) {
+        this(token, service, childRelays, tracer, null);
+    }
+
+    RuntimeBrokerHttpProtocol(String token, RuntimeBrokerService service,
+            ChildResultRelayStore childRelays, ManagedTracer tracer, WorkerEnvironmentRouting environments) {
+        this.environments = environments;
         if (service == null) {
             throw new IllegalArgumentException("service is required");
         }
@@ -340,15 +348,32 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 String requestId = JsonCodec.requiredString(body, "requestId", "warm request");
                 String sessionId = JsonCodec.requiredString(body, "harnessSessionId", "warm request");
                 enrichSpan(exchange, sessionId, null, null, requestId, null, null, null);
-                complete(exchange, service.warm(sessionId, lifecycleAuthority(exchange)), record -> Map.of(
-                        "protocolVersion", 1, "harnessSessionId", sessionId, "ready", true,
-                        "scope", Map.of("tenantId", record.getRequest().getScope().getTenantId(),
-                                "workspaceId", record.getRequest().getScope().getWorkspaceId(),
-                                "workspaceGeneration", record.getRequest().getScope().getWorkspaceGeneration(),
-                                "isolationClass", record.getRequest().getScope().getIsolationClass(),
-                                "capabilityDigest", record.getRequest().getScope().getCapabilityDigest()),
-                        "runtime", Map.of("bindingId", record.getBindingId(), "generation", Long.toString(record.getGeneration()),
-                                "provisionerKind", record.getRequest().getProvisionerKind())));
+                complete(exchange, service.warm(sessionId, lifecycleAuthority(exchange)).thenCompose(record -> {
+                    var scope = record.getRequest().getScope();
+                    Map<String, Object> reply = new LinkedHashMap<>();
+                    reply.put("protocolVersion", 1);
+                    reply.put("harnessSessionId", sessionId);
+                    reply.put("ready", true);
+                    reply.put("scope", Map.of("tenantId", scope.getTenantId(), "workspaceId", scope.getWorkspaceId(),
+                            "workspaceGeneration", scope.getWorkspaceGeneration(), "isolationClass", scope.getIsolationClass(),
+                            "capabilityDigest", scope.getCapabilityDigest()));
+                    reply.put("runtime", Map.of("bindingId", record.getBindingId(), "generation", Long.toString(record.getGeneration()),
+                            "provisionerKind", record.getRequest().getProvisionerKind()));
+                    if (environments == null) {
+                        return CompletableFuture.completedFuture(reply);
+                    }
+                    try {
+                        return CompletableFuture.supplyAsync(() -> environments.warmed(sessionId, record), executor)
+                                .handle((labels, error) -> {
+                                    if (error == null && !labels.isEmpty()) {
+                                        reply.put("workerEnvironment", labels);
+                                    }
+                                    return reply;
+                                });
+                    } catch (RejectedExecutionException overloaded) {
+                        return CompletableFuture.completedFuture(reply);
+                    }
+                }), Function.identity());
                 return;
             }
             if ("POST".equals(exchange.getRequestMethod()) && "/runtimes:authorize-lifecycle".equals(relative)) {

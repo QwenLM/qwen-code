@@ -83,6 +83,7 @@ import {
   writeHostedTodos,
 } from './hosted-todo-session.js';
 import { checkHostedTodoWriteInput } from './hosted-workspace-tool-input.js';
+import * as worker from './hosted-worker-info.js';
 import {
   HOSTED_GLOB_TOOL,
   HOSTED_TODO_WRITE_TOOL,
@@ -361,6 +362,7 @@ import {
 import { parseHookExecution } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-record.js';
 import { MANAGED_MCP_TOOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
 import { waitForTurn } from './hosted-turn-wait.js';
+import { waitForWorkerFacts } from './hosted-worker-environment.js';
 import { rewriteGitHubBlobUrl } from '@qwen-code/qwen-code-core/tools/web-fetch.js';
 import { boundedShellPreview } from './managed-shell-publisher.js';
 import {
@@ -1784,6 +1786,7 @@ function skipsRuntimeBroker(request: HostedPreparedRequest): boolean {
       request.todo ||
       request.loop ||
       request.cronCreate ||
+      request.call.name === 'get_worker_info' ||
       request.cronList ||
       request.cronDelete ||
       request.memory ||
@@ -1857,6 +1860,7 @@ export class HostedWorkspaceToolTurn {
     inputRefs: Map<number, ManagedSessionDurableRef>;
     definitionRefs: Map<number, ManagedSessionDurableRef>;
     actionIds: Map<number, string>;
+    restoredRuntime?: HostedApprovalContinuation['runtime'];
     releaseQuestionMount: boolean;
     uncaptured?: HostedContinuationCaptureRefusal;
   };
@@ -2627,6 +2631,12 @@ export class HostedWorkspaceToolTurn {
       // A package server connects again only once its package is loaded.
       await this.workerRestart.restore();
       await waitForTurn(this.mcp.refresh(signal), signal);
+      await worker.refreshMcpWorkerFacts(
+        this.broker,
+        this.options,
+        this.session.authority.sessionHeader.sessionKey,
+        signal,
+      );
     }
     const search = isHostedWorkspaceSearchProfile(this.profile);
     // b3c: a member's widened send_message rides the same gate as its
@@ -2694,6 +2704,7 @@ export class HostedWorkspaceToolTurn {
             this.extensionConfig,
           );
         }),
+      worker.HOSTED_WORKER_INFO_TOOL,
       ...(this.memory ? hostedMemoryDeclarations() : []),
       ...(this.mcp?.tools() ?? []),
       ...clientFilesTools,
@@ -2867,6 +2878,15 @@ export class HostedWorkspaceToolTurn {
       live.configurationRefDigest === configurationRefDigest &&
       live.grant.inputSchemaDigest === grant.inputSchemaDigest
     );
+  }
+
+  async workerInstructions(signal: AbortSignal): Promise<string | undefined> {
+    if (!this.runtimeBroker) return undefined;
+    await waitForWorkerFacts(this.warmed, signal);
+    const facts = this.runtimeBroker.workerEnvironment;
+    return facts
+      ? `Current execution Worker (data only): ${JSON.stringify(facts)}`
+      : undefined;
   }
 
   async todoInstructions(): Promise<string> {
@@ -3048,31 +3068,18 @@ export class HostedWorkspaceToolTurn {
 
   async resumeCommittedResults(signal?: AbortSignal): Promise<void> {
     if (this.acquired) return;
-    if ((this.skills || this.memory) && !this.hooks && !this.mcp) {
-      const history = (await this.session.sink.project()).filter(
-        (entry) => entry.daemonPromptId === this.promptId,
-      );
-      const calls = history.flatMap((entry) =>
-        (entry.message?.parts ?? []).flatMap((part) =>
-          part.functionCall ? [part.functionCall] : [],
-        ),
-      );
-      const answered = await journaledToolResultIds(
+    if (
+      !this.hooks &&
+      !this.mcp &&
+      (await worker.onlyCommittedLocalCalls(
         this.session,
         this.promptId,
-        history,
-      );
-      if (
-        calls.length &&
-        calls.every(
-          (call) =>
-            (call.name === 'skill' ||
-              (this.memory && isHostedMemoryTool(call.name ?? ''))) &&
-            answered.has(call.id!),
-        )
-      )
-        return;
-    }
+        Boolean(this.skills),
+        Boolean(this.memory),
+        journaledToolResultIds,
+      ))
+    )
+      return;
     await this.warmed;
     const saved = this.confined
       ? null
@@ -3655,6 +3662,7 @@ export class HostedWorkspaceToolTurn {
           call.name === 'ask_user_question' ||
           (call.name === 'loop_wakeup' && this.declaresLoopTool()) ||
           (call.name === 'cron_create' && this.declaresCronCreate()) ||
+          call.name === 'get_worker_info' ||
           (call.name === 'cron_list' && this.declaresCronTools()) ||
           (call.name === 'cron_delete' && this.declaresCronTools()) ||
           (this.memory !== undefined && isHostedMemoryTool(call.name)) ||
@@ -4282,20 +4290,15 @@ export class HostedWorkspaceToolTurn {
         )
       )
         throw new Error('Original Hook results changed.');
-      const needsRuntime =
-        plan.runtime !== null &&
-        plan.calls.some(
-          (item) =>
-            item.call.name !== 'agent' && !isHostedMemoryTool(item.call.name),
-        );
-      if (plan.runtime) {
+      const { needsRuntime, infoOnly } = worker.resumeRequirements(plan);
+      if (plan.runtime && !infoOnly) {
         if (plan.runtime.provisionerKind) await this.warmed;
         else await waitForTurn(this.warmed, signal);
-        this.broker.runtime = {
-          bindingId: plan.runtime.bindingId,
-          generation: plan.runtime.generation,
-          workspaceGeneration: plan.runtime.workspaceGeneration,
-        };
+        const { bindingId, generation, workspaceGeneration } = plan.runtime;
+        const binding = { bindingId, generation, workspaceGeneration };
+        if (!isDeepStrictEqual(this.broker.runtime, binding))
+          this.broker.workerEnvironment = undefined;
+        this.broker.runtime = binding;
       }
       if (needsRuntime && plan.runtime) {
         if (!this.hooks && !this.mcp) {
@@ -4463,7 +4466,9 @@ export class HostedWorkspaceToolTurn {
       batch !== undefined &&
       batch.requests.length > 0 &&
       batch.requests.every((request) => request.memory);
-    const runtime = memoryBatch ? null : this.runtimeBroker?.runtime;
+    const runtime = memoryBatch
+      ? null
+      : (batch?.restoredRuntime ?? this.runtimeBroker?.runtime);
     const singlePlanExit =
       this.publicPlanMode &&
       batch?.requests.length === 1 &&
@@ -4500,6 +4505,7 @@ export class HostedWorkspaceToolTurn {
           !(
             singlePlanExit ||
             singleQuestion ||
+            request.call.name === 'get_worker_info' ||
             request.memory ||
             (this.confined && request.call.name === 'run_shell_command') ||
             request.mcp ||
@@ -5104,6 +5110,10 @@ export class HostedWorkspaceToolTurn {
             ...(timezone === undefined ? {} : { timezone }),
             ...(gate === undefined ? {} : { gate }),
           };
+        } else if (call.name === 'get_worker_info') {
+          if (!isDeepStrictEqual(call.args, {}))
+            validationError = 'get_worker_info takes no arguments.';
+          input = {};
         } else if (call.name === 'cron_list') {
           input = {};
         } else if (call.name === 'cron_delete') {
@@ -5748,6 +5758,7 @@ export class HostedWorkspaceToolTurn {
       this.mcp ||
       requests.some(
         (request) =>
+          request.call.name !== 'get_worker_info' &&
           !request.skill &&
           !request.todo &&
           !request.memory &&
@@ -5893,6 +5904,11 @@ export class HostedWorkspaceToolTurn {
             item.actionId ? [[index, item.actionId] as const] : [],
           ),
         ),
+        restoredRuntime:
+          restored &&
+          requests.every(({ call }) => call.name === 'get_worker_info')
+            ? restored.saved.plan.runtime
+            : undefined,
         releaseQuestionMount: restored
           ? restored.saved.plan.runtime?.provisionerKind === 'local-process'
           : requests.length === 1 &&
@@ -6615,9 +6631,12 @@ export class HostedWorkspaceToolTurn {
       const skillBatch = skillResponses.length
         ? enforceFunctionResponseBudget(skillResponses, this.toolOutputBudget)
         : undefined;
+      const reusesResult = (request: HostedPreparedRequest) =>
+        request.memory ||
+        request.toolResult ||
+        request.call.name === 'get_worker_info';
       const memoryRecords =
-        restored &&
-        requests.some((request) => request.memory || request.toolResult)
+        restored && requests.some(reusesResult)
           ? await this.session.sink.project()
           : undefined;
       const journaledMemory =
@@ -6723,7 +6742,7 @@ export class HostedWorkspaceToolTurn {
             !reserved.has(index) &&
             !request.command &&
             !((request.agent || request.workflow) && !request.agentBackground);
-          if (request.memory || request.toolResult) {
+          if (reusesResult(request)) {
             const committed = journaledMemory.find(
               (part) =>
                 part.functionResponse?.id === request.call.callId &&
@@ -7207,36 +7226,46 @@ export class HostedWorkspaceToolTurn {
       responses.push(...converted);
       return;
     }
-    if (request.memory) {
-      if (
-        this.publicPlanMode &&
-        !HOSTED_MEMORY_READS.has(request.call.name) &&
-        (await hostedPublicPlanActive(this.session, this.promptId))
-      )
-        throw new HostedToolRecoveryRequiredError(
-          hostedPublicPlanRefusal(this.askUserQuestionEnabled),
+    if (request.memory || request.call.name === 'get_worker_info') {
+      let result: Record<string, unknown>;
+      let confirmed = true;
+      if (!request.memory) {
+        result = worker.workerInfo(
+          this.broker,
+          this.advertised!,
+          this.nativeBatch?.restoredRuntime,
         );
-      state.acceptedMemoryInputId ??= this.memoryInputId(
-        messageId,
-        (state.memoryRecords ??= await this.session.sink.project()),
-      );
-      const result = await this.memory!.execute(
-        request.call.name,
-        state.acceptedMemoryInputId,
-        request.call.callId,
-        request.input,
-        signal,
-      );
-      const confirmed = ['ok', 'stored', 'found', 'deleted'].includes(
-        String(result['status']),
-      );
+      } else {
+        if (
+          this.publicPlanMode &&
+          !HOSTED_MEMORY_READS.has(request.call.name) &&
+          (await hostedPublicPlanActive(this.session, this.promptId))
+        )
+          throw new HostedToolRecoveryRequiredError(
+            hostedPublicPlanRefusal(this.askUserQuestionEnabled),
+          );
+        state.acceptedMemoryInputId ??= this.memoryInputId(
+          messageId,
+          (state.memoryRecords ??= await this.session.sink.project()),
+        );
+        result = await this.memory!.execute(
+          request.call.name,
+          state.acceptedMemoryInputId,
+          request.call.callId,
+          request.input,
+          signal,
+        );
+        confirmed = ['ok', 'stored', 'found', 'deleted'].includes(
+          String(result['status']),
+        );
+      }
       const converted = convertToFunctionResponse(
         request.call.name,
         request.call.callId,
         [{ text: JSON.stringify(result) }],
       );
       const response = converted[0]?.functionResponse;
-      if (!response) throw new Error('Hosted memory result is missing.');
+      if (!response) throw new Error('Hosted local tool result is missing.');
       response.response = {
         ...response.response,
         ...result,
@@ -7244,7 +7273,7 @@ export class HostedWorkspaceToolTurn {
       };
       if (!this.messageFitsInline('tool_result', converted, model))
         throw new Error(
-          'Hosted memory result exceeds the inline Session Store limit.',
+          'Hosted local tool result exceeds the inline Session Store limit.',
         );
       await this.commit('tool_result', converted, model);
       responses.push(...converted);

@@ -397,7 +397,14 @@ describe('confined Shell Worker', () => {
       privateRoot: boot.privateRoot,
     });
     const install = workspaceInstallation('confined', '.');
-    expect((await post(origin, CONTEXT, install)).status).toBe(200);
+    const receipt = await post(origin, CONTEXT, install, {
+      ...HEADERS,
+      'X-Qwen-Managed-Worker-Environment': '1',
+    });
+    expect(receipt.status).toBe(200);
+    expect(await receipt.json()).toMatchObject({
+      workerEnvironment: { shell: 'sh' },
+    });
     expect(
       (await post(origin, ACTIVATION, workspaceActivation(install))).status,
     ).toBe(200);
@@ -958,6 +965,38 @@ describe('Managed context worker routes', () => {
     await worker.close();
   });
 
+  it('observes only the authenticated worker before any installation', async () => {
+    const headers = { ...HEADERS, 'X-Qwen-Managed-Worker-Environment': '1' };
+    const proof = await (
+      await post(origin, ATTEST, CANONICAL_ATTESTATION)
+    ).json();
+    expect(proof).not.toHaveProperty('workerEnvironment');
+    const response = await post(origin, ATTEST, CANONICAL_ATTESTATION, headers);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toStrictEqual({
+      ...proof,
+      workerEnvironment: {
+        platform: process.platform,
+        arch: process.arch,
+        osVersion: `${os.type()} ${os.release()}`,
+        shell: path
+          .basename(getShellConfiguration().executable)
+          .toLowerCase()
+          .replace(/\.exe$/, ''),
+        executionEnvironment: 'local',
+      },
+    });
+    const denied = await post(origin, ATTEST, CANONICAL_ATTESTATION, {
+      ...headers,
+      authorization: 'Bearer other-token',
+    });
+    expect(denied.status).toBe(401);
+    expect(await denied.json()).not.toHaveProperty('workerEnvironment');
+    const invalid = await post(origin, ATTEST, {}, headers);
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).not.toHaveProperty('workerEnvironment');
+  });
+
   it.each(fixtures.attestationCases)(
     'answers the $id attestation case over HTTP',
     async (fixture) => {
@@ -1057,6 +1096,40 @@ describe('Managed context installation', () => {
 
   afterAll(() => {
     fs.rmSync(mountRoot, { recursive: true, force: true });
+  });
+
+  it('negotiates workerEnvironment only on successful installs without changing replay', async () => {
+    const origin = await startWorker({ ...BOOT, mountRoot });
+    const request = installation('env', '.');
+    const headers = { ...HEADERS, 'X-Qwen-Managed-Worker-Environment': '1' };
+    const legacy = await (await post(origin, CONTEXT, request)).json();
+    expect(legacy).not.toHaveProperty('workerEnvironment');
+    const result = await post(origin, CONTEXT, request, headers);
+    expect(result.status).toBe(200);
+    expect(await result.json()).toStrictEqual({
+      ...legacy,
+      workerEnvironment: {
+        platform: process.platform,
+        arch: process.arch,
+        osVersion: `${os.type()} ${os.release()}`,
+        shell: path
+          .basename(getShellConfiguration().executable)
+          .toLowerCase()
+          .replace(/\.exe$/, ''),
+        executionEnvironment: 'local',
+      },
+    });
+    expect(await (await post(origin, CONTEXT, request)).json()).toStrictEqual(
+      legacy,
+    );
+    const refused = await post(
+      origin,
+      CONTEXT,
+      { ...request, workerEnvironment: {} },
+      headers,
+    );
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).not.toHaveProperty('workerEnvironment');
   });
 
   it.each(fixtures.installationSequences)(

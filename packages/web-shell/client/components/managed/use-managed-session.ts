@@ -20,6 +20,28 @@ function isSummaryClosed(summary: ManagedAgentSessionSummary): boolean {
   );
 }
 
+function invalidatesEnvironment(event: ManagedAgentSessionEvent) {
+  return event.type === 'context_changed' || event.type === 'runtime_released';
+}
+
+function coversEnvironmentChange(
+  summary: ManagedAgentSessionSummary,
+  change: ManagedAgentSessionEvent | undefined,
+) {
+  if (!change) return true;
+  if (summary.lastSequence !== undefined)
+    return summary.lastSequence >= change.id;
+  const data = change.data;
+  return (
+    change.type === 'context_changed' &&
+    !!data &&
+    typeof data === 'object' &&
+    'contextRevision' in data &&
+    typeof data.contextRevision === 'number' &&
+    (summary.workspace?.contextRevision ?? -1) >= data.contextRevision
+  );
+}
+
 function compareSummaryFreshness(
   incoming: ManagedAgentSessionSummary,
   previous: ManagedAgentSessionSummary,
@@ -282,6 +304,10 @@ export function useManagedSession(
   const lifetime = useRef<AbortController | undefined>(undefined);
   const summaryRef = useRef<ManagedAgentSessionSummary | undefined>(undefined);
   const appliedSummaryRequestSeqRef = useRef(0);
+  const environmentGeneration = useRef(0);
+  const environmentChange = useRef<ManagedAgentSessionEvent | undefined>(
+    undefined,
+  );
   const acceptedSummaryRequestSeqRef = useRef(0);
   const summaryTurnConflictRef = useRef(false);
   const summaryConflictSignatureRef = useRef<string | undefined>(undefined);
@@ -302,9 +328,10 @@ export function useManagedSession(
     async (id: string, options: ManagedAgentRequestOptions) => {
       const requestSeq = clock.next();
       const generation = confirmedTitle.current?.generation ?? 0;
+      const binding = environmentGeneration.current;
       const summary = await provider.getSession(id, options);
       options.signal?.throwIfAborted();
-      return { summary, generation, requestSeq };
+      return { summary, generation, requestSeq, binding };
     },
     [provider, clock],
   );
@@ -404,6 +431,7 @@ export function useManagedSession(
       summary: ManagedAgentSessionSummary;
       generation: number;
       requestSeq: number;
+      binding: number;
     }) => {
       const previous = summaryRef.current;
       const stale = read.requestSeq < appliedSummaryRequestSeqRef.current;
@@ -505,6 +533,34 @@ export function useManagedSession(
       } else {
         turnConflict = false;
       }
+      if (
+        (summary.workerEnvironment || previous?.workerEnvironment) &&
+        (!coversEnvironmentChange(read.summary, environmentChange.current) ||
+          stale ||
+          read.binding !== environmentGeneration.current ||
+          summary.workspace?.contextRevision !==
+            read.summary.workspace?.contextRevision ||
+          summary.workspace?.workspaceId !==
+            read.summary.workspace?.workspaceId ||
+          (previous && compareSummaryFreshness(read.summary, previous) < 0))
+      ) {
+        const sameBinding =
+          previous?.sessionId === summary.sessionId &&
+          previous.workspace?.workspaceId === summary.workspace?.workspaceId &&
+          previous.workspace?.contextRevision ===
+            summary.workspace?.contextRevision;
+        summary = {
+          ...summary,
+          workerEnvironment:
+            sameBinding &&
+            coversEnvironmentChange(previous, environmentChange.current)
+              ? previous.workerEnvironment
+              : undefined,
+        };
+      }
+      if (summary.workerEnvironment && isSummaryClosed(summary)) {
+        summary = { ...summary, workerEnvironment: undefined };
+      }
       summary = restrictCapabilitiesForWorktree(summary);
       summaryRef.current = summary;
       const requestSeq = keptPreviousOrder
@@ -589,6 +645,7 @@ export function useManagedSession(
     exhaustedRef.current = false;
     endedRef.current = false;
     if (rearmSessionRef.current !== sessionId) {
+      environmentChange.current = undefined;
       rearmSessionRef.current = sessionId;
       rearmRef.current = 0;
     }
@@ -600,6 +657,24 @@ export function useManagedSession(
     setState({ sessionId, events: [], loading: Boolean(sessionId) });
     if (!sessionId) return () => abort.abort();
     const opts = { clientId, signal: abort.signal };
+
+    function observeEnvironmentChange(event: ManagedAgentSessionEvent) {
+      if (
+        !invalidatesEnvironment(event) ||
+        event.id <= (environmentChange.current?.id ?? -1)
+      )
+        return;
+      environmentChange.current = event;
+      const current = summaryRef.current;
+      if (
+        current?.workerEnvironment &&
+        !coversEnvironmentChange(current, event)
+      ) {
+        const summary = { ...current, workerEnvironment: undefined };
+        summaryRef.current = summary;
+        setState((state) => ({ ...state, summary }));
+      }
+    }
 
     let pendingDeltas: ManagedAgentSessionEvent[] = [];
     let cancelDeltaFlush: (() => void) | undefined;
@@ -914,7 +989,13 @@ export function useManagedSession(
       // gone session is decided by the answer, not by response ordering.
       const [sessionRead, transcriptRead] = await Promise.allSettled([
         readSummary(sessionId, opts),
-        provider.getTranscript(sessionId, { ...opts, limit: 100 }),
+        provider
+          .getTranscript(sessionId, { ...opts, limit: 100 })
+          .then((page) => {
+            if (!abort.signal.aborted)
+              page.events.forEach(observeEnvironmentChange);
+            return page;
+          }),
       ]);
       if (sessionRead.status === 'rejected') {
         // A fulfilled transcript read is that leg's own success evidence:
@@ -1212,6 +1293,10 @@ export function useManagedSession(
                   }));
                 }
               }
+              if (invalidatesEnvironment(event)) {
+                environmentGeneration.current++;
+                observeEnvironmentChange(event);
+              }
               if (event.type === 'artifact_changed') {
                 setDeliverablesVersion((current) => current + 1);
               }
@@ -1508,8 +1593,10 @@ export function useManagedSession(
   const markSessionClosed = useCallback(() => {
     const current = summaryRef.current;
     if (!current) return;
+    environmentGeneration.current++;
     const closed: ManagedAgentSessionSummary = {
       ...current,
+      workerEnvironment: undefined,
       lifecycleStatus: 'closed',
       capabilities: {
         ...current.capabilities,

@@ -181,6 +181,7 @@ import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
 import { ManagedUpgrade } from './ManagedUpgrade';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
+import { validWorkerEnvironment } from './ManagedWorkerEnvironment';
 import { useManagedTasks } from './use-managed-tasks';
 import { ManagedChildSessionView } from './ManagedChildSessionView';
 import { ManagedDiagnosticsPanel } from './ManagedDiagnosticsPanel';
@@ -736,6 +737,11 @@ function ManagedSessionsContent({
   }, [detail.signals?.session]);
   const [wideTasks, setWideTasks] = useState(false);
   const [taskPanelSession, setTaskPanelSession] = useState<string>();
+  const currentSummary = summary?.sessionId === sessionId ? summary : undefined;
+  const workerEnvironment = validWorkerEnvironment(
+    currentSummary?.workerEnvironment,
+  );
+  const tasksEnabled = currentSummary?.capabilities.tasks === true;
   const taskPanelOpen = !!sessionId && taskPanelSession === sessionId;
   const terminalTriggerRef = useRef<HTMLButtonElement>(null);
   const contentGridRef = useRef<HTMLDivElement>(null);
@@ -748,7 +754,7 @@ function ManagedSessionsContent({
     provider,
     clientId,
     sessionId,
-    interactive && (taskPanelOpen || cancelPending),
+    interactive && ((taskPanelOpen && tasksEnabled) || cancelPending),
   );
   const [childView, setChildView] = useState<{
     provider: ManagedAgentProvider;
@@ -771,6 +777,11 @@ function ManagedSessionsContent({
     tasks.apply,
   );
   const cancelOutstanding = taskCancel.pendingTaskIds.length > 0;
+  const tasksAvailable = Boolean(
+    provider.tasks && (tasksEnabled || cancelOutstanding),
+  );
+  const environmentAvailable =
+    tasksAvailable || !!workerEnvironment || taskPanelOpen;
   useEffect(() => setCancelPending(cancelOutstanding), [cancelOutstanding]);
   useEffect(() => {
     const element = pageRef.current;
@@ -1172,7 +1183,6 @@ function ManagedSessionsContent({
   const listBusy = useRef(false);
   const selection = useRef(sessionId);
   selection.current = sessionId;
-  const currentSummary = summary?.sessionId === sessionId ? summary : undefined;
   const composerVisible = Boolean(
     (!hostSessionOnly || !!sessionId) &&
       (hostSessionOnly ||
@@ -3771,11 +3781,7 @@ function ManagedSessionsContent({
                   baseLocation: headerWorkspaceDisplay.location,
                 })}
                 environmentOpen={taskPanelOpen}
-                environmentAvailable={Boolean(
-                  provider.tasks &&
-                    (summary.capabilities.tasks ||
-                      taskCancel.pendingTaskIds.length),
-                )}
+                environmentAvailable={environmentAvailable}
                 onToggleEnvironment={() => {
                   if (!taskPanelOpen) {
                     setDeliverablePanelState(undefined);
@@ -3837,30 +3843,30 @@ function ManagedSessionsContent({
                   {sideQueryButtons}
                   {localFilesButton}
                   {pendingApproval && cancelButton}
-                  {provider.tasks &&
-                    (summary.capabilities.tasks === true ||
-                      taskCancel.pendingTaskIds.length > 0) && (
-                      <Button
-                        ref={taskTriggerRef}
-                        variant="outline"
-                        size="sm"
-                        aria-expanded={taskPanelOpen}
-                        onClick={() => {
-                          if (!taskPanelOpen) {
-                            setDeliverablePanelState(undefined);
-                          }
-                          setTaskPanelSession(
-                            taskPanelOpen ? undefined : sessionId,
-                          );
-                        }}
-                      >
-                        {t(
-                          summary.capabilities.tasks === true
-                            ? 'managed.tasks.title'
-                            : 'managed.tasks.recovery',
-                        )}
-                      </Button>
-                    )}
+                  {environmentAvailable && (
+                    <Button
+                      ref={taskTriggerRef}
+                      variant="outline"
+                      size="sm"
+                      aria-expanded={taskPanelOpen}
+                      onClick={() => {
+                        if (!taskPanelOpen) {
+                          setDeliverablePanelState(undefined);
+                        }
+                        setTaskPanelSession(
+                          taskPanelOpen ? undefined : sessionId,
+                        );
+                      }}
+                    >
+                      {t(
+                        cancelOutstanding && !tasksEnabled
+                          ? 'managed.tasks.recovery'
+                          : workerEnvironment || !tasksAvailable
+                            ? 'environment.title'
+                            : 'managed.tasks.title',
+                      )}
+                    </Button>
+                  )}
                   {rightPanelAvailable && (
                     <Button
                       variant="outline"
@@ -4967,8 +4973,10 @@ function ManagedSessionsContent({
               </DrawerContent>
             </Drawer>
           ))}
-        {interactive && taskPanelOpen && sessionId && provider.tasks && (
+        {interactive && taskPanelOpen && sessionId && environmentAvailable && (
           <ManagedTaskPanel
+            workerEnvironment={workerEnvironment}
+            tasksAvailable={tasksAvailable}
             key={`${provider.storageKey}:${sessionId}`}
             wide={wideTasks}
             tasks={tasks}
@@ -4983,9 +4991,7 @@ function ManagedSessionsContent({
               })
             }
             cancel={taskCancel}
-            canCancel={
-              summary?.capabilities.tasks === true && !!provider.tasks.cancel
-            }
+            canCancel={tasksEnabled && !!provider.tasks?.cancel}
             reader={
               summary?.capabilities.artifacts === true
                 ? provider.toolResults
@@ -4995,8 +5001,14 @@ function ManagedSessionsContent({
             sessionId={sessionId}
             onClose={() => setTaskPanelSession(undefined)}
             restoreFocus={() => {
-              if (taskTriggerRef.current?.isConnected)
-                taskTriggerRef.current.focus();
+              const trigger =
+                tasksAvailable || workerEnvironment
+                  ? (taskTriggerRef.current ??
+                    pageRef.current?.querySelector<HTMLElement>(
+                      '[data-web-shell-environment-menu], [data-web-shell-environment-toggle]',
+                    ))
+                  : undefined;
+              if (trigger?.isConnected) trigger.focus();
               else (sessionsNavRef.current ?? pageRef.current)?.focus();
             }}
           />

@@ -401,6 +401,25 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     }
 
     @Override
+    public CompletionStage<Map<String, String>> observeWorkerEnvironment(RuntimeBindingRecord runtime) {
+        var request = runtime.getRequest();
+        var seed = runtime.getProvisionSeed();
+        var lease = runtime.getLease();
+        if (runtime.getState() != RuntimeBindingRecord.State.READY || runtime.isDrainRequested()
+                || !request.isManagedContext() || seed == null || lease == null || !seed.matches(lease)) {
+            return CompletableFuture.completedFuture(Map.of());
+        }
+        // A cached proof cannot establish a live observation. Never populate or invalidate it here.
+        var boot = contextBoot(request, seed).toWire();
+        var body = ManagedContextProtocol.attestationRequest(boot);
+        Duration timeout = requestTimeout.compareTo(Duration.ofSeconds(2)) < 0 ? requestTimeout : Duration.ofSeconds(2);
+        return post(lease, ManagedContextProtocol.ATTEST_PATH, encodeToolRequest(body, BODY_LIMIT_BYTES),
+                BODY_LIMIT_BYTES, null, timeout, true, null, true)
+                .thenApply(bytes -> ManagedContextProtocol.verifyWorkerEnvironment(
+                        ManagedContextProtocol.parse(bytes), ManagedContextProtocol.attestationResponse(boot)));
+    }
+
+    @Override
     public CompletionStage<RuntimeAttestation> attest(RuntimeLease lease,
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         return attest(lease, request, seed, false);
@@ -1045,7 +1064,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 BODY_LIMIT_BYTES, null)
                 .thenApply(bytes -> {
                     Map<String, Object> receipt = ManagedContextProtocol.parse(bytes);
-                    ManagedContextProtocol.verify(receipt, expected);
+                    ManagedContextProtocol.verifyReceipt(receipt, expected);
                     return receipt;
                 });
     }
@@ -2586,6 +2605,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private CompletionStage<byte[]> post(RuntimeLease lease, String path,
             byte[] encoded, int responseLimit, String expectedIncarnation, Duration timeout,
             boolean emitSpan, AtomicBoolean refused) {
+        return post(lease, path, encoded, responseLimit, expectedIncarnation, timeout, emitSpan, refused, false);
+    }
+
+    private CompletionStage<byte[]> post(RuntimeLease lease, String path,
+            byte[] encoded, int responseLimit, String expectedIncarnation, Duration timeout,
+            boolean emitSpan, AtomicBoolean refused, boolean observeEnvironment) {
         // Dependent stages run on the HTTP client thread that completes the
         // exchange; resume the caller's trace there, not this call's span.
         Executor inCaller = tracer.inCurrentContext();
@@ -2611,6 +2636,9 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                     .header("X-Qwen-Managed-Lease-Id", lease.getLeaseId())
                     .header("X-Qwen-Managed-Lease-Epoch",
                             Long.toString(lease.getEpoch()));
+            if (observeEnvironment || ManagedContextProtocol.CONTEXT_PATH.equals(path)) {
+                requestBuilder.header("X-Qwen-Managed-Worker-Environment", "1");
+            }
             tracer.inject(requestBuilder::header);
             HttpRequest httpRequest = requestBuilder
                     .POST(HttpRequest.BodyPublishers.ofByteArray(encoded))

@@ -1957,9 +1957,13 @@ export function createJavaManagedAgentProvider(
       }
     },
     async getSession(sessionId, request) {
-      return toSessionSummary(
-        await client.getSession(sessionId, request.signal),
-      );
+      const session = await client.getSession(sessionId, request.signal);
+      const summary = toSessionSummary(session);
+      const workerEnvironment = session.environment?.workerEnvironment;
+      if (workerEnvironment) {
+        summary.workerEnvironment = workerEnvironment;
+      }
+      return summary;
     },
     async getTranscript(sessionId, request) {
       const transcript = await client.getTranscript(
