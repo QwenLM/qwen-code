@@ -8199,6 +8199,7 @@ export function App({
     setTerminalUnavailable,
     openTerminalTab,
     canCloseTabs,
+    restoreTerminalTab,
   } = useTerminalTabs({
     t,
     tabsRef: artifactPanelTabsRef,
@@ -8779,7 +8780,7 @@ export function App({
                   return tab.sessionId ? tab : undefined;
                 case 'terminal':
                   return webTerminalAvailable
-                    ? { ...tab, initialized: false }
+                    ? restoreTerminalTab(tab, savedState?.tabs)
                     : undefined;
                 case 'trajectory': {
                   if (!tab.sessionId) return undefined;
@@ -8969,6 +8970,7 @@ export function App({
     panelStateKey,
     supportsTasks,
     resetEmptyArtifactPanel,
+    restoreTerminalTab,
     restoreScheduledTaskFromLiveSource,
     rightPanelItems,
     sessionAgentTraceSupported,
@@ -25852,7 +25854,7 @@ export function App({
       ) {
         return;
       }
-      if (hasOpenModalSurface(portalRoot)) return;
+      if (hasOpenModalSurface(portalRoot, e.code === 'Backquote')) return;
       e.preventDefault();
       e.stopPropagation();
       open();
@@ -32758,6 +32760,7 @@ export function App({
                 }}
               >
                 <DrawerContent
+                  data-artifact-panel-drawer="true"
                   overlayProps={
                     suppressArtifactDockOpenAnimation
                       ? {

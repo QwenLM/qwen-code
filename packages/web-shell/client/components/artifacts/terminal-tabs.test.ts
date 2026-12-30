@@ -10,6 +10,7 @@ import {
   confirmTerminalClose,
   nextTerminalTitle,
   recentTerminal,
+  restoreTerminalTab,
 } from './terminal-tabs';
 
 const one = {
@@ -37,6 +38,20 @@ it('skips unavailable terminals even when active or selected most recently', () 
   const ended = { ...one, selectedAt: 20, unavailable: true };
   expect(recentTerminal([ended, other], '1', '/one')).toBeUndefined();
   expect(recentTerminal([three, ended], null, '/one')).toBe(three);
+});
+
+it('restores unavailable state from the in-memory session tabs', () => {
+  const ended = { ...one, unavailable: true };
+  expect(restoreTerminalTab(one, [ended])).toMatchObject({
+    ...one,
+    initialized: false,
+    unavailable: true,
+  });
+  expect(restoreTerminalTab(one, [other])).toMatchObject({
+    ...one,
+    initialized: false,
+    unavailable: undefined,
+  });
 });
 
 it('fills gaps without duplicating numbered or renamed terminals', () => {

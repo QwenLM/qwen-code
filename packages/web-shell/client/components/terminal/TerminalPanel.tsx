@@ -195,12 +195,7 @@ export function TerminalPanel({
         }
       },
       isActive: () => activeRef.current,
-      onReady: () => {
-        if (!surface.ended && wsRef.current?.readyState === WebSocket.OPEN)
-          unavailableRef.current?.(terminalId, false);
-      },
       onExit: markUnavailable,
-      onFailure: markUnavailable,
       onProtocolMismatch: () => {
         markUnavailable();
         // The mismatch branch already released this PTY; keep release()

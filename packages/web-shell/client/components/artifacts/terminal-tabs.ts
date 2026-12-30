@@ -95,10 +95,26 @@ export function useTerminalTabs({
     setTerminalUnavailable,
     openTerminalTab,
     canCloseTabs,
+    restoreTerminalTab,
   };
 }
 
 type TerminalTab = Extract<ArtifactPanelTab, { kind: 'terminal' }>;
+
+export function restoreTerminalTab(
+  tab: TerminalTab,
+  savedTabs?: readonly ArtifactPanelTab[],
+) {
+  const unavailable = savedTabs?.some(
+    (saved) =>
+      saved.kind === 'terminal' && saved.id === tab.id && saved.unavailable,
+  );
+  return {
+    ...tab,
+    initialized: false,
+    unavailable: tab.unavailable || unavailable || undefined,
+  };
+}
 
 export function recentTerminal(
   tabs: readonly ArtifactPanelTab[],

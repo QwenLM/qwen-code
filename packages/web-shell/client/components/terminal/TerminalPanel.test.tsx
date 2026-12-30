@@ -436,7 +436,7 @@ describe('TerminalPanel', () => {
     },
   );
 
-  it('keeps a reconnect eligible and reports recovery only after replay', async () => {
+  it('keeps a reconnect eligible and restores it without reporting unavailable', async () => {
     const ws = await render();
     ws.open();
     ws.closeWith(1006);
@@ -447,31 +447,53 @@ describe('TerminalPanel', () => {
       '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
     );
     next.message(new ArrayBuffer(0));
-    expect(onUnavailable).not.toHaveBeenCalled();
     terminalInstances[1]!.write.mock.calls[0]![1]!();
-    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(
-      'terminal:one',
-      false,
-    );
+    expect(terminalInstances[0]!.dispose).toHaveBeenCalledOnce();
+    expect(onUnavailable).not.toHaveBeenCalled();
   });
 
-  it.each(['exit', 'error'])(
-    'reports %s before close and ignores late restore',
-    async (type) => {
-      const ws = await render();
-      ws.open();
-      ws.message(
-        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
-      );
-      ws.message(new ArrayBuffer(0));
-      ws.message('\x00' + JSON.stringify({ type }));
-      terminalInstances[1]!.write.mock.calls[0]![1]!();
-      expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(
-        'terminal:one',
-        true,
-      );
-    },
-  );
+  it('keeps a transient error close retryable', async () => {
+    const ws = await render();
+    ws.open();
+    ws.message(
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+    );
+    ws.message(new ArrayBuffer(0));
+    terminalInstances[1]!.write.mock.calls[0]![1]!();
+    ws.message('\x00{"type":"error","message":"Terminal input backpressure"}');
+    ws.closeWith(1013);
+    expect(onUnavailable).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
+  it('reports exit before close and ignores late restore', async () => {
+    const ws = await render();
+    ws.open();
+    ws.message(
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+    );
+    ws.message(new ArrayBuffer(0));
+    ws.message('\x00{"type":"exit","exitCode":0}');
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
+    terminalInstances[1]!.write.mock.calls[0]![1]!();
+    expect(onUnavailable).toHaveBeenCalledOnce();
+  });
+
+  it('reports a non-retryable failure on close and ignores late restore', async () => {
+    const ws = await render();
+    ws.open();
+    ws.message(
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+    );
+    ws.message(new ArrayBuffer(0));
+    ws.message('\x00{"type":"error","message":"resource limit reached"}');
+    expect(onUnavailable).not.toHaveBeenCalled();
+    ws.closeWith(4001);
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
+    terminalInstances[1]!.write.mock.calls[0]![1]!();
+    expect(onUnavailable).toHaveBeenCalledOnce();
+  });
 
   it.each([4000, 4001, 4002, 4004])(
     'does not reconnect after non-retryable close code %s',

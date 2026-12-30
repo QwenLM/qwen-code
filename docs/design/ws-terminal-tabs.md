@@ -15,4 +15,4 @@ Open currently creates another shell. Counting tabs duplicates titles after a mi
 
 ## Verification and follow-up
 
-Check reuse, workspace isolation, numbering, reload, shortcut conflicts and atomic cancel/confirm with focused tests and isolated Chromium. Reload restores labels, not a promise of process survival. `TerminalPanel` reports exits and failures in memory. Skip these tabs even after collapse; if no candidate remains, create a shell. Transient reconnects stay eligible. Only successful restoration of a live terminal clears a failure.
+Check reuse, workspace isolation, numbering, reload, shortcut conflicts and atomic cancel/confirm with focused tests and isolated Chromium. Reload restores labels, not a promise of process survival. `TerminalPanel` reports exits and non-retryable failures in memory. Skip these tabs even after collapse; if no candidate remains, create a shell. Transient reconnects and their error notices stay eligible for reuse.

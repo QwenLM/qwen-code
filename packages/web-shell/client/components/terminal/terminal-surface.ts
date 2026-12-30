@@ -44,8 +44,6 @@ export interface TerminalSurfaceOptions {
   allowRestoreAfterClose?: boolean;
   /** Called when a snapshot control frame is delivered. */
   onSnapshot?(): void;
-  onReady?(): void;
-  onFailure?(): void;
   onExit?(): void;
   /** Called when binary output arrives without a snapshot boundary. */
   onProtocolMismatch?(): void;
@@ -324,7 +322,6 @@ export class TerminalSurface {
         );
         return true;
       } else if (ctrl.type === 'error') {
-        this.opts.onFailure?.();
         const message =
           typeof ctrl.message === 'string'
             ? ctrl.message
@@ -371,7 +368,6 @@ export class TerminalSurface {
       this.restoring = undefined;
       this.container.replaceChildren(next.host);
       current.dispose();
-      this.opts.onReady?.();
       next.fit.fit();
       this.sendResize();
       if (this.opts.isActive?.() ?? true) next.term.focus();
