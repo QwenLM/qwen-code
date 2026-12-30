@@ -4,16 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test } from './utils/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
-test('mobile Esc confirmation pauses the stop activity ring @smoke', async ({
-  page,
-}, testInfo) => {
+async function openSession(page: Page, testInfo: TestInfo) {
   const scenario = createWebShellDaemonScenario();
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
@@ -30,6 +28,13 @@ test('mobile Esc confirmation pauses the stop activity ring @smoke', async ({
     }),
   );
   await expect(page.getByText('Loading...')).toHaveCount(0);
+  return { daemon, page };
+}
+
+test('mobile Esc confirmation pauses the stop activity ring @smoke', async ({
+  page,
+}, testInfo) => {
+  const { daemon } = await openSession(page, testInfo);
   const textarea = page.locator('textarea[data-web-shell-composer-editor]');
   await textarea.fill('start a turn');
   await page.locator('[data-web-shell-composer-submit]').tap();
@@ -49,4 +54,34 @@ test('mobile Esc confirmation pauses the stop activity ring @smoke', async ({
       daemon.requests.some((request) => request.path.endsWith('/cancel')),
     )
     .toBe(true);
+});
+
+test('emitted stop ring CSS keeps the -webkit-mask fallback @smoke', async ({
+  page,
+}, testInfo) => {
+  await openSession(page, testInfo);
+  const cssText = await page.evaluate(async () => {
+    const chunks = Array.from(document.querySelectorAll('style')).map(
+      (style) => style.textContent ?? '',
+    );
+    for (const link of Array.from(
+      document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'),
+    )) {
+      if (link.href) {
+        chunks.push(await (await fetch(link.href)).text());
+      }
+    }
+    return chunks.join('\n');
+  });
+  const stopRingRules = Array.from(
+    cssText.matchAll(/\._?stopIcon[^,{}]*:{1,2}after\s*\{([^}]*)\}/g),
+    (match) => match[1],
+  );
+  expect(
+    stopRingRules.some(
+      (declarations) =>
+        /;\s*-webkit-mask\s*:/.test(declarations) &&
+        /;\s*mask\s*:/.test(declarations),
+    ),
+  ).toBe(true);
 });
