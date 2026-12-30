@@ -3,15 +3,15 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { expect, test, type Page } from './utils/test';
+import { expect, test, type Locator, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
 
-async function openManagedHome(page: Page, workspaceCreation: boolean) {
+async function installManagedBoot(page: Page, managedOnly = false) {
   await installMockDaemon(page, createWebShellDaemonScenario());
-  await page.route('**/?managed=1', async (route) => {
+  await page.route('**/?managed=1*', async (route) => {
     const response = await route.fetch();
     await route.fulfill({
       response,
@@ -28,20 +28,36 @@ async function openManagedHome(page: Page, workspaceCreation: boolean) {
         productScope: 'local:sidebar',
         agentId: 'qwen-code',
         enableWorkspaceBinding: true,
+        managedOnly,
+        localOpsAvailable: managedOnly,
       },
     }),
   );
   await page.route('**/v1/personal-workers/**', (route) =>
     route.fulfill({ status: 404 }),
   );
+}
+
+async function openManagedHome(
+  page: Page,
+  workspaceCreation: boolean,
+  workspaces: { workspaceId: string; displayName: string }[] = [],
+  language = 'en',
+) {
+  await installManagedBoot(page);
   await page.route('**/api/agent/web-shell/v1/**', (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/workspaces/query'))
       return route.fulfill({
         json: {
-          data: [],
+          data: workspaces,
           hasMore: false,
-          capabilities: { workspaceBinding: true, workspaceCreation },
+          capabilities: {
+            workspaceBinding: true,
+            workspaceCreation,
+            workspaceArtifactLibrary: true,
+            githubPrCiPreview: 1,
+          },
         },
       });
     if (path.endsWith('/user-messages/query'))
@@ -50,8 +66,163 @@ async function openManagedHome(page: Page, workspaceCreation: boolean) {
       json: { data: [], hasMore: false, supported: false },
     });
   });
-  await page.goto('/?managed=1');
+  await page.goto(`/?managed=1&lang=${language}`);
 }
+
+const mixedWorkspaces = [
+  { workspaceId: 'alpha', displayName: 'alpha' },
+  { workspaceId: 'beta', displayName: 'beta' },
+  { workspaceId: 'pw_1234567890abcdef', displayName: 'project' },
+];
+
+async function expectNameFits(row: Locator, name: string) {
+  const label = row.getByText(name, { exact: true });
+  await expect(label).toBeVisible();
+  const overflow = await label.evaluate(
+    (el) => el.scrollWidth - el.clientWidth,
+  );
+  expect(overflow, name).toBeLessThanOrEqual(0);
+}
+
+test.describe('mixed workspace names on touch', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 820 } });
+
+  test('keeps names readable beside both badges and workspace actions @smoke', async ({
+    page,
+  }) => {
+    await openManagedHome(page, true, mixedWorkspaces);
+    await page.getByRole('button', { name: 'Toggle menu' }).tap();
+    for (const name of ['alpha', 'beta']) {
+      const row = page.locator(`aside [data-managed-workspace="${name}"]`);
+      await expect(row.getByText('Managed', { exact: true })).toBeVisible();
+      await expect(row.getByText('This machine')).toBeVisible();
+      const actions = row.locator('[data-workspace-actions] button');
+      await expect(actions).toHaveCount(4);
+      await expectNameFits(row, name);
+    }
+  });
+});
+
+test('keeps Russian workspace labels clear of desktop actions @smoke', async ({
+  page,
+}) => {
+  await openManagedHome(page, true, mixedWorkspaces, 'ru');
+  const row = page.locator('aside [data-managed-workspace="alpha"]');
+  const badge = row.getByTestId('managed-workspace-execution-badge');
+  const actions = row.locator('[data-workspace-actions]');
+  await expect(actions.locator('button')).toHaveCount(4);
+  await expect(badge).toBeVisible();
+  const height = await row.evaluate((el) => el.clientHeight);
+  await row.getByText('alpha', { exact: true }).hover();
+  await expect(actions).toHaveCSS('opacity', '1');
+  await expectNameFits(badge, 'Этот компьютер');
+  const label = await badge.boundingBox();
+  expect(label!.x + label!.width).toBeLessThanOrEqual(
+    (await actions.boundingBox())!.x,
+  );
+  expect(await row.evaluate((el) => el.clientHeight)).toBe(height);
+});
+
+test('keeps mixed workspace names readable in the Russian filter @smoke', async ({
+  page,
+}) => {
+  await openManagedHome(page, true, mixedWorkspaces, 'ru');
+  await page.getByRole('button', { name: 'Рабочие области' }).hover();
+  await page.getByRole('button', { name: 'Параметры отображения' }).click();
+  await page.getByRole('menuitem', { name: /^Рабочая область/ }).hover();
+  for (const name of ['alpha', 'beta']) {
+    const row = page.getByRole('menuitemradio', {
+      name: `${name} · Управляемый · Этот компьютер`,
+    });
+    await expectNameFits(row, name);
+  }
+});
+
+async function openManagedSession(page: Page) {
+  await installManagedBoot(page, true);
+  const sessions = ['one', 'two'].map((sessionId) => ({
+    sessionId,
+    title: `Task ${sessionId}`,
+    status: 'active',
+    workspace: { workspaceId: 'project', cwdRelative: '.' },
+    createdAt: 1700000000000,
+    updatedAt: 1700000000000,
+    lastSequence: 0,
+    capabilities: {},
+  }));
+  await page.route('**/managed/local/ops/status', (route) =>
+    route.fulfill({ status: 503 }),
+  );
+  await page.route('**/api/agent/web-shell/v1/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/workspaces/query'))
+      return route.fulfill({
+        json: {
+          data: [{ workspaceId: 'project', displayName: 'Project' }],
+          capabilities: {
+            workspaceBinding: true,
+            workspaceArtifactLibrary: true,
+          },
+        },
+      });
+    if (path.endsWith('/sessions/query'))
+      return route.fulfill({ json: { data: sessions, hasMore: false } });
+    if (path.endsWith('/sessions/get'))
+      return route.fulfill({
+        json: sessions.find(
+          (s) => s.sessionId === route.request().postDataJSON().sessionId,
+        ),
+      });
+    if (path.endsWith('/transcript/query'))
+      return route.fulfill({
+        json: { items: [], events: [], coveredSequence: 0, hasMore: false },
+      });
+    if (path.endsWith('/user-messages/query'))
+      return route.fulfill({ json: { paused: false, messages: [] } });
+    return route.fulfill({ json: { data: [], hasMore: false } });
+  });
+  await page.goto('/?managed=1&managedSession=one');
+}
+
+test('keeps sessions reachable in a short Managed drawer @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await openManagedSession(page);
+  await page.locator('button[aria-controls][aria-label="Expand"]').click();
+  const sidebar = page.locator('aside');
+  await expect(
+    sidebar.locator('[data-managed-primary-nav] button'),
+  ).toHaveCount(6);
+  await sidebar
+    .getByRole('button', { name: 'Managed sessions', exact: true })
+    .click();
+  await sidebar.getByRole('button', { name: 'Archived', exact: true }).click();
+  await sidebar.getByRole('button', { name: 'Sessions', exact: true }).click();
+  await sidebar.locator('[data-managed-session-id="two"]').click();
+  await expect(page).toHaveURL(/managedSession=two/);
+});
+
+test('returns focus after closing Managed navigation dialogs @smoke', async ({
+  page,
+}) => {
+  await openManagedSession(page);
+  for (const compact of [false, true]) {
+    if (compact) await page.setViewportSize({ width: 390, height: 844 });
+    const expand = page.locator('button[aria-controls][aria-label="Expand"]');
+    for (const id of ['artifacts', 'local-ops', 'pull-requests']) {
+      if (compact) await expand.click();
+      const button = page.locator(`[data-managed-primary-nav-item="${id}"]`);
+      await button.focus();
+      await page.keyboard.press('Enter');
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await expect(compact ? expand : button).toBeFocused();
+    }
+  }
+});
 
 test('keeps the Managed workspace toggle and creation entry separate at minimum width @smoke', async ({
   page,

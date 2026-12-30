@@ -4,7 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { canonicalDependencyBindingUrl } from '../../utils/pr-command';
+
+export function isDelivery(pr: DaemonSessionPrInfo): boolean {
+  return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
+}
+
+function dependencyKey(
+  session: DaemonSessionSummary,
+  pr: Pick<DaemonSessionPrInfo, 'url' | 'number'>,
+): string | undefined {
+  if (!session.workspaceCwd || typeof pr?.url !== 'string') return undefined;
+  const identity = canonicalDependencyBindingUrl(pr.url);
+  if (!identity || !identity.endsWith(`/pull/${pr.number}`)) return undefined;
+  return `${session.workspaceCwd}\u0000${identity}`;
+}
 
 /**
  * Evidence for a stack edge, strongest first. `pr-branch` and `worktree-branch`
@@ -57,19 +75,35 @@ interface StackEdge {
   source: SessionStackRelationSource;
 }
 
-/** `host/owner/repo` of a PR url, or undefined when it names no repository. */
-function prRepoKey(url: string): string | undefined {
+export function stackDeliveryUrl({ url, number }: DaemonSessionPrInfo): string {
+  const match =
+    /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,9})([/?#].*)?$/i.exec(
+      url.trim(),
+    );
+  if (!match || Number(match[2]) !== number) return url;
+  const parent = `${match[1]}/pull/${number}`;
+  const suffix = match[3] ?? '';
+  return /^\/checks\/?(?:[?#]|$)/i.test(suffix) ? parent : parent + suffix;
+}
+
+/** `host/owner/repo` of a PR url, shared by stack derivation and lifecycle matching. */
+export function prRepoKey(pr: DaemonSessionPrInfo): string | undefined {
   let parsed: URL;
   try {
-    parsed = new URL(url);
+    parsed = new URL(stackDeliveryUrl(pr));
   } catch {
     return undefined;
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return undefined;
   }
-  const match = /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+/.exec(parsed.pathname);
-  if (!match) return undefined;
+  if (parsed.username || parsed.password) return undefined;
+  const path = parsed.pathname.replace(/\/+$/, '');
+  const match =
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d{0,9})(?:\/(?:files|commits))?$/i.exec(
+      path,
+    );
+  if (!match || Number(match[3]) !== pr.number) return undefined;
   return `${parsed.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`;
 }
 
@@ -92,24 +126,26 @@ function shortBranchName(value: string): string {
  * Both spellings name the same thing, so one index covers every pairing.
  */
 function sessionBranchName(session: DaemonSessionSummary): string | undefined {
-  const worktree = session.worktree?.branch;
+  const worktree = session.worktree?.branch?.trim();
   if (isBranchName(worktree)) return worktree;
-  const branch = session.branch?.name;
+  const branch = session.branch?.name?.trim();
   return isBranchName(branch) ? branch : undefined;
 }
 
 /** The branch a session was cut from, worktree isolation or plain branch. */
 function sessionBaseBranch(session: DaemonSessionSummary): string | undefined {
-  const worktree = session.worktree?.baseBranch;
+  const worktree = session.worktree?.baseBranch?.trim();
   if (isBranchName(worktree)) return worktree;
-  const branch = session.branch?.baseBranch;
+  const branch = session.branch?.baseBranch?.trim();
   return isBranchName(branch) ? branch : undefined;
 }
 
 /**
  * The latest bound PR that names an upstream branch. The sidecar keeps
  * bindings in binding order (last = latest), and a session may hold several
- * unrelated PRs, so the newest one that actually carries a base wins.
+ * unrelated PRs, so the newest one that actually carries a base wins. If that
+ * base is published but its PR URL cannot be parsed, stop instead of reviving
+ * an older binding's base.
  */
 function latestPrBaseRef(
   session: DaemonSessionSummary,
@@ -118,11 +154,12 @@ function latestPrBaseRef(
   if (!prs) return undefined;
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
-    if (!isBranchName(pr.baseRefName)) continue;
-    const repo = prRepoKey(pr.url);
-    if (repo === undefined) continue;
-    return { repo, base: pr.baseRefName };
+    if (!isDelivery(pr)) continue;
+    const base = pr.baseRefName?.trim();
+    if (!isBranchName(base)) continue;
+    const repo = prRepoKey(pr);
+    if (repo === undefined) return undefined;
+    return { repo, base };
   }
   return undefined;
 }
@@ -198,24 +235,27 @@ function topologicalOrder(
   return ordered;
 }
 
-/**
- * Derives stacked-session relations from one workspace's session page.
- *
- * Three kinds of evidence produce an edge, strongest first: a PR whose base
- * branch is another session's PR head (same repository), a worktree or branch
- * cut from another session's branch, and an explicit dependency id. All of them
- * are collected — a session may legitimately build on two others — and an edge
- * that would close a cycle is dropped instead of hanging the traversal.
- *
- * Only sessions in a stack of two or more appear in the result.
- */
-export function deriveSessionStacks(
+/** All PR, Git and explicit edges before the sidebar breaks cycles for display. */
+export function collectStackCandidates(
   sessions: readonly DaemonSessionSummary[],
-): Map<string, SessionStackInfo> {
-  const byId = new Map<string, DaemonSessionSummary>();
-  for (const session of sessions) byId.set(session.sessionId, session);
+) {
+  // Count all PR owners, but the ID-keyed graph cannot represent a reused ID
+  // that belongs to different workspaces.
+  const byId = new Map<string, DaemonSessionSummary | undefined>();
+  for (const session of sessions) {
+    const id = session.sessionId;
+    if (!byId.has(id)) {
+      byId.set(id, session);
+    } else {
+      const existing = byId.get(id);
+      if (existing && existing.workspaceCwd !== session.workspaceCwd) {
+        byId.set(id, undefined);
+      }
+    }
+  }
 
   // head ref (repo-qualified) and branch name → the sessions owning them.
+  const prOwners = new Map<string, string[]>();
   const headRefOwners = new Map<string, string[]>();
   const branchOwners = new Map<string, string[]>();
   const index = (
@@ -224,8 +264,8 @@ export function deriveSessionStacks(
     sessionId: string,
   ): void => {
     const owners = map.get(key);
-    if (owners) owners.push(sessionId);
-    else map.set(key, [sessionId]);
+    if (!owners) map.set(key, [sessionId]);
+    else if (!owners.includes(sessionId)) owners.push(sessionId);
   };
   for (const session of sessions) {
     const branch = sessionBranchName(session);
@@ -246,21 +286,29 @@ export function deriveSessionStacks(
       );
     }
     for (const pr of session.prs ?? []) {
-      if (pr.source === 'review') continue;
-      if (!isBranchName(pr.headRefName)) continue;
-      const repo = prRepoKey(pr.url);
+      if (!isDelivery(pr)) continue;
+      const head = pr.headRefName?.trim();
+      if (!isBranchName(head)) continue;
+      const repo = prRepoKey(pr);
       if (repo === undefined) continue;
       index(
         headRefOwners,
-        `${repo}\u0000${shortBranchName(pr.headRefName)}`,
+        `${repo}\u0000${shortBranchName(head)}`,
         session.sessionId,
       );
+    }
+  }
+  for (const session of sessions) {
+    for (const pr of session.prs ?? []) {
+      if (!isDelivery(pr)) continue;
+      const key = dependencyKey(session, pr);
+      if (key) index(prOwners, key, session.sessionId);
     }
   }
 
   const candidates = new Map<string, StackEdge>();
   const offer = (edge: StackEdge): void => {
-    if (!byId.has(edge.upstream) || !byId.has(edge.downstream)) return;
+    if (!byId.get(edge.upstream) || !byId.get(edge.downstream)) return;
     const key = `${edge.downstream}\u0000${edge.upstream}`;
     const known = candidates.get(key);
     if (
@@ -293,6 +341,19 @@ export function deriveSessionStacks(
         offer({ upstream, downstream, source: 'worktree-branch' });
       }
     }
+    for (const pr of session.prs ?? []) {
+      if (
+        !isDelivery(pr) ||
+        !Array.isArray(pr.dependsOnPrs) ||
+        pr.dependsOnPrs.length !== 1 ||
+        !dependencyKey(session, pr)
+      )
+        continue;
+      const key = dependencyKey(session, pr.dependsOnPrs[0]!);
+      const owners = key && prOwners.get(key);
+      if (owners && owners.length === 1)
+        offer({ upstream: owners[0]!, downstream, source: 'explicit' });
+    }
     for (const upstream of explicitUpstreamIds(session)) {
       // A declared dependency is only a stack edge inside one workspace, the
       // same scope `resolveStackUpstream` applies. Without this the pill shows
@@ -302,6 +363,24 @@ export function deriveSessionStacks(
     }
   }
 
+  return { byId, edges: [...candidates.values()] };
+}
+
+/**
+ * Derives stacked-session relations from one workspace's session page.
+ *
+ * Three kinds of evidence produce an edge, strongest first: a PR whose base
+ * branch is another session's PR head (same repository), a worktree or branch
+ * cut from another session's branch, and an explicit dependency id. All of them
+ * are collected — a session may legitimately build on two others — and an edge
+ * that would close a cycle is dropped instead of hanging the traversal.
+ *
+ * Only sessions in a stack of two or more appear in the result.
+ */
+export function deriveSessionStacks(
+  sessions: readonly DaemonSessionSummary[],
+): Map<string, SessionStackInfo> {
+  const { byId, edges } = collectStackCandidates(sessions);
   const upstreamOf = new Map<string, string[]>();
   const downstreamOf = new Map<string, string[]>();
   // Equal-strength edges break ties by session id, not by catalog position:
@@ -309,7 +388,7 @@ export function deriveSessionStacks(
   // the same direction on every page order, and a session with several
   // upstreams must list them in the same order, or the pill's jump target
   // changes as pages load.
-  const orderedEdges = [...candidates.values()].sort(
+  const orderedEdges = edges.sort(
     (a, b) =>
       RELATION_PRIORITY[a.source] - RELATION_PRIORITY[b.source] ||
       (a.downstream < b.downstream
@@ -367,9 +446,13 @@ export function deriveSessionStacks(
     // Restore the page order so the tie-break inside the topological sort is
     // the sidebar's own, not the traversal's.
     const memberSet = new Set(members);
-    const ordered = sessions
-      .filter((s) => memberSet.has(s.sessionId))
-      .map((s) => s.sessionId);
+    const ordered: string[] = [];
+    const orderedIds = new Set<string>();
+    for (const s of sessions) {
+      if (!memberSet.has(s.sessionId) || orderedIds.has(s.sessionId)) continue;
+      orderedIds.add(s.sessionId);
+      ordered.push(s.sessionId);
+    }
     const chain = topologicalOrder(ordered, upstreamOf, downstreamOf);
     const stackMembers = chain.map((id) => byId.get(id)!);
     chain.forEach((id, position) => {
@@ -395,7 +478,11 @@ export function sortSessionStackSiblings(
   siblings: readonly DaemonSessionSummary[],
   stacks: ReadonlyMap<string, SessionStackInfo>,
 ): readonly DaemonSessionSummary[] {
-  const present = new Set(siblings.map((s) => s.sessionId));
+  const present = new Set<string>();
+  for (const sibling of siblings) {
+    if (present.has(sibling.sessionId)) return siblings;
+    present.add(sibling.sessionId);
+  }
   const upstreamOf = new Map<string, readonly string[]>();
   const downstreamOf = new Map<string, string[]>();
   const slots: number[] = [];

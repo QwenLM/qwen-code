@@ -231,7 +231,8 @@ public class ManagedTaskService {
                 view.settledAt(), outputCursor(tenantId, sessionId, task.taskId(), positions),
                 positions.artifactRefs(),
                 actions(task, view, sessionActive),
-                child.sessionId(), child.stopRequested(), child.approvalMode());
+                child.sessionId(), child.stopRequested(), child.approvalMode(),
+                child.targetWorkspaceId(), child.targetSessionId(), child.targetTurnId());
     }
 
     private WebShellTask webShellTask(String tenantId, String sessionId,
@@ -246,7 +247,8 @@ public class ManagedTaskService {
                 outputCursor(tenantId, sessionId, task.taskId(), positions),
                 positions.artifactRefs(),
                 actions(task, view, sessionActive),
-                child.sessionId(), child.stopRequested(), child.approvalMode());
+                child.sessionId(), child.stopRequested(), child.approvalMode(),
+                child.targetWorkspaceId(), child.targetSessionId(), child.targetTurnId());
     }
 
     /** The task's own actions, and none in a Session that is not active:

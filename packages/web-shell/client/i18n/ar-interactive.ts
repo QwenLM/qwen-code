@@ -1065,6 +1065,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تعذّر على الوضع التلقائي تصنيف عدة إجراءات متتالية. راجع هذا الإجراء يدويًا.',
   'approval.autoMode.classifier_unavailable': (vars) =>
     `تعذّر على الوضع التلقائي تصنيف هذا الإجراء${vars?.['detail'] ?? ''}. راجعه يدويًا. نوصي بالتبديل إلى الوضع الافتراضي للمتابعة دون المصنّف.`,
+  'approval.autoMode.plan_classifier_unavailable': (vars) =>
+    `تعذّر على الوضع التلقائي تصنيف هذا الإجراء${vars?.['detail'] ?? ''}. راجعه يدويًا.`,
   'approval.option.allowOnce': 'نعم، السماح مرة واحدة',
   'approval.option.allowOnceAndSwitchToDefault':
     'السماح مرة واحدة والتبديل إلى الوضع الافتراضي',
@@ -3291,11 +3293,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localCommand.prsUnsupported':
     'لا تدعم هذه الخدمة الخلفية عرض قائمة طلبات السحب.',
   'prCommand.usage':
-    'الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+    'الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': 'لا توجد طلبات سحب مرتبطة بهذه الجلسة.',
   'prCommand.boundList': (v) => `طلبات السحب المرتبطة: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `تعذر تحليل طلب السحب #${v?.number ?? ''} عبر gh. مرّر رابط طلب السحب الكامل بدلًا من ذلك.`,
   'prCommand.ghUnavailable':
@@ -3918,6 +3920,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'plan.toggle.off': (v) =>
     `جارٍ التخطيط؛ التنفيذ بوضع ${v?.['mode'] ?? ''} بعد الموافقة. انقر للخروج من التخطيط.`,
   'toolName.exit_plan_mode': 'تأكيد تنفيذ الخطة',
+  'plan.result.started': (v) =>
+    `بدأ التنفيذ في [الجلسة الفرعية ${v?.id}](${v?.href}). لا تزال هذه الجلسة في وضع التخطيط.`,
+  'plan.result.unconfirmed': (v) =>
+    `تعذّر تأكيد بدء الجلسة الفرعية (${v?.reason}). لا تزال هذه الجلسة في وضع التخطيط. تحقّق من وجود جلسة فرعية قيد التشغيل قبل طلب الموافقة مجددًا.`,
   'approval.option.executePlan': (v) =>
     `الموافقة والتنفيذ · ${v?.['mode'] ?? ''}`,
   'approval.option.executeHere': (v) =>
@@ -4837,6 +4843,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channels.editor.section.access': 'التحكم في الوصول',
   'channels.editor.section.access.description':
     'هيّئ وصول الرسائل المباشرة والمجموعات على حدة.',
+  'channels.editor.draftPreview': 'معاينة المسودة',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks':
+    'يتعارض مع المهام المسماة',
   'channels.editor.section.advanced': 'إعدادات متقدمة',
   'channels.editor.section.advanced.description':
     'ضبط نادر التغيير لسلوك الاتصال والتوجيه والجلسات.',
@@ -5295,6 +5304,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `تخزّن هذه القناة مدخل مجموعة ليس كائنًا: ${v?.['repositories'] ?? ''}. ترفض الخدمة الخلفية كل حفظ أثناء وجوده، ولا يحتوي النموذج على صف له. أصلح ذلك المدخل أو أزله في settings.json، ثم أعد تحميل القناة.`,
   'channels.editor.validation.invalidOption':
     'أزل القيم غير الموجودة في القائمة المسموح بها.',
+  'channels.editor.validation.requiresUserScope':
+    'اختر «حسب المستخدم» لعزل المحادثات أو عطّل «المهام المسماة».',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'فعّل «التسليم إلى الجلسات المرتبطة بـ PR» أو أزل قوالب الإجراءات.',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'فعّل "التسليم إلى الجلسات المرتبطة بـ PR" لتطلّب مراقبة نشطة.',
   'channels.editor.validation.repoFilterRequired':
@@ -5476,6 +5489,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channelEvents.emptyDescription':
     'تظهر الأحداث فور استطلاع القناة أو تلقيها رسالة أو نشرها ردًا.',
   'channelEvents.errorTitle': 'تعذر تحميل أحداث القنوات',
+  'channelEvents.channelsErrorTitle': 'تعذر تحميل قائمة القنوات',
   'channelEvents.unavailable':
     'تتطلب أحداث القنوات إدارة القنوات في مساحة العمل هذه.',
   'channelEvents.truncated': 'الأحداث الأقدم غير معروضة.',

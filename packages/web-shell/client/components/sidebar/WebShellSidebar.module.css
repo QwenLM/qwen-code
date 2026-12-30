@@ -783,8 +783,18 @@
   gap: 2px;
 }
 
+.sidebar:not(.mobileOpen):not([data-action-sheet]) {
+  --sidebar-workspace-margin: 6px;
+}
+
+@media (pointer: fine) {
+  .collapsedSessionPopover {
+    --sidebar-workspace-margin: 6px;
+  }
+}
+
 .workspaceSessionBody {
-  margin-bottom: 12px;
+  margin-bottom: var(--sidebar-workspace-margin, 12px);
 }
 
 .workspaceDropBefore {
@@ -1119,6 +1129,14 @@ button.livePendingSession:hover {
   transform: translateY(-50%);
 }
 
+@media not (pointer: coarse) {
+  .sidebar:not(.mobileOpen) .inlineWorkspaceActions {
+    position: static;
+    margin-inline-end: 6px;
+    transform: none;
+  }
+}
+
 .workspaceHeaderAction {
   appearance: none;
   width: 22px;
@@ -1378,6 +1396,32 @@ button.livePendingSession:hover {
   --more-indent: 30px;
 }
 
+.sidebar:not([data-action-sheet])
+  .showAllSessions[data-web-shell-child-preview] {
+  min-height: 24px;
+  font-size: var(--web-shell-text-2xs, 11px);
+}
+
+.sidebar:not([data-action-sheet])
+  .showAllSessions[data-web-shell-child-preview]::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  direction: ltr;
+  margin-inline: 5px;
+  vertical-align: 0.25em;
+  border-inline-end: 1.5px solid;
+  border-block-end: 1.5px solid;
+  transform: rotate(45deg);
+}
+
+.sidebar:not([data-action-sheet])
+  .showAllSessions[data-web-shell-child-preview][aria-expanded='true']::after {
+  vertical-align: 0;
+  transform: rotate(225deg);
+}
+
 :where(.sessionTreeRow:not(.compactTreeRow))
   + .showAllSessions[data-web-shell-child-preview] {
   --more-indent: 44px;
@@ -1398,6 +1442,36 @@ button.livePendingSession:hover {
   border-radius: 8px;
   color: color-mix(in srgb, var(--sidebar-foreground) 78%, transparent);
   cursor: pointer;
+}
+
+.sidebar:not(.mobileOpen):not([data-action-sheet])
+  .sessionRow[role='button']:hover:not(
+    .currentSession,
+    :focus-visible,
+    [data-pressing='true'],
+    .selectionRow
+  ) {
+  background: color-mix(
+    in srgb,
+    var(--sidebar-accent) 50%,
+    var(--sidebar-background)
+  );
+}
+
+@media (pointer: fine) {
+  .collapsedSessionPopover
+    .sessionRow[role='button']:hover:not(
+      .currentSession,
+      :focus-visible,
+      [data-pressing='true'],
+      .selectionRow
+    ) {
+    background: color-mix(
+      in srgb,
+      var(--sidebar-accent) 50%,
+      var(--sidebar-row-surface)
+    );
+  }
 }
 
 .sessionRow[role='status'] {
@@ -1569,9 +1643,16 @@ button.livePendingSession:hover {
   font-size: var(--web-shell-text-xs, 12px);
 }
 
-.compactTreeRow.sessionTreeRow.runningSession {
+.compactTreeRow.sessionTreeRow.runningSession:not(.currentSession) {
   color: var(--sidebar-foreground);
+}
+
+.compactTreeRow.currentSession .sessionText {
   font-weight: 500;
+}
+
+.compactTreeRow:has(.sessionAttention) .sessionText {
+  font-weight: 600;
 }
 
 .compactTreeRow.sessionTreeRow::after,
@@ -1747,6 +1828,7 @@ button.livePendingSession:hover {
 
 .collapsedSessionPopover {
   --session-reorder-bg: var(--popover);
+  --sidebar-row-surface: var(--popover);
   z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
   overscroll-behavior: contain;
   width: min(
@@ -2387,6 +2469,46 @@ button.livePendingSession:hover {
   color: var(--session-question-color);
 }
 
+:where(.sidebar:not(.mobileOpen):not([data-action-sheet])) .sessionAttention {
+  color: color-mix(
+    in srgb,
+    var(--session-approval-color) 70%,
+    var(--sidebar-foreground)
+  );
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 10%, transparent);
+}
+
+:where(.sidebar:not(.mobileOpen):not([data-action-sheet]))
+  .sessionAttentionUserInput {
+  color: color-mix(
+    in srgb,
+    var(--session-question-color) 70%,
+    var(--sidebar-foreground)
+  );
+}
+
+@media (pointer: fine) {
+  :where(.collapsedSessionPopover) .sessionAttention {
+    color: color-mix(
+      in srgb,
+      var(--session-approval-color) 70%,
+      var(--sidebar-foreground)
+    );
+    background: color-mix(in srgb, currentColor 4%, transparent);
+    box-shadow: inset 0 0 0 1px
+      color-mix(in srgb, currentColor 10%, transparent);
+  }
+
+  :where(.collapsedSessionPopover) .sessionAttentionUserInput {
+    color: color-mix(
+      in srgb,
+      var(--session-question-color) 70%,
+      var(--sidebar-foreground)
+    );
+  }
+}
+
 .sessionContinuation {
   min-height: 18px;
   display: inline-flex;
@@ -2473,7 +2595,7 @@ button.livePendingSession:hover {
   color: color-mix(
     in srgb,
     var(--session-approval-color) 72%,
-    var(--muted-foreground)
+    var(--sidebar-foreground)
   );
 }
 
@@ -2481,7 +2603,7 @@ button.livePendingSession:hover {
   color: color-mix(
     in srgb,
     var(--session-question-color) 72%,
-    var(--muted-foreground)
+    var(--sidebar-foreground)
   );
 }
 
@@ -4535,6 +4657,7 @@ button.livePendingSession:hover {
 
 .railLayout .railPrimary:has(+ .railCollapsedHeadroom) {
   min-height: min-content;
+  margin-block-end: 0;
 }
 
 .railLayout .rail:has(> .railCollapsedHeadroom) {
@@ -4564,8 +4687,16 @@ button.livePendingSession:hover {
   flex: 0 0 auto;
   width: 100%;
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
   padding: 2px 0 4px;
+}
+
+.railMoreButton {
+  position: relative;
+  /* Match the rail center: only the footer's end border takes layout space. */
+  margin-inline-start: 1px;
 }
 
 .railBrandButton {
@@ -4638,7 +4769,8 @@ button.livePendingSession:hover {
 
 .railLayout .rail .pluginButton,
 .railLayout .rail .footerButton,
-.railLayout .rail .collapseButton {
+.railLayout .rail .collapseButton,
+.railLayout .railMoreButton {
   flex: 0 0 auto;
   width: 40px;
   height: 40px;
@@ -4668,6 +4800,7 @@ button.livePendingSession:hover {
   margin-top: 0;
 }
 
+.railLayout .railMoreButton:is(:hover, :focus-visible, [aria-current='page']),
 .railLayout
   .rail
   :is(.pluginButton, .footerButton, .collapseButton):is(
@@ -4707,13 +4840,24 @@ button.livePendingSession:hover {
   width: auto;
 }
 
-.collapsed .unifiedFooter {
+.unifiedFooter:not([data-web-shell-unified-footer]) {
+  grid-column: 1;
   width: 56px;
 }
 
-.collapsed .unifiedFooterRow {
+.unifiedFooter:not([data-web-shell-unified-footer]) .unifiedFooterRow {
   padding: 0;
   justify-content: center;
+}
+
+.unifiedFooterRow [data-web-shell-settings-shortcut] {
+  width: 34px;
+  height: 34px;
+}
+
+.unifiedFooterRow [data-web-shell-settings-shortcut][aria-current='page'] {
+  background: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
 }
 
 .unifiedFooterWaterline {
@@ -4765,8 +4909,10 @@ button.livePendingSession:hover {
 
 @media (pointer: coarse) {
   .railBrandButton,
+  .railMoreButton,
   .railOverflowPill,
-  .unifiedPrimaryTrigger {
+  .unifiedPrimaryTrigger,
+  .unifiedFooterRow [data-web-shell-settings-shortcut] {
     min-width: var(--sidebar-touch-target);
     min-height: var(--sidebar-touch-target);
   }
@@ -4878,6 +5024,40 @@ button.livePendingSession:hover {
   .railLayout .homeColumn[hidden] {
     transition: none;
   }
+}
+
+.sidebar.railLayout:not(
+    .mobileOpen,
+    .homePopover,
+    :has(> [data-web-shell-unified-footer])
+  )
+  > .homeColumn {
+  grid-area: 1 / 2 / -1 / 3;
+  padding-bottom: 0;
+}
+
+.homeColumn:has(> .sessionReadings) {
+  overflow-y: auto;
+}
+
+.body:has(+ .sessionReadings) {
+  /* Leave a session below the sticky workspace header and above the end gap. */
+  flex: 1 0 calc(2 * var(--sidebar-touch-target-lg) + 12px);
+  scroll-padding-block-start: var(--sidebar-touch-target-lg);
+}
+
+.sessionReadings {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-inline: -12px;
+}
+
+.sessionReadings:has(> :nth-child(2)) {
+  flex-shrink: 1;
+  min-height: var(--sidebar-touch-target-lg);
+  overflow-y: auto;
 }
 
 .railLayout .homeColumn:has(> .selectionActions) {

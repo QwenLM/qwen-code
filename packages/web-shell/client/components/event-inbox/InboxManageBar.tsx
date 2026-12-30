@@ -23,6 +23,7 @@ const row = 'flex min-w-0 flex-wrap items-center gap-1.5';
 export function InboxManageBar({
   client,
   view,
+  settingsDirty,
   onSettingsUpdated,
   onApplied,
   onConflictRefresh,
@@ -30,6 +31,7 @@ export function InboxManageBar({
 }: {
   client: DaemonClient;
   view: DaemonInboxAgentSettingsView;
+  settingsDirty?: boolean;
   onSettingsUpdated: (view: DaemonInboxAgentSettingsView) => void;
   onApplied: () => void;
   onConflictRefresh: (signal?: AbortSignal) => Promise<void>;
@@ -264,6 +266,16 @@ export function InboxManageBar({
                   {label('repairModelsForPolicy')}
                 </p>
               )}
+              {settingsDirty && (
+                <p
+                  id="inbox-manage-settings-dirty"
+                  role="status"
+                  className="text-[11px] text-muted-foreground"
+                  data-testid="inbox-manage-dirty-blocked"
+                >
+                  {label('manageDraftDirty')}
+                </p>
+              )}
               <div className={`${row} shrink-0 border-t pt-2`}>
                 <Button
                   type="button"
@@ -272,9 +284,11 @@ export function InboxManageBar({
                   aria-describedby={
                     blockedManageOperation
                       ? 'inbox-manage-policy-write-blocked'
-                      : undefined
+                      : settingsDirty
+                        ? 'inbox-manage-settings-dirty'
+                        : undefined
                   }
-                  disabled={busy || blockedManageOperation}
+                  disabled={busy || blockedManageOperation || settingsDirty}
                   onClick={() =>
                     void applyProposal(
                       reply.proposal.id,

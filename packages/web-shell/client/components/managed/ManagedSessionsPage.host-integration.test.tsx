@@ -4,6 +4,8 @@ import { act, useContext, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getManagedClientId } from './managed-session-storage';
+import { sideQueryContext } from './managed-side-query.test-fixtures';
+import { getSlashCommandCompletionResult } from '../../completions/slashCompletion';
 import * as pendingStorage from './managed-pending-storage';
 import { I18nProvider } from '../../i18n';
 import {
@@ -411,6 +413,40 @@ describe('ManagedSessionsPage host integration', () => {
     });
   }
 
+  it('keeps Managed slash suggestions independent of the host hidden commands', async () => {
+    provider = {
+      ...provider,
+      sideQueries: {
+        context: vi.fn().mockResolvedValue(sideQueryContext),
+        list: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
+        create: vi.fn(),
+        get: vi.fn(),
+        stream: vi.fn(),
+        cancel: vi.fn(),
+      },
+    };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        capabilities: {
+          canSend: true,
+          canCancel: false,
+          btw: true,
+          recap: true,
+        },
+      }),
+    );
+    const customization = { hiddenCommands: new Set(['btw']) };
+    await render('s1', 'en', provider, undefined, true, {}, customization);
+    const menu = getSlashCommandCompletionResult(
+      '/',
+      1,
+      mocks.editorProps?.commands ?? [],
+    );
+    expect(menu?.items.map((item) => item.label)).toEqual(
+      expect.arrayContaining(['/btw', '/recap']),
+    );
+  });
+
   it.each([true, false])(
     'renders both host lists in the supplied slots (custom renderers=%s)',
     async (custom) => {
@@ -627,6 +663,52 @@ describe('ManagedSessionsPage host integration', () => {
     } finally {
       readSpy.mockRestore();
     }
+  });
+
+  it('routes each managed group to its sidebar slot without duplicating sessions', async () => {
+    provider.workspaceBinding = {
+      agentId: 'agent',
+      list: vi.fn().mockResolvedValue({ supported: true, data: [] }),
+      get: vi.fn(),
+      createEmpty: vi.fn(),
+    };
+    const detail = summary('s1', {
+      workspace: { workspaceId: 'ws-a', cwdRelative: '.' },
+    });
+    mocks.client.listSessions.mockResolvedValue({ sessions: [detail] });
+    mocks.client.getSession.mockResolvedValue(detail);
+    const nav = document.createElement('aside');
+    const slot = document.createElement('div');
+    document.body.append(slot);
+    const selector = '[data-managed-session-id="s1"]';
+    await render('s1', 'en', provider, nav, true, {
+      sidebarHostFilters: {
+        mixed: true,
+        workspaceFilter: 'all',
+        archivedSearchQuery: '',
+        archivedWorkspaceFilter: 'all',
+        useActionSheet: false,
+        workspaceTargets: new Map([['ws-a', slot]]),
+      },
+    });
+    expect(slot.querySelector(selector)).not.toBeNull();
+    expect(slot.textContent).toContain('Managed');
+    expect(nav.querySelector(selector)).toBeNull();
+    await render('s1', 'en', provider, nav, true, {
+      sidebarHostFilters: {
+        mixed: true,
+        workspaceFilter: 'managed:ws-a',
+        archivedSearchQuery: '',
+        archivedWorkspaceFilter: 'all',
+        useActionSheet: false,
+      },
+    });
+    expect(
+      nav.querySelector('[data-managed-workspace="ws-a"]')?.textContent,
+    ).toContain('Managed');
+    expect(slot.childElementCount).toBe(0);
+    expect(nav.querySelector(selector)).not.toBeNull();
+    slot.remove();
   });
 
   it('keeps managed placeholder copy on the creation screen when host alignment is off', async () => {

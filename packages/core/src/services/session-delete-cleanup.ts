@@ -38,6 +38,11 @@ import {
   removeSessionPromptTimeSidecar,
   sessionPromptTimeSidecarPath,
 } from './session-prompt-time-sidecar.js';
+import {
+  resolveSessionPrLockPath,
+  withSessionPrSidecarLockQueued,
+  withSessionPrSidecarLocks,
+} from './session-pr-service.js';
 import { sessionRecencyPath } from './session-recency.js';
 import {
   removeSessionTelemetrySidecar,
@@ -94,6 +99,7 @@ export function cleanupTransferredSessionFiles(
     const file = path.join(chatsDir, sessionId + suffix);
     if (fs.existsSync(file)) unlinkFileIfPresent(file);
   };
+  // Transfer holds the active PR lock from the empty-bindings check through cleanup.
   unlinkSidecar('.pr.json');
   unlinkSidecar('.goal.json');
   for (const group of SESSION_SIDECAR_GROUPS) {
@@ -125,6 +131,147 @@ export function createSessionDeleteBatchContext(
   };
 }
 
+async function canCreateDirectory(dir: string): Promise<boolean> {
+  for (;;) {
+    try {
+      await fs.promises.access(dir, fs.constants.W_OK);
+      return (await fs.promises.stat(dir)).isDirectory();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        try {
+          // access() follows symlinks; lstat() distinguishes a missing name
+          // from one that exists but cannot resolve (e.g. a dangling symlink).
+          await fs.promises.lstat(dir);
+          return false;
+        } catch (statError) {
+          const reason = (statError as NodeJS.ErrnoException).code;
+          if (reason === 'ENOENT') {
+            const parent = path.dirname(dir);
+            if (parent === dir) return false;
+            dir = parent;
+            continue;
+          }
+          if (
+            reason === 'ENOTDIR' ||
+            reason === 'EACCES' ||
+            reason === 'EROFS' ||
+            reason === 'ELOOP' ||
+            reason === 'ENAMETOOLONG'
+          ) {
+            return false;
+          }
+          throw statError;
+        }
+      }
+      if (
+        code === 'ENOTDIR' ||
+        code === 'EACCES' ||
+        code === 'EROFS' ||
+        code === 'ELOOP' ||
+        code === 'ENAMETOOLONG'
+      ) {
+        return false;
+      }
+      throw error;
+    }
+  }
+}
+
+function isUnusablePrPathError(code: string | undefined): boolean {
+  return (
+    code === 'ENOENT' ||
+    code === 'ENOTDIR' ||
+    code === 'ELOOP' ||
+    code === 'ENAMETOOLONG'
+  );
+}
+
+async function hasExistingPrEntry(file: string): Promise<boolean> {
+  for (const target of [file, `${file}.lock`]) {
+    try {
+      await fs.promises.lstat(target);
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!isUnusablePrPathError(code)) throw error;
+    }
+  }
+  return false;
+}
+
+async function canHostLockPath(file: string): Promise<boolean> {
+  try {
+    const lockTarget = await resolveSessionPrLockPath(file);
+    try {
+      await fs.promises.lstat(`${lockTarget}.lock`);
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return true;
+      if (!isUnusablePrPathError(code)) throw error;
+      return hasExistingPrEntry(file);
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (isUnusablePrPathError(code)) return hasExistingPrEntry(file);
+    throw error;
+  }
+}
+
+async function canHostPr(file: string): Promise<boolean> {
+  const dir = path.dirname(file);
+  try {
+    await fs.promises.access(dir, fs.constants.W_OK);
+    if (!(await fs.promises.stat(dir)).isDirectory()) return false;
+    return canHostLockPath(file);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOTDIR' || code === 'ELOOP' || code === 'ENAMETOOLONG') {
+      return false;
+    }
+    if (code === 'ENOENT') {
+      return (await canCreateDirectory(dir)) && (await canHostLockPath(file));
+    }
+    if (code !== 'EACCES' && code !== 'EROFS') throw error;
+    // An empty, read-only directory cannot accept a writer. Never skip a live lock.
+    // Broken symlinks are not usable bindings or locks; only live entries count.
+    for (const target of [file, `${file}.lock`]) {
+      try {
+        const info = await fs.promises.lstat(target);
+        if (info.isSymbolicLink()) {
+          try {
+            await fs.promises.stat(target);
+          } catch (targetError) {
+            const reason = (targetError as NodeJS.ErrnoException).code;
+            if (
+              reason === 'ENOENT' ||
+              reason === 'ENOTDIR' ||
+              reason === 'ELOOP' ||
+              reason === 'ENAMETOOLONG'
+            ) {
+              continue;
+            }
+            throw targetError;
+          }
+        }
+        return true;
+      } catch (statError) {
+        const reason = (statError as NodeJS.ErrnoException).code;
+        if (
+          reason !== 'ENOENT' &&
+          reason !== 'ENOTDIR' &&
+          reason !== 'ELOOP' &&
+          reason !== 'ENAMETOOLONG'
+        ) {
+          throw statError;
+        }
+      }
+    }
+    return false;
+  }
+}
+
 export interface CleanupRemovedSessionFilesParams {
   sessionId: string;
   chatsDirs: Readonly<Record<'active' | 'archived', string>>;
@@ -136,19 +283,22 @@ export interface CleanupRemovedSessionFilesParams {
   batch?: SessionDeleteBatchContext;
 }
 
-export async function cleanupRemovedSessionFiles({
-  sessionId,
-  chatsDirs,
-  harnessDir,
-  projectDir,
-  runtimeBaseDir,
-  warn,
-  assertOwned,
-  batch,
-}: CleanupRemovedSessionFilesParams): Promise<void> {
-  const snapshotIndex = batch
-    ? (assertOwned?.(), await batch.getSnapshotIndex())
-    : undefined;
+export async function cleanupRemovedSessionFiles(
+  {
+    sessionId,
+    chatsDirs,
+    harnessDir,
+    projectDir,
+    runtimeBaseDir,
+    warn,
+    assertOwned,
+    batch,
+  }: CleanupRemovedSessionFilesParams,
+  deletion?: {
+    commitTranscripts: () => Promise<boolean>;
+    releaseArtifacts: () => Promise<void>;
+  },
+): Promise<void> {
   const states = ['active', 'archived'] as const;
   const unlinkFile = async (p: string) => {
     if (batch) {
@@ -159,7 +309,8 @@ export async function cleanupRemovedSessionFiles({
         if (
           code !== 'ENOENT' &&
           code !== 'ENOTDIR' &&
-          code !== 'ENAMETOOLONG'
+          code !== 'ENAMETOOLONG' &&
+          code !== 'ELOOP'
         ) {
           throw error;
         }
@@ -181,18 +332,73 @@ export async function cleanupRemovedSessionFiles({
     batch
       ? fs.promises.rm(p, { recursive: true, force: true })
       : fs.rmSync(p, { recursive: true, force: true });
-  assertOwned?.();
-  await removeWorktreeSidecarsAndSnapshots(
-    states.map((s) => path.join(chatsDirs[s], `${sessionId}.worktree.json`)),
-    sessionId,
-    warn,
-    snapshotIndex,
-    {
-      ...(batch ? {} : { syncSidecarUnlink: true }),
-      ...(assertOwned ? { assertCleanupOwned: assertOwned } : {}),
-    },
-  );
-  await unlinkBoth((s) => path.join(chatsDirs[s], `${sessionId}.pr.json`));
+  let committed = false;
+  const deferredPrunes: Array<() => Promise<number>> = [];
+  try {
+    if (batch && !deletion) assertOwned?.();
+    const snapshotIndex = batch ? await batch.getSnapshotIndex() : undefined;
+    const prPath = (s: (typeof states)[number]) =>
+      path.join(chatsDirs[s], `${sessionId}.pr.json`);
+    const [active, archived] = states.map(prPath);
+    const [useActive, useArchived] = await Promise.all([
+      canHostPr(active),
+      canHostPr(archived),
+    ]);
+    const commit = async (lockedPaths: string[]) => {
+      assertOwned?.();
+      if (deletion && !(await deletion.commitTranscripts())) return;
+      committed = true;
+      assertOwned?.();
+      await removeWorktreeSidecarsAndSnapshots(
+        states.map((s) =>
+          path.join(chatsDirs[s], `${sessionId}.worktree.json`),
+        ),
+        sessionId,
+        warn,
+        snapshotIndex,
+        {
+          deferPrune: (prune) => deferredPrunes.push(prune),
+          ...(batch ? {} : { syncSidecarUnlink: true }),
+          ...(assertOwned ? { assertCleanupOwned: assertOwned } : {}),
+        },
+      );
+      for (const file of lockedPaths) {
+        assertOwned?.();
+        await unlinkFile(file);
+      }
+    };
+    const commitBoth = () =>
+      withSessionPrSidecarLocks(active, archived, () =>
+        commit([active, archived]),
+      );
+    if (useActive && useArchived) {
+      await commitBoth();
+    } else if (useActive || useArchived) {
+      const only = useActive ? active : archived;
+      const skipped = useActive ? archived : active;
+      let needsBoth = false;
+      await withSessionPrSidecarLockQueued(only, async () => {
+        needsBoth = await canHostPr(skipped);
+        if (!needsBoth) await commit([only]);
+      });
+      // A move may have populated the skipped path while we waited. Release
+      // the single lock first because the skipped path may sort before it.
+      if (needsBoth) await commitBoth();
+    } else {
+      await commit([]);
+    }
+  } catch (error) {
+    // Lost ownership must win over prechecks and retryable lock failures.
+    if (!committed) assertOwned?.();
+    throw error;
+  } finally {
+    try {
+      if (committed) await deletion?.releaseArtifacts();
+    } finally {
+      for (const prune of deferredPrunes) await prune();
+    }
+  }
+  if (!committed) return;
   await unlinkBoth((s) => path.join(chatsDirs[s], `${sessionId}.goal.json`));
   // removeSessionTelemetrySidecar also clears its in-process cache, so it
   // stays on the synchronous helper while batch cleanup uses fs.promises.rm.
@@ -268,8 +474,14 @@ export async function cleanupRemovedSessionFiles({
         ).isDirectory();
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ENAMETOOLONG')
+        if (
+          code !== 'ENOENT' &&
+          code !== 'ENOTDIR' &&
+          code !== 'ENAMETOOLONG' &&
+          code !== 'ELOOP'
+        ) {
           throw error;
+        }
         hasHarnessSessionDir = false;
       }
       assertOwned?.();
@@ -281,8 +493,14 @@ export async function cleanupRemovedSessionFiles({
             ?.isDirectory() ?? false;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ENAMETOOLONG')
+        if (
+          code !== 'ENOENT' &&
+          code !== 'ENOTDIR' &&
+          code !== 'ENAMETOOLONG' &&
+          code !== 'ELOOP'
+        ) {
           throw error;
+        }
         hasHarnessSessionDir = false;
       }
     }
