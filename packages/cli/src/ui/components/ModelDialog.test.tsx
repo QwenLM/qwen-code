@@ -2483,7 +2483,7 @@ describe('<ModelDialog />', () => {
     expect(typeof childOnHighlight).toBe('function');
   });
 
-  it('reports the unchanged model when "escape" closes the primary picker', () => {
+  it('closes the primary picker silently when "escape" is pressed', () => {
     const { props, mockHistoryManager } = renderComponent();
 
     expect(mockedUseKeypress).toHaveBeenCalled();
@@ -2501,16 +2501,10 @@ describe('<ModelDialog />', () => {
       paste: false,
       sequence: '',
     });
-    expect(mockHistoryManager.addItem).toHaveBeenCalledWith(
-      {
-        type: 'info',
-        text: `Kept model as ${DEFAULT_QWEN_MODEL}`,
-      },
-      expect.any(Number),
-    );
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
     expect(props.onClose).toHaveBeenCalledTimes(1);
 
-    // A second Escape byte in the same stdin chunk must not double-report.
+    // A second Escape byte in the same stdin chunk must not double-close.
     keyPressHandler({
       name: 'escape',
       ctrl: false,
@@ -2519,7 +2513,7 @@ describe('<ModelDialog />', () => {
       paste: false,
       sequence: '',
     });
-    expect(mockHistoryManager.addItem).toHaveBeenCalledTimes(1);
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
     expect(props.onClose).toHaveBeenCalledTimes(1);
 
     keyPressHandler({
@@ -2530,13 +2524,13 @@ describe('<ModelDialog />', () => {
       paste: false,
       sequence: '',
     });
-    expect(mockHistoryManager.addItem).toHaveBeenCalledTimes(1);
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('records dismissal feedback for resumed history', () => {
+  it('does not record dismissal noise in resumed history when closed without selection', () => {
     const recordSlashCommand = vi.fn();
-    const { mockHistoryManager } = renderComponent({}, {
+    const { props, mockHistoryManager } = renderComponent({}, {
       getChatRecordingService: vi.fn(() => ({ recordSlashCommand })),
     } as unknown as Partial<Config>);
 
@@ -2550,14 +2544,9 @@ describe('<ModelDialog />', () => {
       sequence: '',
     });
 
-    expect(mockHistoryManager.addItem).toHaveBeenCalledTimes(1);
-    expect(recordSlashCommand).toHaveBeenCalledWith({
-      phase: 'result',
-      rawCommand: '/model',
-      outputHistoryItems: [
-        { type: 'info', text: `Kept model as ${DEFAULT_QWEN_MODEL}` },
-      ],
-    });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
+    expect(recordSlashCommand).not.toHaveBeenCalled();
   });
 
   it('does not close the primary picker on "left"', () => {
@@ -2608,8 +2597,8 @@ describe('<ModelDialog />', () => {
     },
   );
 
-  it('reports the active runtime model when closing the primary picker', () => {
-    const { mockHistoryManager } = renderComponent({}, {
+  it('stays silent when closing the primary picker with an active runtime model', () => {
+    const { props, mockHistoryManager } = renderComponent({}, {
       getModel: vi.fn(() => 'configured-model'),
       getActiveRuntimeModelSnapshot: vi.fn(() => ({
         id: '$runtime|qwen-oauth|runtime-model',
@@ -2628,10 +2617,8 @@ describe('<ModelDialog />', () => {
       sequence: '',
     });
 
-    expect(mockHistoryManager.addItem).toHaveBeenCalledWith(
-      { type: 'info', text: 'Kept model as runtime-model' },
-      expect.any(Number),
-    );
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
   });
 
   it('does not report the unchanged model when a selection is made', async () => {
@@ -2743,8 +2730,10 @@ describe('<ModelDialog />', () => {
     });
 
     expect(props.onClose).toHaveBeenCalledTimes(1);
-    expect(mockHistoryManager.addItem).toHaveBeenCalledWith(
-      { type: 'info', text: 'Kept model as gpt-4' },
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringContaining('Kept model as'),
+      }),
       expect.any(Number),
     );
   });

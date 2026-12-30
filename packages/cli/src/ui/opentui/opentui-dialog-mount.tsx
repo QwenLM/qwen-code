@@ -879,21 +879,6 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
               return;
             }
             modelCloseLatchRef.current = true;
-            // ink ModelDialog.closeWithoutSelection: escaping the primary
-            // picker reports the model that survived. The auxiliary pickers
-            // stay silent there too.
-            if (
-              request.mode === 'primary' &&
-              !modelSelectionCommittedRef.current
-            ) {
-              reportModel(
-                t('Kept model as {{model}}', {
-                  model:
-                    config.getActiveRuntimeModelSnapshot?.()?.modelId ||
-                    config.getModel(),
-                }),
-              );
-            }
             onClose();
           }}
           onSelect={(selectionKey) => {

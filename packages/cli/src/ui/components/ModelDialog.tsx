@@ -852,7 +852,7 @@ export function ModelDialog({
                     : '';
 
   // Escape can arrive twice in one stdin chunk before the parent unmounts
-  // the dialog; latch so the close feedback and onClose fire only once.
+  // the dialog; latch so onClose fires only once.
   const closeLatchRef = useRef(false);
   const selectionInFlightRef = useRef(false);
   const selectionCommittedRef = useRef(false);
@@ -870,29 +870,8 @@ export function ModelDialog({
   const closeWithoutSelection = useCallback(() => {
     if (closeLatchRef.current || selectionInFlightRef.current) return;
     closeLatchRef.current = true;
-    if (!isAuxiliaryModelMode && !selectionCommittedRef.current) {
-      const feedbackItem = {
-        type: 'info' as const,
-        text: t('Kept model as {{model}}', {
-          model: activeRuntimeSnapshot?.modelId ?? preferredModelId,
-        }),
-      };
-      uiState?.historyManager.addItem(feedbackItem, Date.now());
-      config?.getChatRecordingService?.()?.recordSlashCommand({
-        phase: 'result',
-        rawCommand: '/model',
-        outputHistoryItems: [feedbackItem],
-      });
-    }
     onClose();
-  }, [
-    activeRuntimeSnapshot,
-    config,
-    isAuxiliaryModelMode,
-    onClose,
-    preferredModelId,
-    uiState,
-  ]);
+  }, [onClose]);
 
   const hasModels = availableModelEntries.length > 0 || isAdvisorModelMode;
   useKeypress(
