@@ -242,6 +242,14 @@ describe('projectHarnessTranscript dividers and skill metadata', () => {
     ];
 
     const projected = projectHarnessTranscript(entries);
+    expect(projected.records.map((r) => r.uuid)).toEqual([
+      'u-1',
+      'a-1',
+      'runtime-config:3',
+      'u-3',
+      'a-3',
+      'runtime-config:8',
+    ]);
     const modelRecords = projected.records.filter(
       (r) => r.subtype === 'session_model',
     );
@@ -253,6 +261,92 @@ describe('projectHarnessTranscript dividers and skill metadata', () => {
       },
       {
         modelId: 'model-a',
+        previousModelId: 'model-b',
+        reasoningEffort: 'medium',
+      },
+    ]);
+  });
+
+  it('uses per-rewind intervals so a runtime-config between two rewinds stays in effect', () => {
+    const entries: Array<Record<string, unknown>> = [
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-a',
+        reasoningEffort: 'medium',
+        timestamp: Date.parse('2026-04-01T10:00:00.000Z'),
+      },
+      makeUser('u-1', null, 'turn 1', '2026-04-01T10:00:01.000Z'),
+      makeAssistant(
+        'a-1',
+        'u-1',
+        'reply 1',
+        'model-a',
+        '2026-04-01T10:00:02.000Z',
+      ),
+      makeUser('u-2', 'a-1', 'abandoned 1', '2026-04-01T10:00:03.000Z'),
+      makeAssistant(
+        'a-2',
+        'u-2',
+        'abandoned reply 1',
+        'model-a',
+        '2026-04-01T10:00:04.000Z',
+      ),
+      {
+        type: 'active-leaf',
+        sessionId: SESSION_ID,
+        leafUuid: 'a-1',
+        explicit: true,
+        rewound: true,
+        timestamp: Date.parse('2026-04-01T10:00:05.000Z'),
+      },
+      // Model switch written between the first rewind and a second abandoned prompt.
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-b',
+        reasoningEffort: 'medium',
+        timestamp: Date.parse('2026-04-01T10:00:06.000Z'),
+      },
+      makeUser('u-3', 'a-1', 'abandoned 2', '2026-04-01T10:00:07.000Z'),
+      {
+        type: 'active-leaf',
+        sessionId: SESSION_ID,
+        leafUuid: 'a-1',
+        explicit: true,
+        rewound: true,
+        timestamp: Date.parse('2026-04-01T10:00:08.000Z'),
+      },
+      makeUser('u-4', 'a-1', 'kept turn', '2026-04-01T10:00:09.000Z'),
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-c',
+        reasoningEffort: 'medium',
+        timestamp: Date.parse('2026-04-01T10:00:10.000Z'),
+      },
+    ];
+
+    const projected = projectHarnessTranscript(entries);
+    expect(projected.records.map((r) => r.uuid)).toEqual([
+      'u-1',
+      'a-1',
+      'runtime-config:6',
+      'u-4',
+      'runtime-config:10',
+    ]);
+    expect(
+      projected.records
+        .filter((r) => r.subtype === 'session_model')
+        .map((r) => r.systemPayload),
+    ).toEqual([
+      {
+        modelId: 'model-b',
+        previousModelId: 'model-a',
+        reasoningEffort: 'medium',
+      },
+      {
+        modelId: 'model-c',
         previousModelId: 'model-b',
         reasoningEffort: 'medium',
       },
@@ -472,6 +566,15 @@ describe('projectHarnessTranscript dividers and skill metadata', () => {
     ];
 
     const projected = projectHarnessTranscript(entries);
+    expect(projected.records.map((r) => r.uuid)).toEqual([
+      'u-1',
+      'a-1',
+      'runtime-config:4',
+      'runtime-config:5',
+      'u-2',
+      'a-2',
+      'cb-preserved',
+    ]);
     const systemSubtypes = projected.records
       .filter((r) => r.type === 'system')
       .map((r) => ({ subtype: r.subtype, payload: r.systemPayload }));

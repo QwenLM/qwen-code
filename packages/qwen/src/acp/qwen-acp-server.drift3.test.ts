@@ -70,7 +70,7 @@ function makeFakeSessionConfig(
     models?: Model[];
     initialConfigs?: Map<string, ModelConfig>;
     persistReturn?: boolean;
-    projectProviders?: Record<string, unknown>;
+    loadedSettings?: unknown;
     liveMessages?: unknown[];
     skills?: Record<
       string,
@@ -134,14 +134,7 @@ function makeFakeSessionConfig(
           baseUrl: 'https://api.example.com/v1',
         })),
     }),
-    getLoadedSettings: () =>
-      options.projectProviders
-        ? {
-            project: {
-              settings: { providers: options.projectProviders },
-            },
-          }
-        : undefined,
+    getLoadedSettings: () => options.loadedSettings,
     getSkillManager: () => ({
       getSkill: (name: string) => options.skills?.[name],
     }),
@@ -331,8 +324,14 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
       parentCapability: 'secret',
     });
     const session1 = makeFakeSessionConfig({
-      projectProviders: {
-        'provider-a': { baseUrl: 'https://project.example' },
+      loadedSettings: {
+        project: {
+          settings: {
+            providers: {
+              'provider-a': { baseUrl: 'https://project.example' },
+            },
+          },
+        },
       },
     });
     live.add(ID_1);
@@ -352,7 +351,53 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
       [REASONING_SELECTION_PERSISTED_KEY_META_KEY]: 'model.preferences',
     });
 
+    // Local workspace settings (.qwen/settings.local.json) also resolve to 'workspace', while user-only resolves to 'user'.
+    const localSession = makeFakeSessionConfig({
+      loadedSettings: {
+        local: {
+          settings: {
+            providers: { 'provider-a': { baseUrl: 'https://local.example' } },
+          },
+        },
+      },
+    });
+    manager['get'] = () => ({ requireConfig: () => localSession.config });
+    const localSeeded = await server.setSessionConfigOption({
+      sessionId: ID_1,
+      configId: 'reasoning_effort',
+      value: 'high',
+      _meta: { [SEED_REASONING_DEFAULT_META_KEY]: true },
+    });
+    expect(localSeeded._meta).toEqual({
+      [REASONING_SELECTION_PERSISTED_META_KEY]: true,
+      [REASONING_SELECTION_PERSISTED_SCOPE_META_KEY]: 'workspace',
+      [REASONING_SELECTION_PERSISTED_KEY_META_KEY]: 'model.preferences',
+    });
+
+    const userOnlySession = makeFakeSessionConfig({
+      loadedSettings: {
+        user: {
+          settings: {
+            providers: { 'provider-a': { baseUrl: 'https://user.example' } },
+          },
+        },
+      },
+    });
+    manager['get'] = () => ({ requireConfig: () => userOnlySession.config });
+    const userSeeded = await server.setSessionConfigOption({
+      sessionId: ID_1,
+      configId: 'reasoning_effort',
+      value: 'high',
+      _meta: { [SEED_REASONING_DEFAULT_META_KEY]: true },
+    });
+    expect(userSeeded._meta).toEqual({
+      [REASONING_SELECTION_PERSISTED_META_KEY]: true,
+      [REASONING_SELECTION_PERSISTED_SCOPE_META_KEY]: 'user',
+      [REASONING_SELECTION_PERSISTED_KEY_META_KEY]: 'model.preferences',
+    });
+
     // Already set -> seed request does not persist again.
+    manager['get'] = () => ({ requireConfig: () => session1.config });
     const secondSeed = await server.setSessionConfigOption({
       sessionId: ID_1,
       configId: 'reasoning_effort',
@@ -443,16 +488,17 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
     });
   });
 
-  it('returns manual skillActivation metadata on prompt response when Harness activated a slash skill', async () => {
+  it('returns manual skillActivation metadata on prompt response for initial, dedup-elided repeat, and space-scoped slash skills', async () => {
     const { server, live, manager } = setupQwenAcpServer({
       parentCapability: 'secret',
     });
     const session1 = makeFakeSessionConfig({
       skills: {
         probe: { source: 'project' },
+        'My Skills:probe': { source: 'user', context: 'fork' },
       },
     });
-    const messages = [
+    let messages: Array<Record<string, unknown>> = [
       {
         type: 'user',
         uuid: 'prompt-1',
@@ -481,7 +527,8 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
       requireConfig: () => session1.config,
       peekQueryRunner: () => ({ getMessages: () => messages }),
     });
-    vi.spyOn(AcpServer.prototype, 'prompt').mockResolvedValue({
+    const promptSpy = vi.spyOn(AcpServer.prototype, 'prompt');
+    promptSpy.mockResolvedValueOnce({
       stopReason: 'end_turn',
       userMessageId: 'prompt-1',
     });
@@ -495,6 +542,55 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
     expect(response._meta).toEqual({
       skillActivation: { trigger: 'manual', source: 'project' },
       promptId: 'prompt-1',
+    });
+
+    // Repeated inline skill: Harness omits invokedSkill on dedup-elided meta entry.
+    messages = [
+      ...messages,
+      {
+        type: 'user',
+        uuid: 'prompt-2',
+        message: {
+          role: 'user',
+          content:
+            '<command-message>probe</command-message>\n<command-name>/probe</command-name>',
+        },
+      },
+      {
+        type: 'user',
+        uuid: 'meta-2',
+        parentUuid: 'prompt-2',
+        isMeta: true,
+        message: { role: 'user', content: 'Skill body already loaded above.' },
+      },
+    ];
+    promptSpy.mockResolvedValueOnce({
+      stopReason: 'end_turn',
+      userMessageId: 'prompt-2',
+    });
+    const repeatResp = await server.prompt({
+      sessionId: ID_1,
+      messageId: 'prompt-2',
+      prompt: [{ type: 'text', text: '/probe again' }],
+    } as PromptRequest);
+    expect(repeatResp._meta).toEqual({
+      skillActivation: { trigger: 'manual', source: 'project' },
+      promptId: 'prompt-2',
+    });
+
+    // Space-containing directory-scoped forked skill resolves to the qualified name.
+    promptSpy.mockResolvedValueOnce({
+      stopReason: 'end_turn',
+      userMessageId: 'prompt-3',
+    });
+    const scopedResp = await server.prompt({
+      sessionId: ID_1,
+      messageId: 'prompt-3',
+      prompt: [{ type: 'text', text: '/My Skills:probe run' }],
+    } as PromptRequest);
+    expect(scopedResp._meta).toEqual({
+      skillActivation: { trigger: 'manual', source: 'user' },
+      promptId: 'prompt-3',
     });
   });
 
@@ -572,8 +668,8 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
     });
   });
 
-  it('does not overwrite a sibling session local override set while async model lookup is in flight', async () => {
-    const { server, live, manager } = setupQwenAcpServer({
+  it('does not overwrite or broadcast to a sibling session local override set while async model lookup or rebuild is in flight', async () => {
+    const { server, live, manager, sessionUpdate } = setupQwenAcpServer({
       parentCapability: 'secret',
     });
     const session1 = makeFakeSessionConfig();
@@ -635,36 +731,42 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
         ?.currentValue,
     ).toBe('low');
 
-    // Release the delayed sibling sync lookup and confirm it does NOT clobber Session 2's 'low'.
+    // Release the delayed sibling sync lookup and confirm it neither clobbers 'low' nor broadcasts stale config to ID_2.
     releaseSyncLookup();
     await new Promise((r) => setTimeout(r, 20));
     expect(session2.configs.get(MODEL_A)).toEqual({
       reasoning: { effort: 'low' },
     });
+    expect(
+      sessionUpdate.mock.calls.filter(
+        ([n]) => (n as { sessionId?: string }).sessionId === ID_2,
+      ),
+    ).toEqual([]);
   });
 
-  it('drops superseded sibling sync when a newer persisted effort completes first', async () => {
-    const { server, live, manager } = setupQwenAcpServer({
+  it('drops superseded sibling sync and suppresses stale broadcast when a newer persisted effort completes first', async () => {
+    const { server, live, manager, sessionUpdate } = setupQwenAcpServer({
       parentCapability: 'secret',
     });
     const session1 = makeFakeSessionConfig();
     const session2 = makeFakeSessionConfig();
 
-    let releaseFirstSync!: () => void;
-    const firstSyncPaused = new Promise<void>((resolve) => {
+    // Pause during post-write buildSessionModelsData (listModels) on the first sync so we pin the post-await broadcast guard too.
+    let releaseFirstBroadcast!: () => void;
+    const firstBroadcastPaused = new Promise<void>((resolve) => {
       const origPm = session2.config.getModelProviderManager!();
-      let calls = 0;
+      let listCalls = 0;
       const wrappedPm = {
         ...origPm,
-        getModel: async (key: string) => {
-          calls += 1;
-          if (calls === 1) {
+        listModels: async () => {
+          listCalls += 1;
+          if (listCalls === 1) {
             resolve();
             await new Promise<void>((r) => {
-              releaseFirstSync = r;
+              releaseFirstBroadcast = r;
             });
           }
-          return origPm.getModel!(key);
+          return origPm.listModels!();
         },
       };
       (
@@ -684,16 +786,16 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
           : undefined;
     manager['getActiveSessionIds'] = () => [ID_1, ID_2];
 
-    // First persisted save ('high') pauses on sibling lookup.
+    // First persisted save ('high') pauses during sibling buildSessionModelsData.
     await server.setSessionConfigOption({
       sessionId: ID_1,
       configId: 'reasoning_effort',
       value: 'high',
       _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
     });
-    await firstSyncPaused;
+    await firstBroadcastPaused;
 
-    // Newer persisted save ('low') finishes syncing immediately.
+    // Newer persisted save ('low') completes syncing and broadcasts 'low' to ID_2.
     await server.setSessionConfigOption({
       sessionId: ID_1,
       configId: 'reasoning_effort',
@@ -704,13 +806,21 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
     expect(session2.configs.get(MODEL_A)).toEqual({
       reasoning: { effort: 'low' },
     });
+    const siblingUpdatesBefore = sessionUpdate.mock.calls.filter(
+      ([n]) => (n as { sessionId?: string }).sessionId === ID_2,
+    );
+    expect(siblingUpdatesBefore).toHaveLength(1);
 
-    // Releasing the superseded 'high' sync must NOT overwrite 'low'.
-    releaseFirstSync();
+    // Releasing the superseded 'high' sync must NOT broadcast stale 'high' to ID_2.
+    releaseFirstBroadcast();
     await new Promise((r) => setTimeout(r, 20));
     expect(session2.configs.get(MODEL_A)).toEqual({
       reasoning: { effort: 'low' },
     });
+    const siblingUpdatesAfter = sessionUpdate.mock.calls.filter(
+      ([n]) => (n as { sessionId?: string }).sessionId === ID_2,
+    );
+    expect(siblingUpdatesAfter).toHaveLength(1);
   });
 
   it('forwards LOAD_REPLAY_HIDE_INHERITED_META_KEY and pageSize, enforces hide policy on transcript paging, and only closes newly opened sessions on failure', async () => {

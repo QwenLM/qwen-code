@@ -598,6 +598,57 @@ describe('session-data divider and skill metadata projection', () => {
     ).map((e) => e.data._meta?.[META_KEYS.recordId]);
     expect(olderRecordIds).toEqual(['c-u1']);
     expect(older['hasMore']).toBe(false);
+
+    // Anchoring on a hidden inherited record remaps cleanly to the visible prefix (0 visible records before p-a1).
+    const beforeInherited = await handleSessionTranscript(
+      {
+        sessionId: SESSION_ID,
+        beforeRecordId: 'p-a1',
+        limit: 10,
+      },
+      hiddenHost,
+      randomBytes(32),
+    );
+    expect(beforeInherited['events']).toEqual([]);
+    expect(beforeInherited['hasMore']).toBe(false);
+
+    // When a visible record precedes a hidden inherited record, remapping returns that visible prefix only.
+    const mixedMessages: Array<Record<string, unknown>> = [
+      {
+        type: 'user',
+        uuid: 'vis-0',
+        parentUuid: null,
+        sessionId: SESSION_ID,
+        cwd: '/repo',
+        timestamp: '2026-04-01T10:00:00.000Z',
+        message: { role: 'user', content: 'visible before inherited' },
+      },
+      {
+        ...liveMessages[0],
+        parentUuid: 'vis-0',
+      },
+      liveMessages[1]!,
+      liveMessages[2]!,
+    ];
+    const mixedHost = makeInMemoryHost(mixedMessages, {
+      shouldHideInheritedHistory: () => true,
+    });
+    const beforeInheritedWithPrefix = await handleSessionTranscript(
+      {
+        sessionId: SESSION_ID,
+        beforeRecordId: 'p-a1',
+        limit: 10,
+      },
+      mixedHost,
+      randomBytes(32),
+    );
+    const prefixIds = (
+      beforeInheritedWithPrefix['events'] as Array<{
+        data: { _meta?: Record<string, unknown> };
+      }>
+    ).map((e) => e.data._meta?.[META_KEYS.recordId]);
+    expect(prefixIds).toEqual(['vis-0']);
+    expect(beforeInheritedWithPrefix['hasMore']).toBe(false);
   });
 
   it('never opens a trimmed bulk replay page with an orphaned tool_call_update', async () => {
@@ -677,6 +728,43 @@ describe('session-data divider and skill metadata projection', () => {
     ).toEqual([['user_message_chunk', 'u-2']]);
     expect(replay.anchorRecordId).toBe('u-2');
     expect(replay.hasMore).toBe(true);
+
+    // Continuing via handleSessionTranscript when the owning assistant is filtered out (or cut) also never emits a bare tool_call_update.
+    const inheritedOwnerHost = makeInMemoryHost(
+      [
+        {
+          ...liveMessages[0],
+          forkedFrom: {
+            sessionId: '22222222-2222-4222-8222-22222222222b',
+            messageUuid: 'parent-0',
+          },
+        },
+        {
+          ...liveMessages[1],
+          forkedFrom: {
+            sessionId: '22222222-2222-4222-8222-22222222222b',
+            messageUuid: 'parent-1',
+          },
+        },
+        liveMessages[2]!,
+        liveMessages[3]!,
+      ],
+      { shouldHideInheritedHistory: () => true },
+    );
+    const pagedOlder = await handleSessionTranscript(
+      {
+        sessionId: SESSION_ID,
+        beforeRecordId: 'u-2',
+        limit: 10,
+      },
+      inheritedOwnerHost,
+      randomBytes(32),
+    );
+    const pagedUpdates = (
+      pagedOlder['events'] as Array<{ data: { sessionUpdate: string } }>
+    ).map((e) => e.data.sessionUpdate);
+    expect(pagedUpdates[0]).not.toBe('tool_call_update');
+    expect(pagedUpdates).toEqual([]);
   });
 
   it('emits model_change divider when a backward transcript page begins on a session_model record', async () => {

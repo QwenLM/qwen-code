@@ -588,39 +588,45 @@ export function projectHarnessTranscript(
     endExclusive: number,
     allowEmit: boolean,
   ): void => {
-    let lastRewindIdx = -1;
-    // Only skip metadata inside an abandoned rewound branch (from the first
-    // abandoned user/assistant entry through the active-leaf{rewound:true}
-    // marker). Config transitions written before the abandoned prompt remain
-    // in effect after the rewind, and routine active-leaf checkpoints stay in order.
+    // Build one skip interval per active-leaf{rewound:true} marker, starting
+    // at the first abandoned user/assistant entry after the previous marker.
+    // Config transitions written before an abandoned prompt (or between two
+    // rewinds) stay outside any skip interval and remain in effect.
+    const skipIntervals: Array<readonly [number, number]> = [];
+    let regionStart = startExclusive + 1;
     for (let i = startExclusive + 1; i < endExclusive; i++) {
       const candidate = entries[i];
       if (
         candidate?.['type'] === 'active-leaf' &&
         candidate['rewound'] === true
       ) {
-        lastRewindIdx = i;
-      }
-    }
-    let firstAbandonedIdx = -1;
-    if (lastRewindIdx !== -1) {
-      for (let i = startExclusive + 1; i < lastRewindIdx; i++) {
-        const candidate = entries[i];
-        if (
-          candidate &&
-          (candidate['type'] === 'user' || candidate['type'] === 'assistant')
-        ) {
-          firstAbandonedIdx = i;
-          break;
+        let firstAbandoned = -1;
+        for (let j = regionStart; j < i; j++) {
+          const inner = entries[j];
+          if (
+            inner &&
+            (inner['type'] === 'user' || inner['type'] === 'assistant')
+          ) {
+            firstAbandoned = j;
+            break;
+          }
         }
+        if (firstAbandoned !== -1) {
+          skipIntervals.push([firstAbandoned, i]);
+        }
+        regionStart = i + 1;
       }
     }
+    let intervalIdx = 0;
     for (let i = startExclusive + 1; i < endExclusive; i++) {
-      if (
-        firstAbandonedIdx !== -1 &&
-        i >= firstAbandonedIdx &&
-        i <= lastRewindIdx
+      while (
+        intervalIdx < skipIntervals.length &&
+        i > skipIntervals[intervalIdx]![1]
       ) {
+        intervalIdx += 1;
+      }
+      const activeSkip = skipIntervals[intervalIdx];
+      if (activeSkip && i >= activeSkip[0] && i <= activeSkip[1]) {
         continue;
       }
       const candidate = entries[i];

@@ -2521,6 +2521,8 @@ export class QwenAcpServer extends AcpServer {
       this.getLiveSession(sessionId)?.peekQueryRunner?.()?.getMessages() ?? [];
 
     let matchedSkillName: string | undefined;
+    let promptCommandName: string | undefined;
+    let sawPostPromptMetaUser = false;
     let promptIndex = -1;
     if (promptId) {
       for (let i = messages.length - 1; i >= 0; i--) {
@@ -2529,6 +2531,7 @@ export class QwenAcpServer extends AcpServer {
           | undefined;
         if (entry?.['type'] === 'user' && entry['uuid'] === promptId) {
           promptIndex = i;
+          promptCommandName = extractCommandNameFromUserEntry(entry);
           break;
         }
       }
@@ -2542,6 +2545,7 @@ export class QwenAcpServer extends AcpServer {
         if (!entry || entry['type'] !== 'user' || entry['isMeta'] !== true) {
           break;
         }
+        sawPostPromptMetaUser = true;
         const invoked = entry['invokedSkill'] as { name?: unknown } | undefined;
         if (typeof invoked?.name === 'string' && invoked.name.trim()) {
           matchedSkillName = invoked.name.trim();
@@ -2555,20 +2559,33 @@ export class QwenAcpServer extends AcpServer {
       return manualSkillActivation(skill ? mapSkillLevel(skill) : undefined);
     }
 
-    // Forked skills execute via local_command_result without emitting an
-    // isMeta user message carrying `invokedSkill`.
+    if (!skillManager) {
+      return undefined;
+    }
+
+    const candidateName =
+      promptCommandName ??
+      extractSlashSkillCandidate(trimmedPrompt, (name) =>
+        Boolean(skillManager.getSkill?.(name)),
+      );
+    if (!candidateName) {
+      return undefined;
+    }
+    const skill = skillManager.getSkill?.(candidateName);
+    if (!skill) {
+      return undefined;
+    }
+
+    // Repeated inline skills omit `invokedSkill` on the dedup-elided meta user
+    // entry, while forked skills execute via local_command_result without a
+    // meta skill body.
     if (
-      stopReason === 'end_turn' &&
-      !resultText.startsWith('Unknown command:') &&
-      skillManager
+      sawPostPromptMetaUser ||
+      (skill.context === 'fork' &&
+        stopReason === 'end_turn' &&
+        !resultText.startsWith('Unknown command:'))
     ) {
-      const token = trimmedPrompt.slice(1).split(/\s/, 1)[0]?.trim();
-      if (token) {
-        const skill = skillManager.getSkill?.(token);
-        if (skill && skill.context === 'fork') {
-          return manualSkillActivation(mapSkillLevel(skill));
-        }
-      }
+      return manualSkillActivation(mapSkillLevel(skill));
     }
     return undefined;
   }
@@ -3488,4 +3505,63 @@ function truncateUtf8(value: string, maxBytes: number): string {
     used += chBytes;
   }
   return `${result}${TRUNCATION_SUFFIX}`;
+}
+
+const SLASH_COMMAND_NAME_TAG_RE =
+  /<command-name>\s*\/?([^<\r\n]+?)\s*<\/command-name>/;
+
+function extractCommandNameFromUserEntry(
+  entry: Record<string, unknown>,
+): string | undefined {
+  const message = entry['message'] as { content?: unknown } | undefined;
+  const content = message?.content;
+  const texts: string[] = [];
+  if (typeof content === 'string') {
+    texts.push(content);
+  } else if (Array.isArray(content)) {
+    for (const block of content) {
+      if (
+        block &&
+        typeof block === 'object' &&
+        (block as { type?: unknown }).type === 'text' &&
+        typeof (block as { text?: unknown }).text === 'string'
+      ) {
+        texts.push((block as { text: string }).text);
+      }
+    }
+  }
+  for (const text of texts) {
+    const match = SLASH_COMMAND_NAME_TAG_RE.exec(text);
+    const name = match?.[1]?.trim();
+    if (name) return name;
+  }
+  return undefined;
+}
+
+function extractSlashSkillCandidate(
+  text: string,
+  isRegisteredSkill: (name: string) => boolean,
+): string | undefined {
+  const trimmed = text.trimStart();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('/*') ||
+    trimmed.startsWith('//')
+  ) {
+    return undefined;
+  }
+  const qualified =
+    trimmed.includes(':') &&
+    /^\/([^\s/:][^/:\r\n]*(?:\/[^/:\r\n]+)*:[^\s/]+)(?=\s|$)/u.exec(
+      trimmed,
+    )?.[1];
+  if (qualified) {
+    const first = qualified.split(/\s+/, 1)[0] ?? '';
+    return first.includes('/') ||
+      (qualified.includes(' ') && isRegisteredSkill(qualified))
+      ? qualified
+      : first;
+  }
+  const first = trimmed.slice(1).split(/\s+/, 1)[0] ?? '';
+  return first && !first.includes('/') ? first : undefined;
 }

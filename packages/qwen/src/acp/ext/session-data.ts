@@ -2130,6 +2130,10 @@ export async function handleSessionTranscript(
     finalizeDangling,
     precomputedCallIds,
     initialHasConversationContent,
+    ...((nextDirection === 'backward' && slice.start > 0) ||
+    hideInheritedHistory
+      ? { skipOrphanToolResults: true }
+      : {}),
     ...(resolvedCallIds ? { resolvedCallIds } : {}),
   });
 
