@@ -802,6 +802,61 @@ describe('qwen --acp started by an editor', () => {
     });
     expect(restored.models?.currentModelId).toBe('openai-2/fake-model');
   });
+
+  it('uses the default model when a legacy reply id only matches a kernel key', async () => {
+    const sandbox = await newSandbox();
+    const sessionId = await sandbox.seedLegacySession('text');
+    const transcript = path.join(legacyChatsDir(sandbox), `${sessionId}.jsonl`);
+    const history = await fs.readFile(transcript, 'utf8');
+    await fs.writeFile(
+      transcript,
+      history.replaceAll('"fake-model"', '"openai/gpt-4o"'),
+    );
+    const provider = (model: string) => ({
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:1/v1',
+      apiKey: 'test-key',
+      model,
+    });
+    const acp = await startAcp(
+      {
+        settings: {
+          providers: {
+            fake: provider('fake-model'),
+            openai: provider('gpt-4o'),
+          },
+        },
+      },
+      sandbox,
+    );
+
+    await acp.initialize();
+    const restored = await acp.connection.loadSession({
+      sessionId,
+      cwd: sandbox.project,
+      mcpServers: [],
+    });
+    expect(restored.models?.currentModelId).toBe('fake/fake-model');
+  });
+
+  it('does not import a deleted 0.x session again in a new ACP connection', async () => {
+    const sandbox = await newSandbox();
+    const sessionId = await sandbox.seedLegacySession('text');
+    const params = { sessionId, cwd: sandbox.project, mcpServers: [] };
+    const acp = await startAcp({}, sandbox);
+    await acp.initialize();
+    await acp.connection.loadSession(params);
+    await acp.connection.unstable_deleteSession({ sessionId });
+
+    expect(
+      existsSync(path.join(legacyChatsDir(sandbox), `${sessionId}.jsonl`)),
+    ).toBe(true);
+    const next = await startAcp({}, sandbox);
+    await next.initialize();
+    await expect(next.connection.loadSession(params)).rejects.toMatchObject({
+      code: -32002,
+    });
+  });
 });
 
 describe('W1 core conversation seams and ext methods', () => {

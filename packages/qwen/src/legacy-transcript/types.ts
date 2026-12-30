@@ -70,6 +70,7 @@ export interface LegacyChatRecord {
   gitBranch?: string;
   promptId?: string;
   model?: string;
+  sessionModelId?: string;
   contextWindowSize?: number;
   deliveredTurn?: boolean;
   isSidechain?: boolean;

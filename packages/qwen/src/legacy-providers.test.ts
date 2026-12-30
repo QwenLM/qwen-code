@@ -19,7 +19,9 @@ describe('findRecordedModel', () => {
         { id: 'shared', baseUrl: 'http://a/v1', envKey: 'A_KEY' },
         { id: 'implicit', baseUrl: 'http://a/v1', envKey: 'A_KEY' },
         { id: 'vendor/only-a', baseUrl: 'http://a/v1', envKey: 'A_KEY' },
+        { id: 'gpt-4o', baseUrl: 'http://a/v1', envKey: 'A_KEY' },
         { id: 'shared', baseUrl: 'http://b/v1', envKey: 'B_KEY' },
+        { id: 'openai/gpt-4o', baseUrl: 'http://b/v1', envKey: 'B_KEY' },
         { id: 'implicit', envKey: 'DEFAULT_KEY' },
       ],
       anthropic: [{ id: 'claude', baseUrl: 'http://c', envKey: 'C_KEY' }],
@@ -50,6 +52,11 @@ describe('findRecordedModel', () => {
       'a model id with a slash',
       { modelId: 'vendor/only-a', authType: 'openai' },
       'openai/vendor/only-a',
+    ],
+    [
+      'a slash in a reply model id that also looks like a provider/model pair',
+      { modelId: 'openai/gpt-4o' },
+      'openai-2/openai/gpt-4o',
     ],
     [
       'a model picked at runtime',

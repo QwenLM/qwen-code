@@ -381,6 +381,7 @@ export function materializeLegacySessionById(
   ) {
     return { status: alreadyConverted ? 'none' : 'separate-storage' };
   }
+  const importRecordPath = `${dstPath}.legacy-imported`;
   const result = materializeLegacySession({
     sessionId,
     srcPath,
@@ -390,7 +391,22 @@ export function materializeLegacySessionById(
     harnessProjectDir: dirs.harnessProjectDir,
     fallbackCwd: cwd,
     resolveModelId: options.resolveModelId,
+    importRecordPath,
   });
+  if (
+    (result.status === 'migrated' || result.status === 'skipped-exists') &&
+    !fs.existsSync(importRecordPath)
+  ) {
+    try {
+      fs.writeFileSync(importRecordPath, '', { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+      if (
+        !(error instanceof Error && 'code' in error && error.code === 'EEXIST')
+      ) {
+        throw error;
+      }
+    }
+  }
   return result.status === 'migrated'
     ? { status: 'migrated', approvalMode: result.approvalMode }
     : { status: 'none' };

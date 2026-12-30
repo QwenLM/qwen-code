@@ -815,13 +815,19 @@ export function convertLegacySession(
 
   if (parsed.model) {
     const { modelId, authType, baseUrl } = parsed.model;
+    const lookup = options.resolveModelId;
+    const resolved = modelId
+      ? lookup?.({ modelId, authType, baseUrl })
+      : undefined;
+    // An empty model keeps the kernel's default. An absent model falls back
+    // to the last reply, whose 0.x id could name a different kernel provider.
     const model =
-      modelId &&
-      (options.resolveModelId?.({ modelId, authType, baseUrl }) ?? modelId);
+      resolved ??
+      (lookup && modelId?.includes('/') ? '' : modelId || undefined);
     entries.push({
       type: 'runtime-config',
       sessionId: parsed.sessionId,
-      ...(model ? { model } : {}),
+      ...(model === undefined ? {} : { model }),
       ...(parsed.model.contextWindow
         ? { contextWindow: parsed.model.contextWindow }
         : {}),
@@ -959,6 +965,7 @@ export interface MaterializeResult {
     | 'migrated'
     | 'skipped-exists'
     | 'skipped-empty'
+    | 'skipped-imported'
     | 'skipped-managed';
   readonly entryCount: number;
   /** Set for `migrated`. The converted file cannot carry the mode. */
@@ -981,6 +988,7 @@ export function materializeLegacySession(options: {
   readonly harnessProjectDir: string;
   readonly fallbackCwd: string;
   readonly resolveModelId?: ResolveLegacyModelId;
+  readonly importRecordPath?: string;
 }): MaterializeResult {
   if (fs.existsSync(options.dstPath)) {
     if (options.legacySubagentsDir) {
@@ -992,6 +1000,10 @@ export function materializeLegacySession(options: {
       );
     }
     return { status: 'skipped-exists', entryCount: 0 };
+  }
+  // The import record outlives the transcript so ACP can honor a deletion.
+  if (options.importRecordPath && fs.existsSync(options.importRecordPath)) {
+    return { status: 'skipped-imported', entryCount: 0 };
   }
 
   const srcStat = fs.statSync(options.srcPath);

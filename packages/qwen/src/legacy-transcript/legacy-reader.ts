@@ -372,12 +372,20 @@ export function readLegacySession(
         if (typeof enabled === 'boolean') {
           latestWorkflowMode = enabled ? 'coordinator' : 'normal';
         }
-      } else if (rec.executionContext?.modelId || rec.model) {
-        latestModel = {
-          modelId: rec.model ?? rec.executionContext?.modelId,
-          contextWindow: rec.contextWindowSize ?? latestModel?.contextWindow,
-          timestampMs: parseTimestampMs(rec.timestamp, fallbackMs),
-        };
+      } else {
+        const sessionModelId =
+          rec.type === 'assistant' && typeof rec.sessionModelId === 'string'
+            ? rec.sessionModelId.trim()
+            : '';
+        const modelId =
+          sessionModelId || (rec.model ?? rec.executionContext?.modelId);
+        if (modelId) {
+          latestModel = {
+            modelId,
+            contextWindow: rec.contextWindowSize ?? latestModel?.contextWindow,
+            timestampMs: parseTimestampMs(rec.timestamp, fallbackMs),
+          };
+        }
       }
     }
   }

@@ -428,10 +428,25 @@ export function findRecordedModel(
     readonly baseUrl?: string;
   },
 ): string | undefined {
-  const modelId = recorded.modelId.replace(/^(?:\$runtime\|[^|]*\|)+/, '');
-  const selector = recorded.authType
-    ? `${recorded.authType}:${modelId}`
-    : modelId;
+  const modelId = recorded.modelId
+    .replace(/^(?:\$runtime\|[^|]*\|)+/, '')
+    .trim();
+  if (!recorded.authType) {
+    // A reply contains the full 0.x model id, which can itself contain a slash.
+    const candidates = Object.entries(providers).filter(
+      (entry): entry is [string, SettingsRoot] =>
+        isRecord(entry[1]) && providerHasModel(entry[1], modelId),
+    );
+    const endpoint = recorded.baseUrl?.trim();
+    const exact = endpoint
+      ? candidates.find(([, provider]) => provider['baseUrl'] === endpoint)
+      : undefined;
+    const match =
+      exact ?? (candidates.length === 1 ? candidates[0] : undefined);
+    return match && `${match[0]}/${modelId}`;
+  }
+
+  const selector = `${recorded.authType}:${modelId}`;
   const protocol = normalizeProtocol(recorded.authType);
   const modelAt = (endpoint: string) => {
     const matching = routes.filter(
