@@ -1767,31 +1767,6 @@ describe('explicit PR dependency', () => {
     }
   });
 
-  it('keeps PR-derived stack edges inside one workspace', () => {
-    const upstream = session('up', {
-      workspaceCwd: '/w1',
-      prs: [
-        pr(11, {
-          source: 'create',
-          headRefName: 'feat/up',
-          baseRefName: 'main',
-        }),
-      ],
-    });
-    const target = session('down', {
-      workspaceCwd: '/w2',
-      prs: [
-        pr(21, {
-          source: 'create',
-          headRefName: 'feat/down',
-          baseRefName: 'feat/up',
-        }),
-      ],
-    });
-    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
-    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
-  });
-
   it('does not resolve explicit PR dependencies without a known workspace', () => {
     const upstreamPr = pr(11, {
       source: 'create',

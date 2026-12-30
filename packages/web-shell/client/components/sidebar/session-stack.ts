@@ -505,7 +505,7 @@ export function collectStackCandidates(
       if (repo === undefined) continue;
       index(
         headRefOwners,
-        `${session.workspaceCwd ?? ''}\u0000${repo}\u0000${shortBranchName(head)}`,
+        `${repo}\u0000${shortBranchName(head)}`,
         session.sessionId,
       );
     }
@@ -552,7 +552,7 @@ export function collectStackCandidates(
         !TRUNK_BRANCH_NAMES.has(shortBranchName(prBase.base))
       ) {
         for (const upstream of headRefOwners.get(
-          `${session.workspaceCwd ?? ''}\u0000${prBase.repo}\u0000${shortBranchName(prBase.base)}`,
+          `${prBase.repo}\u0000${shortBranchName(prBase.base)}`,
         ) ?? []) {
           offer({ upstream, downstream, source: 'pr-branch' });
         }
