@@ -1371,7 +1371,12 @@ export function createManager(config, dependencies = {}) {
     };
     if (state?.name && (containers.length || networks.length)) {
       const labels = await collectIdentities(containers, networks);
-      if (labels.some((name) => name !== state.name)) {
+      if (
+        labels.some(
+          (name) =>
+            name !== state.name && (state?.repo !== undefined || name !== ''),
+        )
+      ) {
         progress.phase = 'identity';
         throw new Error('Local runner identity mismatch');
       }
