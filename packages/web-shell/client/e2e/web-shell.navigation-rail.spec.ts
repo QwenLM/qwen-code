@@ -64,7 +64,7 @@ test('the Chinese New session row keeps its geometry through collapse @smoke', a
   ).toBe(0);
 });
 
-test('a short rail exposes the remaining pages and Settings through More', async ({
+test('a short rail keeps Settings on the rail and overflow pages in More', async ({
   page,
   baseURL,
 }) => {
@@ -77,7 +77,10 @@ test('a short rail exposes the remaining pages and Settings through More', async
   const items = page.locator('[data-web-shell-rail-overflow-nav] button');
   await expect(items.first()).toBeVisible();
   await expect(overflow).toHaveText(`+${await items.count()}`);
-  await expect(page.locator('[data-web-shell-rail-settings]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-rail-settings]')).toHaveCount(0);
+  await expect(
+    page.locator('[data-web-shell-settings-shortcut]'),
+  ).toBeInViewport();
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-web-shell-sidebar-more]')).toBeHidden();
   await expect(overflow).toBeFocused();

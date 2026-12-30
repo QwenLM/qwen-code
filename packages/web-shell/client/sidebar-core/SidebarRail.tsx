@@ -448,8 +448,8 @@ export function SidebarRail({
   const hasActiveOverflowNav = overflowRailNavEntries.some(
     (entry) => entry.active,
   );
-  const showMenu = hasBaseMoreContent || settingsVisible;
-  const finalMoreVisible = showMenu || overflowRailNavEntries.length > 0;
+  const finalMoreVisible =
+    hasBaseMoreContent || overflowRailNavEntries.length > 0;
   useEffect(() => {
     if (!finalMoreVisible) onMoreOpenChange(false);
   }, [finalMoreVisible, onMoreOpenChange]);
@@ -633,7 +633,7 @@ export function SidebarRail({
         settings={settings}
         moreOpen={moreOpen}
         onMoreOpenChange={onMoreOpenChange}
-        moreContent={showMenu && moreContent}
+        moreContent={hasBaseMoreContent && moreContent}
         overflowNav={
           overflowRailNavEntries.length > 0 && (
             <div

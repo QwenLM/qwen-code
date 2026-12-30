@@ -58,7 +58,7 @@ test('full standalone keeps More and its theme action', async ({
   const menu = page.locator('[data-web-shell-sidebar-more]');
   await expect(
     menu.getByRole('button', { name: 'Settings', exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await menu
     .getByRole('button', { name: 'Switch to light theme', exact: true })
     .click();

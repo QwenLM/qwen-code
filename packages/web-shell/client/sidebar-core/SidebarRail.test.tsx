@@ -120,6 +120,7 @@ describe('SidebarRail', () => {
         expandedFooter: expanded ? {} : undefined,
         settingsVisible: true,
         settingsActive: true,
+        hasBaseMoreContent: true,
         onSettingsClick,
       });
       const footer = host!.querySelector('[data-web-shell-rail-footer]')!;

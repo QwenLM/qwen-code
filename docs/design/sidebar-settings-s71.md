@@ -1,0 +1,11 @@
+# One Settings entry per sidebar
+
+[English](sidebar-settings-s71.md) | [简体中文](sidebar-settings-s71.zh-CN.md)
+
+## Decision
+
+The gear and More currently invoke the same handler. Let the rail own Settings in both widths, including the expanded host dock and the phone navigation sheet. Keep the footer entry in non-rail layouts and respect host overrides and exclusions. No configuration or routing changes.
+
+## Acceptance
+
+Settings alone must not create a More trigger. Keep other menu content, host extras and overflow navigation accessible. Verify a single gear in expanded and collapsed rails, activation by keyboard, Escape focus restoration, the phone entry and the disabled case.

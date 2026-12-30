@@ -271,7 +271,20 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     expect(onMobileClose).toHaveBeenCalledTimes(2);
   });
 
-  it('places Settings at the top of the More popover, supports onOpenSettings override, and opens More when Settings is enabled', () => {
+  it('does not show More for Settings and an unsupported update action', () => {
+    const { container } = mountSidebar({
+      primaryNav: { items: ['newTask'] },
+      footer: { items: ['settings', 'update'] },
+    });
+    expect(
+      container.querySelector('[data-web-shell-settings-shortcut]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-rail-more-trigger]'),
+    ).toBeNull();
+  });
+
+  it('uses the host Settings callback from the gear without an empty More menu', () => {
     const onCustomSettings = vi.fn();
     const onOpenSettings = vi.fn();
     const { container } = mountSidebar({
@@ -292,20 +305,13 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     expect(
       container.querySelectorAll('[data-web-shell-settings-shortcut]'),
     ).toHaveLength(1);
-    const moreTrigger = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-rail-more-trigger]',
-    )!;
-    expect(moreTrigger).not.toBeNull();
-
+    expect(
+      container.querySelector('[data-web-shell-rail-more-trigger]'),
+    ).toBeNull();
     act(() => {
-      moreTrigger.click();
-    });
-    const settingsBtn = document.querySelector<HTMLButtonElement>(
-      '[data-web-shell-sidebar-more] [data-web-shell-rail-settings]',
-    )!;
-    expect(settingsBtn).not.toBeNull();
-    act(() => {
-      settingsBtn.click();
+      container
+        .querySelector<HTMLButtonElement>('[data-web-shell-settings-shortcut]')!
+        .click();
     });
     expect(onCustomSettings).toHaveBeenCalledTimes(1);
     expect(onOpenSettings).not.toHaveBeenCalled();
@@ -527,7 +533,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     expect(expandedMenu.querySelector('[role="separator"]')).toBeNull();
     expect(
       expandedMenu.querySelector('[data-web-shell-rail-settings]'),
-    ).not.toBeNull();
+    ).toBeNull();
     expect(
       expandedMenu.querySelector('[data-testid="slot-more-extra"]'),
     ).not.toBeNull();

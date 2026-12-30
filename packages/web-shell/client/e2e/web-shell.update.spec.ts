@@ -19,7 +19,7 @@ async function expectUpdateInMore(page: Page) {
   await expect(
     rail.locator('[data-web-shell-settings-shortcut]'),
   ).toBeVisible();
-  await expect(more.getByRole('button', settings)).toBeVisible();
+  await expect(more.getByRole('button', settings)).toHaveCount(0);
 }
 
 test('downloads silently, shows an update action in More and restarts in place @smoke', async ({

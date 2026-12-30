@@ -1295,13 +1295,6 @@ export function WebShellSidebar({
     footer !== false &&
     (footerItems.size > 0 || footerCustomItems.length > 0 || hasFooterRender) &&
     Boolean(commandPalette?.languageAction);
-  const hasBaseMoreContent =
-    footer !== false &&
-    ([...footerItems].some(
-      (item) => item !== 'collapse' && item !== 'settings',
-    ) ||
-      footerCustomItems.length > 0 ||
-      showsLanguageControl);
   const showUpdate =
     footerItems.has('update') &&
     !isDesktopShell() &&
@@ -9163,6 +9156,19 @@ export function WebShellSidebar({
   const splitViewEntryVisible =
     projectFeaturesEnabled && canOpenSplitView && footerItems.has('splitView');
   const daemonStatusEntryVisible = !phoneNav && footerItems.has('daemonStatus');
+  const hasBaseMoreContent = Boolean(
+    sessionsOverviewEntryVisible ||
+      workspacesOverviewEntryVisible ||
+      splitViewEntryVisible ||
+      daemonStatusEntryVisible ||
+      footerCustomItems.length ||
+      showUpdate ||
+      (footerItems.has('version') && versionLabel && !settingsVersion) ||
+      footerItems.has('fontScale') ||
+      (!phoneNav && (themeControl || languageControl)) ||
+      ((footerItems.has('localFiles') || footerItems.has('desktopRelay')) &&
+        isPageOriginDaemon(workspace.baseUrl)),
+  );
   const customFooterItems = footerCustomItems.map((item) => ({
     id: item.id,
     label: item.label,
@@ -9210,7 +9216,7 @@ export function WebShellSidebar({
         )
       }
       primaryExtra={!railLayout && footerOptions?.render?.()}
-      settingsVisible={settingsEntryEnabled && !phoneNav}
+      settingsVisible={settingsEntryEnabled && !railLayout}
       settingsActive={activePage === 'settings'}
       moreExtra={moreExtra}
       onSettingsClick={handleSettingsClick}
