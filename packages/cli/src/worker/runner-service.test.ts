@@ -419,23 +419,28 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await assertRunnerDisconnected(config);
   });
 
-  it('rejects runner paths through a lexical .. traversal into a worker root', async () => {
+  it('rejects a state directory inside the worker root by either spelling or symlink target', async () => {
     const workspace = path.join(root, 'workspace');
     const outside = path.join(root, 'outside');
-    await fs.mkdir(workspace, { recursive: true });
-    await fs.mkdir(outside, { recursive: true });
-    await fs.symlink(outside, path.join(workspace, 'link'));
-    expect(() =>
+    await fs.mkdir(workspace);
+    await fs.mkdir(outside);
+    await fs.symlink(outside, path.join(workspace, 'out'));
+    await fs.symlink(workspace, path.join(outside, 'in'));
+    const check = (stateDir: string) =>
       assertRunnerPaths(
         path.join(root, 'worker.json'),
         path.join(root, 'manager.json'),
-        {
-          stateDir: path.join(workspace, 'link', '..', 'state'),
-          logDir: path.join(root, 'log'),
-        },
+        { stateDir, logDir: path.join(root, 'log') },
         [workspace],
-      ),
-    ).toThrow(/outside worker roots/);
+      );
+    expect(() => check(path.join(outside, 'state'))).not.toThrow();
+    for (const stateDir of [
+      path.join(workspace, 'out', 'state'),
+      path.join(outside, 'in', 'state'),
+      `${workspace}/out/../state`,
+    ]) {
+      expect(() => check(stateDir)).toThrow(/outside worker roots/);
+    }
   });
 
   it('refuses a user drop-in that overrides a shared unit while offline', async () => {

@@ -1165,6 +1165,10 @@ test('rejects corrupted slot state without deleting a runner', async (t) => {
   const validName = 'qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
   const cases = [
     {
+      label: 'non-string container name',
+      state: { name: [validName], runnerId: 42, uncertain: false },
+    },
+    {
       label: 'foreign prefix',
       state: {
         name: 'qwen-other-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
@@ -1218,13 +1222,13 @@ test('rejects corrupted slot state without deleting a runner', async (t) => {
   ];
   for (const item of cases) {
     const f = await fixture(t);
-    await writeFile(
-      join(f.config.stateDir, 'slot-1.json'),
-      JSON.stringify(item.state),
-    );
+    const slot = join(f.config.stateDir, 'slot-1.json');
+    await writeFile(slot, JSON.stringify(item.state));
     await assert.rejects(
       createManager(f.config, { command: f.command }).cycle(1),
-      /Invalid slot state/,
+      {
+        message: `Invalid slot state in ${slot}; manual reconciliation required`,
+      },
       item.label,
     );
     assert.ok(
