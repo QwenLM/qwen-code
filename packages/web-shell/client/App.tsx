@@ -17985,14 +17985,15 @@ export function App({
           planMode,
         });
         if (!owner.isCurrent()) return false;
-        setPendingMode(result.mode || (planMode ? 'plan' : modeId));
+        const effectiveMode = result.mode || (planMode ? 'plan' : modeId);
+        setPendingMode(effectiveMode);
         executionModeRef.current = result.planExecutionMode || modeId;
         setPlanExecutionMode(executionModeRef.current);
         if (
           shouldShowAutoApprovalNotice(
             wasAutoMode ? 'auto' : undefined,
-            modeId,
-            planMode,
+            effectiveMode,
+            effectiveMode === 'plan',
           )
         ) {
           store.dispatch([

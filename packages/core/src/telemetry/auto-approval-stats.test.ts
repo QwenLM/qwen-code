@@ -5,7 +5,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { AutoApprovalSnapshot } from '../permissions/auto-approval.js';
+import {
+  AutoApprovalReviews,
+  type AutoApprovalSnapshot,
+} from '../permissions/auto-approval.js';
 import {
   aggregateAutoApprovalStats,
   AutoApprovalStatsStore,
@@ -304,5 +307,35 @@ describe('UiTelemetryService AUTO approval stats', () => {
     expect(
       service.getAutoApprovalStatsForSession('session-b').reviewCount,
     ).toBe(0);
+  });
+
+  it('counts circuit-breaker classifier_unavailable fallbacks and forwards AutoApprovalReviews snapshots', () => {
+    const service = new UiTelemetryService();
+    const reviews = new AutoApprovalReviews(
+      () => {},
+      (request, snap) =>
+        service.recordAutoApproval('session-live', request.callId, snap),
+    );
+    const req = {
+      callId: 'call-breaker',
+      name: 'run_shell_command',
+      args: {},
+      isClientInitiated: false,
+      prompt_id: 'p1',
+    };
+    const review = reviews.start(req);
+    review.finish(
+      { via: 'fallback', reason: 'classifier_unavailable' },
+      { kind: 'fallback', reason: 'classifier_unavailable' },
+    );
+
+    expect(
+      service.getAutoApprovalStatsForSession('session-live'),
+    ).toMatchObject({
+      reviewCount: 1,
+      noModelCount: 1,
+      fallbackCount: 1,
+      unavailableCount: 1,
+    });
   });
 });

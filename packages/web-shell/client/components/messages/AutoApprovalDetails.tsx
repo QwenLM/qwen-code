@@ -23,6 +23,18 @@ export function autoApprovalResultKey(
   return `autoApproval.result.${result}`;
 }
 
+export function autoApprovalSourceKey(
+  source: AutoApprovalSnapshot['source'],
+): string {
+  return `autoApproval.source.${source}`;
+}
+
+export function autoApprovalReasonKey(
+  reasonCode: NonNullable<AutoApprovalSnapshot['reasonCode']>,
+): string {
+  return `autoApproval.reason.${reasonCode}`;
+}
+
 export function autoApprovalStageKey(
   stage: AutoApprovalSnapshot['stages'][number]['stage'],
 ): string {
@@ -120,6 +132,16 @@ export function AutoApprovalDetails({
       <div className={styles.autoApprovalResult}>
         {t(autoApprovalResultKey(snapshot.result))}
       </div>
+      <div className={styles.autoApprovalMeta}>
+        <span>{t('autoApproval.sourceLabel')}</span>
+        <span>{t(autoApprovalSourceKey(snapshot.source))}</span>
+      </div>
+      {snapshot.reasonCode && (
+        <div className={styles.autoApprovalMeta}>
+          <span>{t('autoApproval.reasonLabel')}</span>
+          <span>{t(autoApprovalReasonKey(snapshot.reasonCode))}</span>
+        </div>
+      )}
       {snapshot.durationMs !== undefined && (
         <div className={styles.autoApprovalMeta}>
           <span>{t('autoApproval.duration')}</span>

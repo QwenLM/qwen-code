@@ -16,7 +16,9 @@ import {
   AUTO_APPROVAL_REVIEWING_DELAY_MS,
   AutoApprovalBadge,
   AutoApprovalDetails,
+  autoApprovalReasonKey,
   autoApprovalResultKey,
+  autoApprovalSourceKey,
   autoApprovalStageKey,
   autoApprovalStageStatusKey,
   formatAutoApprovalDuration,
@@ -72,9 +74,15 @@ function render(node: ReactNode): HTMLDivElement {
 }
 
 describe('AutoApprovalDetails', () => {
-  it('maps result, stage and stage status to stable translation keys', () => {
+  it('maps result, source, reason, stage and stage status to stable translation keys', () => {
     expect(autoApprovalResultKey('fallback')).toBe(
       'autoApproval.result.fallback',
+    );
+    expect(autoApprovalSourceKey('fast-path:non-shell')).toBe(
+      'autoApproval.source.fast-path:non-shell',
+    );
+    expect(autoApprovalReasonKey('classifier_unavailable')).toBe(
+      'autoApproval.reason.classifier_unavailable',
     );
     expect(autoApprovalStageKey('thinking')).toBe(
       'autoApproval.stage.thinking',
@@ -152,11 +160,13 @@ describe('AutoApprovalDetails', () => {
     expect(container.textContent).toContain('Thinking');
   });
 
-  it('renders terminal details, explicit zero tokens, and omits unknown tokens', () => {
+  it('renders terminal details, source, reason, explicit zero tokens, and omits unknown tokens', () => {
     const container = render(
       <AutoApprovalDetails
         snapshot={snapshot({
+          source: 'fallback',
           result: 'cancelled',
+          reasonCode: 'classifier_unavailable',
           durationMs: 0,
           stages: [
             {
@@ -171,7 +181,9 @@ describe('AutoApprovalDetails', () => {
       />,
     );
     expect(container.textContent).toContain('Cancelled');
-    expect(container.textContent).toContain('Main');
+    expect(container.textContent).toContain('Manual fallback');
+    expect(container.textContent).toContain('Review unavailable');
+    expect(container.textContent).toContain('Main model');
     expect(container.textContent).toContain('0 tokens');
     expect(container.textContent).not.toContain('Output tokens');
     expect(container.textContent).not.toContain('Total tokens');

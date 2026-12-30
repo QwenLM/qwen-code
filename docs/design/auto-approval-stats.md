@@ -86,9 +86,11 @@ The aggregate includes no per-review raw snapshot list and no error or prompt co
 - `docs/design/auto-approval-stats.zh-CN.md`
 - `.qwen/e2e-tests/auto-approval-stats.md`
 
+- `unavailableCount` counts snapshots with an `unavailable` stage or a `classifier_unavailable` / `consecutive_unavailable` reason code (including S4 circuit-breaker skips without a stage).
+- During integration, `CoreToolScheduler` (via `AutoApprovalReviews`) and ACP `Session.runTool` forward published AUTO snapshots to `uiTelemetryService.recordAutoApproval(sessionId, callId, snapshot)`.
+
 ## Constraints and risks
 
-- S5 exposes a correct query API but does not wire existing AUTO publishers to it because that would require out-of-scope permission/scheduler changes. Until a later integration slice calls the recorder, the aggregate remains empty in normal runtime paths.
 - In-memory state is bounded by the number of retained review identities in a live service. This slice does not add unrequested disk compaction or historical backfill.
 - The aggregate deliberately does not claim execution success for an `approved` review; tool execution status is outside the snapshot contract.
 - Unknown token fields can make the aggregate's individual token totals incomparable with ordinary usage totals; this is intentional and documented.

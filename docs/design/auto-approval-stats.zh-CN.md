@@ -86,9 +86,11 @@ S5 有意限定为 core telemetry 聚合 API。本切片不修改 scheduler、cl
 - `docs/design/auto-approval-stats.zh-CN.md`
 - `.qwen/e2e-tests/auto-approval-stats.md`
 
+- `unavailableCount` 同时统计包含 `unavailable` 阶段的快照以及带有 `classifier_unavailable` / `consecutive_unavailable` 原因码的回退（包括 S4 熔断跳过分类器且无阶段的快照）。
+- 集成阶段已将 `CoreToolScheduler`（通过 `AutoApprovalReviews` 回调）与 ACP `Session.runTool` 发布的 AUTO 快照转发到 `uiTelemetryService.recordAutoApproval(sessionId, callId, snapshot)`。
+
 ## 约束与风险
 
-- S5 提供正确的查询 API，但不接入现有 AUTO publisher，因为这需要超出范围的 permission/scheduler 修改。在后续集成切片调用记录器之前，正常运行路径中的聚合会保持为空。
 - 内存状态的大小受长生命周期 service 中保留的 review identity 数量影响。本切片不增加未被请求的磁盘压缩或历史回填。
 - 聚合不会把 `approved` 解释为执行成功；工具执行状态不属于快照契约。
 - unknown token 可能使聚合中的单个 token 总计不能与普通 usage 总计直接比较；这是有意的语义，并已在文档中说明。

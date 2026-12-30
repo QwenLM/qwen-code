@@ -2153,7 +2153,7 @@ export const ToolLine = memo(function ToolLine({
           {!mcpSummary && (
             <span className={styles.lineName}>{displayName}</span>
           )}
-          {tool.autoApproval && (
+          {import.meta.env.MODE !== 'transcript' && tool.autoApproval && (
             <AutoApprovalBadge snapshot={tool.autoApproval} />
           )}
           {isTodo && hasTodoList && (
@@ -2240,9 +2240,10 @@ export const ToolLine = memo(function ToolLine({
             {renderWithSessionLinks(result, transcriptRenderMode)}
           </div>
         )}
-      {tool.autoApproval && expanded && !detailView && (
-        <AutoApprovalDetails snapshot={tool.autoApproval} />
-      )}
+      {import.meta.env.MODE !== 'transcript' &&
+        tool.autoApproval &&
+        expanded &&
+        !detailView && <AutoApprovalDetails snapshot={tool.autoApproval} />}
       {!mcpApp && showExpandedSummaryPanel && (
         <ToolDetails tool={tool} enabled={detailsVisible}>
           {(tool, notes) => {
@@ -2300,7 +2301,8 @@ export const ToolLine = memo(function ToolLine({
             {renderWithSessionLinks(result, transcriptRenderMode)}
           </div>
         )}
-      {tool.autoApproval &&
+      {import.meta.env.MODE !== 'transcript' &&
+        tool.autoApproval &&
         expanded &&
         detailView &&
         (!isWorkflow || detailsVisible) && (

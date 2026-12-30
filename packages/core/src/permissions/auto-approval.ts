@@ -44,7 +44,13 @@ export class AutoApprovalReviews {
     AutoApprovalReview
   >();
 
-  constructor(private readonly notify: () => void) {}
+  constructor(
+    private readonly notify: () => void,
+    private readonly onSnapshot?: (
+      request: ToolCallRequestInfo,
+      snapshot: AutoApprovalSnapshot,
+    ) => void,
+  ) {}
 
   cancel(request: ToolCallRequestInfo) {
     this.reviews.get(request)?.cancel();
@@ -56,7 +62,10 @@ export class AutoApprovalReviews {
 
   start(request: ToolCallRequestInfo) {
     this.cancel(request);
-    const review = new AutoApprovalReview(this.notify);
+    const review = new AutoApprovalReview((snapshot) => {
+      this.onSnapshot?.(request, snapshot);
+      this.notify();
+    });
     this.reviews.set(request, review);
     return review;
   }

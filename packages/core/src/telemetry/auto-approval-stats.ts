@@ -150,7 +150,9 @@ export function aggregateAutoApprovalStats(
       stats.totalDurationMs += snapshot.durationMs;
 
     let incomplete = snapshot.result === 'reviewing';
-    let unavailable = false;
+    let unavailable =
+      snapshot.reasonCode === 'classifier_unavailable' ||
+      snapshot.reasonCode === 'consecutive_unavailable';
     for (const stage of snapshot.stages) {
       stats.classifierStageCounts[stage.stage]++;
       if (stage.status === 'running') incomplete = true;
