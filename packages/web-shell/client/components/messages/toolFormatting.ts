@@ -754,6 +754,7 @@ export function getShellToolSemanticDescription(tool: ACPToolCall): string {
   return getStringArg(tool.args, 'description');
 }
 
+// describeCommand has already matched a literal lowercase sleep command.
 export function getWaitReason(tool: ACPToolCall): string | undefined {
   const description = getShellToolSemanticDescription(tool).replace(
     /\s+/g,

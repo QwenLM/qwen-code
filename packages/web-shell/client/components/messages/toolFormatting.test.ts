@@ -47,6 +47,8 @@ describe('getWaitReason', () => {
     command,
     ' sleep  6 ',
     'Shell: sleep 6 # private',
+    'Shell command: sleep 6 # private',
+    'Bash sleep 6',
     '`sleep 6`',
     'sleep 6 [timeout: 9000ms]',
     'Bash: `sleep 6` [in /tmp] [timeout: 9000ms]',

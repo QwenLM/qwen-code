@@ -93,6 +93,14 @@ test('collapsed live command rows never render terminal output or a line count @
   expect(text).not.toContain('sleep 30');
   expect(text).toContain('Wait briefly');
   await expect(summary).toHaveAccessibleName(/Waiting.*Wait briefly/);
+  const wait = summary.locator('[data-waiting]');
+  const reason = wait.getByText('Wait briefly', { exact: true });
+  await expect(reason).toBeVisible();
+  // The accessible name also passes with a redundant visible prefix.
+  expect((await reason.boundingBox())!.x).toBeCloseTo(
+    (await wait.boundingBox())!.x,
+    0,
+  );
   await expect(
     summary.locator('time'),
     'Elapsed times should reflect the server timestamps after replay',

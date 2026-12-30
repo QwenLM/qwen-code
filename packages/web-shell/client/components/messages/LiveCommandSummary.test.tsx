@@ -327,6 +327,7 @@ it('rounds remaining fractions up, but does not invent a start time', () => {
   expect(button.outerHTML).not.toMatch(/sleep 6|private/);
   expect(button.querySelector('[class*="track"]')).toBeNull();
   expect(button.textContent).toContain('Waiting');
+  expect(button.querySelector('[data-waiting] .sr-only')).toBeNull();
   expect(button.textContent).not.toContain('left');
   expect(button.querySelector('time')).toBeNull();
   expect(vi.getTimerCount()).toBe(0);

@@ -8,7 +8,7 @@ A countdown tells users how long a `sleep` lasts, not why it was requested. `get
 
 ## Decision and limits
 
-After identifying a wait, the caller can use `getWaitReason(tool)` from `toolFormatting.ts` instead of the generic waiting label, with no second description or new data field. Fall back to the generic label on `undefined`.
+After identifying a wait, the caller can use `getWaitReason(tool)` from `toolFormatting.ts` instead of the generic waiting label, with no second description or new data field. Keep the status available to screen readers and show it visually when the reason is `undefined`. For these fixed-duration waits only, use `定时等待` (zh-CN) and `定時等待` (zh-TW) instead of `等待中` to distinguish a timer from an indefinite wait. Other locales keep their existing labels.
 
 Read only the same shell call's `args.description`. Normalize whitespace and compare against the command without its comment before truncation. Reject a full command echo even with a tool prefix, inline backticks, bracketed decorations or a trailing comment. Keep prose that mentions the command, such as “Briefly sleep 30s for DNS propagation” for `sleep 30`. Apply the live label's 120-character truncation and control-character escaping. This check only handles duplicate commands.
 
