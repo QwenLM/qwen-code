@@ -943,6 +943,8 @@ test('parallel cleanups share only in-flight pages and discard a failed scan', a
   const f = await managerFixture(t);
   let scans = 0;
   let deletes = 0;
+  const pageEntered = Promise.withResolvers();
+  const releasePage = Promise.withResolvers();
   const manager = createManager(
     { ...f.config, slots: 2 },
     {
@@ -951,7 +953,8 @@ test('parallel cleanups share only in-flight pages and discard a failed scan', a
         else if (program === 'gh') {
           if (args.at(-1).endsWith('&page=2')) throw new Error('page failed');
           if (++scans === 1) {
-            await new Promise((resolve) => setImmediate(resolve));
+            pageEntered.resolve();
+            await releasePage.promise;
             return 'HTTP/2 200 OK\nLink: <ignored>; rel="next"\n\n{"runners":[{"id":1,"name":"slot1"}],"total_count":1}';
           }
         }
@@ -965,7 +968,12 @@ test('parallel cleanups share only in-flight pages and discard a failed scan', a
       runnerName: `slot${slot}`,
       runnerId: slot,
     });
-  const both = await Promise.allSettled([clean(1), clean(2)]);
+  const first = clean(1);
+  await pageEntered.promise;
+  const second = clean(2);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  releasePage.resolve();
+  const both = await Promise.allSettled([first, second]);
   for (const result of both) assert.match(result.reason.message, /page failed/);
   assert.equal(scans, 1);
   assert.equal(deletes, 0);

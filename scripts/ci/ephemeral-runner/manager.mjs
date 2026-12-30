@@ -1,6 +1,6 @@
 import { hash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, renameSync } from 'node:fs';
 import {
   link,
   lstat,
@@ -13,7 +13,7 @@ import {
   statfs,
   writeFile,
 } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -762,10 +762,11 @@ export function createManager(config, dependencies = {}) {
         quota.resetSynthetic === true ||
         resetAt > quota.resetAt);
     const staleReset =
-      resetAt > 0 &&
+      reset !== undefined &&
+      rawResetAt > 0 &&
       quota.resetAt !== undefined &&
       !replacesReset &&
-      resetAt < quota.resetAt;
+      rawResetAt < quota.resetAt;
     const knownResetAt = replacesReset
       ? resetAt
       : quota.resetSynthetic === true
@@ -1084,6 +1085,64 @@ export function createManager(config, dependencies = {}) {
     }
   }
   const save = (slot, state) => writeState(slotPath(slot), state);
+  const linkSlot = dependencies.linkSlot ?? link;
+  const restoreQuarantinedSlot = async (backup, path) => {
+    try {
+      await link(backup, path);
+    } catch (error) {
+      if (error.code !== 'EEXIST' && error.code !== 'ENOENT') throw error;
+    }
+    await rm(backup, { force: true }).catch(() => {});
+  };
+  const saveSlotIfAbsent = async (slot, state) => {
+    const path = slotPath(slot);
+    const temp = `${path}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temp, JSON.stringify(state), { mode: 0o600 });
+      try {
+        await linkSlot(temp, path);
+        return true;
+      } catch (error) {
+        if (error.code === 'EEXIST') return false;
+        throw error;
+      }
+    } finally {
+      await rm(temp, { force: true }).catch(() => {});
+    }
+  };
+  const writeSlotTemp = dependencies.writeSlotTemp ?? writeFile;
+  const saveSlotOwned = async (slot, state) => {
+    const path = slotPath(slot);
+    const temp = `${path}.${randomUUID()}.tmp`;
+    try {
+      await writeSlotTemp(temp, JSON.stringify(state), { mode: 0o600 });
+      if (lockToken !== null) {
+        let currentLock = null;
+        try {
+          currentLock = readFileSync(lockPath, 'utf8').trim();
+        } catch {}
+        if (lostOwnership || currentLock !== lockToken.trim()) {
+          lostOwnership = true;
+          stopping = true;
+          stopAt = Date.now();
+          throw Object.assign(new Error('Manager lock ownership lost'), {
+            ownershipLost: true,
+          });
+        }
+      }
+      let current;
+      try {
+        current = JSON.parse(readFileSync(path, 'utf8'));
+      } catch (error) {
+        if (error.code === 'ENOENT') throw slotReplacedError();
+        throw error;
+      }
+      if (current?.name !== state.name) throw slotReplacedError();
+      renameSync(temp, path);
+    } finally {
+      await rm(temp, { force: true }).catch(() => {});
+    }
+  };
 
   async function load(slot) {
     try {
@@ -1150,12 +1209,24 @@ export function createManager(config, dependencies = {}) {
     return join(stateDir, `slot-${slot}.${digest}.rejected.json`);
   }
 
+  async function slotHasRejectedMarkers(slot) {
+    return (await readdir(stateDir).catch(() => [])).some(
+      (name) =>
+        name.startsWith(`slot-${slot}.`) && name.endsWith('.rejected.json'),
+    );
+  }
+
   async function markOwnershipLostRejected(slot, state) {
     const path = rejectedMarkerPath(slot, state.name);
     let caught;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        await writeState(path, { name: state.name, rejected: true });
+        await writeState(path, {
+          name: state.name,
+          rejected: true,
+          ...(state.runnerName && { runnerName: state.runnerName }),
+          ...(state.runnerId && { runnerId: state.runnerId }),
+        });
         return;
       } catch (error) {
         caught = error;
@@ -1171,6 +1242,15 @@ export function createManager(config, dependencies = {}) {
     return (await load(slot))?.name;
   }
 
+  function slotReplacedError() {
+    return Object.assign(
+      new Error(
+        'Slot record belongs to another identity; manual reconciliation required',
+      ),
+      { slotReplaced: true },
+    );
+  }
+
   async function discardPreflight(slot, state) {
     let owned;
     try {
@@ -1183,18 +1263,63 @@ export function createManager(config, dependencies = {}) {
       return;
     }
     if (owned !== state.name) return;
+    const path = slotPath(slot);
+    const backup = `${path}.${randomUUID()}.discard`;
+    let moved = false;
     try {
-      await removeEntry(slotPath(slot), { force: true });
-    } catch (error) {
-      log(
-        `slot ${slot}: could not discard preflight record (${error.code ?? 'error'}); marking rejected`,
-      );
+      await rename(path, backup);
+      moved = true;
+      let previous;
       try {
-        await save(slot, { ...state, rejected: true });
-      } catch {
-        knownRejected.set(slot, state.name);
-        log(`slot ${slot}: could not mark preflight record rejected`);
+        previous = JSON.parse(await readFile(backup, 'utf8'));
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        throw slotReplacedError();
       }
+      if (previous?.name !== state.name) {
+        await restoreQuarantinedSlot(backup, path);
+        moved = false;
+        return;
+      }
+      try {
+        await removeEntry(backup, { force: true });
+        moved = false;
+        return;
+      } catch (error) {
+        log(
+          `slot ${slot}: could not discard preflight record (${error.code ?? 'error'}); marking rejected`,
+        );
+        const current = await ownedSlotName(slot).catch(() => null);
+        if (current === undefined) {
+          if (await saveSlotIfAbsent(slot, { ...state, rejected: true })) {
+            await rm(backup, { force: true }).catch(() => {});
+            moved = false;
+          } else {
+            knownRejected.set(slot, state.name);
+          }
+        } else if (current !== state.name) {
+          return;
+        } else {
+          try {
+            await save(slot, { ...state, rejected: true });
+          } catch {
+            knownRejected.set(slot, state.name);
+            log(`slot ${slot}: could not mark preflight record rejected`);
+          }
+        }
+      }
+    } catch (error) {
+      if (error?.slotReplaced) {
+        await restoreQuarantinedSlot(backup, path);
+        moved = false;
+        return;
+      }
+      knownRejected.set(slot, state.name);
+      log(
+        `slot ${slot}: could not discard preflight record (${error.code ?? 'error'}); keeping rejected identity`,
+      );
+    } finally {
+      if (moved) await rm(backup, { force: true }).catch(() => {});
     }
   }
 
@@ -1315,9 +1440,9 @@ export function createManager(config, dependencies = {}) {
     const ids = new Set();
     let expected;
     for (let page = 1; page <= MAX_RUNNER_PAGES; page++) {
+      await assertStillOwner();
       if (page > 1 && stopping && Date.now() >= stopAt)
         throw shutdownInterruptedError();
-      await assertStillOwner();
       const { body, next } = await api([
         `/repos/${config.repo}/actions/runners?per_page=100&page=${page}`,
       ]);
@@ -1389,13 +1514,29 @@ export function createManager(config, dependencies = {}) {
   }
 
   async function cleanup(slot, state, interruptible = false) {
-    const assertNotInterrupted = () => {
+    const expectedSlotName = state?.name;
+    const assertNotInterrupted = async () => {
+      await assertStillOwner();
       if (interruptible && stopping) throw shutdownInterruptedError();
     };
-    assertNotInterrupted();
+    const assertOwnsSlotRecord = async () => {
+      const current = await ownedSlotName(slot);
+      if (
+        current !== expectedSlotName &&
+        !(current === undefined && expectedSlotName !== undefined)
+      ) {
+        log(
+          `slot ${slot}: slot record belongs to another identity; preserving successor resources`,
+        );
+        throw slotReplacedError();
+      }
+    };
+    await assertNotInterrupted();
+    await assertOwnsSlotRecord();
     const containers = await listContainers(slot);
     const networks = await listNetworks(slot);
-    assertNotInterrupted();
+    await assertNotInterrupted();
+    await assertOwnsSlotRecord();
     let orphanLabels = null;
     if ((containers.length || networks.length) && !state?.name) {
       orphanLabels = await collectIdentities(containers, networks);
@@ -1415,6 +1556,38 @@ export function createManager(config, dependencies = {}) {
           `slot ${slot}: ${error.message}; sweeping orphaned resources without a recorded identity`,
         );
         state = null;
+      }
+    }
+    const markerStates = [];
+    if (!state?.name) {
+      for (const entry of await readdir(stateDir).catch(() => [])) {
+        if (
+          !entry.startsWith(`slot-${slot}.`) ||
+          !entry.endsWith('.rejected.json')
+        )
+          continue;
+        try {
+          const marker = JSON.parse(
+            await readFile(join(stateDir, entry), 'utf8'),
+          );
+          if (
+            typeof marker?.name === 'string' &&
+            (typeof marker.runnerName === 'string' ||
+              Number.isSafeInteger(marker.runnerId))
+          ) {
+            markerStates.push({
+              name: marker.name,
+              rejected: true,
+              uncertain: false,
+              ...(typeof marker.runnerName === 'string' && {
+                runnerName: marker.runnerName,
+              }),
+              ...(Number.isSafeInteger(marker.runnerId) && {
+                runnerId: marker.runnerId,
+              }),
+            });
+          }
+        } catch {}
       }
     }
     let orphanSweepBlocked = false;
@@ -1441,7 +1614,7 @@ export function createManager(config, dependencies = {}) {
         // `validRunnerName` in the slot-state validation above (bare legacy
         // display name, or that name plus a `-<8 hex>` suffix); the three
         // copies change together.
-        assertNotInterrupted();
+        await assertNotInterrupted();
         const owned = (await listRunners()).filter(
           (runner) =>
             typeof runner.name === 'string' &&
@@ -1453,13 +1626,14 @@ export function createManager(config, dependencies = {}) {
                 ))),
         );
         for (const runner of owned) {
-          assertNotInterrupted();
+          await assertNotInterrupted();
           if (!Number.isSafeInteger(runner.id) || runner.id < 1)
             throw new Error(
               'Ambiguous runner identity; manual reconciliation required',
             );
           await assertStillOwner();
-          assertNotInterrupted();
+          await assertOwnsSlotRecord();
+          await assertNotInterrupted();
           try {
             await gh([
               '-X',
@@ -1547,9 +1721,10 @@ export function createManager(config, dependencies = {}) {
           throw new Error(
             `Runner ${runner.id} is not reported offline; keeping the recovered resources to retry`,
           );
-        assertNotInterrupted();
+        await assertNotInterrupted();
         await assertStillOwner();
-        assertNotInterrupted();
+        await assertOwnsSlotRecord();
+        await assertNotInterrupted();
         try {
           await gh([
             '-X',
@@ -1641,6 +1816,7 @@ export function createManager(config, dependencies = {}) {
     };
     const removeContainer = async (id) => {
       await assertStillOwner();
+      await assertOwnsSlotRecord();
       try {
         await run('docker', ['rm', '-f', '-v', id]);
       } catch (error) {
@@ -1664,17 +1840,19 @@ export function createManager(config, dependencies = {}) {
     const resourceAnchoredIdentity =
       Boolean(state?.name) && !state.runnerName && !state.runnerId;
     if (resourceAnchoredIdentity) {
+      await assertOwnsSlotRecord();
       for (const id of containers) {
-        assertNotInterrupted();
+        await assertNotInterrupted();
         await captureDiagnostics(id);
       }
-      assertNotInterrupted();
+      await assertNotInterrupted();
       try {
         await reconcileRegistration();
         registrationReconciled = true;
         if (state?.name) knownRejected.set(slot, state.name);
       } catch (error) {
         if (error.ownershipLost) throw error;
+        await assertStillOwner();
         if (interruptible && stopping) throw error;
         // No refusal keeps the CONTAINER. An online match backed by this
         // slot's OWN leftover container would otherwise never clear: the
@@ -1694,11 +1872,13 @@ export function createManager(config, dependencies = {}) {
         // the registration. With this order a failed creation still leaves
         // the containers to bring the next cycle back.
         const quotaRetryAt = error.retryAt ?? error.cause?.retryAt;
+        await assertOwnsSlotRecord();
         try {
           if (!networks.length) {
             await createNetwork(slot, state.name);
           }
           for (const id of containers) {
+            await assertStillOwner();
             if (interruptible && stopping) throw error;
             await removeContainer(id);
           }
@@ -1721,16 +1901,17 @@ export function createManager(config, dependencies = {}) {
       }
     }
     for (const id of containers) {
-      if (!registrationReconciled) assertNotInterrupted();
+      if (!registrationReconciled) await assertNotInterrupted();
       if (!resourceAnchoredIdentity) await captureDiagnostics(id);
-      if (!registrationReconciled) assertNotInterrupted();
+      if (!registrationReconciled) await assertNotInterrupted();
       await removeContainer(id);
     }
     if ((await listContainers(slot)).length)
       throw new Error('Container cleanup failed');
     for (const id of networks) {
-      if (!registrationReconciled) assertNotInterrupted();
+      if (!registrationReconciled) await assertNotInterrupted();
       await assertStillOwner();
+      await assertOwnsSlotRecord();
       await run('docker', ['network', 'rm', id]);
     }
     if ((await listNetworks(slot)).length)
@@ -1739,13 +1920,27 @@ export function createManager(config, dependencies = {}) {
       throw new Error(
         'Orphaned resources carry no unambiguous slot identity; manual reconciliation required',
       );
+    if (!state?.name && markerStates.length) {
+      await assertNotInterrupted();
+      await assertOwnsSlotRecord();
+      for (const markerState of markerStates) {
+        await assertNotInterrupted();
+        await assertOwnsSlotRecord();
+        state = markerState;
+        await reconcileRegistration();
+        registrationReconciled = true;
+        knownRejected.set(slot, state.name);
+      }
+      state = null;
+    }
     if (state?.name && !resourceAnchoredIdentity) {
-      assertNotInterrupted();
+      await assertNotInterrupted();
       await reconcileRegistration();
       registrationReconciled = true;
       knownRejected.set(slot, state.name);
     }
     await assertStillOwner();
+    await assertOwnsSlotRecord();
     await rm(slotPath(slot), { force: true });
     if (state?.name) {
       await rm(rejectedMarkerPath(slot, state.name), { force: true }).catch(
@@ -1754,8 +1949,17 @@ export function createManager(config, dependencies = {}) {
       if (knownRejected.get(slot) === state.name) knownRejected.delete(slot);
     }
     for (const entry of await readdir(stateDir).catch(() => [])) {
-      if (entry.startsWith(`slot-${slot}.`) && entry.endsWith('.rejected.json'))
-        await rm(join(stateDir, entry), { force: true }).catch(() => {});
+      if (
+        !entry.startsWith(`slot-${slot}.`) ||
+        !entry.endsWith('.rejected.json')
+      )
+        continue;
+      if (
+        state?.name &&
+        entry !== basename(rejectedMarkerPath(slot, state.name))
+      )
+        continue;
+      await rm(join(stateDir, entry), { force: true }).catch(() => {});
     }
     log(`slot ${slot}: cleaned`);
   }
@@ -1767,7 +1971,8 @@ export function createManager(config, dependencies = {}) {
     if (
       state ||
       (await listContainers(slot)).length ||
-      (await listNetworks(slot)).length
+      (await listNetworks(slot)).length ||
+      (await slotHasRejectedMarkers(slot))
     ) {
       await assertStillOwner();
       await cleanup(slot, state);
@@ -1801,7 +2006,7 @@ export function createManager(config, dependencies = {}) {
       createdAt: new Date().toISOString(),
       uncertain: true,
     };
-    await save(slot, state);
+    if (!(await saveSlotIfAbsent(slot, state))) throw slotReplacedError();
     try {
       await assertStillOwner();
     } finally {
@@ -1852,7 +2057,11 @@ export function createManager(config, dependencies = {}) {
         error.status === 429 ||
         (!error.status && rateLimited);
       if (ownershipError) {
-        if (discard || rejected4xx || rateLimited)
+        let stillOwned = false;
+        try {
+          stillOwned = (await ownedSlotName(slot)) === state.name;
+        } catch {}
+        if (!stillOwned || discard || rejected4xx || rateLimited)
           await markOwnershipLostRejected(slot, state);
         throw ownershipError;
       }
@@ -1861,12 +2070,19 @@ export function createManager(config, dependencies = {}) {
       } else if (rejected4xx || rateLimited) {
         state.rejected = true;
         let rejectedSaved = false;
+        let slotStillOwned = false;
         try {
           if ((await ownedSlotName(slot)) === state.name) {
-            await save(slot, state);
+            slotStillOwned = true;
+            await saveSlotOwned(slot, state);
             rejectedSaved = true;
           }
         } catch (caught) {
+          if (caught?.ownershipLost) {
+            await markOwnershipLostRejected(slot, state);
+            throw caught;
+          }
+          if (caught?.slotReplaced) slotStillOwned = false;
           knownRejected.set(slot, state.name);
           log(
             `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
@@ -1880,11 +2096,21 @@ export function createManager(config, dependencies = {}) {
               if (!rejectedSaved) await markOwnershipLostRejected(slot, state);
               throw cleanupError;
             }
+            if (cleanupError?.slotReplaced) {
+              if (rateLimited) await markOwnershipLostRejected(slot, state);
+              throw error;
+            }
             if (!rejectedSaved) {
               try {
                 if ((await ownedSlotName(slot)) === state.name)
-                  await save(slot, state);
+                  await saveSlotOwned(slot, state);
               } catch (caught) {
+                if (caught?.ownershipLost) {
+                  await markOwnershipLostRejected(slot, state);
+                  throw caught;
+                }
+                if (caught?.slotReplaced)
+                  await markOwnershipLostRejected(slot, state);
                 knownRejected.set(slot, state.name);
                 log(
                   `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
@@ -1906,12 +2132,51 @@ export function createManager(config, dependencies = {}) {
             if (cleanupError.quotaPaused) failure.quotaPaused = true;
             throw failure;
           }
+        } else if (!rejectedSaved && !slotStillOwned) {
+          await markOwnershipLostRejected(slot, state);
         }
       } else {
-        await cleanup(slot, state);
+        try {
+          await cleanup(slot, state);
+        } catch (cleanupError) {
+          if (cleanupError?.slotReplaced) {
+            await markOwnershipLostRejected(slot, state);
+            throw error;
+          }
+          throw cleanupError;
+        }
       }
       throw error;
     }
+    let createdNetworkId;
+    let createdContainerId;
+    let rolledBack = false;
+    const rollbackProvisioning = async () => {
+      if (rolledBack) return;
+      rolledBack = true;
+      if (createdContainerId)
+        await run('docker', ['rm', '-f', '-v', createdContainerId]).catch(
+          () => {},
+        );
+      if (createdNetworkId)
+        await run('docker', ['network', 'rm', createdNetworkId]).catch(
+          () => {},
+        );
+      if (Number.isSafeInteger(result?.runner?.id) && result.runner.id > 0) {
+        state.runnerId = result.runner.id;
+        state.uncertain = false;
+        try {
+          await gh([
+            '-X',
+            'DELETE',
+            `/repos/${config.repo}/actions/runners/${result.runner.id}`,
+          ]);
+        } catch {
+          state.rejected = true;
+          await markOwnershipLostRejected(slot, state);
+        }
+      }
+    };
     try {
       await assertStillOwner();
       if (
@@ -1920,17 +2185,21 @@ export function createManager(config, dependencies = {}) {
         result.runner.id < 1
       )
         throw new Error('Invalid JIT runner identity');
+      if ((await ownedSlotName(slot)) !== state.name) throw slotReplacedError();
       state.runnerId = result.runner.id;
       state.uncertain = false;
-      await save(slot, state);
+      await saveSlotOwned(slot, state);
       if (!result.encoded_jit_config)
         throw new Error('GitHub returned no JIT configuration');
       const networkId = await createNetwork(slot, state.name);
       if (!networkId) throw new Error('Docker returned no network ID');
+      createdNetworkId = networkId;
+      if ((await ownedSlotName(slot)) !== state.name) throw slotReplacedError();
       await assertStillOwner();
       state.networkId = networkId;
-      await save(slot, state);
+      await saveSlotOwned(slot, state);
       await assertStillOwner();
+      if ((await ownedSlotName(slot)) !== state.name) throw slotReplacedError();
       const env = {
         ...process.env,
         RUNNER_JIT_CONFIG: result.encoded_jit_config,
@@ -1977,12 +2246,14 @@ export function createManager(config, dependencies = {}) {
           throw error;
         })
       ).trim();
-      await assertStillOwner();
       if (!id) throw new Error('Docker returned no container ID');
       if (remoteSsh && !DOCKER_CONTAINER_ID.test(id))
         throw new Error('Invalid container ID from remote Docker');
+      createdContainerId = id;
+      await assertStillOwner();
+      if ((await ownedSlotName(slot)) !== state.name) throw slotReplacedError();
       state.containerId = id;
-      await save(slot, state);
+      await saveSlotOwned(slot, state);
       if (hard) {
         const applied = await run('docker', [
           'inspect',
@@ -1996,8 +2267,11 @@ export function createManager(config, dependencies = {}) {
         }
       }
       await assertStillOwner();
+      if ((await ownedSlotName(slot)) !== state.name) throw slotReplacedError();
       if (!stopping) {
         await run('docker', ['start', id]);
+        if ((await ownedSlotName(slot)) !== state.name)
+          throw slotReplacedError();
         log(
           `slot ${slot}: started runner ${state.runnerName}, id ${state.runnerId}, container ${id}`,
         );
@@ -2268,13 +2542,26 @@ export function createManager(config, dependencies = {}) {
           );
         }
       }
+    } catch (error) {
+      if (error?.slotReplaced) {
+        await rollbackProvisioning();
+      } else if (error?.ownershipLost) {
+        const current = await ownedSlotName(slot).catch(() => null);
+        if (current !== state.name) await rollbackProvisioning();
+      }
+      throw error;
     } finally {
       // A displaced manager must not clean up: the new owner takes over the
       // slot, so removing containers, networks or the registration here would
       // race the owner. Normal shutdown and error paths still clean up.
       if (!lostOwnership) {
         await assertStillOwner();
-        await cleanup(slot, state);
+        try {
+          await cleanup(slot, state);
+        } catch (cleanupError) {
+          if (cleanupError?.slotReplaced) await rollbackProvisioning();
+          throw cleanupError;
+        }
       }
     }
     return { earlyExit };
@@ -2536,6 +2823,22 @@ export function createManager(config, dependencies = {}) {
           if (cleanupOnly) {
             await assertStillOwner();
             await cleanup(slot, await load(slot), true);
+            for (;;) {
+              const markers = (await readdir(stateDir).catch(() => [])).filter(
+                (name) =>
+                  name.startsWith(`slot-${slot}.`) &&
+                  name.endsWith('.rejected.json'),
+              );
+              if (!markers.length) break;
+              const before = markers.length;
+              await cleanup(slot, null, true);
+              const after = (await readdir(stateDir).catch(() => [])).filter(
+                (name) =>
+                  name.startsWith(`slot-${slot}.`) &&
+                  name.endsWith('.rejected.json'),
+              ).length;
+              if (after >= before) break;
+            }
             return;
           }
           let failures = 0;

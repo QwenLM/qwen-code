@@ -522,8 +522,8 @@ test('runner list is detached at write-operation boundaries', async (t) => {
       runnerId: slot,
     });
   const until = async (predicate) => {
-    for (let i = 0; i < 200 && !predicate(); i++)
-      await new Promise((resolve) => setImmediate(resolve));
+    for (let i = 0; i < 500 && !predicate(); i++)
+      await new Promise((resolve) => setTimeout(resolve, 1));
     assert.ok(predicate());
   };
   const first = clean(1);
@@ -545,14 +545,10 @@ test('runner list is detached at write-operation boundaries', async (t) => {
 
 test('failed rejected marker save still cleans and preserves the JIT error', async (t) => {
   const f = await managerFixture(t);
-  let renames = 0;
   const manager = createManager(f.config, {
     ...f,
-    async rename(from, to) {
-      renames++;
-      if (renames === 2)
-        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
-      return rename(from, to);
+    writeSlotTemp() {
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
     },
     async command(program, args, options) {
       if (
@@ -582,11 +578,11 @@ test('rejected JIT double save failure recovers in the same manager', async (t) 
   let jit = 0;
   const manager = createManager(f.config, {
     ...f,
-    async rename(from, to) {
+    writeSlotTemp(from, to, options) {
       renames++;
-      if (renames === 2 || renames === 3)
+      if (renames <= 2)
         throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
-      return rename(from, to);
+      return writeFile(from, to, options);
     },
     async command(program, args, options) {
       if (
@@ -621,15 +617,11 @@ test('ownership loss with double save failure shares rejected preflight memory',
   const lock = join(f.config.stateDir, 'manager.lock');
   const slot = join(f.config.stateDir, 'slot-1.json');
   const knownRejected = new Map();
-  let renames = 0;
   const manager = createManager(f.config, {
     ...f,
     knownRejected,
-    async rename(from, to) {
-      renames++;
-      if (renames === 2 || renames === 3)
-        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
-      return rename(from, to);
+    async rename() {
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
     },
     async command(program, args, options) {
       if (

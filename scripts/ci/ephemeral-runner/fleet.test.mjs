@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { link, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -610,8 +610,8 @@ test(
     for (const replaced of [false, true]) {
       const manager = createManager(f.config, {
         ...f,
-        async rename(from, to) {
-          await rename(from, to);
+        async linkSlot(from, to) {
+          await link(from, to);
           await writeFile(lock, '99999999:foreign\n');
           if (replaced) {
             const state = JSON.parse(await readFile(slot, 'utf8'));

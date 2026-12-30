@@ -588,7 +588,11 @@ sweep deletes registrations before removing the resources for the same
 reason: a rejected deletion is still retried on the next cycle while the pile
 remains. A manager that has already lost the pool lock records the rejection
 in a separate identity-scoped marker instead of rewriting shared slot state,
-so a successor's record cannot be overwritten. If filesystem failures prevent
+so a successor's record cannot be overwritten. A slot record replaced without
+lock loss is handled the same way: provisioning and cleanup preserve successor
+resources and roll back only this manager's own runner, container and network;
+rejected or ambiguous JIT failures persist an identity-scoped marker for later
+reconciliation. If filesystem failures prevent
 persisting the rejected marker, or a reconciled registration is deleted but
 the slot record cannot be removed, the manager (shared across fleet manager
 replacements) remembers that identity for its retries; after a restart the

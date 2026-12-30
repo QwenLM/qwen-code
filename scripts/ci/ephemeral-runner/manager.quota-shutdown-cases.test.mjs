@@ -736,15 +736,11 @@ test('rejected cleanup ownership loss writes marker instead of shared state', as
   const f = await managerFixture(t);
   const lock = join(f.config.stateDir, 'manager.lock');
   const slot = join(f.config.stateDir, 'slot-1.json');
-  let renames = 0;
   let jitDone = false;
   const manager = createManager(f.config, {
     ...f,
-    async rename(from, to) {
-      renames++;
-      if (renames === 2)
-        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
-      return rename(from, to);
+    writeSlotTemp() {
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
     },
     async command(program, args, options) {
       if (
