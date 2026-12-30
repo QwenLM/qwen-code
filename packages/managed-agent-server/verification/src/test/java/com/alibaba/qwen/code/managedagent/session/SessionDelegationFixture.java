@@ -137,10 +137,10 @@ abstract class SessionDelegationFixture {
 
     void grant(String workspace, String person, String role) {
         jdbc.update("DELETE FROM ma_workspace_access WHERE tenant_id = ? AND workspace_id = ? AND actor_id = ?",
-                tenant, workspace, person.getBytes(StandardCharsets.UTF_8));
+                tenant, workspace, person);
         if (role != null) {
             jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role) VALUES (?, ?, ?,"
-                    + " ?)", tenant, workspace, person.getBytes(StandardCharsets.UTF_8), role);
+                    + " ?)", tenant, workspace, person, role);
         }
     }
 

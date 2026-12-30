@@ -58,7 +58,7 @@ public record SessionCreationCommand(
                 requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
                 sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                 extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported, true, false, null, null);
+                requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported, true, false, null, null, null);
     }
     public SessionCreationCommand(
             String tenantId, String actorId, String idempotencyKey,
@@ -78,7 +78,7 @@ public record SessionCreationCommand(
                 requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
                 sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                 extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                requestedToolProfile, sessionId, null, false, true, false, null, null);
+                requestedToolProfile, sessionId, null, false, true, false, null, null, null);
     }
     public static Builder builder() {
         return new Builder();
@@ -302,8 +302,7 @@ public record SessionCreationCommand(
                     skills, publicChildrenSupported, sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                     extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
                     requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported,
-                    askUserQuestionEnabled, hostModelCatalogSupported, shellEnvironment, hostInstructions,
-                    delegation);
+                    askUserQuestionEnabled, hostModelCatalogSupported, shellEnvironment, hostInstructions, delegation);
         }
     }
 }
