@@ -1319,6 +1319,7 @@ export function transcriptBlocksToDaemonMessages(
         );
         const original = originalBlocks[i];
         if (
+          typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
           original.kind === 'tool' &&
           original.toolCallId !== projectedToolCall.callId
         ) {
@@ -1490,6 +1491,7 @@ export function transcriptBlocksToDaemonMessages(
         if (!permissionToolCall) break;
         const original = originalBlocks[i];
         if (
+          typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
           original.kind === 'permission' &&
           original.toolCallId !== permBlock.toolCallId
         )

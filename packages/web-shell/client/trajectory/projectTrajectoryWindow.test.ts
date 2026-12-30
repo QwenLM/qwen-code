@@ -474,6 +474,25 @@ describe('projectTrajectoryWindow', () => {
       },
     );
 
+    it('rejoins a clipped result when the older page supplies its start', () => {
+      const pages = ['tool_call', 'tool_call_update'].flatMap((kind, i) =>
+        projectTrajectoryWindow([
+          sessionUpdate({
+            sessionUpdate: kind,
+            toolCallId: 'X',
+            title: 'Read',
+            status: i ? 'completed' : 'in_progress',
+            _meta: { qwenTranscript: { sourceRecordIds: [`r${i}`] } },
+          }),
+        ]).flatMap((entry) =>
+          entry.kind === 'block' ? [{ ...entry.block, id: `page-${i}` }] : [],
+        ),
+      );
+      expect(transcriptBlocksToDaemonMessages(pages)).toMatchObject([
+        { tools: [{ status: 'completed', sourceRecordIds: ['r0', 'r1'] }] },
+      ]);
+    });
+
     it('keeps repeated tool call ids in distinct rows linked per occurrence', () => {
       const frames: DaemonEvent[] = [
         text('user_message_chunk', 'first', 'rec-u1'),

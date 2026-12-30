@@ -20,7 +20,10 @@ export function stampReplayTool(
   if (!create && seen.has(event.toolCallId)) return;
   seen.add(event.toolCallId);
   const record = event.sourceRecordIds?.find((id) => id.trim());
-  if (record && !event.segmentId) event.segmentId = `replay-tool:${record}`;
+  if (record && !event.segmentId)
+    event.segmentId = create
+      ? `replay-tool:${record}`
+      : `replay-continuation:${record}`;
 }
 
 interface Occurrence {
@@ -55,7 +58,12 @@ export function distinguishToolCalls(
     if (block.kind !== 'tool' && block.kind !== 'permission') continue;
     const id = block.toolCallId;
     if (!id) continue;
-    const segment = block.kind === 'tool' ? block.segmentId?.trim() : undefined;
+    // An older page may supply the missing start of this same call.
+    const segment =
+      block.kind === 'tool' &&
+      !block.segmentId?.startsWith('replay-continuation:')
+        ? block.segmentId?.trim()
+        : undefined;
     const segmentKey = segment && JSON.stringify([id, segment]);
     const keys =
       block.sourceRecordIds
