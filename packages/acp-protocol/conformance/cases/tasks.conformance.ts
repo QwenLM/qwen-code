@@ -9,6 +9,11 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, vi } from 'vitest';
 import {
+  LOAD_REPLAY_META_KEY,
+  LOAD_REPLAY_MODE_META_KEY,
+} from '../../src/child/meta-keys.js';
+import {
+  PREPARE_SHUTDOWN_EXT_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
   WORKFLOW_ANCESTOR_TRUST_METHOD,
@@ -27,6 +32,7 @@ const { sessionSavedWorkflow, sessionTaskRuntime, sessionTasks } =
 const {
   createCurrentSessionScheduledTask,
   retryVideoDownload,
+  sessionRecoveredShellsDelivered,
   sessionTaskCancel,
   sessionWorkflowTaskAction,
   workspaceSessionWorkflow,
@@ -223,6 +229,53 @@ conformance.daemonToChildRequest(
       await expect(
         cancel(refused),
         JSON.stringify(refused),
+      ).rejects.toMatchObject(INVALID_PARAMS);
+    }
+  },
+);
+
+conformance.daemonToChildRequest(
+  sessionRecoveredShellsDelivered,
+  async ({ daemon, act, take, restart }) => {
+    const sessionId = await daemon.newSession();
+    expect(
+      await daemon.request(sessionRecoveredShellsDelivered, { sessionId }),
+    ).toEqual({ flushed: 0 });
+    await take(sessionId, act('runInBackground', { command: 'sleep 60' }));
+    const taskId = (await tasksOf(daemon, sessionId)).tasks[0]!.id;
+    await daemon.request(PREPARE_SHUTDOWN_EXT_METHOD, {});
+
+    const next = await restart();
+    // The daemon asks for the history in one piece, and takes the id from there.
+    const { _meta } = await next.loadSession(sessionId, {
+      [LOAD_REPLAY_MODE_META_KEY]: 'bulk',
+    });
+    expect(_meta?.[LOAD_REPLAY_META_KEY]).toMatchObject({
+      updates: expect.arrayContaining([
+        expect.objectContaining({
+          _meta: expect.objectContaining({
+            source: 'background_task_completed',
+            backgroundTask: expect.objectContaining({
+              taskId,
+              displayOnly: true,
+            }),
+          }),
+        }),
+      ]),
+    });
+    const delivered = (params: Params) =>
+      next.request(sessionRecoveredShellsDelivered, { sessionId, ...params });
+    expect(await delivered({ taskIds: ['none'] })).toEqual({ flushed: 0 });
+    expect(await delivered({ taskIds: [taskId] })).toEqual({ flushed: 1 });
+    expect(await delivered({ taskIds: [taskId] })).toEqual({ flushed: 0 });
+    for (const invalid of [
+      { sessionId: undefined },
+      { taskIds: taskId },
+      { taskIds: [''] },
+    ]) {
+      await expect(
+        delivered(invalid),
+        JSON.stringify(invalid),
       ).rejects.toMatchObject(INVALID_PARAMS);
     }
   },

@@ -6,6 +6,7 @@
 
 import type { ClientSideConnection } from '@agentclientprotocol/sdk';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
+import { requestChild } from '../channel/request-child.js';
 import type { BridgeEvent } from '../eventBus.js';
 import { withTimeout } from '../utils/with-timeout.js';
 
@@ -121,7 +122,8 @@ async function sendRecoveredShellAck(
 ): Promise<void> {
   try {
     await withTimeout(
-      connection.extMethod(
+      requestChild(
+        connection,
         SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
         {
           sessionId,

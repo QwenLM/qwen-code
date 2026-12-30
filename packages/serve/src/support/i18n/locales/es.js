@@ -25,6 +25,8 @@ export default {
     'El modo automático no pudo clasificar varias acciones consecutivas. Revisa esta acción manualmente.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     'El modo automático no pudo clasificar esta acción{{detail}}. Revísala manualmente. Para continuar sin el clasificador, se recomienda cambiar al modo predeterminado.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'El modo automático no pudo clasificar esta acción{{detail}}. Revísala manualmente.',
   'Media upload failed. No video generation request was sent.':
     'No se pudo subir el archivo multimedia. No se envió ninguna solicitud de generación de vídeo.',
   'Video submission timed out.':

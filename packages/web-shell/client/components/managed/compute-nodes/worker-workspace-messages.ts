@@ -14,6 +14,11 @@ export interface WorkerWorkspaceMessages {
   readonly remoteTargetDescription: string;
   readonly onlineCount: (count: number) => string;
   readonly chooseNodeLabel: string;
+  readonly cpuCount: (count: number) => string;
+  readonly memoryFree: (size: string) => string;
+  readonly rootFree: (size: string) => string;
+  readonly directoryFree: (size: string) => string;
+  readonly lowResources: string;
   readonly noOnlineNodesNotice: string;
   readonly refreshNodes: string;
   readonly refreshingNodes: string;
@@ -59,6 +64,11 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   remoteTargetDescription: 'Bind a folder on a connected remote machine',
   onlineCount: (count) => `${count} online`,
   chooseNodeLabel: 'Select a remote worker node',
+  cpuCount: (n) => `${n} ${n === 1 ? 'CPU' : 'CPUs'}`,
+  memoryFree: (size) => `${size} RAM available`,
+  rootFree: (size) => `Root: ${size} free`,
+  directoryFree: (size) => `Folder: ${size} free`,
+  lowResources: 'Low resources',
   noOnlineNodesNotice:
     'No remote worker nodes are currently online. Reconnect the worker on your remote machine or refresh below.',
   refreshNodes: 'Refresh nodes',
@@ -110,6 +120,11 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   remoteTargetDescription: '绑定已连接远程设备上的目录',
   onlineCount: (count) => `${count} 台在线`,
   chooseNodeLabel: '选择远程 Worker 节点',
+  cpuCount: (n) => `${n} 核`,
+  memoryFree: (size) => `可用内存 ${size}`,
+  rootFree: (size) => `根目录可用 ${size}`,
+  directoryFree: (size) => `当前目录可用 ${size}`,
+  lowResources: '资源紧张',
   noOnlineNodesNotice:
     '当前没有在线的远程 Worker 节点。请在远端设备上重连 Worker，或点击下方刷新。',
   refreshNodes: '刷新节点',
@@ -159,6 +174,11 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   remoteTargetDescription: '繫結已連線遠端裝置上的目錄',
   onlineCount: (count) => `${count} 台線上`,
   chooseNodeLabel: '選擇遠端 Worker 節點',
+  cpuCount: (n) => `${n} 核心`,
+  memoryFree: (size) => `可用記憶體 ${size}`,
+  rootFree: (size) => `根目錄可用 ${size}`,
+  directoryFree: (size) => `目前目錄可用 ${size}`,
+  lowResources: '資源吃緊',
   noOnlineNodesNotice:
     '目前沒有線上的遠端 Worker 節點。請在遠端裝置上重新連線 Worker，或點擊下方重新整理。',
   refreshNodes: '重新整理節點',
@@ -208,6 +228,11 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   remoteTargetDescription: '接続済みリモートマシンのフォルダーを紐付け',
   onlineCount: (count) => `${count} 台オンライン`,
   chooseNodeLabel: 'リモート Worker ノードを選択',
+  cpuCount: (n) => `${n} コア`,
+  memoryFree: (size) => `空きメモリ ${size}`,
+  rootFree: (size) => `ルートの空き ${size}`,
+  directoryFree: (size) => `現在のフォルダーの空き ${size}`,
+  lowResources: 'リソース不足',
   noOnlineNodesNotice:
     'オンラインのリモート Worker ノードがありません。リモートマシンで Worker を再接続するか、下から更新してください。',
   refreshNodes: 'ノードを更新',
@@ -259,6 +284,11 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   remoteTargetDescription: 'Привязать папку на подключённой удалённой машине',
   onlineCount: (count) => `${count} в сети`,
   chooseNodeLabel: 'Выберите удалённый узел Worker',
+  cpuCount: (n) => `${n} ЦП`,
+  memoryFree: (size) => `Доступно ОЗУ: ${size}`,
+  rootFree: (size) => `Свободно в корне: ${size}`,
+  directoryFree: (size) => `Свободно в папке: ${size}`,
+  lowResources: 'Мало ресурсов',
   noOnlineNodesNotice:
     'Сейчас нет удалённых узлов Worker в сети. Переподключите Worker на удалённой машине или обновите список ниже.',
   refreshNodes: 'Обновить узлы',
@@ -311,6 +341,11 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   remoteTargetDescription: 'ربط مجلد على جهاز بعيد متصل',
   onlineCount: (count) => `${count} متصل`,
   chooseNodeLabel: 'اختر عقدة Worker بعيدة',
+  cpuCount: (n) => `عدد المعالجات: ${n}`,
+  memoryFree: (size) => `الذاكرة المتاحة: ${size}`,
+  rootFree: (size) => `المتاح في الجذر: ${size}`,
+  directoryFree: (size) => `المتاح في المجلد: ${size}`,
+  lowResources: 'الموارد منخفضة',
   noOnlineNodesNotice:
     'لا توجد عقد Worker بعيدة متصلة حاليًا. أعد توصيل Worker على جهازك البعيد أو حدّث القائمة أدناه.',
   refreshNodes: 'تحديث العقد',

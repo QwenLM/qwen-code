@@ -11,6 +11,7 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
+import type { PermissionCancelled } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { CHILD_NOTIFICATIONS } from '@qwen-code/acp-protocol/child/methods.js';
 import { createElicitationWithAbort } from './ask-user-elicitation.js';
@@ -98,7 +99,7 @@ export class SessionPermissionQueue {
             .extNotification?.(CHILD_NOTIFICATIONS.permissionCancelled, {
               sessionId: params.sessionId,
               childRequestId,
-            })
+            } satisfies PermissionCancelled)
             .catch(() => {});
         };
         if (signal.aborted) cancelRequest();

@@ -7,7 +7,7 @@
 import { join } from 'node:path';
 import { DirectoryBackupStorage } from './directory.js';
 import { BackupService } from './engine.js';
-import { OssBackupStorage } from './oss.js';
+import { OssBackupStorage, type OssCredentials } from './oss.js';
 import { BackupScheduler, type BackupJob } from './scheduler.js';
 import { isGlobalContextBackupPath, streamBackupFiles } from './sources.js';
 
@@ -25,9 +25,7 @@ export type BackupTarget = Pick<
         bucket: string;
         region: string;
         prefix: string;
-        loadCredentials(): Promise<
-          ConstructorParameters<typeof OssBackupStorage>[0]['credentials']
-        >;
+        loadCredentials(): Promise<OssCredentials>;
       }
   );
 
