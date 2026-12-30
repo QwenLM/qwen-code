@@ -75,6 +75,41 @@ describe('input failure precedence after asynchronous transport teardown', () =>
     expect(await consumer).toMatchObject({ done: true });
   });
 
+  it.each([
+    {
+      reason: { message: 'provider unavailable' },
+      message: 'provider unavailable',
+    },
+    { reason: { status: 503 }, message: 'Prompt input failed' },
+    { reason: Object.create(null), message: 'Prompt input failed' },
+    {
+      reason: Object.defineProperty({}, 'message', {
+        get() {
+          throw new Error('unreadable');
+        },
+      }),
+      message: 'Prompt input failed',
+    },
+  ])(
+    'keeps the original cause for a non-Error prompt failure: $message',
+    async ({ reason, message }) => {
+      const transport = new Transport();
+      const q = new Query(transport, {});
+      await q.initialized;
+      async function* prompts() {
+        yield userMessage;
+        throw reason;
+      }
+      const observed = q.next().catch((error: unknown) => error);
+      await expect(q.streamInput(prompts())).rejects.toBe(reason);
+      const failure = await Promise.race([observed, tick()]);
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toBe(message);
+      expect((failure as Error).cause).toBe(reason);
+      await q.close();
+    },
+  );
+
   it('preserves init abort for a lazy consumer', async () => {
     const transport = new Transport();
     transport.write = () => {};

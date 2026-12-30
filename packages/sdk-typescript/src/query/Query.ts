@@ -71,6 +71,24 @@ interface TransportWithEndInput extends Transport {
 
 const logger = SdkLogger.createLogger('Query');
 
+function promptInputError(reason: unknown): Error {
+  try {
+    if (reason instanceof Error) return reason;
+    if (reason === null || typeof reason !== 'object') {
+      return new Error(String(reason), { cause: reason });
+    }
+    const message: unknown = Object.getOwnPropertyDescriptor(
+      reason,
+      'message',
+    )?.value;
+    if (typeof message === 'string')
+      return new Error(message, { cause: reason });
+  } catch {
+    // An opaque rejection (e.g. a revoked proxy) must not prevent cleanup.
+  }
+  return new Error('Prompt input failed', { cause: reason });
+}
+
 function parseEffortStatus(value: unknown): EffortStatus | undefined {
   if (
     typeof value !== 'object' ||
@@ -1041,8 +1059,7 @@ export class Query implements AsyncIterable<SDKMessage> {
       // A late prompt write must preserve both clean EOF and prior errors.
       if (!this.inputStream.settled) {
         this.inputStream.error(
-          this.transport.exitError ??
-            (error instanceof Error ? error : new Error(String(error))),
+          this.transport.exitError ?? promptInputError(error),
         );
       }
       try {
