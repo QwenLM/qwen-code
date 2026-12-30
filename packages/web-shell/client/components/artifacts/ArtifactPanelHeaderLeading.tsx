@@ -8,7 +8,7 @@ import { CircleHelpIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { explainDisplayLabel } from '../../utils/composerTasks';
 import type { ArtifactEditOptions } from './artifact-composer';
-import { ArtifactEditButton } from './TurnOutputs';
+import { renderArtifactEditButton } from './TurnOutputs';
 import type { WebShellSessionArtifact } from './session-artifact-contract';
 import styles from './ArtifactPanel.module.css';
 
@@ -27,12 +27,11 @@ export function ArtifactPanelHeaderLeading({
 }) {
   const { t } = useI18n();
   if (editTarget && artifactEdit) {
-    return (
-      <ArtifactEditButton
-        artifact={editTarget}
-        sessionId={currentSessionId}
-        onEdit={artifactEdit.onEdit}
-      />
+    return renderArtifactEditButton(
+      editTarget,
+      currentSessionId,
+      artifactEdit.onEdit,
+      t,
     );
   }
   if (explainTask && onExplainTask) {

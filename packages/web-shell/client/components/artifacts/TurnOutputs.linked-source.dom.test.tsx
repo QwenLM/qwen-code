@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { Blob as NodeBlob } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,6 +59,14 @@ const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 
+function mountCard() {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const card = { root: createRoot(container), container };
+  mounted.push(card);
+  return card;
+}
+
 beforeEach(() => {
   vi.stubGlobal('Blob', NodeBlob);
   workspaceRuntimeMock.enabled = true;
@@ -101,12 +110,10 @@ function renderOutputs(
     onOpenRequest?: (req: TurnOutputOpenRequest) => void;
     filterArtifact?: (artifact: WebShellSessionArtifact) => boolean;
     onEditArtifact?: (path: string) => void;
+    onArtifactUnavailable?: (source: WebShellSessionArtifact) => void;
   },
+  { root, container } = mountCard(),
 ): HTMLElement {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  mounted.push({ root, container });
   act(() => {
     root.render(
       <I18nProvider language="en">
@@ -122,6 +129,8 @@ function renderOutputs(
             scheduledTasks={[]}
             onReviewChanges={() => {}}
             onEditArtifact={options?.onEditArtifact}
+            onArtifactUnavailable={options?.onArtifactUnavailable}
+            onError={vi.fn()}
             onOpenRequest={options?.onOpenRequest ?? (() => {})}
             onOpenScheduledTask={() => {}}
           />
@@ -206,6 +215,30 @@ function mockWorkspaceHtmlDownload(html: string) {
 }
 
 describe('Continue editing', () => {
+  it('allows retry after a transient failure and reports only the denied source', async () => {
+    stat
+      .mockRejectedValueOnce(new DaemonHttpError(500, undefined, 'Retry'))
+      .mockRejectedValueOnce(new DaemonHttpError(403, undefined, 'Denied'));
+    const onArtifactUnavailable = vi.fn();
+    const card = renderOutputs(
+      [makeLinkedCard('current', sourceHtmlArtifact)],
+      {
+        onEditArtifact: vi.fn(),
+        onArtifactUnavailable,
+      },
+    );
+    const download = Array.from(card.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Download',
+    )!;
+    await act(async () => download.click());
+    expect(onArtifactUnavailable).not.toHaveBeenCalled();
+    expect(card.textContent).toContain('Edit current source');
+    await act(async () => download.click());
+    expect(onArtifactUnavailable).toHaveBeenCalledExactlyOnceWith(
+      sourceHtmlArtifact,
+    );
+  });
+
   it('references only the current source without opening or reading the snapshot', () => {
     const onEditArtifact = vi.fn();
     const onOpenRequest = vi.fn();
@@ -310,10 +343,15 @@ describe('TurnOutputs artifact summaries', () => {
     'a/./b',
     'a//b',
     'a\nb',
+    'a\u200bb',
+    'a\u202eb',
     'https://example.org',
   ])('rejects ambiguous paths: %j', (workspacePath) => {
-    const card = renderOutputs([{ ...sourceHtmlArtifact, workspacePath }]);
+    const card = renderOutputs([{ ...sourceHtmlArtifact, workspacePath }], {
+      onEditArtifact: vi.fn(),
+    });
     expect(findCopyButton(card)).toBeNull();
+    expect(card.textContent).not.toContain('Continue editing');
   });
 
   it('never copies a snapshot hint, missing source or denied source', () => {
@@ -401,14 +439,21 @@ describe('TurnOutputs linked HTML source + saved preview card', () => {
     const click = vi
       .spyOn(HTMLAnchorElement.prototype, 'click')
       .mockImplementation(() => {});
-    const container = renderOutputs([
-      makeLinkedCard('current', sourceHtmlArtifact),
-    ]);
+    const card = mountCard();
+    const render = () =>
+      renderOutputs(
+        [makeLinkedCard('current', { ...sourceHtmlArtifact })],
+        undefined,
+        card,
+      );
+    const container = render();
     const button = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Download',
     )!;
     await act(async () => button.click());
     expect(click).not.toHaveBeenCalled();
+    expect(button.textContent).toContain('Download current source');
+    render();
     expect(button.textContent).toContain('Download current source');
     await act(async () => button.click());
     expect(click).toHaveBeenCalledTimes(1);

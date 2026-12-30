@@ -138,7 +138,7 @@ for (const touch of [false, true]) {
       await expect(tags).toContainText(['my notes.md']);
       const snapshot = chat
         .locator('[class*="artifactSummary"]')
-        .filter({ hasText: 'Edit current source' });
+        .filter({ hasText: 'page.html' });
       await snapshot.getByRole('button', { name: 'Preview' }).click();
       const preview = page.locator('[data-web-shell-saved-preview]');
       await expect(preview).toBeVisible();
@@ -178,6 +178,26 @@ for (const touch of [false, true]) {
       await expect(tags).toContainText(['src/page.html']);
       if (touch) await expect(editor).toHaveValue('Keep this draft');
       else await expect(editor).toHaveText('Keep this draft');
+
+      await page.route(/\/stat\?path=src%2Fpage\.html/, (route) =>
+        touch
+          ? route.fulfill({ status: 403, json: { error: 'Access denied' } })
+          : route.fulfill({ json: { type: 'file', sizeBytes: 24 } }),
+      );
+      await page.route(/\/file\/bytes\?path=src%2Fpage\.html/, (route) =>
+        route.fulfill({ status: 404, json: { error: 'No such file' } }),
+      );
+      await snapshot
+        .getByRole('button', { name: 'Download current source' })
+        .click();
+      await expect(snapshot).toContainText('Source file unavailable');
+      await expect(snapshot.getByText('Edit current source')).toHaveCount(0);
+      await expect(edit).toBeVisible();
+      if (touch) {
+        await snapshot.getByRole('button', { name: 'Preview' }).click();
+      }
+      await expect(preview).toBeVisible();
+      await expect(action).toHaveCount(0);
       expect(daemon.promptRequests()).toHaveLength(0);
     });
   });

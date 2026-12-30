@@ -52,6 +52,7 @@ export interface SessionArtifactsState {
   error: string | null;
   hydrated: boolean;
   refresh: () => Promise<void>;
+  markSourceUnavailable?: (source: WebShellSessionArtifact) => void;
   /**
    * Click-time artifact count from the session-list summary, valid only
    * while no authoritative data exists for the current session (no cache
@@ -316,6 +317,23 @@ export function useSessionArtifacts(
     }
   }, [artifactsProvider, artifactsVersion, refresh]);
 
+  const markSourceUnavailable = useCallback(
+    (source: WebShellSessionArtifact) => {
+      if (!sessionKey || !owner.isCurrent()) return;
+      const entry = artifactsBySessionRef.current.get(sessionKey);
+      // A late download must not invalidate a refreshed file with the same ID.
+      if (entry?.hydratedOwner !== owner || !entry.artifacts.includes(source)) {
+        return;
+      }
+      const next = entry.artifacts.map((item) =>
+        item === source ? { ...item, canReadContent: false } : item,
+      );
+      cacheArtifacts(artifactsBySessionRef.current, sessionKey, next, owner);
+      setArtifacts(next);
+    },
+    [owner, sessionKey],
+  );
+
   const visibleArtifacts =
     sessionKey && supportsArtifacts
       ? (artifactsBySessionRef.current.get(sessionKey)?.artifacts ??
@@ -362,6 +380,8 @@ export function useSessionArtifacts(
     error: artifactsProvider ? providerError : null,
     hydrated,
     refresh,
+    markSourceUnavailable:
+      hydrated && !artifactsProvider ? markSourceUnavailable : undefined,
     artifactCountHint,
   };
 }

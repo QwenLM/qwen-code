@@ -1724,7 +1724,7 @@ describe('custom artifact card actions', () => {
       ]);
     };
 
-    const renderWith = (useCustom: boolean) => {
+    const renderWith = (useCustom: boolean, artifact = relativeArtifact) => {
       act(() => {
         root.render(
           <I18nProvider language="en">
@@ -1736,7 +1736,7 @@ describe('custom artifact card actions', () => {
                 sourceSessionId="sess-1"
                 workspaceCwd="/primary"
                 changes={[]}
-                artifacts={[relativeArtifact]}
+                artifacts={[artifact]}
                 scheduledTasks={[]}
                 onReviewChanges={() => {}}
                 onOpenArtifact={() => {}}
@@ -1760,6 +1760,11 @@ describe('custom artifact card actions', () => {
       expect(info.defaultEditAction).not.toBeNull();
       expect(info.defaultActions).not.toBeNull();
       expectBuiltIn();
+
+      renderWith(true, { ...relativeArtifact, workspacePath: 'a\u200bb' });
+      const blocked = renderActions.mock.calls.at(-1)![0];
+      expect(blocked.defaultCopyAction).toBeNull();
+      expect(blocked.defaultEditAction).toBeNull();
     } finally {
       act(() => root.unmount());
     }

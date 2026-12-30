@@ -329,6 +329,7 @@ export interface MessageListProps {
   ) => void;
   onOpenArtifact?: (artifactId: string, previewContent?: string) => void;
   onEditArtifact?: (path: string) => void;
+  onArtifactUnavailable?: (source: WebShellSessionArtifact) => void;
   onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
   onOpenScheduledTask?: (task: TurnOutputScheduledTask) => void;
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
@@ -3708,6 +3709,7 @@ export const MessageList = memo(
       onReviewChanges,
       onOpenArtifact,
       onEditArtifact,
+      onArtifactUnavailable,
       onDownloadArtifact,
       onOpenScheduledTask,
       onTurnOutputOpen,
@@ -6811,6 +6813,7 @@ export const MessageList = memo(
                 onReviewChanges={onReviewChanges ?? noopTurnOutputAction}
                 onOpenArtifact={onOpenArtifact}
                 onEditArtifact={onEditArtifact}
+                onArtifactUnavailable={onArtifactUnavailable}
                 onDownloadArtifact={onDownloadArtifact}
                 onOpenScheduledTask={
                   onOpenScheduledTask ?? noopTurnOutputAction
@@ -7130,6 +7133,7 @@ export const MessageList = memo(
         sourceSessionId,
         onOpenArtifact,
         onEditArtifact,
+        onArtifactUnavailable,
         onDownloadArtifact,
         onOpenScheduledTask,
         onReviewChanges,
