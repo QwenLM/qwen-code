@@ -2417,6 +2417,8 @@ export const ZH: Messages = {
           '启动请求超时，工作流可能已启动。请先刷新并核对「运行中」和「历史」，避免重复启动。',
         'workflowRuns.startUnknown':
           '无法确认是否已启动。请检查连接，刷新并核对「运行中」和「历史」，避免重复启动。',
+        'workflowRuns.startUnsupported':
+          '当前会话不支持工作流参数。请重新连接后再试。',
       }),
   'scheduledTasks.reference.extension': '扩展',
   'scheduledTasks.reference.skill': '技能',

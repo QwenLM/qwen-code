@@ -13,10 +13,14 @@ export type WorkflowStartError =
   | 'startBusy'
   | 'startAccess'
   | 'startSession'
+  | 'startUnsupported'
   | 'startTimeout'
   | 'startUnknown';
 
+export class WorkflowStartUnsupportedError extends Error {}
+
 export function classifyWorkflowStartError(error: unknown): WorkflowStartError {
+  if (error instanceof WorkflowStartUnsupportedError) return 'startUnsupported';
   if (isSessionDisconnectedError(error)) return 'startSession';
   if (!isRecord(error)) return 'startUnknown';
   const { status, body: rawBody } = error;

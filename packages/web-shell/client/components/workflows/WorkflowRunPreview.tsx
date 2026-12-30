@@ -55,7 +55,7 @@ export function WorkflowRunPreview({ workflow, startingName, onRun }: Props) {
       {starting ? t('workflowRuns.starting') : t('workflowRuns.run')}
     </Button>
   );
-  if (!enabled) return button;
+  if (!enabled && !open) return button;
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>{button}</DialogTrigger>
@@ -71,10 +71,12 @@ export function WorkflowRunPreview({ workflow, startingName, onRun }: Props) {
           <DialogTitle className="pe-8">
             {t('workflowRuns.runNamed', { name: workflow.name })}
           </DialogTitle>
+          {!enabled && <p role="alert">{t('workflowRuns.startUnsupported')}</p>}
           <Definition
             workflow={workflow}
             sessionId={sessionId}
             startingName={startingName}
+            unsupported={!enabled}
             onRun={(args) => {
               setOpen(false);
               onRun(args);
@@ -90,8 +92,9 @@ function Definition({
   workflow: { name, source },
   sessionId,
   startingName,
+  unsupported,
   onRun,
-}: Props & { sessionId?: string }) {
+}: Props & { sessionId?: string; unsupported?: boolean }) {
   const { t, language } = useI18n();
   const copy = workflowPreviewMessages(language);
   const actions = useActions();
@@ -172,7 +175,7 @@ function Definition({
           ) : (
             <Inputs
               detail={detail}
-              disabled={startingName !== null}
+              disabled={startingName !== null || unsupported === true}
               onRun={onRun}
             />
           )}

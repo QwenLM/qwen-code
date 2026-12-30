@@ -2222,6 +2222,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     '啟動要求逾時，工作流可能已啟動。請先重新整理並查看「執行中」和「歷史」，避免重複啟動。',
   'workflowRuns.startUnknown':
     '無法確認是否已啟動。請檢查連線，重新整理並查看「執行中」和「歷史」，避免重複啟動。',
+  'workflowRuns.startUnsupported':
+    '目前工作階段不支援工作流參數。請重新連線後再試。',
   'scheduledTasks.reference.extension': '擴充',
   'scheduledTasks.reference.skill': '技能',
   'scheduledTasks.reference.mcp': 'MCP',

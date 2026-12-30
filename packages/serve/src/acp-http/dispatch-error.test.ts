@@ -38,6 +38,18 @@ describe('session close errors', () => {
       data: { errorKind: 'session_busy', httpStatus: 409 },
     });
   });
+
+  it('maps SessionNotFoundError to a structured 404 session_not_found', () => {
+    expect(
+      toRpcError(
+        Object.assign(new Error('gone'), { name: 'SessionNotFoundError' }),
+      ),
+    ).toEqual({
+      code: RPC.INVALID_PARAMS,
+      message: 'gone',
+      data: { errorKind: 'session_not_found', httpStatus: 404 },
+    });
+  });
 });
 
 describe('startup errors across bundle boundaries', () => {

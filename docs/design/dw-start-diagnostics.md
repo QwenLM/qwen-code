@@ -12,6 +12,8 @@ Match the HTTP status with REST `body.code` or ACP HTTP and WebSocket `body.data
 
 `workflow_invalid_params` (400) points to validation, `session_busy` (409) and `system_overloaded` (503) to waiting, 401/403 to access checks and a missing or disconnected session to reconnection. Trust, discovery and lock contention can all return `started: false`, so suggest checks for each. The shared start action sends the category and a safe fallback message without debug details, then rethrows the original error.
 
+A missing saved-argument capability is refused locally and classified separately from an unconfirmed start. If an open preview loses that capability, the dialog keeps its draft and disables confirmation until it returns. Task-list reads superseded by refresh or a session change no longer raise stale failure notices. ACP `SessionNotFoundError` carries `errorKind: session_not_found` with HTTP 404 to match REST.
+
 After confirmation, focus Saved while Run is disabled. On success, move focus to Running only if focus is still on Saved. Cancelling the preview restores focus to Run. On narrow screens, allow the action buttons to wrap so the focused tab stays visible.
 
 Clear on session change or a new attempt. Invalidate pending callbacks on session change, even when returning to the original session, so stale results cannot change the alert or pending state.

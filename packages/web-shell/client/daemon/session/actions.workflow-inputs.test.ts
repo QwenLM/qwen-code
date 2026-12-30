@@ -37,9 +37,13 @@ describe('saved workflow inputs', () => {
 
   it('refuses explicit args without session support instead of starting without them', async () => {
     const session = createMockSession('session-a');
-    const { actions } = createActionsHarness({ session });
+    const addNotice = vi.fn((notice) => notice);
+    const { actions } = createActionsHarness({ session, addNotice });
     await expect(actions.runSavedWorkflow('deep-review', null)).rejects.toThrow(
       /does not support/,
+    );
+    expect(addNotice).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ workflowStartError: 'startUnsupported' }),
     );
     expect(session.client.sessionWorkflowTaskAction).not.toHaveBeenCalled();
   });

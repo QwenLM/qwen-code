@@ -1855,6 +1855,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'انتهت مهلة الطلب. ربما بدأ سير العمل. حدّث البيانات وتحقق من «قيد التشغيل» و«السجل» قبل بدء التشغيل مجددًا.',
   'workflowRuns.startUnknown':
     'تعذر تأكيد بدء التشغيل. تحقق من الاتصال ثم حدّث البيانات وراجع «قيد التشغيل» و«السجل» قبل بدء التشغيل مجددًا.',
+  'workflowRuns.startUnsupported':
+    'لا تدعم هذه الجلسة وسائط سير العمل. أعد الاتصال ثم حاول مرة أخرى.',
   'scheduledTasks.reference.extension': 'الامتدادات',
   'scheduledTasks.reference.skill': 'المهارات',
   'scheduledTasks.reference.mcp': 'MCP',

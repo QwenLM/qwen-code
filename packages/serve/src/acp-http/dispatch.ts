@@ -1218,6 +1218,11 @@ export function toRpcError(err: unknown): {
         data: { errorKind: 'session_busy', httpStatus: 409 },
       };
     case 'SessionNotFoundError':
+      return {
+        code: RPC.INVALID_PARAMS,
+        message: errMsg(err),
+        data: { errorKind: 'session_not_found', httpStatus: 404 },
+      };
     case 'InvalidSessionScopeError':
     case 'WorkspaceMismatchError':
     case 'InvalidClientIdError':

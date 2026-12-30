@@ -2457,6 +2457,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           'The start request timed out. The workflow may have started. Refresh and check Running and History before starting again.',
         'workflowRuns.startUnknown':
           'We could not confirm the start. Check your connection, then refresh and check Running and History before starting again.',
+        'workflowRuns.startUnsupported':
+          'This session does not support workflow arguments. Reconnect and try again.',
       }),
   'scheduledTasks.reference.extension': 'Extensions',
   'scheduledTasks.reference.skill': 'Skills',

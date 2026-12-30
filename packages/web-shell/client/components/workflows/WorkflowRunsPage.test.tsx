@@ -280,6 +280,26 @@ describe('WorkflowRunsPage', () => {
     expect(container.textContent).not.toContain('Failed to load workflow runs');
   });
 
+  it('marks a reload superseded by a refresh as no longer current', async () => {
+    const container = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 10_000,
+      tasks: [],
+    });
+    const options = getWorkflowTasksMock.mock.calls[0]?.[0] as {
+      isCurrent?: () => boolean;
+    };
+    expect(options.isCurrent?.()).toBe(true);
+    getWorkflowTasksMock.mockReturnValue(new Promise(() => {}));
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!
+        .click();
+    });
+    expect(options.isCurrent?.()).toBe(false);
+  });
+
   it('separates active runs from saved and terminal history', async () => {
     const container = await renderPage({
       v: 1,

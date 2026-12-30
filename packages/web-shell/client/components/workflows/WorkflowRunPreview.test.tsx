@@ -130,6 +130,44 @@ describe('saved workflow preview', () => {
     );
     expect(run).not.toHaveBeenCalled();
   });
+  it('keeps an open draft and blocks confirming when argument support is lost', async () => {
+    const dialog = await open(detail);
+    await fill(dialog.querySelector('textarea')!, '"keep me"');
+    expect(confirm().disabled).toBe(false);
+    const render = () =>
+      root.render(
+        <WorkflowRunPreview
+          workflow={workflow}
+          startingName={null}
+          onRun={run}
+        />,
+      );
+    connection.supportedCommands = {
+      workflowToolFeatures: { runSavedArgs: false },
+    };
+    try {
+      await act(async () => render());
+      expect(document.querySelector('[role=dialog]')).not.toBeNull();
+      expect(confirm().disabled).toBe(true);
+      expect(document.body.textContent).toContain(
+        'workflowRuns.startUnsupported',
+      );
+      await act(async () => {
+        confirm().click();
+      });
+      expect(run).not.toHaveBeenCalled();
+      connection.supportedCommands = {
+        workflowToolFeatures: { runSavedArgs: true },
+      };
+      await act(async () => render());
+      expect(confirm().disabled).toBe(false);
+      expect(dialog.querySelector('textarea')!.value).toBe('"keep me"');
+    } finally {
+      connection.supportedCommands = {
+        workflowToolFeatures: { runSavedArgs: true },
+      };
+    }
+  });
   it.each([
     null,
     { ...detail, sessionId: 'other' },
