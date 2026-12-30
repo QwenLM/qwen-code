@@ -740,15 +740,7 @@ const RenderCodeBlockInternal: React.FC<RenderCodeBlockProps> = ({
   const settings = useSettings();
   const { renderMode } = useRenderMode();
   const screenReader = useIsScreenReaderEnabled();
-  const activeTheme = themeManager.getActiveTheme();
-  const backgroundColor = screenReader
-    ? undefined
-    : (theme.background.code ??
-      (activeTheme.name === 'NoColor'
-        ? undefined
-        : activeTheme.type === 'light'
-          ? '#F4F4F6'
-          : '#18181C'));
+  const backgroundColor = screenReader ? undefined : theme.background.code;
   const highlightCache = React.useRef<CodeHighlightCache>({ lines: new Map() });
   // Below this many usable rows there is no room for a meaningful code
   // preview, so we fall back to the "... code is being written ..." notice.

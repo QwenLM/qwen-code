@@ -443,6 +443,14 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
     onSubmit: (text) => voiceSubmitRef.current(text),
     voiceMicWarnedStatusRef: sessionVoiceMicWarnedStatusRef,
   });
+  const cancelVoiceRecording = voiceInput.cancelRecording;
+  const prevFocusForVoiceRef = useRef(focus);
+  useEffect(() => {
+    if (prevFocusForVoiceRef.current && !focus) {
+      cancelVoiceRecording();
+    }
+    prevFocusForVoiceRef.current = focus;
+  }, [focus, cancelVoiceRecording]);
 
   const resetCompletionState = completion.resetCompletionState;
   const dismissCompletion = completion.dismissCompletion;

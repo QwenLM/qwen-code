@@ -62,6 +62,7 @@ function ScrollableList<T>(
   const pendingDragRow = useRef<number | null>(null);
   const wheelSinceFlush = useRef(false);
   const coastSpent = useRef(0);
+  const lastWheelDirection = useRef<number>(0);
 
   const applyPendingScroll = useCallback(() => {
     const list = virtualizedListRef.current;
@@ -240,9 +241,14 @@ function ScrollableList<T>(
           }
         }
         const delta = event.name === 'scroll-up' ? -1 : 1;
-        if (pendingWheelDelta.current * delta < 0) {
+        if (
+          pendingWheelDelta.current * delta < 0 ||
+          (lastWheelDirection.current !== 0 &&
+            lastWheelDirection.current !== delta)
+        ) {
           cancelPendingScroll();
         }
+        lastWheelDirection.current = delta;
         pendingWheelDelta.current += delta;
         wheelSinceFlush.current = true;
         coastSpent.current = 0;

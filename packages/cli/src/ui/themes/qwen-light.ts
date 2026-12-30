@@ -143,7 +143,6 @@ export const QwenLight: Theme = new Theme(
     ...lightSemanticColors,
     text: {
       ...lightSemanticColors.text,
-      primary: qwenLightColors.Foreground,
       secondary: qwenLightColors.Gray,
       link: qwenLightColors.AccentBlue,
       accent: qwenLightColors.AccentPurple,

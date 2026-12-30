@@ -16,6 +16,7 @@ import { useConfig } from '../contexts/ConfigContext.js';
 import { useUIState } from '../contexts/UIStateContext.js';
 import { UIActionsContext } from '../contexts/UIActionsContext.js';
 import { resolveCustomBanner } from '../utils/customBanner.js';
+import { recordRenderedBannerContextFiles } from '../utils/system-notice.js';
 
 interface AppHeaderProps {
   version: string;
@@ -61,6 +62,7 @@ export const AppHeader = ({ version }: AppHeaderProps) => {
   const showBanner =
     !config.getScreenReader() && !settings.merged.ui?.hideBanner;
   const showTips = !(settings.merged.ui?.hideTips || config.getScreenReader());
+  recordRenderedBannerContextFiles(config, showBanner ? contextFiles : []);
 
   const authDisplayType = getAuthDisplayType(
     authType,

@@ -8,6 +8,11 @@ import type React from 'react';
 import { render } from 'ink-testing-library';
 import { describe, expect, it, vi } from 'vitest';
 import { ErrorMessage, InfoMessage } from './StatusMessages.js';
+import { ConfigContext } from '../../contexts/ConfigContext.js';
+import { SettingsContext } from '../../contexts/SettingsContext.js';
+import { recordRenderedBannerContextFiles } from '../../utils/system-notice.js';
+import type { Config } from '@qwen-code/qwen-code-core';
+import type { LoadedSettings } from '../../../config/settings.js';
 import { initializeI18n, setLanguageAsync, t } from '../../../i18n/index.js';
 import { parseAndFormatApiError } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
 
@@ -162,6 +167,53 @@ describe('InfoMessage', () => {
     expect(frame).toContain('Installed Extensions (1 total, 1 active)');
     expect(frame).toContain('demo-ext (v1.0.0)');
     expect(frame).not.toMatch(/^\s*info\s+Installed Extensions/m);
+    unmount();
+  });
+
+  it('still renders context-files notice when banner painted before lazy context discovery', () => {
+    const config = {
+      getTargetDir: () => '/repo',
+      getScreenReader: () => false,
+      getContextFilePaths: () => ['/repo/AGENTS.md'],
+    } as unknown as Config;
+    const settings = {
+      merged: { ui: { hideBanner: false } },
+    } as LoadedSettings;
+    // Simulate Ink <Static> painting AppHeader at boot before lazy discovery.
+    recordRenderedBannerContextFiles(config, []);
+
+    const { lastFrame, unmount } = render(
+      <SettingsContext.Provider value={settings}>
+        <ConfigContext.Provider value={config}>
+          <InfoMessage text="Read context files: /repo/AGENTS.md" />
+        </ConfigContext.Provider>
+      </SettingsContext.Provider>,
+    );
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('context');
+    expect(frame).toContain('AGENTS.md');
+    unmount();
+  });
+
+  it('deduplicates context-files notice when the banner actually painted those files', () => {
+    const config = {
+      getTargetDir: () => '/repo',
+      getScreenReader: () => false,
+      getContextFilePaths: () => ['/repo/AGENTS.md'],
+    } as unknown as Config;
+    const settings = {
+      merged: { ui: { hideBanner: false } },
+    } as LoadedSettings;
+    recordRenderedBannerContextFiles(config, ['/repo/AGENTS.md']);
+
+    const { lastFrame, unmount } = render(
+      <SettingsContext.Provider value={settings}>
+        <ConfigContext.Provider value={config}>
+          <InfoMessage text="Read context files: /repo/AGENTS.md" />
+        </ConfigContext.Provider>
+      </SettingsContext.Provider>,
+    );
+    expect((lastFrame() ?? '').trim()).toBe('');
     unmount();
   });
 });

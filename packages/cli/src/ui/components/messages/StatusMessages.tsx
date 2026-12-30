@@ -14,6 +14,7 @@ import type { HistoryItemInfo } from '../../types.js';
 import { ICON } from '../../constants.js';
 import { RenderInline } from '../../utils/InlineMarkdownRenderer.js';
 import {
+  getRenderedBannerContextFiles,
   isSameContextFileSet,
   parseSystemNotice,
 } from '../../utils/system-notice.js';
@@ -131,9 +132,8 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
       Boolean(config) &&
       !settings?.merged?.ui?.hideBanner &&
       !config?.getScreenReader?.();
-    const bannerContextFiles = bannerVisible
-      ? (config?.getContextFilePaths?.() ?? [])
-      : [];
+    const bannerContextFiles =
+      bannerVisible && config ? getRenderedBannerContextFiles(config) : [];
     if (
       bannerVisible &&
       isSameContextFileSet(parsed.files, bannerContextFiles)

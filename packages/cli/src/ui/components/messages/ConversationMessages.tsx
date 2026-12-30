@@ -5,7 +5,7 @@
  */
 
 import type React from 'react';
-import { Box, Text } from 'ink';
+import { Box, Text, useIsScreenReaderEnabled } from 'ink';
 import stringWidth from 'string-width';
 import {
   MarkdownDisplay,
@@ -290,13 +290,8 @@ const ContinuationMarkdownMessage: React.FC<
 };
 
 export const UserMessage: React.FC<UserMessageProps> = ({ text }) => {
-  const activeTheme = themeManager.getActiveTheme();
-  const userBarBg =
-    activeTheme.name === 'NoColor'
-      ? undefined
-      : activeTheme.type === 'light'
-        ? '#F1F1F4'
-        : '#222226';
+  const screenReader = useIsScreenReaderEnabled();
+  const userBarBg = screenReader ? undefined : theme.background.surface;
   return (
     <Box
       marginTop={1}
@@ -309,7 +304,11 @@ export const UserMessage: React.FC<UserMessageProps> = ({ text }) => {
         text={text}
         prefix=">"
         prefixColor={theme.text.accent}
-        textColor={theme.text.primary}
+        textColor={
+          userBarBg
+            ? themeManager.getActiveTheme().defaultColor
+            : theme.text.primary
+        }
         ariaLabel={SCREEN_READER_USER_PREFIX}
         backgroundColor={userBarBg}
       />

@@ -52,7 +52,7 @@ export function getApprovalModeIndicatorColor(
 
 export function getApprovalModePromptStyle(approvalMode: ApprovalMode): {
   color?: string;
-  prefix: '>';
+  prefix: '>' | '*';
 } {
   switch (approvalMode) {
     case ApprovalMode.AUTO_EDIT:
@@ -60,7 +60,7 @@ export function getApprovalModePromptStyle(approvalMode: ApprovalMode): {
     case ApprovalMode.AUTO:
       return { color: theme.text.link, prefix: '>' };
     case ApprovalMode.YOLO:
-      return { color: theme.status.errorDim, prefix: '>' };
+      return { color: theme.status.errorDim, prefix: '*' };
     case ApprovalMode.PLAN:
     case ApprovalMode.DEFAULT:
     default:

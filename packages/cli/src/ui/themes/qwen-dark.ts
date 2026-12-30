@@ -123,7 +123,6 @@ export const QwenDark: Theme = new Theme(
     ...darkSemanticColors,
     text: {
       ...darkSemanticColors.text,
-      primary: qwenDarkColors.Foreground,
       secondary: qwenDarkColors.Gray,
       link: qwenDarkColors.AccentBlue,
       accent: qwenDarkColors.AccentPurple,

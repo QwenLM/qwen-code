@@ -85,6 +85,30 @@ export function formatShortContextFileLabel(
   return path.basename(trimmed) || trimmed;
 }
 
+const renderedBannerContextFilesByConfig = new WeakMap<
+  object,
+  readonly string[]
+>();
+
+/**
+ * Record the context file list that the Ink `<Header>` actually painted into
+ * `<Static>`. Because Ink `<Static>` does not re-render when lazy context
+ * discovery finishes on the first prompt, `StatusMessages` must compare
+ * against what the banner actually painted rather than the live config list.
+ */
+export function recordRenderedBannerContextFiles(
+  config: object,
+  files: readonly string[],
+): void {
+  renderedBannerContextFilesByConfig.set(config, [...files]);
+}
+
+export function getRenderedBannerContextFiles(
+  config: object,
+): readonly string[] {
+  return renderedBannerContextFilesByConfig.get(config) ?? [];
+}
+
 export function isSameContextFileSet(
   a: readonly string[],
   b: readonly string[],

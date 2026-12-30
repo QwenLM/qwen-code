@@ -226,7 +226,7 @@ function promptChrome(approvalMode: ApprovalMode | undefined): {
     case ApprovalMode.AUTO:
       return { prefix: '>', color: C.purple };
     case ApprovalMode.YOLO:
-      return { prefix: '>', color: C.errorDim };
+      return { prefix: '*', color: C.errorDim };
     case ApprovalMode.PLAN:
     case ApprovalMode.DEFAULT:
       return { prefix: '>' };
@@ -1139,7 +1139,19 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
       void submitDraft(text);
     },
   });
-  const { isActive: isVoiceActive } = voiceInput;
+  const { isActive: isVoiceActive, cancelRecording: cancelVoiceRecording } =
+    voiceInput;
+
+  // Floating modals keep the composer mounted underneath with focus={false}.
+  // Cancel any active voice capture or in-flight transcription when focus
+  // leaves the composer so a stale transcript can never clobber a later draft.
+  const prevFocusForVoiceRef = useRef(focus);
+  useEffect(() => {
+    if (prevFocusForVoiceRef.current && !focus) {
+      cancelVoiceRecording();
+    }
+    prevFocusForVoiceRef.current = focus;
+  }, [focus, cancelVoiceRecording]);
 
   useEffect(() => {
     if (!props.composerHandle) return;
@@ -2242,15 +2254,13 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
   // The half-width cap applies to ink's `contentWidth` — the row after the
   // 2-column active marker — not to the terminal width.
   const contentWidth = Math.max(columns - 2, 1);
-  const MAX_SLASH_LABEL_COLUMN_WIDTH = 32;
   const describedLabelWidths = suggestions
     .filter((s) => s.description)
     .map(fullLabelWidth);
   const labelColumnWidth = slashColumn
     ? Math.min(
         Math.max(...suggestions.map(fullLabelWidth), 0),
-        MAX_SLASH_LABEL_COLUMN_WIDTH,
-        Math.max(12, Math.floor(contentWidth * 0.4)),
+        Math.floor(contentWidth * 0.5),
       )
     : describedLabelWidths.length > 0
       ? Math.min(

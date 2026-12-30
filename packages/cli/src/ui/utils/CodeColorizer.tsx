@@ -177,6 +177,7 @@ function highlightAndRenderLine(
   language: string | null,
   theme: Theme,
   lowlight: Lowlight | null,
+  useGlobalCache = true,
 ): React.ReactNode {
   // Until lowlight resolves (or after a permanent failure), fall back to a
   // plain-text rendering of the line. The next React render of the
@@ -193,7 +194,7 @@ function highlightAndRenderLine(
     return line;
   }
 
-  const cacheable = line.length <= 512;
+  const cacheable = useGlobalCache && line.length <= 512;
   let themeCaches: WeakMap<Theme, Map<string, React.ReactNode>> | undefined;
   let lineCache: Map<string, React.ReactNode> | undefined;
   const cacheKey = cacheable ? `${language ?? ''}\0${line}` : '';
@@ -338,7 +339,13 @@ export function colorizeCode(
     const renderedLines = lines.map((line, index) => {
       const contentToRender = previousHighlights?.has(line)
         ? previousHighlights.get(line)
-        : highlightAndRenderLine(line, language, activeTheme, lowlight);
+        : highlightAndRenderLine(
+            line,
+            language,
+            activeTheme,
+            lowlight,
+            !highlightCache,
+          );
       // Retry fallback text on a later render if highlighting failed transiently.
       if (typeof contentToRender !== 'string') {
         nextHighlights?.set(line, contentToRender);
