@@ -75,10 +75,8 @@ import {
   isSystemOverloadedError,
 } from './httpErrors.js';
 import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
-import {
-  classifyWorkflowStartError,
-  type WorkflowStartError,
-} from './workflow-start-error.js';
+import { savedWorkflowNotice, startSavedWorkflow } from './actions-workflow.js';
+import { classifyWorkflowStartError } from './workflow-start-error.js';
 import { buildWorktreeRestoreIntegrityNoticeOverride } from './worktree-restore-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
 import { retainTranscriptTooLarge } from './transcript-too-large.js';
@@ -997,23 +995,6 @@ export function createDaemonSessionActions({
     noticeOwner = session;
     return addNotice;
   };
-
-  function savedWorkflowNotice(
-    session: DaemonSessionClient,
-    message: string,
-    workflowStartError?: WorkflowStartError,
-  ): AddDaemonSessionNotice {
-    return ({ severity, category, operation, code, recoverable }) =>
-      noticeForSession(session)({
-        severity,
-        category,
-        operation,
-        code,
-        recoverable,
-        message,
-        ...(workflowStartError && { workflowStartError }),
-      });
-  }
 
   function clearActiveSessionState(retainedPrompt?: ActivePrompt) {
     clearLiveJournalRepair();
@@ -4688,23 +4669,12 @@ export function createDaemonSessionActions({
         'run_saved_workflow',
       );
       try {
-        const commands = getConnection().supportedCommands;
-        if (
-          args !== undefined &&
-          (commands?.sessionId !== session.sessionId ||
-            commands.workflowToolFeatures?.runSavedArgs !== true)
-        ) {
-          throw new Error(
-            'This session does not support saved workflow arguments',
-          );
-        }
         const { changed, ...result } = await withActionTimeout(
-          session.client.sessionWorkflowTaskAction(
-            session.sessionId,
+          startSavedWorkflow(
+            session,
+            getConnection().supportedCommands,
             name,
-            'run-saved',
-            session.clientId,
-            ...(args === undefined ? [] : [{ args }]),
+            args,
           ),
           'Run saved workflow timed out',
         );
@@ -4716,7 +4686,7 @@ export function createDaemonSessionActions({
             ? 'Could not confirm the start. Refresh and check Running and History before starting again.'
             : 'Run saved workflow failed';
         throw dispatchActionError(
-          savedWorkflowNotice(session, message, kind),
+          savedWorkflowNotice(noticeForSession(session), message, kind),
           message,
           error,
           'run_saved_workflow',
@@ -4739,7 +4709,10 @@ export function createDaemonSessionActions({
         return status.workflow;
       } catch (error) {
         throw dispatchActionError(
-          savedWorkflowNotice(session, 'Read saved workflow failed'),
+          savedWorkflowNotice(
+            noticeForSession(session),
+            'Read saved workflow failed',
+          ),
           'Read saved workflow failed',
           error,
           'read_saved_workflow',
