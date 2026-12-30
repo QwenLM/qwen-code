@@ -8,6 +8,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -149,6 +151,60 @@ describe('package asset resync', () => {
     expect(
       existsSync(path.join(coreDir, 'dist/src/commands/help/keep.json')),
     ).toBe(true);
+  });
+
+  function makeRunnerFixture() {
+    const rootDir = makeRoot();
+    writeFile(
+      rootDir,
+      'package.json',
+      JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.34.0' }),
+    );
+    const cliDir = path.join(rootDir, 'packages', 'cli');
+    mkdirSync(path.join(cliDir, 'src'), { recursive: true });
+    return { rootDir, cliDir };
+  }
+
+  it('keeps existing runner assets when the selected source tree has no runner', () => {
+    const { rootDir, cliDir } = makeRunnerFixture();
+    const asset = 'dist/ephemeral-runner/fleet.mjs';
+    const source = path.join(rootDir, 'scripts/ci/ephemeral-runner');
+    for (const root of [cliDir, rootDir]) writeFile(root, asset, '// retained');
+    stubConsole();
+    copyFiles({ root: cliDir });
+    copyBundleAssets({ root: rootDir });
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(source));
+    for (const root of [cliDir, rootDir]) {
+      expect(readFileSync(path.join(root, asset), 'utf8')).toBe('// retained');
+      expect(readdirSync(path.dirname(path.join(root, asset)))).toEqual([
+        'fleet.mjs',
+      ]);
+    }
+  });
+
+  it('ships only the unchanged runner modules in both CLI layouts', () => {
+    const { rootDir, cliDir } = makeRunnerFixture();
+    const fixtureRunnerDir = path.join(rootDir, 'scripts/ci/ephemeral-runner');
+    writeFile(fixtureRunnerDir, 'manager.test.mjs', '// test fixture');
+    writeFile(fixtureRunnerDir, 'config.example.json', '{}');
+    for (const file of ['fleet.mjs', 'manager.mjs']) {
+      writeFile(rootDir, `scripts/ci/ephemeral-runner/${file}`, `// ${file}\n`);
+    }
+    for (const root of [cliDir, rootDir]) {
+      writeFile(root, 'dist/ephemeral-runner/stale.mjs', '// previous build');
+    }
+    stubConsole();
+    copyFiles({ root: cliDir });
+    copyBundleAssets({ root: rootDir });
+    for (const root of [cliDir, rootDir]) {
+      const dir = path.join(root, 'dist', 'ephemeral-runner');
+      const files = readdirSync(dir).sort();
+      expect(files).toEqual(['fleet.mjs', 'manager.mjs']);
+      for (const file of files) {
+        const original = readFileSync(path.join(fixtureRunnerDir, file));
+        expect(readFileSync(path.join(dir, file))).toEqual(original);
+      }
+    }
   });
 
   it('resyncs bundle-time examples and locales without wiping when sources are absent', () => {

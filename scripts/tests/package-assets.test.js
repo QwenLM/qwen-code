@@ -684,50 +684,6 @@ describe('package asset scripts', () => {
     }
   });
 
-  it('keeps existing runner assets when the selected source tree has no runner', () => {
-    const rootDir = createFixtureRoot();
-    const cliDir = path.join(rootDir, 'packages', 'cli');
-    const asset = 'dist/ephemeral-runner/fleet.mjs';
-    const source = path.join(rootDir, 'scripts/ci/ephemeral-runner');
-    for (const root of [cliDir, rootDir]) writeFile(root, asset, '// retained');
-    stubConsole();
-    copyFiles({ root: cliDir });
-    copyBundleAssets({ root: rootDir });
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(source));
-    for (const root of [cliDir, rootDir]) {
-      expect(readFileSync(path.join(root, asset), 'utf8')).toBe('// retained');
-      expect(readdirSync(path.dirname(path.join(root, asset)))).toEqual([
-        'fleet.mjs',
-      ]);
-    }
-  });
-
-  it('ships only the unchanged runner modules in both CLI layouts', () => {
-    const rootDir = createFixtureRoot();
-    const cliDir = path.join(rootDir, 'packages', 'cli');
-    const fixtureRunnerDir = path.join(rootDir, 'scripts/ci/ephemeral-runner');
-    writeFile(fixtureRunnerDir, 'manager.test.mjs', '// test fixture');
-    writeFile(fixtureRunnerDir, 'config.example.json', '{}');
-    for (const file of ['fleet.mjs', 'manager.mjs']) {
-      writeFile(rootDir, `scripts/ci/ephemeral-runner/${file}`, `// ${file}\n`);
-    }
-    for (const root of [cliDir, rootDir]) {
-      writeFile(root, 'dist/ephemeral-runner/stale.mjs', '// previous build');
-    }
-    stubConsole();
-    copyFiles({ root: cliDir });
-    copyBundleAssets({ root: rootDir });
-    for (const root of [cliDir, rootDir]) {
-      const dir = path.join(root, 'dist', 'ephemeral-runner');
-      const files = readdirSync(dir).sort();
-      expect(files).toEqual(['fleet.mjs', 'manager.mjs']);
-      for (const file of files) {
-        const original = readFileSync(path.join(fixtureRunnerDir, file));
-        expect(readFileSync(path.join(dir, file))).toEqual(original);
-      }
-    }
-  });
-
   it('does not publish the OSS-hosted HTML export renderer', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
