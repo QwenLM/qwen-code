@@ -752,6 +752,14 @@ export async function applyModelSelection(
 
   const baseUrl = after?.baseUrl ?? t('(default)');
   const maskedKey = maskApiKey(after?.apiKey);
+  const providerBracket = selectedEntry?.label?.match(/^\[([^\]]+)\]\s+/);
+  const providerLabel = providerBracket?.[1]?.trim();
+  const providerLine =
+    providerLabel &&
+    providerLabel.toLowerCase() !==
+      String(effectiveAuthType ?? '').toLowerCase()
+      ? `Provider: ${providerLabel}\n`
+      : '';
   return {
     ok: true,
     message:
@@ -761,6 +769,7 @@ export async function applyModelSelection(
           `\n` +
           `Using ${isRuntime ? 'runtime ' : ''}model: ${effectiveModelId}${scopeSuffix}` +
           `\n` +
+          providerLine +
           `Base URL: ${baseUrl}` +
           `\n` +
           `API key: ${maskedKey}`,

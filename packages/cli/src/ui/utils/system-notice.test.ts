@@ -7,6 +7,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatShortContextFileLabel,
+  getSystemNoticeGroup,
+  isSameContextFileSet,
   parseSystemNotice,
 } from './system-notice.js';
 
@@ -76,5 +78,61 @@ describe('system-notice', () => {
     expect(
       formatShortContextFileLabel('/workspace/docs/AGENTS.md', '/workspace'),
     ).toBe('docs/AGENTS.md');
+  });
+
+  it('parses multi-line model switch receipts into a single collapsible model-switch notice', () => {
+    const parsed = parseSystemNotice(
+      [
+        'authType: anthropic',
+        'Using model: claude-opus-5-5',
+        'Provider: IdeaLab',
+        'Base URL: https://idealab.alibaba-inc.com/api/anthropic',
+        'API key: sk-…1234',
+      ].join('\n'),
+    );
+    expect(parsed).toEqual({
+      kind: 'model-switch',
+      model: 'claude-opus-5-5',
+      isRuntime: false,
+      scopeSuffix: undefined,
+      authType: 'anthropic',
+      provider: 'IdeaLab',
+      baseUrl: 'https://idealab.alibaba-inc.com/api/anthropic',
+      apiKey: 'sk-…1234',
+    });
+    expect(getSystemNoticeGroup('Using model: claude-opus-5-5')).toBe('model');
+  });
+
+  it('parses two-line git-clone Qwen Code update notices into a single app-update row', () => {
+    const parsed = parseSystemNotice(
+      'Qwen Code update available! 0.34.0 → 0.35.0\nRunning from a local git clone. Please update with "git pull".',
+    );
+    expect(parsed).toEqual({
+      kind: 'app-update',
+      summary: '0.34.0 → 0.35.0 available',
+      actionHint: 'git pull',
+      command: undefined,
+    });
+  });
+
+  it('classifies quiet model and config notices into tagged-info groups', () => {
+    expect(parseSystemNotice('Kept model as qwen4-max')).toEqual({
+      kind: 'tagged-info',
+      tag: 'model',
+      body: 'Kept model as qwen4-max',
+    });
+    expect(
+      parseSystemNotice('Status line preset saved to workspace settings.'),
+    ).toEqual({
+      kind: 'tagged-info',
+      tag: 'config',
+      body: 'Status line preset saved to workspace settings.',
+    });
+    expect(
+      isSameContextFileSet(
+        ['/repo/AGENTS.md', '/home/.qwen/output-language.md'],
+        ['/home/.qwen/output-language.md', '/repo/AGENTS.md'],
+      ),
+    ).toBe(true);
   });
 });

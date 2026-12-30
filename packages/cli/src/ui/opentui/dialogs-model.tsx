@@ -40,10 +40,11 @@ export const MAX_MODEL_ITEMS_TO_SHOW = 18;
 
 /**
  * Height-cap parity of the ink ModelDialog: non-list chrome to reserve when
- * capping the visible model rows — outer border (2) + title/search (3) + the
- * highlighted-entry detail panel (margin + up to 4 rows, ~5) + footer (2).
+ * capping the visible model rows — outer border (2) + outer padding (2) +
+ * title (1) + search row + gap (2) + compact 2-row metadata panel + gap (3) +
+ * footer (2).
  */
-export const MODEL_DIALOG_FIXED_ROWS = 13;
+export const MODEL_DIALOG_FIXED_ROWS = 12;
 export const MODEL_OPTION_ROW_HEIGHT = 1;
 export const MODEL_OPTION_ROW_HEIGHT_WITH_DESCRIPTION = 2;
 
@@ -81,7 +82,7 @@ export function computeModelDialogMaxItems(
       hasDescriptions,
       errorMessageRows,
     )
-      ? 8
+      ? 5
       : 0);
   return Math.max(
     1,
@@ -133,6 +134,20 @@ export function maskApiKey(apiKey: string | undefined): string {
 export function formatContextWindow(size?: number): string {
   if (!size) return `(${t('unknown')})`;
   return `${size.toLocaleString('en-US')} tokens`;
+}
+
+export function formatCompactContextWindow(size?: number): string {
+  if (!size) return `(${t('unknown')} context)`;
+  if (size >= 1_000_000) {
+    const m = size / 1_000_000;
+    const rounded = Math.round(m);
+    const label = Math.abs(m - rounded) < 0.06 ? rounded : Number(m.toFixed(1));
+    return `${label}M context`;
+  }
+  if (size >= 1_000) {
+    return `${Math.round(size / 1_000)}K context`;
+  }
+  return `${size} context`;
 }
 
 export {
@@ -332,12 +347,19 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
   });
 
   const highlightedEntry = entries[list.activeIndex];
+  const totalCount = allEntries.length;
+  const countLabel = searching
+    ? `${entries.length} / ${totalCount} ${totalCount === 1 ? 'model' : 'models'}`
+    : `${entries.length} ${entries.length === 1 ? 'model' : 'models'}`;
 
   return (
     <DialogFrame bodyLayout={{ compact, border: true }}>
-      <text fg={C.text} attributes={1}>
-        {modelDialogTitle(mode, persistScope)}
-      </text>
+      <box flexDirection="row" justifyContent="space-between" width="100%">
+        <text fg={C.text} attributes={1}>
+          {modelDialogTitle(mode, persistScope)}
+        </text>
+        {hasModels && <text fg={C.dim}>{countLabel}</text>}
+      </box>
 
       {loading && <text fg={C.dim}>{t('Loading models from provider…')}</text>}
 
@@ -360,7 +382,6 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
       ) : (
         <box flexDirection="column">
           <box
-            marginTop={1}
             marginBottom={1}
             backgroundColor={searchHovered ? C.hover : undefined}
             onMouseOver={() => setSearchHovered(true)}
@@ -381,6 +402,7 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
             maxItemsToShow={maxItemsToShow}
             showNumbers={!searching}
             focused={!loading}
+            highlightStyle="palette"
             onHover={list.setActiveIndex}
             onSelectIndex={list.selectIndex}
             onWheel={(direction) =>
@@ -388,18 +410,36 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
                 list.activeIndexRef.current + (direction === 'down' ? 1 : -1),
               )
             }
-            renderLabel={(item, { titleColor }) => {
+            renderLabel={(item, { isSelected, titleColor }) => {
               const { primaryName, metaSuffix, statusSuffix } =
                 splitModelOptionDisplay(item);
+              const isCurrent = Boolean(initialKey) && item.key === initialKey;
               return (
-                <box flexDirection="column">
-                  <box flexDirection="row">
-                    <text fg={titleColor}>{primaryName}</text>
+                <box flexDirection="column" width="100%">
+                  <box
+                    flexDirection="row"
+                    justifyContent="space-between"
+                    width="100%"
+                  >
+                    <box flexDirection="row" flexShrink={1}>
+                      <text
+                        fg={titleColor}
+                        attributes={isSelected ? 1 : 0}
+                        wrapMode="none"
+                      >
+                        {primaryName}
+                      </text>
+                      {isCurrent ? <text fg={C.green}>{' ✓'}</text> : null}
+                      {statusSuffix ? (
+                        <text fg={C.yellow}>{` · ${statusSuffix}`}</text>
+                      ) : null}
+                    </box>
                     {metaSuffix ? (
-                      <text fg={C.dim}>{`  ${metaSuffix}`}</text>
-                    ) : null}
-                    {statusSuffix ? (
-                      <text fg={C.yellow}>{` · ${statusSuffix}`}</text>
+                      <box flexShrink={0} marginLeft={2}>
+                        <text fg={C.dim} wrapMode="none">
+                          {metaSuffix}
+                        </text>
+                      </box>
                     ) : null}
                   </box>
                   {item.description && (
@@ -415,45 +455,27 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
       {highlightedEntry &&
         highlightedEntry.key !== ADVISOR_OFF_OPTION &&
         !compact && (
-          <box flexDirection="column" marginTop={1}>
+          <box
+            flexDirection="column"
+            marginTop={1}
+            paddingX={1}
+            backgroundColor={C.surface ?? C.hover}
+          >
             {highlightedEntry.isQwenOAuth && !highlightedEntry.isRuntime && (
-              <box marginBottom={1}>
-                <text fg={C.yellow}>
-                  ⚠ {t('Discontinued — switch to Coding Plan or API Key')}
-                </text>
-              </box>
+              <text fg={C.yellow} wrapMode="none">
+                ⚠ {t('Discontinued — switch to Coding Plan or API Key')}
+              </text>
             )}
-            {mode === 'video' ? (
-              <DetailRow
-                label={t('Video API')}
-                value={highlightedEntry.model?.videoProtocol ?? t('(not set)')}
-              />
-            ) : (
-              <>
-                <DetailRow
-                  label={t('Modality')}
-                  value={formatModalities(highlightedEntry.modalities)}
-                />
-                <DetailRow
-                  label={t('Context Window')}
-                  value={formatContextWindow(
-                    highlightedEntry.contextWindowSize,
-                  )}
-                />
-              </>
-            )}
+            <text fg={C.secondary ?? C.dim} wrapMode="none">
+              {mode === 'video'
+                ? `${t('Video API')} · ${highlightedEntry.model?.videoProtocol ?? t('(not set)')}`
+                : `${formatCompactContextWindow(highlightedEntry.contextWindowSize)} · ${formatModalities(highlightedEntry.modalities)}`}
+            </text>
             {!highlightedEntry.isQwenOAuth &&
               highlightedEntry.authType !== 'qwen-subscription' && (
-                <box flexDirection="column">
-                  <DetailRow
-                    label="Base URL"
-                    value={highlightedEntry.baseUrl ?? t('(default)')}
-                  />
-                  <DetailRow
-                    label="API Key"
-                    value={highlightedEntry.envKey ?? t('(not set)')}
-                  />
-                </box>
+                <text fg={C.dim} wrapMode="none">
+                  {`${highlightedEntry.baseUrl ?? t('(default)')} · ${highlightedEntry.envKey ?? t('(not set)')}`}
+                </text>
               )}
           </box>
         )}
@@ -466,16 +488,5 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
 
       <FooterHint text={footer} />
     </DialogFrame>
-  );
-}
-
-function DetailRow(props: { label: string; value: string }) {
-  return (
-    <box flexDirection="row">
-      <box width={16} flexShrink={0}>
-        <text fg={C.dim}>{props.label}:</text>
-      </box>
-      <text fg={C.text}>{props.value}</text>
-    </box>
   );
 }

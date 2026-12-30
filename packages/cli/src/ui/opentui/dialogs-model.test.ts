@@ -181,24 +181,24 @@ describe('computeModelDialogMaxItems (availableTerminalHeight parity)', () => {
   });
 
   it('caps the list so the detail panel and footer stay visible', () => {
-    // 24-row terminal, no descriptions: (24 - 13 fixed) / 1 row = 11, never
+    // 24-row terminal, no descriptions: (24 - 12 fixed) / 1 row = 12, never
     // more than MAX_MODEL_ITEMS_TO_SHOW.
     expect(computeModelDialogMaxItems(24, false, 0)).toBeLessThanOrEqual(
       MAX_MODEL_ITEMS_TO_SHOW,
     );
     // Short terminal shrinks the window below the default.
-    expect(computeModelDialogMaxItems(18, false, 0)).toBe(5);
+    expect(computeModelDialogMaxItems(18, false, 0)).toBe(6);
   });
 
   it('counts two rows for entries with descriptions', () => {
     expect(computeModelDialogMaxItems(24, true, 0)).toBe(
-      Math.floor((24 - 13) / 2),
+      Math.floor((24 - 12) / 2),
     );
   });
 
   it('reserves rows for a visible error box', () => {
     expect(computeModelDialogMaxItems(24, false, 4)).toBe(
-      Math.floor((24 - 13 - 4) / 1),
+      Math.floor((24 - 12 - 4) / 1),
     );
   });
 

@@ -39,6 +39,7 @@ import { SettingScope } from '../../config/settings.js';
 import { useModelSearch } from '../hooks/use-model-search.js';
 import { useKeypress } from '../hooks/useKeypress.js';
 import { theme } from '../semantic-colors.js';
+import { themeManager } from '../themes/theme-manager.js';
 import { DescriptiveRadioButtonSelect } from './shared/DescriptiveRadioButtonSelect.js';
 import { DialogFrame } from './shared/DialogFrame.js';
 import { MouseTarget } from './shared/MouseTarget.js';
@@ -112,13 +113,26 @@ interface ModelDialogProps {
 
 const MAX_MODEL_ITEMS_TO_SHOW = 18;
 // Non-list dialog chrome to reserve when capping visible model rows: outer
-// round border (2) + outer padding (2) + title (1) + search row (1) +
-// highlighted-entry detail panel (gap + up to 4 detail rows, ~5) +
-// footer gap and hint text (2).
-const MODEL_DIALOG_FIXED_ROWS = 13;
+// round border (2) + outer padding (2) + title (1) + search row + gap (2) +
+// compact 2-row metadata panel + gap (3) + footer gap and hint text (2).
+const MODEL_DIALOG_FIXED_ROWS = 12;
 const MODEL_OPTION_ROW_HEIGHT = 1;
 const MODEL_OPTION_ROW_HEIGHT_WITH_DESCRIPTION = 2;
 const ADVISOR_OFF_OPTION = '$advisor-off';
+
+function formatCompactContextWindow(size?: number): string {
+  if (!size) return `(${t('unknown')} context)`;
+  if (size >= 1_000_000) {
+    const m = size / 1_000_000;
+    const rounded = Math.round(m);
+    const label = Math.abs(m - rounded) < 0.06 ? rounded : Number(m.toFixed(1));
+    return `${label}M context`;
+  }
+  if (size >= 1_000) {
+    return `${Math.round(size / 1_000)}K context`;
+  }
+  return `${size} context`;
+}
 
 function maskApiKey(apiKey: string | undefined): string {
   if (!apiKey) return `(${t('not set')})`;
@@ -207,6 +221,7 @@ interface HandleModelSwitchSuccessParams {
   effectiveAuthType: AuthType | undefined;
   effectiveModelId: string;
   effectiveBaseUrl: string | undefined;
+  providerLabel?: string;
   isRuntime: boolean;
   persistScope?: 'workspace' | 'user';
 }
@@ -219,6 +234,7 @@ function handleModelSwitchSuccess({
   effectiveAuthType,
   effectiveModelId,
   effectiveBaseUrl,
+  providerLabel,
   isRuntime,
   persistScope,
 }: HandleModelSwitchSuccessParams): void {
@@ -248,6 +264,12 @@ function handleModelSwitchSuccess({
       : persistScope === 'user'
         ? t(' (global)')
         : '';
+  const providerLine =
+    providerLabel &&
+    providerLabel.toLowerCase() !==
+      String(effectiveAuthType ?? '').toLowerCase()
+      ? `Provider: ${providerLabel}\n`
+      : '';
   const feedbackItem = {
     type: 'info' as const,
     text:
@@ -257,6 +279,7 @@ function handleModelSwitchSuccess({
           `\n` +
           `Using ${isRuntime ? 'runtime ' : ''}model: ${effectiveModelId}${scopeSuffix}` +
           `\n` +
+          providerLine +
           `Base URL: ${baseUrl}` +
           `\n` +
           `API key: ${maskedKey}`,
@@ -267,30 +290,6 @@ function handleModelSwitchSuccess({
     rawCommand: '/model',
     outputHistoryItems: [feedbackItem],
   });
-}
-
-function formatContextWindow(size?: number): string {
-  if (!size) return `(${t('unknown')})`;
-  return `${size.toLocaleString('en-US')} tokens`;
-}
-
-function DetailRow({
-  label,
-  value,
-}: {
-  label: string;
-  value: React.ReactNode;
-}): React.JSX.Element {
-  return (
-    <Box>
-      <Box minWidth={16} flexShrink={0}>
-        <Text color={theme.text.secondary}>{label}:</Text>
-      </Box>
-      <Box flexGrow={1} flexDirection="row" flexWrap="wrap">
-        <Text>{value}</Text>
-      </Box>
-    </Box>
-  );
 }
 
 export function ModelDialog({
@@ -558,15 +557,15 @@ export function ModelDialog({
         const title = (
           <Text>
             <Text color={theme.text.primary}>{primaryName}</Text>
-            {metaSuffix && (
-              <Text color={theme.ui.comment}>{`  ${metaSuffix}`}</Text>
-            )}
             {isRuntime && <Text color={theme.status.warning}> · Runtime</Text>}
             {isQwenOAuth && !isRuntime && (
               <Text color={theme.status.warning}> · {t('Discontinued')}</Text>
             )}
           </Text>
         );
+        const trailing = metaSuffix ? (
+          <Text color={theme.ui.comment}>{metaSuffix}</Text>
+        ) : undefined;
 
         // Include runtime / discontinued indicator in description
         let description =
@@ -583,6 +582,7 @@ export function ModelDialog({
         return {
           value,
           title,
+          trailing,
           description,
           key: value,
         };
@@ -617,8 +617,8 @@ export function ModelDialog({
     availableTerminalHeight !== undefined &&
     availableTerminalHeight <
       MODEL_DIALOG_FIXED_ROWS + modelOptionRowHeight + errorMessageRows;
-  // Short views omit two padding rows and the six-row model detail panel.
-  const fixedRows = MODEL_DIALOG_FIXED_ROWS - (compactDialog ? 8 : 0);
+  // Short views omit two padding rows and the compact metadata panel (3 rows).
+  const fixedRows = MODEL_DIALOG_FIXED_ROWS - (compactDialog ? 5 : 0);
   const maxModelItemsToShow =
     availableTerminalHeight === undefined
       ? MAX_MODEL_ITEMS_TO_SHOW
@@ -908,6 +908,23 @@ export function ModelDialog({
     },
     { isActive: true },
   );
+
+  const displayModelOptions = useMemo(() => {
+    if (!preferredKey) return MODEL_OPTIONS;
+    return MODEL_OPTIONS.map((option) =>
+      option.value === preferredKey
+        ? {
+            ...option,
+            title: (
+              <Text>
+                {option.title}
+                <Text color={theme.status.success}> ✓</Text>
+              </Text>
+            ),
+          }
+        : option,
+    );
+  }, [MODEL_OPTIONS, preferredKey]);
 
   const initialIndex = useMemo(() => {
     const highlightedIndex = MODEL_OPTIONS.findIndex(
@@ -1350,6 +1367,8 @@ export function ModelDialog({
       }
 
       try {
+        const providerMatch =
+          selectedEntry?.model.label.match(/^\[([^\]]+)\]\s+/);
         handleModelSwitchSuccess({
           config,
           settings,
@@ -1366,6 +1385,7 @@ export function ModelDialog({
           effectiveBaseUrl: isRuntime
             ? undefined
             : (after?.baseUrl ?? selectedEntry?.model.baseUrl),
+          providerLabel: providerMatch?.[1]?.trim(),
           isRuntime,
           persistScope,
         });
@@ -1399,30 +1419,46 @@ export function ModelDialog({
     ],
   );
 
+  const activeTheme = themeManager.getActiveTheme();
+  const metaSurfaceBg =
+    theme.background.surface ??
+    (activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#EFEFF2'
+        : '#242428');
+  const totalModelCount = availableModelEntries.length;
+  const countLabel = searching
+    ? `${MODEL_OPTIONS.length} / ${totalModelCount} ${totalModelCount === 1 ? 'model' : 'models'}`
+    : `${MODEL_OPTIONS.length} ${MODEL_OPTIONS.length === 1 ? 'model' : 'models'}`;
+
   return (
     <DialogFrame paddingY={compactDialog ? 0 : 1}>
-      <Text bold>
-        {(isVoiceModelMode
-          ? t('Select Voice Model')
-          : isVisionModelMode
-            ? t('Select Vision Model')
-            : isCompactionModelMode
-              ? t('Select Compaction Model')
-              : isVideoModelMode
-                ? t('Select Video Model')
-                : isImageModelMode
-                  ? t('Select Image Model')
-                  : isAdvisorModelMode
-                    ? t('Select Advisor Model')
-                    : isFastModelMode
-                      ? t('Select Fast Model')
-                      : t('Select Model')) +
-          (persistScope === 'workspace'
-            ? t(' (this project)')
-            : persistScope === 'user'
-              ? t(' (global)')
-              : '')}
-      </Text>
+      <Box flexDirection="row" justifyContent="space-between" width="100%">
+        <Text bold>
+          {(isVoiceModelMode
+            ? t('Select Voice Model')
+            : isVisionModelMode
+              ? t('Select Vision Model')
+              : isCompactionModelMode
+                ? t('Select Compaction Model')
+                : isVideoModelMode
+                  ? t('Select Video Model')
+                  : isImageModelMode
+                    ? t('Select Image Model')
+                    : isAdvisorModelMode
+                      ? t('Select Advisor Model')
+                      : isFastModelMode
+                        ? t('Select Fast Model')
+                        : t('Select Model')) +
+            (persistScope === 'workspace'
+              ? t(' (this project)')
+              : persistScope === 'user'
+                ? t(' (global)')
+                : '')}
+        </Text>
+        {hasModels && <Text color={theme.ui.comment}>{countLabel}</Text>}
+      </Box>
 
       {!hasModels ? (
         <Box marginTop={1} flexDirection="column">
@@ -1444,7 +1480,7 @@ export function ModelDialog({
         </Box>
       ) : (
         <Box flexDirection="column">
-          <Box marginTop={1} marginBottom={1}>
+          <Box marginBottom={1}>
             <MouseTarget onClick={enterSearch}>
               {({ hovered }) => (
                 <Text
@@ -1469,58 +1505,41 @@ export function ModelDialog({
           <DescriptiveRadioButtonSelect
             key={searchQuery ?? ''}
             isFocused={true}
-            items={MODEL_OPTIONS}
+            items={displayModelOptions}
             onSelect={handleSelect}
             onHighlight={handleHighlight}
             initialIndex={initialIndex}
             showNumbers={!searching}
             ignoreKey={ignoreListKey}
             maxItemsToShow={maxModelItemsToShow}
+            highlightStyle="palette"
           />
         </Box>
       )}
 
       {highlightedEntry && !compactDialog && (
-        <Box marginTop={1} flexDirection="column">
+        <Box
+          marginTop={1}
+          paddingX={1}
+          flexDirection="column"
+          backgroundColor={metaSurfaceBg}
+        >
           {highlightedEntry.authType === AuthType.QWEN_OAUTH &&
             !highlightedEntry.isRuntime && (
-              <Box marginBottom={1}>
-                <Text color={theme.status.warning}>
-                  ⚠ {t('Discontinued — switch to Coding Plan or API Key')}
-                </Text>
-              </Box>
+              <Text color={theme.status.warning} wrap="truncate-end">
+                ⚠ {t('Discontinued — switch to Coding Plan or API Key')}
+              </Text>
             )}
-          {isVideoModelMode ? (
-            <DetailRow
-              label={t('Video API')}
-              value={highlightedEntry.model.videoProtocol ?? t('(not set)')}
-            />
-          ) : (
-            <>
-              <DetailRow
-                label={t('Modality')}
-                value={formatModalities(highlightedEntry.model.modalities)}
-              />
-              <DetailRow
-                label={t('Context Window')}
-                value={formatContextWindow(
-                  highlightedEntry.model.contextWindowSize,
-                )}
-              />
-            </>
-          )}
+          <Text color={theme.text.secondary} wrap="truncate-end">
+            {isVideoModelMode
+              ? `${t('Video API')} · ${highlightedEntry.model.videoProtocol ?? t('(not set)')}`
+              : `${formatCompactContextWindow(highlightedEntry.model.contextWindowSize)} · ${formatModalities(highlightedEntry.model.modalities)}`}
+          </Text>
           {highlightedEntry.authType !== AuthType.QWEN_OAUTH &&
             highlightedEntry.authType !== AuthType.QWEN_SUBSCRIPTION && (
-              <>
-                <DetailRow
-                  label="Base URL"
-                  value={highlightedEntry.model.baseUrl ?? t('(default)')}
-                />
-                <DetailRow
-                  label="API Key"
-                  value={highlightedEntry.model.envKey ?? t('(not set)')}
-                />
-              </>
+              <Text color={theme.ui.comment} wrap="truncate-end">
+                {`${highlightedEntry.model.baseUrl ?? t('(default)')} · ${highlightedEntry.model.envKey ?? t('(not set)')}`}
+              </Text>
             )}
         </Box>
       )}
@@ -1534,7 +1553,7 @@ export function ModelDialog({
       )}
 
       <Box marginTop={1} flexDirection="column">
-        <Text color={theme.text.secondary}>{footer}</Text>
+        <Text color={theme.ui.comment}>{footer}</Text>
       </Box>
     </DialogFrame>
   );

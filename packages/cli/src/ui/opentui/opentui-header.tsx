@@ -25,7 +25,7 @@ import {
 import type { LoadedSettings } from '../../config/settings.js';
 import { formatVersionLabel } from '../../utils/version.js';
 import { shortAsciiLogo } from '../components/AsciiArt.js';
-import { C, THEME_REVISION } from './theme.js';
+import { C, GRADIENT, THEME_REVISION } from './theme.js';
 import {
   getAsciiArtWidth,
   getCachedStringWidth,
@@ -38,34 +38,67 @@ import {
 import { formatShortContextFileLabel } from '../utils/system-notice.js';
 
 const META_LABEL_WIDTH = 9;
-const LOGO_SHADOW_GLYPHS = /^[╔╗╚╝═║╠╣╦╩╬─│┌┐└┘]+$/;
 
-function splitLogoLineRuns(
-  line: string,
-): Array<{ text: string; isShadow: boolean }> {
-  const runs: Array<{ text: string; isShadow: boolean }> = [];
-  const regex = /([╔╗╚╝═║╠╣╦╩╬─│┌┐└┘]+|[^╔╗╚╝═║╠╣╦╩╬─│┌┐└┘]+)/g;
-  for (const match of line.matchAll(regex)) {
-    const text = match[0];
-    runs.push({ text, isShadow: LOGO_SHADOW_GLYPHS.test(text) });
-  }
-  return runs;
+function hexToRgb(hex: string): [number, number, number] {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
 }
 
-function StructuredLogo({ logo }: { logo: string }) {
+function rgbToHex(rgb: readonly number[]): string {
+  return (
+    '#' + rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')
+  );
+}
+
+function lineRamp(stops: string[], steps: number): string[] {
+  const rgb = stops.map(hexToRgb);
+  const segments = rgb.length - 1;
+  const substeps = Array.from({ length: segments }, () =>
+    Math.max(1, Math.round((steps - 1) / segments)),
+  );
+  let total = substeps.reduce((sum, n) => sum + n, 1);
+  while (total !== steps) {
+    const grow = total < steps;
+    const target = grow ? Math.min(...substeps) : Math.max(...substeps);
+    substeps[substeps.indexOf(target)] += grow ? 1 : -1;
+    total += grow ? 1 : -1;
+  }
+  const ramp: string[] = [];
+  for (let s = 0; s < segments; s++) {
+    const from = rgb[s];
+    const to = rgb[s + 1];
+    const n = substeps[s];
+    ramp.push(rgbToHex(from));
+    for (let i = 1; i < n; i++) {
+      ramp.push(rgbToHex(from.map((v, k) => ((to[k] - v) / n) * i + v)));
+    }
+  }
+  ramp.push(rgbToHex(rgb[segments]));
+  return ramp;
+}
+
+/** ASCII logo with the active theme's horizontal gradient (ink `ui.gradient`). */
+function GradientLogo({ logo }: { logo: string }) {
+  const stops = GRADIENT;
   const lines = logo.replace(/^\n/, '').replace(/\n$/, '').split('\n');
-  const shadowColor = C.text === '' ? C.dim : C.bg ? '#8E84BF' : '#685D9C';
   return (
     <box flexDirection="column" flexShrink={0}>
-      {lines.map((line, li) => (
-        <box key={li} flexDirection="row">
-          {splitLogoLineRuns(line).map((run, ri) => (
-            <text key={ri} fg={run.isShadow ? shadowColor : C.text}>
-              {run.text}
-            </text>
-          ))}
-        </box>
-      ))}
+      {lines.map((line, li) => {
+        const chars = [...line];
+        const ramp =
+          stops.length >= 2
+            ? lineRamp(stops, Math.max(chars.length, stops.length))
+            : [];
+        return (
+          <box key={li} flexDirection="row">
+            {chars.map((ch, ci) => (
+              <text key={ci} fg={ramp[ci]}>
+                {ch}
+              </text>
+            ))}
+          </box>
+        );
+      })}
     </box>
   );
 }
@@ -331,7 +364,7 @@ export function OpenTuiBanner({
         marginBottom={1}
         flexShrink={0}
       >
-        <StructuredLogo logo={displayLogo} />
+        <GradientLogo logo={displayLogo} />
         <box width={logoGap} flexShrink={0} />
         {infoBlock}
       </box>
@@ -348,7 +381,7 @@ export function OpenTuiBanner({
     >
       {showStackedLogo ? (
         <box marginBottom={1}>
-          <StructuredLogo logo={displayLogo} />
+          <GradientLogo logo={displayLogo} />
         </box>
       ) : null}
       {infoBlock}

@@ -636,6 +636,8 @@ export const MainContent = ({
   );
   const pendingSourceCopyOffsetsRef = useRef(pendingSourceCopyOffsetsByIndex);
   pendingSourceCopyOffsetsRef.current = pendingSourceCopyOffsetsByIndex;
+  const allVirtualItemsRef = useRef(allVirtualItems);
+  allVirtualItemsRef.current = allVirtualItems;
 
   // Stable renderItem: deps shrink to inputs that legitimately change the
   // render output for a given item identity (terminalWidth, slashCommands,
@@ -643,7 +645,23 @@ export const MainContent = ({
   // Streaming-only state — including pending source-copy offsets — is read
   // from refs so callback identity is stable.
   const renderVirtualItem = useCallback(
-    ({ item, isInViewport }: { item: VpItem; isInViewport: boolean }) => {
+    ({
+      item,
+      index,
+      isInViewport,
+    }: {
+      item: VpItem;
+      index: number;
+      isInViewport: boolean;
+    }) => {
+      const prevVpItem =
+        index > 0 ? allVirtualItemsRef.current[index - 1] : undefined;
+      const previousHistoryItem =
+        prevVpItem &&
+        prevVpItem.type !== 'vp-banner' &&
+        prevVpItem.type !== 'process'
+          ? prevVpItem
+          : undefined;
       if (item.type === 'vp-banner') {
         return (
           <Box flexDirection="column">
@@ -711,6 +729,7 @@ export const MainContent = ({
               uiState.constrainHeight ? MAX_GEMINI_MESSAGE_LINES : undefined
             }
             item={{ ...item, id: 0 }}
+            previousItem={previousHistoryItem}
             isPending={true}
             isFocused={!ps.isEditorDialogOpen && !uiState.dialogsVisible}
             activeShellPtyId={ps.activePtyId}
@@ -732,6 +751,7 @@ export const MainContent = ({
             uiState.constrainHeight ? MAX_GEMINI_MESSAGE_LINES : undefined
           }
           item={item}
+          previousItem={previousHistoryItem}
           isPending={false}
           isFocused={!uiState.dialogsVisible}
           commands={uiState.slashCommands}
@@ -860,21 +880,26 @@ export const MainContent = ({
                 <Notifications key="notifications" />,
               ]
             : []),
-          ...staticHistoryItems.map(({ item: h, sourceCopyIndexOffsets }) => (
-            <HistoryItemDisplay
-              terminalWidth={terminalWidth}
-              mainAreaWidth={mainAreaWidth}
-              availableTerminalHeight={staticAreaMaxItemHeight}
-              availableTerminalHeightLlm={MAX_GEMINI_MESSAGE_LINES}
-              key={h.id}
-              item={h}
-              isPending={false}
-              commands={uiState.slashCommands}
-              sourceCopyIndexOffsets={sourceCopyIndexOffsets}
-              thoughtHeadId={thoughtHeadIdByItem.get(h)}
-              fullDetail={fullDetail}
-            />
-          )),
+          ...staticHistoryItems.map(
+            ({ item: h, sourceCopyIndexOffsets }, idx) => (
+              <HistoryItemDisplay
+                terminalWidth={terminalWidth}
+                mainAreaWidth={mainAreaWidth}
+                availableTerminalHeight={staticAreaMaxItemHeight}
+                availableTerminalHeightLlm={MAX_GEMINI_MESSAGE_LINES}
+                key={h.id}
+                item={h}
+                previousItem={
+                  idx > 0 ? staticHistoryItems[idx - 1]?.item : undefined
+                }
+                isPending={false}
+                commands={uiState.slashCommands}
+                sourceCopyIndexOffsets={sourceCopyIndexOffsets}
+                thoughtHeadId={thoughtHeadIdByItem.get(h)}
+                fullDetail={fullDetail}
+              />
+            ),
+          ),
         ]}
       >
         {(item) => item}

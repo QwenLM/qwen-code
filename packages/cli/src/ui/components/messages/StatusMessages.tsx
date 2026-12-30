@@ -13,9 +13,13 @@ import { theme } from '../../semantic-colors.js';
 import type { HistoryItemInfo } from '../../types.js';
 import { ICON } from '../../constants.js';
 import { RenderInline } from '../../utils/InlineMarkdownRenderer.js';
-import { parseSystemNotice } from '../../utils/system-notice.js';
+import {
+  isSameContextFileSet,
+  parseSystemNotice,
+} from '../../utils/system-notice.js';
 import { UIActionsContext } from '../../contexts/UIActionsContext.js';
 import { ConfigContext } from '../../contexts/ConfigContext.js';
+import { SettingsContext } from '../../contexts/SettingsContext.js';
 import { MouseTarget } from '../shared/MouseTarget.js';
 import { t } from '../../../i18n/index.js';
 
@@ -83,6 +87,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
 }) => {
   const uiActions = useContext(UIActionsContext);
   const config = useContext(ConfigContext);
+  const settings = useContext(SettingsContext);
   const [dismissed, setDismissed] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
@@ -122,6 +127,19 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
     : { kind: 'plain' as const, text };
 
   if (parsed.kind === 'context-files') {
+    const bannerVisible =
+      Boolean(config) &&
+      !settings?.merged?.ui?.hideBanner &&
+      !config?.getScreenReader?.();
+    const bannerContextFiles = bannerVisible
+      ? (config?.getContextFilePaths?.() ?? [])
+      : [];
+    if (
+      bannerVisible &&
+      isSameContextFileSet(parsed.files, bannerContextFiles)
+    ) {
+      return null;
+    }
     const summary = parsed.shortLabels.join(' · ');
     return (
       <Box flexDirection="column">
@@ -168,6 +186,149 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
               <Text color={theme.ui.comment}>{filePath}</Text>
             </Box>
           ))}
+      </Box>
+    );
+  }
+
+  if (parsed.kind === 'model-switch') {
+    const detailRows: Array<{ label: string; value: string }> = [];
+    if (parsed.baseUrl) {
+      detailRows.push({ label: 'Base URL', value: parsed.baseUrl });
+    }
+    if (parsed.apiKey) {
+      detailRows.push({ label: 'API key', value: parsed.apiKey });
+    }
+    const hasDetails = detailRows.length > 0;
+    const providerMeta = [
+      parsed.authType,
+      parsed.provider ? `(${parsed.provider})` : undefined,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const runtimeLabel = parsed.isRuntime ? 'runtime ' : '';
+
+    return (
+      <Box flexDirection="column">
+        <MouseTarget
+          isActive={hasDetails}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {({ hovered }) => (
+            <Box flexDirection="row">
+              <Box width={8} flexShrink={0}>
+                <Text
+                  color={theme.ui.comment}
+                  backgroundColor={
+                    hovered ? theme.background.surface : undefined
+                  }
+                >
+                  model
+                </Text>
+              </Box>
+              <Box flexShrink={1}>
+                <Text
+                  wrap="truncate-end"
+                  backgroundColor={
+                    hovered ? theme.background.surface : undefined
+                  }
+                >
+                  <Text color={theme.text.secondary}>
+                    {`Switched to ${runtimeLabel}`}
+                  </Text>
+                  <Text color={theme.text.primary}>{parsed.model}</Text>
+                  {parsed.scopeSuffix && (
+                    <Text color={theme.ui.comment}>
+                      {` ${parsed.scopeSuffix}`}
+                    </Text>
+                  )}
+                  {providerMeta && (
+                    <Text color={theme.ui.comment}>{` · ${providerMeta}`}</Text>
+                  )}
+                </Text>
+              </Box>
+              {hasDetails && (
+                <Box flexShrink={0}>
+                  <Text
+                    color={hovered ? theme.text.accent : theme.ui.comment}
+                    backgroundColor={
+                      hovered ? theme.background.surface : undefined
+                    }
+                  >
+                    {expanded ? '   ▾' : '   ▸'}
+                  </Text>
+                </Box>
+              )}
+            </Box>
+          )}
+        </MouseTarget>
+        {expanded &&
+          detailRows.map((row) => (
+            <Box key={row.label} paddingLeft={8} flexDirection="row">
+              <Box width={10} flexShrink={0}>
+                <Text color={theme.ui.comment}>{row.label}</Text>
+              </Box>
+              <Box flexShrink={1}>
+                <Text color={theme.text.secondary} wrap="truncate-end">
+                  {row.value}
+                </Text>
+              </Box>
+            </Box>
+          ))}
+      </Box>
+    );
+  }
+
+  if (parsed.kind === 'app-update') {
+    const summaryText = parsed.actionHint
+      ? `${parsed.summary} (${parsed.actionHint})`
+      : parsed.summary;
+    return (
+      <Box flexDirection="row">
+        <Box width={8} flexShrink={0}>
+          <Text color={theme.status.warning}>update</Text>
+        </Box>
+        <Box flexShrink={1}>
+          <Text color={theme.text.secondary} wrap="truncate-end">
+            {summaryText}
+          </Text>
+        </Box>
+        {parsed.command && (
+          <>
+            <Box flexShrink={0}>
+              <Text>{'   '}</Text>
+            </Box>
+            <MouseTarget
+              isActive={Boolean(runCommand)}
+              onClick={() => runCommand?.(parsed.command!)}
+              flexShrink={0}
+            >
+              {({ hovered }) => (
+                <Text
+                  color={hovered ? theme.text.primary : theme.text.accent}
+                  underline={hovered}
+                  backgroundColor={
+                    hovered ? theme.background.surface : undefined
+                  }
+                >
+                  {parsed.command}
+                </Text>
+              )}
+            </MouseTarget>
+          </>
+        )}
+        <Box flexShrink={0}>
+          <Text>{'   '}</Text>
+        </Box>
+        <MouseTarget onClick={() => setDismissed(true)} flexShrink={0}>
+          {({ hovered }) => (
+            <Text
+              color={hovered ? theme.text.primary : theme.ui.comment}
+              backgroundColor={hovered ? theme.background.surface : undefined}
+            >
+              ×
+            </Text>
+          )}
+        </MouseTarget>
       </Box>
     );
   }
@@ -225,24 +386,44 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
     );
   }
 
+  if (parsed.kind === 'tagged-info') {
+    return (
+      <Box flexDirection="row">
+        <Box width={8} flexShrink={0}>
+          <Text color={theme.ui.comment}>{parsed.tag}</Text>
+        </Box>
+        <Box flexGrow={1} flexShrink={1}>
+          <Text wrap="wrap" color={theme.text.secondary}>
+            <RenderInline text={parsed.body} />
+          </Text>
+        </Box>
+      </Box>
+    );
+  }
+
   if ((!text || text.trim() === '') && !linkUrl) {
     return null;
   }
 
   return (
-    <Box flexDirection="column">
-      {text && text.trim() !== '' && (
-        <Text wrap="wrap" color={theme.text.secondary}>
-          <RenderInline text={text} />
-        </Text>
-      )}
-      {linkUrl && (
-        <Link url={linkUrl}>
-          <Text color={theme.text.link} underline>
-            {linkText ?? linkUrl}
+    <Box flexDirection="row">
+      <Box width={8} flexShrink={0}>
+        <Text color={theme.ui.comment}>info</Text>
+      </Box>
+      <Box flexGrow={1} flexShrink={1} flexDirection="column">
+        {text && text.trim() !== '' && (
+          <Text wrap="wrap" color={theme.text.secondary}>
+            <RenderInline text={text} />
           </Text>
-        </Link>
-      )}
+        )}
+        {linkUrl && (
+          <Link url={linkUrl}>
+            <Text color={theme.text.link} underline>
+              {linkText ?? linkUrl}
+            </Text>
+          </Link>
+        )}
+      </Box>
     </Box>
   );
 };

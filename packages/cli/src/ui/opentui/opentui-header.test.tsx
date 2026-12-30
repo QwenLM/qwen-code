@@ -302,8 +302,8 @@ describe('OpenTuiBanner', () => {
   });
 });
 
-describe('two-tone neutral logo and custom art', () => {
-  it('renders the default Qwen ASCII logo in two neutral shades and supports custom art override', () => {
+describe('gradient logo and custom art', () => {
+  it('renders the default Qwen ASCII logo with the official lavender gradient and supports custom art override', () => {
     const defaultUi = render(
       <OpenTuiBanner config={fakeConfig()} settings={fakeSettings()} />,
     );
@@ -320,10 +320,10 @@ describe('two-tone neutral logo and custom art', () => {
     );
     expect(customUi.container.textContent).toContain('ACME');
     expect(customUi.container.textContent).not.toContain('██╔═══██╗');
-    const acmeSpan = [...customUi.container.querySelectorAll('span')].find(
-      (s) => s.textContent === 'ACME',
+    const firstCharSpan = [...customUi.container.querySelectorAll('span')].find(
+      (s) => s.textContent === 'A',
     );
-    expect(acmeSpan?.getAttribute('data-fg')).toBe(C.text);
+    expect(firstCharSpan?.getAttribute('data-fg')).toBe('#a594e8');
     customUi.unmount();
   });
 });

@@ -21,10 +21,31 @@ export type ParsedSystemNotice =
       command: string;
     }
   | {
+      kind: 'app-update';
+      summary: string;
+      actionHint?: string;
+      command?: string;
+    }
+  | {
+      kind: 'model-switch';
+      model: string;
+      isRuntime: boolean;
+      scopeSuffix?: string;
+      authType?: string;
+      provider?: string;
+      baseUrl?: string;
+      apiKey?: string;
+    }
+  | {
       kind: 'command-notice';
       tag: string;
       body: string;
       command: string;
+    }
+  | {
+      kind: 'tagged-info';
+      tag: 'model' | 'config';
+      body: string;
     }
   | {
       kind: 'plain';
@@ -34,8 +55,16 @@ export type ParsedSystemNotice =
 const EXTENSION_UPDATE_RE =
   /^You have (\d+) extensions? with an update available(?:,\s*run\s+"(\/[^"]+)")?.*$/i;
 
+const APP_UPDATE_RE = /^Qwen Code update available!\s*(.+)$/i;
+
 const INLINE_COMMAND_RE =
   /\b(?:run|use)\s+(?:"(\/[a-z][a-z0-9-]*(?:\s+[a-z0-9-]+)*)"|(\/[a-z][a-z0-9-]*))/i;
+
+const MODEL_INFO_RE =
+  /^(?:Kept model as\b|Switched (?:to )?model\b|(?:Fast|Vision|Voice|Image|Video|Advisor|Compaction) model\b)/i;
+
+const CONFIG_INFO_RE =
+  /^(?:Status line\b|Theme set to\b|Settings\b|Output style\b|Approval mode\b|Language\b)/i;
 
 export function formatShortContextFileLabel(
   filePath: string,
@@ -54,6 +83,93 @@ export function formatShortContextFileLabel(
     return tilde;
   }
   return path.basename(trimmed) || trimmed;
+}
+
+export function isSameContextFileSet(
+  a: readonly string[],
+  b: readonly string[],
+): boolean {
+  if (a.length === 0 || a.length !== b.length) return false;
+  const normalize = (p: string) => path.normalize(p.trim());
+  const setA = new Set(a.map(normalize));
+  if (setA.size !== b.length) return false;
+  return b.every((item) => setA.has(normalize(item)));
+}
+
+function parseModelSwitchNotice(
+  trimmed: string,
+): Extract<ParsedSystemNotice, { kind: 'model-switch' }> | null {
+  const lines = trimmed
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 1) {
+    const singleMatch = lines[0].match(
+      /^(?:Using (runtime )?)?Model:\s*(.+)$/i,
+    );
+    if (!singleMatch) return null;
+    const raw = singleMatch[2].trim();
+    const scopeMatch = raw.match(/^(.*?)\s+(\((?:this project|global)\))$/i);
+    return {
+      kind: 'model-switch',
+      model: scopeMatch ? scopeMatch[1].trim() : raw,
+      scopeSuffix: scopeMatch?.[2],
+      isRuntime: Boolean(singleMatch[1]),
+    };
+  }
+
+  let authType: string | undefined;
+  let model: string | undefined;
+  let isRuntime = false;
+  let scopeSuffix: string | undefined;
+  let provider: string | undefined;
+  let baseUrl: string | undefined;
+  let apiKey: string | undefined;
+
+  for (const line of lines) {
+    const authMatch = line.match(/^authType:\s*(.+)$/i);
+    if (authMatch) {
+      authType = authMatch[1].trim();
+      continue;
+    }
+    const usingMatch = line.match(/^Using (runtime )?model:\s*(.+)$/i);
+    if (usingMatch) {
+      isRuntime = Boolean(usingMatch[1]);
+      const raw = usingMatch[2].trim();
+      const scopeMatch = raw.match(/^(.*?)\s+(\((?:this project|global)\))$/i);
+      model = scopeMatch ? scopeMatch[1].trim() : raw;
+      scopeSuffix = scopeMatch?.[2];
+      continue;
+    }
+    const providerMatch = line.match(/^Provider:\s*(.+)$/i);
+    if (providerMatch) {
+      provider = providerMatch[1].trim();
+      continue;
+    }
+    const urlMatch = line.match(/^Base URL:\s*(.+)$/i);
+    if (urlMatch) {
+      baseUrl = urlMatch[1].trim();
+      continue;
+    }
+    const keyMatch = line.match(/^API key:\s*(.+)$/i);
+    if (keyMatch) {
+      apiKey = keyMatch[1].trim();
+      continue;
+    }
+    return null;
+  }
+
+  if (!model) return null;
+  return {
+    kind: 'model-switch',
+    model,
+    isRuntime,
+    scopeSuffix,
+    authType,
+    provider,
+    baseUrl,
+    apiKey,
+  };
 }
 
 /**
@@ -100,6 +216,29 @@ export function parseSystemNotice(
     };
   }
 
+  const lines = trimmed
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const appUpdateMatch = lines[0]?.match(APP_UPDATE_RE);
+  if (appUpdateMatch) {
+    const versions = appUpdateMatch[1].trim();
+    const isGitClone = /git pull|local git clone/i.test(trimmed);
+    return {
+      kind: 'app-update',
+      summary: versions
+        ? `${versions} available`
+        : 'Qwen Code update available',
+      actionHint: isGitClone ? 'git pull' : undefined,
+      command: isGitClone ? undefined : '/update',
+    };
+  }
+
+  const modelSwitch = parseModelSwitchNotice(trimmed);
+  if (modelSwitch) {
+    return modelSwitch;
+  }
+
   // Only promote concise single-line operational notices with a clear `/cmd`
   // hint (e.g. `/reload-plugins`, `/update`). Multi-line messages stay plain.
   if (!trimmed.includes('\n') && trimmed.length <= 200) {
@@ -125,7 +264,33 @@ export function parseSystemNotice(
         };
       }
     }
+
+    if (MODEL_INFO_RE.test(trimmed)) {
+      return { kind: 'tagged-info', tag: 'model', body: trimmed };
+    }
+    if (CONFIG_INFO_RE.test(trimmed)) {
+      return { kind: 'tagged-info', tag: 'config', body: trimmed };
+    }
   }
 
   return { kind: 'plain', text };
+}
+
+export function getSystemNoticeGroup(text: string): string {
+  const parsed = parseSystemNotice(text);
+  switch (parsed.kind) {
+    case 'context-files':
+      return 'context';
+    case 'extension-update':
+    case 'app-update':
+      return 'update';
+    case 'model-switch':
+      return 'model';
+    case 'tagged-info':
+      return parsed.tag;
+    case 'command-notice':
+      return parsed.tag;
+    default:
+      return 'info';
+  }
 }

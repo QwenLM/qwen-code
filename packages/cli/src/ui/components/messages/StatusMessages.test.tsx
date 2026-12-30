@@ -114,4 +114,39 @@ describe('InfoMessage', () => {
     expect(frame).not.toContain('●');
     unmount();
   });
+
+  it('collapses 4-line model switch receipts into one structured line by default', () => {
+    const { lastFrame, unmount } = render(
+      <InfoMessage
+        text={
+          'authType: anthropic\nUsing model: claude-opus-5-5\nProvider: IdeaLab\nBase URL: https://idealab.alibaba-inc.com/api/anthropic\nAPI key: sk-…1234'
+        }
+      />,
+    );
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('model');
+    expect(frame).toContain(
+      'Switched to claude-opus-5-5 · anthropic (IdeaLab)',
+    );
+    expect(frame).toContain('▸');
+    expect(frame).not.toContain('Base URL');
+    expect(frame).not.toContain('API key');
+    unmount();
+  });
+
+  it('renders git-clone app updates in the unified single-line update style', () => {
+    const { lastFrame, unmount } = render(
+      <InfoMessage
+        text={
+          'Qwen Code update available! 0.34.0 → 0.35.0\nRunning from a local git clone. Please update with "git pull".'
+        }
+      />,
+    );
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('update');
+    expect(frame).toContain('0.34.0 → 0.35.0 available (git pull)');
+    expect(frame).toContain('×');
+    expect(frame).not.toContain('Running from a local git clone');
+    unmount();
+  });
 });

@@ -299,7 +299,7 @@ describe('GRADIENT (banner wordmark ramp)', () => {
 
   it('restores the built-in ramp on a mode switch', () => {
     applyThemeMode('dark');
-    expect(GRADIENT).toEqual(['#4796E4', '#847ACE', '#C3677F']);
+    expect(GRADIENT).toEqual(['#a594e8', '#c4b5fd']);
   });
 });
 

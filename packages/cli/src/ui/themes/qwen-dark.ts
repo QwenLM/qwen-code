@@ -141,7 +141,7 @@ export const QwenDark: Theme = new Theme(
       ...darkSemanticColors.ui,
       comment: qwenDarkColors.Comment,
       symbol: qwenDarkColors.Comment,
-      gradient: undefined,
+      gradient: ['#a594e8', '#c4b5fd'],
     },
     status: {
       error: qwenDarkColors.AccentRed,

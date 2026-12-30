@@ -318,7 +318,7 @@ describe('<ModelDialog />', () => {
       expect(current().items[current().initialIndex!]?.value).toBe(
         scenario === 'removed-highlight' ? apiValue : highlighted,
       );
-      expect(dialog.getByText(/Base URL/)).toBeDefined();
+      expect(dialog.getByText(/api\.example\/v1/)).toBeDefined();
       if (changed) {
         expect(current().items.map(({ value }) => value)).not.toContain(
           before[0],
@@ -813,7 +813,7 @@ describe('<ModelDialog />', () => {
 
     const props = mockedSelect.mock.calls[0][0];
     expect(props.items).toHaveLength(12);
-    expect(props.maxItemsToShow).toBe(7);
+    expect(props.maxItemsToShow).toBe(8);
     // The picker deliberately leaves the ▲/▼ scroll indicators off: they are
     // two always-rendered chrome rows better spent on two more entries.
     expect(props.showScrollArrows).toBeUndefined();
@@ -858,7 +858,7 @@ describe('<ModelDialog />', () => {
     );
     const select = mockedSelect.mock.calls.at(-1)![0];
     act(() => select.onHighlight?.(select.items[0].value));
-    expect(queryByText(/Base URL/)).not.toBeNull();
+    expect(queryByText(/example\.test\/v1/)).not.toBeNull();
   });
 
   it('keeps model selection and shortcuts while omitting details on short screens', () => {
@@ -881,8 +881,8 @@ describe('<ModelDialog />', () => {
     expect(
       getByText('Enter to select, ↑↓ to navigate, Esc to close'),
     ).toBeDefined();
-    expect(queryByText(/Base URL/)).toBeNull();
-    expect(mockedSelect.mock.calls[0][0].maxItemsToShow).toBe(6);
+    expect(queryByText(/example\.test\/v1/)).toBeNull();
+    expect(mockedSelect.mock.calls[0][0].maxItemsToShow).toBe(4);
   });
 
   it('accounts for the taller two-row option height when descriptions are present', () => {
@@ -903,7 +903,7 @@ describe('<ModelDialog />', () => {
     );
 
     const props = mockedSelect.mock.calls[0][0];
-    expect(props.maxItemsToShow).toBe(3);
+    expect(props.maxItemsToShow).toBe(4);
   });
 
   it('falls back to the default max item count when no terminal height is given', () => {
@@ -970,7 +970,7 @@ describe('<ModelDialog />', () => {
     );
 
     const initialProps = mockedSelect.mock.calls[0][0];
-    expect(initialProps.maxItemsToShow).toBe(7);
+    expect(initialProps.maxItemsToShow).toBe(8);
 
     await act(async () => {
       await initialProps.onSelect(initialProps.items[0].value);
@@ -980,13 +980,13 @@ describe('<ModelDialog />', () => {
       mockedSelect.mock.calls[mockedSelect.mock.calls.length - 1][0];
     // errorMessage = "Failed to switch model to 'model-1'.\n\nnetwork down"
     // (3 lines) -> errorMessageRows = 2 + 3 = 5 ->
-    // max(1, floor((20 - 13 - 5) / 1)) = 2.
-    expect(propsAfterError.maxItemsToShow).toBe(2);
+    // max(1, floor((20 - 12 - 5) / 1)) = 3.
+    expect(propsAfterError.maxItemsToShow).toBe(3);
   });
 
   it('compacts a standard-height model picker when a failed switch needs error rows', async () => {
     const { getByText, queryByText } = renderComponent(
-      { availableTerminalHeight: 18 },
+      { availableTerminalHeight: 17 },
       {
         getModel: vi.fn(() => 'model-1'),
         getAuthType: vi.fn(() => AuthType.USE_OPENAI),
@@ -1004,10 +1004,10 @@ describe('<ModelDialog />', () => {
     );
     const select = mockedSelect.mock.calls.at(-1)![0];
     act(() => select.onHighlight?.(select.items[0].value));
-    expect(queryByText(/Base URL/)).not.toBeNull();
+    expect(queryByText(/example\.test\/v1/)).not.toBeNull();
     await act(async () => select.onSelect(select.items[0].value));
     expect(getByText(/network down/)).toBeDefined();
-    expect(queryByText(/Base URL/)).toBeNull();
+    expect(queryByText(/example\.test\/v1/)).toBeNull();
     expect(
       getByText('Enter to select, ↑↓ to navigate, Esc to close'),
     ).toBeDefined();
@@ -1368,10 +1368,10 @@ describe('<ModelDialog />', () => {
       })),
     } as unknown as Partial<Config>);
 
-    expect(getByText('Modality:')).toBeDefined();
-    expect(getByText('text · image · video')).toBeDefined();
-    expect(getByText('Context Window:')).toBeDefined();
-    expect(getByText('1,000,000 tokens')).toBeDefined();
+    expect(getByText('1M context · text · image · video')).toBeDefined();
+    expect(
+      getByText('https://api.minimaxi.com/v1 · MINIMAX_API_KEY'),
+    ).toBeDefined();
   });
 
   it('hydrates provider API key env from settings.env before switching', async () => {

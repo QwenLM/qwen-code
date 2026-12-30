@@ -158,9 +158,8 @@ describe('gradient parity (ui.gradient → wordmark ramp)', () => {
 
   it('inherits the semantic ramp for themes that share a semantic set', () => {
     expect(getOpenTuiTheme('Qwen Dark')!.gradient).toEqual([
-      '#A0A0A6',
-      '#8B7CF6',
-      '#8B7CF6',
+      '#a594e8',
+      '#c4b5fd',
     ]);
     expect(getOpenTuiTheme('ANSI')!.gradient).toEqual([
       '#4796E4',

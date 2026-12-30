@@ -222,9 +222,10 @@ setSyntax(buildSyntax('dark'));
  * no two usable stops. Seeded with the built-in themes' `GradientColors` so
  * the first paint, before any theme is applied, already matches ink.
  */
-const DEFAULT_GRADIENT = ['#4796E4', '#847ACE', '#C3677F'];
+const DEFAULT_DARK_GRADIENT = ['#a594e8', '#c4b5fd'];
+const DEFAULT_LIGHT_GRADIENT = ['#7657aa', '#9771cf'];
 
-export let GRADIENT: string[] = DEFAULT_GRADIENT;
+export let GRADIENT: string[] = DEFAULT_DARK_GRADIENT;
 
 /**
  * Bumped on every repaint of the mutable palette. `C` is mutated in place and
@@ -244,7 +245,7 @@ export function applyThemeMode(
   // never deletes keys, so a previous light `bg` must be cleared explicitly.
   C.bg = surface.bg;
   C.surface = undefined;
-  GRADIENT = DEFAULT_GRADIENT;
+  GRADIENT = m === 'light' ? DEFAULT_LIGHT_GRADIENT : DEFAULT_DARK_GRADIENT;
   setSyntax(buildSyntax(m));
 }
 

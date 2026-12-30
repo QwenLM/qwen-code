@@ -7,12 +7,12 @@
 import type React from 'react';
 import { useState } from 'react';
 import { Box, Text } from 'ink';
+import Gradient from 'ink-gradient';
 import {
   shortenPath,
   tildeifyPath,
 } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { theme } from '../semantic-colors.js';
-import { themeManager } from '../themes/theme-manager.js';
 import { shortAsciiLogo } from './AsciiArt.js';
 import {
   getAsciiArtWidth,
@@ -20,6 +20,7 @@ import {
   truncateToWidth,
 } from '../utils/textUtils.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
+import { getRenderableGradientColors } from '../utils/gradientUtils.js';
 import { pickAsciiArtTier } from '../utils/customBanner.js';
 import { formatShortContextFileLabel } from '../utils/system-notice.js';
 import { MouseTarget } from './shared/MouseTarget.js';
@@ -73,43 +74,23 @@ interface HeaderProps {
 }
 
 const META_LABEL_WIDTH = 9;
-const LOGO_SHADOW_GLYPHS = /^[╔╗╚╝═║╠╣╦╩╬─│┌┐└┘]+$/;
 
-function splitLogoLineRuns(
-  line: string,
-): Array<{ text: string; isShadow: boolean }> {
-  const runs: Array<{ text: string; isShadow: boolean }> = [];
-  const regex = /([╔╗╚╝═║╠╣╦╩╬─│┌┐└┘]+|[^╔╗╚╝═║╠╣╦╩╬─│┌┐└┘]+)/g;
-  for (const match of line.matchAll(regex)) {
-    const text = match[0];
-    runs.push({ text, isShadow: LOGO_SHADOW_GLYPHS.test(text) });
-  }
-  return runs;
-}
-
-function StructuredLogo({ logo }: { logo: string }) {
-  const lines = logo.replace(/^\n/, '').replace(/\n$/, '').split('\n');
-  const activeTheme = themeManager.getActiveTheme();
-  const shadowColor =
-    activeTheme.name === 'NoColor'
-      ? theme.ui.comment
-      : activeTheme.type === 'light'
-        ? '#8E84BF'
-        : '#685D9C';
+function GradientLogo({ logo }: { logo: string }) {
+  const trimmed = logo.replace(/^\n/, '').replace(/\n$/, '');
+  const gradientColors = getRenderableGradientColors(theme.ui.gradient, [
+    theme.text.secondary,
+    theme.text.link,
+    theme.text.accent,
+  ]);
   return (
     <Box flexDirection="column" flexShrink={0}>
-      {lines.map((line, idx) => (
-        <Text key={idx}>
-          {splitLogoLineRuns(line).map((run, runIdx) => (
-            <Text
-              key={runIdx}
-              color={run.isShadow ? shadowColor : theme.text.primary}
-            >
-              {run.text}
-            </Text>
-          ))}
-        </Text>
-      ))}
+      {gradientColors ? (
+        <Gradient colors={gradientColors}>
+          <Text>{trimmed}</Text>
+        </Gradient>
+      ) : (
+        <Text>{trimmed}</Text>
+      )}
     </Box>
   );
 }
@@ -301,7 +282,7 @@ export const Header: React.FC<HeaderProps> = ({
         marginBottom={1}
         width={availableTerminalWidth}
       >
-        <StructuredLogo logo={displayLogo} />
+        <GradientLogo logo={displayLogo} />
         <Box width={logoGap} flexShrink={0} />
         {infoPanel}
       </Box>
@@ -317,7 +298,7 @@ export const Header: React.FC<HeaderProps> = ({
     >
       {showStackedLogo && (
         <Box marginBottom={1}>
-          <StructuredLogo logo={displayLogo} />
+          <GradientLogo logo={displayLogo} />
         </Box>
       )}
       {infoPanel}

@@ -502,6 +502,11 @@ function OpenTuiEntryApp({
           focusedShellCallId={shell?.focused ? shell.owner?.callId : undefined}
           workingDirectory={config.getTargetDir()}
           onRunCommand={onRunCommand}
+          bannerContextFiles={
+            !config.getScreenReader() && !settings.merged.ui?.hideBanner
+              ? (config.getContextFilePaths?.() ?? [])
+              : undefined
+          }
         />
       </box>
     ),

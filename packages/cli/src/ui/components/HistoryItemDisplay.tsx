@@ -94,9 +94,11 @@ import {
 } from '../utils/measure-element-position.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { ICON } from '../constants.js';
+import { getSystemNoticeGroup } from '../utils/system-notice.js';
 
 interface HistoryItemDisplayProps {
   item: HistoryItem;
+  previousItem?: HistoryItem;
   availableTerminalHeight?: number;
   terminalWidth: number;
   mainAreaWidth?: number;
@@ -540,7 +542,22 @@ export const CollapsibleToolGroupMessage: React.FC<
   );
 };
 
-function getHistoryItemMarginTop(item: HistoryItem): number {
+function getHistoryItemMarginTop(
+  item: HistoryItem,
+  previousItem?: HistoryItem,
+): number {
+  if (item.type === 'info' && previousItem) {
+    if (previousItem.type === 'info') {
+      return getSystemNoticeGroup(previousItem.text) !==
+        getSystemNoticeGroup(item.text)
+        ? 1
+        : 0;
+    }
+    if (previousItem.type !== 'warning') {
+      return 1;
+    }
+    return 0;
+  }
   switch (item.type) {
     case 'gemini':
     case 'gemini_thought':
@@ -577,6 +594,7 @@ function getHistoryItemMarginTop(item: HistoryItem): number {
 
 const HistoryItemDisplayComponent: React.FC<HistoryItemDisplayProps> = ({
   item,
+  previousItem,
   availableTerminalHeight,
   terminalWidth,
   mainAreaWidth,
@@ -595,7 +613,7 @@ const HistoryItemDisplayComponent: React.FC<HistoryItemDisplayProps> = ({
   isInViewport = false,
 }) => {
   const compactProcessMember = isProcessMember && !fullDetail;
-  const marginTop = getHistoryItemMarginTop(item);
+  const marginTop = getHistoryItemMarginTop(item, previousItem);
   const {
     allExpanded,
     expandedHeadIds,
