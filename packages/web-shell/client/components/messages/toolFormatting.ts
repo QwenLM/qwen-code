@@ -767,7 +767,7 @@ export function getWaitReason(tool: ACPToolCall): string | undefined {
   const normalizeEcho = (text: string) =>
     text.replaceAll('`', '').replace(/\s+/g, ' ').trim().toLowerCase();
   const candidate = normalizeEcho(description).replace(
-    /^(?:shell(?: command)?|bash|run_shell_command|execute_command)(?: ?[:：] ?| )/,
+    /^(?:shell(?: command| 命令)?|bash|run_shell_command|execute_command|运行命令|執行命令)(?: ?[:：] ?| )/,
     '',
   );
   if (!candidate.startsWith(core)) return description;
