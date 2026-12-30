@@ -423,13 +423,12 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
                   >
                     <box flexDirection="row" flexShrink={1}>
                       <text
-                        fg={titleColor}
-                        attributes={isSelected ? 1 : 0}
+                        fg={isCurrent ? C.green : titleColor}
+                        attributes={isSelected || isCurrent ? 1 : 0}
                         wrapMode="none"
                       >
                         {primaryName}
                       </text>
-                      {isCurrent ? <text fg={C.green}>{' ●'}</text> : null}
                       {statusSuffix ? (
                         <text fg={C.yellow}>{` · ${statusSuffix}`}</text>
                       ) : null}

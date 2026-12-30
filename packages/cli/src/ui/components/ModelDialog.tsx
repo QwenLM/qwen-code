@@ -916,9 +916,8 @@ export function ModelDialog({
         ? {
             ...option,
             title: (
-              <Text>
+              <Text color={theme.status.success} bold>
                 {option.title}
-                <Text color={theme.status.success}> ●</Text>
               </Text>
             ),
           }
