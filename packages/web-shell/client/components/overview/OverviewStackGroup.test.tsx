@@ -411,6 +411,28 @@ describe('OverviewStackGroup', () => {
     );
     expect(host.querySelector('button')?.textContent).toBe('#42');
     expect(host.innerHTML).not.toContain('org/two');
+    const upper = member('upper', [], []);
+    const lower = member('lower', [], []);
+    upper.prs = [{ number: 42, url: 'https://github.com/Org/One/pull/42' }];
+    lower.prs = [{ number: 42, url: 'https://github.com/org/one/pull/42' }];
+    act(() =>
+      root.render(
+        <OverviewStackGroup
+          {...props}
+          members={[upper, lower]}
+          onOpenPr={onOpenPr}
+        />,
+      ),
+    );
+    expect(
+      Array.from(host.querySelectorAll('button'), (el) => [
+        el.textContent,
+        el.getAttribute('aria-label'),
+      ]),
+    ).toEqual([
+      ['#42', 'Open PR #42'],
+      ['#42', 'Open PR #42'],
+    ]);
   });
 
   it('keeps a saved checks binding without exposing URL details or accepting a wrong number', () => {
@@ -425,6 +447,7 @@ describe('OverviewStackGroup', () => {
       binding,
       uppercase,
       { url, number: 44 },
+      { url: 'https://github.com/org/three/pull/44', number: 43 },
       { url: 'https://user@github.com/org/one/pull/45/checks', number: 45 },
     ];
     const onOpenPr = vi.fn();
