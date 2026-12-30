@@ -756,6 +756,149 @@ test('cleanup stops if the slot record is replaced during resource listing', asy
   );
 });
 
+test('cleanup rolls back its own resources and keeps the successor identity', async (t) => {
+  const f = await managerFixture(t);
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const stateA = {
+    name: 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+    runnerName: 'ecs-qwen-trial-01-aaaaaaaa',
+    runnerId: 1,
+    uncertain: false,
+  };
+  const successor = {
+    name: 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+    runnerName: 'ecs-qwen-trial-01-bbbbbbbb',
+    runnerId: 2,
+    uncertain: false,
+  };
+  const ownContainer = f.addOrphanContainer({
+    'qwen.pool': f.config.poolId,
+    'qwen.slot': '1',
+    'qwen.instance': stateA.name,
+  });
+  const ownNetwork = f.addForeignNetwork({
+    'qwen.pool': f.config.poolId,
+    'qwen.slot': '1',
+    'qwen.instance': stateA.name,
+  });
+  f.setRunner({ id: 1, name: stateA.runnerName, status: 'offline' });
+  f.setExtraRunners([{ id: 2, name: successor.runnerName, status: 'offline' }]);
+  await writeFile(slot, JSON.stringify(stateA));
+  let successorContainer;
+  let successorNetwork;
+  let mutated = false;
+  const manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (program === 'docker' && args[0] === 'ps' && !mutated) {
+        mutated = true;
+        successorContainer = f.addOrphanContainer({
+          'qwen.pool': f.config.poolId,
+          'qwen.slot': '1',
+          'qwen.instance': successor.name,
+        });
+        successorNetwork = f.addForeignNetwork({
+          'qwen.pool': f.config.poolId,
+          'qwen.slot': '1',
+          'qwen.instance': successor.name,
+        });
+        await writeFile(slot, JSON.stringify(successor));
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(
+    manager.cleanup(1, stateA),
+    (error) => error.slotReplaced === true,
+  );
+  assert.deepEqual(JSON.parse(await readFile(slot, 'utf8')), successor);
+  const containers = (
+    await f.command('docker', ['ps', '-aq', '--filter', 'label=qwen.slot=1'])
+  )
+    .trim()
+    .split('\n')
+    .filter(Boolean);
+  assert.ok(!containers.includes(ownContainer));
+  assert.ok(containers.includes(successorContainer));
+  assert.ok(!f.networkIds().includes(ownNetwork));
+  assert.ok(f.networkIds().includes(successorNetwork));
+  assert.deepEqual(
+    f.runnerList().map((runner) => runner.id),
+    [2],
+  );
+  const markers = (await readdir(f.config.stateDir)).filter((name) =>
+    name.endsWith('.rejected.json'),
+  );
+  assert.equal(markers.length, 1);
+  const marker = JSON.parse(
+    await readFile(join(f.config.stateDir, markers[0]), 'utf8'),
+  );
+  assert.equal(marker.name, stateA.name);
+  assert.equal(marker.runnerId, 1);
+});
+
+test('start stops on slot replacement and leaves successor resources untouched', async (t) => {
+  const f = await managerFixture(t);
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const successor = {
+    name: 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+    runnerName: 'ecs-qwen-trial-01-bbbbbbbb',
+    runnerId: 2,
+    uncertain: false,
+  };
+  let successorContainer;
+  let successorNetwork;
+  let jits = 0;
+  let manager;
+  manager = createManager(f.config, {
+    ...f,
+    sleep: async () => {
+      if (jits >= 2) manager.stop();
+    },
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      ) {
+        jits++;
+        if (jits === 1) {
+          successorContainer = f.addOrphanContainer({
+            'qwen.pool': f.config.poolId,
+            'qwen.slot': '1',
+            'qwen.instance': successor.name,
+          });
+          successorNetwork = f.addForeignNetwork({
+            'qwen.pool': f.config.poolId,
+            'qwen.slot': '1',
+            'qwen.instance': successor.name,
+          });
+          await writeFile(slot, JSON.stringify(successor));
+          f.setRunner({ id: 2, name: successor.runnerName, status: 'offline' });
+        }
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 422)'), {
+          status: 422,
+        });
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(
+    manager.start(),
+    (error) => error.slotReplaced === true && error.status === 422,
+  );
+  assert.equal(jits, 1);
+  assert.deepEqual(JSON.parse(await readFile(slot, 'utf8')), successor);
+  assert.deepEqual(
+    f.runnerList().map((runner) => runner.id),
+    [2],
+  );
+  assert.ok(f.networkIds().includes(successorNetwork));
+  const containers = (
+    await f.command('docker', ['ps', '-aq', '--filter', 'label=qwen.slot=1'])
+  ).trim();
+  assert.equal(containers, successorContainer);
+});
+
 test('pagination shutdown does not mask ownership loss', async (t) => {
   const f = await managerFixture(t);
   const slot = join(f.config.stateDir, 'slot-1.json');
@@ -966,6 +1109,54 @@ test('cleanup reconciles a runner from an identity-scoped rejected marker', asyn
   const manager = createManager(f.config, f);
   await manager.start({ cleanupOnly: true });
   assert.deepEqual(f.runnerList(), []);
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+});
+
+test('normal cycle reconciles another identity rejected marker alongside slot state', async (t) => {
+  const f = await managerFixture(t);
+  const { createHash } = await import('node:crypto');
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const successorName = 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
+  const markerName = 'ecs-qwen-trial-1-cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const digest = createHash('sha256')
+    .update(markerName)
+    .digest('hex')
+    .slice(0, 16);
+  const marker = join(f.config.stateDir, `slot-1.${digest}.rejected.json`);
+  await writeFile(
+    slot,
+    JSON.stringify({
+      repo: f.config.repo,
+      poolId: f.config.poolId,
+      slot: 1,
+      name: successorName,
+      runnerName: 'ecs-qwen-trial-01-bbbbbbbb',
+      runnerId: 2,
+      uncertain: false,
+    }),
+  );
+  await writeFile(
+    marker,
+    JSON.stringify({
+      name: markerName,
+      runnerName: 'ecs-qwen-trial-01-cccccccc',
+      runnerId: 3,
+      rejected: true,
+    }),
+  );
+  f.setRunner({
+    id: 2,
+    name: 'ecs-qwen-trial-01-bbbbbbbb',
+    status: 'offline',
+  });
+  f.setExtraRunners([
+    { id: 3, name: 'ecs-qwen-trial-01-cccccccc', status: 'offline' },
+  ]);
+  const manager = createManager(f.config, f);
+  manager.stop();
+  await manager.cycle(1);
+  assert.deepEqual(f.runnerList(), []);
+  await assert.rejects(readFile(slot), { code: 'ENOENT' });
   await assert.rejects(readFile(marker), { code: 'ENOENT' });
 });
 

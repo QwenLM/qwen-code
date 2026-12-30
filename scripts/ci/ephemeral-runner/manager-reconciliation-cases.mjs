@@ -613,6 +613,33 @@ for (const status of [401, 403, 404, 422, 429])
     }
   });
 
+test('overdue settlement still raises a stall alert', async (t) => {
+  const { f } = await setup(t);
+  t.mock.timers.tick(600000);
+  const messages = [];
+  t.mock.method(console, 'log', (message) => messages.push(String(message)));
+  let manager;
+  manager = createManager(
+    { ...f.config, stallAlertSeconds: 1 },
+    {
+      command: f.command,
+      sleep: async (ms) => {
+        t.mock.timers.tick(ms);
+        if (
+          messages.some((message) => message.includes('STALL ALERT')) ||
+          Date.now() >= 1_700_000
+        )
+          manager.stop();
+      },
+    },
+  );
+  await manager.start();
+  assert.equal(
+    messages.filter((message) => message.includes('STALL ALERT')).length,
+    1,
+  );
+});
+
 test('classifies the GitHub busy message without exposing the response', async (t) => {
   const f = await managerFixture(t);
   await writeFile(

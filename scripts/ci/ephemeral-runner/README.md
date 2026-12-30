@@ -601,7 +601,8 @@ so a successor's record cannot be overwritten. A slot record replaced without
 lock loss is handled the same way: provisioning and cleanup preserve successor
 resources and roll back only this manager's own runner, container and network;
 rejected or ambiguous JIT failures persist an identity-scoped marker for later
-reconciliation. If filesystem failures prevent
+reconciliation, and the manager stops instead of adopting the successor on the
+next cycle. If filesystem failures prevent
 persisting the rejected marker, or a reconciled registration is deleted but
 the slot record cannot be removed, the manager (shared across fleet manager
 replacements) remembers that identity for its retries; after a restart the

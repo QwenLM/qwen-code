@@ -166,6 +166,56 @@ for (const [shape, buildError] of [
     assert.deepEqual(f.events, []);
   });
 
+test('overdue settlement cleanup is not labeled as a GitHub quota pause', async (t) => {
+  let attempts = 0;
+  const logs = t.mock.method(console, 'log', () => {});
+  const errors = t.mock.method(console, 'error', () => {});
+  const f = fixture(async () => {
+    attempts++;
+    if (attempts === 1)
+      throw Object.assign(new Error('Runner settlement overdue'), {
+        issue: 'timeout',
+        retryAt: Date.now() + 60_000,
+      });
+  });
+  await f.run([false]);
+  assert.equal(attempts, 2);
+  assert.ok(
+    !logs.mock.calls.some((call) =>
+      String(call.arguments[0]).includes('cleanup paused by GitHub quota'),
+    ),
+  );
+  assert.equal(errors.mock.callCount(), 0);
+});
+
+test('slot replacement aborts fleet without replacing the manager', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {});
+  let cleanups = 0;
+  const f = fixture(async () => {
+    cleanups++;
+  });
+  const error = Object.assign(
+    new Error('Slot record belongs to another identity'),
+    { slotReplaced: true },
+  );
+  await assert.rejects(
+    f.run([true, true], async () => {
+      if (f.requests.length === 1) {
+        f.managers[0].reject(error);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    }),
+    (caught) => caught === error,
+  );
+  assert.equal(cleanups, 1);
+  assert.equal(f.stats.managerCreations, 1);
+  assert.ok(
+    errors.mock.calls.some((call) =>
+      String(call.arguments[1]).includes('Slot record belongs to another'),
+    ),
+  );
+});
+
 test('fleet accepts loopback http worker URLs', async (t) => {
   const f = await managerFixture(t);
   for (const serverUrl of [

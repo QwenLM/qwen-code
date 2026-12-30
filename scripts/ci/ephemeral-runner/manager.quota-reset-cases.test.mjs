@@ -195,6 +195,29 @@ test('short Retry-After shortens a preexisting synthetic window', async (t) => {
   });
 });
 
+test('status-less transport errors do not shorten a synthetic quota window', async (t) => {
+  const { quota, gates, runs, manager } = await concurrentQuotaErrors(t, [
+    { status: 429, remaining: 1, retry: 1 },
+    {},
+  ]);
+  gates[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.left, 1);
+  assert.equal(quota.resetAt, 1_030_000);
+  assert.equal(quota.resetSynthetic, true);
+  t.mock.timers.tick(500);
+  gates[1].resolve();
+  await runs;
+  assert.equal(quota.left, 1);
+  assert.equal(quota.resetAt, 1_030_000);
+  assert.equal(quota.resetSynthetic, true);
+  t.mock.timers.tick(2000);
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.retryAt, 1_030_000);
+    return true;
+  });
+});
+
 test('repeated exhausted responses without reset keep synthetic backoff replaceable', async (t) => {
   const { quota, gates, runs } = await concurrentQuotaErrors(t, [
     { status: 403, remaining: 0 },

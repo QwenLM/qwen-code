@@ -13,7 +13,7 @@ import {
   statfs,
   writeFile,
 } from 'node:fs/promises';
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -859,6 +859,7 @@ export function createManager(config, dependencies = {}) {
     if (exhausted && staleReset && retryDelayMs === 0)
       quota.left = Math.min(quota.left ?? Infinity, 0);
     if (
+      handledExplicit &&
       quota.resetSynthetic === true &&
       priorResetSynthetic &&
       quota.until !== undefined &&
@@ -1587,12 +1588,79 @@ export function createManager(config, dependencies = {}) {
     }
   }
 
-  async function cleanup(slot, state, interruptible = false) {
+  async function rollbackOwnedResources(slot, state) {
+    if (!state?.name) return;
+    const matches = (label) =>
+      label === state.name || (label === '' && state.repo === undefined);
+    const ownContainers = [];
+    for (const id of await listContainers(slot).catch(() => [])) {
+      try {
+        const label = (
+          await run('docker', [
+            'inspect',
+            '--format',
+            '{{index .Config.Labels "qwen.instance"}}',
+            id,
+          ])
+        ).trim();
+        if (matches(label)) ownContainers.push(id);
+      } catch {
+        // An unreadable or vanished resource is not safe to remove here.
+      }
+    }
+    const ownNetworks = [];
+    for (const id of await listNetworks(slot).catch(() => [])) {
+      try {
+        const label = (
+          await run('docker', [
+            'network',
+            'inspect',
+            '--format',
+            '{{index .Labels "qwen.instance"}}',
+            id,
+          ])
+        ).trim();
+        if (matches(label)) ownNetworks.push(id);
+      } catch {
+        // An unreadable or vanished resource is not safe to remove here.
+      }
+    }
+    for (const id of ownContainers)
+      await run('docker', ['rm', '-f', '-v', id]).catch(() => {});
+    for (const id of ownNetworks)
+      await run('docker', ['network', 'rm', id]).catch(() => {});
+    const hasRunnerId =
+      Number.isSafeInteger(state.runnerId) && state.runnerId > 0;
+    if (hasRunnerId) {
+      try {
+        await gh([
+          '-X',
+          'DELETE',
+          `/repos/${config.repo}/actions/runners/${state.runnerId}`,
+        ]);
+      } catch {
+        // The identity marker below remains the reconciliation anchor.
+      }
+    }
+    if (typeof state.runnerName === 'string' || hasRunnerId)
+      await markOwnershipLostRejected(slot, state);
+  }
+
+  async function cleanup(
+    slot,
+    state,
+    interruptible = false,
+    rollbackReplaced = true,
+  ) {
     const progress = { phase: 'local', interruptible };
     try {
       await cleanResources(slot, state, progress);
       outstanding.delete(slot);
     } catch (error) {
+      if (rollbackReplaced && error?.slotReplaced && state?.name) {
+        const current = await ownedSlotName(slot).catch(() => null);
+        if (current !== state.name) await rollbackOwnedResources(slot, state);
+      }
       if (error.issue === 'timeout') outstanding.set(slot, 'timeout');
       else if (error.retryAt ?? error.cause?.retryAt)
         outstanding.set(slot, undefined);
@@ -1735,39 +1803,38 @@ export function createManager(config, dependencies = {}) {
       }
     }
     const markerStates = [];
-    if (!state?.name) {
-      for (const entry of await readdir(stateDir).catch(() => [])) {
+    for (const entry of await readdir(stateDir).catch(() => [])) {
+      if (
+        !entry.startsWith(`slot-${slot}.`) ||
+        !entry.endsWith('.rejected.json')
+      )
+        continue;
+      try {
+        const marker = JSON.parse(
+          await readFile(join(stateDir, entry), 'utf8'),
+        );
         if (
-          !entry.startsWith(`slot-${slot}.`) ||
-          !entry.endsWith('.rejected.json')
-        )
-          continue;
-        try {
-          const marker = JSON.parse(
-            await readFile(join(stateDir, entry), 'utf8'),
-          );
-          if (
-            typeof marker?.name === 'string' &&
-            (typeof marker.runnerName === 'string' ||
-              Number.isSafeInteger(marker.runnerId))
-          ) {
-            markerStates.push({
-              name: marker.name,
-              rejected: true,
-              identityMarker: true,
-              ...(marker.rateLimited === true && { rateLimited: true }),
-              uncertain: false,
-              ...(typeof marker.runnerName === 'string' && {
-                runnerName: marker.runnerName,
-              }),
-              ...(Number.isSafeInteger(marker.runnerId) && {
-                runnerId: marker.runnerId,
-              }),
-            });
-          }
-        } catch {
-          // Unreadable or malformed markers are ignored during recovery.
+          typeof marker?.name === 'string' &&
+          (typeof marker.runnerName === 'string' ||
+            Number.isSafeInteger(marker.runnerId)) &&
+          state?.name !== marker.name
+        ) {
+          markerStates.push({
+            name: marker.name,
+            rejected: true,
+            identityMarker: true,
+            ...(marker.rateLimited === true && { rateLimited: true }),
+            uncertain: false,
+            ...(typeof marker.runnerName === 'string' && {
+              runnerName: marker.runnerName,
+            }),
+            ...(Number.isSafeInteger(marker.runnerId) && {
+              runnerId: marker.runnerId,
+            }),
+          });
         }
+      } catch {
+        // Unreadable or malformed markers are ignored during recovery.
       }
     }
     let orphanSweepBlocked = false;
@@ -1921,8 +1988,7 @@ export function createManager(config, dependencies = {}) {
             },
           };
           if (state.identityMarker) {
-            if (!(await saveSlotIfAbsent(slot, deferredState)))
-              throw slotReplacedError();
+            await saveSlotIfAbsent(slot, deferredState);
           } else await saveSlotOwned(slot, deferredState);
           throw settlement({ since, retryAt });
         }
@@ -2020,8 +2086,7 @@ export function createManager(config, dependencies = {}) {
             deferred: { since, attempts, retryAt, updatedAt: effectiveNow },
           };
           if (state.identityMarker) {
-            if (!(await saveSlotIfAbsent(slot, deferredState)))
-              throw slotReplacedError();
+            await saveSlotIfAbsent(slot, deferredState);
           } else await saveSlotOwned(slot, deferredState);
           throw settlement({ since, retryAt });
         };
@@ -2166,7 +2231,8 @@ export function createManager(config, dependencies = {}) {
     }
     if ((await listNetworks(slot)).length)
       throw new Error('Network cleanup failed');
-    if (!state?.name && markerStates.length) {
+    if (markerStates.length) {
+      const currentState = state;
       await assertNotInterrupted();
       await assertOwnsSlotRecord();
       for (const markerState of markerStates) {
@@ -2177,7 +2243,7 @@ export function createManager(config, dependencies = {}) {
         registrationReconciled = true;
         knownRejected.set(slot, state.name);
       }
-      state = null;
+      state = currentState;
     }
     if (state?.name && !resourceAnchoredIdentity) {
       await assertNotInterrupted();
@@ -2202,11 +2268,6 @@ export function createManager(config, dependencies = {}) {
       if (
         !entry.startsWith(`slot-${slot}.`) ||
         !entry.endsWith('.rejected.json')
-      )
-        continue;
-      if (
-        state?.name &&
-        entry !== basename(rejectedMarkerPath(slot, state.name))
       )
         continue;
       await rm(join(stateDir, entry), { force: true }).catch(() => {});
@@ -2307,6 +2368,7 @@ export function createManager(config, dependencies = {}) {
         error.status === 403 ||
         error.status === 429 ||
         (!error.status && rateLimited);
+      let replaced = false;
       if (ownershipError) {
         if (rateLimited) state.rateLimited = true;
         let stillOwned = false;
@@ -2321,6 +2383,8 @@ export function createManager(config, dependencies = {}) {
       }
       if (discard) {
         await discardPreflight(slot, state);
+        const current = await ownedSlotName(slot).catch(() => null);
+        if (current && current !== state.name) replaced = true;
       } else if (rejected4xx || rateLimited) {
         state.rejected = true;
         if (rateLimited) state.rateLimited = true;
@@ -2337,7 +2401,10 @@ export function createManager(config, dependencies = {}) {
             await markOwnershipLostRejected(slot, state);
             throw caught;
           }
-          if (caught?.slotReplaced) slotStillOwned = false;
+          if (caught?.slotReplaced) {
+            replaced = true;
+            slotStillOwned = false;
+          }
           knownRejected.set(slot, state.name);
           if (state.rateLimited) knownRateLimited.set(slot, state.name);
           log(
@@ -2346,7 +2413,7 @@ export function createManager(config, dependencies = {}) {
         }
         if (!rateLimited || error.retryAt !== undefined) {
           try {
-            await cleanup(slot, { ...state, uncertain: false });
+            await cleanup(slot, { ...state, uncertain: false }, false, false);
           } catch (cleanupError) {
             if (cleanupError?.ownershipLost) {
               if (!rejectedSaved) await markOwnershipLostRejected(slot, state);
@@ -2354,6 +2421,7 @@ export function createManager(config, dependencies = {}) {
             }
             if (cleanupError?.slotReplaced) {
               if (rateLimited) await markOwnershipLostRejected(slot, state);
+              error.slotReplaced = true;
               throw error;
             }
             if (!rejectedSaved) {
@@ -2394,15 +2462,17 @@ export function createManager(config, dependencies = {}) {
         }
       } else {
         try {
-          await cleanup(slot, state);
+          await cleanup(slot, state, false, false);
         } catch (cleanupError) {
           if (cleanupError?.slotReplaced) {
             await markOwnershipLostRejected(slot, state);
+            error.slotReplaced = true;
             throw error;
           }
           throw cleanupError;
         }
       }
+      if (replaced) error.slotReplaced = true;
       throw error;
     }
     let createdNetworkId;
@@ -2813,7 +2883,7 @@ export function createManager(config, dependencies = {}) {
     if (!lostOwnership) {
       await assertStillOwner();
       try {
-        await cleanup(slot, state);
+        await cleanup(slot, state, false, false);
       } catch (cleanupError) {
         if (cleanupError?.slotReplaced) await rollbackProvisioning();
         throw cleanupError;
@@ -3116,9 +3186,17 @@ export function createManager(config, dependencies = {}) {
                 await interruptibleWait(slot, 60000);
               }
             } catch (error) {
-              // Ownership loss is fatal, not a retryable slot failure: let it
-              // escape so start() rejects and the supervisor sees it.
-              if (error.ownershipLost || error.shutdownInterrupted) throw error;
+              // Ownership loss and slot replacement are fatal, not retryable
+              // slot failures: let them escape so start() rejects and the
+              // supervisor sees them.
+              if (
+                error.ownershipLost ||
+                error.shutdownInterrupted ||
+                error.slotReplaced
+              ) {
+                if (error.slotReplaced) stop();
+                throw error;
+              }
               if (error.pending) {
                 await interruptibleWait(slot, error.retryAt - Date.now(), true);
                 continue;
@@ -3145,9 +3223,11 @@ export function createManager(config, dependencies = {}) {
                   (cause?.status === 403 && cause?.retry !== undefined),
               );
               const now = Date.now();
-              const rateLimitWait = retryAt > now;
+              const rateLimitWait = retryAt > now && error.issue !== 'timeout';
               if (rateLimitWait) {
                 // Waiting out a GitHub quota reset is expected, not a stall.
+                // Deferred-settlement timeouts also carry retryAt and must
+                // still be counted as stalls.
                 stalledSince = Date.now();
                 stallAlerted = false;
               }

@@ -209,6 +209,7 @@ export async function runFleet(
   let pendingReport;
   let shutdownError;
   let shutdownDeferred = false;
+  let fatalError;
   async function reportShutdownCleanup() {
     if (!unresolved.pendingCleanup && !cleanupFailed) return;
     const controller = new AbortController();
@@ -284,14 +285,19 @@ export async function runFleet(
         unresolved = {};
         reconcileRetryAt = 0;
       } catch (error) {
+        if (error?.slotReplaced) {
+          fatalError = error;
+          throw error;
+        }
         const currentCleanup = manager.cleanupStatus?.() ?? {};
         if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
         const retryAt = error?.retryAt ?? error?.cause?.retryAt;
+        const quotaPause = !error?.issue && !error?.cause?.issue;
         cleanupFailed =
           Boolean(unresolved.cleanupIssue) || Boolean(error?.quotaPaused);
         if (retryAt) {
           reconcileRetryAt = error.pending ? 0 : retryAt;
-          if (!error.pending)
+          if (!error.pending && quotaPause)
             console.log(
               `fleet: cleanup paused by GitHub quota until ${new Date(retryAt).toISOString()}; remaining in drain`,
             );
@@ -331,8 +337,10 @@ export async function runFleet(
   signal.addEventListener('abort', shutdown, { once: true });
   try {
     while (!signal.aborted) {
+      if (fatalError) throw fatalError;
       if (state === 'draining' && !completion && Date.now() >= reconcileRetryAt)
         await reconcile();
+      if (fatalError) throw fatalError;
       if (signal.aborted) break;
       const started = performance.now();
       const disk = await manager.storageReport?.();
@@ -519,12 +527,17 @@ export async function runFleet(
           .start()
           .catch((error) => {
             console.error('fleet: manager failed', error.message);
+            if (error?.slotReplaced) fatalError = error;
           })
           .finally(() => {
             clearTimeout(lease);
             state = 'draining';
             const currentCleanup = manager.cleanupStatus?.() ?? {};
             if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
+            if (fatalError) {
+              wake.abort();
+              return;
+            }
             manager = newManager();
             return reconcile();
           });
@@ -557,7 +570,7 @@ export async function runFleet(
     drain();
     await completion;
     // The reporting loop can no longer retry a failed reconciliation.
-    if (state === 'draining') {
+    if (state === 'draining' && !fatalError) {
       try {
         await manager.start({ cleanupOnly: true });
         unresolved = {};
@@ -577,6 +590,7 @@ export async function runFleet(
       }
     }
   }
+  if (fatalError) throw fatalError;
   if (shutdownDeferred) await reportShutdownCleanup();
   if (shutdownError) throw shutdownError;
 }

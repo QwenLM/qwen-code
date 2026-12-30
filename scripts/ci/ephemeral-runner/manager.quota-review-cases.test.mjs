@@ -64,12 +64,11 @@ test('ownership loss with failed rejected marker save retries the anchor', async
   const f = await managerFixture(t);
   const lock = join(f.config.stateDir, 'manager.lock');
   const slot = join(f.config.stateDir, 'slot-1.json');
-  let renames = 0;
+  let markerRenames = 0;
   const manager = createManager(f.config, {
     ...f,
     async rename(from, to) {
-      renames++;
-      if (renames === 2)
+      if (to.endsWith('.rejected.json') && ++markerRenames === 1)
         throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
       return rename(from, to);
     },
@@ -90,9 +89,25 @@ test('ownership loss with failed rejected marker save retries the anchor', async
   const pending = JSON.parse(await readFile(slot, 'utf8'));
   assert.equal(pending.uncertain, true);
   assert.equal(pending.rejected, undefined);
+  const markers = (await readdir(f.config.stateDir)).filter((name) =>
+    name.endsWith('.rejected.json'),
+  );
+  assert.equal(markerRenames, 2);
+  assert.equal(markers.length, 1);
+  const marker = JSON.parse(
+    await readFile(join(f.config.stateDir, markers[0]), 'utf8'),
+  );
+  assert.equal(marker.rejected, true);
+  assert.equal(marker.runnerName, pending.runnerName);
   await rm(lock);
   await createManager(f.config, f).start({ cleanupOnly: true });
   await assert.rejects(readFile(slot), { code: 'ENOENT' });
+  assert.deepEqual(
+    (await readdir(f.config.stateDir)).filter((name) =>
+      name.endsWith('.rejected.json'),
+    ),
+    [],
+  );
 });
 
 for (const [label, advanceMs, expectedPages, expectsError] of [
@@ -760,7 +775,7 @@ test('shared rejected-preflight memory lets a replacement manager recover', asyn
   const f = await managerFixture(t);
   const advance = clock(t);
   const knownRejected = new Map();
-  let renames = 0;
+  let writes = 0;
   let jit = 0;
   let failJit = true;
   const command = async (program, args, options) => {
@@ -783,14 +798,25 @@ test('shared rejected-preflight memory lets a replacement manager recover', asyn
     ...f,
     knownRejected,
     command,
-    async rename(from, to) {
-      renames++;
-      if (renames === 2 || renames === 3)
+    writeSlotTemp(path, data, options) {
+      writes++;
+      if (writes <= 2)
         throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
-      return rename(from, to);
+      return writeFile(path, data, options);
     },
   });
   await assert.rejects(failing.cycle(1), /budget paused/);
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const saved = JSON.parse(await readFile(slot, 'utf8'));
+  assert.equal(writes, 2);
+  assert.equal(saved.uncertain, true);
+  assert.equal(saved.rejected, undefined);
+  assert.deepEqual(
+    (await readdir(f.config.stateDir)).filter((name) =>
+      name.endsWith('.rejected.json'),
+    ),
+    [],
+  );
   advance(30000);
   const replacement = createManager(f.config, { ...f, knownRejected, command });
   await replacement.cycle(1);
@@ -915,15 +941,15 @@ test('health probe respects the cleanup reserve', async (t) => {
 test('rejected JIT save failure with paused cleanup does not strand the slot', async (t) => {
   const f = await managerFixture(t);
   const advance = clock(t);
-  let renames = 0;
+  let writes = 0;
   let jit = 0;
   const manager = createManager(f.config, {
     ...f,
-    async rename(from, to) {
-      renames++;
-      if (renames === 2)
+    writeSlotTemp(path, data, options) {
+      writes++;
+      if (writes === 1)
         throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
-      return rename(from, to);
+      return writeFile(path, data, options);
     },
     async command(program, args, options) {
       if (
@@ -945,6 +971,7 @@ test('rejected JIT save failure with paused cleanup does not strand the slot', a
     return true;
   });
   const slot = join(f.config.stateDir, 'slot-1.json');
+  assert.equal(writes, 2);
   assert.equal(
     JSON.parse(await readFile(slot, 'utf8')).rejected,
     true,
