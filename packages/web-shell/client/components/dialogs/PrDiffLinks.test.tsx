@@ -66,6 +66,7 @@ function detail(
   selected = pr,
   readOnly = false,
   listedPrs: DaemonGitHubPullRequest[] = [],
+  repo?: string,
 ) {
   const root = document.createElement('div');
   root.innerHTML = renderToStaticMarkup(
@@ -73,6 +74,7 @@ function detail(
       <GitHubPrDetailViewContent
         pr={selected}
         workspaceCwd="/repo"
+        repo={repo}
         now={2}
         onBack={() => {}}
         stackSessions={stackSessions}
@@ -861,7 +863,12 @@ describe('PR layer diff', () => {
     ).not.toThrow();
     expect(detail([up, malformedDown])?.querySelectorAll('a')).toHaveLength(1);
 
-    for (const malformedPrs of [[null as never], {} as never]) {
+    for (const malformedPrs of [
+      [null as never],
+      [{} as never],
+      [[] as never],
+      {} as never,
+    ]) {
       const badDown = { ...down, prs: malformedPrs };
       expect(() => detail([up, badDown])).not.toThrow();
       expect(detail([up, badDown])?.querySelectorAll('a')).toHaveLength(1);
@@ -871,45 +878,23 @@ describe('PR layer diff', () => {
     ).toHaveLength(3);
   });
 
-  it('folds www.github.com bindings and declarations to github.com', () => {
-    const gh = 'https://github.com/o/r';
-    const ghLower = { ...lower, url: `${gh}/pull/1` };
-    const ghPr = {
-      ...pr,
-      url: `${gh}/pull/2`,
-      headSha: head,
-      headRefName: 'upper',
-      baseRefName: 'lower',
-    };
-    const ghUp: DaemonSessionSummary = {
-      sessionId: 'a',
-      workspaceCwd: '/repo',
-      prs: [{ ...ghLower, url: 'https://www.github.com/o/r/pull/1' }],
-    };
-    const ghDown: DaemonSessionSummary = {
-      sessionId: 'b',
-      workspaceCwd: '/repo',
-      prs: [
-        {
-          ...ghLower,
-          number: 2,
-          url: `${gh}/pull/2`,
-          headRefName: 'upper',
-          baseRefName: 'lower',
-          activity: { ...ghLower.activity, headSha: head },
-        },
-      ],
-    };
-    expect(detail([ghUp, ghDown], ghPr)?.querySelectorAll('a')).toHaveLength(3);
-    const wwwDeclared = {
-      ...ghDown.prs![0]!,
-      dependsOnPrs: [{ number: 1, url: 'https://www.github.com/o/r/pull/1' }],
-    };
-    expect(
-      detail([ghUp, { ...ghDown, prs: [wwwDeclared] }], ghPr)?.querySelectorAll(
-        'a',
-      ),
-    ).toHaveLength(3);
+  it('accepts a www.github.com repo selector without hiding the full diff', () => {
+    for (const selectedUrl of [
+      'https://github.com/o/r/pull/2',
+      'https://www.github.com/o/r/pull/2',
+    ]) {
+      const view = detail(
+        [],
+        { ...pr, url: selectedUrl },
+        false,
+        [],
+        'www.github.com/o/r',
+      );
+      expect(view?.querySelectorAll('a')).toHaveLength(1);
+      expect(view?.querySelector('a')?.getAttribute('href')).toBe(
+        `${new URL(selectedUrl).origin}/o/r/pull/2/files`,
+      );
+    }
   });
 
   it('keeps comparisons for draft PRs and draft bindings', () => {

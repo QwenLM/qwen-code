@@ -229,4 +229,40 @@ describe('github-prs-session-links', () => {
       mergePrActivityMaps(fromFullSessions, fromStrippedLinks).get(prUrl(51)),
     ).toMatchObject(expected);
   });
+
+  it('ignores malformed links and session entries', () => {
+    expect(
+      indexPrSessionLinks([
+        null as never,
+        { url: 42, sessionId: 's' } as never,
+      ]),
+    ).toEqual(new Map());
+    expect(
+      indexPrActivitiesFromLinks([
+        null as never,
+        { url: 42, sessionId: 's' } as never,
+        { url: prUrl(1), sessionId: 's', activity: 'bad' as never },
+      ]),
+    ).toEqual(new Map());
+    expect(
+      indexPrLinksFromSessions([
+        null as never,
+        {
+          sessionId: 's',
+          displayName: 42,
+          prs: [null, { url: 42 }],
+        } as never,
+      ]),
+    ).toEqual(new Map());
+    expect(
+      indexPrActivitiesFromSessions([
+        null as never,
+        {
+          sessionId: 's',
+          prs: [null, { url: 42, activity: {} }],
+        } as never,
+      ]),
+    ).toEqual(new Map());
+    expect(findLinkedSessionsForPr(new Map(), null as never)).toEqual([]);
+  });
 });

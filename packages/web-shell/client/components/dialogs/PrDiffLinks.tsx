@@ -33,13 +33,14 @@ function identity(pr: { number: number; url: string }) {
     pr.url.includes('\\')
   )
     return;
-  if (parsed.host !== 'www.github.com') return parsed;
-  return {
-    ...parsed,
-    host: 'github.com',
-    repoSlug: `github.com/${parsed.owner}/${parsed.repo}`,
-    url: `https://github.com/${parsed.owner}/${parsed.repo}/pull/${parsed.number}`,
-  };
+  return parsed;
+}
+
+function normalizeRepoSelector(value: string) {
+  const lower = value.toLowerCase();
+  return lower.startsWith('www.github.com/')
+    ? `github.com/${lower.slice('www.github.com/'.length)}`
+    : lower;
 }
 
 function fullSha(value?: unknown) {
@@ -362,12 +363,16 @@ export function PrDiffLinks({
     (decisionIdentity?.number === pr.number ? decisionIdentity : undefined);
   if (!parsed) return null;
   const slug = parsed.repoSlug.toLowerCase();
-  if (
-    repo &&
-    repo.toLowerCase() !== slug &&
-    `github.com/${repo.toLowerCase()}` !== slug
-  )
-    return null;
+  if (repo) {
+    const selector = normalizeRepoSelector(repo);
+    const normalizedSlug = normalizeRepoSelector(slug);
+    if (
+      selector !== normalizedSlug &&
+      `github.com/${selector}` !== normalizedSlug
+    ) {
+      return null;
+    }
+  }
   const url = parsed.url.toLowerCase();
   const matchingDecision =
     decision && decisionIdentity?.url.toLowerCase() === url ? decision : null;

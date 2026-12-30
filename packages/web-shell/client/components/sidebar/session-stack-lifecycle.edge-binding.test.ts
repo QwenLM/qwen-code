@@ -1726,6 +1726,126 @@ describe('explicit PR dependency', () => {
     expect(lifecycle?.upstream.sessionId).toBe('up');
     expect(lifecycle?.upstreamPr).toBe(upstreamPr);
     expect(lifecycle?.state).toBe('upstream-blocked');
+    expect(
+      deriveSessionStacks([upstream, target]).get('down')?.upstreamSessionIds,
+    ).toEqual(['up']);
+  });
+
+  it('prefers an open sibling over a merged sibling regardless of binding order', () => {
+    const mergedPr = pr(40, {
+      source: 'create',
+      state: 'merged',
+      headRefName: 'lower',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+    });
+    const openPr = pr(41, {
+      source: 'create',
+      state: 'open',
+      headRefName: 'lower',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
+    });
+    for (const prs of [
+      [mergedPr, openPr],
+      [openPr, mergedPr],
+    ]) {
+      const upstream = session('up', { prs });
+      const target = session('down', {
+        baseCommit: EDGE_SHA,
+        prs: [
+          pr(21, {
+            source: 'create',
+            headRefName: 'feat/down',
+            baseRefName: 'lower',
+          }),
+        ],
+      });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.upstreamPr).toBe(openPr);
+      expect(lifecycle?.state).toBe('upstream-updated-stale');
+    }
+  });
+
+  it('keeps PR-derived stack edges inside one workspace', () => {
+    const upstream = session('up', {
+      workspaceCwd: '/w1',
+      prs: [
+        pr(11, {
+          source: 'create',
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+        }),
+      ],
+    });
+    const target = session('down', {
+      workspaceCwd: '/w2',
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+        }),
+      ],
+    });
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+  });
+
+  it('does not resolve explicit PR dependencies without a known workspace', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', {
+      workspaceCwd: undefined,
+      prs: [upstreamPr],
+    });
+    const target = session('down', {
+      workspaceCwd: undefined,
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'main',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+  });
+
+  it('ignores malformed PR entries and non-string display names', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+    });
+    const upstream = session('up', {
+      displayName: 42 as never,
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [upstreamPr],
+    });
+    const target = session('down', {
+      displayName: 42 as never,
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [{} as never, [] as never],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.targetPr).toBeUndefined();
+    expect(lifecycle?.state).toBe('upstream-updated-stale');
+    expect(() =>
+      buildStackSyncFollowUpPrompt(lifecycle!, target),
+    ).not.toThrow();
   });
 
   it('pins the declaring target PR even when it has landed', () => {

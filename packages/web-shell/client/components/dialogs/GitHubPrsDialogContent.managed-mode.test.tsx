@@ -878,6 +878,41 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  it('ignores malformed session page entries while publishing journal links', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/77';
+    const listPrLinks = vi.fn().mockResolvedValue({
+      links: [{ url: prUrl, sessionId: 'sess-j' }],
+      partial: false,
+      bindingsPartial: false,
+    });
+    const listWorkspaceSessionsPage = vi.fn().mockResolvedValue({
+      sessions: [
+        null,
+        {
+          sessionId: 'ok',
+          workspaceCwd: '/repo',
+          displayName: 42,
+          prs: [null, { url: 42 }],
+        },
+      ],
+    });
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: { listPrLinks },
+    });
+
+    const { result } = renderHook(() => useWorkspacePrSessionLinks('/repo'));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'sess-j', label: 'sess-j' },
+    ]);
+    expect(result.current.stackSessions).toBeUndefined();
+  });
+
   it('drops authoritative journal state when only an incomplete session page remains', async () => {
     const prUrl = 'https://github.com/org/repo/pull/77';
     const listPrLinks = vi

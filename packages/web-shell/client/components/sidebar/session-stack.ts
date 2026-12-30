@@ -9,27 +9,41 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 
+function isPrShape(value: unknown): value is DaemonSessionPrInfo {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const pr = value as Partial<DaemonSessionPrInfo>;
+  return (
+    typeof pr.number === 'number' &&
+    Number.isSafeInteger(pr.number) &&
+    pr.number > 0 &&
+    typeof pr.url === 'string' &&
+    pr.url.length > 0
+  );
+}
+
 export function isDelivery(pr: DaemonSessionPrInfo): boolean {
-  if (!pr || typeof pr !== 'object') return false;
+  if (!isPrShape(pr)) return false;
   return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
 }
 
 function isSessionRow(value: unknown): value is DaemonSessionSummary {
-  return Boolean(value && typeof value === 'object');
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      typeof (value as { sessionId?: unknown }).sessionId === 'string',
+  );
 }
 
 function sessionPrs(
   session: DaemonSessionSummary,
 ): readonly DaemonSessionPrInfo[] {
   if (!session || !Array.isArray(session.prs)) return [];
-  return session.prs.filter((pr): pr is DaemonSessionPrInfo =>
-    Boolean(pr && typeof pr === 'object'),
-  );
+  return session.prs.filter(isPrShape);
 }
 
 function canonicalPrHost(host: string): string {
-  const normalized = host.toLowerCase();
-  return normalized === 'www.github.com' ? 'github.com' : normalized;
+  return host.toLowerCase();
 }
 
 const EXACT_DECLARATION_URL =
@@ -84,7 +98,7 @@ export function exactPrDeclarationKey(pr: {
   }
   const number = Number(match[1]);
   if (!Number.isSafeInteger(number) || number !== pr.number) return undefined;
-  return `https://${canonicalPrHost(parsed.host)}${parsed.pathname.toLowerCase()}`;
+  return pr.url.toLowerCase();
 }
 
 function hasValidDeclarationTimestamp(pr: DaemonSessionPrInfo): boolean {
@@ -275,7 +289,10 @@ function isActivePrState(pr: DaemonSessionPrInfo): boolean {
   return state === undefined || state === 'open' || state === 'draft';
 }
 
-function explicitDeclarationPlan(session: DaemonSessionSummary): {
+function explicitDeclarationPlan(
+  session: DaemonSessionSummary,
+  hasOwner: (refKey: string) => boolean,
+): {
   suppressBranch: boolean;
   validPrs: DaemonSessionPrInfo[];
 } {
@@ -299,10 +316,11 @@ function explicitDeclarationPlan(session: DaemonSessionSummary): {
   const validPrs = declaring.filter(
     (pr) => exactDeclaredDependency(pr) !== undefined,
   );
-  return {
-    suppressBranch: validPrs.length > 0,
-    validPrs,
-  };
+  const suppressBranch = validPrs.some((pr) => {
+    const declared = exactDeclaredDependency(pr);
+    return Boolean(declared && hasOwner(declared.refKey));
+  });
+  return { suppressBranch, validPrs };
 }
 
 /**
@@ -487,7 +505,7 @@ export function collectStackCandidates(
       if (repo === undefined) continue;
       index(
         headRefOwners,
-        `${repo}\u0000${shortBranchName(head)}`,
+        `${session.workspaceCwd ?? ''}\u0000${repo}\u0000${shortBranchName(head)}`,
         session.sessionId,
       );
     }
@@ -521,7 +539,12 @@ export function collectStackCandidates(
   };
   for (const session of rows) {
     const downstream = session.sessionId;
-    const declaration = explicitDeclarationPlan(session);
+    const declaration = explicitDeclarationPlan(session, (refKey) =>
+      Boolean(
+        session.workspaceCwd &&
+          prOwners.get(`${session.workspaceCwd}\u0000${refKey}`)?.length,
+      ),
+    );
     if (!declaration.suppressBranch) {
       const prBase = latestPrBaseRef(session);
       if (
@@ -529,7 +552,7 @@ export function collectStackCandidates(
         !TRUNK_BRANCH_NAMES.has(shortBranchName(prBase.base))
       ) {
         for (const upstream of headRefOwners.get(
-          `${prBase.repo}\u0000${shortBranchName(prBase.base)}`,
+          `${session.workspaceCwd ?? ''}\u0000${prBase.repo}\u0000${shortBranchName(prBase.base)}`,
         ) ?? []) {
           offer({ upstream, downstream, source: 'pr-branch' });
         }

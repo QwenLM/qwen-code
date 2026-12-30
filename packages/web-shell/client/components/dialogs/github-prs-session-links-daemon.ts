@@ -23,6 +23,12 @@ import {
   type LinkedPrSession,
 } from './github-prs-session-links';
 
+function isSessionSummary(value: unknown): value is DaemonSessionSummary {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const session = value as { sessionId?: unknown };
+  return typeof session.sessionId === 'string' && session.sessionId.length > 0;
+}
+
 /**
  * Daemon-only hook: indexes the current workspace's session↔PR links through
  * `useWorkspace`. Kept out of the daemon-free `github-prs-session-links` module
@@ -174,6 +180,10 @@ export function useWorkspacePrSessionLinks(
                 };
               }
               for (const session of page.sessions) {
+                if (!isSessionSummary(session)) {
+                  complete = false;
+                  continue;
+                }
                 sessions.set(session.sessionId, session);
               }
               if (page.truncated === true || page.liveMergeFailed === true) {
@@ -200,19 +210,24 @@ export function useWorkspacePrSessionLinks(
           })()
         : typeof ws.listWorkspaceSessions === 'function'
           ? Promise.resolve(ws.listWorkspaceSessions({ pageSize: 100 }))
-              .then((sessions) =>
-                Array.isArray(sessions)
-                  ? {
-                      ok: true as const,
-                      value: { sessions, complete: true },
-                    }
-                  : { ok: false as const, value: null },
-              )
+              .then((sessions) => {
+                if (!Array.isArray(sessions)) {
+                  return { ok: false as const, value: null };
+                }
+                const valid = sessions.filter(isSessionSummary);
+                return {
+                  ok: true as const,
+                  value: {
+                    sessions: valid,
+                    complete: valid.length === sessions.length,
+                  },
+                };
+              })
               .catch(() => ({ ok: false as const, value: null }))
           : Promise.resolve({ ok: false as const, value: null });
 
-    void Promise.all([prLinksPromise, sessionsPromise]).then(
-      ([prLinksResult, sessionResult]) => {
+    void Promise.all([prLinksPromise, sessionsPromise])
+      .then(([prLinksResult, sessionResult]) => {
         if (cancelled) return;
         const prLinksUsable = prLinksResult.ok && prLinksResult.bindingsUsable;
         const sessionsOk = sessionResult.ok;
@@ -227,8 +242,9 @@ export function useWorkspacePrSessionLinks(
         if (sessionsApplied) {
           const titles = new Map(sessionTitlesRef.current);
           for (const session of sessions) {
-            if (session.displayName?.trim()) {
-              titles.set(session.sessionId, session.displayName.trim());
+            if (typeof session.displayName === 'string') {
+              const title = session.displayName.trim();
+              if (title) titles.set(session.sessionId, title);
             }
           }
           sessionTitlesRef.current = titles;
@@ -285,8 +301,8 @@ export function useWorkspacePrSessionLinks(
           sessionActivityRef.current,
         );
         setActivityByPrUrl(finalActivities);
-      },
-    );
+      })
+      .catch(() => undefined);
 
     return () => {
       cancelled = true;

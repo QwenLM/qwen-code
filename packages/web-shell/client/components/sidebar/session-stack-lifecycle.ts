@@ -178,6 +178,7 @@ function matchingUpstreamPr(
   targetRepo: string,
 ): StackPrInfo | undefined {
   const prs = sessionPrs(candidate);
+  let fallback: StackPrInfo | undefined;
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
@@ -185,9 +186,10 @@ function matchingUpstreamPr(
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
     if (prRepoKey(pr) !== targetRepo) continue;
-    return pr;
+    if (isActivePr(pr)) return pr;
+    fallback ??= pr;
   }
-  return undefined;
+  return fallback;
 }
 
 interface UpstreamEdge {
@@ -255,14 +257,18 @@ function bindingForBranch(
   branch: string,
 ): StackPrInfo | undefined {
   const prs = sessionPrs(session);
+  let fallback: StackPrInfo | undefined;
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
     const head = nonEmpty(pr.headRefName);
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
-    if (shortBranchName(head) === branch) return pr;
+    if (shortBranchName(head) === branch) {
+      if (isActivePr(pr)) return pr;
+      fallback ??= pr;
+    }
   }
-  return undefined;
+  return fallback;
 }
 
 /**
@@ -357,6 +363,9 @@ function explicitPrDependency(
       pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined,
   );
   if (allDeclaring.length === 0) return undefined;
+  if (!target.workspaceCwd) {
+    return allDeclaring.some(isActivePr) ? null : undefined;
+  }
   const activeDeclaring = allDeclaring.filter(isActivePr);
   const terminalDeclaring = allDeclaring.filter((pr) => !isActivePr(pr));
   const hasActiveDeclaration = activeDeclaring.length > 0;
@@ -713,11 +722,9 @@ export function collectStackDownstream(
 }
 
 /** Strip control characters and backticks, collapse whitespace. */
-function cleanToken(value: string | undefined): string {
-  return (value ?? '')
-    .replace(CONTROL_OR_BACKTICK, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+function cleanToken(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(CONTROL_OR_BACKTICK, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function promptToken(value: string | undefined): string {
@@ -750,8 +757,8 @@ function branchRefToken(value: string | undefined): string {
   return trimmed ? refToken(shortBranchName(trimmed)) : '';
 }
 
-function shortId(sessionId: string): string {
-  return sessionId.slice(0, 8);
+function shortId(sessionId: unknown): string {
+  return typeof sessionId === 'string' ? sessionId.slice(0, 8) : '';
 }
 
 function describeSession(session: StackSession): string {

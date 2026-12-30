@@ -442,7 +442,9 @@ function extractRepoSlugFromPrUrl(url: string | undefined): string | undefined {
     // `host`, not `hostname`: a non-default port names a distinct endpoint that
     // the backend's canonicalGhRepoHost keeps, while default ports are elided.
     // Even github.com must be explicit when the workspace sets GH_HOST.
-    return `${parsed.host.toLowerCase()}/${match[1]}/${match[2]}`;
+    const host = parsed.host.toLowerCase();
+    const canonicalHost = host === 'www.github.com' ? 'github.com' : host;
+    return `${canonicalHost}/${match[1]}/${match[2]}`;
   } catch {
     return undefined;
   }

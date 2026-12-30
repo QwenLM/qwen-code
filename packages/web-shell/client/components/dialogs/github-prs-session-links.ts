@@ -26,10 +26,19 @@ export interface RawPrLinkRecord {
   activity?: MergeablePrActivity;
 }
 
-export function shortSessionLabel(sessionId: string, title?: string): string {
-  const trimmed = title?.trim();
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+export function shortSessionLabel(sessionId: string, title?: unknown): string {
+  const id = typeof sessionId === 'string' ? sessionId : '';
+  const trimmed = typeof title === 'string' ? title.trim() : '';
   if (trimmed) return trimmed;
-  return sessionId.length > 10 ? sessionId.slice(0, 8) : sessionId;
+  return id.length > 10 ? id.slice(0, 8) : id;
 }
 
 export function appendUniqueSession(
@@ -51,8 +60,15 @@ export function indexPrSessionLinks(
   sessionTitles?: ReadonlyMap<string, string>,
 ): Map<string, LinkedPrSession[]> {
   const map = new Map<string, LinkedPrSession[]>();
+  if (!Array.isArray(links)) return map;
   for (const link of links) {
-    if (!link.url || !link.sessionId) continue;
+    if (
+      !isRecord(link) ||
+      !nonEmptyString(link.url) ||
+      !nonEmptyString(link.sessionId)
+    ) {
+      continue;
+    }
     const key = canonicalSessionPrBindingUrl(link.url);
     if (!key) continue;
     appendUniqueSession(map, key, {
@@ -70,10 +86,17 @@ export function indexPrLinksFromSessions(
   sessions: readonly DaemonSessionSummary[],
 ): Map<string, LinkedPrSession[]> {
   const map = new Map<string, LinkedPrSession[]>();
+  if (!Array.isArray(sessions)) return map;
   for (const session of sessions) {
-    if (!session.prs?.length) continue;
+    if (
+      !isRecord(session) ||
+      !nonEmptyString(session.sessionId) ||
+      !Array.isArray(session.prs)
+    ) {
+      continue;
+    }
     for (const bound of session.prs) {
-      if (!bound.url) continue;
+      if (!isRecord(bound) || !nonEmptyString(bound.url)) continue;
       const key = canonicalSessionPrBindingUrl(bound.url);
       if (!key) continue;
       appendUniqueSession(map, key, {
@@ -110,11 +133,21 @@ export function indexPrActivitiesFromLinks(
   links: readonly RawPrLinkRecord[],
 ): Map<string, DaemonSessionPrActivity> {
   const map = new Map<string, DaemonSessionPrActivity>();
+  if (!Array.isArray(links)) return map;
   for (const link of links) {
-    if (!link.url || !link.activity) continue;
+    if (
+      !isRecord(link) ||
+      !nonEmptyString(link.url) ||
+      !isRecord(link.activity)
+    ) {
+      continue;
+    }
     const key = canonicalSessionPrBindingUrl(link.url);
     if (!key) continue;
-    map.set(key, pickNewerActivity(map.get(key), link.activity));
+    map.set(
+      key,
+      pickNewerActivity(map.get(key), link.activity as MergeablePrActivity),
+    );
   }
   return map;
 }
@@ -123,13 +156,23 @@ export function indexPrActivitiesFromSessions(
   sessions: readonly { prs?: readonly DaemonSessionPrInfo[] }[],
 ): Map<string, DaemonSessionPrActivity> {
   const map = new Map<string, DaemonSessionPrActivity>();
+  if (!Array.isArray(sessions)) return map;
   for (const session of sessions) {
-    if (!session.prs?.length) continue;
+    if (!isRecord(session) || !Array.isArray(session.prs)) continue;
     for (const bound of session.prs) {
-      if (!bound.url || !bound.activity) continue;
+      if (
+        !isRecord(bound) ||
+        !nonEmptyString(bound.url) ||
+        !isRecord(bound.activity)
+      ) {
+        continue;
+      }
       const key = canonicalSessionPrBindingUrl(bound.url);
       if (!key) continue;
-      map.set(key, pickNewerActivity(map.get(key), bound.activity));
+      map.set(
+        key,
+        pickNewerActivity(map.get(key), bound.activity as MergeablePrActivity),
+      );
     }
   }
   return map;
@@ -151,7 +194,7 @@ export function findLinkedSessionsForPr(
   linksByPrUrl: ReadonlyMap<string, readonly LinkedPrSession[]>,
   prUrl: string,
 ): readonly LinkedPrSession[] {
-  if (!prUrl || linksByPrUrl.size === 0) return [];
+  if (!nonEmptyString(prUrl) || linksByPrUrl.size === 0) return [];
   const key = canonicalSessionPrBindingUrl(prUrl);
   return key ? (linksByPrUrl.get(key) ?? []) : [];
 }
