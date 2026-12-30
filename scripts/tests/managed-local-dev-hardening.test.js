@@ -11,17 +11,24 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  GLOBAL_BUILD_INPUT_PATHS,
+  OPENAPI_SPEC_RELATIVE_PATH,
+} from '../managed-build.js';
+import {
+  collectCliSourceWatchPaths,
   collectJavaCandidateHomes,
   needsJsBuild,
   needsServerBuild,
   readConfiguredManagedJavaHome,
   readMavenProjectVersion,
+  recordJsBuildStamp,
   resolveEnvVarsInString,
   resolveJava21Home,
   resolveMavenLocalRepository,
   runManagedLocalDev,
   stageManagedRuntime,
 } from '../managed-local-dev.mjs';
+import { readMavenProjectVersion as sharedReadMavenProjectVersion } from '../managed-maven.js';
 
 const SCRIPT_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -771,6 +778,210 @@ describe.skipIf(process.platform === 'win32')(
         needsServerBuild({ repoRoot, serverDir, serverJar, sdkRebuilt: false })
           .rebuild,
       ).toBe(false);
+    });
+
+    it.each([false, true])(
+      'rebuilds once after deleting a nested user doc (launcher stamp: %s)',
+      (withStamp) => {
+        const cliEntry = path.join(root, 'dist', 'cli.js');
+        const launcher = { repoRoot: root, cliEntry };
+        const docs = path.join(root, 'docs', 'users');
+        const nested = path.join(docs, 'guides');
+        const guide = path.join(nested, 'intro.md');
+        fs.mkdirSync(nested, { recursive: true });
+        fs.writeFileSync(guide, '# Intro');
+        createWebShell(root);
+        fs.writeFileSync(cliEntry, 'cli');
+        const before = new Date(Date.now() - 60_000);
+        for (const file of [guide, nested, docs, cliEntry]) {
+          fs.utimesSync(file, before, before);
+        }
+        if (withStamp) recordJsBuildStamp(launcher);
+        expect(needsJsBuild(launcher).rebuild).toBe(false);
+
+        fs.unlinkSync(guide);
+        expect(needsJsBuild(launcher).rebuild).toBe(true);
+
+        recordJsBuildStamp(launcher);
+        expect(needsJsBuild(launcher).rebuild).toBe(false);
+      },
+    );
+
+    it('reuses the source mtime sampled by needsJsBuild without rescanning', async () => {
+      const repoRoot = path.join(root, 'repo-source-mtime');
+      const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      const sourceFile = path.join(
+        repoRoot,
+        'packages',
+        'cli',
+        'src',
+        'index.ts',
+      );
+      const serverJar = path.join(
+        repoRoot,
+        'packages',
+        'managed-agent-server',
+        'server-local',
+        'target',
+        'qwen-managed-agent-server-local-0.1.0-alpha-exec.jar',
+      );
+      fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
+      fs.mkdirSync(path.dirname(serverJar), { recursive: true });
+      fs.mkdirSync(path.join(repoRoot, 'packages', 'sdk-java', 'qwencode'), {
+        recursive: true,
+      });
+      createWebShell(repoRoot);
+      fs.writeFileSync(
+        path.join(repoRoot, 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.0' }),
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'cli', 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.0' }),
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'sdk-java', 'qwencode', 'pom.xml'),
+        '<project><version>0.1.0-alpha</version></project>',
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'managed-agent-server', 'pom.xml'),
+        '<project><version>0.1.0-alpha</version></project>',
+      );
+      fs.writeFileSync(cliEntry, 'cli');
+      fs.writeFileSync(serverJar, 'jar');
+      fs.writeFileSync(sourceFile, 'export const x = 1;\n');
+      const early = new Date(Date.now() - 60_000);
+      const future = new Date(Date.now() + 10_000);
+      fs.utimesSync(cliEntry, early, early);
+      fs.utimesSync(sourceFile, future, future);
+
+      const statCalls = [];
+      const origStatSync = fs.statSync;
+      const statSpy = vi
+        .spyOn(fs, 'statSync')
+        .mockImplementation((target, ...rest) => {
+          statCalls.push(String(target));
+          return origStatSync.call(fs, target, ...rest);
+        });
+      try {
+        const runCommand = vi.fn();
+        const result = await runManagedLocalDev(
+          ['--skip-java-build', '--dry-run', '--port', '0'],
+          {
+            repoRoot,
+            env: makeEnv(),
+            homeDir: path.join(root, 'user-home'),
+            platform: 'linux',
+            arch: 'x64',
+            nodeVersion: '22.23.4',
+            isBun: false,
+            runCommand,
+            resolveJava: () => ({
+              javaHome: path.join(root, 'fake-jdk'),
+              javaBin: path.join(root, 'fake-jdk', 'bin', 'java'),
+              source: 'test',
+            }),
+            stageRuntime: () => ({
+              manifest: { serverSha256: 'a'.repeat(64) },
+              runtimeDir: path.join(root, 'runtime'),
+              reused: true,
+            }),
+            log: () => {},
+            writeStdout: () => {},
+          },
+        );
+        expect(result.exitCode).toBe(0);
+        expect(runCommand).toHaveBeenCalledTimes(1);
+        expect(statCalls.filter((p) => p === sourceFile)).toHaveLength(1);
+      } finally {
+        statSpy.mockRestore();
+      }
+    });
+
+    it('invalidates bundled docs when the entire source directory disappears', () => {
+      const cliEntry = path.join(root, 'dist', 'cli.js');
+      const launcher = { repoRoot: root, cliEntry };
+      const bundled = path.join(root, 'dist', 'bundled', 'qc-helper', 'docs');
+      fs.mkdirSync(bundled, { recursive: true });
+      fs.writeFileSync(path.join(bundled, 'intro.md'), '# Intro');
+      createWebShell(root);
+      fs.writeFileSync(cliEntry, 'cli');
+      expect(needsJsBuild(launcher).rebuild).toBe(true);
+
+      fs.unlinkSync(path.join(bundled, 'intro.md'));
+      expect(needsJsBuild(launcher).rebuild).toBe(false);
+    });
+
+    it('watches OpenAPI spec, shared global build inputs, and bundle extras for delegated JS rebuilds', () => {
+      expect(readMavenProjectVersion).toBe(sharedReadMavenProjectVersion);
+      const repoRoot = path.join(root, 'repo-openapi-watch');
+      const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      fs.mkdirSync(path.join(repoRoot, 'packages', 'cli', 'src'), {
+        recursive: true,
+      });
+      fs.writeFileSync(
+        path.join(repoRoot, 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.34.0' }),
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'cli', 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.34.0' }),
+      );
+      createWebShell(repoRoot);
+      fs.writeFileSync(cliEntry, 'cli');
+
+      const watchPaths = collectCliSourceWatchPaths(repoRoot).map((p) =>
+        path.resolve(p),
+      );
+      for (const rel of [
+        ...GLOBAL_BUILD_INPUT_PATHS,
+        OPENAPI_SPEC_RELATIVE_PATH,
+        'scripts/esbuild-shims.js',
+        'scripts/copy_bundle_assets.js',
+        'integrations/external-context/src',
+        'docs/users',
+      ]) {
+        expect(watchPaths, rel).toContain(path.resolve(repoRoot, rel));
+      }
+
+      const base = Date.now();
+      const setMtime = (target, offsetMs) => {
+        const t = new Date(base + offsetMs);
+        fs.utimesSync(target, t, t);
+      };
+      setMtime(cliEntry, 10_000);
+      expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(false);
+
+      const buildInfo = path.join(
+        repoRoot,
+        'packages/cli/tsconfig.tsbuildinfo',
+      );
+      fs.writeFileSync(buildInfo, '{}');
+      setMtime(buildInfo, 15_000);
+      expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(false);
+
+      const probes = [
+        [OPENAPI_SPEC_RELATIVE_PATH, '{"openapi":"3.1.0"}', 20_000, 30_000],
+        ['pnpm-lock.yaml', 'lockfileVersion: 9', 40_000, 50_000],
+        [
+          'integrations/external-context/src/index.ts',
+          'export const ctx = 1;',
+          60_000,
+          70_000,
+        ],
+        ['docs/users/guide.md', '# guide', 80_000, 90_000],
+        ['scripts/esbuild-shims.js', '// shim', 100_000, 110_000],
+      ];
+      for (const [rel, content, editOffset, rebuildOffset] of probes) {
+        const full = path.join(repoRoot, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content);
+        setMtime(full, editOffset);
+        expect(needsJsBuild({ repoRoot, cliEntry }).rebuild, rel).toBe(true);
+        fs.writeFileSync(cliEntry, `cli-${rel}`);
+        setMtime(cliEntry, rebuildOffset);
+        expect(needsJsBuild({ repoRoot, cliEntry }).rebuild, rel).toBe(false);
+      }
     });
   },
 );

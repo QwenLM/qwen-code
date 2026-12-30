@@ -4,6 +4,8 @@ import { act, useContext, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getManagedClientId } from './managed-session-storage';
+import { sideQueryContext } from './managed-side-query.test-fixtures';
+import { getSlashCommandCompletionResult } from '../../completions/slashCompletion';
 import * as pendingStorage from './managed-pending-storage';
 import { I18nProvider } from '../../i18n';
 import {
@@ -410,6 +412,40 @@ describe('ManagedSessionsPage host integration', () => {
       await flush();
     });
   }
+
+  it('keeps Managed slash suggestions independent of the host hidden commands', async () => {
+    provider = {
+      ...provider,
+      sideQueries: {
+        context: vi.fn().mockResolvedValue(sideQueryContext),
+        list: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
+        create: vi.fn(),
+        get: vi.fn(),
+        stream: vi.fn(),
+        cancel: vi.fn(),
+      },
+    };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        capabilities: {
+          canSend: true,
+          canCancel: false,
+          btw: true,
+          recap: true,
+        },
+      }),
+    );
+    const customization = { hiddenCommands: new Set(['btw']) };
+    await render('s1', 'en', provider, undefined, true, {}, customization);
+    const menu = getSlashCommandCompletionResult(
+      '/',
+      1,
+      mocks.editorProps?.commands ?? [],
+    );
+    expect(menu?.items.map((item) => item.label)).toEqual(
+      expect.arrayContaining(['/btw', '/recap']),
+    );
+  });
 
   it.each([true, false])(
     'renders both host lists in the supplied slots (custom renderers=%s)',
