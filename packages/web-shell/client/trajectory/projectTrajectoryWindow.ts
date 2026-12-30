@@ -23,6 +23,7 @@ import {
   hasManagedToolPhaseMeta,
 } from './managed-phase-meta';
 import type { TrajectoryEntry } from './types';
+import { stampReplayToolStart } from '../adapters/tool-occurrences.js';
 
 /**
  * The trajectory window holds whole transcript pages and is trimmed by dropping
@@ -163,6 +164,8 @@ export function projectTrajectoryWindow(
     try {
       for (const uiEvent of normalizeDaemonEvent(event)) {
         if (!keepForTranscript(event, uiEvent)) continue;
+        if (update?.['sessionUpdate'] === 'tool_call')
+          stampReplayToolStart(uiEvent);
         if (
           uiEvent.type === 'assistant.usage' &&
           uiEvent.parentToolCallId === undefined

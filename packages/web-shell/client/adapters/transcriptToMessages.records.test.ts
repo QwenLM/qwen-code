@@ -12,6 +12,149 @@ const block = (value: Record<string, unknown>) =>
   value as unknown as DaemonTranscriptBlock;
 
 describe('per-tool records identity', () => {
+  const tool = (
+    id: string,
+    toolCallId: string,
+    segmentId?: string,
+    status = 'completed',
+  ) =>
+    block({
+      id,
+      kind: 'tool',
+      toolCallId,
+      segmentId,
+      status,
+      toolName: 'read_file',
+      title: 'Read',
+      preview: { kind: 'generic' },
+      sourceRecordIds: [id],
+    });
+
+  it.each([true, false])(
+    'separates replayed calls across turns (segments: %s)',
+    (segments) => {
+      const groups = transcriptBlocksToDaemonMessages([
+        block({ kind: 'user', id: 'u1', text: 'first' }),
+        tool('x1', 'X', segments ? 'first' : undefined),
+        tool('y', 'Y'),
+        block({ kind: 'assistant', id: 'a', text: 'done' }),
+        block({ kind: 'user', id: 'u2', text: 'second' }),
+        tool('x2', 'X', segments ? 'second' : undefined, 'failed'),
+        tool('z', 'Z'),
+      ]).filter((m) => m.role === 'tool_group');
+      expect(
+        groups.map((group) =>
+          group.tools.map((call) => [
+            call.toolCallId ?? call.callId,
+            call.status,
+            call.sourceRecordIds,
+          ]),
+        ),
+      ).toEqual([
+        [
+          ['X', 'completed', ['x1']],
+          ['Y', 'completed', ['y']],
+        ],
+        [
+          ['X', 'failed', ['x2']],
+          ['Z', 'completed', ['z']],
+        ],
+      ]);
+    },
+  );
+
+  it('joins late updates to the matching segment and keeps unsegmented split frames together', () => {
+    const [group] = transcriptBlocksToDaemonMessages([
+      tool('a', 'X', 'one', 'running'),
+      tool('b', 'X', 'two', 'failed'),
+      tool('c', 'X', 'one'),
+      tool('start', 'Y', undefined, 'running'),
+      tool('end', 'Y'),
+    ]);
+    expect(group).toMatchObject({
+      tools: [
+        { status: 'completed', sourceRecordIds: ['a', 'c'] },
+        { status: 'failed', sourceRecordIds: ['b'] },
+        { status: 'completed', sourceRecordIds: ['start', 'end'] },
+      ],
+    });
+  });
+
+  it('keeps server clocks and permission placeholders local to the reused call', () => {
+    const input = [
+      block({
+        ...tool('one', 'X', 'first', 'running'),
+        toolName: 'shell',
+        serverTimestamp: 10,
+      }),
+      block({
+        ...tool('two', 'X', 'second', 'running'),
+        toolName: 'shell',
+        serverTimestamp: 30,
+      }),
+      block({
+        kind: 'permission',
+        id: 'approve',
+        toolCallId: 'X',
+        resolved: 'approved',
+        toolCall: { id: 'X', name: 'shell' },
+        sourceRecordIds: ['approval'],
+      }),
+      block({
+        ...tool('finish', 'X', 'second'),
+        toolName: 'shell',
+        updatedAt: 42,
+      }),
+    ];
+    const [group] = transcriptBlocksToDaemonMessages(input);
+    expect(group).toMatchObject({
+      tools: [
+        { callId: 'X', startTime: 10, sourceRecordIds: ['one'] },
+        {
+          toolCallId: 'X',
+          status: 'completed',
+          sourceRecordIds: ['two', 'approval', 'finish'],
+        },
+      ],
+    });
+    expect(input[1]).toMatchObject({ toolCallId: 'X' });
+  });
+
+  it('keeps an unrecorded approval in the new turn', () => {
+    const first = block({
+      ...tool('first', 'X', 'first'),
+      rawInput: { file_path: 'old' },
+    });
+    const messages = transcriptBlocksToDaemonMessages(
+      [
+        first,
+        block({ kind: 'user', id: 'user', text: 'new turn' }),
+        block({
+          kind: 'permission',
+          id: 'permission',
+          resolved: 'approved',
+          toolCallId: 'X',
+          toolCall: { id: 'X', name: 'read_file', args: { file_path: 'new' } },
+        }),
+        tool('second', 'X', 'second'),
+      ],
+      { includeSourceIdentity: true },
+    );
+    expect(messages).toMatchObject([
+      { tools: [{ args: { file_path: 'old' }, sourceBlockIds: ['first'] }] },
+      { role: 'user' },
+      {
+        tools: [
+          {
+            toolCallId: 'X',
+            args: { file_path: 'new' },
+            sourceBlockIds: ['permission', 'second'],
+          },
+        ],
+      },
+    ]);
+  });
+
   it('unions the approval and tool blocks of the own call, not sub-agent blocks', () => {
     const messages = transcriptBlocksToDaemonMessages(
       [

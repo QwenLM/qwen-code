@@ -66,6 +66,8 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
 import { parseSwarmUpdatedEvent } from './actions-swarm.js';
+import { getSessionUpdatePayload } from '@qwen-code/sdk-protocol';
+import { stampReplayToolStart } from '../../adapters/tool-occurrences.js';
 import {
   prefetchHistoryPage,
   readHistoryPage,
@@ -1945,7 +1947,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               activeSession.clientId,
               replayOpts,
               setConnection,
-              { updateConnection: false, suppressLog: true },
+              { updateConnection: false, suppressLog: true, replay: true },
             ),
             addNotice,
             dismissNotice,
@@ -3514,6 +3516,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   replayOpts,
                   setConnection,
                   {
+                    replay: true,
                     updateConnection:
                       repairingEpisode !== undefined && isNewRepairEvent,
                     suppressLog:
@@ -6555,7 +6558,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 activeSession.clientId,
                 replayOpts,
                 setConnection,
-                { updateConnection: false },
+                { updateConnection: false, replay: true },
               ),
               addNotice,
               dismissNotice,
@@ -7281,7 +7284,11 @@ function normalizeAndFilterEvent(
   clientId: string | undefined,
   opts: { suppressOwnUserEcho: boolean; includeRawEvent: boolean },
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
-  behavior: { updateConnection?: boolean; suppressLog?: boolean } = {},
+  behavior: {
+    updateConnection?: boolean;
+    suppressLog?: boolean;
+    replay?: boolean;
+  } = {},
 ): DaemonUiEvent[] {
   if (!behavior.suppressLog) {
     logSettingsReloadEvent(event);
@@ -7294,6 +7301,12 @@ function normalizeAndFilterEvent(
     suppressOwnUserEcho: opts.suppressOwnUserEcho,
     includeRawEvent: opts.includeRawEvent,
   });
+  if (
+    behavior.replay &&
+    event.type === 'session_update' &&
+    getSessionUpdatePayload(event.data)?.['sessionUpdate'] === 'tool_call'
+  )
+    normalized.forEach(stampReplayToolStart);
   const goalStatusEvent = normalizeGoalStatusEvent(event);
   if (isPromptLifecycleTurnEvent(event)) {
     const cancellation = normalized.filter(
