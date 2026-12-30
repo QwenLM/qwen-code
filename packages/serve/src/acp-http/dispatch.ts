@@ -6602,27 +6602,15 @@ export class AcpDispatcher {
         return;
       }
       default: {
-        // Workspace settings broadcasts share the bus with session events.
-        const sessionScoped = [
-          'client_evicted',
-          'slow_client_warning',
-          'state_resync_required',
-          'replay_complete',
-          'model_switched',
-          'model_switch_failed',
-          'mcp_budget_warning',
-          'mcp_child_refused_batch',
-          'history_truncated',
-          'terminal_sequence',
-          'approval_mode_changed',
-        ].includes(event.type);
+        // Only explicit workspace fan-out may omit the session. New event
+        // types on a session bus are private to that session by default.
         // `event.id` is undefined for the synthetic control frames (no SSE
         // `id:` line, so they don't burn a slot in the resume sequence) and
         // set for ring-backed daemon events.
         conn.sendSession(
           sessionId,
           notification(`${QWEN_METHOD_NS}notify`, {
-            ...(sessionScoped ? { sessionId } : {}),
+            ...(event.workspaceBroadcast ? {} : { sessionId }),
             kind: event.type,
             data: event.data,
           }),

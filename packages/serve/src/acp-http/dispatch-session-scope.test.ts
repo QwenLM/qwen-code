@@ -15,6 +15,7 @@ import { AcpDispatcher } from './dispatch.js';
 
 describe('real dispatch notification session scope', () => {
   it.each([
+    'brand_new_session_event',
     'stream_error',
     'client_evicted',
     'slow_client_warning',

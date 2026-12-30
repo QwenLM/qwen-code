@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   denormalizeAcpNotification,
+  eventMatchesSession,
   filterEventsBySession,
   _resetSyntheticIdCounter,
   type JsonRpcNotification,
@@ -22,6 +23,28 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('denormalizeAcpNotification', () => {
+  it.each(['session/update', '_qwen/notify'])(
+    '%s keeps the non-empty payload session and falls back to the envelope',
+    (method) => {
+      for (const [outer, inner] of [
+        ['', 's1'],
+        ['s2', 's1'],
+        ['s1', ''],
+      ] as const) {
+        const data = { sessionId: inner, content: 'hello' };
+        const event = denormalizeAcpNotification({
+          jsonrpc: '2.0',
+          method,
+          params: { type: 'session_update', sessionId: outer, data },
+        })!;
+        expect(event.data).toEqual({ sessionId: 's1', content: 'hello' });
+        expect(eventMatchesSession(event, 's1')).toBe(true);
+        expect(eventMatchesSession(event, 's2')).toBe(false);
+        expect(data.sessionId).toBe(inner);
+      }
+    },
+  );
+
   it('converts session/update with type and data', () => {
     const notification: JsonRpcNotification = {
       jsonrpc: '2.0',

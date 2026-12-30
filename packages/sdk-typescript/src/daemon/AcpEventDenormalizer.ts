@@ -126,15 +126,7 @@ export function denormalizeAcpNotification(
         ? params['type']
         : params['kind'];
     if (typeof type !== 'string' || type.length === 0) return undefined;
-    let data: unknown = params['data'] ?? params;
-    if (
-      isRecord(params['data']) &&
-      typeof params['sessionId'] === 'string' &&
-      params['sessionId'].length > 0 &&
-      typeof params['data']['sessionId'] !== 'string'
-    ) {
-      data = { ...params['data'], sessionId: params['sessionId'] };
-    }
+    const data = withEnvelopeSessionId(params['data'] ?? params, params);
     return {
       id: nextSyntheticId++,
       v: 1,
@@ -271,7 +263,12 @@ function withEnvelopeSessionId(
   data: unknown,
   params: Record<string, unknown>,
 ): unknown {
-  return isRecord(data) && typeof params['sessionId'] === 'string'
-    ? { ...data, sessionId: params['sessionId'] }
-    : data;
+  const sessionId = params['sessionId'];
+  if (!isRecord(data) || typeof sessionId !== 'string' || !sessionId) {
+    return data;
+  }
+  const inner = data['sessionId'];
+  return typeof inner === 'string' && inner.length > 0
+    ? data
+    : { ...data, sessionId };
 }

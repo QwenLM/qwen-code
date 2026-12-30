@@ -7514,7 +7514,10 @@ export function createSessionControlPlane(
     let failureCount = 0;
     for (const entry of sessions) {
       try {
-        const published = entry.events.publish(envelope);
+        const published = entry.events.publish({
+          ...envelope,
+          workspaceBroadcast: true,
+        });
         if (published === undefined) {
           failureCount += 1;
           teeServeDebugLine(
@@ -15089,7 +15092,10 @@ export function createSessionControlPlane(
       let failureCount = 0;
       for (const entry of sessions) {
         try {
-          const published = entry.events.publish(event);
+          const published = entry.events.publish({
+            ...event,
+            workspaceBroadcast: true,
+          });
           if (published === undefined) {
             failureCount += 1;
             teeServeDebugLine(
