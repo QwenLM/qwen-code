@@ -129,6 +129,35 @@ it('uses the snapshot after mixed-batch acquisition, dispatching only read_file'
   );
 });
 
+it('waits once per turn and still reads late Worker facts', async () => {
+  vi.useFakeTimers();
+  try {
+    let finishWarm!: () => void;
+    broker.warm.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finishWarm = resolve;
+      }),
+    );
+    const turn = createTurn();
+    const start = Date.now();
+    const first = turn.workerInstructions(signal);
+    await vi.runAllTimersAsync();
+    expect(await first).toBeUndefined();
+    expect(Date.now() - start).toBe(5_000);
+
+    const next = turn.workerInstructions(signal);
+    await vi.runAllTimersAsync();
+    expect(await next).toBeUndefined();
+    expect(Date.now() - start).toBe(5_000);
+
+    turn['broker'].workerEnvironment = facts;
+    finishWarm();
+    expect(await turn.workerInstructions(signal)).toContain('arm64');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it.each(['reject', 'pending'])(
   'does not depend on speculative warm: %s',
   async (mode) => {

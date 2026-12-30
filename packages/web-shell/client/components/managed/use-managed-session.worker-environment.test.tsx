@@ -40,16 +40,24 @@ describe('Managed Worker environment freshness', () => {
     events: ManagedAgentSessionEvent[],
     stream: ManagedAgentSessionEvent[] = [],
     sequence = 1,
+    history?: 'items',
   ) {
     const getSession = vi.fn().mockResolvedValue(detail(sequence, 'old'));
-    const getTranscript = vi.fn().mockResolvedValue({ events, lastEventId: 2 });
+    const getTranscript = vi.fn().mockResolvedValue({
+      events,
+      lastEventId: 2,
+      history,
+    });
     if (stream.length)
       getTranscript.mockResolvedValueOnce({ events: [], lastEventId: 1 });
     const provider = {
       getSession,
       getTranscript,
-      async *subscribeEvents() {
+      async *subscribeEvents(_id: string, { signal }: { signal: AbortSignal }) {
         yield* stream.splice(0);
+        await new Promise((resolve) =>
+          signal.addEventListener('abort', resolve, { once: true }),
+        );
       },
     } as unknown as ManagedAgentProvider;
     function Probe() {
@@ -128,6 +136,31 @@ describe('Managed Worker environment freshness', () => {
       expect(latest.summary?.workerEnvironment).toBeUndefined();
     },
   );
+
+  it.each([false, true])(
+    'refreshes stale Worker facts when items omit a context event (gap: %s)',
+    async (gap) => {
+      const getSession = await mount(
+        [],
+        gap ? [event('stream_gap')] : [],
+        1,
+        'items',
+      );
+      expect(latest.summary?.workerEnvironment).toBeUndefined();
+      expect(getSession).toHaveBeenCalledTimes(gap ? 3 : 2);
+      getSession.mockResolvedValue(detail(2, 'new'));
+      await act(async () => {
+        await latest.refreshSummary();
+      });
+      expect(latest.summary?.workerEnvironment?.arch).toBe('new');
+    },
+  );
+
+  it('keeps Worker facts already covering the items snapshot', async () => {
+    const getSession = await mount([], [], 2, 'items');
+    expect(latest.summary?.workerEnvironment?.arch).toBe('old');
+    expect(getSession).toHaveBeenCalledOnce();
+  });
 
   it('does not restore facts on an inactive session even on a fresh read', async () => {
     const getSession = await mount([]);

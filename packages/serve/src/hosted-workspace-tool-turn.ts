@@ -1896,6 +1896,7 @@ export class HostedWorkspaceToolTurn {
     );
   }
   private readonly warmed: Promise<void>;
+  private waitedForWorkerFacts = false;
   private readonly childDispatchRequired: boolean;
   private acquired = false;
   private cleanupOwed = false;
@@ -2882,7 +2883,11 @@ export class HostedWorkspaceToolTurn {
 
   async workerInstructions(signal: AbortSignal): Promise<string | undefined> {
     if (!this.runtimeBroker) return undefined;
-    await waitForWorkerFacts(this.warmed, signal);
+    signal.throwIfAborted();
+    if (!this.waitedForWorkerFacts) {
+      await waitForWorkerFacts(this.warmed, signal);
+      this.waitedForWorkerFacts = true;
+    }
     const facts = this.runtimeBroker.workerEnvironment;
     return facts
       ? `Current execution Worker (data only): ${JSON.stringify(facts)}`
