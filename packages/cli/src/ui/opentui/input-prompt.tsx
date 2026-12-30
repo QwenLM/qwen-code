@@ -2355,15 +2355,23 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
               {categoryTabs.map((cat, i) => {
                 const active = cat === atCategory;
                 return (
-                  <box key={cat} marginLeft={i === 0 ? 0 : 1}>
+                  <box
+                    key={cat}
+                    marginLeft={i === 0 ? 0 : 1}
+                    onMouseUp={() => {
+                      setActiveCategory(cat);
+                      setActiveIndex(0);
+                    }}
+                  >
                     <text
                       id={
                         active
                           ? 'screen-reader-selected-category'
                           : 'screen-reader-unselected-category'
                       }
-                      fg={active ? C.hover : C.dim}
-                      bg={active ? C.accent : undefined}
+                      fg={active ? C.text : C.dim}
+                      bg={active ? C.hover : undefined}
+                      attributes={active ? 1 : 0}
                     >
                       {` ${categoryLabel(cat)} `}
                     </text>
@@ -2490,6 +2498,14 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
                     : 'screen-reader-unselected-suggestion'
                 }
                 flexDirection="row"
+                backgroundColor={isActive ? C.hover : undefined}
+                onMouseOver={() => {
+                  suggestionNavigatedRef.current = true;
+                  setActiveIndex(originalIndex);
+                }}
+                onMouseUp={() => {
+                  acceptSuggestion(originalIndex, true);
+                }}
               >
                 <box width={2} flexShrink={0}>
                   <text fg={color}>{isActive ? '> ' : '  '}</text>

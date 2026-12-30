@@ -20,6 +20,8 @@ import { toHex } from '../themes/color-utils.js';
 
 export interface Palette {
   text: string;
+  /** Secondary text tier (subtitles, summaries, lower logo shade). */
+  secondary?: string;
   dim: string;
   accent: string;
   green: string;
@@ -42,11 +44,13 @@ export interface Palette {
   selectionFg?: string;
 }
 
-// Restrained 6-token dark/light palettes — aligned with Qwen Dark / Qwen Light.
-// No surface fill on dark or light so the user's terminal background shows through.
+// Quiet-luxury dark/light palettes — aligned with Qwen Dark / Qwen Light.
+// Main background stays transparent; subtle neutral `hover` / `surface` tints
+// support interactive focus and elevated panels without opaque fills.
 const DARK: Palette = {
-  text: '#E5E7EB',
-  dim: '#7D8590',
+  text: '#E6E9EF',
+  secondary: '#9CA3AF',
+  dim: '#6E7785',
   accent: '#C9956C',
   green: '#5FA870',
   red: '#CF6670',
@@ -54,10 +58,11 @@ const DARK: Palette = {
   warningDim: '#8A7238',
   errorDim: '#8A454C',
   purple: '#C9956C',
-  symbol: '#7D8590',
+  symbol: '#6E7785',
   borderFocused: '#C9956C',
-  borderDefault: '#3A3F4B',
-  hover: '#22262E',
+  borderDefault: '#2F3542',
+  hover: '#1D2129',
+  surface: '#1D2129',
   // No bg on dark: keeps terminal background transparency.
   selectionBg: '#374151',
   selectionFg: '#FFFFFF',
@@ -65,6 +70,7 @@ const DARK: Palette = {
 
 const LIGHT: Palette = {
   text: '#1F2328',
+  secondary: '#57606A',
   dim: '#6E7781',
   accent: '#9A5B2F',
   green: '#2F7D4A',
@@ -76,7 +82,8 @@ const LIGHT: Palette = {
   symbol: '#6E7781',
   borderFocused: '#9A5B2F',
   borderDefault: '#D0D7DE',
-  hover: '#EAEEF2',
+  hover: '#EEF1F5',
+  surface: '#EEF1F5',
   // Light: paint the markdown block with the light theme's Background so
   // opentui's invert-selection (fg→bg swap) stays readable.
   bg: '#FAFAFA',
@@ -112,20 +119,20 @@ function buildSyntax(
           code: { fg: '#1F2328' },
         }
       : {
-          default: { fg: '#E5E7EB' },
+          default: { fg: '#E6E9EF' },
           keyword: { fg: '#C9956C', bold: true },
           string: { fg: '#5FA870' },
-          comment: { fg: '#7D8590', italic: true },
-          function: { fg: '#E5E7EB', bold: true },
+          comment: { fg: '#6E7785', italic: true },
+          function: { fg: '#E6E9EF', bold: true },
           type: { fg: '#C9A24B' },
           number: { fg: '#C9956C' },
-          operator: { fg: '#7D8590' },
-          variable: { fg: '#E5E7EB' },
-          heading: { fg: '#E5E7EB', bold: true },
+          operator: { fg: '#6E7785' },
+          variable: { fg: '#E6E9EF' },
+          heading: { fg: '#E6E9EF', bold: true },
           emphasis: { italic: true },
           strong: { bold: true },
           link: { fg: '#C9956C' },
-          code: { fg: '#E5E7EB' },
+          code: { fg: '#E6E9EF' },
         };
   return {
     ...styles,
@@ -149,7 +156,7 @@ export function markdownMarkupTokens(
   string,
   { fg?: string; bold?: boolean; italic?: boolean; underline?: boolean }
 > {
-  const text = textFg || (mode === 'light' ? '#1F2328' : '#E5E7EB');
+  const text = textFg || (mode === 'light' ? '#1F2328' : '#E6E9EF');
   const link = mode === 'light' ? '#9A5B2F' : '#C9956C';
   // Headings distinguish hierarchy via weight and spacing, not rainbow colors.
   const headingStyle = { fg: text, bold: true };

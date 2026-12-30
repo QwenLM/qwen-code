@@ -7,7 +7,8 @@
 import { type ColorsTheme, Theme } from './theme.js';
 import { lightSemanticColors } from './semantic-tokens.js';
 
-// Restrained 6-token light palette: text, dim, single warm accent, success, warning, error.
+// Quiet-luxury light palette: 4-tier neutral text hierarchy, single warm accent,
+// subtle neutral hover surface, and semantic status/diff colors.
 const qwenLightColors: ColorsTheme = {
   type: 'light',
   Background: '#FAFAFA',
@@ -24,7 +25,7 @@ const qwenLightColors: ColorsTheme = {
   DiffAdded: '#E6F4EA',
   DiffRemoved: '#FBE9EB',
   Comment: '#6E7781',
-  Gray: '#6E7781',
+  Gray: '#57606A',
   GradientColors: undefined,
 };
 
@@ -151,7 +152,7 @@ export const QwenLight: Theme = new Theme(
     background: {
       ...lightSemanticColors.background,
       primary: qwenLightColors.Background,
-      surface: undefined,
+      surface: '#EEF1F5',
       code: undefined,
       diff: {
         added: qwenLightColors.DiffAdded,
@@ -162,7 +163,7 @@ export const QwenLight: Theme = new Theme(
     ui: {
       ...lightSemanticColors.ui,
       comment: qwenLightColors.Comment,
-      symbol: qwenLightColors.Gray,
+      symbol: qwenLightColors.Comment,
       gradient: undefined,
     },
     status: {

@@ -35,20 +35,30 @@ describe('<Header />', () => {
     }
   });
 
-  it('renders compact borderless header without default ASCII logo on wide terminal', () => {
+  it('renders two-tone Qwen ASCII logo beside aligned metadata grid on wide terminal', () => {
     const { lastFrame } = render(<Header {...defaultProps} />);
     const frame = lastFrame() ?? '';
     expect(frame).toContain('Qwen Code');
-    expect(frame).not.toContain('██╔═══██╗');
+    expect(frame).toContain('██╔═══██╗');
+    expect(frame).toContain('model');
+    expect(frame).toContain('auth');
+    expect(frame).toContain('cwd');
     expect(frame).not.toContain('╭');
     expect(frame).not.toContain('┌');
   });
 
-  it('stays compact on narrow terminal', () => {
+  it('stacks cleanly on narrow terminal and omits logo on ultra-narrow terminal', () => {
     useTerminalSizeMock.mockReturnValue({ columns: 60, rows: 24 });
-    const { lastFrame } = render(<Header {...defaultProps} />);
-    expect(lastFrame()).not.toContain('██╔═══██╗');
-    expect(lastFrame()).toContain('Qwen Code');
+    const stacked = render(<Header {...defaultProps} />);
+    expect(stacked.lastFrame()).toContain('██╔═══██╗');
+    expect(stacked.lastFrame()).toContain('Qwen Code');
+    stacked.unmount();
+
+    useTerminalSizeMock.mockReturnValue({ columns: 30, rows: 24 });
+    const ultraNarrow = render(<Header {...defaultProps} />);
+    expect(ultraNarrow.lastFrame()).not.toContain('██╔═══██╗');
+    expect(ultraNarrow.lastFrame()).toContain('Qwen Code');
+    ultraNarrow.unmount();
   });
 
   it('displays the version number', () => {
@@ -61,7 +71,7 @@ describe('<Header />', () => {
       <Header {...defaultProps} version="unknown" />,
     );
     const frame = lastFrame() ?? '';
-    expect(frame).toContain('(unknown)');
+    expect(frame).toContain('unknown');
     expect(frame).not.toContain('vunknown');
   });
 
@@ -99,8 +109,9 @@ describe('<Header />', () => {
           model="qwen3.8-max"
         />,
       );
+      expect(ui.lastFrame()).toContain('qwen3.8-max');
       expect(ui.lastFrame()).toContain(
-        `Qwen ${subscriptionPlan === 'pro' ? 'Pro' : 'Plus'} | [Qwen Subscription] qwen3.8-max`,
+        `Qwen ${subscriptionPlan === 'pro' ? 'Pro' : 'Plus'} · Qwen Subscription`,
       );
       ui.unmount();
     },
@@ -114,7 +125,8 @@ describe('<Header />', () => {
         model="qwen3.8-max"
       />,
     );
-    expect(ui.lastFrame()).toContain('[Qwen Subscription] qwen3.8-max');
+    expect(ui.lastFrame()).toContain('qwen3.8-max');
+    expect(ui.lastFrame()).toContain('Qwen Subscription');
     expect(ui.lastFrame()).not.toContain('Qwen Pro');
     expect(ui.lastFrame()).not.toContain('Qwen Plus');
     ui.unmount();
@@ -140,11 +152,17 @@ describe('<Header />', () => {
     expect(lastFrame()).toContain('/home/user/projects/test');
   });
 
-  it('renders compact 3-line layout without decorative borders', () => {
-    const { lastFrame } = render(<Header {...defaultProps} />);
-    const lines = (lastFrame() ?? '').split('\n').filter((l) => l.trim());
-    expect(lines).toHaveLength(3);
-    expect(lines[0]).toContain('Qwen Code (v1.0.0)');
+  it('renders structured metadata grid with context files when provided', () => {
+    const { lastFrame } = render(
+      <Header
+        {...defaultProps}
+        contextFiles={['/home/user/projects/test/AGENTS.md']}
+      />,
+    );
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('Qwen Code  v1.0.0');
+    expect(frame).toContain('context');
+    expect(frame).toContain('AGENTS.md');
   });
 
   it('renders cleanly when NO_COLOR is set', () => {
@@ -172,7 +190,7 @@ describe('<Header />', () => {
   });
 
   it.each([undefined, 'Custom subtitle'])(
-    'renders compact subscription header and preserves subtitle %s',
+    'renders structured subscription header and preserves subtitle %s',
     (customBannerSubtitle) => {
       useTerminalSizeMock.mockReturnValue({ columns: 60, rows: 24 });
       const ui = render(
@@ -187,9 +205,10 @@ describe('<Header />', () => {
       const lines = (ui.lastFrame() ?? '').split('\n');
       const title = lines.findIndex((line) => line.includes('Qwen Code'));
       const plan = lines.findIndex((line) =>
-        line.includes('Qwen Pro | [Qwen Subscription]'),
+        line.includes('Qwen Pro · Qwen Subscription'),
       );
-      expect(plan - title).toBe(customBannerSubtitle ? 2 : 1);
+      expect(title).toBeGreaterThanOrEqual(0);
+      expect(plan).toBeGreaterThan(title);
       if (customBannerSubtitle)
         expect(lines[title + 1]).toContain(customBannerSubtitle);
       ui.unmount();
@@ -253,10 +272,10 @@ describe('<Header />', () => {
     expect(lastFrame()).toContain('Qwen OAuth');
   });
 
-  it('omits ASCII logo when no custom art was provided', () => {
+  it('stacks the default Qwen ASCII logo above the metadata grid on a 60-col terminal', () => {
     useTerminalSizeMock.mockReturnValue({ columns: 60, rows: 24 });
     const { lastFrame } = render(<Header {...defaultProps} />);
     expect(lastFrame()).toContain('Qwen Code');
-    expect(lastFrame()).not.toContain('██╔═══██╗');
+    expect(lastFrame()).toContain('██╔═══██╗');
   });
 });

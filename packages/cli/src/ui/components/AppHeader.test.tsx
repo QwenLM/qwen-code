@@ -119,8 +119,9 @@ describe('<AppHeader />', () => {
           }),
         }),
       );
+      expect(ui.lastFrame()).toContain('qwen3.8-max');
       expect(ui.lastFrame()).toContain(
-        `Qwen ${plan === 'pro' ? 'Pro' : 'Plus'} | [Qwen Subscription] qwen3.8-max`,
+        `Qwen ${plan === 'pro' ? 'Pro' : 'Plus'} · Qwen Subscription`,
       );
       ui.unmount();
     },

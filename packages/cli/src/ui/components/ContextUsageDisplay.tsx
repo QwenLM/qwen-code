@@ -15,10 +15,12 @@ export const ContextUsageDisplay = ({
   promptTokenCount,
   terminalWidth,
   contextWindowSize,
+  hovered = false,
 }: {
   promptTokenCount: number;
   terminalWidth: number;
   contextWindowSize: number;
+  hovered?: boolean;
 }) => {
   if (promptTokenCount === 0) {
     return null;
@@ -30,7 +32,17 @@ export const ContextUsageDisplay = ({
   const label = contextUsageLabel(terminalWidth);
 
   return (
-    <Text color={isOverLimit ? theme.status.error : theme.text.secondary}>
+    <Text
+      color={
+        isOverLimit
+          ? theme.status.error
+          : hovered
+            ? theme.text.primary
+            : theme.text.secondary
+      }
+      underline={hovered}
+      backgroundColor={hovered ? theme.background.surface : undefined}
+    >
       {percentageUsed}
       {label}
     </Text>

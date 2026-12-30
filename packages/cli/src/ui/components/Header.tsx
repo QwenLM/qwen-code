@@ -5,15 +5,23 @@
  */
 
 import type React from 'react';
+import { useState } from 'react';
 import { Box, Text } from 'ink';
 import {
   shortenPath,
   tildeifyPath,
 } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { theme } from '../semantic-colors.js';
-import { getAsciiArtWidth, getCachedStringWidth } from '../utils/textUtils.js';
+import { shortAsciiLogo } from './AsciiArt.js';
+import {
+  getAsciiArtWidth,
+  getCachedStringWidth,
+  truncateToWidth,
+} from '../utils/textUtils.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { pickAsciiArtTier } from '../utils/customBanner.js';
+import { formatShortContextFileLabel } from '../utils/system-notice.js';
+import { MouseTarget } from './shared/MouseTarget.js';
 import { t } from '../../i18n/index.js';
 import { formatVersionLabel } from '../../utils/version.js';
 
@@ -51,31 +59,35 @@ function formatAuthDisplayType(
 }
 
 interface HeaderProps {
-  /**
-   * Width-aware override for the logo column. Each tier is a sanitized
-   * ASCII string; the renderer picks `large` when it fits, then `small`,
-   * then falls through to the default Qwen logo. Either tier may be
-   * omitted: a missing tier simply skips that step.
-   */
   customAsciiArt?: { small?: string; large?: string };
-  /**
-   * Sanitized replacement for the bold ">_ Qwen Code" title in the info
-   * panel. The version suffix is always appended. When undefined or empty
-   * the default title is used; the leading `>_` glyph is part of the
-   * default brand and is dropped when a custom title is set.
-   */
   customBannerTitle?: string;
-  /**
-   * Sanitized subtitle string rendered between the title and the
-   * auth/model line. When undefined the existing blank spacer row is
-   * preserved so unset users see the same layout as before.
-   */
   customBannerSubtitle?: string;
   version: string;
   authDisplayType?: AuthDisplayType | string;
   subscriptionPlan?: 'plus' | 'pro';
   model: string;
   workingDirectory: string;
+  contextFiles?: readonly string[];
+  onModelClick?: () => void;
+}
+
+const META_LABEL_WIDTH = 9;
+
+function TwoToneLogo({ logo }: { logo: string }) {
+  const lines = logo.replace(/^\n/, '').replace(/\n$/, '').split('\n');
+  const splitAt = Math.ceil(lines.length / 2);
+  return (
+    <Box flexDirection="column" flexShrink={0}>
+      {lines.map((line, idx) => (
+        <Text
+          key={idx}
+          color={idx < splitAt ? theme.text.primary : theme.text.secondary}
+        >
+          {line}
+        </Text>
+      ))}
+    </Box>
+  );
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -87,22 +99,26 @@ export const Header: React.FC<HeaderProps> = ({
   subscriptionPlan,
   model,
   workingDirectory,
+  contextFiles = [],
+  onModelClick,
 }) => {
   const { columns: terminalWidth } = useTerminalSize();
+  const [contextExpanded, setContextExpanded] = useState(false);
 
   const formattedAuthType = formatAuthDisplayType(authDisplayType);
   const versionLabel = formatVersionLabel(version);
 
   const containerMarginX = 2;
-  const logoGap = 2;
-  const minInfoWidth = 40;
+  const logoGap = 3;
+  const minInfoWidth = 38;
   const availableTerminalWidth = Math.max(
     0,
     terminalWidth - containerMarginX * 2,
   );
 
-  // Only render ASCII art when explicitly configured via customAsciiArt;
-  // default welcome header stays a compact 3-line borderless block.
+  const hasCustomAsciiArt = Boolean(
+    customAsciiArt?.small || customAsciiArt?.large,
+  );
   const customTier = pickAsciiArtTier(
     customAsciiArt?.small,
     customAsciiArt?.large,
@@ -111,75 +127,174 @@ export const Header: React.FC<HeaderProps> = ({
     minInfoWidth,
     getAsciiArtWidth,
   );
-  const displayLogo = customTier ?? '';
+  const displayLogo = hasCustomAsciiArt ? (customTier ?? '') : shortAsciiLogo;
   const logoWidth = getAsciiArtWidth(displayLogo);
-  const showLogo =
+  const showSideBySide =
     displayLogo !== '' &&
     availableTerminalWidth >= logoWidth + logoGap + minInfoWidth;
+  const showStackedLogo =
+    displayLogo !== '' &&
+    !showSideBySide &&
+    availableTerminalWidth >= logoWidth;
 
-  const infoContentWidth = showLogo
+  const infoContentWidth = showSideBySide
     ? Math.max(0, availableTerminalWidth - logoWidth - logoGap)
     : availableTerminalWidth;
+  const valueWidth = Math.max(8, infoContentWidth - META_LABEL_WIDTH);
+
   const isSubscription = authDisplayType === 'Qwen Subscription';
-  const subscriptionPlanPrefix = subscriptionPlan
-    ? `Qwen ${subscriptionPlan.charAt(0).toUpperCase() + subscriptionPlan.slice(1)} | `
-    : '';
-  const authModelText = isSubscription
-    ? `${subscriptionPlanPrefix}[Qwen Subscription] ${model}`
-    : `${formattedAuthType} | ${model}`;
-  const modelHintText = ' (/model to change)';
+  const subscriptionLabel = subscriptionPlan
+    ? `Qwen ${subscriptionPlan.charAt(0).toUpperCase() + subscriptionPlan.slice(1)} · Qwen Subscription`
+    : 'Qwen Subscription';
+  const authValue = isSubscription ? subscriptionLabel : formattedAuthType;
+
+  const modelHint = '  /model';
   const showModelHint =
-    infoContentWidth > 0 &&
-    getCachedStringWidth(authModelText + modelHintText) <= infoContentWidth;
+    getCachedStringWidth(model) + getCachedStringWidth(modelHint) <= valueWidth;
 
   const tildeifiedPath = tildeifyPath(workingDirectory);
-  const shortenedPath = shortenPath(
-    tildeifiedPath,
-    Math.max(3, infoContentWidth),
-  );
+  const shortenedPath = shortenPath(tildeifiedPath, Math.max(3, valueWidth));
   const displayPath =
-    infoContentWidth <= 0
+    valueWidth <= 0
       ? ''
-      : shortenedPath.length > infoContentWidth
-        ? shortenedPath.slice(0, infoContentWidth)
+      : shortenedPath.length > valueWidth
+        ? shortenedPath.slice(0, valueWidth)
         : shortenedPath;
 
-  return (
-    <Box
-      flexDirection="row"
-      alignItems="center"
-      marginX={containerMarginX}
-      width={availableTerminalWidth}
-    >
-      {showLogo && (
-        <>
-          <Box flexShrink={0}>
-            <Text color={theme.text.secondary}>{displayLogo}</Text>
-          </Box>
-          <Box width={logoGap} />
-        </>
-      )}
+  const contextShortLabels = contextFiles.map((file) =>
+    formatShortContextFileLabel(file, workingDirectory),
+  );
+  const contextSummaryRaw = contextShortLabels.join(' · ');
+  const contextSummary = truncateToWidth(
+    contextSummaryRaw,
+    Math.max(6, valueWidth - 3),
+  );
 
-      <Box flexDirection="column" flexGrow={1} minWidth={0}>
-        <Text wrap="truncate-end">
-          <Text bold color={theme.text.primary}>
-            {customBannerTitle ? customBannerTitle : 'Qwen Code'}
-          </Text>
-          <Text color={theme.text.secondary}> ({versionLabel})</Text>
+  const dividerWidth = Math.max(0, Math.min(infoContentWidth, 44));
+
+  const infoPanel = (
+    <Box flexDirection="column" flexGrow={1} minWidth={0}>
+      <Text wrap="truncate-end">
+        <Text bold color={theme.text.primary}>
+          {customBannerTitle ? customBannerTitle : 'Qwen Code'}
         </Text>
-        {customBannerSubtitle && (
-          <Text color={theme.text.secondary} wrap="truncate-end">
-            {customBannerSubtitle}
-          </Text>
-        )}
+        <Text color={theme.ui.comment}>{`  ${versionLabel}`}</Text>
+      </Text>
+      {customBannerSubtitle && (
         <Text color={theme.text.secondary} wrap="truncate-end">
-          {authModelText}
-          {showModelHint ? modelHintText : ''}
+          {customBannerSubtitle}
         </Text>
+      )}
+      {dividerWidth > 0 && (
+        <Text color={theme.border.default}>{'─'.repeat(dividerWidth)}</Text>
+      )}
+      <Box flexDirection="row">
+        <Box width={META_LABEL_WIDTH} flexShrink={0}>
+          <Text color={theme.ui.comment}>model</Text>
+        </Box>
+        <MouseTarget isActive={Boolean(onModelClick)} onClick={onModelClick}>
+          {({ hovered }) => (
+            <Text
+              wrap="truncate-end"
+              backgroundColor={hovered ? theme.background.surface : undefined}
+            >
+              <Text
+                color={hovered ? theme.text.accent : theme.text.primary}
+                underline={hovered}
+              >
+                {truncateToWidth(model, valueWidth)}
+              </Text>
+              {showModelHint && (
+                <Text color={hovered ? theme.text.accent : theme.ui.comment}>
+                  {modelHint}
+                </Text>
+              )}
+            </Text>
+          )}
+        </MouseTarget>
+      </Box>
+      <Box flexDirection="row">
+        <Box width={META_LABEL_WIDTH} flexShrink={0}>
+          <Text color={theme.ui.comment}>auth</Text>
+        </Box>
         <Text color={theme.text.secondary} wrap="truncate-end">
+          {truncateToWidth(authValue, valueWidth)}
+        </Text>
+      </Box>
+      <Box flexDirection="row">
+        <Box width={META_LABEL_WIDTH} flexShrink={0}>
+          <Text color={theme.ui.comment}>cwd</Text>
+        </Box>
+        <Text color={theme.ui.comment} wrap="truncate-end">
           {displayPath}
         </Text>
       </Box>
+      {contextFiles.length > 0 && (
+        <Box flexDirection="column">
+          <Box flexDirection="row">
+            <Box width={META_LABEL_WIDTH} flexShrink={0}>
+              <Text color={theme.ui.comment}>context</Text>
+            </Box>
+            <MouseTarget onClick={() => setContextExpanded((v) => !v)}>
+              {({ hovered }) => (
+                <Text
+                  wrap="truncate-end"
+                  backgroundColor={
+                    hovered ? theme.background.surface : undefined
+                  }
+                >
+                  <Text
+                    color={hovered ? theme.text.primary : theme.text.secondary}
+                  >
+                    {contextSummary}
+                  </Text>
+                  <Text color={hovered ? theme.text.accent : theme.ui.comment}>
+                    {contextExpanded ? ' ▾' : ' ▸'}
+                  </Text>
+                </Text>
+              )}
+            </MouseTarget>
+          </Box>
+          {contextExpanded &&
+            contextFiles.map((filePath) => (
+              <Box key={filePath} paddingLeft={META_LABEL_WIDTH}>
+                <Text color={theme.ui.comment} wrap="truncate-end">
+                  {truncateToWidth(tildeifyPath(filePath), valueWidth)}
+                </Text>
+              </Box>
+            ))}
+        </Box>
+      )}
+    </Box>
+  );
+
+  if (showSideBySide) {
+    return (
+      <Box
+        flexDirection="row"
+        alignItems="center"
+        marginX={containerMarginX}
+        width={availableTerminalWidth}
+      >
+        <TwoToneLogo logo={displayLogo} />
+        <Box width={logoGap} flexShrink={0} />
+        {infoPanel}
+      </Box>
+    );
+  }
+
+  return (
+    <Box
+      flexDirection="column"
+      marginX={containerMarginX}
+      width={availableTerminalWidth}
+    >
+      {showStackedLogo && (
+        <Box marginBottom={1}>
+          <TwoToneLogo logo={displayLogo} />
+        </Box>
+      )}
+      {infoPanel}
     </Box>
   );
 };

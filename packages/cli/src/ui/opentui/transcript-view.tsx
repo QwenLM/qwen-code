@@ -86,6 +86,7 @@ import {
   getCachedStringWidth,
   sanitizeTerminalText,
 } from '../utils/textUtils.js';
+import { parseSystemNotice } from '../utils/system-notice.js';
 import { getCompressionStatusText } from '../utils/compression-text.js';
 import { ICON } from '../constants.js';
 import { formatClockTime, formatDuration } from '../utils/formatters.js';
@@ -161,6 +162,10 @@ export interface TranscriptViewProps {
    * the session preview.
    */
   modRows?: { config: Config; sessionId: string };
+  /** Working directory for compact relative labels in system notices. */
+  workingDirectory?: string;
+  /** Execute a slash command clicked inside an interactive system notice. */
+  onRunCommand?: (command: string) => void;
 }
 
 /** ink HistoryItemDisplay getHistoryItemMarginTop: conversation turns and the
@@ -672,6 +677,8 @@ export function OpenTuiTranscriptView({
   focusedShellCallId,
   initialAnchor = 'bottom',
   modRows,
+  workingDirectory,
+  onRunCommand,
 }: TranscriptViewProps) {
   const visibleItems = useMemo(
     () =>
@@ -772,6 +779,9 @@ export function OpenTuiTranscriptView({
                 mouseTracking={mouseTracking}
                 awaitingApproval={item === awaitingItem}
                 modRows={modRows}
+                screenReader={screenReader}
+                workingDirectory={workingDirectory}
+                onRunCommand={onRunCommand}
                 shellFocus={
                   item.kind === 'tool' &&
                   !item.done &&
@@ -819,6 +829,9 @@ function TranscriptItem({
   awaitingApproval,
   shellFocus,
   modRows,
+  screenReader,
+  workingDirectory,
+  onRunCommand,
 }: {
   item: LiveHistoryItem;
   maxRows: number;
@@ -833,6 +846,9 @@ function TranscriptItem({
   awaitingApproval: boolean;
   shellFocus?: 'available' | 'focused';
   modRows?: TranscriptViewProps['modRows'];
+  screenReader?: boolean;
+  workingDirectory?: string;
+  onRunCommand?: (command: string) => void;
 }) {
   switch (item.kind) {
     case 'user':
@@ -884,39 +900,14 @@ function TranscriptItem({
     case 'compaction':
       return <CompactionRow compression={item.compression} />;
     case 'info':
-      if (item.presentation === 'subscription-success') {
-        return (
-          <box flexDirection="column">
-            {item.text.split('\n').map((line, index) =>
-              index < 2 ? (
-                <box key={index} flexDirection="row">
-                  <text fg={C.green} flexShrink={0}>
-                    {'✓ '}
-                  </text>
-                  <text fg={C.text} {...selectionProps()}>
-                    {sanitizeTerminalText(line.slice(2))}
-                  </text>
-                </box>
-              ) : (
-                <box key={index} paddingLeft={2}>
-                  <text fg={C.dim} {...selectionProps()}>
-                    {sanitizeTerminalText(line.trimStart())}
-                  </text>
-                </box>
-              ),
-            )}
-          </box>
-        );
-      }
       return (
-        <box flexDirection="row">
-          {/* A wrapped message would otherwise shrink the prefix and drop its
-              trailing space. */}
-          <text fg={C.dim} flexShrink={0}>{`${ICON.CIRCLE_FILLED} `}</text>
-          <text fg={C.dim} {...selectionProps()}>
-            {sanitizeTerminalText(item.text)}
-          </text>
-        </box>
+        <InfoRow
+          text={item.text}
+          presentation={item.presentation}
+          screenReader={screenReader}
+          workingDirectory={workingDirectory}
+          onRunCommand={onRunCommand}
+        />
       );
     case 'error':
       return (
@@ -1049,6 +1040,151 @@ function AssistantRow({
   );
 }
 
+function InfoRow({
+  text,
+  presentation,
+  screenReader,
+  workingDirectory,
+  onRunCommand,
+}: {
+  text: string;
+  presentation?: string;
+  screenReader?: boolean;
+  workingDirectory?: string;
+  onRunCommand?: (command: string) => void;
+}) {
+  const [dismissed, setDismissed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [contextHovered, setContextHovered] = useState(false);
+  const [actionHovered, setActionHovered] = useState(false);
+  const [dismissHovered, setDismissHovered] = useState(false);
+
+  if (dismissed) return null;
+
+  if (presentation === 'subscription-success') {
+    return (
+      <box flexDirection="column">
+        {text.split('\n').map((line, index) =>
+          index < 2 ? (
+            <box key={index} flexDirection="row">
+              <text fg={C.green} flexShrink={0}>
+                {'✓ '}
+              </text>
+              <text fg={C.text} {...selectionProps()}>
+                {sanitizeTerminalText(line.slice(2))}
+              </text>
+            </box>
+          ) : (
+            <box key={index} paddingLeft={2}>
+              <text fg={C.dim} {...selectionProps()}>
+                {sanitizeTerminalText(line.trimStart())}
+              </text>
+            </box>
+          ),
+        )}
+      </box>
+    );
+  }
+
+  if (screenReader) {
+    return (
+      <box paddingLeft={2}>
+        <text fg={C.secondary ?? C.dim} {...selectionProps()}>
+          {sanitizeTerminalText(text)}
+        </text>
+      </box>
+    );
+  }
+
+  const parsed = parseSystemNotice(text, workingDirectory);
+
+  if (parsed.kind === 'context-files') {
+    const summary = parsed.shortLabels.join(' · ');
+    return (
+      <box flexDirection="column" paddingLeft={2}>
+        <box
+          flexDirection="row"
+          backgroundColor={contextHovered ? C.hover : undefined}
+          onMouseOver={() => setContextHovered(true)}
+          onMouseOut={() => setContextHovered(false)}
+          onMouseUp={() => setExpanded((v) => !v)}
+        >
+          <text fg={C.dim} flexShrink={0}>
+            {'context  '}
+          </text>
+          <text
+            fg={contextHovered ? C.text : (C.secondary ?? C.dim)}
+            {...selectionProps()}
+          >
+            {sanitizeTerminalText(summary)}
+          </text>
+          <text fg={contextHovered ? C.accent : C.dim} flexShrink={0}>
+            {expanded ? '  ▾' : '  ▸'}
+          </text>
+        </box>
+        {expanded &&
+          parsed.files.map((filePath) => (
+            <box key={filePath} paddingLeft={9}>
+              <text fg={C.dim} {...selectionProps()}>
+                {sanitizeTerminalText(filePath)}
+              </text>
+            </box>
+          ))}
+      </box>
+    );
+  }
+
+  if (parsed.kind === 'extension-update' || parsed.kind === 'command-notice') {
+    const tag = parsed.kind === 'extension-update' ? 'update' : parsed.tag;
+    const tagColor = parsed.kind === 'extension-update' ? C.yellow : C.accent;
+    const summary =
+      parsed.kind === 'extension-update' ? parsed.summary : parsed.body;
+    return (
+      <box flexDirection="row" paddingLeft={2}>
+        <text fg={tagColor} flexShrink={0}>
+          {tag}
+        </text>
+        <text
+          fg={C.secondary ?? C.dim}
+          {...selectionProps()}
+        >{`  ${sanitizeTerminalText(summary)}   `}</text>
+        <box
+          flexShrink={0}
+          backgroundColor={actionHovered ? C.hover : undefined}
+          onMouseOver={() => setActionHovered(true)}
+          onMouseOut={() => setActionHovered(false)}
+          onMouseUp={() => onRunCommand?.(parsed.command)}
+        >
+          <text
+            fg={actionHovered ? C.text : C.accent}
+            attributes={actionHovered ? 8 : 0}
+          >
+            {parsed.command}
+          </text>
+        </box>
+        <text flexShrink={0}>{'   '}</text>
+        <box
+          flexShrink={0}
+          backgroundColor={dismissHovered ? C.hover : undefined}
+          onMouseOver={() => setDismissHovered(true)}
+          onMouseOut={() => setDismissHovered(false)}
+          onMouseUp={() => setDismissed(true)}
+        >
+          <text fg={dismissHovered ? C.text : C.dim}>×</text>
+        </box>
+      </box>
+    );
+  }
+
+  return (
+    <box paddingLeft={2}>
+      <text fg={C.secondary ?? C.dim} {...selectionProps()}>
+        {sanitizeTerminalText(text)}
+      </text>
+    </box>
+  );
+}
+
 function ThinkingRow({
   item,
   allExpanded,
@@ -1063,6 +1199,7 @@ function ThinkingRow({
   thoughtVisibility: ThoughtVisibility;
 }) {
   const [clickedOpen, setClickedOpen] = useState(false);
+  const [hovered, setHovered] = useState(false);
   // ink resolves a thought as the global ctrl+O toggle or its own clicked-open
   // head id, so switching the global back off leaves a hand-opened thought open.
   const expanded = allExpanded || clickedOpen;
@@ -1106,8 +1243,15 @@ function ThinkingRow({
         if (item.done) setClickedOpen((v) => !v);
       }}
     >
-      <box flexDirection="row">
-        <text fg={meta.color}>
+      <box
+        flexDirection="row"
+        backgroundColor={hovered && item.done ? C.hover : undefined}
+        onMouseOver={() => {
+          if (item.done) setHovered(true);
+        }}
+        onMouseOut={() => setHovered(false)}
+      >
+        <text fg={hovered && item.done ? C.text : meta.color}>
           {meta.icon} {meta.label}
           {meta.hint ? ` ${meta.hint}` : ''}
         </text>
@@ -1153,6 +1297,7 @@ function ToolCard({
   shellFocus?: 'available' | 'focused';
 }) {
   const [clickedOpen, setClickedOpen] = useState(false);
+  const [headerHovered, setHeaderHovered] = useState(false);
   const status = toolStatusMeta(item);
   if (item.compactToolSummary !== undefined) {
     return (
@@ -1169,11 +1314,9 @@ function ToolCard({
   const name = toolCardName(item.tool);
   // ink's CollapsibleToolGroupMessage keeps a call open while it needs an
   // answer: the card is the only surface carrying the payload being approved.
-  const collapsed =
-    !showToolCallDetails &&
-    !clickedOpen &&
-    !fullDetail &&
-    item.confirm !== 'pending';
+  const canToggle =
+    !showToolCallDetails && !fullDetail && item.confirm !== 'pending';
+  const collapsed = canToggle && !clickedOpen;
   const description =
     item.description ?? toolCardDescription(item.tool, item.args);
   // Measure on the same basis the render uses: a live description (e.g. a
@@ -1224,8 +1367,13 @@ function ToolCard({
     <box flexDirection="column">
       <box
         flexDirection="row"
+        backgroundColor={headerHovered && canToggle ? C.hover : undefined}
+        onMouseOver={() => {
+          if (canToggle) setHeaderHovered(true);
+        }}
+        onMouseOut={() => setHeaderHovered(false)}
         onMouseUp={() => {
-          if (collapsed) setClickedOpen(true);
+          if (canToggle) setClickedOpen((v) => !v);
         }}
       >
         <box width={STATUS_INDICATOR_WIDTH}>

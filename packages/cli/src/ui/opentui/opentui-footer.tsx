@@ -208,6 +208,10 @@ export interface OpenTuiFooterProps {
   /** Armed two-press quit warning: takes the bottom hint slot and gates the
    * status line off, as it does in ink. */
   exitHint?: string | null;
+  /** Click handler on the approval mode label to cycle modes. */
+  onCycleApprovalMode?: () => void;
+  /** Click handler on the context usage indicator to inspect context details. */
+  onContextClick?: () => void;
 }
 
 /** The status line (ink `Footer` parity). */
@@ -224,7 +228,11 @@ export function OpenTuiFooter({
   shellModeActive = false,
   vimMode,
   exitHint = null,
+  onCycleApprovalMode,
+  onContextClick,
 }: OpenTuiFooterProps) {
+  const [modeHovered, setModeHovered] = useState(false);
+  const [contextHovered, setContextHovered] = useState(false);
   const workflowMode = useWorkflowMode(config);
   const { width } = useTerminalDimensions();
   const generationConfig = config.getContentGeneratorConfig();
@@ -437,23 +445,64 @@ export function OpenTuiFooter({
           )}
           {hintRow.length > 0 && (
             <box flexDirection="row">
-              {hintRow.map((part, i) => (
-                <text key={`${i}`} fg={part.color}>
-                  {part.text}
-                </text>
-              ))}
+              {hintRow.map((part, i) => {
+                const isModeSegment =
+                  Boolean(approvalMode && onCycleApprovalMode) &&
+                  !vimMode &&
+                  !shellModeActive &&
+                  part.text.includes(formatApprovalModeName(approvalMode!));
+                if (isModeSegment) {
+                  return (
+                    <box
+                      key={`${i}`}
+                      backgroundColor={modeHovered ? C.hover : undefined}
+                      onMouseOver={() => setModeHovered(true)}
+                      onMouseOut={() => setModeHovered(false)}
+                      onMouseUp={() => onCycleApprovalMode?.()}
+                    >
+                      <text
+                        fg={modeHovered ? C.text : part.color}
+                        attributes={modeHovered ? 8 : 0}
+                      >
+                        {part.text}
+                      </text>
+                    </box>
+                  );
+                }
+                return (
+                  <text key={`${i}`} fg={part.color}>
+                    {part.text}
+                  </text>
+                );
+              })}
             </box>
           )}
         </box>
         {contextLabel && (
-          <text
-            fg={
-              promptTokenCount > (contextWindowSize ?? Infinity) ? C.red : C.dim
-            }
+          <box
             flexShrink={0}
+            backgroundColor={
+              contextHovered && onContextClick ? C.hover : undefined
+            }
+            onMouseOver={() => {
+              if (onContextClick) setContextHovered(true);
+            }}
+            onMouseOut={() => setContextHovered(false)}
+            onMouseUp={() => onContextClick?.()}
           >
-            {contextLabel}
-          </text>
+            <text
+              fg={
+                promptTokenCount > (contextWindowSize ?? Infinity)
+                  ? C.red
+                  : contextHovered && onContextClick
+                    ? C.text
+                    : C.dim
+              }
+              attributes={contextHovered && onContextClick ? 8 : 0}
+            >
+              {contextLabel}
+            </text>
+          </box>
         )}
       </box>
     </box>

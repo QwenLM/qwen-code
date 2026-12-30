@@ -87,4 +87,31 @@ describe('InfoMessage', () => {
       url,
     });
   });
+
+  it('renders extension updates as a quiet interactive bar without bullet circles', () => {
+    const { lastFrame, unmount } = render(
+      <InfoMessage text='You have 1 extension with an update available, run "/extensions list" for more information.' />,
+    );
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('update');
+    expect(frame).toContain('1 extension available');
+    expect(frame).toContain('/extensions list');
+    expect(frame).toContain('×');
+    expect(frame).not.toContain('●');
+    unmount();
+  });
+
+  it('renders Read context files as a compact quiet summary without bullet circles', () => {
+    const { lastFrame, unmount } = render(
+      <InfoMessage
+        text="Read context files: /repo/AGENTS.md, /repo/docs/guide.md"
+        workingDirectory="/repo"
+      />,
+    );
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('context');
+    expect(frame).toContain('AGENTS.md · docs/guide.md');
+    expect(frame).not.toContain('●');
+    unmount();
+  });
 });

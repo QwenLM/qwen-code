@@ -231,7 +231,10 @@ import {
   type QueuedUserSubmission,
   type UseMessageQueueReturn,
 } from './hooks/useMessageQueue.js';
-import { useAutoAcceptIndicator } from './hooks/useAutoAcceptIndicator.js';
+import {
+  cycleApprovalModeOnce,
+  useAutoAcceptIndicator,
+} from './hooks/useAutoAcceptIndicator.js';
 import { useSessionStats } from './contexts/SessionContext.js';
 import { useGitBranchName } from './hooks/useGitBranchName.js';
 import { useWorktreeSession } from './hooks/useWorktreeSession.js';
@@ -2845,6 +2848,15 @@ export const AppContainer = (props: AppContainerProps) => {
     shouldBlockTab: () => hasTabConsumer,
     disabled: agentViewState.activeView !== 'main',
   });
+
+  const cycleApprovalMode = useCallback(() => {
+    cycleApprovalModeOnce({
+      config,
+      settings,
+      addItem: historyManager.addItem,
+      onApprovalModeChange: handleApprovalModeChange,
+    });
+  }, [config, settings, historyManager.addItem, handleApprovalModeChange]);
 
   const getActiveGoalTarget = useCallback(
     () => activeGoalTarget(config),
@@ -5753,6 +5765,7 @@ export const AppContainer = (props: AppContainerProps) => {
       handleThemeSelect,
       handleThemeHighlight,
       handleApprovalModeSelect,
+      cycleApprovalMode,
       handleEffortSelect,
       handleOutputStyleSelect,
       auth: authActions,
@@ -5852,6 +5865,7 @@ export const AppContainer = (props: AppContainerProps) => {
       handleThemeSelect,
       handleThemeHighlight,
       handleApprovalModeSelect,
+      cycleApprovalMode,
       handleEffortSelect,
       handleOutputStyleSelect,
       authActions,

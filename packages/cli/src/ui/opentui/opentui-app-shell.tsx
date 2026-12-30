@@ -195,6 +195,7 @@ export interface OpenTuiAppProps {
   renderMain?: (
     shell?: { owner: ForegroundShellOwner | null; focused: boolean },
     awaitingCallId?: string,
+    onRunCommand?: (command: string) => void,
   ) => ReactNode;
   /** Current live prompts; the shell combines persisted input history. */
   userMessages?: readonly string[];
@@ -1906,10 +1907,15 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
           stickyStart="bottom"
           focusable={false}
         >
-          <OpenTuiBanner config={config} settings={settings} />
+          <OpenTuiBanner
+            config={config}
+            settings={settings}
+            onModelClick={() => setDialog({ dialog: 'model', mode: 'primary' })}
+          />
           {renderMain?.(
             { owner: foregroundShell ?? null, focused: shellFocused },
             activeToolCall?.callId,
+            onSubmit,
           )}
           {!dialog &&
           !activeModal &&
@@ -2180,6 +2186,8 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
               shellModeActive={shellModeActive}
               exitHint={exitHint}
               vimMode={props.vimMode}
+              onCycleApprovalMode={cycleApprovalMode}
+              onContextClick={() => onSubmit('/context')}
             />
           ) : null}
         </box>

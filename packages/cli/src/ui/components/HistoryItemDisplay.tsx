@@ -167,13 +167,27 @@ const ClickableThinkMessage: React.FC<{
   // Quiet while the context menu owns the pointer so a click on the menu
   // overlay can't also toggle the thought underneath it.
   const { menu: contextMenu } = useContextMenu();
+  const [hovered, setHovered] = useState(false);
   const isActive = !isPending && isFocused && contextMenu === null;
+
+  useEffect(() => {
+    if (!isActive || !clickable) setHovered(false);
+  }, [isActive, clickable]);
 
   useMouseEvents(
     useCallback(
       (event: MouseEvent) => {
         if (!ref.current) return;
+        const metrics = measureElementPosition(ref.current);
+        const col = event.col - 1;
+        const row = layoutRowForEvent(ref.current, event.row, terminalHeight);
+        const isInside =
+          col >= metrics.x &&
+          col < metrics.x + metrics.width &&
+          row >= metrics.y &&
+          row < metrics.y + metrics.height;
         if (event.name === 'move') {
+          setHovered((prev) => (prev === isInside ? prev : isInside));
           if (
             pressRef.current &&
             (event.col !== pressRef.current.col ||
@@ -187,14 +201,6 @@ const ClickableThinkMessage: React.FC<{
           pressRef.current = null;
           return;
         }
-        const metrics = measureElementPosition(ref.current);
-        const col = event.col - 1;
-        const row = layoutRowForEvent(ref.current, event.row, terminalHeight);
-        const isInside =
-          col >= metrics.x &&
-          col < metrics.x + metrics.width &&
-          row >= metrics.y &&
-          row < metrics.y + metrics.height;
         if (event.name === 'left-press') {
           pressRef.current = isInside
             ? { col: event.col, row: event.row }
@@ -224,11 +230,16 @@ const ClickableThinkMessage: React.FC<{
       },
       [onToggle, terminalHeight, stdout],
     ),
-    { isActive },
+    { isActive, tracking: 'any' },
   );
 
   return (
-    <Box ref={isActive ? ref : undefined}>
+    <Box
+      ref={isActive ? ref : undefined}
+      backgroundColor={
+        hovered && clickable ? theme.background.surface : undefined
+      }
+    >
       <ThinkMessage
         text={text}
         isPending={isPending}
@@ -291,6 +302,7 @@ export const CollapsibleToolGroupMessage: React.FC<
 > = ({ expansionKey, ...props }) => {
   const settings = useSettings();
   const [locallyExpanded, setLocallyExpanded] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const { expandedBatchIds, toggleBatch } = useToolDetailsExpanded();
   const ref = useRef<DOMElement>(null);
   const pressRef = useRef<{ col: number; row: number } | null>(null);
@@ -367,6 +379,20 @@ export const CollapsibleToolGroupMessage: React.FC<
         }
         if (!canToggle || !ref.current) return;
         if (event.name === 'move') {
+          const metrics = measureElementPosition(ref.current);
+          const hoverCol = event.col - 1;
+          const hoverRow = layoutRowForEvent(
+            ref.current,
+            event.row,
+            terminalHeight,
+          );
+          const insideHeader =
+            hoverCol >= metrics.x &&
+            hoverCol < metrics.x + metrics.width &&
+            (collapsed
+              ? hoverRow >= metrics.y && hoverRow < metrics.y + metrics.height
+              : hoverRow === metrics.y);
+          setHovered((prev) => (prev === insideHeader ? prev : insideHeader));
           if (event.button === 'none') return;
           cancelPendingCollapse();
           if (lastClickRef.current?.count === 1) {
@@ -467,8 +493,12 @@ export const CollapsibleToolGroupMessage: React.FC<
         toggleExpanded,
       ],
     ),
-    { isActive: isActive && clickable },
+    { isActive: isActive && clickable, tracking: 'any' },
   );
+
+  useEffect(() => {
+    if (!isActive || !clickable) setHovered(false);
+  }, [isActive, clickable]);
 
   const compact =
     canToggle &&
@@ -480,7 +510,13 @@ export const CollapsibleToolGroupMessage: React.FC<
     });
 
   return (
-    <Box ref={!collapsed && isActive ? ref : undefined} flexDirection="column">
+    <Box
+      ref={!collapsed && isActive ? ref : undefined}
+      flexDirection="column"
+      backgroundColor={
+        hovered && clickable && collapsed ? theme.background.surface : undefined
+      }
+    >
       <ToolGroupMessage
         {...props}
         hideDetails={collapsed || compact}

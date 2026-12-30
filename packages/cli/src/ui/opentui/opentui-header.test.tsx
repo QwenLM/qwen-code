@@ -115,30 +115,27 @@ describe('OpenTuiBanner', () => {
     });
     const settings = fakeSettings();
     const ui = render(<OpenTuiBanner config={config} settings={settings} />);
-    expect(ui.container.textContent).toContain('API Key | previous-model');
+    expect(ui.container.textContent).toContain('API Key');
+    expect(ui.container.textContent).toContain('previous-model');
     authType = AuthType.QWEN_SUBSCRIPTION;
     model = 'qwen3.8-max';
     plan = 'pro';
     ui.rerender(<OpenTuiBanner config={config} settings={settings} />);
-    expect(ui.container.textContent).toContain(
-      'Qwen Pro | [Qwen Subscription] qwen3.8-max',
-    );
+    expect(ui.container.textContent).toContain('qwen3.8-max');
+    expect(ui.container.textContent).toContain('Qwen Pro · Qwen Subscription');
     expect(ui.container.textContent).not.toContain('previous-model');
     plan = 'plus';
     ui.rerender(<OpenTuiBanner config={config} settings={settings} />);
-    expect(ui.container.textContent).toContain(
-      'Qwen Plus | [Qwen Subscription] qwen3.8-max',
-    );
+    expect(ui.container.textContent).toContain('Qwen Plus · Qwen Subscription');
     expect(ui.container.textContent).not.toContain('Qwen Pro');
     model = 'next-model';
     ui.rerender(<OpenTuiBanner config={config} settings={settings} />);
-    expect(ui.container.textContent).toContain(
-      '[Qwen Subscription] next-model',
-    );
+    expect(ui.container.textContent).toContain('next-model');
+    expect(ui.container.textContent).toContain('Qwen Subscription');
     authType = undefined;
     ui.rerender(<OpenTuiBanner config={config} settings={settings} />);
     expect(ui.container.textContent).not.toContain('Qwen Plus');
-    expect(ui.container.textContent).not.toContain('[Qwen Subscription]');
+    expect(ui.container.textContent).not.toContain('Qwen Subscription');
     ui.unmount();
   });
 
@@ -155,16 +152,15 @@ describe('OpenTuiBanner', () => {
         settings={fakeSettings()}
       />,
     );
-    expect(ui.container.textContent).toContain(
-      '[Qwen Subscription] qwen3.8-max',
-    );
+    expect(ui.container.textContent).toContain('qwen3.8-max');
+    expect(ui.container.textContent).toContain('Qwen Subscription');
     expect(ui.container.textContent).not.toContain('Qwen Pro');
     expect(ui.container.textContent).not.toContain('Qwen Plus');
     ui.unmount();
   });
 
   it.each([undefined, 'Custom subtitle'])(
-    'omits the subscription usage tip and only the default spacer (%s)',
+    'omits the subscription usage tip and renders optional subtitle (%s)',
     (customBannerSubtitle) => {
       const config = fakeConfig({
         getContentGeneratorConfig: () => ({
@@ -183,14 +179,10 @@ describe('OpenTuiBanner', () => {
       expect(ui.container.textContent).not.toContain(
         'Tip: Run /usage to see your plan usage.',
       );
-      const infoRows = [
-        ...(ui.container.firstElementChild?.firstElementChild?.children ?? []),
-      ].map((element) => element.textContent);
-      expect(infoRows[0]).toContain('Qwen Code');
-      expect(infoRows[customBannerSubtitle ? 2 : 1]).toContain(
-        'Qwen Pro | [Qwen Subscription]',
-      );
-      if (customBannerSubtitle) expect(infoRows[1]).toBe(customBannerSubtitle);
+      const text = ui.container.textContent ?? '';
+      expect(text).toContain('Qwen Code');
+      expect(text).toContain('Qwen Pro · Qwen Subscription');
+      if (customBannerSubtitle) expect(text).toContain(customBannerSubtitle);
       ui.unmount();
     },
   );
@@ -218,19 +210,17 @@ describe('OpenTuiBanner', () => {
     },
   );
 
-  it('renders a compact 3-line borderless banner without subscription tip for other providers', () => {
+  it('renders two-tone Qwen logo beside structured borderless metadata grid', () => {
     const ui = render(
       <OpenTuiBanner config={fakeConfig()} settings={fakeSettings()} />,
     );
     expect(ui.container.querySelector('[data-bordercolor]')).toBeNull();
-    const infoRows = [
-      ...(ui.container.firstElementChild?.firstElementChild?.children ?? []),
-    ];
-    expect(infoRows).toHaveLength(3);
-    expect(infoRows[0].textContent).toContain('Qwen Code');
-    expect(ui.container.textContent).not.toContain(
-      'Tip: Run /usage to see your plan usage.',
-    );
+    const text = ui.container.textContent ?? '';
+    expect(text).toContain('██╔═══██╗');
+    expect(text).toContain('Qwen Code');
+    expect(text).toContain('model');
+    expect(text).toContain('cwd');
+    expect(text).not.toContain('Tip: Run /usage to see your plan usage.');
     ui.unmount();
   });
 
@@ -261,7 +251,7 @@ describe('OpenTuiBanner', () => {
     const { container } = render(
       <OpenTuiBanner config={fakeConfig()} settings={fakeSettings()} />,
     );
-    expect(container.textContent).toContain('(v9.9.9-test)');
+    expect(container.textContent).toContain('v9.9.9-test');
   });
 
   it('shows a non-semver version as-is instead of prefixing it', () => {
@@ -273,7 +263,8 @@ describe('OpenTuiBanner', () => {
         settings={fakeSettings()}
       />,
     );
-    expect(container.textContent).toContain('(nightly)');
+    expect(container.textContent).toContain('nightly');
+    expect(container.textContent).not.toContain('vnightly');
   });
 
   it('falls back to unknown rather than an empty label', () => {
@@ -286,8 +277,8 @@ describe('OpenTuiBanner', () => {
       />,
     );
     const text = container.textContent ?? '';
-    expect(text).toContain('(unknown)');
-    expect(text).not.toContain('()');
+    expect(text).toContain('unknown');
+    expect(text).not.toContain('vunknown');
   });
 
   it('suppresses the banner when ui.hideBanner is set', () => {
@@ -311,12 +302,12 @@ describe('OpenTuiBanner', () => {
   });
 });
 
-describe('monochrome custom art', () => {
-  it('omits ASCII logo by default and renders explicit custom art in monochrome dim', () => {
+describe('two-tone neutral logo and custom art', () => {
+  it('renders the default Qwen ASCII logo in two neutral shades and supports custom art override', () => {
     const defaultUi = render(
       <OpenTuiBanner config={fakeConfig()} settings={fakeSettings()} />,
     );
-    expect(defaultUi.container.textContent).not.toContain('██╔═══██╗');
+    expect(defaultUi.container.textContent).toContain('██╔═══██╗');
     defaultUi.unmount();
 
     const customUi = render(
@@ -328,10 +319,11 @@ describe('monochrome custom art', () => {
       />,
     );
     expect(customUi.container.textContent).toContain('ACME');
+    expect(customUi.container.textContent).not.toContain('██╔═══██╗');
     const acmeSpan = [...customUi.container.querySelectorAll('span')].find(
       (s) => s.textContent === 'ACME',
     );
-    expect(acmeSpan?.getAttribute('data-fg')).toBe(C.dim);
+    expect(acmeSpan?.getAttribute('data-fg')).toBe(C.text);
     customUi.unmount();
   });
 });

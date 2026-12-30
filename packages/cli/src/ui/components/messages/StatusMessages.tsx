@@ -5,6 +5,7 @@
  */
 
 import type React from 'react';
+import { useContext, useState } from 'react';
 import { Box, Text } from 'ink';
 import Link from 'ink-link';
 import stringWidth from 'string-width';
@@ -12,6 +13,10 @@ import { theme } from '../../semantic-colors.js';
 import type { HistoryItemInfo } from '../../types.js';
 import { ICON } from '../../constants.js';
 import { RenderInline } from '../../utils/InlineMarkdownRenderer.js';
+import { parseSystemNotice } from '../../utils/system-notice.js';
+import { UIActionsContext } from '../../contexts/UIActionsContext.js';
+import { ConfigContext } from '../../contexts/ConfigContext.js';
+import { MouseTarget } from '../shared/MouseTarget.js';
 import { t } from '../../../i18n/index.js';
 
 interface StatusMessageProps {
@@ -28,6 +33,8 @@ interface StatusTextProps {
   text: string;
   linkUrl?: string;
   linkText?: string;
+  onRunCommand?: (command: string) => void;
+  workingDirectory?: string;
 }
 
 /**
@@ -71,41 +78,149 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
   linkUrl,
   linkText,
   presentation,
-}) =>
-  presentation === 'subscription-success' ? (
-    <Box flexDirection="column">
-      {text.split('\n').map((line, index) =>
-        index < 2 ? (
-          <Box key={index} flexDirection="row">
-            <Box width={2} flexShrink={0}>
-              <Text color={theme.status.success}>✓</Text>
+  onRunCommand,
+  workingDirectory,
+}) => {
+  const uiActions = useContext(UIActionsContext);
+  const config = useContext(ConfigContext);
+  const [dismissed, setDismissed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
+  if (dismissed) {
+    return null;
+  }
+
+  if (presentation === 'subscription-success') {
+    return (
+      <Box flexDirection="column">
+        {text.split('\n').map((line, index) =>
+          index < 2 ? (
+            <Box key={index} flexDirection="row">
+              <Box width={2} flexShrink={0}>
+                <Text color={theme.status.success}>✓</Text>
+              </Box>
+              <Text color={theme.text.primary}>{line.slice(2)}</Text>
             </Box>
-            <Text color={theme.text.primary}>{line.slice(2)}</Text>
-          </Box>
-        ) : (
-          <Box key={index} paddingLeft={2}>
-            <Text color={theme.text.secondary}>{line.trimStart()}</Text>
-          </Box>
-        ),
+          ) : (
+            <Box key={index} paddingLeft={2}>
+              <Text color={theme.text.secondary}>{line.trimStart()}</Text>
+            </Box>
+          ),
+        )}
+      </Box>
+    );
+  }
+
+  const runCommand =
+    onRunCommand ??
+    (uiActions
+      ? (command: string) => uiActions.handleFinalSubmit(command)
+      : undefined);
+  const cwd = workingDirectory ?? config?.getTargetDir();
+  const parsed = !linkUrl
+    ? parseSystemNotice(text, cwd)
+    : { kind: 'plain' as const, text };
+
+  if (parsed.kind === 'context-files') {
+    const summary = parsed.shortLabels.join(' · ');
+    return (
+      <Box flexDirection="column" paddingLeft={2}>
+        <MouseTarget onClick={() => setExpanded((prev) => !prev)}>
+          {({ hovered }) => (
+            <Box flexDirection="row">
+              <Text
+                color={theme.ui.comment}
+                backgroundColor={hovered ? theme.background.surface : undefined}
+              >
+                {'context  '}
+              </Text>
+              <Text
+                color={hovered ? theme.text.primary : theme.text.secondary}
+                backgroundColor={hovered ? theme.background.surface : undefined}
+              >
+                {summary}
+              </Text>
+              <Text
+                color={hovered ? theme.text.accent : theme.ui.comment}
+                backgroundColor={hovered ? theme.background.surface : undefined}
+              >
+                {expanded ? '  ▾' : '  ▸'}
+              </Text>
+            </Box>
+          )}
+        </MouseTarget>
+        {expanded &&
+          parsed.files.map((filePath) => (
+            <Box key={filePath} paddingLeft={9}>
+              <Text color={theme.ui.comment}>{filePath}</Text>
+            </Box>
+          ))}
+      </Box>
+    );
+  }
+
+  if (parsed.kind === 'extension-update' || parsed.kind === 'command-notice') {
+    const tag = parsed.kind === 'extension-update' ? 'update' : parsed.tag;
+    const tagColor =
+      parsed.kind === 'extension-update'
+        ? theme.status.warning
+        : theme.text.accent;
+    const summary =
+      parsed.kind === 'extension-update' ? parsed.summary : parsed.body;
+    return (
+      <Box flexDirection="row" paddingLeft={2} flexWrap="wrap">
+        <Text color={tagColor}>{tag}</Text>
+        <Text color={theme.text.secondary}>{`  ${summary}   `}</Text>
+        <MouseTarget
+          isActive={Boolean(runCommand)}
+          onClick={() => runCommand?.(parsed.command)}
+        >
+          {({ hovered }) => (
+            <Text
+              color={hovered ? theme.text.primary : theme.text.accent}
+              underline={hovered}
+              backgroundColor={hovered ? theme.background.surface : undefined}
+            >
+              {parsed.command}
+            </Text>
+          )}
+        </MouseTarget>
+        <Text>{'   '}</Text>
+        <MouseTarget onClick={() => setDismissed(true)}>
+          {({ hovered }) => (
+            <Text
+              color={hovered ? theme.text.primary : theme.ui.comment}
+              backgroundColor={hovered ? theme.background.surface : undefined}
+            >
+              ×
+            </Text>
+          )}
+        </MouseTarget>
+      </Box>
+    );
+  }
+
+  if ((!text || text.trim() === '') && !linkUrl) {
+    return null;
+  }
+
+  return (
+    <Box flexDirection="column" paddingLeft={2}>
+      {text && text.trim() !== '' && (
+        <Text wrap="wrap" color={theme.text.secondary}>
+          <RenderInline text={text} />
+        </Text>
+      )}
+      {linkUrl && (
+        <Link url={linkUrl}>
+          <Text color={theme.text.link} underline>
+            {linkText ?? linkUrl}
+          </Text>
+        </Link>
       )}
     </Box>
-  ) : (
-    <StatusMessage
-      text={text}
-      prefix={ICON.CIRCLE_FILLED}
-      prefixColor={theme.text.primary}
-      textColor={theme.text.primary}
-      footer={
-        linkUrl && (
-          <Link url={linkUrl}>
-            <Text color={theme.text.link} underline>
-              {linkText ?? linkUrl}
-            </Text>
-          </Link>
-        )
-      }
-    />
   );
+};
 
 export const SuccessMessage: React.FC<StatusTextProps> = ({ text }) => (
   <StatusMessage
