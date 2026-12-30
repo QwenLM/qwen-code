@@ -788,7 +788,9 @@ for (const width of [390, 1360]) {
       .getByRole('textbox', { name: 'Instructions', exact: true })
       .fill('invalid draft');
     await button('Save settings').click();
-    await expect(agent).toContainText('Request failed');
+    await expect(agent).toContainText(
+      'Invalid settings. Correct your draft and save again.',
+    );
     await expect(
       agent.getByRole('textbox', { name: 'Instructions', exact: true }),
     ).toHaveValue('invalid draft');
@@ -861,7 +863,9 @@ for (const width of [390, 1360]) {
       .click();
     await button('Save settings').click();
     await expect(agent).toContainText('Settings saved');
-    await expect(agent).not.toContainText('Request failed');
+    await expect(agent).not.toContainText(
+      'Invalid settings. Correct your draft and save again.',
+    );
     await expect(agent).not.toContainText('receipt_unknown');
     expect(removedCaseRequests).toBe(0);
     expect(patches[3]).toEqual({
