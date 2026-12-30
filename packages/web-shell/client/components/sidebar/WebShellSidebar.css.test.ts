@@ -455,6 +455,27 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     ).toBe('visible');
   });
 
+  it('starts grouped session text under the title of its group', () => {
+    const px = (selector: string, property: string) =>
+      parseInt(declsOf(selector).get(property) ?? '', 10);
+    const headerStart = px('.sessionGroupHeader', 'padding-inline');
+    const gap = px('.sessionGroupHeader', 'gap');
+    const icon = px('.sessionGroupIcon', 'width');
+    const dot =
+      px('.sessionGroupDot', 'width') +
+      2 * px('.sessionGroupDot', 'margin-inline');
+    const rowStart = px('.sessionRow', 'padding-inline');
+    const listIndent = px(
+      '.sessionGroupHeaderRow + .sessionGroupList',
+      'padding-inline-start',
+    );
+
+    // Headers sit on the session axis, and dots take an icon's width.
+    expect(headerStart).toBe(rowStart);
+    expect(dot).toBe(icon);
+    expect(listIndent + rowStart).toBe(headerStart + icon + gap);
+  });
+
   it('aligns compact tree titles at 30px and preserves touch indentation and More buttons', () => {
     // Top-level sessions share the 30px text axis with workspace folder names
     // (8px padding + 16px folder icon + 6px gap), with the status dot centered

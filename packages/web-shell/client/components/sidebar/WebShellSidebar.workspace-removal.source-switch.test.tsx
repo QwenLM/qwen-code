@@ -213,7 +213,7 @@ describe('WebShellSidebar session source switch', () => {
     expect(container.textContent).toContain('Channel session');
   });
 
-  it('groups scheduled-task runs under the task title and source icon', async () => {
+  it('folds scheduled-task runs into one row below own sessions', async () => {
     const scheduledRun: DaemonSessionSummary = {
       sessionId: 'scheduled-run',
       displayName: 'Hourly review · 08-31 09:30',
@@ -221,86 +221,70 @@ describe('WebShellSidebar session source switch', () => {
       sourceType: 'default',
       sourceId: 'scheduled_task_run:task-1',
     };
-    active.sessions.push(scheduledRun, {
-      ...scheduledRun,
-      sessionId: 'scheduled-run-2',
-      displayName: 'Hourly review · 08-31 08:30',
-    });
+    active.sessions = [
+      { ...scheduledRun, needsContinuation: true },
+      {
+        ...scheduledRun,
+        sessionId: 'scheduled-run-2',
+        displayName: 'Investigate flake',
+        isWaitingForPermission: true,
+      },
+      {
+        sessionId: 'own',
+        displayName: 'Own session',
+        workspaceCwd: '/tmp/project',
+        sourceType: 'default',
+      },
+    ];
     renderSidebar();
     await ensureWorkspaceExpanded('project');
 
-    const group = container.querySelector(
-      'section[aria-label="Hourly review"]',
-    );
-    expect(group).not.toBeNull();
-    expect(
-      group?.querySelector('[data-web-shell-scheduled-task-group]'),
-    ).not.toBeNull();
-    expect(
-      group?.querySelectorAll('[data-web-shell-session-title]'),
-    ).toHaveLength(2);
-    expect(
+    const titles = () =>
       Array.from(
         container.querySelectorAll('[data-web-shell-session-title]'),
-      ).filter((candidate) =>
-        candidate.textContent?.startsWith('Hourly review ·'),
+        (title) => title.textContent,
+      );
+    const group = () =>
+      container.querySelector('section[aria-label="Hourly review"]')!;
+    const header = () =>
+      group().querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    expect(titles()).toEqual(['Own session']);
+    expect(
+      container.querySelector('section[aria-label="Ungrouped"]'),
+    ).toBeNull();
+    expect(
+      group().querySelector('[data-web-shell-scheduled-task-group]'),
+    ).not.toBeNull();
+    expect(header().getAttribute('aria-expanded')).toBe('false');
+    expect(header().textContent).toBe('Hourly review1 Approval1 Continue· 2');
+    expect(
+      header()
+        .querySelector('[data-web-shell-group-waiting]')
+        ?.getAttribute('aria-label'),
+    ).toBe('2 sessions waiting for you');
+
+    await act(async () => click(header()));
+    // Own sessions stay first; the hidden prefix keeps the full run name.
+    expect(titles()).toEqual([
+      'Own session',
+      'Hourly review · 08-31 09:30',
+      'Investigate flake',
+    ]);
+    const runTitle = group().querySelector('[data-web-shell-session-title]')!;
+    expect(runTitle.querySelector('.sr-only')?.textContent).toBe(
+      'Hourly review · ',
+    );
+    expect(
+      group().querySelector('[data-web-shell-scheduled-task-session]'),
+    ).toBeNull();
+    expect(
+      window.localStorage.getItem(
+        'qwen-code-web-shell-collapsed-session-groups',
       ),
-    ).toHaveLength(2);
+    ).toContain('expanded:scheduled-task:task-1');
 
-    const title = Array.from(
-      container.querySelectorAll('[data-web-shell-session-title]'),
-    ).find(
-      (candidate) => candidate.textContent === 'Hourly review · 08-31 09:30',
-    );
-    const row = title?.closest('[role="button"]');
-    expect(row).toBeTruthy();
-    const sourceIcon = row?.querySelector(
-      '[data-web-shell-scheduled-task-session]',
-    );
-    expect(sourceIcon).toBeTruthy();
-    expect(sourceIcon?.getAttribute('title')).toBeNull();
-    expect(sourceIcon?.querySelector('svg')?.getAttribute('aria-label')).toBe(
-      'Scheduled Tasks',
-    );
-    expect(sourceIcon?.closest('[class*="sessionMetaSlot"]')).toBeTruthy();
-    expect(sourceIcon?.closest('[class*="sessionStatusSlot"]')).toBeNull();
-    expect(row?.textContent).not.toContain('🧵');
-    expect(row?.textContent).not.toContain('⏰');
-
-    active.sessions = [{ ...scheduledRun, hasActivePrompt: true }];
-    renderSidebar();
-    await act(async () => Promise.resolve());
-    const runningRow = Array.from(
-      container.querySelectorAll('[data-web-shell-session-title]'),
-    )
-      .find(
-        (candidate) => candidate.textContent === 'Hourly review · 08-31 09:30',
-      )
-      ?.closest('[role="button"]');
-    expect(
-      runningRow?.querySelector('[data-web-shell-scheduled-task-session]'),
-    ).toBeTruthy();
-    expect(
-      runningRow?.querySelector('[data-web-shell-session-running]'),
-    ).toBeTruthy();
-
-    active.sessions = [{ ...scheduledRun, hasActivePrompt: false }];
-    renderSidebar();
-    await act(async () => Promise.resolve());
-
-    const completedRow = Array.from(
-      container.querySelectorAll('[data-web-shell-session-title]'),
-    )
-      .find(
-        (candidate) => candidate.textContent === 'Hourly review · 08-31 09:30',
-      )
-      ?.closest('[role="button"]');
-    expect(
-      completedRow?.querySelector('[data-web-shell-scheduled-task-session]'),
-    ).toBeTruthy();
-    expect(
-      completedRow?.querySelector('[data-web-shell-session-completed-unread]'),
-    ).toBeTruthy();
+    await act(async () => click(header()));
+    expect(titles()).toEqual(['Own session']);
   });
 
   it.each([
@@ -322,7 +306,13 @@ describe('WebShellSidebar session source switch', () => {
       sourceType: 'default',
       sourceId: 'scheduled_task_run:task-1',
       activeWorkState: scenario.activeWorkState,
+      color: 'blue',
     });
+    connection.capabilities = {
+      ...capabilities,
+      features: [...capabilities.features, 'session_organization'],
+    };
+    workspace.capabilities = connection.capabilities;
 
     renderSidebar();
     await ensureWorkspaceExpanded('project');

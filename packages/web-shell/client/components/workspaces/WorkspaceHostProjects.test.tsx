@@ -357,6 +357,39 @@ describe('WorkspaceHostHeading / OtherHostProjects', () => {
     expect(row!.getAttribute('title')).toContain('nameless');
   });
 
+  it('titles scheduled runs by time and keeps the full name on hover', async () => {
+    rememberWorkspaceHost('https://host-t.example', []);
+    registerHost('https://host-t.example', {
+      workspaces: [
+        { id: 'wt', cwd: '/srv/repo-t', primary: true, trusted: true },
+      ],
+      sessions: {
+        '/srv/repo-t': [
+          {
+            sessionId: 'run',
+            workspaceCwd: '/srv/repo-t',
+            displayName: 'Nightly · 08-31 09:30',
+            sourceType: 'default',
+            sourceId: 'scheduled_task_run:task-1',
+          },
+        ],
+      },
+    });
+    const container = renderWithHosts(
+      <>
+        <WorkspaceHostHeading />
+        <OtherHostProjects onOpenHostSession={vi.fn()} />
+      </>,
+    );
+    await settle();
+
+    const task = container.querySelector('section[aria-label="Nightly"]')!;
+    act(() => task.querySelector('button')!.click());
+    const row = task.querySelector('[title="Nightly · 08-31 09:30"]')!;
+    expect(row.textContent).toBe('Nightly · 08-31 09:30');
+    expect(row.querySelector('.sr-only')?.textContent).toBe('Nightly · ');
+  });
+
   it('falls back to the legacy navigation when no in-app opener is wired', async () => {
     rememberWorkspaceHost('https://host-c.example', []);
     registerHost('https://host-c.example', {

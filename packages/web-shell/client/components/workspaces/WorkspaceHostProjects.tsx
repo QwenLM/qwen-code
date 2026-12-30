@@ -24,6 +24,7 @@ import {
 } from '../../config/workspace-hosts';
 import { useI18n } from '../../i18n';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
+import { getScheduledTaskRunTitle } from '../sidebar/scheduled-task-session-groups';
 import { WorkspaceSection } from '../sidebar/WorkspaceSection';
 import {
   resolveSessionSortState,
@@ -32,6 +33,7 @@ import {
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { HostLabel } from './HostLabel';
+import { SessionTitle } from '../../sidebar-core/SessionRow';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
 
 const GROUP_LABEL_CLASS =
@@ -368,10 +370,11 @@ function LiveHostWorkspace({
             )
           : undefined
       }
-      renderSession={(session) => (
+      renderSession={(session, options) => (
         <FanoutSessionRow
           key={session.sessionId}
           session={session}
+          taskLabel={options?.taskLabel}
           onOpen={() => openSession(session)}
         />
       )}
@@ -433,9 +436,11 @@ function SnapshotHostWorkspaceRow({
  */
 function FanoutSessionRow({
   session,
+  taskLabel,
   onOpen,
 }: {
   session: DaemonSessionSummary;
+  taskLabel: string | undefined;
   onOpen: () => void;
 }) {
   const { t } = useI18n();
@@ -467,9 +472,7 @@ function FanoutSessionRow({
           data-testid="fanout-pinned-session"
         />
       )}
-      <span className={sidebarStyles.sessionText} data-web-shell-session-title>
-        <span className={sidebarStyles.sessionTextInner}>{label}</span>
-      </span>
+      <SessionTitle {...getScheduledTaskRunTitle(label, taskLabel)} />
     </div>
   );
 }

@@ -11,6 +11,8 @@ const SCHEDULED_TASK_RUN_SOURCE_ID_PREFIX = 'scheduled_task_run:';
 // persisted alongside the run — would remove the guesswork.
 const SCHEDULED_TASK_RUN_TIME_SUFFIX = / · \d{2}-\d{2} \d{2}:\d{2}$/u;
 
+export const SCHEDULED_TASK_SECTION_ID_PREFIX = 'scheduled-task:';
+
 export interface ScheduledTaskSessionGroupIdentity {
   id: string;
   label: string;
@@ -46,12 +48,64 @@ export function getScheduledTaskSessionGroup(
   // tasks keep the producer's truncation and its trailing `…` here.
   const label = displayName?.replace(SCHEDULED_TASK_RUN_TIME_SUFFIX, '').trim();
   return {
-    id: `scheduled-task:${taskId}`,
+    id: `${SCHEDULED_TASK_SECTION_ID_PREFIX}${taskId}`,
     label: label || taskId,
   };
 }
 
-export function collectScheduledTaskSession(
+export function isScheduledTaskSession(session: DaemonSessionSummary): boolean {
+  return (
+    session.sourceType === 'scheduled_task' ||
+    getScheduledTaskSessionGroup(session) !== undefined
+  );
+}
+
+/**
+ * Titles a row listed under its task's header with the run time alone; the
+ * task name stays available to screen readers. Any other name (a renamed run,
+ * a run from before the task was retitled) is shown in full.
+ */
+export function getScheduledTaskRunTitle(
+  name: string,
+  taskLabel: string | undefined,
+): { label: string; srPrefix?: string } {
+  const suffix = SCHEDULED_TASK_RUN_TIME_SUFFIX.exec(name)?.[0];
+  if (!suffix || name !== `${taskLabel}${suffix}`) return { label: name };
+  const srPrefix = `${taskLabel} · `;
+  return { label: name.slice(srPrefix.length), srPrefix };
+}
+
+/**
+ * Splits scheduled-task runs from the other sessions. A sub-session goes with
+ * the run that started it: its parent lives in the task's section, so anywhere
+ * else it would be listed as a top-level session.
+ */
+export function partitionScheduledTaskSessions(
+  sessions: readonly DaemonSessionSummary[],
+): {
+  scheduledSections: ScheduledTaskSessionSection[];
+  otherSessions: DaemonSessionSummary[];
+} {
+  const sections = new Map<string, ScheduledTaskSessionSection>();
+  const notRuns = sessions.filter(
+    (session) => !collectScheduledTaskSession(sections, session),
+  );
+  const scheduledSections = [...sections.values()];
+  const sectionByRunId = new Map(
+    scheduledSections.flatMap((section) =>
+      section.sessions.map((run) => [run.sessionId, section] as const),
+    ),
+  );
+  const otherSessions = notRuns.filter((session) => {
+    const section =
+      session.parentSessionId && sectionByRunId.get(session.parentSessionId);
+    if (section) section.sessions.push(session);
+    return !section;
+  });
+  return { scheduledSections, otherSessions };
+}
+
+function collectScheduledTaskSession(
   sections: Map<string, ScheduledTaskSessionSection>,
   session: DaemonSessionSummary,
 ): boolean {

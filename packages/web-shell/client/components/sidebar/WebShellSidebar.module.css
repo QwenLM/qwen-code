@@ -1220,20 +1220,22 @@ button.livePendingSession:hover {
   align-items: center;
   gap: 6px;
   padding-block: 4px;
-  padding-inline: 20px 8px;
+  padding-inline: 30px 8px;
   border-radius: 8px;
-  color: var(--muted-foreground);
+  color: color-mix(in srgb, var(--sidebar-foreground) 78%, transparent);
   font-size: var(--web-shell-text-sm, 13px);
-  font-weight: 600;
   line-height: 1.53847;
   text-align: start;
   cursor: pointer;
 }
 
+/* Centers the 8px dot in the 14px an icon takes, so every group title starts
+   at the same place. */
 .sessionGroupDot {
   width: 8px;
   height: 8px;
   flex: 0 0 8px;
+  margin-inline: 3px;
   border-radius: 999px;
 }
 
@@ -1266,6 +1268,20 @@ button.livePendingSession:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Scheduled tasks carry their status at the far end, like session rows. */
+.sessionGroupIcon + .sessionGroupTitle {
+  flex: 1 1 auto;
+}
+
+.sessionGroupWaiting {
+  flex: 0 0 auto;
+  display: inline-flex;
+  gap: 6px;
+  color: var(--session-continuation-color, var(--muted-foreground));
+  font-size: var(--web-shell-text-2xs, 11px);
+  font-variant-numeric: tabular-nums;
 }
 
 .sessionGroupCount {
@@ -1329,6 +1345,11 @@ button.livePendingSession:hover {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+/* A grouped session's text starts under its group's title. */
+.sessionGroupHeaderRow + .sessionGroupList {
+  padding-inline-start: 20px;
 }
 
 .workingFoldHeader {
