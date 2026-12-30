@@ -22792,7 +22792,8 @@
             "properties": {
               "rename": { "type": "boolean" },
               "remove": { "type": "boolean" },
-              "sharedStorage": { "type": "boolean" }
+              "sharedStorage": { "type": "boolean" },
+              "blocked": { "type": "boolean" }
             }
           },
           "canSelectDirectory": {

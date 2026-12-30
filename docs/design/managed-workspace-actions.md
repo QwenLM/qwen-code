@@ -14,7 +14,7 @@ Proposal: ManagedWorkspaceNavigation exposes shortcuts but no management menu. W
 
 ## First release limits
 
-The existing Git and library shortcuts remain alongside the menu. Removal requires an exclusive, verified local root created or imported through Managed. Close or archive sessions before removal; an idle ACTIVE session still blocks the operation. Schedules, worktrees and unreleased runtimes can also block it. The Web Shell excludes removed groups from discovery and session results, but the public workspace inventory retains the lifecycle state. A page may contain fewer items than requested; follow the cursor.
+The existing Git and library shortcuts remain alongside the menu. Removal requires an exclusive, verified local root created or imported through Managed. Close or archive sessions before removal; an idle ACTIVE session still blocks the operation. Terminal operations such as finished tool projections and retired automation schedules do not block removal; live schedules, worktrees and unreleased runtimes do. A root that ever derived a Git child workspace shares storage with it and therefore stays unremovable under the shared-storage explanation. Per-workspace capabilities distinguish shared storage from busy work so the menu never offers an action that must fail. The Web Shell excludes removed groups from discovery and session results, but the public workspace inventory retains the lifecycle state. A page may contain fewer items than requested; follow the cursor.
 
 ## Acceptance and open issues
 

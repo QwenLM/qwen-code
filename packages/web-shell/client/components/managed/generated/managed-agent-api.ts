@@ -5890,6 +5890,7 @@ export interface components {
                 rename?: boolean;
                 remove?: boolean;
                 sharedStorage?: boolean;
+                blocked?: boolean;
             };
             /** @description Current actor owns this active root Workspace; directory discovery rechecks authorization and native storage. */
             canSelectDirectory?: boolean;

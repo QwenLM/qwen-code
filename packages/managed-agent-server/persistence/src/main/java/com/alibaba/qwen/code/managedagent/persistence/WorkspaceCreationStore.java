@@ -225,9 +225,15 @@ public class WorkspaceCreationStore {
         return name;
     }
 
-    public record Actions(boolean rename, boolean remove, boolean sharedStorage) {}
+    public record Actions(boolean rename, boolean remove, boolean sharedStorage, boolean blocked) {}
 
     public record RemovedWorkspace(String workspaceId, String displayName) {}
+
+    static final String TERMINAL_OPERATION_STATES =
+            "'COMPLETED','FAILED','CANCELLED','SUPERSEDED','READY','SUCCEEDED','RETURNED','SUPPRESSED','REMOVED'";
+    static final String TERMINAL_OPERATION_KINDS =
+            " AND NOT (operation_kind IN ('CHILD_SESSION_START','CHILD_SESSION_CLOSE') AND state IN ('done','orphaned','unknown'))"
+                    + " AND NOT (operation_kind = 'CHANNEL_INGRESS' AND state = 'admitted')";
 
     public List<RemovedWorkspace> removed(String tenant, String actor, String localPath) {
         ManagedWorkspaceRegistry.actorKey(tenant, actor);
@@ -282,7 +288,20 @@ public class WorkspaceCreationStore {
                         + " (EXISTS (SELECT 1 FROM ma_workspace other_w WHERE other_w.tenant_id = w.tenant_id"
                         + " AND other_w.storage_id = w.storage_id AND other_w.workspace_id <> w.workspace_id)"
                         + " OR EXISTS (SELECT 1 FROM ma_storage other_s WHERE other_s.physical_id = s.physical_id"
-                        + " AND (other_s.tenant_id <> s.tenant_id OR other_s.storage_id <> s.storage_id))) AS shared_storage"
+                        + " AND (other_s.tenant_id <> s.tenant_id OR other_s.storage_id <> s.storage_id))) AS shared_storage,"
+                        + " (EXISTS (SELECT 1 FROM ma_session x WHERE x.tenant_id = w.tenant_id"
+                        + " AND (x.workspace_id = w.workspace_id OR x.workspace_storage_id = w.storage_id)"
+                        + " AND x.status NOT IN ('CLOSED','ARCHIVED','DELETED'))"
+                        + " OR EXISTS (SELECT 1 FROM ma_schedule x WHERE x.tenant_id = w.tenant_id"
+                        + " AND x.workspace_id = w.workspace_id AND x.state <> 'retired')"
+                        + " OR EXISTS (SELECT 1 FROM ma_session_worktree x WHERE x.tenant_id = w.tenant_id"
+                        + " AND x.storage_id = w.storage_id AND x.state <> 'REMOVED')"
+                        + " OR EXISTS (SELECT 1 FROM ma_operation x WHERE x.tenant_id = w.tenant_id"
+                        + " AND (x.workspace_id = w.workspace_id OR x.storage_id = w.storage_id"
+                        + " OR x.session_id IN (SELECT session_id FROM ma_session y WHERE y.tenant_id = w.tenant_id"
+                        + " AND y.workspace_id = w.workspace_id))"
+                        + " AND x.state NOT IN (" + TERMINAL_OPERATION_STATES + ")" + TERMINAL_OPERATION_KINDS
+                        + ")) AS blocked"
                         + " FROM ma_workspace w"
                         + " JOIN ma_workspace_access a ON a.tenant_id = w.tenant_id AND a.workspace_id = w.workspace_id"
                         + " JOIN ma_storage s ON s.tenant_id = w.tenant_id AND s.storage_id = w.storage_id"
@@ -293,8 +312,10 @@ public class WorkspaceCreationStore {
                     String id = row.getString("workspace_id");
                     if (actor.equals(row.getString("actor_id"))) {
                         boolean shared = row.getBoolean("shared_storage");
-                        result.put(id, new Actions(true, !shared && !row.getBoolean("is_default")
-                                && removableRoot(id, row.getString("storage_id")), shared));
+                        boolean eligible = !shared && !row.getBoolean("is_default")
+                                && removableRoot(id, row.getString("storage_id"));
+                        boolean blocked = eligible && row.getBoolean("blocked");
+                        result.put(id, new Actions(true, eligible && !blocked, shared, blocked));
                     }
                 }, arguments.toArray());
         return result;
@@ -397,11 +418,12 @@ public class WorkspaceCreationStore {
                 + " AND status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED')", tenant, workspace, storage);
         refuse("SELECT 1 FROM ma_turn t JOIN ma_session s ON s.tenant_id = t.tenant_id AND s.session_id = t.session_id"
                 + " WHERE s.tenant_id = ? AND s.workspace_id = ? AND t.status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')", tenant, workspace);
-        refuse("SELECT 1 FROM ma_schedule WHERE tenant_id = ? AND workspace_id = ?", tenant, workspace);
+        refuse("SELECT 1 FROM ma_schedule WHERE tenant_id = ? AND workspace_id = ? AND state <> 'retired'", tenant, workspace);
         refuse("SELECT 1 FROM ma_session_worktree WHERE tenant_id = ? AND storage_id = ? AND state <> 'REMOVED'", tenant, storage);
         refuse("SELECT 1 FROM ma_operation WHERE tenant_id = ? AND (workspace_id = ? OR storage_id = ? OR session_id IN"
                 + " (SELECT session_id FROM ma_session WHERE tenant_id = ? AND workspace_id = ?))"
-                + " AND state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')", tenant, workspace, storage, tenant, workspace);
+                + " AND state NOT IN (" + TERMINAL_OPERATION_STATES + ")" + TERMINAL_OPERATION_KINDS,
+                tenant, workspace, storage, tenant, workspace);
         refuse("SELECT 1 FROM ma_operation_work WHERE physical_id = ? AND work_kind = 'RUNTIME_BINDING' AND state = 'CONTROL_DISPATCH'", physical);
         refuse("SELECT 1 FROM ma_runtime_binding WHERE tenant_id = ? AND (storage_id = ? OR workspace_id = ?)"
                 + " AND (binding_state NOT IN ('RELEASED', 'FAILED') OR (binding_state = 'FAILED' AND is_provision_seeded = TRUE))",

@@ -233,7 +233,7 @@ public class WorkspaceDiscoveryController {
         return new WebShellItem(item.workspaceId(), item.displayName(), state,
                 item.canCreateSession(), item.defaultCwdRelative(), item.canSelectDirectory(), List.copyOf(operations),
                 actions == null ? null : Map.of("rename", actions.rename(), "remove", actions.remove(),
-                        "sharedStorage", actions.sharedStorage()));
+                        "sharedStorage", actions.sharedStorage(), "blocked", actions.blocked()));
     }
 
     private static <T> ResponseEntity<T> noStore(T body) {

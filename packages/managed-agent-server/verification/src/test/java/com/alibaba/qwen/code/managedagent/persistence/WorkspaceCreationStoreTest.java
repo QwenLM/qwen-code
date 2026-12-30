@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.managedagent.workspace.WorkspaceDiscoveryService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -178,13 +179,21 @@ class WorkspaceCreationStoreTest {
                 .containsExactly(new WorkspaceCreationStore.RemovedWorkspace(id, original.displayName()));
         assertThat(creation.removed("tenant", "actor", sibling.toString())).isEmpty();
         assertThat(creation.removed("tenant", "other", null)).isEmpty();
-        assertThatThrownBy(() -> creation.restore("tenant", "actor", id, sibling.toString())).isInstanceOf(ManagedAgentException.class);
-        assertThatThrownBy(() -> creation.restore("foreign", "actor", id, null)).isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> creation.restore("tenant", "actor", id, sibling.toString()))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        assertThatThrownBy(() -> creation.restore("foreign", "actor", id, null))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_not_found"));
         jdbc.update("UPDATE ma_workspace_access SET role = 'OPERATOR'");
-        assertThatThrownBy(() -> creation.restore("tenant", "actor", id, null)).isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> creation.restore("tenant", "actor", id, null))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_not_found"));
         jdbc.update("UPDATE ma_workspace_access SET role = 'OWNER'");
         jdbc.update("UPDATE ma_storage_owner SET holder_id = ?", StorageOwnerMembership.gitHolder("a".repeat(64)));
-        assertThatThrownBy(() -> creation.restore("tenant", "actor", id, null)).isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> creation.restore("tenant", "actor", id, null))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
         assertThat(registry.findReadable("tenant", "actor", id).state()).isEqualTo("REMOVED");
         jdbc.update("UPDATE ma_storage_owner SET holder_id = NULL");
         assertThat(creation.restore("tenant", "actor", id, project.toString())).isEqualTo(original);
@@ -228,6 +237,40 @@ class WorkspaceCreationStoreTest {
         assertThat(shared.remove()).isFalse();
         assertThatThrownBy(() -> creation.remove("tenant", "actor", id)).isInstanceOf(ManagedAgentException.class);
         assertThat(registry.findReadable("tenant", "actor", id).displayName()).isEqualTo("Before");
+    }
+
+    @Test
+    void actionsReportBusySeparatelyAndTerminalHistoryDoesNotBlock() {
+        var creation = store(guard);
+        String id = creation.create("tenant", "actor", "Before", "terminal").workspaceId();
+        String storage = storage(id);
+        assertThat(creation.actions("tenant", "actor", List.of(id)).get(id))
+                .isEqualTo(new WorkspaceCreationStore.Actions(true, true, false, false));
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, workspace_id, workspace_storage_id, status,"
+                + " workspace_generation, cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref,"
+                + " gmt_create, gmt_modified) VALUES ('tenant', 'live', 'qwen-code', ?, ?, 'ACTIVE', 1, '.', 'context', 1, 'config', 'policy', 1, 1)",
+                id, storage);
+        var busy = creation.actions("tenant", "actor", List.of(id)).get(id);
+        assertThat(busy.remove()).isFalse();
+        assertThat(busy.blocked()).isTrue();
+        assertThatThrownBy(() -> creation.remove("tenant", "actor", id))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE session_id = 'live'");
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind, tenant_id,"
+                + " workspace_id, session_id, target_kind, target_id, execution_call_id, request_json, request_digest, phase,"
+                + " state, gmt_create, gmt_modified) VALUES (?, 'SESSION', 'scope', 'projection', 'TOOL_RESULT_PROJECTION',"
+                + " 'tenant', ?, 'live', 'TOOL_EXECUTION', 'target', 'call', '{}', 'digest', 'PROJECTING', 'READY', 1, 1)",
+                ManagedSchemaKeys.key("projection"), id);
+        jdbc.update("INSERT INTO ma_schedule (tenant_id, schedule_id, session_id, workspace_id, actor_id, record_revision,"
+                + " definition_revision, definition_digest, goal, cron, timezone, session_mode, overlap, catch_up, is_enabled,"
+                + " state, armed_at, gmt_create, gmt_modified) VALUES ('tenant', 'retired', 'live', ?, 'actor', 1, 1, ?,"
+                + " 'goal', '* * * * *', 'UTC', 'reuse', 'skip', 'skip', 0, 'retired', 1, 1, 1)", id, "a".repeat(64));
+        var idle = creation.actions("tenant", "actor", List.of(id)).get(id);
+        assertThat(idle.remove()).isTrue();
+        assertThat(idle.blocked()).isFalse();
+        creation.remove("tenant", "actor", id);
+        assertThat(creation.restore("tenant", "actor", id, null).state()).isEqualTo("ACTIVE");
     }
 
     @Test
