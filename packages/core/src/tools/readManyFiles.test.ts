@@ -1200,9 +1200,9 @@ describe('readManyFiles', () => {
           getTruncateToolOutputThreshold: () => 100000,
           getTruncateToolOutputLines: () => 1000,
           getPermissionManager: () => ({
+            hasReadDenyRules: () => true,
             isFileReadDenied: (filePath: string) =>
               path.resolve(filePath) === path.resolve(deniedPath),
-            evaluate: async () => 'default' as const,
           }),
         } as unknown as Config;
 
@@ -1212,6 +1212,20 @@ describe('readManyFiles', () => {
         const text = contentToString(result.contentParts);
         expect(text).toContain('VISIBLE_BODY');
         expect(text).not.toContain('TOP_SECRET_PROMPT');
+
+        const isFileReadDenied = vi.fn(() => false);
+        const evaluate = vi.fn(async () => 'default' as const);
+        const noRuleConfig = {
+          ...config,
+          getPermissionManager: () => ({
+            hasReadDenyRules: () => false,
+            isFileReadDenied,
+            evaluate,
+          }),
+        } as unknown as Config;
+        await readManyFiles(noRuleConfig, { paths: ['visible.txt'] });
+        expect(isFileReadDenied).not.toHaveBeenCalled();
+        expect(evaluate).not.toHaveBeenCalled();
       } finally {
         await fs.rm(dir, { recursive: true, force: true });
       }

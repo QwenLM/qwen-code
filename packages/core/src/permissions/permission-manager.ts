@@ -1637,6 +1637,12 @@ export class PermissionManager {
   // ---------------------------------------------------------------------------
 
   private getReadDenyRules(): readonly PermissionRule[] {
+    if (
+      this.sessionRules.deny.length === 0 &&
+      this.persistentRules.deny.length === 0
+    ) {
+      return [];
+    }
     if (this.readDenyRulesCache === null) {
       const rules: PermissionRule[] = [];
       for (const list of [this.sessionRules.deny, this.persistentRules.deny]) {
@@ -1655,6 +1661,12 @@ export class PermissionManager {
   }
 
   hasReadDenyRules(): boolean {
+    if (
+      this.sessionRules.deny.length === 0 &&
+      this.persistentRules.deny.length === 0
+    ) {
+      return false;
+    }
     return this.getReadDenyRules().length > 0;
   }
 

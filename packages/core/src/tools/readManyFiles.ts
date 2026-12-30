@@ -9,9 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Part, PartListUnion } from '@google/genai';
 import type { Config } from '../config/config.js';
-import type { PermissionManager } from '../permissions/permission-manager.js';
 import { StandardFileSystemService } from '../services/fileSystemService.js';
-import { ToolNames } from './tool-names.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 import type {
   FileType,
@@ -157,6 +155,7 @@ export async function readManyFiles(
   try {
     const projectRoot = config.getProjectRoot();
     const permissionManager = config.getPermissionManager?.();
+    const filterReadDenied = permissionManager?.hasReadDenyRules?.() ?? false;
 
     for (const rawPattern of inputPatterns) {
       signal?.throwIfAborted();
@@ -165,7 +164,7 @@ export async function readManyFiles(
       const displayPath = displayPaths?.get(fullPath) ?? fullPath;
       const validatedIdentity = validatedPathIdentities?.get(fullPath);
       if (validatedPathIdentities && !validatedIdentity) continue;
-      if (await isReadManyPathDenied(permissionManager, fullPath, false)) {
+      if (filterReadDenied && permissionManager?.isFileReadDenied?.(fullPath)) {
         continue;
       }
       if (validatedIdentity && !hasVerifiableInode(validatedIdentity.ino)) {
@@ -189,7 +188,12 @@ export async function readManyFiles(
       const stats = fs.existsSync(fullPath) ? fs.statSync(fullPath) : null;
 
       if (stats?.isDirectory()) {
-        if (await isReadManyPathDenied(permissionManager, fullPath, true)) {
+        if (
+          filterReadDenied &&
+          permissionManager?.isFileReadDenied?.(
+            path.join(fullPath, '__dir_probe__'),
+          )
+        ) {
           continue;
         }
         const { contentParts: dirParts, info } = await readDirectory(
@@ -461,41 +465,6 @@ async function snapshotValidatedFile(
       await fs.promises.rm(snapshotDir, { recursive: true, force: true });
     }
   }
-}
-
-async function isReadManyPathDenied(
-  permissionManager:
-    | Partial<Pick<PermissionManager, 'evaluate' | 'isFileReadDenied'>>
-    | null
-    | undefined,
-  fullPath: string,
-  isDirectory: boolean,
-): Promise<boolean> {
-  if (!permissionManager) {
-    return false;
-  }
-  if (!isDirectory && permissionManager.isFileReadDenied?.(fullPath)) {
-    return true;
-  }
-  if (typeof permissionManager.evaluate === 'function') {
-    const toolName = isDirectory ? ToolNames.LS : ToolNames.READ_FILE;
-    if (
-      (await permissionManager.evaluate({ toolName, filePath: fullPath })) ===
-      'deny'
-    ) {
-      return true;
-    }
-    if (
-      isDirectory &&
-      (await permissionManager.evaluate({
-        toolName: ToolNames.READ_FILE,
-        filePath: path.join(fullPath, '__dir_probe__'),
-      })) === 'deny'
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 async function readDirectory(

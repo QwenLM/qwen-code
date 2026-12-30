@@ -35,10 +35,6 @@ import { getShellContextEnvVars } from './shellContextEnv.js';
 import { noteConPtyHostReleased, releaseConPtyHost } from './conpty-host.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getShellPagerEnv } from '../utils/shell-pager-env.js';
-import {
-  applyShellPrivilegeDrop,
-  ShellPrivilegeDropError,
-} from './shell-privilege-drop.js';
 
 const debugLogger = createDebugLogger('SHELL_EXECUTION');
 
@@ -975,10 +971,7 @@ export class ShellExecutionService {
             Terminal,
             options.postPromote,
           );
-        } catch (e) {
-          if (e instanceof ShellPrivilegeDropError) {
-            throw e;
-          }
+        } catch (_e) {
           // Fallback to child_process
         }
       }
@@ -1024,28 +1017,6 @@ export class ShellExecutionService {
         args: shellArgs,
         shell,
       } = launchCommand(commandToExecute);
-      const baseEnv: NodeJS.ProcessEnv = launch
-        ? { ...launch.env }
-        : {
-            ...withManagedShellEnvironment(
-              normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
-            ),
-            QWEN_CODE: '1',
-            TERM: 'xterm-256color',
-            ...getShellPagerEnv(pager, {
-              includeGitPager: false,
-              platform: os.platform(),
-            }),
-            ...getShellContextEnvVars(),
-          };
-      const resolved = launch
-        ? { executable, args: shellArgs, env: baseEnv }
-        : applyShellPrivilegeDrop({
-            executable,
-            args: shellArgs,
-            env: baseEnv,
-            cwd,
-          });
 
       // Note: CodeQL flags this as js/shell-command-injection-from-environment.
       // This is intentional - CLI tool executes user-provided shell commands.
@@ -1054,7 +1025,7 @@ export class ShellExecutionService {
       // Node's MSVC CRT escaping, which cmd.exe doesn't understand. For
       // PowerShell (.NET), we need the default escaping so that args
       // round-trip correctly through CommandLineToArgvW.
-      const child = cpSpawn(resolved.executable, resolved.args, {
+      const child = cpSpawn(executable, shellArgs, {
         cwd,
         stdio: [
           launch?.inheritStdin
@@ -1068,7 +1039,20 @@ export class ShellExecutionService {
         windowsVerbatimArguments: isWindows && shell === 'cmd',
         detached: !isWindows,
         windowsHide: isWindows,
-        env: resolved.env,
+        env: launch
+          ? { ...launch.env }
+          : {
+              ...withManagedShellEnvironment(
+                normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ),
+              QWEN_CODE: '1',
+              TERM: 'xterm-256color',
+              ...getShellPagerEnv(pager, {
+                includeGitPager: false,
+                platform: os.platform(),
+              }),
+              ...getShellContextEnvVars(),
+            },
       });
 
       const result = new Promise<ShellExecutionResult>((resolve) => {
@@ -2044,9 +2028,6 @@ export class ShellExecutionService {
 
       return { pid: child.pid, result };
     } catch (e) {
-      if (e instanceof ShellPrivilegeDropError) {
-        throw e;
-      }
       const error = e as Error;
       return {
         pid: undefined,
@@ -2094,28 +2075,6 @@ export class ShellExecutionService {
         args: launchArgs,
         shell,
       } = launchCommand(commandToExecute);
-      const baseEnv: NodeJS.ProcessEnv = launch
-        ? { ...launch.env }
-        : {
-            ...withManagedShellEnvironment(
-              normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
-            ),
-            QWEN_CODE: '1',
-            TERM: 'xterm-256color',
-            ...getShellPagerEnv(shellExecutionConfig.pager, {
-              includeGitPager: true,
-              platform: os.platform(),
-            }),
-            ...getShellContextEnvVars(),
-          };
-      const resolved = launch
-        ? { executable, args: launchArgs, env: baseEnv }
-        : applyShellPrivilegeDrop({
-            executable,
-            args: launchArgs,
-            env: baseEnv,
-            cwd,
-          });
 
       // On Windows with cmd.exe, pass args as a single string instead of
       // an array. node-pty's argsToCommandLine re-quotes array elements
@@ -2129,15 +2088,28 @@ export class ShellExecutionService {
       // because CommandLineToArgvW treats \" as an escaped quote.
       const args: string[] | string =
         os.platform() === 'win32' && shell === 'cmd'
-          ? resolved.args.join(' ')
-          : resolved.args;
+          ? launchArgs.join(' ')
+          : launchArgs;
 
-      const ptyProcess = ptyInfo.module.spawn(resolved.executable, args, {
+      const ptyProcess = ptyInfo.module.spawn(executable, args, {
         cwd,
         name: launch?.env['TERM'] ?? 'xterm',
         cols,
         rows,
-        env: resolved.env,
+        env: launch
+          ? { ...launch.env }
+          : {
+              ...withManagedShellEnvironment(
+                normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ),
+              QWEN_CODE: '1',
+              TERM: 'xterm-256color',
+              ...getShellPagerEnv(shellExecutionConfig.pager, {
+                includeGitPager: true,
+                platform: os.platform(),
+              }),
+              ...getShellContextEnvVars(),
+            },
         handleFlowControl: true,
         // Windows: with the inbox ConPTY backend a natural shell exit orphans
         // the `conhost.exe --headless` that backend spawned — the native exit
@@ -3204,9 +3176,6 @@ export class ShellExecutionService {
         }),
       };
     } catch (e) {
-      if (e instanceof ShellPrivilegeDropError) {
-        throw e;
-      }
       const error = e as Error;
       if (!ptySpawned && getErrnoCode(error) === 'QWEN_PTY_ACTIVE_LIMIT') {
         // Capacity refusal did not run a command. Keep the failure explicit,

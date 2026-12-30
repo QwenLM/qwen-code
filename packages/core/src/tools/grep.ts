@@ -491,14 +491,6 @@ class GrepToolInvocation extends BaseToolInvocation<
       const deniedPathCache = filterReadDenied
         ? new Map<string, boolean>()
         : undefined;
-      const isDeniedPath = (fullPath: string): boolean => {
-        let denied = deniedPathCache!.get(fullPath);
-        if (denied === undefined) {
-          denied = permissionManager?.isFileReadDenied?.(fullPath) ?? false;
-          deniedPathCache!.set(fullPath, denied);
-        }
-        return denied;
-      };
 
       // Perform grep search across all directories
       let rawMatches: GrepMatch[] = [];
@@ -518,7 +510,13 @@ class GrepToolInvocation extends BaseToolInvocation<
                 (Buffer.isBuffer(match.filePath)
                   ? rawAbsolutePath(searchDir, match.filePath).toString('utf8')
                   : path.resolve(searchDir, match.filePath));
-              return !isDeniedPath(fullPath);
+              let denied = deniedPathCache!.get(fullPath);
+              if (denied === undefined) {
+                denied =
+                  permissionManager?.isFileReadDenied?.(fullPath) ?? false;
+                deniedPathCache!.set(fullPath, denied);
+              }
+              return !denied;
             })
           : matches;
         // When searching multiple directories, convert relative file paths

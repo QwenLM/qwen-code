@@ -61,7 +61,6 @@ import {
 } from '../utils/shellAstParser.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 import { getShellContextEnvVars } from '../services/shellContextEnv.js';
-import { applyShellPrivilegeDrop } from '../services/shell-privilege-drop.js';
 import { getShellPagerEnv } from '../utils/shell-pager-env.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
 
@@ -349,11 +348,11 @@ class MonitorToolInvocation extends BaseToolInvocation<
     const sandboxed = Boolean(this.config.getShellExecutionSandbox?.());
     let child: ChildProcess | undefined;
     try {
-      if (!sandboxed) {
-        const launch = applyShellPrivilegeDrop({
-          executable,
-          args: [...argsPrefix, command],
+      if (!sandboxed)
+        child = spawn(executable, [...argsPrefix, command], {
           cwd,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          detached: true,
           env: {
             ...sanitizeChildEnv(process.env),
             QWEN_CODE: '1',
@@ -365,13 +364,6 @@ class MonitorToolInvocation extends BaseToolInvocation<
             ...getShellContextEnvVars(),
           },
         });
-        child = spawn(launch.executable, launch.args, {
-          cwd,
-          stdio: ['ignore', 'pipe', 'pipe'],
-          detached: true,
-          env: launch.env,
-        });
-      }
     } catch (err) {
       const message = `Monitor failed to start: ${getErrorMessage(err)}`;
       return {

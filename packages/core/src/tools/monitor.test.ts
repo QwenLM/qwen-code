@@ -35,22 +35,6 @@ vi.mock('node:os', async (importOriginal) => {
 // Mock child_process.spawn
 const mockSpawn = vi.hoisted(() => vi.fn());
 const mockRuntimeShell = vi.hoisted(() => vi.fn());
-type PrivilegeDropModule = typeof import('../services/shell-privilege-drop.js');
-const privilegeDropMocks = vi.hoisted(() => ({
-  actual: undefined as
-    | PrivilegeDropModule['applyShellPrivilegeDrop']
-    | undefined,
-  apply: vi.fn(),
-}));
-vi.mock('../services/shell-privilege-drop.js', async (importOriginal) => {
-  const actual = await importOriginal<PrivilegeDropModule>();
-  privilegeDropMocks.actual = actual.applyShellPrivilegeDrop;
-  privilegeDropMocks.apply.mockImplementation(actual.applyShellPrivilegeDrop);
-  return {
-    ...actual,
-    applyShellPrivilegeDrop: privilegeDropMocks.apply,
-  };
-});
 vi.mock('../sandbox/runtime-shell.js', () => ({
   executeRuntimeShell: mockRuntimeShell,
 }));
@@ -146,11 +130,6 @@ vi.mock('../utils/shellAstParser.js', () => ({
   isShellCommandReadOnlyASTInDirectory: mockIsShellCommandReadOnlyAST,
   extractCommandRules: mockExtractCommandRules,
 }));
-import {
-  SHELL_GID_ENV,
-  SHELL_UID_ENV,
-  type ShellPrivilegeDropLaunch,
-} from '../services/shell-privilege-drop.js';
 import { MonitorTool, sanitizeMonitorLine } from './monitor.js';
 import type { Config } from '../config/config.js';
 import type {
@@ -1350,76 +1329,6 @@ describe('MonitorTool', () => {
         Date.now = realDateNow;
         monitorRegistry.abortAll({ notify: false });
       }
-    });
-  });
-
-  describe('shell privilege drop', () => {
-    afterEach(() => {
-      vi.unstubAllEnvs();
-      if (privilegeDropMocks.actual) {
-        privilegeDropMocks.apply.mockImplementation(privilegeDropMocks.actual);
-      }
-    });
-
-    it('wraps spawned monitor command with setpriv and scrubs operator env', async () => {
-      vi.stubEnv(SHELL_UID_ENV, '1000');
-      vi.stubEnv(SHELL_GID_ENV, '1000');
-      vi.stubEnv('QWEN_CODE_PROTECT_EXTENSION_CONTEXT', '1');
-      privilegeDropMocks.apply.mockImplementationOnce(
-        (launch: ShellPrivilegeDropLaunch) =>
-          privilegeDropMocks.actual!(launch, {
-            platform: 'linux',
-            getuid: () => 0,
-            getgid: () => 0,
-            setprivPath: '/usr/bin/setpriv',
-          }),
-      );
-
-      const inv = createInvocation({ command: 'tail -f app.log' });
-      const result = await inv.execute(new AbortController().signal);
-
-      expect(result.error).toBeUndefined();
-      expect(mockSpawn).toHaveBeenCalledWith(
-        '/usr/bin/setpriv',
-        [
-          '--reuid',
-          '1000',
-          '--regid',
-          '1000',
-          '--clear-groups',
-          '--no-new-privs',
-          '--',
-          '/bin/bash',
-          '-c',
-          'tail -f app.log',
-        ],
-        expect.objectContaining({
-          cwd: '/test/dir',
-          detached: true,
-          env: expect.objectContaining({
-            HOME: '/test/dir',
-            USER: '1000',
-            LOGNAME: '1000',
-          }),
-        }),
-      );
-      const spawnedEnv = mockSpawn.mock.calls[0][2].env as NodeJS.ProcessEnv;
-      expect(spawnedEnv[SHELL_UID_ENV]).toBeUndefined();
-      expect(spawnedEnv[SHELL_GID_ENV]).toBeUndefined();
-      expect(spawnedEnv['QWEN_CODE_PROTECT_EXTENSION_CONTEXT']).toBeUndefined();
-    });
-
-    it('fails closed without spawning or registering when privilege drop config is invalid', async () => {
-      vi.stubEnv(SHELL_UID_ENV, '0');
-      vi.stubEnv(SHELL_GID_ENV, '1000');
-
-      const inv = createInvocation({ command: 'tail -f app.log' });
-      const result = await inv.execute(new AbortController().signal);
-
-      expect(result.error?.type).toBe(ToolErrorType.EXECUTION_FAILED);
-      expect(result.error?.message).toContain(SHELL_UID_ENV);
-      expect(mockSpawn).not.toHaveBeenCalled();
-      expect(monitorRegistry.getRunning()).toHaveLength(0);
     });
   });
 });
