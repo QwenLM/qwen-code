@@ -448,6 +448,69 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
     expect(snapshot.tasks[0]).not.toHaveProperty('result');
   });
 
+  it.each([
+    {
+      stopReason: 'end_turn',
+      result: 'done',
+      status: 'completed',
+      lostContact: false,
+    },
+    {
+      stopReason: 'error',
+      result: '[turn error] boom',
+      status: 'failed',
+      lostContact: false,
+    },
+    {
+      stopReason: 'shutdown',
+      result: 'partial',
+      status: 'cancelled',
+      lostContact: false,
+    },
+    {
+      stopReason: 'timeout',
+      result: 'partial',
+      status: 'failed',
+      lostContact: true,
+    },
+  ] as const)(
+    'keeps a confirmed linked first-turn $stopReason outcome when the stream ends before settled',
+    async ({ stopReason, result, status, lostContact }) => {
+      const { url, streams } = await heldTarget();
+      const { launcherA } = linkedCaller(url);
+      const launch = launcherA.launch(launchInfo('first-turn'));
+      await vi.waitFor(() => expect(streams).toHaveLength(1));
+      streams[0]!.write(
+        `event: first_turn\ndata: ${JSON.stringify({ result, stopReason })}\n\n`,
+      );
+      const launched = await launch;
+      expect(launched).toMatchObject({ result, stopReason });
+      streams[0]!.end();
+      await vi.waitFor(() =>
+        expect(launcherA.listOutgoing('caller')[0]).toMatchObject({ status }),
+      );
+      if (lostContact) {
+        expect(launcherA.listOutgoing('caller')[0]).toMatchObject({
+          lostContact: true,
+        });
+      } else {
+        expect(launcherA.listOutgoing('caller')[0]).not.toHaveProperty(
+          'lostContact',
+        );
+      }
+      if (status === 'completed') {
+        await expect(
+          launcherA.queryOutgoing(
+            { callerSessionId: 'caller', taskIds: [launched.sessionId] },
+            new AbortController().signal,
+          ),
+        ).resolves.toMatchObject({
+          tasks: [{ status: 'completed', result }],
+        });
+      }
+    },
+  );
+
   it.each(['error', 'blocked', 'cancelled', 'shutdown', 'unknown'])(
     'does not cache a linked %s first-turn reply when settled reports completed',
     async (stopReason) => {

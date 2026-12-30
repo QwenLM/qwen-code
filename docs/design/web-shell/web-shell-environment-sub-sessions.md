@@ -137,9 +137,10 @@ Unit tests:
 - `EnvironmentPanel.test.tsx`: a settled launch stays listed and opens on click;
   no section without launches or without the item; location tags for a remote
   and a foreign-workspace launch and none for a local one (including when the
-  parent runs in a worktree via `subSessionWorkspaceCwd`); the waiting label
-  replaces the run status only while running; blank labels fall back to the
-  short session id; rows are disabled without an opener.
+  parent runs in a worktree via `subSessionWorkspaceCwd`); the neutral waiting
+  label applies only while running, with explicit live wait flags adding
+  reasons in the progress line; blank labels fall back to the short session
+  id; rows are disabled without an opener.
 - `AppSubSessions.test.tsx`: the panel keeps a settled launch that produces no
   composer chip; a click opens the session tab; a locked workspace leaves out
   foreign launches; a linked-daemon launch never opens a local tab; the header
@@ -170,10 +171,12 @@ repository's mock daemon in Chromium and covers five launches at once — local
 running, local completed, local waiting, foreign-workspace failed, linked-daemon
 running — plus the translated section title and the translated unreachable
 notice. It writes panel screenshots to
-`.qwen/e2e-tests/environment-sub-sessions/`.
+`.qwen/e2e-tests/environment-sub-sessions/`. Its narrow-viewport `@smoke` case
+also runs in the `webkit` project.
 
 Commands: `npm run build`, then `npm run typecheck` and `npm run test:ci` in
-`packages/web-shell`, and `npx playwright test web-shell.environment-sub-sessions.spec.ts --project=chromium`.
+`packages/web-shell`, and `npx playwright test web-shell.environment-sub-sessions.spec.ts --project=chromium`
+(`--project=webkit` runs its `@smoke` case).
 
 ## Acceptance criteria
 

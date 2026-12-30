@@ -48,6 +48,7 @@ import {
 } from './prompt-terminal-ledger.js';
 import {
   buildSentCompletionPair,
+  confirmedFirstTurnStatus,
   linkedCompletionNotification,
   readLinkedCompletionResult,
   sentCompletionResultBudget,
@@ -4753,6 +4754,8 @@ export function createSubSessionLauncher(
               firstTurnSeen = true;
               // A later v1 settled event confirms status only. It cannot
               // turn a partial first-turn reply into a complete result.
+              settledStatus =
+                confirmedFirstTurnStatus(event.stopReason) ?? settledStatus;
               if (sentCompletionStatus(event.stopReason) === 'completed') {
                 linkedResult = truncateUtf16(event.result, MAX_RESULT_CHARS);
               }
@@ -4803,8 +4806,9 @@ export function createSubSessionLauncher(
                   : '';
             answer(new Error(`${message}${note}`));
             if (sessionId === undefined) return;
-            if (deliveredStatus !== undefined) {
-              record?.settled(deliveredStatus, linkedResult);
+            const priorStatus = deliveredStatus ?? settledStatus;
+            if (priorStatus !== undefined) {
+              record?.settled(priorStatus, linkedResult);
               return;
             }
             if (sent) deliver(undefined, `${message}${note}`);

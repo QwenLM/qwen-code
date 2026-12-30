@@ -113,9 +113,9 @@ daemon 或另一个工作区时出现，且只在面板知道自己的 `workspac
 
 - `EnvironmentPanel.test.tsx`：已结算的子会话仍在列表中且点击可打开；无子会话或
   未启用该分区时不渲染；远端与跨工作区子会话有位置徽标、本地的没有（含父会话
-  运行在 worktree 中并通过 `subSessionWorkspaceCwd` 传工作区根的情形）；等待
-  回答文案仅在运行态覆盖状态；空白标题回退到短会话 ID；没有打开回调时行被
-  禁用。
+  运行在 worktree 中并通过 `subSessionWorkspaceCwd` 传工作区根的情形）；中性
+  等待文案仅在运行态生效，明确实时等待标志在进展行补充原因；空白标题回退到短
+  会话 ID；没有打开回调时行被禁用。
 - `AppSubSessions.test.tsx`：面板保留了不产生 composer chip 的已结算子会话；点击
   打开会话 tab；锁定工作区时排除异地子会话；linked daemon 的子会话绝不打开本地
   tab；顶栏活动指示点仅在启用分区且有子会话运行时亮起；打开本地子会话保留
@@ -138,11 +138,13 @@ daemon 或另一个工作区时出现，且只在面板知道自己的 `workspac
 浏览器用例：`client/e2e/web-shell.environment-sub-sessions.spec.ts` 用仓库自带的
 mock daemon 在 Chromium 中一次覆盖五种子会话——本地运行中、本地已完成、本地等待
 输入、跨 workspace 失败、linked daemon 运行中——并验证分区标题与不可达通告的翻译。
-截图落在 `.qwen/e2e-tests/environment-sub-sessions/`。
+截图落在 `.qwen/e2e-tests/environment-sub-sessions/`。其中窄屏 `@smoke` 用例也会在
+`webkit` 项目运行。
 
 命令：`npm run build`，随后在 `packages/web-shell` 下跑 `npm run typecheck` 与
 `npm run test:ci`，以及
-`npx playwright test web-shell.environment-sub-sessions.spec.ts --project=chromium`。
+`npx playwright test web-shell.environment-sub-sessions.spec.ts --project=chromium`
+（`--project=webkit` 运行其 `@smoke` 用例）。
 
 ## 验收标准
 
