@@ -65,6 +65,14 @@ function configureWelcomeWithPolicy(
     qwenCodeVersion: 'test',
     features: ['session_startup_config'],
   };
+  // A session-less draft targets the workspace the picker displays (the
+  // primary, #16992), so the pinned policy must live on that workspace for
+  // the WYSIWYG assertions below to hold.
+  mockWorkspace.capabilities = {
+    workspaces: [
+      { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+    ],
+  } as typeof mockWorkspace.capabilities;
   mockConnection.currentModel =
     options?.connectionCurrentModel ?? 'alpha(openai)';
   mockConnection.models = [
