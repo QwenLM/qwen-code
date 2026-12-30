@@ -16,6 +16,7 @@ import { hasSessionOngoingWork } from './working-fold';
 interface Props {
   store: SessionCatalogStore;
   cwds: readonly string[];
+  liveStateCwds?: readonly string[];
   sessions: readonly DaemonSessionSummary[];
   canOpen: (session: DaemonSessionSummary) => boolean;
   onOpen: (session: DaemonSessionSummary) => void;
@@ -24,6 +25,7 @@ interface Props {
 export function SidebarNeedsAction({
   store,
   cwds,
+  liveStateCwds,
   sessions,
   canOpen,
   onOpen,
@@ -55,16 +57,30 @@ export function SidebarNeedsAction({
       if (allowed.has(session.workspaceCwd))
         known.set(getSessionIdentity(session), session);
     }
+    const freshIdentities = new Set(
+      sessions
+        .filter((session) => allowed.has(session.workspaceCwd))
+        .map((session) => getSessionIdentity(session)),
+    );
     const result = [];
     for (const [id, session] of known) {
       const { workspaceCwd: cwd, sessionId } = session;
+      const liveStateEnabled = store.isWorkspaceLiveStateEnabled(cwd);
       const snapshot = store.getWorkspaceLiveSessions(cwd);
-      if (!snapshot && store.isWorkspaceLiveStateEnabled(cwd)) continue;
-      // Missing live rows clear volatile waits, not persisted interruptions.
-      const live = snapshot ? snapshot.get(sessionId) : session;
-      if (live?.retryStatus || session.retryStatus) continue;
-      const liveError = store.getLiveStateError(cwd);
-      const wait = liveError
+      const liveCovered =
+        liveStateCwds === undefined || liveStateCwds.includes(cwd);
+      // Missing live rows or a failed live channel clear volatile waits and
+      // retry hints, never persisted continuation evidence.
+      const live = snapshot
+        ? snapshot.get(sessionId)
+        : liveStateEnabled
+          ? undefined
+          : freshIdentities.has(id) || liveCovered
+            ? session
+            : undefined;
+      const liveUnavailable = Boolean(store.getLiveStateError(cwd)) || !live;
+      if (!liveUnavailable && live?.retryStatus) continue;
+      const wait = liveUnavailable
         ? undefined
         : live?.isWaitingForUserQuestion
           ? 'sidebar.userInputNeededShort'
@@ -72,9 +88,10 @@ export function SidebarNeedsAction({
             ? 'sidebar.waitingForApprovalShort'
             : undefined;
       if (!wait) {
-        if (!session.needsContinuation || hasSessionOngoingWork(session))
-          continue;
+        if (!session.needsContinuation) continue;
+        if (!liveUnavailable && hasSessionOngoingWork(session)) continue;
         if (
+          !liveUnavailable &&
           live &&
           live !== session &&
           (hasSessionOngoingWork({ ...session, ...live }) ||
@@ -99,7 +116,7 @@ export function SidebarNeedsAction({
       });
     }
     return result.sort((a, b) => Number(!a.wait) - Number(!b.wait));
-  }, [version, store, cwds, sessions, canOpen]);
+  }, [version, store, cwds, liveStateCwds, sessions, canOpen]);
 
   if (!rows.length) return null;
   return (

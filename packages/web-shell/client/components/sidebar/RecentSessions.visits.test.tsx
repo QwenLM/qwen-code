@@ -9,7 +9,10 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
-import { markSessionCatalogDeleted } from '../../session-catalog/session-catalog-store';
+import {
+  markSessionCatalogArchived,
+  markSessionCatalogDeleted,
+} from '../../session-catalog/session-catalog-store';
 import { RecentSessions } from './RecentSessions';
 import type { SessionSort } from './SessionSortMenu';
 import { useSessionVisits, type SessionVisit } from './session-visits';
@@ -149,6 +152,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  container.remove();
   vi.restoreAllMocks();
 });
 
@@ -215,6 +219,23 @@ it('keeps visited rows when sort or grouping changes after a partial page', asyn
   expect(container.textContent).toContain('sidebar.continueWork');
 });
 
+it('restores focus when a newly renderable visit relocates the section', async () => {
+  document.body.appendChild(container);
+  await render(undefined, false, true, { withVisitSlot: true });
+  const toggle = container.querySelector<HTMLButtonElement>(
+    '[data-focus-key="toggle"]',
+  )!;
+  toggle.focus();
+  expect(document.activeElement).toBe(toggle);
+  await render(one);
+  expect(container.querySelector('[data-visit-slot]')?.textContent).toContain(
+    '/one:0',
+  );
+  expect((document.activeElement as HTMLElement | null)?.dataset.focusKey).toBe(
+    'toggle',
+  );
+});
+
 it('does not relocate the section when a visit has no renderable row', async () => {
   list.mockResolvedValue({
     sessions: [{ ...session('0'), isPinned: true }],
@@ -241,11 +262,11 @@ it('keeps the Resume title and view switch while collapsed', async () => {
   expect(container.querySelectorAll('[data-row]')).toHaveLength(0);
   expect(section.getAttribute('aria-label')).toBe('sidebar.continueWork');
   expect(section.textContent).toContain('sidebar.continueWork');
-  expect(
-    [...section.querySelectorAll('button')].some(
-      (button) => button.textContent?.trim() === 'sidebar.recentActivity',
-    ),
-  ).toBe(true);
+  const switcher = [...section.querySelectorAll('button')].find(
+    (button) => button.textContent?.trim() === 'sidebar.recentActivity',
+  )!;
+  expect(switcher).toBeDefined();
+  expect(switcher.getAttribute('aria-controls')).toBeNull();
 });
 
 it('keeps the section name and view switch state synchronized with the rendered view', async () => {
@@ -255,7 +276,7 @@ it('keeps the section name and view switch state synchronized with the rendered 
     section.querySelector<HTMLButtonElement>('button[aria-controls]')!;
   const switcher = findSwitcher();
   expect(section.getAttribute('aria-label')).toBe('sidebar.continueWork');
-  expect(switcher.getAttribute('aria-pressed')).toBe('true');
+  expect(switcher.hasAttribute('aria-pressed')).toBe(false);
   expect(switcher.className).toContain('pointer-coarse:min-h-10');
   expect(switcher.className).toContain('focus-visible:ring-2');
   const listId = switcher.getAttribute('aria-controls');
@@ -268,7 +289,7 @@ it('keeps the section name and view switch state synchronized with the rendered 
   await act(async () => switcher.click());
   expect(section.getAttribute('aria-label')).toBe('sidebar.recentActivity');
   const next = findSwitcher();
-  expect(next.getAttribute('aria-pressed')).toBe('false');
+  expect(next.hasAttribute('aria-pressed')).toBe(false);
   expect(next.textContent?.trim()).toBe('sidebar.continueWork');
 });
 
@@ -322,6 +343,22 @@ it('keeps last-known rows and visits when a targeted reload fails', async () => 
   )!;
   await act(async () => switcher.click());
   expect(container.textContent).toContain('/one:background-0');
+});
+
+it('drops archived visits retained from a partial page', async () => {
+  await render(one);
+  const background = Array.from({ length: 50 }, (_, i) => ({
+    ...session(`background-${i}`),
+    updatedAt: '2026-12-21',
+  }));
+  list.mockResolvedValue({ sessions: background, nextCursor: 'more' });
+  refreshKey++;
+  expect(await render(one)).toEqual(['/one:0']);
+  markSessionCatalogArchived(client, ['0'], '/one');
+  refreshKey++;
+  const rows = await render(one);
+  expect(rows).not.toContain('/one:0');
+  expect(container.textContent).not.toContain('sidebar.continueWork');
 });
 
 it('retains visits outside partial activity pages, but not after authoritative removal or archive', async () => {

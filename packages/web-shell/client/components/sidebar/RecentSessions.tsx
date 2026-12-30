@@ -2,6 +2,7 @@ import {
   Fragment,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1182,16 +1183,28 @@ export function RecentSessions({
   }, [liveStateChangeToken, consumeLiveStateDirtyWorkspaces]);
 
   const workspaceCwds = new Set(JSON.parse(workspaceKey) as string[]);
-  const inScope = ({ workspaceCwd, session }: RecentSessionEntry) =>
-    catalog.client === client &&
-    daemonAvailable &&
-    (workspaceCwd === undefined
-      ? includeStandalone
-      : workspaceCwds.has(workspaceCwd)) &&
-    !getSessionCatalogStore(client).isSessionDeleted(
-      session.sessionId,
-      workspaceCwd,
-    );
+  const inScope = ({ workspaceCwd, session }: RecentSessionEntry) => {
+    if (
+      catalog.client !== client ||
+      !daemonAvailable ||
+      (workspaceCwd === undefined
+        ? !includeStandalone
+        : !workspaceCwds.has(workspaceCwd))
+    )
+      return false;
+    const store = getSessionCatalogStore(client);
+    if (
+      store.isSessionDeleted(session.sessionId, workspaceCwd) ||
+      store.isSessionArchived(session.sessionId, workspaceCwd)
+    )
+      return false;
+    const latest = workspaceCwd
+      ? store
+          .peekWorkspaceSessions(workspaceCwd, session.sessionId)
+          .find((candidate) => candidate.sessionId === session.sessionId)
+      : undefined;
+    return latest?.isArchived !== true && latest?.isPinned !== true;
+  };
   const scopedEntries = entries.filter(inScope);
   const isAmbiguousEntry = (entry: RecentSessionEntry): boolean => {
     const scopes = ambiguousScopes.get(entry.session.sessionId);
@@ -1297,12 +1310,43 @@ export function RecentSessions({
     : hasRenderableVisits
       ? t('sidebar.recentActivity')
       : t('sidebar.recentSessions');
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const focusedControlRef = useRef<string | null>(null);
+  const previousHasVisitsRef = useRef(hasRenderableVisits);
+  useLayoutEffect(() => {
+    const previous = previousHasVisitsRef.current;
+    previousHasVisitsRef.current = hasRenderableVisits;
+    if (previous === hasRenderableVisits || !focusedControlRef.current) return;
+    sectionRef.current
+      ?.querySelector<HTMLElement>(
+        `[data-focus-key="${focusedControlRef.current}"]`,
+      )
+      ?.focus();
+  }, [hasRenderableVisits]);
   const section = (
-    <section aria-label={sectionLabel} data-testid="recent-sessions">
+    <section
+      ref={sectionRef}
+      aria-label={sectionLabel}
+      data-testid="recent-sessions"
+      onFocus={(event) => {
+        const target = event.target;
+        focusedControlRef.current =
+          target instanceof HTMLElement
+            ? (target.dataset.focusKey ?? null)
+            : null;
+      }}
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (!(next instanceof Node) || !event.currentTarget.contains(next)) {
+          focusedControlRef.current = null;
+        }
+      }}
+    >
       <div className={styles.projectsHeader} data-has-actions="true">
         <button
           className={styles.projectsHeaderToggle}
           type="button"
+          data-focus-key="toggle"
           aria-expanded={expanded}
           aria-description={showEmpty ? t('sidebar.noSessions') : undefined}
           onClick={() =>
@@ -1328,8 +1372,8 @@ export function RecentSessions({
           <button
             type="button"
             className="min-h-8 max-w-[45%] shrink-0 cursor-pointer rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-10"
-            aria-pressed={!showActivity}
-            aria-controls={listId}
+            data-focus-key="switch"
+            aria-controls={expanded && !selectionMode ? listId : undefined}
             disabled={editingRecent}
             onClick={() => setShowActivity(!showActivity)}
           >
@@ -1365,6 +1409,7 @@ export function RecentSessions({
             <button
               className={styles.retry}
               type="button"
+              data-focus-key="retry"
               onClick={() => setRetry((value) => value + 1)}
             >
               {t('sidebar.loadFailed')}

@@ -265,9 +265,17 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
       displayName: 'Second workspace chat',
       updatedAt: '2026-10-20T12:00:00.000Z',
     });
+    const secondaryPinSession = makeSession('second-pin', {
+      workspaceCwd: '/tmp/second',
+      displayName: 'Second pin chat',
+      updatedAt: '2026-10-20T11:00:00.000Z',
+    });
     workspace.client.listWorkspaceSessionsPage.mockImplementation(
       async (cwd: string) => ({
-        sessions: cwd === '/tmp/second' ? [secondarySession] : active.sessions,
+        sessions:
+          cwd === '/tmp/second'
+            ? [secondarySession, secondaryPinSession]
+            : active.sessions,
       }),
     );
 
@@ -311,7 +319,13 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
         `div.${sidebarStyles.sessionRow}`,
       ),
     ].find((row) => row.textContent?.includes('Second workspace chat'))!;
+    const pinRow = [
+      ...recent.querySelectorAll<HTMLElement>(
+        `div.${sidebarStyles.sessionRow}`,
+      ),
+    ].find((row) => row.textContent?.includes('Second pin chat'))!;
     expect(secondaryRow).toBeDefined();
+    expect(pinRow).toBeDefined();
 
     await act(async () => click(secondaryRow));
     await flushSidebar();
@@ -329,13 +343,11 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     expect(active.archiveSession).not.toHaveBeenCalled();
 
     await act(async () => {
-      click(
-        secondaryRow.querySelector<HTMLButtonElement>('[aria-label="Pin"]')!,
-      );
+      click(pinRow.querySelector<HTMLButtonElement>('[aria-label="Pin"]')!);
     });
     await flushSidebar();
     expect(secondaryUpdateSessionOrganization).toHaveBeenCalledWith(
-      'second-chat',
+      'second-pin',
       { isPinned: true },
     );
     expect(workspaceActions.updateSessionOrganization).not.toHaveBeenCalled();
@@ -632,5 +644,45 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     const recent = container.querySelector('[data-testid="recent-sessions"]')!;
     expect(recent.textContent).toContain('Resume');
     expect(recent.textContent).toContain('Primary chat');
+  });
+
+  it('records a standalone visit while a workspace filter hides standalone sessions', async () => {
+    const workspaces: DaemonWorkspaceCapability[] = [
+      { id: 'ws-primary', cwd: '/tmp/project', primary: true, trusted: true },
+      { id: 'ws-second', cwd: '/tmp/second', primary: false, trusted: true },
+    ];
+    enableRecentSessions(workspaces);
+    const host = (workspace.baseUrl || window.location.origin).replace(
+      /\/+$/,
+      '',
+    );
+    localStorage.setItem(
+      `web-shell:workspace-filter:${host}`,
+      'workspace:/tmp/second',
+    );
+    connection.sessionId = 'standalone-filtered';
+    connection.sessionContext = { kind: 'standalone' };
+    const standalone = makeSession('standalone-filtered', {
+      sourceType: 'standalone',
+      workspaceCwd: '/conversations',
+      displayName: 'Filtered standalone chat',
+    });
+    active.sessions = [standalone];
+    active.data = [standalone];
+    workspace.client.listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [standalone],
+    });
+    renderSidebar({
+      onLoadStandaloneSession: vi.fn(),
+      onStandaloneNotice: vi.fn(),
+    });
+    await flushSidebar();
+    expect(
+      container.querySelector('[data-testid="recent-sessions"]')?.textContent,
+    ).not.toContain('Resume');
+    await selectWorkspaceFilter('All');
+    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    expect(recent.textContent).toContain('Resume');
+    expect(recent.textContent).toContain('Filtered standalone chat');
   });
 });

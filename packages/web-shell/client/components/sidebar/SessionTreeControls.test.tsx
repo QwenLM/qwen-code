@@ -1013,6 +1013,22 @@ describe('SessionTreeToggleButton collapsed status indicator', () => {
       ],
     });
     expect(toggle.dataset.childStatus).toBe('approval');
+    update({
+      hasActivePrompt: true,
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+      pendingInteractions: [
+        {
+          kind: 'permission',
+          requestId: 'resolved',
+          createdAt: '2026-01-01T00:00:00Z',
+          action: { title: 'run_shell_command' },
+          options: [],
+        },
+      ],
+      pendingInteractionCount: 1,
+    });
+    expect(toggle.dataset.childStatus).toBe('running');
     update({ hasActivePrompt: true, pendingInteractionCount: 2 });
     expect(toggle.dataset.childStatus).toBe('input');
     expect(toggle.textContent).toBe('1·2');

@@ -380,6 +380,8 @@ export class SessionCatalogStore {
   private readonly knownDisplayNamesBySessionId = new Map<string, string>();
   private readonly deletedSessionIdsByWorkspace = new Map<string, true>();
   private readonly deletedSessionIds = new Map<string, true>();
+  private readonly archivedSessionIdsByWorkspace = new Map<string, true>();
+  private readonly archivedSessionIds = new Map<string, true>();
   /**
    * Prompt-derived titles for sessions whose rename has not landed yet.
    * Applied to every published page so periodic and in-flight catalog reads
@@ -679,6 +681,48 @@ export class SessionCatalogStore {
       return true;
     }
     return false;
+  }
+
+  markSessionsArchived(
+    sessionIds: readonly string[],
+    workspaceCwd?: string,
+  ): void {
+    for (const rawId of sessionIds) {
+      const sessionId = rawId.trim();
+      if (!sessionId) continue;
+      if (workspaceCwd) {
+        const key = `${workspaceCwd}\0${sessionId}`;
+        if (!this.archivedSessionIdsByWorkspace.has(key)) {
+          this.rememberBounded(this.archivedSessionIdsByWorkspace, key, true);
+        }
+      } else if (!this.archivedSessionIds.has(sessionId)) {
+        this.rememberBounded(this.archivedSessionIds, sessionId, true);
+      }
+    }
+  }
+
+  unmarkSessionsArchived(
+    sessionIds: readonly string[],
+    workspaceCwd?: string,
+  ): void {
+    for (const rawId of sessionIds) {
+      const sessionId = rawId.trim();
+      if (!sessionId) continue;
+      if (workspaceCwd) {
+        this.archivedSessionIdsByWorkspace.delete(
+          `${workspaceCwd}\0${sessionId}`,
+        );
+      } else {
+        this.archivedSessionIds.delete(sessionId);
+      }
+    }
+  }
+
+  isSessionArchived(sessionId: string, workspaceCwd?: string): boolean {
+    if (!sessionId) return false;
+    return workspaceCwd
+      ? this.archivedSessionIdsByWorkspace.has(`${workspaceCwd}\0${sessionId}`)
+      : this.archivedSessionIds.has(sessionId);
   }
 
   getCatalogRevision(): number {
@@ -2192,6 +2236,8 @@ export class SessionCatalogStore {
     this.knownDisplayNamesBySessionId.clear();
     this.deletedSessionIdsByWorkspace.clear();
     this.deletedSessionIds.clear();
+    this.archivedSessionIdsByWorkspace.clear();
+    this.archivedSessionIds.clear();
     this.entries.clear();
     this.peekIndex = null;
     this.queue.length = 0;
@@ -3081,6 +3127,39 @@ export function isSessionCatalogDeleted(
 ): boolean {
   if (!sessionId) return false;
   return getSessionCatalogStore(client).isSessionDeleted(
+    sessionId,
+    workspaceCwd,
+  );
+}
+
+export function markSessionCatalogArchived(
+  client: DaemonClient,
+  sessionIds: readonly string[],
+  workspaceCwd?: string,
+): void {
+  if (sessionIds.length === 0) return;
+  getSessionCatalogStore(client).markSessionsArchived(sessionIds, workspaceCwd);
+}
+
+export function unmarkSessionCatalogArchived(
+  client: DaemonClient,
+  sessionIds: readonly string[],
+  workspaceCwd?: string,
+): void {
+  if (sessionIds.length === 0) return;
+  getSessionCatalogStore(client).unmarkSessionsArchived(
+    sessionIds,
+    workspaceCwd,
+  );
+}
+
+export function isSessionCatalogArchived(
+  client: DaemonClient,
+  sessionId: string | undefined,
+  workspaceCwd?: string,
+): boolean {
+  if (!sessionId) return false;
+  return getSessionCatalogStore(client).isSessionArchived(
     sessionId,
     workspaceCwd,
   );

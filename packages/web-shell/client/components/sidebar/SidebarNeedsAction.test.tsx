@@ -25,6 +25,7 @@ afterEach(() => act(() => root.unmount()));
 function mount(
   sessions: DaemonSessionSummary[],
   cached: DaemonSessionSummary[] = [],
+  liveStateCwds?: string[],
 ) {
   const store = new SessionCatalogStore({} as DaemonClient);
   vi.spyOn(store, 'peekWorkspaceSessions').mockImplementation((cwd) =>
@@ -38,6 +39,7 @@ function mount(
         <SidebarNeedsAction
           store={store}
           cwds={['/tmp/project', '/b']}
+          liveStateCwds={liveStateCwds}
           sessions={sessions}
           canOpen={(s) => s.sessionId !== 'denied'}
           onOpen={onOpen}
@@ -110,6 +112,65 @@ it('keeps persisted continuation rows while live-state errors clear only volatil
   act(() => store.clearLiveStateError(cwd));
   expect(host.textContent).toContain('Continue');
   act(() => release());
+});
+
+it('keeps persisted continuation when the live snapshot is missing or stale after an error', () => {
+  const cwd = '/tmp/project';
+  const { store } = mount([
+    makeSidebarSession('cont', {
+      needsContinuation: true,
+      isWaitingForPermission: true,
+    }),
+  ]);
+  let release: () => void;
+  act(() => {
+    release = store.retainWorkspaceLiveState(cwd);
+  });
+  expect(host.textContent).toContain('Continue');
+  expect(host.textContent).not.toContain('Approval');
+  act(() => {
+    store.applyLiveState(cwd, [
+      {
+        sessionId: 'cont',
+        clientCount: 1,
+        hasActivePrompt: true,
+        isWaitingForPermission: true,
+        isWaitingForUserQuestion: false,
+        retryStatus: {
+          attempt: 1,
+          maxRetries: 3,
+          delayMs: 100,
+          retryAt: 123,
+        },
+        updatedAt: '2099-01-01T00:00:00.000Z',
+      },
+    ]);
+  });
+  expect(host.childElementCount).toBe(0);
+  act(() => store.recordLiveStateError(cwd, new Error('offline')));
+  expect(host.textContent).toContain('Continue');
+  expect(host.textContent).not.toContain('Approval');
+  act(() => store.clearLiveStateError(cwd));
+  act(() => release());
+});
+
+it('does not surface stale cached approval for a filtered workspace without live state', () => {
+  const cached = makeSidebarSession('cached', {
+    isWaitingForPermission: true,
+    hasActivePrompt: true,
+  });
+  const { store } = mount([], [cached], ['/b']);
+  expect(store.isWorkspaceLiveStateEnabled('/tmp/project')).toBe(false);
+  expect(host.childElementCount).toBe(0);
+});
+
+it('keeps a fresh session-prop wait visible when its workspace is filtered', () => {
+  const fresh = makeSidebarSession('fresh', {
+    isWaitingForPermission: true,
+    hasActivePrompt: true,
+  });
+  mount([fresh], [], ['/b']);
+  expect(host.textContent).toContain('Approval');
 });
 
 it('uses coarse-pointer target sizes and focus rings on attention controls', () => {

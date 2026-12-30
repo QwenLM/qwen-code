@@ -397,6 +397,11 @@ import {
   type SessionCatalogQuery,
 } from '../../session-catalog/session-catalog-store';
 import {
+  markArchived,
+  trustedNonLiveWorkspaceCwds,
+  unmarkArchived,
+} from './sidebar-workspace-helpers';
+import {
   hasLiveWork,
   sessionBlocksDelete,
 } from '../../session-catalog/session-live-work';
@@ -1697,23 +1702,11 @@ export function WebShellSidebar({
     (workspaceFilter === 'all' ||
       displayedWorkspaces.some((workspace) => workspace.primary));
   const liveStateWorkspaceCwds = useMemo(
-    () =>
-      displayedWorkspaces
-        .filter(
-          (entry) =>
-            entry.kind !== 'live' && entry.trusted && isAbsolutePath(entry.cwd),
-        )
-        .map((entry) => entry.cwd),
+    () => trustedNonLiveWorkspaceCwds(displayedWorkspaces),
     [displayedWorkspaces],
   );
   const trustedWorkspaceCwds = useMemo(
-    () =>
-      sidebarWorkspaces
-        .filter(
-          (entry) =>
-            entry.kind !== 'live' && entry.trusted && isAbsolutePath(entry.cwd),
-        )
-        .map((entry) => entry.cwd),
+    () => trustedNonLiveWorkspaceCwds(sidebarWorkspaces),
     [sidebarWorkspaces],
   );
   const liveStateWorkspaceCwdSet = useMemo(
@@ -5397,6 +5390,7 @@ export function WebShellSidebar({
       if (!canArchiveSession(session)) return;
       if (busySessionIdsRef.current.has(sessionIdentity)) return;
       const scope = resolveSessionWorkspaceScope(session);
+      const workspaceCwd = session.workspaceCwd ?? primaryWorkspaceCwd;
       setSessionBusy(sessionId, true, session.workspaceCwd);
       void (async () => {
         try {
@@ -5409,9 +5403,13 @@ export function WebShellSidebar({
             );
             if (itemError) {
               onError(new Error(itemError.error), t('sidebar.archiveFailed'));
+            } else {
+              markArchived(workspace.client, sessionId, workspaceCwd);
             }
           } else if (scope.kind === 'primary') {
-            await archiveSession(sessionId);
+            if (await archiveSession(sessionId)) {
+              markArchived(workspace.client, sessionId, workspaceCwd);
+            }
           } else {
             return;
           }
@@ -5419,7 +5417,6 @@ export function WebShellSidebar({
           onError(err, t('sidebar.archiveFailed'));
         } finally {
           bumpWorkspaceReload();
-          const workspaceCwd = session.workspaceCwd ?? primaryWorkspaceCwd;
           if (scope.kind !== 'primary' && workspaceCwd) {
             sessionCatalogController.refreshWorkspace(workspaceCwd);
           }
@@ -5478,6 +5475,11 @@ export function WebShellSidebar({
           !result.alreadyArchived.includes(session.sessionId)
         )
           throw new Error(t('sidebar.archiveFailed'));
+        markArchived(
+          workspace.client,
+          session.sessionId,
+          session.workspaceCwd ?? scope.cwd,
+        );
         return true;
       } catch (error) {
         onError(error, t('sidebar.archiveFailed'));
@@ -5801,6 +5803,7 @@ export function WebShellSidebar({
       if (!canUnarchiveSession(session)) return;
       if (busySessionIdsRef.current.has(sessionIdentity)) return;
       const scope = resolveSessionWorkspaceScope(session);
+      const workspaceCwd = session.workspaceCwd ?? primaryWorkspaceCwd;
       setSessionBusy(sessionId, true, session.workspaceCwd);
       void (async () => {
         let succeeded = false;
@@ -5824,13 +5827,13 @@ export function WebShellSidebar({
             return;
           }
           if (succeeded) {
+            unmarkArchived(workspace.client, sessionId, workspaceCwd);
             removeArchivedExtraSessions(scope.cwd, [sessionId]);
           }
         } catch (err) {
           onError(err, t('sidebar.unarchiveFailed'));
         } finally {
           bumpWorkspaceReload();
-          const workspaceCwd = session.workspaceCwd ?? primaryWorkspaceCwd;
           if (scope.kind !== 'primary' && workspaceCwd) {
             sessionCatalogController.refreshWorkspace(workspaceCwd);
           }
@@ -8196,7 +8199,7 @@ export function WebShellSidebar({
     active: daemonAvailable && currentSessionActive && !sessionTransitioning,
     workspaces: sidebarWorkspaces,
     primaryWorkspaceCwd,
-    includeStandalone: standaloneSessionsVisible,
+    includeStandalone: standaloneSessionsSupported && !sectionView,
   });
   const [visitSlot, setVisitSlot] = useState<HTMLDivElement | null>(null);
   const renderRecent = (
@@ -10518,6 +10521,7 @@ export function WebShellSidebar({
                   <SidebarNeedsAction
                     store={getSessionCatalogStore(workspace.client)}
                     cwds={trustedWorkspaceCwds}
+                    liveStateCwds={liveStateWorkspaceCwds}
                     sessions={statusSessions}
                     canOpen={canOpenAttentionSession}
                     onOpen={(session) => {

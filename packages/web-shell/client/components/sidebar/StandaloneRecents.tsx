@@ -28,7 +28,12 @@ import {
   SIDEBAR_SESSION_EXPAND_STEP,
   SIDEBAR_SESSION_PREVIEW_LIMIT,
 } from '../../constants/sessions';
-import { rememberSessionDisplayNames } from '../../session-catalog/session-catalog-store';
+import {
+  markSessionCatalogArchived,
+  markSessionCatalogDeleted,
+  rememberSessionDisplayNames,
+  unmarkSessionCatalogArchived,
+} from '../../session-catalog/session-catalog-store';
 import {
   getDaemonErrorCode,
   isSessionWriterBlockedCode,
@@ -528,6 +533,7 @@ export function StandaloneRecents({
           result.alreadyArchived.includes(session.sessionId) ||
           result.notFound?.includes(session.sessionId)
         ) {
+          markSessionCatalogArchived(workspace.client, [session.sessionId]);
           removeMutated(session.sessionId);
           return;
         }
@@ -554,6 +560,7 @@ export function StandaloneRecents({
           result.alreadyActive.includes(session.sessionId) ||
           result.notFound?.includes(session.sessionId)
         ) {
+          unmarkSessionCatalogArchived(workspace.client, [session.sessionId]);
           removeMutated(session.sessionId);
           return;
         }
@@ -590,6 +597,7 @@ export function StandaloneRecents({
         if (result.fileCleanupPending.includes(session.sessionId)) {
           onNotice(t('sidebar.standaloneCleanupPending'));
         }
+        markSessionCatalogDeleted(workspace.client, [session.sessionId]);
         removeMutated(session.sessionId);
       });
       return succeeded;

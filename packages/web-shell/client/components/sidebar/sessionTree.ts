@@ -104,17 +104,24 @@ function childStatusOf(
   child: DaemonSessionSummary,
   isUnread?: SessionTreeOptions['isSessionUnread'],
 ): SessionTreeChildStatus {
+  if (child.isWaitingForPermission === true) return 'approval';
+  if (child.isWaitingForUserQuestion === true) return 'input';
   if (
-    child.isWaitingForPermission ||
-    child.pendingInteractions?.some((request) => request.kind === 'permission')
-  )
-    return 'approval';
-  if (
-    child.isWaitingForUserQuestion ||
-    child.pendingInteractions?.length ||
-    (child.pendingInteractionCount ?? 0) > 0
-  )
-    return 'input';
+    child.isWaitingForPermission === undefined &&
+    child.isWaitingForUserQuestion === undefined
+  ) {
+    if (
+      child.pendingInteractions?.some(
+        (request) => request.kind === 'permission',
+      )
+    )
+      return 'approval';
+    if (
+      child.pendingInteractions?.length ||
+      (child.pendingInteractionCount ?? 0) > 0
+    )
+      return 'input';
+  }
   if (child.hasTurnError) return 'error';
   if (hasLiveWork(child)) return 'running';
   return isUnread?.(child) ? 'unread' : null;

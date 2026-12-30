@@ -272,6 +272,17 @@ export function useActivityCatalog({
           entry.session.sessionId,
           { isArchived: !undo },
         );
+        if (undo) {
+          store.unmarkSessionsArchived(
+            [entry.session.sessionId],
+            entry.session.workspaceCwd,
+          );
+        } else {
+          store.markSessionsArchived(
+            [entry.session.sessionId],
+            entry.session.workspaceCwd,
+          );
+        }
         store.invalidateWorkspace(entry.session.workspaceCwd);
         if (
           !undo &&
