@@ -84,7 +84,13 @@ function containsReviewReport(text: string): boolean {
 }
 
 function parseReview(report: string): unknown {
-  if (report.trimStart().startsWith('{')) return JSON.parse(report);
+  if (report.trimStart().startsWith('{')) {
+    try {
+      return JSON.parse(report);
+    } catch {
+      // Leading prose may start with a brace placeholder before a fence.
+    }
+  }
 
   // Message chunks can join introductory prose directly to the opening fence.
   const trimmed = report.trimEnd();

@@ -48,6 +48,8 @@ it('checks raw or uniquely fenced JSON and hashes the original report', () => {
     `Checked \`a\`.${fence(clean)}`,
     `Checked \`{x}\`.${fence(clean)}`,
     `Note {"path":"a"}.\n${fence(clean)}`,
+    `{path, line, message} narration\n${fence(clean)}`,
+    `{"path":"a"} narration\n${fence(clean)}`,
     fence(clean).replace('json', ' json'),
     `Result:\r\n${fence(raw).replaceAll('\n', '\r\n')}\r\n`,
   ]) {
@@ -100,6 +102,7 @@ it('rejects multiple, conflicting, unlabelled or incomplete results', () => {
     fence(raw) + fence(raw),
     fence(clean) + fence(raw),
     `First: ${raw}\n${fence(clean)}`,
+    `${raw}\n${fence(clean)}`,
     fence(clean) + raw,
     fence(raw + clean),
     fence(raw).replace('json', ''),
