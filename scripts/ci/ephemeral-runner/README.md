@@ -540,9 +540,9 @@ remove unrelated runners or run a global Docker prune.
 
 A container or network whose slot state was lost is reconciled from its
 `qwen.instance` label, so an interrupted `docker create` no longer wedges the
-slot permanently. If Docker cannot inspect a label, the manager keeps the
-network for a retry and removes the orphan containers. Without a network,
-it retains the containers until it can read their labels.
+slot permanently. If a Docker inspection fails, the manager retries before
+removing any orphan containers or networks. A single surviving network
+may carry only one of several identities needed to finish cleanup.
 With no slot state, every leftover in the slot's namespace
 is an orphan. Registrations are swept by the slot's naming scheme only when
 every leftover `qwen.instance` label is this slot's full 36-character UUID

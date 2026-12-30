@@ -1377,17 +1377,10 @@ export function createManager(config, dependencies = {}) {
       }
     }
     let orphanLabels = null;
-    let inspectionError;
     if ((containers.length || networks.length) && !state?.name) {
-      try {
-        orphanLabels = await collectIdentities(containers, networks);
-      } catch (error) {
-        // Without a network the containers are the only way to retry.
-        if (!networks.length) throw error;
-        inspectionError = error;
-      }
-    }
-    if (orphanLabels) {
+      // An existing network may represent only one of several identities.
+      // Retry a failed inspection before removing any of the other labels.
+      orphanLabels = await collectIdentities(containers, networks);
       try {
         state = await recoverIdentity(slot, orphanLabels);
       } catch (error) {
@@ -1722,7 +1715,6 @@ export function createManager(config, dependencies = {}) {
     }
     if ((await listContainers(slot)).length)
       throw new Error('Container cleanup failed');
-    if (inspectionError) throw inspectionError;
     if (orphanSweepBlocked) {
       progress.phase = 'identity';
       throw new Error(

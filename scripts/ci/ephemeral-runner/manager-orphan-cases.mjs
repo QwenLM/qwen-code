@@ -20,19 +20,24 @@ const otherLabels = {
   'qwen.instance': 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
 };
 
-for (const resource of ['container only', 'container', 'network']) {
-  test(`failed ${resource} label inspection preserves the orphan for retry`, async (t) => {
+for (const [scenario, instances, networkLabels, failed] of [
+  ['container only', [labels], null, 0],
+  ['shared identity', [labels], labels, 0],
+  ['distinct network', [labels], otherLabels, 1],
+  ['two containers', [labels, otherLabels], labels, 1],
+]) {
+  test(`failed label inspection preserves every orphan identity (${scenario})`, async (t) => {
     const f = await managerFixture(t);
-    const container = f.addOrphanContainer(labels);
-    const network =
-      resource === 'container only' ? null : f.addForeignNetwork(labels);
+    const ids = instances.map((instance) => f.addOrphanContainer(instance));
+    if (networkLabels) ids.push(f.addForeignNetwork(networkLabels));
     f.setRunner(runner);
-    const target = resource === 'network' ? network : container;
+    if (instances.includes(otherLabels) || networkLabels === otherLabels)
+      f.setExtraRunners([{ id: 78, name: 'ecs-qwen-trial-01-beef5678' }]);
     const manager = createManager(f.config, {
       async command(program, args, options) {
         if (
           program === 'docker' &&
-          args.at(-1) === target &&
+          args.at(-1) === ids[failed] &&
           args.some((arg) => arg.includes('qwen.instance'))
         )
           throw new Error('temporary inspect failure');
@@ -48,12 +53,9 @@ for (const resource of ['container only', 'container', 'network']) {
       pendingCleanup: 1,
       cleanupIssue: 'local',
     });
-    assert.ok(!f.calls.some((c) => c.program === 'gh'));
-    assert.equal(
-      f.calls.filter((c) => c.args[0] === 'rm').length,
-      network ? 1 : 0,
+    assert.ok(
+      !f.calls.some((c) => c.program === 'gh' || c.args.includes('rm')),
     );
-    assert.deepEqual(f.networkIds(), network ? [network] : []);
 
     const restart = createManager(f.config, { command: f.command });
     await restart.start({ cleanupOnly: true });
