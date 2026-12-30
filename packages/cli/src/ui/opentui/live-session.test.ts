@@ -2932,7 +2932,12 @@ describe('livePromptEvents', () => {
 
   it('restores the steer and records nothing when the continuation send throws (R6-7)', async () => {
     let calls = 0;
-    const sendMessageStream = vi.fn(function* (): Generator<{
+    // Core's sendMessageStream is an async generator whose outer finally
+    // always settles an attached carrier — model that shape: the bare
+    // restore() takes the carrier's settle-driven default.
+    const sendMessageStream = vi.fn(async function* (
+      ...args: unknown[]
+    ): AsyncGenerator<{
       type: string;
       value?: unknown;
     }> {
@@ -2944,7 +2949,11 @@ describe('livePromptEvents', () => {
         };
         return;
       }
-      throw new Error('429 rate limited');
+      try {
+        yield await Promise.reject(new Error('429 rate limited'));
+      } finally {
+        (args[3] as SendMessageOptions).steerInput?.restore();
+      }
     });
     const recordMidTurnUserMessage = vi.fn();
     const config = createFakeConfig(sendMessageStream, undefined, undefined, {
@@ -2962,15 +2971,14 @@ describe('livePromptEvents', () => {
     ).rejects.toThrow('429 rate limited');
 
     // The steer reached the send but the send died before delivering it: no
-    // mid-turn recording for content the model never saw, and the drained
-    // text goes back raw so the retried turn re-expands it. The throw never
-    // reaches a core settle, so the round's finally safety net restores it
-    // uncounted (the same classification the exempt abort path gives).
+    // mid-turn recording, and the text goes back raw for the retried turn.
+    // The death still reaches core's settle, so the restore counts toward
+    // the cap — the counted path the cap exists for must stay assertable.
     expect(sendMessageStream).toHaveBeenCalledTimes(2);
     expect(recordMidTurnUserMessage).not.toHaveBeenCalled();
     expect(restoreSteering).toHaveBeenCalledWith(
       steering('also check the tests'),
-      false,
+      true,
     );
   });
 
