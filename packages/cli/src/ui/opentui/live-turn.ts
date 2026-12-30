@@ -44,6 +44,7 @@ import {
 import { readFileSync } from 'node:fs';
 import { ShellExecutionService } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { recordMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import { LoopReason } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import {
@@ -167,6 +168,7 @@ export interface OpenTuiSubmitOptions {
    * also submits without provenance.
    */
   submittedPrompt?: string;
+  skillInvocation?: import('@qwen-code/qwen-code-core/services/user-input-record-payloads.js').SkillInvocation;
   promptHook?: OpenTuiSteeringSubmission['promptHook'];
   humanInput?: HumanPromptInput;
   hasUnknownInput?: boolean;
@@ -772,6 +774,9 @@ export function useOpenTuiLiveTurn(
             sent = true;
             if (seq === turnSeqRef.current) prepared = request;
           },
+          ...(turnOptions?.skillInvocation && {
+            skillInvocation: turnOptions.skillInvocation,
+          }),
           submittedPrompt: turnOptions?.submittedPrompt,
           promptHook: turnOptions?.promptHook,
           humanInput: turnOptions?.humanInput,
@@ -1158,6 +1163,7 @@ export function useOpenTuiLiveTurn(
         options?.refreshContextFilesOnWrite !== undefined ||
         options?.onComplete !== undefined ||
         (typeof content !== 'string' && options?.submittedPrompt === undefined);
+      if (!generated) recordMcpEventAttendance(config);
       const resolvedSubmittedPrompt = generated
         ? options?.submittedPrompt
         : options !== undefined &&

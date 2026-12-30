@@ -34,6 +34,7 @@ export interface DaemonDiscoveryManagedLocal {
   dataDirectory?: string;
   approvalMode?: DaemonDiscoveryManagedLocalApprovalMode;
   managedOnly?: boolean;
+  team?: boolean;
   databaseEngine?: DaemonDiscoveryManagedLocalDatabaseEngine;
   databaseTarget?: string;
   databasePasswordProtected?: boolean;
@@ -43,6 +44,7 @@ export interface BuildDaemonDiscoveryManagedLocalInput {
   dataDirectory?: string;
   approvalMode?: DaemonDiscoveryManagedLocalApprovalMode;
   managedOnly?: boolean;
+  team?: boolean;
   databaseEngine?: DaemonDiscoveryManagedLocalDatabaseEngine;
   databaseTarget?: string;
   databasePasswordProtected?: boolean;
@@ -264,6 +266,7 @@ const ALLOWED_MANAGED_LOCAL_KEYS = new Set([
   'dataDirectory',
   'approvalMode',
   'managedOnly',
+  'team',
   'databaseEngine',
   'databaseTarget',
   'databasePasswordProtected',
@@ -322,6 +325,7 @@ export function buildDaemonDiscoveryManagedLocal(
       ? { approvalMode: input.approvalMode }
       : {}),
     ...(input.managedOnly === true ? { managedOnly: true } : {}),
+    ...(input.team ? { team: true } : {}),
     ...(input.databaseEngine === 'h2'
       ? { databaseEngine: 'h2' as const }
       : mysqlValid
@@ -366,6 +370,7 @@ function isValidManagedLocal(
   ) {
     return false;
   }
+  if (obj['team'] !== undefined && obj['team'] !== true) return false;
   const engine = obj['databaseEngine'];
   if (engine !== undefined && engine !== 'h2' && engine !== 'mysql') {
     return false;

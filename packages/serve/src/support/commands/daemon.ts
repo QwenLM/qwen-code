@@ -172,6 +172,7 @@ interface StartArgs extends ManagedDatabaseCliOptionInput {
   'managed-data-dir'?: string | string[];
   'managed-approval-mode'?: string | string[];
   'managed-only'?: boolean;
+  team?: boolean;
 }
 
 interface TokenArgs {
@@ -721,6 +722,7 @@ export function buildDaemonStartArgs(options: {
   managedDataDir?: string;
   managedApprovalMode?: DaemonDiscoveryManagedLocalApprovalMode;
   managedOnly?: boolean;
+  team?: boolean;
   managedDbUrl?: string;
   managedDbUsername?: string;
   managedDbPasswordFile?: string;
@@ -744,6 +746,7 @@ export function buildDaemonStartArgs(options: {
     appendManagedDatabaseStartArgs(childArgs, options);
     if (options.managedOnly) {
       childArgs.push('--managed-only');
+      if (options.team) childArgs.push('--team');
     }
   } else {
     if (!options.web) childArgs.push('--no-web');
@@ -1111,6 +1114,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
           managedDataDir: managedConfig.managedDataDir,
           managedApprovalMode: managedConfig.managedApprovalMode,
           managedOnly: managedConfig.managedOnly,
+          team: argv.team,
           managedDbUrl: managedConfig.databaseUrl,
           managedDbUsername: managedConfig.databaseUsername,
           managedDbPasswordFile: managedConfig.databasePasswordFile,
@@ -2434,6 +2438,7 @@ const startCommand: CommandModule<unknown, StartArgs> = {
           describe:
             'Deployment default approval mode for --managed Hosted Sessions: "default" or "auto-edit"',
         })
+        .option('team', { type: 'boolean', hidden: true })
         .option('managed-only', {
           type: 'boolean',
           default: false,

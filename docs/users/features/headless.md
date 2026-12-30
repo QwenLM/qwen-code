@@ -157,7 +157,9 @@ Response format:
 The capital of France is Paris.
 ```
 
-After printing the response, the CLI may still wait for managed memory work before exiting. See [Managed Memory Completion](#managed-memory-completion).
+The run prints each reply as soon as its turn ends. Most runs have one turn. A run that waits for background work, or works on a [Goal](./goals.md), can have several, and prints the replies one after the other. With [`--json-schema`](./structured-output.md), only the validated value is printed.
+
+After printing the last reply, the CLI may still wait for managed memory work before exiting. See [Managed Memory Completion](#managed-memory-completion).
 
 ### JSON Output
 
@@ -247,9 +249,9 @@ For JSON and stream-JSON output, textual `tool_result.content` values are
 bounded to 65,536 UTF-8 bytes after JSON string serialization. Oversized
 values are emitted as deterministic head/tail previews. The same bound applies
 to persistent stream-JSON sessions, SDK transports, subagent tool results, and
-Dual Output. Text mode still prints only the final response, while retaining
-only the bounded preview internally. This limit does not cap an entire JSON
-session, JSONL event, tool input, or partial message.
+Dual Output. Text mode prints no tool results, and retains only the bounded
+preview internally. This limit does not cap an entire JSON session, JSONL
+event, tool input, or partial message.
 
 ```bash
 qwen -p "Write a Python script" --output-format stream-json --include-partial-messages
@@ -269,8 +271,9 @@ A one-shot headless run exits with code `1` if its final answer is cut off
 by the model’s output token limit and automatic recovery does not complete
 the answer. In text mode, the CLI reports
 `Response truncated due to token limits.` on stderr. Any partial answer
-from the final foreground turn goes to stdout. With `--json-schema`,
-stdout stays empty in text mode. JSON and stream-JSON report the same
+from the final foreground turn goes to stdout. A cut-off reply to a
+background task is not printed and does not change the exit code. With
+`--json-schema`, stdout stays empty in text mode. JSON and stream-JSON report the same
 message in a terminal `result` with `is_error: true` and
 `subtype: error_during_execution`. A successfully recovered answer exits
 with code `0`.
@@ -279,9 +282,22 @@ In a reusable stream-JSON session, truncation emits one error result for the
 affected user request or resumed turn. The session can still process the next
 input message.
 
+### Background Work
+
+A one-shot run does not end while work that it started is still going on. When such work ends after the model has answered, the model gets a notice and one more turn. In text output its reply is printed after the earlier ones; in JSON and stream-JSON output the last reply is the `result`.
+
+- **Background agents and workflows** are waited for until they are done.
+- **Background shell commands** are waited for until they exit, for at most 10 minutes each. Only time in which the run has nothing else to do counts: not while the model answers or uses a tool, while a background agent or workflow works, or while a scheduled task is still to come. A command that reaches the limit is stopped and stderr names it; the exit code does not change. The model is told to stop servers and watchers before it answers.
+
+A command started while processing a `SessionStart` message keeps running for the prompt that follows, and the run waits for it after the model answers. If the prompt returns locally or the hook message fails, the run stops the remaining commands and reports their final status before the result.
+
+In JSON and stream-JSON output, each background agent and command has a `task_started` and a `task_notification` system message. A command that the model stops itself starts no further turn.
+
+To limit the whole run, use `--max-wall-time`. When the run is cancelled, reaches a limit or ends with a `structured_output` call, it stops its background work at once.
+
 ### Managed Memory Completion
 
-Pending managed memory work does not delay the terminal `result` message in JSON or stream-JSON output. After writing its terminal output (a result message in JSON formats, or the final response or error in text output), the CLI normally waits for tracked extraction, dreaming, and scheduled skill-review tasks before finishing the invocation. A one-shot process may therefore remain running after its output is written. In a reusable stream-JSON session, the next serialized turn can also wait for those tasks while stdin remains open.
+Pending managed memory work does not delay the terminal `result` message in JSON or stream-JSON output. After writing its terminal output (a result message in JSON formats, or the last reply or error in text output), the CLI normally waits for tracked extraction, dreaming, and scheduled skill-review tasks before finishing the invocation. A one-shot process may therefore remain running after its output is written. In a reusable stream-JSON session, the next serialized turn can also wait for those tasks while stdin remains open.
 
 Normal EOF in `--input-format stream-json` releases the session's memory-wait grace signal: a wait already underway in the current turn stops waiting (its task stays tracked), and the remaining turns complete without a memory bound. When that work settles, the final retained-memory drain gets one fresh 5000 ms grace period; on expiry the CLI stops waiting for memory without cancelling foreground work or changing an already emitted result. The grace period is not measured from EOF and is not consumed by foreground work — a foreground turn still completes even if it runs past any fixed interval. This is not a 5-second limit on the whole shutdown: foreground work, output flushing, recording, and other cleanup can take longer. One-shot invocations have no session EOF moment. Their failure and cancellation terminals each get a 5000 ms window; a successful one-shot instead waits for the memory writes its turn started and is bounded only by the run's own abort, matching the base behavior. Sessions whose stdin remains open wait within their turns under the session's grace signal.
 

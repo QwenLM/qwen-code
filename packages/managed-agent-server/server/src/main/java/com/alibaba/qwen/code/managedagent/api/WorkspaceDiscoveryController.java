@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitCapabilities;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreview;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService;
@@ -37,6 +38,12 @@ public class WorkspaceDiscoveryController {
     private final ManagedArtifactReader artifacts;
     private ManagedGitHubPrPreview preview;
     private ManagedGitHubPrService github;
+    private WorkspaceGitCapabilities gitCapabilities;
+
+    @Autowired(required = false)
+    public void configureGitCapabilities(WorkspaceGitCapabilities value) {
+        gitCapabilities = value;
+    }
 
     @Autowired
     public void configureGitHub(ManagedGitHubPrService value) {
@@ -82,28 +89,32 @@ public class WorkspaceDiscoveryController {
             @RequestBody QueryRequest request) {
         WorkspacePage page = service.list(tenant.tenantId(),
                 tenant.requireActorId(), request.cursor(), request.limit());
-        return noStore(new WebShellPage(page.data().stream()
-                .map(WorkspaceDiscoveryController::webShellItem).toList(),
-                page.defaultWorkspace() == null ? null
-                        : webShellItem(page.defaultWorkspace()), page.hasMore(),
-                page.nextCursor(), new WebShellCapabilities(true, false, creation.enabled(), true,
+        boolean previewAvailable = preview != null && preview.available();
+        Integer previewCache = previewAvailable && preview.previewCacheAvailable() ? 1 : null;
+        var projected = page.data().stream().map(item -> webShellItem(tenant, item)).toList();
+        WorkspaceSummary defaultWorkspace = page.defaultWorkspace() == null ? null
+                : projected.stream().filter(item -> item.workspaceId().equals(page.defaultWorkspace().workspaceId()))
+                        .findFirst().orElseGet(() -> webShellItem(tenant, page.defaultWorkspace()));
+        return noStore(new WebShellPage(projected, defaultWorkspace, page.hasMore(), page.nextCursor(),
+                new WebShellCapabilities(true, false, creation.enabled(), true,
                         creation.directorySelectionEnabled(), creation.localDirectoryImportEnabled(),
                         settings.getArtifacts().isEnabled() && artifacts.supported(),
-                        preview != null && preview.available() ? 1 : null,
+                        previewAvailable ? 1 : null,
+                        previewCache,
                         github != null && github.listCacheAvailable() ? 1 : null)));
     }
 
     @PostMapping("/api/agent/web-shell/v1/workspaces/get")
     public ResponseEntity<WorkspaceSummary> webShellGet(TenantContext tenant,
             @Valid @RequestBody GetRequest request) {
-        return noStore(webShellItem(service.get(tenant.tenantId(),
+        return noStore(webShellItem(tenant, service.get(tenant.tenantId(),
                 tenant.requireActorId(), request.workspaceId())));
     }
 
     @PostMapping("/api/agent/web-shell/v1/workspaces/create")
     public ResponseEntity<WorkspaceSummary> webShellCreate(TenantContext tenant,
             @Valid @RequestBody CreateRequest request) {
-        return noStore(webShellItem(creation.create(tenant.tenantId(), tenant.requireActorId(),
+        return noStore(webShellItem(tenant, creation.create(tenant.tenantId(), tenant.requireActorId(),
                 request.displayName(), request.idempotencyKey(), request.sourceWorkspaceId(), request.cwdRelative(),
                 request.localPath())));
     }
@@ -151,10 +162,13 @@ public class WorkspaceDiscoveryController {
                 item.canCreateSession());
     }
 
-    private static WorkspaceSummary webShellItem(WorkspaceSummary item) {
-        return new WorkspaceSummary(item.workspaceId(), item.displayName(),
-                item.state().toLowerCase(Locale.ROOT),
-                item.canCreateSession(), item.defaultCwdRelative(), item.canSelectDirectory());
+    private WorkspaceSummary webShellItem(TenantContext tenant, WorkspaceSummary item) {
+        String state = item.state().toLowerCase(Locale.ROOT);
+        List<String> operations = gitCapabilities == null || !"active".equals(state) ? List.of()
+                : WorkspaceGitCapabilities.sanitize(() -> gitCapabilities.workspace(tenant.tenantId(),
+                        tenant.requireActorId(), item.workspaceId(), item.defaultCwdRelative()));
+        return new WorkspaceSummary(item.workspaceId(), item.displayName(), state,
+                item.canCreateSession(), item.defaultCwdRelative(), item.canSelectDirectory(), operations);
     }
 
     private static <T> ResponseEntity<T> noStore(T body) {
@@ -173,12 +187,13 @@ public class WorkspaceDiscoveryController {
             boolean workspaceDirectorySelection, boolean localDirectoryImport,
             boolean workspaceArtifactLibrary,
             @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrCiPreview,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrPreviewCache,
             @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrListCache) {
         public WebShellCapabilities(boolean workspaceBinding,
                 boolean workspaceContext, boolean workspaceCreation, boolean approvalModeSelection,
                 boolean workspaceDirectorySelection, boolean localDirectoryImport, boolean workspaceArtifactLibrary) {
             this(workspaceBinding, workspaceContext, workspaceCreation, approvalModeSelection,
-                    workspaceDirectorySelection, localDirectoryImport, workspaceArtifactLibrary, null, null);
+                    workspaceDirectorySelection, localDirectoryImport, workspaceArtifactLibrary, null, null, null);
         }
         public WebShellCapabilities(boolean workspaceBinding,
                 boolean workspaceContext, boolean workspaceCreation, boolean approvalModeSelection,

@@ -51,6 +51,9 @@ defaults:
   run:
     shell: 'bash'
 
+env:
+  QWEN_USAGE_STATISTICS_ENABLED: 'false'
+
 jobs:
   managed-loop:
     name: 'Managed loop'

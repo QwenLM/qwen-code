@@ -10,9 +10,13 @@ import {
   newQuickJSWASMModuleFromVariant,
   type QuickJSHandle,
 } from 'quickjs-emscripten-core';
-import { CLAUDE_CODE_EVENTS_VERSION } from './claude-events.js';
+import {
+  CLAUDE_CODE_EVENTS,
+  CLAUDE_CODE_EVENTS_VERSION,
+} from './claude-events.js';
+import { orderResolvedModPlugins } from './dependencies.js';
 import { MOD_GUEST_FACTORY } from './guest.js';
-import { compileModModules } from './module-loader.js';
+import { compileModModules, modCalls } from './module-loader.js';
 import { modToolInputView } from './tool-dialect.js';
 import type { ModToolCallInput, ModToolCheckResult } from './tool-events.js';
 import {
@@ -38,10 +42,8 @@ import {
 } from './render-tree.js';
 import {
   MOD_EVENTS,
-  MOD_HOST_EVENTS,
   MOD_HOST_READ_EVENTS,
   MOD_STORE_EVENTS,
-  MOD_TOOL_EVENTS,
   MOD_METHODS,
   MOD_READS,
   ModBudget,
@@ -51,9 +53,11 @@ import {
   engineOrigin,
   isModMethod,
   modelCompleteCall,
+  patternMatches,
   promptSubmitCall,
   record,
   settingsReadSource,
+  supportedModEvents,
   validateInput,
   validateResult,
   validModelResult,
@@ -152,7 +156,7 @@ let keepsStore = false;
 let readsHost = false;
 // The events this host runs: those it raises only where it draws need a site.
 let supported: readonly ModEvent[] = MOD_EVENTS;
-// A render hook that keeps failing the same way is said once per load.
+// A render hook that keeps failing the same way is reported once per session.
 const renderSkips = new Set<string>();
 let facts: ModSessionFacts | undefined;
 const send = (reply: ModReply, root = rootId) =>
@@ -215,6 +219,7 @@ class Realm {
   // Beside each pattern, the render sites its matcher's component allows;
   // null where it names no component.
   renderSites: Array<readonly string[] | null> = [];
+  private loadDeadline = Infinity;
   private sliceDeadline = Infinity;
   private executingCall?: ModInvocation;
   private notifying = false;
@@ -345,8 +350,10 @@ class Realm {
   execute<T>(action: () => T, call?: ModInvocation): T {
     executing++;
     updateActivity();
-    this.sliceDeadline =
-      performance.now() + (this.notifying ? 25 : MOD_TIMEOUT_MS);
+    this.sliceDeadline = Math.min(
+      this.loadDeadline,
+      performance.now() + (this.notifying ? 25 : MOD_TIMEOUT_MS),
+    );
     this.executingCall = call;
     try {
       return action();
@@ -413,8 +420,33 @@ class Realm {
       input.dispose();
     }
   }
-  async load(): Promise<void> {
-    const { modules, imports } = await compileModModules(this.plugin.source);
+  /** Returns the compiled modules it ran. */
+  async load(): Promise<ReadonlyMap<string, string>> {
+    const compiled = await compileModModules(this.plugin.source);
+    // Module evaluation, registration and their pending jobs share one limit.
+    const deadline = (this.loadDeadline = performance.now() + MOD_TIMEOUT_MS);
+    const timeout = new Error('Loading timed out.');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(timeout), MOD_TIMEOUT_MS);
+        }),
+        this.register(compiled, deadline),
+      ]);
+    } catch (error) {
+      throw performance.now() >= deadline ? timeout : error;
+    } finally {
+      this.loadDeadline = Infinity;
+      clearTimeout(timer);
+    }
+    if (performance.now() >= deadline) throw timeout;
+    return compiled.modules;
+  }
+  private async register(
+    { modules, imports }: Awaited<ReturnType<typeof compileModModules>>,
+    deadline: number,
+  ): Promise<void> {
     this.runtime.setModuleLoader(
       (name) => {
         const source = modules.get(name);
@@ -443,6 +475,7 @@ class Realm {
     const register = this.vm.getProp(namespace, 'register');
     const options = this.vm.newString(JSON.stringify(this.plugin.options));
     try {
+      if (performance.now() >= deadline) return;
       const hooks = (await this.settle(
         this.execute(() =>
           this.vm.unwrapResult(
@@ -476,13 +509,37 @@ function kick(): void {
   })();
 }
 
-function patternMatches(pattern: string, event: string): boolean {
-  if (pattern.startsWith('!')) return !patternMatches(pattern.slice(1), event);
-  return (
-    pattern === '*' ||
-    pattern === event ||
-    (pattern.endsWith('.*') && event.startsWith(pattern.slice(0, -1)))
-  );
+const skippedPatterns = (realm: Realm): string[] =>
+  [
+    ...new Set(
+      realm.patterns.filter(
+        (pattern) => !supported.some((event) => patternMatches(pattern, event)),
+      ),
+    ),
+  ]
+    .sort()
+    .map((pattern) =>
+      pattern.endsWith('.*') || CLAUDE_CODE_EVENTS.includes(pattern)
+        ? pattern
+        : pattern + ' (unknown name)',
+    );
+
+function skippedRenderPatterns(realm: Realm): string[] {
+  if (!sites.length) return [];
+  return realm.patterns.flatMap((pattern, index) => {
+    const allowedSites = realm.renderSites[index];
+    if (
+      !allowedSites ||
+      !patternMatches(pattern, 'ui.render') ||
+      sites.some((site) => allowedSites.includes(site))
+    )
+      return [];
+    return [
+      allowedSites.length
+        ? `ui.render (${allowedSites.join(', ')})`
+        : 'ui.render',
+    ];
+  });
 }
 
 async function bounded(
@@ -692,6 +749,7 @@ async function dispatch(
           type: 'log',
           plugin: realm.plugin.name,
           to: 'debug',
+          hookFailed: true,
           text: event + ' hook skipped: ' + why.slice(0, 2000),
         });
       }
@@ -1384,6 +1442,11 @@ port.on('message', async (request: ModWorkerRequest) => {
   checks = 0;
   lastCheck = 0;
   builtinTool = request.type === 'tool' ? request.builtinTool : undefined;
+  if (
+    facts?.id !== request.facts?.id ||
+    facts?.generation !== request.facts?.generation
+  )
+    renderSkips.clear();
   facts = request.facts;
   debugLogEnabled = request.debugLogEnabled ?? true;
   epoch++;
@@ -1403,46 +1466,62 @@ port.on('message', async (request: ModWorkerRequest) => {
       runsModels = request.models === true;
       keepsStore = request.stores === true;
       readsHost = request.reads === true;
-      supported = MOD_EVENTS.filter(
-        (event) =>
-          !MOD_HOST_EVENTS.includes(event) ||
-          (event === 'prompt.submit'
-            ? request.prompts === true
-            : MOD_TOOL_EVENTS.includes(event)
-              ? request.tools === true
-              : MOD_STORE_EVENTS.includes(event)
-                ? keepsStore
-                : MOD_HOST_READ_EVENTS.includes(event)
-                  ? readsHost
-                  : sites.length > 0),
-      );
-      for (const plugin of request.plugins) {
+      supported = supportedModEvents({
+        sites,
+        prompts: request.prompts === true,
+        tools: request.tools === true,
+        stores: keepsStore,
+        reads: readsHost,
+      });
+      const failed = new Map<string, string>();
+      for (const plugin of orderResolvedModPlugins(request.plugins)) {
         assertLive();
         const realm = new Realm(plugin);
         realms.push(realm);
         try {
           await realm.load();
+          const skipped = skippedPatterns(realm);
+          if (skipped.length && plugin.unsupportedEvents === 'reject')
+            throw new Error('Mod events not supported: ' + skipped.join(', '));
         } catch (error) {
-          throw new Error('Mod ' + plugin.name + ': ' + String(error));
+          assertLive();
+          // Out of the list, so its pending jobs no longer run.
+          realms.pop();
+          failed.set(plugin.id, String(error).slice(0, 2000));
         }
-        const skipped = [
-          ...new Set(
-            realm.patterns.filter(
-              (pattern) => !supported.some((e) => patternMatches(pattern, e)),
-            ),
-          ),
+      }
+      // No hook has run yet, so a Mod can still leave without a trace.
+      for (const { plugin } of realms) {
+        const missing = request.plugins.find(
+          ({ id }) =>
+            failed.has(id) &&
+            plugin.requires?.some((required) => required.id === id),
+        );
+        if (!missing) continue;
+        failed.set(
+          plugin.id,
+          'Its dependency ' + missing.name + ' did not load.',
+        );
+      }
+      const loaded = new Map(realms.map((realm) => [realm.plugin.id, realm]));
+      const remaining = request.plugins.filter(({ id }) => !failed.has(id));
+      realms.splice(
+        0,
+        realms.length,
+        ...orderResolvedModPlugins(remaining).map(({ id }) => loaded.get(id)!),
+      );
+      for (const realm of realms) {
+        const skipped = skippedPatterns(realm);
+        const patterns = [
+          ...new Set([...skipped, ...skippedRenderPatterns(realm)]),
         ].sort();
-        if (skipped.length && plugin.unsupportedEvents === 'reject')
-          throw new Error(
-            'Mod ' +
-              plugin.name +
-              ': Mod events not supported: ' +
-              skipped.join(', '),
-          );
+        // Diagnostics do not consume the load reply's result budget.
+        if (patterns.length)
+          send({ type: 'skipped', pluginId: realm.plugin.id, patterns });
         if (skipped.length)
           send({
             type: 'log',
-            plugin: plugin.name,
+            plugin: realm.plugin.name,
             to: 'transcript',
             text:
               'Hooks for unsupported events will not run: ' +
@@ -1469,6 +1548,7 @@ port.on('message', async (request: ModWorkerRequest) => {
               )
               .map((realm) => realm.plugin.name);
       result = {
+        failed: [...failed],
         commands: [...commands.values()],
         tools: hooked('tool.call').length + hooked('tool.check').length > 0,
         turnStart: hooked('turn.start').length > 0,
@@ -1492,6 +1572,17 @@ port.on('message', async (request: ModWorkerRequest) => {
               : [],
           ]),
         ),
+      };
+    } else if (request.type === 'inspect') {
+      const realm = new Realm(request.plugins[0]);
+      realms.push(realm);
+      const modules = await realm.load();
+      result = {
+        hooks: realm.patterns.map((pattern, index) => ({
+          pattern,
+          sites: realm.renderSites[index],
+        })),
+        calls: modCalls([...modules.values()]),
       };
     } else if (request.type === 'command') {
       if (!commands.has(request.command))

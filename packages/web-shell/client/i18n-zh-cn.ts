@@ -44,6 +44,7 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_ZH } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_ZH } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
@@ -71,6 +72,7 @@ import { NEW_SESSION_POLICY_MESSAGES_ZH } from './components/new-session-policy-
 import { PORTABLE_SESSION_MESSAGES_ZH } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_ZH } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_ZH } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_ZH } from './components/swarm/swarm-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_ZH } from './components/workspaces/workspace-removal-messages.js';
@@ -708,6 +710,61 @@ export const ZH: Messages = {
   'branchSelect.local': '本地',
   'gitDiff.title': '变更',
   'managed.gitChanges.title': '会话变更',
+  'managed.gitIndex': '暂存与提交',
+  'managed.gitRefs': '分支与远端',
+  'managed.gitIndex.commitAria': '暂存与提交面板',
+  'managed.gitIndex.changes': '变更',
+  'managed.gitIndex.updating': '正在更新变更…',
+  'managed.gitIndex.verifyFailed': '无法核对变更，请刷新后查看当前状态。',
+  'managed.gitRetry': '重试请求',
+  'managed.gitIndex.empty': '没有变更。',
+  'managed.gitIndex.stage': '暂存',
+  'managed.gitIndex.unstage': '取消暂存',
+  'managed.gitIndex.allStaged': '全部暂存变更',
+  'managed.gitIndex.previewRequired': '需要完整的文本预览才能提交。',
+  'managed.gitIndex.authorName': '作者与提交者姓名',
+  'managed.gitIndex.email': '本次提交邮箱',
+  'managed.gitIndex.message': '提交说明',
+  'managed.gitIndex.confirm': '我确认全部暂存变更和这次使用的身份。',
+  'managed.gitIndex.commitButton': '提交暂存变更',
+  'managed.gitRefs.branches': '分支',
+  'managed.gitRefs.updating': '正在更新…',
+  'managed.gitRefs.verifyFailed': '无法核对仓库状态，请先刷新再继续。',
+  'managed.gitRefs.noAttachedHead': '没有关联的 HEAD，无法修改分支。',
+  'managed.gitRefs.ahead': '领先',
+  'managed.gitRefs.behind': '落后',
+  'managed.gitRefs.noUpstream': '无上游分支',
+  'managed.gitRefs.current': '当前分支',
+  'managed.gitRefs.inUse': '使用中',
+  'managed.gitRefs.switch': '切换',
+  'managed.gitRefs.switchTo': '切换到',
+  'managed.gitRefs.createBranch': '创建分支',
+  'managed.gitRefs.newBranchAria': '新分支',
+  'managed.gitRefs.branchNamePlaceholder': '分支名称',
+  'managed.gitRefs.remotes': '远端',
+  'managed.gitRefs.noRemotes': '没有远端',
+  'managed.gitRefs.removeRemote': '移除远端',
+  'managed.gitRefs.urlHidden': '地址已隐藏',
+  'managed.gitRefs.remoteName': '远端名称',
+  'managed.gitRefs.remoteNamePlaceholder': '新建或已有远端名称',
+  'managed.gitRefs.githubUrl': 'GitHub 地址',
+  'managed.gitRefs.updateRemote': '更新远端',
+  'managed.gitRefs.addRemote': '添加远端',
+  'managed.gitCancel': '取消',
+  'managed.gitConfirm': '确认',
+  'managed.gitIndex.nameHelp':
+    '1–128 个字符；首尾不含空格、点、引号、逗号、冒号、分号或反斜杠，且不含尖括号、控制或双向字符。',
+  'managed.gitIndex.emailHelp':
+    '有效的邮箱地址，最长 254 个字符，不含显示名或空白。',
+  'managed.gitIndex.messageConfirmHelp':
+    '请输入非空提交说明（最长 8192 个字符），并勾选确认框后再提交。',
+  'managed.gitRefs.nameUnsupported':
+    '此名称超出受管 Git API 的格式规则，无法在此处变更。',
+  'managed.gitRevoked':
+    '服务器拒绝了部分写入控件权限。未获允许的控制项已隐藏，草稿与重试状态仍保留。',
+  'managed.gitRecheck': '重新检查权限',
+  'managed.gitRefs.urlHelp':
+    '使用类似 https://github.com/owner/repo 的 GitHub HTTPS 地址（不含凭据、查询串或片段）。',
   'managed.gitChanges.download': '下载补丁',
   'managed.gitChanges.preparing': '正在准备补丁…',
   'managed.gitChanges.summary': (v) =>
@@ -778,7 +835,6 @@ export const ZH: Messages = {
   'gitWorktrees.unavailable': '此工作区不可用 Git',
   'gitWorktrees.empty': '没有 worktree',
   'gitWorktrees.noMatches': '没有匹配的 worktree',
-  'gitWorktrees.filter': '按路径或分支过滤',
   'gitWorktrees.newSession': '新建 worktree 会话…',
   'gitWorktrees.main': '主工作树',
   'gitWorktrees.current': '当前工作区',
@@ -876,6 +932,7 @@ export const ZH: Messages = {
   'toolName.run_shell_command': '运行命令',
   'toolName.todo_write': '任务清单',
   'toolName.get_goal': '目标',
+  'toolName.get_worker_info': 'Worker 信息',
   'toolName.update_goal': '更新目标',
   'toolName.propose_goal': '提议目标',
   'toolName.save_memory': '保存记忆',
@@ -886,6 +943,10 @@ export const ZH: Messages = {
   'toolName.skill': '查看技能',
   'toolName.enter_plan_mode': '进入计划模式',
   'toolName.exit_plan_mode': '确认执行计划',
+  'plan.result.started': (v) =>
+    `已在[子会话 ${v?.id}](${v?.href}) 中开始执行。当前会话仍处于计划模式。`,
+  'plan.result.unconfirmed': (v) =>
+    `未能确认子会话是否启动（${v?.reason}）。当前会话仍处于计划模式。再次请求批准前，请先检查是否已有子会话在运行。`,
   'toolName.web_fetch': '网络搜索',
   'toolName.webfetch': '网络搜索',
   'toolName.fetch': '网络搜索',
@@ -1363,6 +1424,8 @@ export const ZH: Messages = {
           '自动模式连续多次无法判断操作是否安全。请手动审核本次操作。',
         'approval.autoMode.classifier_unavailable': (vars) =>
           `自动模式无法判断此操作是否安全${vars?.['detail'] ?? ''}。请手动审核。如需在不使用分类器的情况下继续，建议切换到默认模式。`,
+        'approval.autoMode.plan_classifier_unavailable': (vars) =>
+          `自动模式无法判断此操作是否安全${vars?.['detail'] ?? ''}。请手动审核。`,
       }),
   'approval.option.allowOnce': '允许一次',
   'approval.option.approvalScopes': '同意选项',
@@ -1705,7 +1768,7 @@ export const ZH: Messages = {
 
 主会话正在等我回答上面的问题。我想先了解细节，再作答。请先阅读相关代码与上下文。结论以你核实到的事实为准，未核实的内容要标注。
 
-请把解释写成自包含单文件 HTML（内联 CSS，不引用外部资源）。语言要求：整页必须用简体中文写作——每个标题、正文句子、列表项和标签都用中文，不要混用其他语言。借鉴 ASD-STE100 受控句式：一句一个意思、主动语态、每句不超过 20 字（代码与标识符按 1 词计）、同一概念只用一个词、条件写在动作之前、三项以上用列表、不用比喻和感叹号。代码、命令、路径、配置键名原样保留。内容覆盖：每个问题的背景；每个选项的含义、差异、影响与风险；给出建议并说明理由。不要替我作答，也不要改动主会话。文件保存到 .qwen/tmp/ 下（例如 .qwen/tmp/ask-details.html），完成后回复文件路径和一句话摘要。`,
+请把解释写成自包含单文件 HTML（内联 CSS，不引用外部资源）。语言要求：整页必须用简体中文写作——每个标题、正文句子、列表项和标签都用中文，不要混用其他语言。借鉴 ASD-STE100 受控句式：一句一个意思、主动语态、每句不超过 20 字（代码与标识符按 1 词计）、同一概念只用一个词、条件写在动作之前、三项以上用列表、不用比喻和感叹号。代码、命令、路径、配置键名原样保留。内容覆盖：每个问题的背景；每个选项的含义、差异、影响与风险；给出建议并说明理由。不要替我作答，也不要改动主会话。文件保存到 .qwen/tmp/ 下（例如 .qwen/tmp/ask-details.html）。.qwen/tmp/ 下的文件不会自动登记为会话产物，保存后调用 record_artifact 工具（title 为简短标题，kind 为 html，workspacePath 为已保存的文件），页面才会作为 turn-output 卡片出现并带有预览操作。最后回复文件路径和一句话摘要。`,
   'askUser.multiHint': '可多选',
   'askUser.recommended': '推荐',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} 个问题`,
@@ -1880,7 +1943,7 @@ export const ZH: Messages = {
   'contextUsage.free': '空闲',
   'contextUsage.instructionFiles': '指令文件',
   'contextUsage.autoMemory': '自动记忆',
-  'contextUsage.memoryFiles': 'Memory 文件',
+  'contextUsage.memoryFiles': '记忆文件',
   'contextUsage.messages': '消息',
   'contextUsage.startupContext': '启动上下文',
   'contextUsage.unattributed': '未归因',
@@ -3183,7 +3246,7 @@ export const ZH: Messages = {
   'sidebar.removeWorkspacePrompts': (v) => `活动提示：${v?.count ?? 0}`,
   'sidebar.removeWorkspaceStarts': (v) => `待启动会话：${v?.count ?? 0}`,
   'sidebar.removeWorkspaceConnections': (v) => `ACP 连接：${v?.count ?? 0}`,
-  'sidebar.removeWorkspaceMemoryTasks': (v) => `Memory 任务：${v?.count ?? 0}`,
+  'sidebar.removeWorkspaceMemoryTasks': (v) => `记忆任务：${v?.count ?? 0}`,
   'sidebar.removeWorkspaceWorkers': (v) => `Channel worker：${v?.count ?? 0}`,
   'sidebar.removeWorkspaceVoiceSessions': (v) => `语音会话：${v?.count ?? 0}`,
   'sidebar.noSessions': '暂无会话',
@@ -3680,11 +3743,12 @@ export const ZH: Messages = {
   'localCommand.logNoWorkspace': '当前还没有可用于查看历史的工作区。',
   'localCommand.prsNoWorkspace': '当前还没有可用于查看拉取请求的工作区。',
   'localCommand.prsUnsupported': '当前 daemon 不支持查看拉取请求。',
-  'prCommand.usage': '用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
+  'prCommand.usage':
+    '用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': '本会话尚未绑定 PR。',
   'prCommand.boundList': (v) => `已绑定 PR：${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
+    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `无法通过 gh 解析 PR #${v?.number ?? ''}。请改用完整 PR URL。`,
   'prCommand.ghUnavailable':
@@ -3847,7 +3911,7 @@ export const ZH: Messages = {
   'local.help': '查看帮助和可用命令',
   'local.language': '切换 UI 语言',
   'local.mcp': '管理 MCP servers',
-  'local.memory': '管理 memory',
+  'local.memory': '管理记忆',
   'local.model': '切换模型或设置 fast model',
   'local.new': '开始新对话',
   'local.plan': '进入 Plan 模式',
@@ -4298,7 +4362,7 @@ export const ZH: Messages = {
   'goals.error.clearFailed': '清除目标失败',
   'goals.error.controlBusy': '还有一个目标操作正在进行，请等它完成后再试。',
   'memory.add': '添加',
-  'memory.add.desc': '写入一条持久 memory',
+  'memory.add.desc': '写入一条持久记忆',
   'memory.autoDream': (v) =>
     `自动整理：${v?.status ?? '未知'} · ${v?.lastDream ?? '从未'} · /dream 立即运行`,
   'memory.autoDreamUnsupported': 'web-shell 暂不支持修改自动整理设置。',
@@ -4307,45 +4371,45 @@ export const ZH: Messages = {
   'memory.autoMemoryUnsupported': 'web-shell 暂不支持修改自动记忆设置。',
   'memory.autoSkill': (v) => `自动技能：${v?.status ?? '未知'}`,
   'memory.autoSkillUnsupported': 'web-shell 暂不支持修改自动技能设置。',
-  'memory.chooseScope': '选择 memory 的保存位置',
-  'memory.closed': 'Memory 面板已关闭。',
-  'memory.contentEmpty': 'Memory 内容为空。',
-  'memory.file': 'Memory 文件',
-  'memory.fileOpen': 'Memory 文件已打开。',
-  'memory.fileTruncated': '无法获取完整的 Memory 文件内容，已禁用编辑。',
-  'memory.files': 'Memory 文件',
+  'memory.chooseScope': '选择记忆的保存位置',
+  'memory.closed': '记忆面板已关闭。',
+  'memory.contentEmpty': '记忆内容为空。',
+  'memory.file': '记忆文件',
+  'memory.fileOpen': '记忆文件已打开。',
+  'memory.fileTruncated': '无法获取完整的记忆文件内容，已禁用编辑。',
+  'memory.files': '记忆文件',
   'memory.footer': 'Enter 确认 · Esc 取消',
   'memory.footer.back': 'Esc 返回',
   'memory.global': '用户级',
-  'memory.global.desc': '保存到全局用户 memory 文件',
+  'memory.global.desc': '保存到全局用户记忆文件',
   'memory.globalReadUnsupported':
-    '全局 memory 位于当前 workspace 之外，当前 daemon 文件读取接口不能打开它的内容。',
-  'memory.loading': '正在加载 memory...',
-  'memory.loadingFile': '正在加载 memory 文件...',
-  'memory.lastDream': '5 hours ago',
-  'memory.menu': 'Memory',
+    '全局记忆位于当前 workspace 之外，当前 daemon 文件读取接口不能打开它的内容。',
+  'memory.loading': '正在加载记忆...',
+  'memory.loadingFile': '正在加载记忆文件...',
+  'memory.lastDream': '5 小时前',
+  'memory.menu': '记忆',
   'memory.never': '从未',
-  'memory.noFiles': '未找到 memory 文件。',
+  'memory.noFiles': '未找到记忆文件。',
   'memory.on': '开',
   'memory.openFolderUnsupported': 'web-shell 暂不支持打开自动记忆文件夹。',
-  'memory.placeholder': (v) => `写入${v?.scope ?? 'memory'}内容...`,
+  'memory.placeholder': (v) => `写入${v?.scope ?? '记忆'}内容...`,
   'memory.project': '工作区级',
   'memory.project.desc': '保存到当前工作区的记忆文件',
   'memory.refresh': '刷新',
-  'memory.refresh.desc': '重新加载 memory 文件信息',
-  'memory.refreshed': 'Memory 已刷新。',
-  'memory.refreshFailed': '无法刷新 Memory，请重试。',
-  'memory.refreshSuperseded': '刷新期间 Memory 已发生变化，请重试。',
-  'memory.save': '保存 Memory',
-  'memory.savedIn': (v) => `Saved in ${v?.path ?? ''}`,
+  'memory.refresh.desc': '重新加载记忆文件信息',
+  'memory.refreshed': '记忆已刷新。',
+  'memory.refreshFailed': '无法刷新记忆，请重试。',
+  'memory.refreshSuperseded': '刷新期间记忆已发生变化，请重试。',
+  'memory.save': '保存记忆',
+  'memory.savedIn': (v) => `已保存于 ${v?.path ?? ''}`,
   'memory.saved': (v) =>
-    `${v?.scope ?? 'Memory'} 已保存：${v?.bytes ?? 0} 字节 -> ${v?.path ?? ''}`,
+    `${v?.scope ?? '记忆'} 已保存：${v?.bytes ?? 0} 字节 -> ${v?.path ?? ''}`,
   'memory.saving': '保存中...',
   'memory.show': '查看',
-  'memory.show.desc': '查看已配置的 memory 文件',
-  'memory.status': 'Workspace 和用户 memory 文件',
+  'memory.show.desc': '查看已配置的记忆文件',
+  'memory.status': 'Workspace 和用户记忆文件',
   'memory.unknown': '未知',
-  'memory.write': '写入 memory 内容',
+  'memory.write': '写入记忆内容',
   'mode.auto': '智能审批',
   'mode.auto.desc':
     '使用分类器评估工具调用，安全操作自动批准，风险操作阻止或请求确认',
@@ -4719,10 +4783,23 @@ export const ZH: Messages = {
   'contextUsage.compressUnavailable':
     '会话连接正常、空闲且有上下文压缩权限时可用。',
   'contextCompression.result': (v) =>
-    `上下文已压缩 ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `上下文已压缩 · ${v?.from ?? ''} → ${v?.to ?? ''} tokens`,
   'contextCompression.instructionsTruncated': (v) =>
     `压缩指令已截断为 ${v?.max ?? ''} 个字符。`,
   'contextCompression.noop': '无需压缩。',
+  'timelineDivider.model': (v) => `模型 · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `模型 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `正在切换模型 · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `正在切换模型 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `思考强度 · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `思考强度 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `正在调整思考强度 · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `正在调整思考强度 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': '重试',
   'contextUsage.loadError': '上下文使用情况加载失败。',
   'contextUsage.previousReading': '刷新失败，当前显示先前读数。',
@@ -5610,6 +5687,8 @@ export const ZH: Messages = {
   'channels.editor.section.access': '访问控制',
   'channels.editor.section.access.description':
     '分别设置谁可以私聊，以及哪些群聊可以使用此频道。',
+  'channels.editor.draftPreview': '草稿预览',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks': '与命名任务冲突',
   'channels.editor.section.advanced': '高级设置',
   'channels.editor.section.advanced.description':
     '连接、路由与会话行为的少改调优项。',
@@ -6061,6 +6140,10 @@ export const ZH: Messages = {
   'channels.editor.validation.invalidGroupEntry': (v) =>
     `该渠道把以下群组条目存成了非对象：${v?.repositories ?? ''}。只要它还在，daemon 就会拒绝每次保存，而表单里没有对应的行。请在 settings.json 里修正或删除该条目，然后重新加载渠道。`,
   'channels.editor.validation.invalidOption': '请移除不在允许列表中的值。',
+  'channels.editor.validation.requiresUserScope':
+    '请选择「按用户隔离」或关闭「命名任务」。',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    '请开启「投递到 PR 绑定会话」或移除操作模板。',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     '需开启「投递到 PR 绑定会话」才能要求活跃监视。',
   'channels.editor.validation.repoFilterRequired':
@@ -6156,6 +6239,7 @@ export const ZH: Messages = {
   ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
   ...DAEMON_CLEANUP_MESSAGES_ZH,
+  ...DAEMON_LOGS_MESSAGES_ZH,
   ...FONT_SCALE_MESSAGES_ZH,
   ...CHAT_NOISE_MODE_MESSAGES_ZH,
   ...WORKSPACE_HOOKS_MESSAGES_ZH,
@@ -6183,6 +6267,7 @@ export const ZH: Messages = {
   ...PORTABLE_SESSION_MESSAGES_ZH,
   ...GOAL_STAGES_MESSAGES_ZH,
   ...TEAM_PANEL_MESSAGES_ZH,
+  ...SWARM_PANEL_MESSAGES_ZH,
   ...EVENT_INBOX_MESSAGES_ZH,
   ...CHANNELS_HUB_MESSAGES_ZH,
   ...WORKSPACE_REMOVAL_MESSAGES_ZH,

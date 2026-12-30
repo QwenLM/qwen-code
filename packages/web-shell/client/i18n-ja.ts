@@ -41,6 +41,7 @@ import { WORKING_FOLD_MESSAGES_JA } from './components/sidebar/working-fold-mess
 import { DAEMON_STATUS_CONTROLS_MESSAGES_JA } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_JA } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_JA } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_JA } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_JA } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_JA } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_JA } from './care-mode/care-mode-messages.js';
@@ -66,6 +67,7 @@ import { CHAT_NOISE_MODE_MESSAGES_JA } from './chat-noise-mode/chat-noise-mode-m
 import { TASK_OBSERVABILITY_MESSAGES_JA } from './components/tasks/task-observability-messages.js';
 import { GOAL_STAGES_MESSAGES_JA } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_JA } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_JA } from './components/swarm/swarm-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_JA } from './components/new-session-policy-messages.js';
 import { EVENT_INBOX_MESSAGES_JA } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_JA } from './components/channels/channels-hub-messages.js';
@@ -808,7 +810,6 @@ ${v.url}`
   'gitWorktrees.unavailable': 'このワークスペースではGitを利用できません',
   'gitWorktrees.empty': 'ワークツリーなし',
   'gitWorktrees.noMatches': '一致するワークツリーがありません',
-  'gitWorktrees.filter': 'パスまたはブランチでフィルター',
   'gitWorktrees.newSession': '新しいワークツリーセッション…',
   'gitWorktrees.main': 'メイン',
   'gitWorktrees.current': 'このワークスペース',
@@ -1331,6 +1332,8 @@ ${v.url}`
     '自動モードで操作の分類に連続して失敗しました。この操作を手動で確認してください。',
   'approval.autoMode.classifier_unavailable': (vars) =>
     `自動モードでこの操作を分類できませんでした${vars?.['detail'] ?? ''}。手動で確認してください。分類器を使わずに続行する場合は、デフォルトモードへの切り替えをお勧めします。`,
+  'approval.autoMode.plan_classifier_unavailable': (vars) =>
+    `自動モードでこの操作を分類できませんでした${vars?.['detail'] ?? ''}。手動で確認してください。`,
   'approval.option.allowOnce': 'はい、1 回のみ許可',
   'approval.option.approvalScopes': '承認オプション',
   'approval.option.allowOnceAndSwitchToDefault':
@@ -1703,7 +1706,7 @@ ${v.url}`
 
 メインセッションは、上記の質問に私が答えるのを待っています。答える前に詳細を理解したいです。まず関連するコードとコンテキストを読んでください。すべての主張は検証した事実に基づき、未検証のものは明示してください。
 
-説明は、単一ファイルで完結する HTML（インライン CSS、外部リソースなし）として書いてください。言語要件: ページ全体を英語で書くこと — すべての見出し、本文の文、リスト項目、ラベルは英語でなければなりません。他の言語を混在させないでください。ASD-STE100 管理言語の文規則に従ってください: 1 文に 1 つの概念、能動態、短い文（最大約 20 語）、1 つの概念に 1 つの用語、条件を動作の前に置く、3 つ以上の項目はリストにする、比喩や感嘆表現は使わない。コード、コマンド、パス、設定キーは原文のまま保持してください。各質問の背景、すべての選択肢の意味、違い、影響とリスク、理由付きの推奨事項を網羅してください。私の代わりに質問に答えたり、メインセッションを変更したりしないでください。ファイルを .qwen/tmp/ 配下（例: .qwen/tmp/ask-details.html）に保存し、そのパスと 1 文の要約を返信してください。`,
+説明は、単一ファイルで完結する HTML（インライン CSS、外部リソースなし）として書いてください。言語要件: ページ全体を英語で書くこと — すべての見出し、本文の文、リスト項目、ラベルは英語でなければなりません。他の言語を混在させないでください。ASD-STE100 管理言語の文規則に従ってください: 1 文に 1 つの概念、能動態、短い文（最大約 20 語）、1 つの概念に 1 つの用語、条件を動作の前に置く、3 つ以上の項目はリストにする、比喩や感嘆表現は使わない。コード、コマンド、パス、設定キーは原文のまま保持してください。各質問の背景、すべての選択肢の意味、違い、影響とリスク、理由付きの推奨事項を網羅してください。私の代わりに質問に答えたり、メインセッションを変更したりしないでください。ファイルを .qwen/tmp/ 配下（例: .qwen/tmp/ask-details.html）に保存してください。.qwen/tmp/ 配下のファイルは自動的にセッション成果物として登録されないため、保存後に record_artifact ツールを呼び出してください（title は短い見出し、kind は html、workspacePath は保存したファイル）。そうするとページが turn-output カードとして Preview 操作付きで表示されます。最後にファイルパスと 1 文の要約を返信してください。`,
   'askUser.multiHint': '複数選択',
   'askUser.recommended': '推奨',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} 件の質問`,
@@ -3842,11 +3845,11 @@ ${v.url}`
   'localCommand.prsUnsupported':
     'このデーモンはプルリクエストの一覧表示に対応していません。',
   'prCommand.usage':
-    '使い方: /pr [number | url | ~number | unbind <number | url>]',
+    '使い方: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': 'このセッションに紐付けられた PR はありません。',
   'prCommand.boundList': (v) => `紐付け済み PR: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'PR の参照が不正です。使用法: /pr [number | url | ~number | unbind <number | url>]',
+    'PR の参照が不正です。使用法: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `PR を解決できませんでした: PR #${v?.number ?? ''} gh 経由。代わりに完全な PR URL を指定してください。`,
   'prCommand.ghUnavailable':
@@ -4585,6 +4588,10 @@ ${v.url}`
   'plan.toggle.off': (v) =>
     `計画中。実行するには ${v?.mode} 承認後。クリックしてプランニングを終了します。`,
   'toolName.exit_plan_mode': '計画の実行を確認',
+  'plan.result.started': (v) =>
+    `[サブセッション ${v?.id}](${v?.href}) で実行を開始しました。このセッションはプランモードのままです。`,
+  'plan.result.unconfirmed': (v) =>
+    `サブセッションの開始を確認できませんでした（${v?.reason}）。このセッションはプランモードのままです。再度承認を求める前に、実行中のサブセッションがないか確認してください。`,
   'approval.option.executePlan': (v) => `承認して実行 · ${v?.mode}`,
   'approval.option.executeHere': (v) => `このセッションで実行 · ${v?.mode}`,
   'approval.option.executeHereShort': 'このセッションで実行',
@@ -4956,10 +4963,23 @@ ${v.url}`
   'contextUsage.compressUnavailable':
     'コンテキスト圧縮の権限を持つ、接続済みでアイドル状態のセッションが必要です。',
   'contextCompression.result': (v) =>
-    `コンテキストを圧縮しました ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `コンテキストを圧縮しました · ${v?.from ?? ''} → ${v?.to ?? ''} トークン`,
   'contextCompression.instructionsTruncated': (v) =>
     `圧縮の指示が次の長さに切り詰められました ${v?.max ?? ''} 文字。`,
   'contextCompression.noop': '圧縮は不要です。',
+  'timelineDivider.model': (v) => `モデル · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `モデル · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `モデルを切り替え中 · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `モデルを切り替え中 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `思考強度 · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `思考強度 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `思考強度を変更中 · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `思考強度を変更中 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': '再試行',
   'contextUsage.loadError': 'コンテキスト使用量の読み込みに失敗しました。',
   'contextUsage.previousReading':
@@ -5917,6 +5937,9 @@ ${v?.facts ?? ''}`,
   'channels.editor.section.access': 'アクセス制御',
   'channels.editor.section.access.description':
     'ダイレクトメッセージとグループのアクセスを個別に設定します。',
+  'channels.editor.draftPreview': '下書きのプレビュー',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks':
+    '名前付きタスクと競合',
   'channels.editor.section.advanced': '詳細設定',
   'channels.editor.section.advanced.description':
     '接続、ルーティング、セッション動作に関する、変更頻度の低い調整設定です。',
@@ -6399,6 +6422,10 @@ ${v?.facts ?? ''}`,
     `このチャンネルには、オブジェクトではないグループエントリが保存されています: ${v?.repositories ?? ''}. そのエントリがある間、デーモンはすべての保存を拒否し、フォームには対応する行がありません。settings.json のそのエントリを修正または削除してから、チャンネルを再読み込みしてください。`,
   'channels.editor.validation.invalidOption':
     '許可リストにない値を削除します。',
+  'channels.editor.validation.requiresUserScope':
+    '会話の分離で「ユーザー別」を選ぶか、「名前付きタスク」を無効にしてください。',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    '「PR に紐づくセッションへ配信」を有効にするか、アクションテンプレートを削除してください。',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'アクティブなウォッチを必須にするには、"PR に紐づくセッションに配信" を有効にしてください。',
   'channels.editor.validation.repoFilterRequired':
@@ -6496,6 +6523,7 @@ ${v?.facts ?? ''}`,
   ...OAUTH_SESSION_MESSAGES_JA,
   ...DAEMON_STATUS_MESSAGES_JA,
   ...DAEMON_CLEANUP_MESSAGES_JA,
+  ...DAEMON_LOGS_MESSAGES_JA,
   ...FONT_SCALE_MESSAGES_JA,
   ...WORKSPACE_HOOKS_MESSAGES_JA,
   ...CARE_MODE_MESSAGES_JA,
@@ -6520,6 +6548,7 @@ ${v?.facts ?? ''}`,
   ...TASK_OBSERVABILITY_MESSAGES_JA,
   ...GOAL_STAGES_MESSAGES_JA,
   ...TEAM_PANEL_MESSAGES_JA,
+  ...SWARM_PANEL_MESSAGES_JA,
   ...NEW_SESSION_POLICY_MESSAGES_JA,
   ...EVENT_INBOX_MESSAGES_JA,
   ...CHANNELS_HUB_MESSAGES_JA,

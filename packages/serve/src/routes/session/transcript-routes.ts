@@ -1068,9 +1068,20 @@ export function registerSessionTranscriptRoutes(
       sendTranscriptRoutePayload(res, payload);
     } catch (err) {
       if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
+      const anchorMode =
+        cursor !== undefined
+          ? 'cursor'
+          : atRecordId !== undefined
+            ? 'at_record_id'
+            : beforeRecordId !== undefined
+              ? 'before_record_id'
+              : 'none';
       sendBridgeError(res, err, {
         route,
         sessionId,
+        anchorMode,
+        ...(direction ? { direction } : {}),
+        hasSnapshot: snapshot !== undefined,
       });
     }
   };
@@ -1291,7 +1302,12 @@ export function registerSessionTranscriptRoutes(
       sendTranscriptRoutePayload(res, payload);
     } catch (err) {
       if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
-      sendBridgeError(res, err, { route, sessionId });
+      sendBridgeError(res, err, {
+        route,
+        sessionId,
+        hasSnapshot: snapshot !== undefined,
+        ...(start !== undefined ? { start } : {}),
+      });
     }
   };
 

@@ -1586,6 +1586,27 @@ describe('ContentGenerationPipeline', () => {
       );
     });
 
+    it('does not retry with thinking on when "off" is required', async () => {
+      const model = 'qwen3.8-max-preview';
+      pipelineWith({
+        baseUrl: TOKEN_PLAN_URL,
+        model,
+        reasoning: false,
+        thinkingOffRequired: true,
+      });
+      const error = requiredThinkingError();
+      createMock().mockRejectedValue(error);
+      for (let i = 1; i <= 2; i++) {
+        await expect(
+          pipeline.execute(userRequest(model), 'prompt'),
+        ).rejects.toBe(error);
+        expect(createMock()).toHaveBeenCalledTimes(i);
+        expect(createMock().mock.lastCall![0]).toMatchObject({
+          reasoning_effort: 'none',
+        });
+      }
+    });
+
     it('recovers on the pinned model and preserves a later explicit disable', async () => {
       const model = 'qwen3.8-max-preview';
       pipelineWith({ baseUrl: TOKEN_PLAN_URL, model });

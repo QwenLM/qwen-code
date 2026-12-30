@@ -152,6 +152,12 @@ describe('downstream release pool', () => {
   });
 
   it('keeps incompatible native builds, Maven/Python/GPG release lanes, and npm provenance publishers hosted', () => {
+    expect(workflow('desktop-release').jobs.build_runtime['runs-on']).toBe(
+      '${{ matrix.os }}',
+    );
+    expect(workflow('desktop-release').jobs.build_dry_run['runs-on']).toBe(
+      '${{ matrix.os }}',
+    );
     expect(workflow('desktop-release').jobs.build['runs-on']).toBe(
       '${{ matrix.os }}',
     );

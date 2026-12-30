@@ -26,6 +26,7 @@ import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript.js';
 import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-messages.js';
 import { PR_DISCUSSION_MESSAGES_AR } from './components/pr/pr-discussion-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_AR } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_AR } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_AR } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_AR } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { CARE_MODE_MESSAGES_AR } from './care-mode/care-mode-messages.js';
@@ -58,6 +59,7 @@ import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messag
 import { TASK_OBSERVABILITY_MESSAGES_AR } from './components/tasks/task-observability-messages.js';
 import { GOAL_STAGES_MESSAGES_AR } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_AR } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_AR } from './components/swarm/swarm-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_AR } from './components/new-session-policy-messages.js';
 
 export const AR: Messages = {
@@ -110,6 +112,7 @@ export const AR: Messages = {
   ...DAEMON_STATUS_MESSAGES_AR,
   ...PR_DISCUSSION_MESSAGES_AR,
   ...DAEMON_CLEANUP_MESSAGES_AR,
+  ...DAEMON_LOGS_MESSAGES_AR,
   ...SPREADSHEET_MESSAGES_AR,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_AR,
   ...OVERVIEW_MESSAGES_AR,
@@ -144,6 +147,7 @@ export const AR: Messages = {
   ...TASK_OBSERVABILITY_MESSAGES_AR,
   ...GOAL_STAGES_MESSAGES_AR,
   ...TEAM_PANEL_MESSAGES_AR,
+  ...SWARM_PANEL_MESSAGES_AR,
   ...NEW_SESSION_POLICY_MESSAGES_AR,
   'user.sentFrom': (v) => `من ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `إلى ${v?.workspace ?? ''} · ${v?.session ?? ''}`,

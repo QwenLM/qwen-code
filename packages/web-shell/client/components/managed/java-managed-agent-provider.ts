@@ -57,6 +57,8 @@ export interface JavaManagedAgentProviderOptions
   enableWorkspaceBinding?: boolean;
   /** Opt in only when the server and workers support Managed Git reads. */
   enableWorkspaceGit?: boolean;
+  /** Standalone read discovery; takes precedence over enableWorkspaceGit without exposing credentials. */
+  discoverWorkspaceGit?: boolean;
   /** Set to false when targeting a server that does not mount session-turn-timings/query. Defaults to true. */
   enableTurnTimings?: boolean;
   /**
@@ -1595,6 +1597,10 @@ export function createJavaManagedAgentProvider(
                 ...(page.capabilities?.githubPrCiPreview === 1
                   ? { githubPrCiPreview: true }
                   : {}),
+                ...(page.capabilities?.githubPrCiPreview === 1 &&
+                page.capabilities?.githubPrPreviewCache === 1
+                  ? { githubPrPreviewCache: true }
+                  : {}),
                 artifactLibrary:
                   page.capabilities?.workspaceArtifactLibrary === true,
               };
@@ -1670,18 +1676,30 @@ export function createJavaManagedAgentProvider(
           },
         }
       : {}),
-    ...(options.enableWorkspaceGit === true
+    ...(options.discoverWorkspaceGit === true
       ? {
-          workspaceGit: {
-            readWorkspaceGit: client.readWorkspaceGit.bind(client),
+          gitDiscovery: {
+            capabilities: client.workspaceGitCapabilities.bind(client),
+            previewWorkspaceGit: client.previewWorkspaceGit.bind(client),
+            mutateWorkspaceGit: client.mutateWorkspaceGit.bind(client),
             inspectWorkspaceGit: client.inspectWorkspaceGit.bind(client),
-            getWorkspaceGitHubCredentialStatus:
-              client.getWorkspaceGitHubCredentialStatus.bind(client),
-            setWorkspaceGitHubCredential:
-              client.setWorkspaceGitHubCredential.bind(client),
+            readWorkspaceGit: client.readWorkspaceGit.bind(client),
           },
         }
-      : {}),
+      : options.enableWorkspaceGit === true
+        ? {
+            workspaceGit: {
+              previewWorkspaceGit: client.previewWorkspaceGit.bind(client),
+              mutateWorkspaceGit: client.mutateWorkspaceGit.bind(client),
+              readWorkspaceGit: client.readWorkspaceGit.bind(client),
+              inspectWorkspaceGit: client.inspectWorkspaceGit.bind(client),
+              getWorkspaceGitHubCredentialStatus:
+                client.getWorkspaceGitHubCredentialStatus.bind(client),
+              setWorkspaceGitHubCredential:
+                client.setWorkspaceGitHubCredential.bind(client),
+            },
+          }
+        : {}),
     githubPrs: {
       preview: {
         list: (request, signal) => client.previewPrs(request, signal),
@@ -1943,9 +1961,13 @@ export function createJavaManagedAgentProvider(
       }
     },
     async getSession(sessionId, request) {
-      return toSessionSummary(
-        await client.getSession(sessionId, request.signal),
-      );
+      const session = await client.getSession(sessionId, request.signal);
+      const summary = toSessionSummary(session);
+      const workerEnvironment = session.environment?.workerEnvironment;
+      if (workerEnvironment) {
+        summary.workerEnvironment = workerEnvironment;
+      }
+      return summary;
     },
     async getTranscript(sessionId, request) {
       const transcript = await client.getTranscript(

@@ -168,6 +168,21 @@ export function isPromptLedgerTerminalRecord(
   return 'terminal' in record;
 }
 
+/** The restricted worker confirmed that no transcript turn was started. */
+export function isUndeliveredInboxPrompt(
+  entry: PromptLedgerTerminalRecord,
+): entry is PromptLedgerTerminalRecord & {
+  terminal: 'error' | 'cancelled';
+  code: 'inbox_not_delivered';
+  turnId?: undefined;
+} {
+  return (
+    (entry.terminal === 'error' || entry.terminal === 'cancelled') &&
+    entry.code === 'inbox_not_delivered' &&
+    entry.turnId === undefined
+  );
+}
+
 /** Append one record as a JSON line. Synchronous by design: the
  * daemon-shutdown flush must land before process exit. Throws on I/O
  * failure; callers own the best-effort policy. */

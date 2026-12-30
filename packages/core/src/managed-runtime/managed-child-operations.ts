@@ -18,6 +18,10 @@ import {
   type DefinitionPin,
 } from './managed-extension-record.js';
 import {
+  parseManagedTurnSettings,
+  type ManagedTurnSettings,
+} from './managed-turn-settings.js';
+import {
   parseManagedExtensionPin,
   type ManagedExtensionPin,
 } from './managed-extension-package.js';
@@ -301,12 +305,19 @@ export function parsePublicChildExtensionAgent(
   });
 }
 
-export interface ChildLaunchEnvelope {
+/** The settings of the Turn that launched the child ride the envelope. */
+export interface ChildLaunchEnvelope extends ManagedTurnSettings {
   readonly description: string;
   readonly prompt: string;
   readonly definition: DefinitionPin;
   readonly publicLaunch?: PublicChildLaunchSnapshot;
 }
+
+/** The keys {@link parseManagedTurnSettings} reads. */
+const TURN_SETTINGS_KEYS: readonly string[] = [
+  'shellEnvironment',
+  'hostInstructionsRef',
+];
 
 function parsePublicChildLaunch(value: unknown): PublicChildLaunchSnapshot {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -362,7 +373,7 @@ function parsePublicChildLaunch(value: unknown): PublicChildLaunchSnapshot {
  * by construction — one computation site feeds both — and the script bytes
  * it digests are the bytes the child executes.
  */
-export interface WorkflowLaunchEnvelope {
+export interface WorkflowLaunchEnvelope extends ManagedTurnSettings {
   readonly definition: DefinitionPin;
   /** The deterministic JS body the ordinary path's inline mode runs. */
   readonly script: string;
@@ -396,6 +407,8 @@ export function encodeChildLaunchEnvelope(
         : {
             publicLaunch: parsePublicChildLaunch(envelope.publicLaunch),
           }),
+      shellEnvironment: envelope.shellEnvironment,
+      hostInstructionsRef: envelope.hostInstructionsRef,
     }),
     'utf8',
   );
@@ -425,11 +438,12 @@ export function decodeChildLaunchEnvelope(bytes: Buffer): ChildLaunchEnvelope {
     );
   }
   const record = value as Record<string, unknown>;
-  const keys = Object.keys(record).sort();
-  if (
-    keys.join(',') !== 'definition,description,prompt' &&
-    keys.join(',') !== 'definition,description,prompt,publicLaunch'
-  ) {
+  const keys = Object.keys(record)
+    .filter(
+      (key) => key !== 'publicLaunch' && !TURN_SETTINGS_KEYS.includes(key),
+    )
+    .sort();
+  if (keys.join(',') !== 'definition,description,prompt') {
     throw new ManagedSessionRecordError(
       'Child launch envelope must have exactly description, prompt and definition.',
     );
@@ -466,6 +480,7 @@ export function decodeChildLaunchEnvelope(bytes: Buffer): ChildLaunchEnvelope {
       : {
           publicLaunch: parsePublicChildLaunch(record['publicLaunch']),
         }),
+    ...parseManagedTurnSettings(record),
   });
 }
 
@@ -483,6 +498,8 @@ export function encodeWorkflowLaunchEnvelope(
         definition: envelope.definition,
         script: envelope.script,
         args: envelope.args ?? null,
+        shellEnvironment: envelope.shellEnvironment,
+        hostInstructionsRef: envelope.hostInstructionsRef,
       },
       // JSON.stringify silently DROPS function- and symbol-valued members
       // and rewrites a non-finite number as null instead of throwing;
@@ -545,7 +562,9 @@ export function decodeWorkflowLaunchEnvelope(
     );
   }
   const record = value as Record<string, unknown>;
-  const keys = Object.keys(record).sort();
+  const keys = Object.keys(record)
+    .filter((key) => !TURN_SETTINGS_KEYS.includes(key))
+    .sort();
   if (keys.join(',') !== 'args,definition,script') {
     throw new ManagedSessionRecordError(
       'Workflow launch envelope must have exactly definition, script and args.',
@@ -566,6 +585,7 @@ export function decodeWorkflowLaunchEnvelope(
     definition,
     script: record['script'],
     args: record['args'] as unknown,
+    ...parseManagedTurnSettings(record),
   });
 }
 

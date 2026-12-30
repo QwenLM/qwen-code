@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -17,6 +18,7 @@ import {
 } from './daemon.js';
 import {
   callTool,
+  reply,
   startFakeModel,
   type FakeModel,
   type Step,
@@ -36,9 +38,24 @@ interface CaseContext {
   /** The workspace the child runs in. */
   project: string;
   runtimeDir: string;
+  /** The temp directory of the child. */
+  tmp: string;
   child: ChildUnderTest;
+  /** Starts the child again, for this case and those that follow it. */
+  restart(): Promise<Daemon>;
   /** A model answer that does this with the child's own tool. */
   act<A extends keyof Actions>(action: A, input: Actions[A]): Step;
+  /** Has the model take these steps in a turn of its own, and then end it. */
+  take(
+    sessionId: string,
+    steps: Step | Step[],
+    /** The prompt, without the marker of the steps. */
+    text?: string,
+  ): Promise<{
+    promptId: string;
+    /** What the model was sent last, the results of its tools included. */
+    told: string;
+  }>;
 }
 
 type Case = (context: CaseContext) => Promise<void>;
@@ -53,21 +70,25 @@ let model: FakeModel | undefined;
 let videos: FakeVideoService | undefined;
 let daemon: Daemon | undefined;
 
-beforeAll(async () => {
-  sandbox = await createSandbox();
-  model = await startFakeModel();
-  videos = await startFakeVideoService(sandbox.home);
+async function start(): Promise<void> {
   daemon = await startDaemon(
     child,
-    sandbox,
+    sandbox!,
     {
-      modelBaseUrl: model.baseUrl,
-      videoBaseUrl: videos.baseUrl,
-      videoCaFile: videos.caFile,
+      modelBaseUrl: model!.baseUrl,
+      videoBaseUrl: videos!.baseUrl,
+      videoCaFile: videos!.caFile,
     },
     startup.signal,
   );
   await daemon.handshake;
+}
+
+beforeAll(async () => {
+  sandbox = await createSandbox();
+  model = await startFakeModel();
+  videos = await startFakeVideoService(sandbox.home);
+  await start();
 });
 beforeEach(async () => {
   await daemon?.reset();
@@ -95,10 +116,23 @@ const run = (body: Case) =>
   body({
     daemon: daemon!,
     model: model!,
+    async take(sessionId, steps, text = 'Do it') {
+      const promptId = randomUUID();
+      const marker = model!.script(...[steps].flat(), reply('done'));
+      await daemon!.prompt(sessionId, `${text} ${marker}`, promptId);
+      const told = JSON.stringify(model!.requests(marker).at(-1)?.messages);
+      return { promptId, told };
+    },
     home: sandbox!.home,
     project: sandbox!.project,
     runtimeDir: sandbox!.runtimeDir,
+    tmp: sandbox!.tmp,
     child,
+    async restart() {
+      await daemon!.stop();
+      await start();
+      return daemon!;
+    },
     act(action, input) {
       const call = child.toolCalls[action];
       if (!call) throw new NoToolError(`${child.name} has no tool: ${action}`);
@@ -176,7 +210,7 @@ export const conformance = {
 // One name can be both a request and a notification.
 const isNeverSent =
   (kind: MessageKind, method: MethodName) => (failure: unknown) =>
-    failure instanceof NoToolError ||
+    (failure instanceof NoToolError && !daemon!.hasReceived(kind, method)) ||
     (failure instanceof NotReceivedError &&
       failure.kind === kind &&
       failure.method === method &&

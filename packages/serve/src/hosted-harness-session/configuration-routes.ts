@@ -32,7 +32,6 @@ import {
 import { HOSTED_UUID } from '../hosted-file-history.js';
 import type { HostedHarnessContract } from '../hosted-harness-contract.js';
 import {
-  hostedConfigScopedOwnerId,
   HostedHookInputConflictError,
   hostedHookOccurrenceId,
   HostedHookRecoveryRequiredError,
@@ -223,6 +222,40 @@ export function createHostedExtensionsManager(
       ...brokerOptions,
       lifecycleAuthority: () => session.lifecycle,
     };
+    const openMcp = (
+      bundle: ManagedExtensionEffectiveBundle,
+      ownerId: string,
+    ) => {
+      const broker =
+        session.hooks?.broker ??
+        new HostedWorkspaceBroker(
+          options,
+          session.managed.authority.sessionHeader.sessionKey,
+          ownerId,
+        );
+      session.mcp = new HostedMcpSession(
+        options,
+        session.managed,
+        bundle.mcpServers,
+        undefined,
+        broker,
+        true,
+      );
+      if (session.hooks?.broker === broker) session.hooks.delegateBrokerToMcp();
+    };
+    const openHooks = (pin: ManagedHookCatalogPin, ownerId: string) => {
+      session.hooks = new HostedHookSession(
+        options,
+        session.managed,
+        pin,
+        session.mcp?.broker,
+        () => session.lifecycleProtocolVersion === 2,
+        ownerId,
+        !!(
+          session.externalPackageChildren && session.publicChildExtensionAgent
+        ),
+      );
+    };
     const manager = new HostedExtensionSession(
       session.managed,
       options,
@@ -258,7 +291,13 @@ export function createHostedExtensionsManager(
               'Extension agents require the public child Session profile.',
             );
         },
-        drain: async (bundle, forceMcpServerId) => {
+        drain: async (bundle, forceMcpServerId, runtimeTerminated) => {
+          if (runtimeTerminated) {
+            await session.mcp?.forgetRuntime();
+            session.hooks = undefined;
+            session.mcp = undefined;
+            return;
+          }
           if (
             session.hooks &&
             !isDeepStrictEqual(session.hooks.selectedPin, bundle.hookCatalog)
@@ -276,19 +315,9 @@ export function createHostedExtensionsManager(
             session.mcp = undefined;
           }
         },
-        enable: async (bundle, packages, operationId) => {
-          const ownerId = hostedConfigScopedOwnerId(
-            session.managed.authority.sessionHeader.sessionKey,
-            bundle.configRevision,
-          );
+        enable: async (bundle, packages, operationId, hookCatalogSnapshot) => {
+          const ownerId = manager.ownerId(bundle.configRevision);
           if (bundle.mcpServers.length && !session.mcp) {
-            const broker =
-              session.hooks?.broker ??
-              new HostedWorkspaceBroker(
-                options,
-                session.managed.authority.sessionHeader.sessionKey,
-                ownerId,
-              );
             // A non-terminal discard can leave drained rows under a superseded
             // owner; release them before constructing so a live off->on->off->on
             // toggle does not accumulate owners.size>1 (R15-3, the live-path
@@ -298,16 +327,7 @@ export function createHostedExtensionsManager(
               session.managed,
               ownerId,
             );
-            session.mcp = new HostedMcpSession(
-              options,
-              session.managed,
-              bundle.mcpServers,
-              undefined,
-              broker,
-              true,
-            );
-            if (session.hooks?.broker === broker)
-              session.hooks.delegateBrokerToMcp();
+            openMcp(bundle, ownerId);
           }
           const extensionBroker =
             session.mcp?.broker ??
@@ -330,20 +350,8 @@ export function createHostedExtensionsManager(
             await session.hooks.close();
             session.hooks = undefined;
           }
-          if (bundle.hookCatalog && !session.hooks) {
-            session.hooks = new HostedHookSession(
-              options,
-              session.managed,
-              bundle.hookCatalog,
-              session.mcp?.broker,
-              () => session.lifecycleProtocolVersion === 2,
-              ownerId,
-              !!(
-                session.externalPackageChildren &&
-                session.publicChildExtensionAgent
-              ),
-            );
-          }
+          if (bundle.hookCatalog && !session.hooks)
+            openHooks(bundle.hookCatalog, ownerId);
           if (
             bundle.hookCatalog &&
             session.hooks &&
@@ -361,6 +369,8 @@ export function createHostedExtensionsManager(
               session.managed.authority.extensionRecordsInDomain(
                 'hook_registration',
               ).length,
+              undefined,
+              hookCatalogSnapshot,
             );
           await session.mcp?.enableExtensionConfiguration(
             bundle.mcpServers,
@@ -368,6 +378,16 @@ export function createHostedExtensionsManager(
           );
           await session.hooks?.ensureReady();
           selectExtensionCatalog(session, bundle, packages);
+        },
+        restarted: () => session.hooks?.workerRestarted(),
+        move: async (bundle, commit) => {
+          await session.mcp?.forgetRuntime();
+          await commit();
+          const ownerId = manager.ownerId(bundle.configRevision);
+          session.hooks = undefined;
+          session.mcp = undefined;
+          if (bundle.mcpServers.length) openMcp(bundle, ownerId);
+          if (bundle.hookCatalog) openHooks(bundle.hookCatalog, ownerId);
         },
       },
     );

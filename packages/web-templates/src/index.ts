@@ -12,3 +12,23 @@ export {
   EXPORT_TRANSCRIPT_RENDERER_LIMITS,
   EXPORT_TRANSCRIPT_RENDERER_VERSION,
 } from './generated/exportTranscriptDocumentTemplate.js';
+
+export {
+  assertReportDocument,
+  REPORT_LIMITS,
+  REPORT_RENDERER_VERSION,
+  REPORT_SCHEMA_VERSION,
+  ReportValidationError,
+} from './report-schema.js';
+export type {
+  ReportBlock,
+  ReportChartBlock,
+  ReportDocumentV1,
+  ReportScope,
+  ReportTableBlock,
+  ReportTableCell,
+  ReportTableColumn,
+  ReportTextBlock,
+  ReportValidationCode,
+} from './report-schema.js';
+export { renderReportHtml } from './report-renderer.js';

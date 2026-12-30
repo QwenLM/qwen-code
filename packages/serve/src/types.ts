@@ -57,6 +57,7 @@ export interface ServeArgs {
   hostname: string;
   profile: 'default' | 'hosted-harness';
   managed: boolean;
+  team?: boolean;
   'managed-only'?: boolean;
   'managed-data-dir'?: string;
   'managed-approval-mode'?: string;
@@ -674,7 +675,7 @@ export interface CapabilitiesEnvelope {
   /** Single-session DELETE accepts `requireIdle=true` and refuses busy sessions. */
   sessionCloseRequireIdle?: true;
   mode: ServeMode;
-  features: string[] | Record<string, boolean>;
+  features: string[];
   /**
    * Configured model services advertised over HTTP. **Stage 1 always
    * returns `[]`** — the agent uses its single default service and

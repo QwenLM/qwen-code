@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { SendMessageType } from '../core/client.js';
+import { SendMessageType } from '../core/send-message-type.js';
 import type { AgentLoopResult } from '../core/agent-loop.js';
 import type { LoopEventBus } from './bus.js';
 import type { AnyBusEvent } from './events.js';

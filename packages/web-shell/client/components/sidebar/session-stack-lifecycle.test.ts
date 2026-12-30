@@ -193,6 +193,21 @@ describe('deriveStackLifecycle', () => {
     expect(deriveStackLifecycle(sessions, target)?.state).toBe('up-to-date');
   });
 
+  it('checks branch freshness for an upstream with no recorded state', () => {
+    const { sessions, upstream, target } = stack();
+    const binding = { ...upstream.prs![0]! };
+    delete binding.state;
+    upstream.prs = [binding];
+    expect(deriveStackLifecycle(sessions, target)?.state).toBe('up-to-date');
+
+    target.worktree = { ...target.worktree!, baseCommit: OTHER_SHA };
+    const lifecycle = deriveStackLifecycle(sessions, target)!;
+    expect(lifecycle.state).toBe('upstream-updated-stale');
+    expect(buildStackSyncFollowUpPrompt(lifecycle, target)).toContain(
+      `git merge-base --is-ancestor ${UPSTREAM_SHA} HEAD`,
+    );
+  });
+
   it('treats an abbreviated base commit as the same commit', () => {
     const { sessions, target } = stack({
       worktree: {
@@ -481,7 +496,7 @@ describe('buildStackSyncFollowUpPrompt', () => {
     expect(prompt).toContain(UPSTREAM_SHA);
   });
 
-  it('builds a stale prompt that rebases onto the upstream branch', () => {
+  it('builds a stale prompt that verifies the fetched tip before rebasing', () => {
     const { sessions, target } = stack({
       worktree: {
         slug: 'down',
@@ -493,7 +508,8 @@ describe('buildStackSyncFollowUpPrompt', () => {
     });
     const lifecycle = deriveStackLifecycle(sessions, target)!;
     const prompt = buildStackSyncFollowUpPrompt(lifecycle, target)!;
-    expect(prompt).toContain(`origin/feat/up`);
+    expect(prompt).toContain('git fetch origin refs/heads/feat/up');
+    expect(prompt).toContain('FETCH_HEAD');
     expect(prompt).toContain(UPSTREAM_SHA);
     expect(prompt).toContain(OTHER_SHA);
     expect(prompt).not.toContain('retarget');
@@ -576,7 +592,7 @@ describe('buildStackSyncFollowUpPrompt', () => {
     expect(prompt).not.toContain('$(');
     expect(prompt).not.toContain('curl');
     expect(prompt).toContain(
-      `Rebase this branch so it includes upstream commit ${UPSTREAM_SHA}.`,
+      `Only on exit 1, rebase this branch to include ${UPSTREAM_SHA}.`,
     );
   });
 
@@ -615,7 +631,8 @@ describe('buildStackSyncFollowUpPrompt', () => {
     target.prs = [pr(12, { baseRefName: 'release/v1.2+hotfix' })];
     const lifecycle = deriveStackLifecycle(sessions, target)!;
     const prompt = buildStackSyncFollowUpPrompt(lifecycle, target)!;
-    expect(prompt).toContain('origin/release/v1.2+hotfix');
+    expect(prompt).toContain('git fetch origin refs/heads/release/v1.2+hotfix');
+    expect(prompt).toContain('FETCH_HEAD');
   });
 
   it('is deterministic across calls', () => {
@@ -904,6 +921,38 @@ describe('stack derivations agree on the same binding', () => {
     target.prs = target.prs!.map((entry) => ({
       ...entry,
       url: `${entry.url}/files`,
+    }));
+
+    expect(deriveSessionStacks(sessions).get('down')?.stackChain).toEqual([
+      'up',
+      'down',
+    ]);
+    expect(collectStackDownstream(sessions, upstream)).toHaveLength(1);
+  });
+
+  it('accepts an uppercase PULL PR URL in both derivations', () => {
+    const { upstream, target, sessions } = twoBindingStack();
+    upstream.prs = upstream.prs!.map((entry) => ({
+      ...entry,
+      url: entry.url.replace('/pull/', '/PULL/'),
+    }));
+    target.prs = target.prs!.map((entry) => ({
+      ...entry,
+      url: entry.url.replace('/pull/', '/PULL/'),
+    }));
+
+    expect(deriveSessionStacks(sessions).get('down')?.stackChain).toEqual([
+      'up',
+      'down',
+    ]);
+    expect(collectStackDownstream(sessions, upstream)).toHaveLength(1);
+  });
+
+  it('matches PR URLs across http and https in both derivations', () => {
+    const { upstream, sessions } = twoBindingStack();
+    upstream.prs = upstream.prs!.map((entry) => ({
+      ...entry,
+      url: entry.url.replace(/^https:/, 'http:'),
     }));
 
     expect(deriveSessionStacks(sessions).get('down')?.stackChain).toEqual([
