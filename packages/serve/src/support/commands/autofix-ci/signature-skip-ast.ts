@@ -66,6 +66,7 @@ interface DescriptorTruth {
 class SkipDetector {
   private scopes: Array<Map<string, Binding>> = [new Map()];
   private lines = new Set<number>();
+  private thisContextStack: boolean[] = [false];
 
   constructor(private readonly addedLines?: Set<number>) {}
 
@@ -75,14 +76,22 @@ class SkipDetector {
     else if (/\.[cm]?ts$/.test(file)) plugins.push('typescript');
     else plugins.push('jsx');
     plugins.push('decorators-legacy');
-    const ast = parse(source, {
-      sourceType: 'unambiguous',
-      plugins,
-      allowReturnOutsideFunction: true,
-      allowAwaitOutsideFunction: true,
-      allowSuperOutsideMethod: true,
-      allowUndeclaredExports: true,
-    });
+    const parseWith = (parserPlugins: ParserPlugin[]) =>
+      parse(source, {
+        sourceType: 'unambiguous',
+        plugins: parserPlugins,
+        allowReturnOutsideFunction: true,
+        allowAwaitOutsideFunction: true,
+        allowSuperOutsideMethod: true,
+        allowUndeclaredExports: true,
+      });
+    let ast: ReturnType<typeof parse>;
+    try {
+      ast = parseWith(plugins);
+    } catch (err) {
+      if (!/\.[cm]?ts$/.test(file) || file.endsWith('.tsx')) throw err;
+      ast = parseWith(['jsx', 'typescript', 'decorators-legacy']);
+    }
     this.walk(ast.program, false);
     if (this.lines.size === 0) return false;
     if (!this.addedLines) return true;
@@ -215,6 +224,11 @@ class SkipDetector {
     const node = this.unwrap(expr);
     if (!node || seen.has(node)) return { kind: 'other' };
     seen.add(node);
+    if (node.type === 'ThisExpression') {
+      return this.thisContextStack[this.thisContextStack.length - 1]
+        ? { kind: 'contextParam' }
+        : { kind: 'other' };
+    }
     if (node.type === 'AwaitExpression') {
       return this.resolveExpr(node.argument, seen);
     }
@@ -1208,6 +1222,10 @@ class SkipDetector {
     isCallback: boolean,
   ): void {
     this.pushScope();
+    const inherited = this.thisContextStack[this.thisContextStack.length - 1];
+    this.thisContextStack.push(
+      isCallback || (node.type === 'ArrowFunctionExpression' && inherited),
+    );
     this.bindParams(node.params, isCallback);
     const body = node.body;
     this.hoistFunctionScope(body);
@@ -1216,6 +1234,7 @@ class SkipDetector {
     } else {
       this.walk(body, false);
     }
+    this.thisContextStack.pop();
     this.popScope();
   }
 
@@ -1223,12 +1242,14 @@ class SkipDetector {
     node: t.ClassMethod | t.ClassPrivateMethod | t.ObjectMethod,
   ): void {
     this.pushScope();
+    this.thisContextStack.push(false);
     const params = node.params as Array<
       t.Identifier | t.Pattern | t.RestElement | t.TSParameterProperty
     >;
     this.bindParams(params, false);
     this.hoistFunctionScope(node.body);
     this.walkStatements(node.body.body);
+    this.thisContextStack.pop();
     this.popScope();
   }
 
@@ -1520,7 +1541,26 @@ class SkipDetector {
         if (!callee) return;
         const classification = this.classifyCallee(callee);
         if (classification.kind === 'skipCall') {
-          this.mark(node);
+          this.mark(callee);
+          for (const arg of node.arguments) {
+            const value = arg.type === 'SpreadElement' ? arg.argument : arg;
+            if (
+              value.type === 'ArrowFunctionExpression' ||
+              value.type === 'FunctionExpression'
+            ) {
+              if (value.loc && value.body?.loc) {
+                for (
+                  let line = value.loc.start.line;
+                  line < value.body.loc.start.line;
+                  line++
+                ) {
+                  this.lines.add(line);
+                }
+              }
+            } else {
+              this.mark(value);
+            }
+          }
           this.walk(callee, false);
           for (const arg of node.arguments) {
             if (arg.type === 'SpreadElement') this.walk(arg.argument, false);
