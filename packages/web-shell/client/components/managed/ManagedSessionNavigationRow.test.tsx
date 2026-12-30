@@ -178,6 +178,13 @@ describe('Managed session navigation row', () => {
         .querySelector('[data-web-shell-session-pr-group="23"] a')
         ?.getAttribute('href'),
     ).toBe(url);
+    await act(async () => {
+      badge.click();
+    });
+    expect(
+      portal.querySelector('[data-web-shell-session-details-content]'),
+    ).toBeNull();
+    expect(props.onSelect).not.toHaveBeenCalled();
   });
 
   it('keeps Managed PR preview links off the local console opener', async () => {

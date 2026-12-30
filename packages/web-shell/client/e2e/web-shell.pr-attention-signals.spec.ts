@@ -927,7 +927,16 @@ test('promotes active PRs in badge and keeps history collapsed in shared details
     page.locator('[data-web-shell-session-details-content]'),
   ).toHaveCount(1);
   await expect(focusedLink).toBeFocused();
-  await page.mouse.move(10, 10);
+  const workspace = page
+    .locator('aside')
+    .getByText('project', { exact: true })
+    .first();
+  await workspace.hover();
+  await page.waitForTimeout(450);
+  await expect(page.locator('[data-web-shell-workspace-path]')).toHaveCount(0);
+  await expect(focusedLink).toBeFocused();
+  await focusedLink.click({ trial: true, timeout: 2000 });
+  await page.mouse.move(900, 500);
   await expect(terminalToggle).toHaveJSProperty('tabIndex', 0);
   await terminalToggle.focus();
   await page.keyboard.press('Enter');
@@ -938,4 +947,6 @@ test('promotes active PRs in badge and keeps history collapsed in shared details
   await page.keyboard.press('Escape');
   await expect(details).toHaveCount(0);
   await expect(badge).toBeFocused();
+  await workspace.hover();
+  await expect(page.locator('[data-web-shell-workspace-path]')).toBeVisible();
 });

@@ -98,6 +98,7 @@ import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisio
 import {
   SidebarHoverSuppressionContext,
   dismissPrBadgeTooltips,
+  getSessionDetailsFocus,
   subscribeSessionDetailsHoverDismiss,
 } from './sidebar-hover-suppression';
 
@@ -1485,34 +1486,11 @@ export function SessionDetailsTooltip({
       openTimerRef.current = undefined;
       if (hoverSuppressedRef.current) return;
       const anchor = anchorRef.current;
-      let activeElement = anchor?.ownerDocument.activeElement;
-      while (activeElement?.shadowRoot?.activeElement) {
-        activeElement = activeElement.shadowRoot.activeElement;
-      }
-      const focusedDetails = activeElement?.closest(
-        '[data-web-shell-session-details-content]',
-      );
-      if (focusedDetails) {
-        if (
-          focusedDetails.getAttribute(
-            'data-web-shell-session-details-content',
-          ) === detailsOwner
-        ) {
-          // Move focus before replacing its owner so the new hover stays open.
-          anchor?.focus({ preventScroll: true });
-        } else if (sidebarRow && activeElement?.matches(':focus-visible')) {
-          // Hovering another sidebar row must not cover a keyboard-focused preview.
-          return;
-        }
-      } else if (
-        sidebarRow &&
-        activeElement?.matches(':focus-visible') &&
-        activeElement.closest('[data-web-shell-pr-badge]') &&
-        anchor?.ownerDocument.querySelector(
-          '[data-web-shell-session-details-content][data-state="open"]',
-        )
-      ) {
-        // A keyboard-focused badge only owns an open preview; do not cover it.
+      const focus = getSessionDetailsFocus(anchor);
+      if (focus.owner === detailsOwner) {
+        // Move focus before replacing its owner so the new hover stays open.
+        anchor?.focus({ preventScroll: true });
+      } else if (sidebarRow && focus.keyboardOwned) {
         return;
       }
       dismissPrBadgeTooltips();
@@ -1688,6 +1666,9 @@ export function SessionDetailsTooltip({
       ) : (
         <PrBadgeInDetailsAnchor.Provider value={sidebarRow}>
           <PopoverAnchor
+            data-web-shell-session-details-open={
+              sidebarRow && open ? '' : undefined
+            }
             ref={(node) => {
               anchorRef.current = node;
             }}
@@ -1731,11 +1712,17 @@ export function SessionDetailsTooltip({
               cancelClose();
               link.focus();
             }}
-            onPointerLeave={() => {
+            onPointerLeave={(event) => {
+              if (event.pointerType === 'touch') return;
               pointerInsideRef.current = false;
               closeAfterDelay();
             }}
-            onPointerDownCapture={close}
+            onPointerDownCapture={(event) => {
+              // Let the touch badge toggle its own preview on click.
+              if (event.pointerType === 'touch' && isPrBadge(event.target))
+                return;
+              close();
+            }}
             onClick={() => handleOpenChange(false)}
           >
             {children}
@@ -1765,7 +1752,8 @@ export function SessionDetailsTooltip({
         onPointerEnter={
           openOnClick
             ? undefined
-            : () => {
+            : (event) => {
+                if (event.pointerType === 'touch') return;
                 pointerInsideRef.current = true;
                 cancelClose();
               }
@@ -1798,7 +1786,9 @@ export function SessionDetailsTooltip({
           returnTarget.focus({ preventScroll: true });
         }}
         onEscapeKeyDown={(event) => {
-          const target = event.target as Node | null;
+          // Radix listens on the document, where a shadow host retargets keydown.
+          const target = (event.composedPath()[0] ??
+            event.target) as Node | null;
           const insideContent =
             !!target && !!contentRef.current?.contains(target);
           const active = document.activeElement;
@@ -1836,7 +1826,8 @@ export function SessionDetailsTooltip({
         onPointerLeave={
           openOnClick
             ? undefined
-            : () => {
+            : (event) => {
+                if (event.pointerType === 'touch') return;
                 pointerInsideRef.current = false;
                 closeAfterDelay();
               }

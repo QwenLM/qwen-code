@@ -70,6 +70,7 @@ export function ManagedSessionNavigationRow({
       }}
       sidebarRow
       readOnly
+      side={touch ? 'bottom' : 'right'}
       {...(touch
         ? { open: touchDetailsOpen, onOpenChange: setTouchDetailsOpen }
         : {})}
@@ -124,7 +125,9 @@ export function ManagedSessionNavigationRow({
             sessionId={session.sessionId}
             {...(touch
               ? {
-                  onActivate: () => setTouchDetailsOpen((current) => !current),
+                  // The badge dismisses all hover previews before activating.
+                  // Toggle from the state the user saw before that dismissal.
+                  onActivate: () => setTouchDetailsOpen(!touchDetailsOpen),
                 }
               : {})}
           />
