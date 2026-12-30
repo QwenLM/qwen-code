@@ -137,13 +137,15 @@ function extractPlanText(
     const rawText = last.content.text;
     // Harness ACP confirmation details omit `planContent` when built from
     // `confirmationDetailsBuilder`, emitting `Plan file: <path>` instead. Read
-    // the plan file only when it resolves inside the session's plans directory.
+    // the plan file only when it resolves inside the session's plans directory;
+    // when unreadable or empty, keep the path hint for display only rather than
+    // treating it as executable plan content.
     if (rawText.startsWith(PLAN_FILE_PREFIX)) {
       const candidatePath = rawText.slice(PLAN_FILE_PREFIX.length).trim();
       const fileContent = readAuthorizedPlanFile(candidatePath, config);
-      if (fileContent) {
-        return { text: fileContent, replacedFallback: true };
-      }
+      return fileContent
+        ? { text: fileContent, replacedFallback: true }
+        : undefined;
     }
     return { text: rawText, replacedFallback: false };
   }
@@ -184,8 +186,23 @@ export class DaemonPlanApprovalController {
   private readonly pendingExitModes = new Map<string, NonPlanDaemonMode>();
   private readonly suppressedToolUpdates = new Set<string>();
   private readonly subSessionCompletedTurns = new Set<string>();
+  private readonly turnEpochBySession = new Map<string, number>();
+  private nextEpoch = 1;
 
   constructor(private readonly host: DaemonPlanApprovalHost) {}
+
+  private currentTurnEpoch(key: string): number {
+    let epoch = this.turnEpochBySession.get(key);
+    if (epoch === undefined) {
+      epoch = this.nextEpoch++;
+      this.turnEpochBySession.set(key, epoch);
+    }
+    return epoch;
+  }
+
+  private isTurnCurrent(key: string, epoch: number): boolean {
+    return this.turnEpochBySession.get(key) === epoch;
+  }
 
   consumePendingExitMode(sessionId: string): NonPlanDaemonMode | undefined {
     const key = normalizeSessionId(sessionId);
@@ -213,12 +230,14 @@ export class DaemonPlanApprovalController {
 
   clearTurnState(sessionId: string): void {
     const key = normalizeSessionId(sessionId);
+    this.turnEpochBySession.set(key, this.nextEpoch++);
     this.pendingExitModes.delete(key);
     this.subSessionCompletedTurns.delete(key);
   }
 
   clearSession(sessionId: string): void {
     const key = normalizeSessionId(sessionId);
+    this.turnEpochBySession.delete(key);
     this.pendingExitModes.delete(key);
     this.subSessionCompletedTurns.delete(key);
     const prefix = `${key}\0`;
@@ -240,6 +259,8 @@ export class DaemonPlanApprovalController {
     if (!isExitPlanModeToolName(toolName)) return undefined;
 
     const sessionId = params.sessionId;
+    const sessionKey = normalizeSessionId(sessionId);
+    const turnEpoch = this.currentTurnEpoch(sessionKey);
     const toolCallId = params.toolCall.toolCallId;
     const config = this.host.getSessionConfig(sessionId);
     const extractedPlan = extractPlanText(params.toolCall, config);
@@ -329,6 +350,10 @@ export class DaemonPlanApprovalController {
     const rawResponse = (await send(prepared)) as RequestPermissionResponse &
       Record<string, unknown>;
 
+    if (!this.isTurnCurrent(sessionKey, turnEpoch)) {
+      return { outcome: { outcome: 'cancelled' } };
+    }
+
     if (rawResponse.outcome.outcome !== 'selected') {
       return { outcome: { outcome: 'cancelled' } };
     }
@@ -341,6 +366,8 @@ export class DaemonPlanApprovalController {
     if (chosen === PLAN_SUB_SESSION_OPTION_ID) {
       return this.handleExecuteInSubSession(
         sessionId,
+        sessionKey,
+        turnEpoch,
         toolCallId,
         planText,
         rawResponse,
@@ -359,9 +386,8 @@ export class DaemonPlanApprovalController {
 
     const expected = rawResponse['expectedPlanExecutionMode'];
     if (
-      expected !== undefined &&
-      (typeof expected !== 'string' ||
-        (livePlanMode !== undefined && expected !== livePlanMode))
+      livePlanMode !== undefined &&
+      (typeof expected !== 'string' || expected !== livePlanMode)
     ) {
       return { outcome: { outcome: 'cancelled' } };
     }
@@ -398,6 +424,8 @@ export class DaemonPlanApprovalController {
 
   private async handleExecuteInSubSession(
     sessionId: string,
+    sessionKey: string,
+    turnEpoch: number,
     toolCallId: string | undefined,
     planText: string | undefined,
     rawResponse: RequestPermissionResponse & Record<string, unknown>,
@@ -430,6 +458,13 @@ export class DaemonPlanApprovalController {
       const reason = error instanceof Error ? error.message : String(error);
       message = `Could not confirm the sub-session launch: ${reason} Remaining in plan mode. Check for a running sub-session before requesting approval again.`;
       status = 'failed';
+    }
+
+    // If the originating turn was cancelled or settled while createPlanSubSession
+    // was in flight, do not emit stale updates, mark completion, or interrupt a
+    // newer turn.
+    if (!this.isTurnCurrent(sessionKey, turnEpoch)) {
+      return { outcome: { outcome: 'cancelled' } };
     }
 
     if (toolCallId) {
@@ -469,7 +504,11 @@ export class DaemonPlanApprovalController {
       this.suppressedToolUpdates.add(key);
     }
 
-    this.subSessionCompletedTurns.add(normalizeSessionId(sessionId));
+    if (!this.isTurnCurrent(sessionKey, turnEpoch)) {
+      return { outcome: { outcome: 'cancelled' } };
+    }
+
+    this.subSessionCompletedTurns.add(sessionKey);
     // Fire-and-forget: awaiting interrupt inside canUseTool could deadlock on
     // the in-flight tool permission call.
     void this.host.interruptTurn(sessionId).catch(() => {});

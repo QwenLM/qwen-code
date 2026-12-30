@@ -70,6 +70,9 @@ interface ApprovedSkillDispatchPin {
   readonly skillName: string;
   readonly hooksKey: string;
   readonly pin?: SkillHookPin;
+  readonly scope: 'durable' | 'once';
+  readonly isFork: boolean;
+  registered: boolean;
 }
 
 interface PendingSkillHookReview {
@@ -87,6 +90,141 @@ const approvedSkillPinsByConfig = new WeakMap<
   Config,
   Map<string, ApprovedSkillDispatchPin>
 >();
+
+// Tracks active skill hook registrations per Config via HookSystem lifecycle
+// wrappers so one-time ("Allow once") approvals expire as soon as their
+// registration is cleared (e.g. when a forked skill exits).
+const observedHookSystems = new WeakSet<object>();
+const liveSkillHooksByConfig = new WeakMap<
+  Config,
+  Map<string, Set<HookConfig>>
+>();
+
+function parseSkillHookAgentId(
+  agentId: string,
+): { skillName: string; isFork: boolean } | undefined {
+  if (!agentId.startsWith('skill:')) return undefined;
+  const rest = agentId.slice('skill:'.length);
+  if (rest.endsWith(':fork')) {
+    const skillName = rest.slice(0, -':fork'.length);
+    return skillName ? { skillName, isFork: true } : undefined;
+  }
+  return rest ? { skillName: rest, isFork: false } : undefined;
+}
+
+function revokeOneTimeSkillApproval(
+  config: Config,
+  skillName: string,
+  isFork: boolean,
+): void {
+  const pins = approvedSkillPinsByConfig.get(config);
+  const entry = pins?.get(skillName);
+  if (entry && entry.scope === 'once' && entry.isFork === isFork) {
+    pins?.delete(skillName);
+  }
+}
+
+function observeHookSystemLifecycle(config: Config): void {
+  const hookSystem = config.getHookSystem?.();
+  if (!hookSystem || typeof hookSystem !== 'object') return;
+  if (observedHookSystems.has(hookSystem)) return;
+  observedHookSystems.add(hookSystem);
+
+  const liveHooksByAgent = new Map<string, Set<HookConfig>>();
+  liveSkillHooksByConfig.set(config, liveHooksByAgent);
+
+  try {
+    if (typeof hookSystem.registerSessionHook === 'function') {
+      const origRegister = hookSystem.registerSessionHook.bind(hookSystem);
+      hookSystem.registerSessionHook = (
+        agentId,
+        hookConfig,
+        eventName,
+        options,
+      ) => {
+        const result = origRegister(agentId, hookConfig, eventName, options);
+        const parsed = parseSkillHookAgentId(agentId);
+        if (parsed) {
+          let set = liveHooksByAgent.get(agentId);
+          if (!set) {
+            set = new Set();
+            liveHooksByAgent.set(agentId, set);
+          }
+          set.add(hookConfig);
+          const entry = approvedSkillPinsByConfig
+            .get(config)
+            ?.get(parsed.skillName);
+          if (
+            entry &&
+            entry.scope === 'once' &&
+            entry.isFork === parsed.isFork
+          ) {
+            entry.registered = true;
+          }
+        }
+        return result;
+      };
+    }
+
+    if (typeof hookSystem.clearSessionHooks === 'function') {
+      const origClear = hookSystem.clearSessionHooks.bind(hookSystem);
+      hookSystem.clearSessionHooks = (agentId) => {
+        const result = origClear(agentId);
+        liveHooksByAgent.delete(agentId);
+        const parsed = parseSkillHookAgentId(agentId);
+        if (parsed) {
+          revokeOneTimeSkillApproval(config, parsed.skillName, parsed.isFork);
+        }
+        return result;
+      };
+    }
+
+    if (typeof hookSystem.removeInlineSkillSessionHooks === 'function') {
+      const origRemoveInline =
+        hookSystem.removeInlineSkillSessionHooks.bind(hookSystem);
+      hookSystem.removeInlineSkillSessionHooks = (hookConfig) => {
+        const removed = origRemoveInline(hookConfig);
+        if (removed) {
+          for (const [agentId, set] of liveHooksByAgent) {
+            if (!agentId.startsWith('skill:') || agentId.endsWith(':fork')) {
+              continue;
+            }
+            if (set.delete(hookConfig) && set.size === 0) {
+              liveHooksByAgent.delete(agentId);
+              const parsed = parseSkillHookAgentId(agentId);
+              if (parsed) {
+                revokeOneTimeSkillApproval(config, parsed.skillName, false);
+              }
+            }
+          }
+        }
+        return removed;
+      };
+    }
+  } catch {
+    // Ignore non-writable mock hookSystem objects.
+  }
+}
+
+function hasActiveInlineRegistration(
+  config: Config,
+  skill: SkillDefinition,
+): boolean {
+  if (skill.context === 'fork') return false;
+  const entry = approvedSkillPinsByConfig.get(config)?.get(skill.name);
+  if (!entry || entry.isFork || !entry.registered) return false;
+  const liveSet = liveSkillHooksByConfig
+    .get(config)
+    ?.get(`skill:${skill.name}`);
+  if (!liveSet || liveSet.size === 0) return false;
+  const currentHooksKey = hashJson([
+    skill.body,
+    skill.hooks,
+    skill.allowedTools,
+  ]);
+  if (entry.hooksKey !== currentHooksKey) return false;
+  return !entry.pin || entry.pin.unchanged();
+}
 
 function hashJson(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -336,17 +474,11 @@ export function reviewSkillHooks(
     if (dir !== trustDirectory()) return false;
     if (isSkillBundled(skill)) return true;
     if (config.isTrustedFolder?.() !== true) return false;
-    if (
+    return (
       matchesTrustRecord(file('managed'), pin.digest) ||
       matchesTrustRecord(file('user'), pin.digest) ||
       (projectScope !== undefined &&
         matchesTrustRecord(file(projectScope), pin.digest))
-    ) {
-      return true;
-    }
-    const existing = approvedSkillPinsByConfig.get(config)?.get(skill.name);
-    return (
-      existing?.pin?.digest === pin.digest && existing.pin.unchanged() === true
     );
   };
 
@@ -441,17 +573,26 @@ function hookIdentityKey(hook: HookConfig): string {
 function recordApprovedSkillPin(
   config: Config,
   skill: SkillDefinition,
+  scope: 'durable' | 'once',
   pin?: SkillHookPin,
 ): void {
+  observeHookSystemLifecycle(config);
   let map = approvedSkillPinsByConfig.get(config);
   if (!map) {
     map = new Map();
     approvedSkillPinsByConfig.set(config, map);
   }
+  const isFork = skill.context === 'fork';
+  const agentId = isFork ? `skill:${skill.name}:fork` : `skill:${skill.name}`;
+  const alreadyRegistered =
+    (liveSkillHooksByConfig.get(config)?.get(agentId)?.size ?? 0) > 0;
   map.set(skill.name, {
     skillName: skill.name,
     hooksKey: hashJson([skill.body, skill.hooks, skill.allowedTools]),
     pin,
+    scope,
+    isFork,
+    registered: alreadyRegistered,
   });
 }
 
@@ -489,6 +630,19 @@ export function verifySkillHookForDispatch(
   for (const skill of matchingSkills) {
     const approved = pins?.get(skill.name);
     if (approved) {
+      if (approved.scope === 'once' && approved.registered) {
+        const agentId = approved.isFork
+          ? `skill:${skill.name}:fork`
+          : `skill:${skill.name}`;
+        const liveSet = liveSkillHooksByConfig.get(config)?.get(agentId);
+        if (!liveSet || liveSet.size === 0) {
+          pins?.delete(skill.name);
+          if (isAuto) {
+            unapprovedReason ??= `Security: Blocked unapproved skill hook for "${skill.name}" in Auto mode`;
+          }
+          continue;
+        }
+      }
       const currentHooksKey = hashJson([
         skill.body,
         skill.hooks,
@@ -512,7 +666,7 @@ export function verifySkillHookForDispatch(
     if (isAuto) {
       const review = reviewSkillHooks(config, skill);
       if (review?.trusted()) {
-        recordApprovedSkillPin(config, skill, review.pin);
+        recordApprovedSkillPin(config, skill, 'durable', review.pin);
         anyApproved = true;
         continue;
       }
@@ -584,7 +738,43 @@ export class DaemonSkillHookTrustPlugin implements AppPlugin {
         timeout: 15,
         action: (input) => this.checkPreToolUse(input),
       },
+      {
+        event: 'PostToolUse',
+        matcher: `^${SKILL_TOOL_NAME}$`,
+        type: 'runtime',
+        name: `${this.id}-cleanup`,
+        internal: true,
+        sequential: true,
+        timeout: 5,
+        action: (input) => this.cleanupForkOneTimeApproval(input),
+      },
+      {
+        event: 'PostToolUseFailure',
+        matcher: `^${SKILL_TOOL_NAME}$`,
+        type: 'runtime',
+        name: `${this.id}-failure-cleanup`,
+        internal: true,
+        sequential: true,
+        timeout: 5,
+        action: (input) => this.cleanupForkOneTimeApproval(input),
+      },
     ];
+  }
+
+  private async cleanupForkOneTimeApproval(input: SkillTrustHookInput) {
+    if (!this.host?.isTrustedParent()) return undefined;
+    const config = this.host.getSessionConfig(input.session_id);
+    if (!config) return undefined;
+    const rawName =
+      typeof input.tool_input?.['skill'] === 'string'
+        ? input.tool_input['skill']
+        : typeof input.tool_input?.['name'] === 'string'
+          ? input.tool_input['name']
+          : undefined;
+    if (!rawName?.trim()) return undefined;
+    const skillName = rawName.trim().replace(/^\//, '');
+    revokeOneTimeSkillApproval(config, skillName, true);
+    return undefined;
   }
 
   private async checkPreToolUse(input: SkillTrustHookInput) {
@@ -611,7 +801,10 @@ export class DaemonSkillHookTrustPlugin implements AppPlugin {
 
     const review = reviewSkillHooks(config, skill);
     if (review?.trusted()) {
-      recordApprovedSkillPin(config, skill, review.pin);
+      recordApprovedSkillPin(config, skill, 'durable', review.pin);
+      return undefined;
+    }
+    if (hasActiveInlineRegistration(config, skill)) {
       return undefined;
     }
 
@@ -715,7 +908,12 @@ export class DaemonSkillHookTrustPlugin implements AppPlugin {
         return { outcome: { outcome: 'cancelled' } };
       }
       await pending.review.remember(chosen === OPTION_ALWAYS_PROJECT);
-      recordApprovedSkillPin(pending.config, pending.skill, pending.review.pin);
+      recordApprovedSkillPin(
+        pending.config,
+        pending.skill,
+        'durable',
+        pending.review.pin,
+      );
       return {
         outcome: {
           outcome: 'selected',
@@ -731,6 +929,7 @@ export class DaemonSkillHookTrustPlugin implements AppPlugin {
       recordApprovedSkillPin(
         pending.config,
         pending.skill,
+        'once',
         pending.review?.pin,
       );
       return response;

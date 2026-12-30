@@ -5,6 +5,7 @@
  */
 
 import { realpathSync, statSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   AgentSideConnection,
@@ -167,6 +168,48 @@ export function hasSessionAccess(
   return false;
 }
 
+function resolveInputPath(rawPath: string, sessionCwd: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === '~') return os.homedir();
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return path.resolve(sessionCwd, trimmed);
+}
+
+/**
+ * Mirrors Harness `resolveAbsoluteGlobPattern` / `extractGlobBaseDirectory`
+ * so `Glob({ pattern: '/external/**' })` resolves to `/external` even when
+ * `path` is omitted or points inside the workspace.
+ */
+function resolveAbsoluteGlobBaseDir(
+  pattern: string,
+  sessionCwd: string,
+): string | undefined {
+  const trimmed = pattern.trim();
+  if (!path.isAbsolute(trimmed)) return undefined;
+  const match = /[*?[{]/.exec(trimmed);
+  let baseDir: string;
+  if (!match || match.index === undefined) {
+    baseDir = path.dirname(trimmed);
+  } else {
+    const staticPrefix = trimmed.slice(0, match.index);
+    const lastSepIndex = Math.max(
+      staticPrefix.lastIndexOf('/'),
+      staticPrefix.lastIndexOf(path.sep),
+    );
+    if (lastSepIndex === -1) return undefined;
+    baseDir = staticPrefix.slice(0, lastSepIndex);
+    if (baseDir === '' && lastSepIndex === 0) {
+      baseDir = '/';
+    }
+    if (process.platform === 'win32' && /^[A-Za-z]:$/.test(baseDir)) {
+      baseDir += path.sep;
+    }
+  }
+  return baseDir ? resolveInputPath(baseDir, sessionCwd) : undefined;
+}
+
 function extractToolTarget(
   toolName: string,
   toolInput: Record<string, unknown> | undefined,
@@ -178,7 +221,25 @@ function extractToolTarget(
         ? toolInput?.['notebook_path']
         : toolInput?.['file_path'];
     if (typeof raw !== 'string' || !raw.trim()) return undefined;
-    return { target: path.resolve(sessionCwd, raw), allowMissingFile: true };
+    return {
+      target: resolveInputPath(raw, sessionCwd),
+      allowMissingFile: true,
+    };
+  }
+  if (toolName === 'Glob') {
+    const rawPattern = toolInput?.['pattern'];
+    if (typeof rawPattern === 'string' && rawPattern.trim()) {
+      const fromPattern = resolveAbsoluteGlobBaseDir(rawPattern, sessionCwd);
+      if (fromPattern) {
+        return { target: fromPattern, allowMissingFile: false };
+      }
+    }
+    const rawPath = toolInput?.['path'];
+    if (typeof rawPath !== 'string' || !rawPath.trim()) return undefined;
+    return {
+      target: resolveInputPath(rawPath, sessionCwd),
+      allowMissingFile: false,
+    };
   }
   if (READ_OR_SEARCH_TOOLS.has(toolName)) {
     const raw =
@@ -186,13 +247,16 @@ function extractToolTarget(
         ? toolInput?.['file_path']
         : toolInput?.['path'];
     if (typeof raw !== 'string' || !raw.trim()) return undefined;
-    return { target: path.resolve(sessionCwd, raw), allowMissingFile: false };
+    return {
+      target: resolveInputPath(raw, sessionCwd),
+      allowMissingFile: false,
+    };
   }
   if (SHELL_TOOLS.has(toolName)) {
     const rawCwd = toolInput?.['cwd'];
     const shellDir =
       typeof rawCwd === 'string' && rawCwd.trim()
-        ? path.resolve(sessionCwd, rawCwd)
+        ? resolveInputPath(rawCwd, sessionCwd)
         : sessionCwd || getCwd();
     return { target: shellDir, allowMissingFile: false };
   }

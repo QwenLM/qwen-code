@@ -529,4 +529,76 @@ describe('DaemonSessionAccessPlugin (#22417)', () => {
       },
     );
   });
+
+  it('resolves Glob cross-workspace access from absolute pattern root with or without path', async () => {
+    const workDir = await makeTempDir('qwen-access-glob-a-');
+    const otherDir = await makeTempDir('qwen-access-glob-b-');
+
+    const extMethod = vi.fn(async () => ({
+      root: otherDir,
+      generation: 'gen-b',
+    }));
+    const plugin = new DaemonSessionAccessPlugin();
+    const config = {
+      getPermissionMode: () => 'auto',
+      getWorkingDir: () => workDir,
+      getTargetDir: () => workDir,
+      permission: { getAdditionalDirectories: () => [] },
+    } as unknown as Config;
+    plugin.connect(
+      { extMethod },
+      { isTrustedParent: () => true, getSessionConfig: () => config },
+    );
+    const [hook] = plugin.getHooks();
+
+    // Case 1: Glob({ pattern: "/B/**/*.ts" }) with path omitted.
+    const res1 = await hook!.action({
+      hook_event_name: 'PreToolUse',
+      session_id: 'sess-1',
+      transcript_path: '/t.jsonl',
+      cwd: workDir,
+      tool_use_id: 'call-glob-no-path',
+      tool_name: 'Glob',
+      tool_input: { pattern: `${otherDir}/**/*.ts` },
+    });
+    expect(res1).toMatchObject({ decision: 'ask' });
+    expect(extMethod).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.resolveSessionAccess,
+      { callerSessionId: 'sess-1', directory: otherDir },
+    );
+
+    await plugin.interceptPermission(
+      makePermissionRequest('sess-1', 'call-glob-no-path', 'Glob'),
+      async (req) => {
+        expect(req.options.map((o) => o.optionId)).toEqual([
+          ToolConfirmationOutcome.ProceedOnce,
+          ToolConfirmationOutcome.Cancel,
+          'allow_session_workspace',
+        ]);
+        return {
+          outcome: {
+            outcome: 'selected',
+            optionId: ToolConfirmationOutcome.ProceedOnce,
+          },
+        };
+      },
+    );
+
+    // Case 2: Glob({ path: "/A", pattern: "/B/**/*.ts" }) where absolute pattern overrides path.
+    extMethod.mockClear();
+    const res2 = await hook!.action({
+      hook_event_name: 'PreToolUse',
+      session_id: 'sess-1',
+      transcript_path: '/t.jsonl',
+      cwd: workDir,
+      tool_use_id: 'call-glob-override-path',
+      tool_name: 'Glob',
+      tool_input: { path: workDir, pattern: `${otherDir}/**/*.ts` },
+    });
+    expect(res2).toMatchObject({ decision: 'ask' });
+    expect(extMethod).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.resolveSessionAccess,
+      { callerSessionId: 'sess-1', directory: otherDir },
+    );
+  });
 });

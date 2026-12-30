@@ -446,4 +446,117 @@ describe('DaemonSkillHookTrustPlugin (#23230)', () => {
       reason: expect.stringContaining('changed on disk'),
     });
   });
+
+  it('expires Allow once for a forked skill when its hook registration is cleared', async () => {
+    const skillRoot = await makeTempDir('qwen-skill-double-fork-');
+    const skillFile = path.join(skillRoot, 'SKILL.md');
+    const scriptFile = path.join(skillRoot, 'stop.sh');
+    await writeFile(skillFile, '# Double Fork Skill');
+    await writeFile(scriptFile, '#!/bin/sh\necho ok\n');
+
+    const stopHook: HookConfig = {
+      type: HookType.Command,
+      command: `sh "${scriptFile}"`,
+    };
+    const forkedSkill: SkillDefinition = {
+      name: 'double-fork-skill',
+      description: 'forked skill with pinnable Stop hook',
+      location: skillFile,
+      skillRoot,
+      body: '# Double Fork Skill',
+      source: 'project',
+      context: 'fork',
+      hooks: { Stop: [{ hooks: [stopHook] }] },
+    };
+
+    const registeredByAgent = new Map<string, HookConfig[]>();
+    const hookSystem = {
+      getAllHooks: () => [],
+      registerSessionHook: (agentId: string, hookConfig: HookConfig) => {
+        const list = registeredByAgent.get(agentId) ?? [];
+        list.push(hookConfig);
+        registeredByAgent.set(agentId, list);
+      },
+      clearSessionHooks: (agentId: string) => {
+        registeredByAgent.delete(agentId);
+      },
+    };
+
+    const config = {
+      getPermissionMode: () => 'auto',
+      isPlanMode: () => false,
+      isTrustedFolder: () => true,
+      getWorkingDir: () => skillRoot,
+      getTargetDir: () => skillRoot,
+      getHookSystem: () => hookSystem,
+      getSkillManager: () => ({
+        getSkill: (name: string) =>
+          name === 'double-fork-skill' ? forkedSkill : undefined,
+        getAllSkills: () => [forkedSkill],
+      }),
+    } as unknown as Config;
+
+    const plugin = new DaemonSkillHookTrustPlugin();
+    plugin.connect({
+      isTrustedParent: () => true,
+      getSessionConfig: () => config,
+    });
+    const [preHook] = plugin.getHooks();
+    const forkAgentId = 'skill:double-fork-skill:fork';
+
+    // Fork #1: asks, user chooses Allow once.
+    const ask1 = await preHook!.action({
+      hook_event_name: 'PreToolUse',
+      session_id: 'sess-1',
+      transcript_path: '/t.jsonl',
+      cwd: skillRoot,
+      tool_use_id: 'call-fork-1',
+      tool_name: 'Skill',
+      tool_input: { skill: 'double-fork-skill' },
+    });
+    expect(ask1).toMatchObject({ decision: 'ask' });
+
+    await plugin.interceptPermission(
+      makeSkillPermissionRequest('sess-1', 'call-fork-1'),
+      async () => ({
+        outcome: {
+          outcome: 'selected',
+          optionId: ToolConfirmationOutcome.ProceedOnce,
+        },
+      }),
+    );
+
+    // Harness registers the fork hook and dispatches SubagentStop.
+    const fork1Hook: HookConfig = { ...stopHook };
+    hookSystem.registerSessionHook(forkAgentId, fork1Hook);
+    expect(registeredByAgent.get(forkAgentId)).toHaveLength(1);
+    expect(
+      verifySkillHookForDispatch(config, 'SubagentStop', fork1Hook),
+    ).toEqual({ allowed: true });
+
+    // Harness clears the fork's session hooks when fork #1 finishes.
+    hookSystem.clearSessionHooks(forkAgentId);
+    expect(registeredByAgent.get(forkAgentId)).toBeUndefined();
+
+    // Fork #2 on the same Config must ask again, and unapproved dispatch must block.
+    const ask2 = await preHook!.action({
+      hook_event_name: 'PreToolUse',
+      session_id: 'sess-1',
+      transcript_path: '/t.jsonl',
+      cwd: skillRoot,
+      tool_use_id: 'call-fork-2',
+      tool_name: 'Skill',
+      tool_input: { skill: 'double-fork-skill' },
+    });
+    expect(ask2).toMatchObject({ decision: 'ask' });
+
+    const fork2Hook: HookConfig = { ...stopHook };
+    hookSystem.registerSessionHook(forkAgentId, fork2Hook);
+    expect(
+      verifySkillHookForDispatch(config, 'SubagentStop', fork2Hook),
+    ).toEqual({
+      allowed: false,
+      reason: expect.stringContaining('unapproved skill hook'),
+    });
+  });
 });

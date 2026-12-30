@@ -164,9 +164,40 @@ describe('DaemonPlanApprovalController (#22386 & #22839)', () => {
     expect(controller.consumePendingExitMode(SESSION_ID)).toBeUndefined();
   });
 
-  it('cancels on stale expectedPlanExecutionMode, invalid planExecutionMode, or keep-planning choice', async () => {
-    const { controller } = setupController({ permissionMode: 'yolo' });
+  it('cancels on missing or stale expectedPlanExecutionMode, invalid planExecutionMode, or keep-planning choice', async () => {
+    let permissionMode = 'default';
+    const emitted: SessionNotification[] = [];
+    const config = {
+      getPermissionMode: () => permissionMode,
+      isPlanMode: () => true,
+    } as unknown as Config;
+    const controller = new DaemonPlanApprovalController({
+      isDaemonChild: () => true,
+      getSessionConfig: () => config,
+      canCreateSubSession: () => true,
+      createPlanSubSession: vi.fn(async () => ({ sessionId: 'child-1' })),
+      emitSessionUpdate: async (n) => {
+        emitted.push(n);
+      },
+      interruptTurn: vi.fn(async () => {}),
+    });
 
+    // Mode changes from default to auto while awaiting approval; replying with
+    // restore_previous and no expectedPlanExecutionMode must cancel.
+    await expect(
+      controller.interceptPermission(makeExitPlanRequest(), async () => {
+        permissionMode = 'auto';
+        return {
+          outcome: {
+            outcome: 'selected',
+            optionId: PLAN_RESTORE_PREVIOUS_OPTION_ID,
+          },
+        };
+      }),
+    ).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
+    expect(controller.consumePendingExitMode(SESSION_ID)).toBeUndefined();
+
+    // Replying with stale expectedPlanExecutionMode ('default' while live is 'auto') cancels.
     await expect(
       controller.interceptPermission(
         makeExitPlanRequest(),
@@ -190,7 +221,7 @@ describe('DaemonPlanApprovalController (#22386 & #22839)', () => {
               outcome: 'selected',
               optionId: PLAN_RESTORE_PREVIOUS_OPTION_ID,
             },
-            expectedPlanExecutionMode: 'yolo',
+            expectedPlanExecutionMode: 'auto',
             planExecutionMode: 'plan',
           }) as unknown as RequestPermissionResponse,
       ),
@@ -206,6 +237,24 @@ describe('DaemonPlanApprovalController (#22386 & #22839)', () => {
     ).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
 
     expect(controller.consumePendingExitMode(SESSION_ID)).toBeUndefined();
+
+    // Confirming the current live mode ('auto') succeeds.
+    await expect(
+      controller.interceptPermission(
+        makeExitPlanRequest(),
+        async () =>
+          ({
+            outcome: {
+              outcome: 'selected',
+              optionId: PLAN_RESTORE_PREVIOUS_OPTION_ID,
+            },
+            expectedPlanExecutionMode: 'auto',
+          }) as unknown as RequestPermissionResponse,
+      ),
+    ).resolves.toEqual({
+      outcome: { outcome: 'selected', optionId: 'default' },
+    });
+    expect(controller.consumePendingExitMode(SESSION_ID)).toBe('auto');
   });
 
   it('launches sub-session, emits plan_summary tool_call_update, suppresses follow-up update, and interrupts parent turn', async () => {
@@ -305,7 +354,7 @@ describe('DaemonPlanApprovalController (#22386 & #22839)', () => {
     ).resolves.toBeUndefined();
   });
 
-  it('reads actual plan file content only inside the authorized plans directory and rejects escapes', async () => {
+  it('reads actual plan file content only inside the authorized plans directory and withholds sub-session when unreadable or empty', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-plan-file-'));
     try {
       const plansDir = path.join(dir, 'plans');
@@ -314,15 +363,20 @@ describe('DaemonPlanApprovalController (#22386 & #22839)', () => {
       const planBody = '# Real Plan\n1. Update README\n2. Verify';
       await writeFile(planFile, planBody);
 
+      const missingFile = path.join(plansDir, 'missing.md');
+      const emptyFile = path.join(plansDir, 'empty.md');
+      await writeFile(emptyFile, '   \n\t ');
+
       const outsideFile = path.join(dir, 'secret.txt');
       await writeFile(outsideFile, 'TOP_SECRET_DATA');
       const escapeLink = path.join(plansDir, 'escape.md');
       await symlink(outsideFile, escapeLink);
 
-      const { controller } = setupController({
-        permissionMode: 'default',
-        plansDir,
-      });
+      const { controller, createPlanSubSession, interruptTurn } =
+        setupController({
+          permissionMode: 'default',
+          plansDir,
+        });
 
       let captured: RequestPermissionRequest | undefined;
       await controller.interceptPermission(
@@ -336,34 +390,93 @@ describe('DaemonPlanApprovalController (#22386 & #22839)', () => {
       expect(captured?.toolCall.content).toEqual([
         { type: 'content', content: { type: 'text', text: planBody } },
       ]);
-
-      // Arbitrary absolute file outside plansDir must never be read.
-      captured = undefined;
-      await controller.interceptPermission(
-        makeExitPlanRequest(`Plan file: ${outsideFile}`),
-        async (req) => {
-          captured = req;
-          return { outcome: { outcome: 'cancelled' } };
-        },
+      expect(captured?.options.map((o) => o.optionId)).toContain(
+        PLAN_SUB_SESSION_OPTION_ID,
       );
-      expect(captured?.toolCall.rawInput).toEqual({
-        plan: `Plan file: ${outsideFile}`,
-      });
 
-      // Symlink inside plansDir pointing outside must never be read.
-      captured = undefined;
-      await controller.interceptPermission(
-        makeExitPlanRequest(`Plan file: ${escapeLink}`),
-        async (req) => {
-          captured = req;
-          return { outcome: { outcome: 'cancelled' } };
-        },
-      );
-      expect(captured?.toolCall.rawInput).toEqual({
-        plan: `Plan file: ${escapeLink}`,
-      });
+      // Missing, empty, outside, and symlink-escaping plan files keep the path
+      // hint for display only, omit rawInput.plan and execute_in_sub_session,
+      // and cancel even if a client forces execute_in_sub_session.
+      for (const unreadablePath of [
+        missingFile,
+        emptyFile,
+        outsideFile,
+        escapeLink,
+      ]) {
+        captured = undefined;
+        const result = await controller.interceptPermission(
+          makeExitPlanRequest(`Plan file: ${unreadablePath}`),
+          async (req) => {
+            captured = req;
+            return {
+              outcome: {
+                outcome: 'selected',
+                optionId: PLAN_SUB_SESSION_OPTION_ID,
+              },
+              _meta: { planApprovalId: 'req-unreadable' },
+            } as unknown as RequestPermissionResponse;
+          },
+        );
+        expect(captured?.toolCall.rawInput).toEqual({});
+        expect(captured?.toolCall.content).toEqual([
+          {
+            type: 'content',
+            content: { type: 'text', text: `Plan file: ${unreadablePath}` },
+          },
+        ]);
+        expect(captured?.options.map((o) => o.optionId)).not.toContain(
+          PLAN_SUB_SESSION_OPTION_ID,
+        );
+        expect(result).toEqual({ outcome: { outcome: 'cancelled' } });
+      }
+      expect(createPlanSubSession).not.toHaveBeenCalled();
+      expect(interruptTurn).not.toHaveBeenCalled();
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores stale createPlanSubSession settlement after the originating turn is cancelled or settled', async () => {
+    for (const outcome of ['resolve', 'reject'] as const) {
+      let resolveSub!: (value: { sessionId: string }) => void;
+      let rejectSub!: (reason?: unknown) => void;
+      const { controller, emitted, interruptTurn } = setupController({
+        createPlanSubSession: () =>
+          new Promise<{ sessionId: string }>((resolve, reject) => {
+            resolveSub = resolve;
+            rejectSub = reject;
+          }),
+      });
+
+      const pending = controller.interceptPermission(
+        makeExitPlanRequest('# Plan\n1. Run'),
+        async () =>
+          ({
+            outcome: {
+              outcome: 'selected',
+              optionId: PLAN_SUB_SESSION_OPTION_ID,
+            },
+            _meta: { planApprovalId: `req-${outcome}` },
+          }) as unknown as RequestPermissionResponse,
+      );
+
+      // Flush microtasks so createPlanSubSession is in flight.
+      await Promise.resolve();
+      // Originating turn is cancelled / settled before createPlanSubSession completes.
+      controller.clearTurnState(SESSION_ID);
+
+      if (outcome === 'resolve') {
+        resolveSub({ sessionId: 'stale-child-1' });
+      } else {
+        rejectSub(new Error('late failure'));
+      }
+
+      await expect(pending).resolves.toEqual({
+        outcome: { outcome: 'cancelled' },
+      });
+      expect(emitted).toHaveLength(0);
+      expect(interruptTurn).not.toHaveBeenCalled();
+      expect(controller.consumeSubSessionCompletedTurn(SESSION_ID)).toBe(false);
     }
   });
 
@@ -401,6 +514,7 @@ describe('DaemonPlanApprovalController (#22386 & #22839)', () => {
             outcome: 'selected',
             optionId: PLAN_RESTORE_PREVIOUS_OPTION_ID,
           },
+          expectedPlanExecutionMode: 'default',
           planExecutionMode: 'auto',
         }) as unknown as RequestPermissionResponse,
     );
