@@ -66,9 +66,14 @@ import {
   BridgeTimeoutError,
   SessionRestoreTimeoutError,
   createIdleWorkspaceMcpStatus,
+  createIdleWorkspaceSkillsStatus,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from './status.js';
+import type {
+  MemoryImportPlanParams,
+  MemoryImportPlanResult,
+} from '@qwen-code/acp-protocol/child/families/memory.js';
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
@@ -3090,20 +3095,26 @@ describe('createAcpSessionBridge', () => {
   });
 
   it('starts a workspace-owned channel for import consolidation without a chat session', async () => {
-    const proposal = {
-      decision: 'skip',
-      reason: 'No durable knowledge.',
-      documents: [],
+    const id = 'a'.repeat(64);
+    const proposal: MemoryImportPlanResult = {
+      items: [
+        {
+          id,
+          decision: 'skip',
+          reason: 'No durable knowledge.',
+          documents: [],
+        },
+      ],
     };
-    const input = {
+    const input: MemoryImportPlanParams = {
       scope: 'project',
-      source: 'Synthetic historical context',
+      sources: [{ id, content: 'Synthetic historical context' }],
       existing: [],
     };
     const handle = makeChannel({
       extMethodImpl: async (method) =>
         method === SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan
-          ? proposal
+          ? { ...proposal }
           : {},
     });
     const channelFactory = vi.fn().mockResolvedValue(handle.channel);
@@ -36941,7 +36952,7 @@ describe('preheat', () => {
     await expect(
       bridge.queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceSkills,
-        () => ({ initialized: false, skills: [] }),
+        () => createIdleWorkspaceSkillsStatus(WS_A),
       ),
     ).resolves.toMatchObject({ initialized: true, runtimeEpoch: 1 });
 
