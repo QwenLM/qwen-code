@@ -165,10 +165,12 @@ function isAmbiguousContinuationLine(line: string): boolean {
 }
 
 const MAX_EMPHASIS_RUN = 1024;
+const MAX_EMPHASIS_MARKERS = 4096;
 
 function hasPathologicalEmphasisRun(body: string): boolean {
   let marker = '';
   let run = 0;
+  let total = 0;
   for (let index = 0; index < body.length; index += 1) {
     const char = body[index];
     if (char !== '*' && char !== '_') {
@@ -176,6 +178,8 @@ function hasPathologicalEmphasisRun(body: string): boolean {
       run = 0;
       continue;
     }
+    total += 1;
+    if (total > MAX_EMPHASIS_MARKERS) return true;
     if (char === marker) run += 1;
     else {
       marker = char;

@@ -249,5 +249,9 @@ describe('prBodyDependencyCandidate', () => {
       expect(candidate(body)).toBeUndefined();
       expect(performance.now() - started).toBeLessThan(1000);
     }
+    const alternating = `${'*a*'.repeat(21_845)}x`;
+    const started = performance.now();
+    expect(candidate(alternating)).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });
