@@ -120,7 +120,8 @@ async function prepare(options: Options) {
             .split(',')
             .map((label) => label.trim())
         : value;
-    args.push(`--${key}`, String(value));
+    // Preserve leading dashes in values when systemd replays the parsed options.
+    args.push(`--${key}=${value}`);
   }
 
   const runtime = runnerRuntimeDir(import.meta.url);

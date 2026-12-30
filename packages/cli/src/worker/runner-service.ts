@@ -282,6 +282,28 @@ export function assertRunnerDisconnected(configPath: string) {
   return checkRunnerPairing(configPath);
 }
 
+// A user service can also be installed for all users. When the bus is
+// unavailable we cannot ask systemd which fragment it loaded.
+function offlineUserUnitPaths() {
+  const roots = [
+    ...(process.env['XDG_CONFIG_DIRS'] || '/etc/xdg').split(path.delimiter),
+    '/etc',
+    process.env['XDG_RUNTIME_DIR'],
+    '/run',
+    process.env['XDG_DATA_HOME'] || path.join(os.homedir(), '.local/share'),
+    ...(process.env['XDG_DATA_DIRS'] || '/usr/local/share:/usr/share').split(
+      path.delimiter,
+    ),
+    '/usr/local/lib',
+    '/usr/lib',
+  ];
+  return new Set(
+    roots
+      .filter((root): root is string => !!root && path.isAbsolute(root))
+      .map((root) => path.join(root, 'systemd', 'user', unit)),
+  );
+}
+
 export async function checkRunnerPairing(
   configPath: string,
   addedRoots?: readonly string[],
@@ -298,12 +320,18 @@ export async function checkRunnerPairing(
     if (await inspectUnit(file, configPath, addedRoots)) inspected.add(file);
   }
   const manager = await serviceState().catch(() => undefined);
+  if (!manager) {
+    for (const file of offlineUserUnitPaths()) {
+      if (!files.has(file)) await inspectUnit(file, configPath, addedRoots);
+    }
+    return;
+  }
   if (
-    manager?.['LoadState'] === 'loaded' &&
+    manager['LoadState'] === 'loaded' &&
     !inspected.has(manager['FragmentPath'])
   )
     refuseAmbiguousConfig();
-  if (manager?.['DropInPaths']) refuseDropIn();
+  if (manager['DropInPaths']) refuseDropIn();
 }
 
 function refuseDropIn(): never {

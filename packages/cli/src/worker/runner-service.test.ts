@@ -418,6 +418,30 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await assertRunnerDisconnected(config);
   });
 
+  it('checks shared user units before changing a pairing without a user bus', async () => {
+    failures.push('show');
+    const shared = path.join(root, 'shared');
+    vi.stubEnv('XDG_CONFIG_DIRS', shared);
+    const dir = path.join(shared, 'systemd', 'user');
+    const manager = path.join(root, 'manager.json');
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      manager,
+      JSON.stringify({ stateDir: path.join(root, 'state'), logDir: root }),
+    );
+    await fs.writeFile(
+      path.join(dir, unit),
+      `[Service]\nExecStart=/bin/node /opt/cli.js worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
+    );
+    await expect(assertRunnerDisconnected('/tmp/paired.json')).rejects.toThrow(
+      /runner disable/,
+    );
+    await expect(
+      checkRunnerPairing('/tmp/paired.json', [path.join(root, 'state')]),
+    ).rejects.toThrow(/outside worker roots/);
+    await assertRunnerDisconnected('/tmp/other.json');
+  });
+
   it('refuses disconnect if systemd reports an override outside the user directory', async () => {
     await manageRunnerService('enable', args);
     properties['DropInPaths'] =
@@ -480,6 +504,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     ['EnvironmentFile=/tmp/runner.env', ''],
     ['', '--config %t/second.json'],
     ['', '--config /tmp/%u/second.json'],
+    ['', '--config /tmp/${USER}/second.json'],
   ])(
     'preserves pairings for runtime-dependent settings %s %s',
     async (setting, option) => {

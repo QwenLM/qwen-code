@@ -1094,6 +1094,8 @@ export function copyGeneratedUiAssets({
 
 export function copyRunnerAssets(distDir) {
   const target = join(distDir, 'ephemeral-runner');
+  // Standalone archives include this entire generated directory.
+  fs.rmSync(target, { recursive: true, force: true });
   mkdirSync(target, { recursive: true });
   for (const file of ['fleet.mjs', 'manager.mjs']) {
     copyFileSync(

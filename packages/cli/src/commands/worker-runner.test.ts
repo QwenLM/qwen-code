@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -96,6 +96,7 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     await writeManager();
   });
   afterEach(async () => {
+    vi.unstubAllGlobals();
     process.argv = originalArgv;
     process.exitCode = originalExitCode;
     vi.unstubAllEnvs();
@@ -163,15 +164,45 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
         'runner',
         'start',
         ...args,
-        '--repo',
-        'test/demo',
-        '--slots',
-        '3',
-        '--labels',
-        'linux,x64',
+        '--repo=test/demo',
+        '--slots=3',
+        '--labels=linux,x64',
       ],
       30,
     );
+  });
+  it('replays dash-prefixed labels and canonical config paths on service start', async () => {
+    const workerLink = join(dir, 'worker-link.json');
+    const managerLink = join(dir, 'manager-link.json');
+    await symlink(worker, workerLink);
+    await symlink(manager, managerLink);
+    await parse(
+      'enable',
+      '--config',
+      workerLink,
+      '--manager-config',
+      managerLink,
+      '--labels=-nightly,x64',
+    );
+    const launch = service.mock.calls[0][1] as string[];
+    expect(launch.slice(5)).toEqual([...args, '--labels=-nightly,x64']);
+    await rm(workerLink);
+    await rm(managerLink);
+    await parse(...launch.slice(4));
+    expect(runFleet).toHaveBeenCalledWith(
+      expect.objectContaining({ labels: ['-nightly', 'x64'] }),
+      expect.objectContaining(pairing),
+      expect.any(AbortSignal),
+    );
+  });
+  it('refuses the compiled Bun runtime before loading the runner', async () => {
+    vi.stubGlobal('process', {
+      ...process,
+      versions: { ...process.versions, bun: '1.5.0' },
+    });
+    vi.stubGlobal('Bun', { isStandaloneExecutable: true });
+    await expect(parse('start', ...args)).rejects.toThrow(/Linux Node.js CLI/);
+    expect(runFleet).not.toHaveBeenCalled();
   });
   it('points to runner enable when launched from TypeScript', async () => {
     process.argv[1] = join(dir, 'cli.ts');
@@ -233,6 +264,16 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     await writeFile(worker, JSON.stringify({ ...pairing, allowShell: true }));
     await expect(parse('start', ...args)).rejects.toThrow(/no-shell/);
   });
+  it('accepts a loopback HTTP pairing', async () => {
+    const serverUrl = 'http://127.0.0.1:8780';
+    await writeFile(worker, JSON.stringify({ ...pairing, serverUrl }));
+    await parse('start', ...args);
+    expect(runFleet).toHaveBeenCalledWith(
+      expect.objectContaining(settings),
+      expect.objectContaining({ serverUrl }),
+      expect.any(AbortSignal),
+    );
+  });
   it('requires HTTPS for remote pairings even if the worker allowed plaintext', async () => {
     await writeFile(
       worker,
@@ -263,6 +304,16 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       expect(service).not.toHaveBeenCalled();
     },
   );
+  it('keeps the default Docker socket outside worker roots', async () => {
+    await writeFile(
+      worker,
+      JSON.stringify({ ...pairing, allowedRoots: ['/var/run/docker.sock'] }),
+    );
+    await expect(parse('enable', ...args)).rejects.toThrow(
+      /outside worker roots/,
+    );
+    expect(service).not.toHaveBeenCalled();
+  });
   it('does not expose malformed credential contents', async () => {
     await writeFile(worker, 'private-device-not-json');
     await expect(parse('enable', ...args)).rejects.toThrow(

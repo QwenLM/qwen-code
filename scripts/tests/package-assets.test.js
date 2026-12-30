@@ -687,6 +687,10 @@ describe('package asset scripts', () => {
   it('ships only the unchanged runner modules in both CLI layouts', () => {
     const rootDir = createFixtureRoot();
     const cliDir = path.join(rootDir, 'packages', 'cli');
+    const source = new URL('../ci/ephemeral-runner/', import.meta.url);
+    for (const root of [cliDir, rootDir]) {
+      writeFile(root, 'dist/ephemeral-runner/stale.mjs', '// previous build');
+    }
     stubConsole();
     copyFiles({ root: cliDir });
     copyBundleAssets({ root: rootDir });
@@ -695,13 +699,8 @@ describe('package asset scripts', () => {
       const files = readdirSync(dir).sort();
       expect(files).toEqual(['fleet.mjs', 'manager.mjs']);
       for (const file of files) {
-        const source = new URL(
-          `../ci/ephemeral-runner/${file}`,
-          import.meta.url,
-        );
-        expect(
-          readFileSync(path.join(dir, file)).equals(readFileSync(source)),
-        ).toBe(true);
+        const original = readFileSync(new URL(file, source));
+        expect(readFileSync(path.join(dir, file))).toEqual(original);
       }
     }
   });
