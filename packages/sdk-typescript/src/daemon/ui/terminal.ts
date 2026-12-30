@@ -263,6 +263,8 @@ export function daemonUiEventToTerminalText(event: DaemonUiEvent): string {
               : `Shell command exited with code ${event.exitCode ?? 'unknown'}`;
       return terminalLine('user-shell', text, '2');
     }
+    case 'user.skill':
+      return '';
     case 'user.image.delta':
       return `[image: ${sanitizeTerminalText(event.mimeType)}]`;
     case 'user.file.delta':

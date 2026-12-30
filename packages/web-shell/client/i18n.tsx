@@ -5687,6 +5687,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tool.collapseHint': 'Collapse',
   'tool.status.failed': 'Failed',
   'tool.skill.query': 'Skill query',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'tool.skill.loaded': 'Loaded',
+        'tool.skill.reused': 'Reused',
+        'tool.skill.command': 'Delegated to command',
+        'tool.skill.auto': 'Auto',
+        'tool.skill.manual': 'Manual skill',
+        'tool.skill.mcp': 'MCP unavailable',
+      }),
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': actionCount('tool', 'Ran '),
   'toolGroup.summary.ranAgents': actionCount('agent', 'Ran '),

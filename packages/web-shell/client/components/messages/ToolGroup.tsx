@@ -1054,6 +1054,25 @@ function toolCallLabel(tool: ACPToolCall, t: ReturnType<typeof useI18n>['t']) {
   if (!isSkillToolName(tool.toolName)) return name;
   if (tool.wasCancelled) return `${name} · ${t('shell.result.cancelled')}`;
   if (tool.status === 'failed') return `${name} · ${t('tool.status.failed')}`;
+  if (
+    import.meta.env.MODE !== 'transcript' &&
+    tool.status === 'completed' &&
+    tool.skillActivation?.kind
+  ) {
+    const activation = tool.skillActivation;
+    if (activation.kind === 'query') return t('tool.skill.query');
+    return [
+      name,
+      t(`tool.skill.${activation.kind}`),
+      activation.trigger === 'auto' && t('tool.skill.auto'),
+      activation.source && t(`skills.level.${activation.source}`),
+      activation.warning === 'mcp'
+        ? t('tool.skill.mcp')
+        : activation.warning && t('daemon.level.warning'),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
   const { query, skill, args } = tool.args ?? {};
   return typeof query === 'string' &&
     query.trim() &&
@@ -1159,7 +1178,13 @@ function SingleToolSummary({
       {runningPrefix && <span>{runningPrefix} </span>}
       <span className={styles.chatSummaryInline}>
         {!info.hideDisplayName && (
-          <span className={styles.lineName}>{info.displayName}</span>
+          <span
+            className={styles.lineName}
+            {...(import.meta.env.MODE !== 'transcript' &&
+              tool.skillActivation && { 'data-skill-activation': true })}
+          >
+            {info.displayName}
+          </span>
         )}
         <ToolHeaderExtra info={info} />
       </span>
@@ -2102,7 +2127,13 @@ export const ToolLine = memo(function ToolLine({
           {!cancelled && <StatusIcon status={tool.status} />}
           {fileLocationBadge(tool.toolName, t)}
           {!mcpSummary && (
-            <span className={styles.lineName}>{displayName}</span>
+            <span
+              className={styles.lineName}
+              {...(import.meta.env.MODE !== 'transcript' &&
+                tool.skillActivation && { 'data-skill-activation': true })}
+            >
+              {displayName}
+            </span>
           )}
           {isTodo && hasTodoList && (
             <span className={styles.todoProgress}>

@@ -64,6 +64,14 @@ describe('ACP skill invocation', () => {
       { version: 1, sessionId, promptId },
     );
     expect(result._meta).toMatchObject({ skillActivation, promptId });
+    expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: expect.objectContaining({
+          sessionUpdate: 'session_info_update',
+          _meta: expect.objectContaining({ skillActivation, promptId }),
+        }),
+      }),
+    );
     expect(
       mockChatRecordingService.recordUserMessage,
     ).toHaveBeenCalledExactlyOnceWith(

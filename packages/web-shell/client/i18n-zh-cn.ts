@@ -5343,6 +5343,16 @@ export const ZH: Messages = {
   'tool.collapseHint': '收起',
   'tool.status.failed': '执行失败',
   'tool.skill.query': '查询技能',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'tool.skill.loaded': '已加载',
+        'tool.skill.reused': '已复用',
+        'tool.skill.command': '已委托命令',
+        'tool.skill.auto': '自动',
+        'tool.skill.manual': '手动调用技能',
+        'tool.skill.mcp': 'MCP 依赖不可用',
+      }),
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `调用了 ${v?.count ?? 0} 个工具`,
   'toolGroup.summary.ranAgents': (v) =>

@@ -249,8 +249,8 @@ export const MessageItem = memo(function MessageItem({
   );
   const body = ((): ReactElement | null => {
     switch (message.role) {
-      case 'user':
-        return (
+      case 'user': {
+        const input = (
           <UserMessage
             content={message.content}
             overflowKey={overflowKey ?? message}
@@ -276,6 +276,22 @@ export const MessageItem = memo(function MessageItem({
             onLocateReplyQuote={onLocateReplyQuote}
           />
         );
+        if (
+          import.meta.env.MODE === 'transcript' ||
+          message.skillActivation?.trigger !== 'manual'
+        )
+          return input;
+        return (
+          <div className="min-w-0 w-full">
+            <div className="text-right text-xs text-muted-foreground">
+              {t('tool.skill.manual')}
+              {message.skillActivation.source &&
+                ` · ${t(`skills.level.${message.skillActivation.source}`)}`}
+            </div>
+            {input}
+          </div>
+        );
+      }
       case 'assistant': {
         const assistantContent = displayAssistantContent(message, {
           stripAutofix: stripAutofixAnswerJson,
@@ -707,6 +723,9 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
     case 'user':
       return (
         next.role === 'user' &&
+        (import.meta.env.MODE === 'transcript' ||
+          stableJson(prev.skillActivation) ===
+            stableJson(next.skillActivation)) &&
         prev.content === next.content &&
         prev.source === next.source &&
         stableImagesEqual(prev.images, next.images) &&
@@ -825,6 +844,8 @@ function areToolCallsEqual(
     stableJson(prev.rawOutput) === stableJson(next.rawOutput) &&
     stableJson(prev.toolResult) === stableJson(next.toolResult) &&
     prev.wasCancelled === next.wasCancelled &&
+    (import.meta.env.MODE === 'transcript' ||
+      stableJson(prev.skillActivation) === stableJson(next.skillActivation)) &&
     stableJson(prev.locations) === stableJson(next.locations) &&
     stableJson(prev.content) === stableJson(next.content) &&
     areToolListsEqual(prev.subTools, next.subTools)

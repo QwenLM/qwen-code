@@ -578,6 +578,13 @@
   );
 }
 
+.lineName[data-skill-activation] {
+  flex-shrink: 1;
+  max-width: 65%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .lineArg {
   font-size: var(
     --web-shell-text-sm,

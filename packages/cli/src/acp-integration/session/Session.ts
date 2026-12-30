@@ -7168,6 +7168,12 @@ export class Session implements SessionContext {
                   goalTurn?.origin !== 'runtime'
                 ) {
                   skillActivation = slashCommandResult.skillActivation;
+                  if (skillActivation && daemonPromptId) {
+                    await this.sendUpdate({
+                      sessionUpdate: 'session_info_update',
+                      _meta: { skillActivation, promptId: daemonPromptId },
+                    }).catch(() => undefined);
+                  }
                 }
                 recordInput();
               }
@@ -17695,6 +17701,11 @@ export class Session implements SessionContext {
                 ? new Error(cancelReason)
                 : undefined;
 
+          const activation =
+            succeeded && toolName === 'skill' && toolResult.skillActivation
+              ? { skillActivation: toolResult.skillActivation }
+              : {};
+
           // Handle TodoWriteTool: extract todos and send plan update
           if (isTodoWriteTool) {
             const plan = this.planEmitter.extractPlan(
@@ -17730,6 +17741,7 @@ export class Session implements SessionContext {
                 durationMs: Date.now() - startTime,
                 message: responseParts,
                 resultDisplay: toolResult.returnDisplay,
+                ...activation,
                 error: responseError,
                 success: succeeded,
                 ...(status === 'cancelled' && toolName.startsWith('mcp__')
@@ -17774,6 +17786,7 @@ export class Session implements SessionContext {
               status,
               executionStatus,
               resultDisplay: toolResult.returnDisplay,
+              ...activation,
               ...(visionBridgeNotice !== undefined
                 ? { visionBridgeNotice }
                 : {}),

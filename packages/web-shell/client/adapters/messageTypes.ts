@@ -10,6 +10,7 @@ import type {
   DaemonInputAnnotation,
   DaemonInputSourceAnnotation,
   DaemonUserShellStatus,
+  DaemonToolTranscriptBlock,
   QwenAgentMessageMeta,
 } from '@qwen-code/sdk/daemon';
 import type { components } from '../components/managed/generated/managed-agent-api.js';
@@ -85,6 +86,7 @@ export interface DaemonMessageToolCall {
   /** 回答气泡的显示时间，与用于统计耗时的客户端时间分开。 */
   answerTimestamp?: number;
   wasCancelled?: boolean;
+  skillActivation?: DaemonToolTranscriptBlock['skillActivation'];
   subContent?: string;
   /**
    * Path-style role identity carried from the transcript block's `agent`
@@ -164,6 +166,7 @@ export interface DaemonMessageMeta {
 }
 
 export interface DaemonUserMessage extends DaemonMessageMeta {
+  skillActivation?: DaemonToolTranscriptBlock['skillActivation'];
   id: string;
   role: 'user';
   content: string;
