@@ -171,42 +171,48 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
     expect(fsSync.existsSync(archived)).toBe(false);
   });
 
-  it('preserves a startup session if a binding lands during lock admission', async () => {
-    const id = makeUuid(807);
-    const active = service.getPrSessionPathForArchiveState(id, 'active');
-    const transcript = path.join(path.dirname(active), `${id}.jsonl`);
-    await fs.mkdir(path.dirname(active), { recursive: true });
-    await fs.writeFile(
-      transcript,
-      JSON.stringify({
-        type: 'system',
-        subtype: 'parent_session',
-        sessionId: id,
-        cwd: workspaceCwd,
-        uuid: makeUuid(808),
-        timestamp: new Date().toISOString(),
-      }) + '\n',
-    );
-    const lock = lockfile.lock;
-    let bound = false;
-    vi.spyOn(lockfile, 'lock').mockImplementation(async (target, options) => {
-      if (!bound && path.basename(target) === path.basename(active)) {
-        bound = true;
-        await withSessionPrSidecarLock(active, () =>
-          writeSessionPrs(active, [
-            { ...binding, createdAt: new Date().toISOString() },
-          ]),
-        );
-      }
-      return lock(target, options);
-    });
-    expect(
-      await service.removeSession(id, { onlyIfSubSessionStartup: true }),
-    ).toBe(false);
-    expect(bound).toBe(true);
-    expect(fsSync.existsSync(transcript)).toBe(true);
-    expect(await readSessionPrs(active)).toHaveLength(1);
-  });
+  it.each(['active', 'archived', 'invalid'] as const)(
+    'preserves a startup session if an %s PR file lands during lock admission',
+    async (kind) => {
+      const id = makeUuid(807);
+      const file = service.getPrSessionPathForArchiveState(
+        id,
+        kind === 'archived' ? 'archived' : 'active',
+      );
+      const transcript = service.getSessionTranscriptPath(id);
+      await fs.mkdir(path.dirname(transcript), { recursive: true });
+      await fs.writeFile(
+        transcript,
+        JSON.stringify({
+          type: 'system',
+          subtype: 'parent_session',
+          sessionId: id,
+          cwd: workspaceCwd,
+          uuid: makeUuid(808),
+          timestamp: new Date().toISOString(),
+        }) + '\n',
+      );
+      const lock = lockfile.lock;
+      vi.spyOn(lockfile, 'lock').mockImplementationOnce(
+        async (target, options) => {
+          await withSessionPrSidecarLock(file, () =>
+            kind === 'invalid'
+              ? fs.writeFile(file, '{')
+              : writeSessionPrs(file, [
+                  { ...binding, createdAt: new Date().toISOString() },
+                ]),
+          );
+          return lock(target, options);
+        },
+      );
+      expect(
+        await service.removeSession(id, { onlyIfSubSessionStartup: true }),
+      ).toBe(false);
+      expect(fsSync.existsSync(transcript)).toBe(true);
+      if (kind === 'invalid') expect(await fs.readFile(file, 'utf8')).toBe('{');
+      else expect(await readSessionPrs(file)).toHaveLength(1);
+    },
+  );
 
   it('reports lost ownership on an ordinary deletion waiting for a PR lock', async () => {
     const id = makeUuid(810);
@@ -350,6 +356,90 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
         fsSync.chmodSync(active, 0o755);
         fsSync.rmSync(root, { recursive: true, force: true });
       }
+    },
+  );
+
+  it.skipIf(!arePermissionBitsEnforced()).each(['binding', 'lock'])(
+    'preserves the transcript when a read-only PR path has a %s',
+    async (kind) => {
+      const id = makeUuid(816);
+      const file = service.getPrSessionPathForArchiveState(id, 'archived');
+      const dir = path.dirname(file);
+      const transcript = service.getSessionTranscriptPath(id);
+      writeMinimalTranscript(transcript, id, workspaceCwd);
+      const check = async () => {
+        await fs.chmod(dir, 0o555);
+        try {
+          await expect(service.removeSession(id)).rejects.toMatchObject({
+            code: kind === 'binding' ? 'EACCES' : 'ELOCKED',
+          });
+          expect(fsSync.existsSync(transcript)).toBe(true);
+          if (kind === 'binding')
+            expect(await readSessionPrs(file)).toHaveLength(1);
+          else expect(fsSync.existsSync(`${file}.lock`)).toBe(true);
+        } finally {
+          await fs.chmod(dir, 0o755);
+        }
+      };
+      if (kind === 'binding') {
+        await upsertSessionPr(file, binding);
+        await check();
+      } else {
+        await withSessionPrSidecarLock(file, check);
+      }
+      expect(await service.removeSession(id)).toBe(true);
+    },
+  );
+
+  it.skipIf(!arePermissionBitsEnforced()).each([
+    ['single', 'bbbbbbbb-e29b-41d4-a716-000000000814', 'archived'],
+    ['batch', makeUuid(815), 'active'],
+  ] as const)(
+    'rechecks a skipped PR path during %s deletion when a move finishes',
+    async (mode, id, destination) => {
+      const source = destination === 'active' ? 'archived' : 'active';
+      const from = service.getPrSessionPathForArchiveState(id, source);
+      const to = service.getPrSessionPathForArchiveState(id, destination);
+      const dir = path.dirname(to);
+      const transcript = path.join(dir, `${id}.jsonl`);
+      writeMinimalTranscript(transcript, id, workspaceCwd);
+      await upsertSessionPr(from, binding);
+
+      // The move queues on the skipped path, independently of the deletion.
+      expect(to < from).toBe(true);
+      const unlink = fsSync.unlinkSync;
+      vi.spyOn(fsSync, 'unlinkSync').mockImplementation((target) => {
+        if (target === transcript) {
+          expect(fsSync.existsSync(`${from}.lock`)).toBe(true);
+          expect(fsSync.existsSync(`${to}.lock`)).toBe(true);
+        }
+        unlink(target);
+      });
+      const lock = lockfile.lock;
+      vi.spyOn(lockfile, 'lock').mockImplementationOnce(
+        async (file, options) => {
+          await fs.chmod(dir, 0o755);
+          await moveSessionPrSidecar(from, to);
+          expect(await readSessionPrs(to)).toHaveLength(1);
+          return lock(file, options);
+        },
+      );
+      await fs.chmod(dir, 0o555);
+      try {
+        if (mode === 'single') {
+          expect(await service.removeSession(id)).toBe(true);
+        } else {
+          expect(await service.removeSessions([id])).toEqual({
+            removed: [id],
+            notFound: [],
+            errors: [],
+          });
+        }
+      } finally {
+        await fs.chmod(dir, 0o755);
+      }
+      for (const file of [transcript, from, to, `${from}.lock`, `${to}.lock`])
+        expect(fsSync.existsSync(file)).toBe(false);
     },
   );
 

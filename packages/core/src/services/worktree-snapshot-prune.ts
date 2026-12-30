@@ -230,29 +230,9 @@ export async function removeWorktreeSidecarsAndSnapshots(
   options?: {
     syncSidecarUnlink?: boolean;
     assertCleanupOwned?: () => void;
+    deferPrune?: (prune: () => Promise<number>) => void;
   },
 ): Promise<void> {
-  const prune = await removeWorktreeSidecars(
-    sidecarPaths,
-    sessionId,
-    warn,
-    snapshotIndex,
-    options,
-  );
-  await prune();
-}
-
-export async function removeWorktreeSidecars(
-  sidecarPaths: readonly string[],
-  sessionId: string,
-  warn: (message: string) => void,
-  snapshotIndex?: WorktreeSnapshotDirIndex,
-  options?: {
-    syncSidecarUnlink?: boolean;
-    assertCleanupOwned?: () => void;
-  },
-): Promise<() => Promise<void>> {
-  const directories = new Map<string, WorktreeSnapshotDirIndex | undefined>();
   for (const sidecar of sidecarPaths) {
     options?.assertCleanupOwned?.();
     let present = false;
@@ -299,18 +279,21 @@ export async function removeWorktreeSidecars(
         options?.assertCleanupOwned?.();
       }
     }
-    directories.set(path.dirname(sidecar), present ? undefined : snapshotIndex);
+    const prune = () =>
+      removeWorktreeSnapshotsForSession(
+        path.dirname(sidecar),
+        sessionId,
+        present ? undefined : snapshotIndex,
+        {
+          ...(options?.syncSidecarUnlink ? { syncUnlink: true } : {}),
+          ...(options?.assertCleanupOwned
+            ? { assertCleanupOwned: options.assertCleanupOwned }
+            : {}),
+        },
+      );
+    if (options?.deferPrune) options.deferPrune(prune);
+    else await prune();
   }
-  return async () => {
-    for (const [dir, index] of directories) {
-      await removeWorktreeSnapshotsForSession(dir, sessionId, index, {
-        ...(options?.syncSidecarUnlink ? { syncUnlink: true } : {}),
-        ...(options?.assertCleanupOwned
-          ? { assertCleanupOwned: options.assertCleanupOwned }
-          : {}),
-      });
-    }
-  };
 }
 
 /**

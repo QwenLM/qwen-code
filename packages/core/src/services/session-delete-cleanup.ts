@@ -53,7 +53,7 @@ import {
 } from './session-title-sidecar.js';
 import {
   buildWorktreeSnapshotDirIndex,
-  removeWorktreeSidecars,
+  removeWorktreeSidecarsAndSnapshots,
   type WorktreeSnapshotDirIndex,
 } from './worktree-snapshot-prune.js';
 
@@ -235,7 +235,7 @@ export async function cleanupRemovedSessionFiles(
       ? fs.promises.rm(p, { recursive: true, force: true })
       : fs.rmSync(p, { recursive: true, force: true });
   let committed = false;
-  let pruneSnapshots: (() => Promise<void>) | undefined;
+  const deferredPrunes: Array<() => Promise<number>> = [];
   try {
     if (batch && !deletion) assertOwned?.();
     const snapshotIndex = batch ? await batch.getSnapshotIndex() : undefined;
@@ -246,11 +246,11 @@ export async function cleanupRemovedSessionFiles(
       canHostPr(active),
       canHostPr(archived),
     ]);
-    const commit = async () => {
+    const commit = async (lockedPaths: string[]) => {
       if (deletion && !(await deletion.commitTranscripts())) return;
       committed = true;
       assertOwned?.();
-      pruneSnapshots = await removeWorktreeSidecars(
+      await removeWorktreeSidecarsAndSnapshots(
         states.map((s) =>
           path.join(chatsDirs[s], `${sessionId}.worktree.json`),
         ),
@@ -258,28 +258,35 @@ export async function cleanupRemovedSessionFiles(
         warn,
         snapshotIndex,
         {
+          deferPrune: (prune) => deferredPrunes.push(prune),
           ...(batch ? {} : { syncSidecarUnlink: true }),
           ...(assertOwned ? { assertCleanupOwned: assertOwned } : {}),
         },
       );
-      if (useActive) {
+      for (const file of lockedPaths) {
         assertOwned?.();
-        await unlinkFile(active);
-      }
-      if (useArchived) {
-        assertOwned?.();
-        await unlinkFile(archived);
+        await unlinkFile(file);
       }
     };
-    if (useActive && useArchived) {
-      await withSessionPrSidecarLocks(active, archived, commit);
-    } else if (useActive || useArchived) {
-      await withSessionPrSidecarLockQueued(
-        useActive ? active : archived,
-        commit,
+    const commitBoth = () =>
+      withSessionPrSidecarLocks(active, archived, () =>
+        commit([active, archived]),
       );
+    if (useActive && useArchived) {
+      await commitBoth();
+    } else if (useActive || useArchived) {
+      const only = useActive ? active : archived;
+      const skipped = useActive ? archived : active;
+      let needsBoth = false;
+      await withSessionPrSidecarLockQueued(only, async () => {
+        needsBoth = await canHostPr(skipped);
+        if (!needsBoth) await commit([only]);
+      });
+      // A move may have populated the skipped path while we waited. Release
+      // the single lock first because the skipped path may sort before it.
+      if (needsBoth) await commitBoth();
     } else {
-      await commit();
+      await commit([]);
     }
   } catch (error) {
     // Lost ownership must win over prechecks and retryable lock failures.
@@ -289,7 +296,7 @@ export async function cleanupRemovedSessionFiles(
     try {
       if (committed) await deletion?.releaseArtifacts();
     } finally {
-      await pruneSnapshots?.();
+      for (const prune of deferredPrunes) await prune();
     }
   }
   if (!committed) return;
