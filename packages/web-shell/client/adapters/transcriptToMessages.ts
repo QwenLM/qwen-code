@@ -1997,6 +1997,11 @@ function mergeToolCall(
   );
   target.content = source.content ?? target.content;
   target.endTime = source.endTime ?? target.endTime;
+  if (
+    import.meta.env.MODE !== 'transcript' &&
+    source.skillDurationMs !== undefined
+  )
+    target.skillDurationMs = source.skillDurationMs;
   target.answerTimestamp = source.answerTimestamp ?? target.answerTimestamp;
   target.wasCancelled = source.wasCancelled ?? target.wasCancelled;
   if (import.meta.env.MODE !== 'transcript' && source.skillActivation)
@@ -2116,6 +2121,13 @@ export function daemonToolBlockToToolCall(
       : undefined,
     ...(import.meta.env.MODE !== 'transcript' &&
       block.skillActivation && { skillActivation: block.skillActivation }),
+    ...(import.meta.env.MODE !== 'transcript' &&
+      !safeToolProjection &&
+      toolName.toLowerCase() === 'skill' &&
+      isComplete &&
+      block.durationMs !== undefined &&
+      Number.isFinite(block.durationMs) &&
+      block.durationMs >= 0 && { skillDurationMs: block.durationMs }),
     subagentSessionReady: block.subagentSessionReady,
     parentToolCallId: block.parentToolCallId,
     // Replay rebuilds the AgentTool block's identity from its persisted

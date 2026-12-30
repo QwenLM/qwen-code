@@ -4692,6 +4692,18 @@ export const ZH: Messages = {
   'skills.noDescription': '暂无描述',
   'skills.noMatches': '没有匹配的 Skill。',
   'skills.notToggleable': '此 Skill 不支持启用或禁用。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'skills.history': '调用历史',
+        'skills.history.scope':
+          '当前会话已加载的同名顶层 Skill 调用，最新在前。服务端计时仅含工具调用，不代表任务耗时。',
+        'skills.history.empty': '已加载的记录中没有匹配的调用。',
+        'skills.history.counts': (v) =>
+          `尝试：${v?.['total']} · 成功：${v?.['ok']} · 失败：${v?.['failed']}`,
+        'skills.history.unfinished': '未完成',
+        'skills.history.untimed': '无计时记录',
+      }),
   'skills.run': '引用 skill',
   'skills.search': '搜索 Skills…',
   'skills.settingUpdated': 'Workspace 设置已更新。',

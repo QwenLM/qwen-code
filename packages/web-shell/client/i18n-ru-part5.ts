@@ -452,6 +452,14 @@ export const RU_PART5: Record<
   'skills.noDescription': 'Нет описания',
   'skills.noMatches': 'Нет подходящих навыков.',
   'skills.notToggleable': 'Этот навык нельзя включить или отключить.',
+  'skills.history': 'История вызовов',
+  'skills.history.scope':
+    'Загруженные вызовы Skill верхнего уровня с этим именем в текущем сеансе, сначала новые. Сервер измеряет вызов инструмента, а не всю задачу.',
+  'skills.history.empty': 'В загруженных записях нет таких вызовов.',
+  'skills.history.counts': (v) =>
+    `Попыток: ${v?.['total']} · Успешно: ${v?.['ok']} · Ошибок: ${v?.['failed']}`,
+  'skills.history.unfinished': 'Не завершено',
+  'skills.history.untimed': 'Нет замера',
   'skills.run': 'Сослаться на навык',
   'skills.search': 'Поиск навыков…',
   'skills.settingUpdated': 'Настройка рабочей области обновлена.',

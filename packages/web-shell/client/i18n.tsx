@@ -4980,6 +4980,18 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'skills.noDescription': 'No description',
   'skills.noMatches': 'No matching skills.',
   'skills.notToggleable': 'This skill cannot be enabled or disabled.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'skills.history': 'Call history',
+        'skills.history.scope':
+          'Current session · Loaded top-level Skill calls by name, newest first. Server time covers the tool call, not the task.',
+        'skills.history.empty': 'No matching calls in the loaded records.',
+        'skills.history.counts': (v) =>
+          `Attempts: ${v?.['total']} · Succeeded: ${v?.['ok']} · Failed: ${v?.['failed']}`,
+        'skills.history.unfinished': 'Unfinished',
+        'skills.history.untimed': 'No timing',
+      }),
   'skills.run': 'Reference skill',
   'skills.search': 'Search skills…',
   'skills.settingUpdated': 'Workspace setting updated.',

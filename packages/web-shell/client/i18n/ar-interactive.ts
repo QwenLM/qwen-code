@@ -4187,6 +4187,14 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'skills.noDescription': 'لا يوجد وصف',
   'skills.noMatches': 'لا توجد مهارات مطابقة.',
   'skills.notToggleable': 'لا يمكن تفعيل هذه المهارة أو تعطيلها.',
+  'skills.history': 'سجل الاستدعاءات',
+  'skills.history.scope':
+    'استدعاءات Skill الرئيسية المحمّلة بهذا الاسم في الجلسة الحالية، الأحدث أولاً. يقيس الخادم وقت استدعاء الأداة لا المهمة بأكملها.',
+  'skills.history.empty': 'لا توجد استدعاءات مطابقة في السجلات المحمّلة.',
+  'skills.history.counts': (v) =>
+    `المحاولات: ${v?.['total']} · النجاح: ${v?.['ok']} · الفشل: ${v?.['failed']}`,
+  'skills.history.unfinished': 'غير مكتمل',
+  'skills.history.untimed': 'لا يوجد قياس',
   'skills.run': 'الإشارة إلى المهارة',
   'skills.search': 'البحث في المهارات…',
   'skills.settingUpdated': 'تم تحديث إعداد مساحة العمل.',

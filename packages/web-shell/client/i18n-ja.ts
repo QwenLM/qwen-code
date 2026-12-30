@@ -4857,6 +4857,14 @@ ${v.url}`
   'skills.noDescription': '説明なし',
   'skills.noMatches': '一致するスキルがありません。',
   'skills.notToggleable': 'このスキルは有効化または無効化できません。',
+  'skills.history': '呼び出し履歴',
+  'skills.history.scope':
+    '現在のセッションで読み込み済みの同名のトップレベル Skill 呼び出しを新しい順に表示。サーバー計測はツール呼び出しのみで、タスク全体ではありません。',
+  'skills.history.empty': '読み込み済みの記録に該当する呼び出しはありません。',
+  'skills.history.counts': (v) =>
+    `試行: ${v?.['total']} · 成功: ${v?.['ok']} · 失敗: ${v?.['failed']}`,
+  'skills.history.unfinished': '未完了',
+  'skills.history.untimed': '計測なし',
   'skills.run': '参照スキル',
   'skills.search': 'スキルを検索…',
   'skills.settingUpdated': 'ワークスペース設定を更新しました。',
