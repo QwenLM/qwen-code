@@ -460,6 +460,13 @@ export function isSafeJobText(value: unknown): value is string {
   );
 }
 
+export function isSafeRunnerRepo(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^(?!\.{1,2}\/)[\w.-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/.test(value)
+  );
+}
+
 function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
   const fleet = value as WorkerGatewayNode['fleet'];
   if (typeof fleet?.enabled !== 'boolean') return undefined;
@@ -468,10 +475,7 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
     typeof fleet.revision !== 'string' ||
     !fleet.revision ||
     !runner ||
-    typeof runner.repo !== 'string' ||
-    !/^(?!\.{1,2}\/)[\w.-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/.test(
-      runner.repo,
-    ) ||
+    !isSafeRunnerRepo(runner.repo) ||
     typeof runner.poolId !== 'string' ||
     !/^[a-zA-Z0-9][\w.-]{0,39}$/.test(runner.poolId) ||
     !Array.isArray(runner.labels) ||

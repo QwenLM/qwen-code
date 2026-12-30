@@ -10,6 +10,7 @@ import {
   formatCountdownMmSs,
   formatCapacityBytes,
   isSafeJobText,
+  isSafeRunnerRepo,
   type WorkerGatewayNode,
 } from './worker-gateway-client';
 
@@ -83,7 +84,7 @@ export function FleetActivity({
     positive(job.runId) &&
     positive(job.id) &&
     isSafeJobText(job.name) &&
-    /^(?!\.{1,2}\/)[\w.-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/.test(repo);
+    isSafeRunnerRepo(repo);
   const next = Math.min(
     ...runners.map(({ validMs, job }) =>
       Math.min(

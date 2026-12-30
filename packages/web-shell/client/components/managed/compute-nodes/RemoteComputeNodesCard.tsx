@@ -400,17 +400,18 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       return perf;
     }
     const clock = clockRef.current;
-    if (typeof document !== 'undefined' && document.hidden) clock.debt = 0;
+    const perfAdvance = Math.max(0, perf - clock.perf);
     const wallDelta = wall - clock.wall;
     let wallAdvance = 0;
-    if (wallDelta > 0) {
-      const absorbed = Math.min(clock.debt, wallDelta);
+    if (wallDelta > perfAdvance) {
+      const excess = wallDelta - perfAdvance;
+      const absorbed = Math.min(clock.debt, excess);
       clock.debt -= absorbed;
-      wallAdvance = wallDelta - absorbed;
-    } else if (wallDelta < 0) {
-      clock.debt -= wallDelta;
+      wallAdvance = excess - absorbed;
+    } else if (wallDelta < perfAdvance) {
+      clock.debt += perfAdvance - wallDelta;
     }
-    clock.now += Math.max(0, perf - clock.perf, wallAdvance);
+    clock.now += perfAdvance + wallAdvance;
     clock.perf = perf;
     clock.wall = wall;
     return clock.now;

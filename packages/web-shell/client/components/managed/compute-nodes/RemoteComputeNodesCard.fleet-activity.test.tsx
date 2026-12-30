@@ -144,7 +144,7 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
     }
   });
 
-  it('ignores a superseded request that times out after a newer refresh succeeds', async () => {
+  it('ignores a superseded request that resolves after a newer refresh succeeds', async () => {
     vi.useFakeTimers();
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     let calls = 0;
@@ -157,7 +157,8 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
       if (calls === 2)
         return new Promise<Response>((resolve) => {
           init?.signal?.addEventListener('abort', () => {
-            releaseStale = () => resolve(new Response('', { status: 200 }));
+            releaseStale = () =>
+              resolve(jsonResponse({ nodes: [fleetHost('stale', 30_000)] }));
           });
         });
       return jsonResponse({ nodes: [] });
@@ -182,18 +183,18 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
       });
       expect(calls).toBe(3);
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(30_000);
         releaseStale?.();
         await Promise.resolve();
         await Promise.resolve();
       });
+      expect(view.container.textContent).not.toContain('Host stale');
       expect(view.container.querySelector('[role="alert"]')).toBeNull();
     } finally {
       cleanup();
     }
   });
 
-  it('ignores a paused background request that resolves after its timeout window', async () => {
+  it('ignores a paused background request that resolves after it is aborted', async () => {
     vi.useFakeTimers();
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     let calls = 0;
@@ -205,7 +206,7 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
       if (calls === 1) return jsonResponse({ nodes: [] });
       return new Promise<Response>((resolve) => {
         release = () =>
-          resolve(jsonResponse({ nodes: [fleetHost('a', 30_000)] }));
+          resolve(jsonResponse({ nodes: [fleetHost('stale', 30_000)] }));
       });
     };
     try {
@@ -229,11 +230,49 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
         );
       });
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(30_000);
         release?.();
         await Promise.resolve();
         await Promise.resolve();
       });
+      expect(view.container.textContent).not.toContain('Host stale');
+      expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('ignores a paused background request that times out', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    let calls = 0;
+    const request: WorkerGatewayRequester = async (path) => {
+      if (path !== '/v1/personal-workers/nodes')
+        return jsonResponse({ workspaces: [] });
+      calls += 1;
+      if (calls === 1) return jsonResponse({ nodes: [] });
+      return new Promise<Response>(() => {});
+    };
+    try {
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} />
+          </I18nProvider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(calls).toBe(2);
+      await act(async () => {
+        view.rerender(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} pollingPaused />
+          </I18nProvider>,
+        );
+      });
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
       expect(view.container.querySelector('[role="alert"]')).toBeNull();
     } finally {
       cleanup();
@@ -554,6 +593,67 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
         document.dispatchEvent(new Event('visibilitychange'));
       });
       expect(view.container.textContent).toContain('a/b · a · test');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('keeps report details when a hidden tab corrects a backward wall adjustment', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      const request = vi.fn(async () =>
+        jsonResponse({ nodes: [fleetHost('a', 25_000)] }),
+      );
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} fleetOnly pollingPaused />
+          </I18nProvider>,
+        );
+      });
+      expect(view.container.textContent).toContain('a/b · a · test');
+      vi.setSystemTime(Date.now() - 60_000);
+      await act(async () => {
+        button('Refresh nodes')!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(view.container.textContent).toContain('a/b · a · test');
+      vi.setSystemTime(Date.now() + 60_000);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(view.container.textContent).toContain('a/b · a · test');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('expires reports after a long hidden period', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      const request = vi.fn(async () =>
+        jsonResponse({ nodes: [fleetHost('a', 30_000)] }),
+      );
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} fleetOnly pollingPaused />
+          </I18nProvider>,
+        );
+      });
+      expect(view.container.textContent).toContain('a/b · a · test');
+      vi.setSystemTime(Date.now() + 31_000);
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(view.container.textContent).not.toContain('a/b · a · test');
     } finally {
       cleanup();
     }

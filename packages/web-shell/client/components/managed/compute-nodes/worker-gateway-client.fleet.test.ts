@@ -116,7 +116,11 @@ describe('worker gateway fleet reports', () => {
     };
     for (const runner of [
       { repo: '' },
+      { repo: '../x' },
+      { repo: 'org/.' },
+      { repo: 'org/..' },
       { repo: 'org/repo/extra' },
+      { repo: 'org/repo/..' },
       { poolId: 'bad/pool' },
       { labels: ['a b'] },
       { labels: ['a'.repeat(64)] },

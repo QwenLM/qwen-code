@@ -304,12 +304,15 @@ test('slow reads do not block samples or issue follow-up requests after stop', a
   const { read, calls, manager, advance } = await busy(t, { pending });
   read();
   assert.equal(manager.slotUsage().busy, 1);
-  advance(31000);
+  advance(12000);
   assert.equal(read(), undefined);
   assert.equal(calls.length, 1);
   manager.stop();
   pending.resolve();
   await flush();
+  assert.equal(read(), undefined);
+  assert.equal(calls.length, 1);
+  advance(31000);
   assert.equal(read(), undefined);
   assert.equal(calls.length, 1);
 });
