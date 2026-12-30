@@ -46,6 +46,7 @@ import { isNodeError } from '../utils/errors.js';
 import { normalizeContent } from '../utils/textUtils.js';
 import { expandHomeDir } from '../utils/paths.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
+import { isPathInsideWorktreeRoot } from '../utils/worktree-root.js';
 import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
 import {
   BUNDLED_SKILLS_MANIFEST_FILENAME,
@@ -595,7 +596,7 @@ export class SkillManager {
       : undefined;
     this.activationRegistry = new SkillActivationRegistry(
       conditional,
-      this.getProjectSkillsRoot(),
+      this.getProjectSkillsAnchorRoot(),
       (skill, pattern, error) => {
         this.parseErrors.set(
           `${skill.filePath}#paths[${pattern}]`,
@@ -1133,10 +1134,23 @@ export class SkillManager {
     };
   }
 
-  private getProjectSkillsRoot(): string {
-    return (
-      this.config.storage?.getProjectRoot?.() ?? this.config.getProjectRoot()
-    );
+  /**
+   * Root that project-level skills are anchored to: the bound workspace
+   * storage root, except inside a worktree-isolated session, where skills stay
+   * working-tree state so the checkout's own `.qwen/skills` is discovered and
+   * `paths:` globs keep resolving against the files that session edits.
+   */
+  private getProjectSkillsAnchorRoot(): string {
+    const sessionRoot = this.config.getProjectRoot();
+    const workspaceRoot =
+      this.config.storage?.getProjectRoot?.() ?? sessionRoot;
+    return isPathInsideWorktreeRoot(
+      sessionRoot,
+      this.config.getWorktreeRoot?.(),
+      workspaceRoot,
+    )
+      ? sessionRoot
+      : workspaceRoot;
   }
 
   /**
@@ -1149,7 +1163,7 @@ export class SkillManager {
     switch (level) {
       case 'project':
         return SKILL_PROVIDER_CONFIG_DIRS.map((v) =>
-          path.join(this.getProjectSkillsRoot(), v, SKILLS_CONFIG_DIR),
+          path.join(this.getProjectSkillsAnchorRoot(), v, SKILLS_CONFIG_DIR),
         );
       case 'user': {
         // Resolve the defaults so they compare byte-equal to the path.resolve'd
@@ -1209,7 +1223,7 @@ export class SkillManager {
       return [];
     }
 
-    const projectRoot = this.getProjectSkillsRoot();
+    const projectRoot = this.getProjectSkillsAnchorRoot();
     const homeDir = os.homedir();
     const isHomeDirectory = path.resolve(projectRoot) === path.resolve(homeDir);
 

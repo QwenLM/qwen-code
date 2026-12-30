@@ -1,0 +1,114 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { Config } from '../config/config.js';
+import { SkillManager } from './skill-manager.js';
+
+function writeSkill(
+  rootDir: string,
+  name: string,
+  frontmatterExtra = '',
+): string {
+  const skillDir = path.join(rootDir, '.qwen', 'skills', name);
+  fs.mkdirSync(skillDir, { recursive: true });
+  const filePath = path.join(skillDir, 'SKILL.md');
+  fs.writeFileSync(
+    filePath,
+    `---\nname: ${name}\ndescription: Test skill ${name}\n${frontmatterExtra}---\n\nBody for ${name}.\n`,
+    'utf8',
+  );
+  return filePath;
+}
+
+describe('SkillManager anchor for worktree-isolated sessions', () => {
+  const temps: string[] = [];
+
+  const createTempDir = (prefix: string): string => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    temps.push(dir);
+    return dir;
+  };
+
+  afterEach(() => {
+    for (const dir of temps.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const worktreeConfig = (wsRoot: string, worktreeDir: string): Config =>
+    new Config({
+      sessionId: 'worktree-skill-anchor-test',
+      targetDir: worktreeDir,
+      cwd: worktreeDir,
+      storageTargetDir: wsRoot,
+      debugMode: false,
+      model: 'test-model',
+      trustedFolder: true,
+    });
+
+  it('discovers the worktree checkout skills, not the bound workspace ones', async () => {
+    const wsRoot = createTempDir('qwen-skill-wt-ws-');
+    const worktreeDir = path.join(wsRoot, '.qwen', 'worktrees', 't1');
+    fs.mkdirSync(worktreeDir, { recursive: true });
+
+    writeSkill(worktreeDir, 'worktree-skill');
+    writeSkill(wsRoot, 'workspace-only-skill');
+
+    const skillManager = new SkillManager(worktreeConfig(wsRoot, worktreeDir));
+
+    expect(skillManager.getSkillsBaseDirs('project')).toContain(
+      path.join(worktreeDir, '.qwen', 'skills'),
+    );
+
+    const projectSkills = await skillManager.listSkills({ level: 'project' });
+    expect(projectSkills.map((s) => s.name)).toEqual(['worktree-skill']);
+  });
+
+  it('resolves conditional `paths:` globs against the worktree checkout', async () => {
+    const wsRoot = createTempDir('qwen-skill-wt-act-');
+    const worktreeDir = path.join(wsRoot, '.qwen', 'worktrees', 't1');
+    fs.mkdirSync(path.join(worktreeDir, 'src'), { recursive: true });
+    const worktreeFile = path.join(worktreeDir, 'src', 'app.ts');
+    fs.writeFileSync(worktreeFile, 'export const ok = true;\n', 'utf8');
+
+    writeSkill(worktreeDir, 'src-ts-skill', 'paths:\n  - "src/**/*.ts"\n');
+
+    const skillManager = new SkillManager(worktreeConfig(wsRoot, worktreeDir));
+    await skillManager.refreshCache();
+
+    const activated = await skillManager.matchAndActivateByPath(worktreeFile);
+    expect(activated).toEqual(['src-ts-skill']);
+  });
+
+  it('honours a custom worktree.root setting', async () => {
+    const wsRoot = createTempDir('qwen-skill-wt-custom-');
+    const worktreeDir = path.join(wsRoot, '.worktrees', 't1');
+    fs.mkdirSync(worktreeDir, { recursive: true });
+
+    writeSkill(worktreeDir, 'worktree-skill');
+    writeSkill(wsRoot, 'workspace-only-skill');
+
+    const config = new Config({
+      sessionId: 'worktree-skill-anchor-custom-root-test',
+      targetDir: worktreeDir,
+      cwd: worktreeDir,
+      storageTargetDir: wsRoot,
+      worktree: { root: '.worktrees' },
+      debugMode: false,
+      model: 'test-model',
+      trustedFolder: true,
+    });
+
+    const projectSkills = await new SkillManager(config).listSkills({
+      level: 'project',
+    });
+    expect(projectSkills.map((s) => s.name)).toEqual(['worktree-skill']);
+  });
+});
