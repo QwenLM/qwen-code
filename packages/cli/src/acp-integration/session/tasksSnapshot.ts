@@ -250,6 +250,11 @@ function serializeWorkflowTask(
   return {
     kind: 'workflow',
     id: entry.runId,
+    ...(entry.status === 'completed' &&
+    !entry.workflowName &&
+    entry.script?.trim()
+      ? { captureAvailable: true as const }
+      : {}),
     ...optionalField('parentSessionId', entry.parentSessionId),
     ...optionalField('toolUseId', entry.toolUseId),
     ...optionalField('workflowName', entry.workflowName),

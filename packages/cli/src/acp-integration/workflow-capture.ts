@@ -1,0 +1,69 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { SessionWorkflowTaskActionResult } from '@qwen-code/acp-protocol/child/families/tasks.js';
+import type { Config } from '@qwen-code/qwen-code-core';
+import {
+  computeWorkflowScriptDigest,
+  isWorkflowRunId,
+  listSavedWorkflows,
+  saveWorkflowScript,
+} from '@qwen-code/qwen-code-core/agents/runtime/workflow-saved.js';
+import {
+  readWorkflowSnapshot,
+  type WorkflowSnapshot,
+} from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
+
+export async function captureWorkflow(
+  config: Config,
+  runId: string,
+  action: 'preview-run' | 'save-run',
+  capture: unknown,
+  unpersisted: () => readonly WorkflowSnapshot[],
+): Promise<SessionWorkflowTaskActionResult> {
+  const unavailable = { changed: false };
+  if (!isWorkflowRunId(runId)) return unavailable;
+  const run =
+    config.getWorkflowRunRegistry().get(runId) ??
+    (await readWorkflowSnapshot(config, runId)) ??
+    unpersisted().find((snapshot) => snapshot.runId === runId);
+  if (
+    !run ||
+    run.runId !== runId ||
+    !run.parentSessionId ||
+    run.parentSessionId !== config.getSessionId() ||
+    run.status !== 'completed' ||
+    run.workflowName ||
+    !run.script?.trim()
+  )
+    return unavailable;
+
+  const script = run.script;
+  const digest = computeWorkflowScriptDigest(script);
+  if (action === 'preview-run')
+    return { changed: false, preview: { script, digest } };
+  if (
+    !capture ||
+    typeof capture !== 'object' ||
+    !('digest' in capture) ||
+    capture.digest !== digest ||
+    !('name' in capture) ||
+    typeof capture.name !== 'string'
+  )
+    return unavailable;
+  const saved = await listSavedWorkflows(config);
+  if (saved.some(({ name }) => name === capture.name)) {
+    return { changed: false, exists: true };
+  }
+  const result = await saveWorkflowScript(config, {
+    name: capture.name,
+    scope: 'project',
+    script,
+  });
+  return result.status === 'exists'
+    ? { changed: false, exists: true }
+    : { changed: result.status === 'saved' };
+}

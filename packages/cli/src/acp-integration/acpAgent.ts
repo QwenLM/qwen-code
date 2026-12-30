@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { saveWorkflowScript } from '@qwen-code/qwen-code-core/agents/runtime/workflow-saved.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
@@ -812,6 +813,7 @@ import {
   BTW_STREAM_TIMEOUT_MS,
 } from './btw-generation.js';
 
+import { captureWorkflow } from './workflow-capture.js';
 import { readRunBudget, type RunBudget } from './workflow-run-budget.js';
 
 type SessionOwnedWorkflowTool = {
@@ -10574,6 +10576,13 @@ class QwenAgent implements Agent {
         workflowStepId: true,
         runSavedArgs: true,
         runSavedBudget: true,
+        saveCopy: workflowsEnabled && config.isTrustedFolder(),
+        captureRun:
+          workflowsEnabled &&
+          !this.config.getExecutionEnvironment?.() &&
+          !config.getExecutionEnvironment?.() &&
+          !this.config.getShellExecutionSandbox?.() &&
+          !config.getShellExecutionSandbox?.(),
         runScript: true,
         nameOnly: config.isWorkflowNameOnly?.() === true,
         retryHistorical: true,
@@ -15307,11 +15316,14 @@ class QwenAgent implements Agent {
           action !== 'rerun' &&
           action !== 'delete-history' &&
           action !== 'run-saved' &&
+          action !== 'save-copy' &&
+          action !== 'preview-run' &&
+          action !== 'save-run' &&
           action !== 'run-script'
         ) {
           throw RequestError.invalidParams(
             undefined,
-            'action must be "pause", "resume", "retry", "rerun", "delete-history", "run-saved", "run-saved-with-budget", or "run-script"',
+            'action must be "pause", "resume", "retry", "rerun", "delete-history", "preview-run", "save-run", "run-saved", "run-saved-with-budget", "save-copy", or "run-script"',
           );
         }
         // What the two start actions run with. A retry or rerun replays the
@@ -15334,6 +15346,25 @@ class QwenAgent implements Agent {
         if (!this.canUseWorkflowControls(config)) {
           return answer({ changed: false });
         }
+        if (action === 'save-copy') {
+          const script = params['script'];
+          if (
+            typeof script !== 'string' ||
+            !config.isTrustedFolder() ||
+            (await listSavedWorkflows(config)).some(
+              ({ name }) => name === taskId,
+            ) ||
+            !this.canUseWorkflowControls(config) ||
+            !config.isTrustedFolder()
+          )
+            return answer({ changed: false });
+          const result = await saveWorkflowScript(config, {
+            name: taskId,
+            scope: 'project',
+            script,
+          });
+          return answer({ changed: result.status === 'saved' });
+        }
         // `taskId` is a run id for the control actions, a definition name for
         // `run-saved` and the caller's own start key for `run-script`. Each
         // namespace claims separately, so one cannot block another; within a
@@ -15344,6 +15375,14 @@ class QwenAgent implements Agent {
             : action === 'run-script'
               ? getWorkflowTaskMutationKey(config, taskId, 'script')
               : getWorkflowTaskMutationKey(config, taskId);
+        if (action === 'preview-run' || action === 'save-run') {
+          const attempt = await tryWithWorkflowTaskMutation(mutationClaim, () =>
+            captureWorkflow(config, taskId, action, params['capture'], () =>
+              session.getUnpersistedWorkflowHistory(),
+            ),
+          );
+          return answer(attempt.acquired ? attempt.value : { changed: false });
+        }
         if (action === 'delete-history') {
           // Recovery treats a held mutation lock as a live run.
           await claimInterruptedWorkflowRun(config, taskId);

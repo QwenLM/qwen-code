@@ -173,6 +173,11 @@ export function serializeWorkflowSnapshot(
   return {
     kind: 'workflow',
     id: snapshot.runId,
+    ...(snapshot.status === 'completed' &&
+    !snapshot.workflowName &&
+    snapshot.script?.trim()
+      ? { captureAvailable: true as const }
+      : {}),
     ...optionalField('parentSessionId', snapshot.parentSessionId),
     isHistorical: true,
     ...optionalField('argsOmitted', snapshot.argsOmitted),

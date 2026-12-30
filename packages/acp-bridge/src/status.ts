@@ -387,6 +387,16 @@ export function readServeWorkflowActionInput(
   body: Record<string, unknown>,
 ): ServeWorkflowActionInput | undefined {
   const input: ServeWorkflowActionInput = {};
+  if (body['action'] === 'save-copy') {
+    return { script: body['script'] as string };
+  }
+  if (body['action'] === 'save-run') {
+    const capture = body['capture'] as ServeWorkflowActionInput['capture'];
+    return capture
+      ? { capture: { name: capture.name, digest: capture.digest } }
+      : undefined;
+  }
+  if (body['action'] === 'preview-run') return undefined;
   if (Object.hasOwn(body, 'budget')) {
     input.budget = body['budget'] as ServeWorkflowActionInput['budget'];
   }

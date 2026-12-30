@@ -311,7 +311,9 @@ describe('WorkflowRunsPage', () => {
           status: 'failed',
           endTime: 8_000,
           isHistorical: true,
+          parentSessionId: 'session-1',
         }),
+        workflowTask('second', 'second-review', { status: 'completed' }),
         agentTask(),
       ],
     });
@@ -338,11 +340,55 @@ describe('WorkflowRunsPage', () => {
     expect(visibleText()).not.toContain('saved-review');
     expect(visibleText()).not.toContain('ordinary-agent');
 
+    expect(visibleText()).not.toContain('Compare runs');
     await selectTab(container, 'History');
 
+    expect(visibleText()).toContain('Compare runs');
     expect(visibleText()).toContain('saved-review');
     expect(visibleText()).not.toContain('live-review');
     expect(visibleText()).not.toContain('ordinary-agent');
+  });
+
+  it('clears comparison across sessions even when run IDs repeat', async () => {
+    const snapshot = {
+      v: 1 as const,
+      sessionId: 'session-1',
+      now: 10_000,
+      tasks: ['first', 'second'].map((id) =>
+        workflowTask(id, id, { status: 'completed' }),
+      ),
+    };
+    const container = await renderPage(snapshot);
+    await selectTab(container, 'History');
+    const pickers = () =>
+      Array.from(
+        container.querySelectorAll<HTMLSelectElement>(
+          'select[aria-label^="Run "]',
+        ),
+      );
+    for (const [i, picker] of pickers().entries()) {
+      act(() => {
+        picker.value = snapshot.tasks[i].id;
+        picker.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    }
+    const table = () =>
+      container.querySelector('table[aria-label="Compare runs"]');
+    expect(table()).not.toBeNull();
+    connectionMock.sessionId = 'session-2';
+    getWorkflowTasksMock.mockResolvedValue({
+      ...snapshot,
+      sessionId: 'session-2',
+    });
+    await act(async () => {
+      mounted.at(-1)!.root.render(
+        <I18nProvider language="en">
+          <WorkflowRunsPage onCreateViaChat={createViaChatMock} />
+        </I18nProvider>,
+      );
+    });
+    expect(pickers().map((picker) => picker.value)).toEqual(['', '']);
+    expect(table()).toBeNull();
   });
 
   it('lists reusable project and user workflows and starts a new run', async () => {
@@ -481,6 +527,17 @@ describe('WorkflowRunsPage', () => {
     expect(
       container.querySelector('[data-workflow-source]')?.textContent,
     ).toContain("return await agent('go')");
+    const edit = Array.from(detail!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Edit a copy',
+    );
+    await act(async () => edit!.click());
+    const draft = detail!.querySelector('textarea')!;
+    expect(draft.value).toBe(script);
+    await selectTab(container, 'History');
+    await selectTab(container, 'Saved');
+    expect(container.querySelector('[data-workflow-detail] textarea')).toBe(
+      draft,
+    );
 
     await act(async () => toggle!.click());
     expect(container.querySelector('[data-workflow-detail]')).toBeNull();

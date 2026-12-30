@@ -127,6 +127,42 @@ describe('controlSessionWorkflowTask start input', () => {
     }
   });
 
+  it('forwards a run capture without caller script or start inputs', async () => {
+    const { bridge, handle, session } = await setup();
+    try {
+      for (const action of ['preview-run', 'save-run'] as const) {
+        await expect(
+          bridge.controlSessionWorkflowTask(
+            session.sessionId,
+            'wf_abc',
+            action,
+          ),
+        ).rejects.toThrow(/session-bound client/);
+      }
+      expect(lastWorkflowParams(handle)).toBeUndefined();
+      const capture = { name: 'report', digest: 'abcd' };
+      const request = { action: 'save-run', capture };
+      await bridge.controlSessionWorkflowTask(
+        session.sessionId,
+        'wf_abc',
+        'save-run',
+        { clientId: session.clientId },
+        readServeWorkflowActionInput({
+          ...request,
+          script: 'ignored',
+          args: 'private',
+        }),
+      );
+      expect(lastWorkflowParams(handle)).toEqual({
+        sessionId: session.sessionId,
+        taskId: 'wf_abc',
+        ...request,
+      });
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('sends the same request as before when there is no start input', async () => {
     const { bridge, handle, session } = await setup();
     try {

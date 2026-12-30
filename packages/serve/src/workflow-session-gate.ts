@@ -19,6 +19,14 @@ export function redactWorkflowsFromSupportedCommands(
       (command) => command.name !== 'workflows',
     ),
     workflowsEnabled: false,
+    ...((status.workflowToolFeatures?.saveCopy ||
+      status.workflowToolFeatures?.captureRun) && {
+      workflowToolFeatures: {
+        ...status.workflowToolFeatures,
+        saveCopy: false,
+        captureRun: false,
+      },
+    }),
     savedWorkflows: [],
   };
 }

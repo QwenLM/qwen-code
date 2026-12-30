@@ -438,6 +438,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/utils/selectionClipboard.transcript-stub.ts',
     ],
     [
+      './client/components/messages/WorkflowCapture.tsx',
+      './client/components/messages/WorkflowCapture.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/WorkflowRecoveryAction.tsx',
       './client/components/messages/WorkflowRecoveryAction.transcript-stub.ts',
     ],

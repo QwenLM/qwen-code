@@ -1471,7 +1471,7 @@ export function createDaemonSessionActions({
     return applied;
   }
 
-  return {
+  const actions: DaemonSessionActions = {
     setDaemonActivePrompt(
       active,
       owner = {
@@ -4668,6 +4668,30 @@ export function createDaemonSessionActions({
       }
     },
 
+    async captureWorkflow(sessionId, runId, capture) {
+      const session = sessionRef.current;
+      const { status, supportedCommands: commands } = getConnection();
+      if (
+        status !== 'connected' ||
+        !session ||
+        session.sessionId !== sessionId ||
+        commands?.sessionId !== sessionId ||
+        !commands.workflowsEnabled ||
+        !commands.workflowToolFeatures?.captureRun
+      ) {
+        return { changed: false };
+      }
+      const result = await withActionTimeout(
+        session.controlWorkflowTask(
+          runId,
+          capture ? 'save-run' : 'preview-run',
+          capture ? { capture } : undefined,
+        ),
+        'Workflow capture timed out',
+      );
+      return sessionRef.current === session ? result : { changed: false };
+    },
+
     async runSavedWorkflow(name, args, budget, expectedSessionId) {
       if (
         expectedSessionId !== undefined &&
@@ -4701,6 +4725,27 @@ export function createDaemonSessionActions({
           'run_saved_workflow',
         );
       }
+    },
+
+    async saveWorkflowCopy(name, script, expectedSessionId) {
+      const session = sessionRef.current;
+      const commands = getConnection().supportedCommands;
+      if (
+        !session ||
+        session.sessionId !== expectedSessionId ||
+        commands?.sessionId !== expectedSessionId ||
+        commands.workflowToolFeatures?.saveCopy !== true
+      )
+        return false;
+      const result = await withActionTimeout(
+        session.controlWorkflowTask(name, 'save-copy', { script }),
+        'Save workflow copy timed out',
+      );
+      if (sessionRef.current !== session) return false;
+      if (result.changed) {
+        void actions.refreshCommands().catch(() => {});
+      }
+      return result.changed;
     },
 
     async readSavedWorkflow(name: string) {
@@ -5111,6 +5156,7 @@ export function createDaemonSessionActions({
       }
     },
   };
+  return actions;
 }
 
 function waitForAcceptedPromptCompletion(

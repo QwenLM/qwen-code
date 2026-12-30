@@ -3843,6 +3843,8 @@ export interface DaemonSessionSupportedCommandsStatus {
     /** Whether `run-saved` reads `args` and `sourceRef` from the request. */
     runSavedArgs?: boolean;
     runSavedBudget?: boolean;
+    saveCopy?: boolean;
+    captureRun?: boolean;
     /** Whether the `run-script` action exists. */
     runScript?: boolean;
     /**
@@ -4073,11 +4075,12 @@ export interface DaemonWorkflowCallTrace {
 }
 
 /**
- * Start input for the `run-saved` and `run-script` workflow actions. The
- * control actions ignore it: a retry or rerun replays the original run's own
+ * Input for starting or saving a workflow. `save-run` takes only `capture`
+ * (new name and digest from `preview-run`). A retry or rerun replays the original run's own
  * `args` and `sourceRef`. Mirrors the daemon's `ServeWorkflowActionInput`.
  */
 export interface DaemonWorkflowActionInput {
+  capture?: { name: string; digest: string };
   /** Only for run-saved with runSavedBudget. In-flight agents can overshoot output limits. */
   budget?: {
     maxAgents?: number;
@@ -4089,11 +4092,12 @@ export interface DaemonWorkflowActionInput {
   args?: unknown;
   /** The caller's own definition id and revision, recorded on the run. */
   sourceRef?: { id: string; revision: string };
-  /** `run-script` only: the script source to run. */
+  /** Script to run (`run-script`) or create under taskId (`save-copy`). */
   script?: string;
 }
 
 export interface DaemonSessionWorkflowTaskStatus {
+  captureAvailable?: true;
   sourceRef?: { id: string; revision: string };
   workflowCalls?: DaemonWorkflowCallTrace[];
   workflowCallsTruncated?: boolean;

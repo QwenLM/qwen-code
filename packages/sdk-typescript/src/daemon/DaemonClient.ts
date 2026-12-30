@@ -5225,7 +5225,9 @@ export class DaemonClient {
    * Control a workflow run, or start a new one. `taskId` is the run id for the
    * control actions, the definition name for `run-saved`, and the caller's own
    * start key for `run-script` — two concurrent starts under one key start one
-   * run. `input` is read by the two start actions only.
+   * run. `save-copy` creates a project workflow named `taskId` from `input.script`.
+   * `preview-run` and `save-run` require the run id and a session-bound
+   * clientId. Pass the preview digest and new name in `input.capture` to save.
    */
   async sessionWorkflowTaskAction(
     sessionId: string,
@@ -5237,6 +5239,9 @@ export class DaemonClient {
       | 'rerun'
       | 'delete-history'
       | 'run-saved'
+      | 'save-copy'
+      | 'preview-run'
+      | 'save-run'
       | 'run-saved-with-budget'
       | 'run-script',
     clientId?: string,
@@ -5245,11 +5250,34 @@ export class DaemonClient {
     changed: boolean;
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;
+    preview?: { script: string; digest: string };
+    exists?: true;
   }> {
     if (action === 'run-saved-with-budget') {
       if (!input?.budget) throw new Error('A workflow budget is required');
     } else if (input?.budget !== undefined && action !== 'run-saved') {
       throw new Error('Only run-saved supports a workflow budget');
+    }
+    if (action === 'save-copy') {
+      return this.sessionTaskMutation(
+        sessionId,
+        taskId,
+        'workflow-action',
+        { action, script: input?.script },
+        clientId,
+      );
+    }
+    if (action === 'preview-run' || action === 'save-run') {
+      const capture = input?.capture;
+      return this.sessionTaskMutation(
+        sessionId,
+        taskId,
+        'workflow-action',
+        action === 'save-run' && capture
+          ? { action, capture: { name: capture.name, digest: capture.digest } }
+          : { action },
+        clientId,
+      );
     }
     return await this.sessionTaskMutation<{
       changed: boolean;

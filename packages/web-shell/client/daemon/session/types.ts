@@ -1062,6 +1062,20 @@ export interface DaemonSessionActions {
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;
   }>;
+  saveWorkflowCopy(
+    name: string,
+    script: string,
+    expectedSessionId: string,
+  ): Promise<boolean>;
+  captureWorkflow(
+    sessionId: string,
+    runId: string,
+    capture?: DaemonWorkflowActionInput['capture'],
+  ): Promise<{
+    changed: boolean;
+    preview?: { script: string; digest: string };
+    exists?: true;
+  }>;
   runSavedWorkflow(
     name: string,
     args?: unknown,

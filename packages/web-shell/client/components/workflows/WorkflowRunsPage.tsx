@@ -31,8 +31,11 @@ import { TasksStatusMessage } from '../messages/TasksStatusMessage';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
+import { WorkflowRunComparison } from './WorkflowRunComparison';
 import { WorkflowRunPreview } from './WorkflowRunPreview';
+import { WorkflowScriptEditor } from './WorkflowScriptEditor';
 import { WorkflowStartAlert } from './WorkflowStartAlert';
+import { WorkflowTemplates } from './WorkflowTemplates';
 import styles from './WorkflowRunsPage.module.css';
 
 type WorkflowTab = 'saved' | 'active' | 'history';
@@ -349,6 +352,7 @@ export function WorkflowRunsPage({
             </TabsTrigger>
           </TabsList>
           <div className={styles.toolbarActions}>
+            <WorkflowTemplates />
             <Button type="button" size="sm" onClick={onCreateViaChat}>
               <PlusIcon data-icon="inline-start" />
               {t('workflowRuns.create')}
@@ -383,7 +387,7 @@ export function WorkflowRunsPage({
               {startError && snapshot.sessionId === connection.sessionId && (
                 <WorkflowStartAlert error={startError} />
               )}
-              <TabsContent value="saved" className={styles.content}>
+              <TabsContent forceMount value="saved" className={styles.content}>
                 {savedWorkflows.length === 0 ? (
                   <div className={styles.savedEmpty}>
                     <FileCode2Icon aria-hidden="true" />
@@ -507,6 +511,12 @@ export function WorkflowRunsPage({
                 value="history"
                 className={styles.content}
               >
+                {snapshot.sessionId === connection.sessionId && (
+                  <WorkflowRunComparison
+                    key={snapshot.sessionId}
+                    snapshot={snapshot}
+                  />
+                )}
                 <TasksStatusMessage
                   onOpenSubagent={onOpenSubagent}
                   message={{ snapshot }}
@@ -674,6 +684,11 @@ function SavedWorkflowDetail({
             {detail.scriptPath}
           </code>
         </div>
+        <WorkflowScriptEditor
+          sessionId={detail.sessionId}
+          original={detail}
+          initialScript={detail.script}
+        />
         {showSource && (
           <div className={styles.detailSource} data-workflow-source>
             <Markdown content={fenceScript(detail.script)} />

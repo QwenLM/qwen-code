@@ -43,9 +43,12 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     controlWorkflowTask: controlWorkflowTaskMock,
   }),
   useConnection: () => ({
+    status: 'connected',
     sessionId: 'session-1',
     supportedCommands: {
-      workflowToolFeatures: { retryHistorical },
+      sessionId: 'session-1',
+      workflowsEnabled: true,
+      workflowToolFeatures: { retryHistorical, captureRun: true },
     },
   }),
 }));
@@ -903,6 +906,27 @@ describe('TasksStatusMessage workflow details', () => {
       'workflow-b',
       'pause',
     );
+  });
+
+  it.each([
+    [{}, true],
+    [{ workflowName: 'named' }, false],
+    [{ parentSessionId: 'other' }, false],
+    [{ captureAvailable: undefined }, false],
+    [{ status: 'failed' }, false],
+  ] as const)('gates capture in expanded detail %j', (patch, visible) => {
+    const task = workflowTask({
+      id: 'wf_abc',
+      status: 'completed',
+      parentSessionId: 'session-1',
+      workflowName: undefined,
+      captureAvailable: true,
+      ...patch,
+    });
+    const container = renderPanel([task], { embedded: true });
+    expect(container.textContent).not.toContain('Save as workflow');
+    act(() => container.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    expect(container.textContent?.includes('Save as workflow')).toBe(visible);
   });
 
   it.each([

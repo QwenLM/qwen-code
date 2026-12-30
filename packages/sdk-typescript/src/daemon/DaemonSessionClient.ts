@@ -82,7 +82,6 @@ import type {
   DaemonSessionCancelableTaskKind,
   DaemonSessionTaskRuntimeStatus,
   DaemonSessionTasksStatus,
-  DaemonSessionWorkflowTaskStatus,
   DaemonWorkflowActionInput,
   DaemonSessionWorkflowTasksStatus,
   DaemonSessionSavedWorkflowStatus,
@@ -1746,20 +1745,9 @@ export class DaemonSessionClient {
 
   controlWorkflowTask(
     taskId: string,
-    action:
-      | 'pause'
-      | 'resume'
-      | 'retry'
-      | 'rerun'
-      | 'delete-history'
-      | 'run-saved'
-      | 'run-script',
+    action: Parameters<DaemonClient['sessionWorkflowTaskAction']>[2],
     input?: DaemonWorkflowActionInput,
-  ): Promise<{
-    changed: boolean;
-    status?: DaemonSessionWorkflowTaskStatus['status'];
-    taskId?: string;
-  }> {
+  ): ReturnType<DaemonClient['sessionWorkflowTaskAction']> {
     return this.client.sessionWorkflowTaskAction(
       this.sessionId,
       taskId,

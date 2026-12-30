@@ -32,6 +32,55 @@ function connection(sessionId: string): DaemonConnectionState {
   };
 }
 
+it('only sends script copies to the advertising session', async () => {
+  const session = createMockSession('a');
+  const current = connection('a');
+  const { actions, replaceConnection } = createActionsHarness({
+    session,
+    connection: current,
+  });
+  const save = (id: string) => actions.saveWorkflowCopy('copy', 'return 2', id);
+  expect(await save('a')).toBe(false);
+  current.supportedCommands!.workflowToolFeatures!.saveCopy = true;
+  replaceConnection(current);
+  expect(await save('b')).toBe(false);
+  expect(session.controlWorkflowTask).not.toHaveBeenCalled();
+  session.controlWorkflowTask.mockResolvedValue({ changed: true });
+  expect(await save('a')).toBe(true);
+  expect(session.supportedCommands).toHaveBeenCalledOnce();
+  expect(session.controlWorkflowTask).toHaveBeenCalledWith(
+    'copy',
+    'save-copy',
+    { script: 'return 2' },
+  );
+});
+
+it('drops both save responses after switching sessions', async () => {
+  const session = createMockSession('a');
+  const current = connection('a');
+  const commands = current.supportedCommands!;
+  commands.workflowsEnabled = true;
+  commands.workflowToolFeatures!.saveCopy = true;
+  commands.workflowToolFeatures!.captureRun = true;
+  const { actions, sessionRef } = createActionsHarness({
+    session,
+    connection: current,
+  });
+  session.controlWorkflowTask.mockResolvedValue({ changed: true });
+  const copy = actions.saveWorkflowCopy('copy', 'return 2', 'a');
+  const capture = actions.captureWorkflow('a', 'wf_abc', {
+    name: 'report',
+    digest: 'abcd',
+  });
+  const next = createMockSession('b');
+  sessionRef.current = next as unknown as typeof sessionRef.current;
+  await expect(copy).resolves.toBe(false);
+  await expect(capture).resolves.toEqual({ changed: false });
+  expect(session.controlWorkflowTask).toHaveBeenCalledTimes(2);
+  expect(next.supportedCommands).not.toHaveBeenCalled();
+  expect(next.controlWorkflowTask).not.toHaveBeenCalled();
+});
+
 it('does not send a recovery confirmed for a different session', async () => {
   const session = createMockSession('session-b');
   const { actions } = createActionsHarness({ session });

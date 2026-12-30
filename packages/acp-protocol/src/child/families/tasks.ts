@@ -153,11 +153,16 @@ export type SessionWorkflowTaskActionParams = {
     | 'rerun'
     | 'delete-history'
     | 'run-saved'
+    | 'save-copy'
+    | 'preview-run'
+    | 'save-run'
     | 'run-saved-with-budget'
     | 'run-script';
 } & ServeWorkflowActionInput;
 
 export interface SessionWorkflowTaskActionResult {
+  preview?: { script: string; digest: string };
+  exists?: true;
   /** False when the run is unknown or not in a state for the action. */
   changed: boolean;
   status?: ServeSessionWorkflowTaskStatus['status'];
@@ -437,6 +442,7 @@ export interface ServeWorkflowCallTrace {
  * run rather than a new one.
  */
 export interface ServeWorkflowActionInput {
+  capture?: { name: string; digest: string };
   budget?: {
     maxAgents?: number;
     concurrency?: number;
@@ -450,11 +456,12 @@ export interface ServeWorkflowActionInput {
    * journal and its snapshot so a host can tie a run back to what it built.
    */
   sourceRef?: { id: string; revision: string };
-  /** `run-script` only: the script source to run. */
+  /** Script to run (`run-script`) or create under taskId (`save-copy`). */
   script?: string;
 }
 
 export interface ServeSessionWorkflowTaskStatus {
+  captureAvailable?: true;
   sourceRef?: { id: string; revision: string };
   workflowCalls?: ServeWorkflowCallTrace[];
   workflowCallsTruncated?: boolean;

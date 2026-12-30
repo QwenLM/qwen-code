@@ -4689,7 +4689,10 @@ export class AcpDispatcher {
               action !== 'rerun' &&
               action !== 'delete-history' &&
               action !== 'run-saved' &&
+              action !== 'preview-run' &&
+              action !== 'save-run' &&
               action !== 'run-saved-with-budget' &&
+              action !== 'save-copy' &&
               action !== 'run-script'
             ) {
               if (id !== undefined) {
@@ -4697,7 +4700,7 @@ export class AcpDispatcher {
                   error(
                     id,
                     RPC.INVALID_PARAMS,
-                    '`action` must be "pause", "resume", "retry", "rerun", "delete-history", "run-saved", "run-saved-with-budget", or "run-script"',
+                    '`action` must be "pause", "resume", "retry", "rerun", "delete-history", "preview-run", "save-run", "run-saved", "run-saved-with-budget", "save-copy", or "run-script"',
                   ),
                 );
               }
