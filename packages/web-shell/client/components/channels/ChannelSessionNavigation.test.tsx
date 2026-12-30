@@ -683,6 +683,7 @@ it('shows backfilled timestamps without reviving old session links and keeps tru
 it('blocks the settings tab without reading a fallback workspace when none is allowed', () => {
   const host = document.createElement('div');
   const root = createRoot(host);
+  journal.mockReturnValue({ data: { events: [] }, loading: false });
   registered.push({ id: 'b', cwd: '/b', trusted: true });
   sdk.capabilities = {
     features: ['channel_management'],

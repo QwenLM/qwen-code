@@ -4409,17 +4409,10 @@ export function App({
   const [pluginNavigationRequest, setPluginNavigationRequest] = useState<
     number | undefined
   >(undefined);
-  const {
-    hubKey,
-    channelLink,
-    setChannelLink,
-    channelLogs,
-    setChannelLogs,
-    channelsWorkspaceCwd,
-    setChannelsWorkspaceCwd,
-    channelsNavigationRequest,
-    setChannelsNavigationRequest,
-  } = ChannelSessions.useChannelSessionNavigation(workspace.client);
+  const channelNav = ChannelSessions.useChannelSessionNavigation(
+    workspace.client,
+  );
+  const { clearChannelLogs, clearChannelsSeed, setChannelLink } = channelNav;
   const [settingsWorkspaceCwd, setSettingsWorkspaceCwd] = useState<
     string | undefined
   >(undefined);
@@ -12025,12 +12018,9 @@ export function App({
       setPluginWorkspaceCwd(undefined);
       setPluginNavigationRequest(undefined);
     }
-    if (activePanel !== 'channel-events') setChannelLogs(undefined);
-    if (activePanel !== 'channels') {
-      setChannelsWorkspaceCwd(undefined);
-      setChannelsNavigationRequest(undefined);
-    }
-  }, [activePanel, setChannelLogs]);
+    if (activePanel !== 'channel-events') clearChannelLogs();
+    if (activePanel !== 'channels') clearChannelsSeed();
+  }, [activePanel, clearChannelLogs, clearChannelsSeed]);
   const closePanel = useCallback(() => {
     pendingCustomPanelRef.current = null;
     splitClassificationGenerationRef.current += 1;
@@ -28983,10 +28973,10 @@ export function App({
       case 'channel-events':
         return (
           <ChannelSessions.ChannelSessionProvider
-            key={hubKey}
+            key={channelNav.hubKey}
             workspaces={recoveryWorkspaceCwds}
             openSession={handleOpenSessionFromOverview}
-            remember={setChannelLink}
+            remember={channelNav.setChannelLink}
           >
             <ChannelsHubPage
               channelSetupTypes={channelSetupTypes}
@@ -29002,10 +28992,11 @@ export function App({
               }
               initialFocusRef={focusRefs.headingRef}
               initialWorkspaceCwd={
-                channelLogs?.channelCwd ?? channelsWorkspaceCwd
+                channelNav.channelLogs?.channelCwd ??
+                channelNav.channelsWorkspaceCwd
               }
-              initialChannel={channelLogs?.channel}
-              navigationRequest={channelsNavigationRequest}
+              initialChannel={channelNav.channelLogs?.channel}
+              navigationRequest={channelNav.channelsNavigationRequest}
             />
           </ChannelSessions.ChannelSessionProvider>
         );
@@ -30197,8 +30188,8 @@ export function App({
                       return;
                     }
                     if (target === 'channels') {
-                      setChannelsWorkspaceCwd(workspaceCwd);
-                      setChannelsNavigationRequest((n) => (n ?? 0) + 1);
+                      channelNav.setChannelsWorkspaceCwd(workspaceCwd);
+                      channelNav.setChannelsNavigationRequest((n) => (n ?? 0) + 1);
                       openPanel('channels');
                       return;
                     }
@@ -31374,12 +31365,12 @@ export function App({
                 }
               >
                 <ChannelSessions.ChannelLogsEntry
-                  link={channelLink}
+                  link={channelNav.channelLink}
                   workspaces={recoveryWorkspaceCwds}
                   inset={showFloatingCompactSidebarToggle && compactShell}
                   visible={channelEventsRouteAllowed && !sidebarSwitchingSessionId}
                   onOpen={(link) => {
-                    setChannelLogs(link);
+                    channelNav.setChannelLogs(link);
                     openPanel('channel-events');
                   }}
                 />

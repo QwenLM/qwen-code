@@ -317,7 +317,10 @@ export function ChannelsManagerPage({
   const selectedManagementWorkspace =
     registeredWorkspaces.find(
       (entry) => entry.cwd === effectiveManagementWorkspaceCwd,
-    ) ?? defaultWorkspace;
+    ) ??
+    (effectiveManagementWorkspaceCwd === undefined
+      ? defaultWorkspace
+      : undefined);
   const handleSelectWorkspace = useCallback(
     (cwd: string) => {
       setManagementWorkspaceCwd(cwd);

@@ -70,16 +70,23 @@ export function useChannelSessionNavigation(client: object) {
     setWorkspaceCwd(undefined);
     setNavigationRequest(undefined);
   }
+  const clearChannelLogs = useCallback(() => setLogs(undefined), []);
+  const clearChannelsSeed = useCallback(() => {
+    setWorkspaceCwd(undefined);
+    setNavigationRequest(undefined);
+  }, []);
   return {
     hubKey: host.key,
     channelLink: link,
     setChannelLink: setLink,
     channelLogs: logs,
     setChannelLogs: setLogs,
+    clearChannelLogs,
     channelsWorkspaceCwd: workspaceCwd,
     setChannelsWorkspaceCwd: setWorkspaceCwd,
     channelsNavigationRequest: navigationRequest,
     setChannelsNavigationRequest: setNavigationRequest,
+    clearChannelsSeed,
   };
 }
 
