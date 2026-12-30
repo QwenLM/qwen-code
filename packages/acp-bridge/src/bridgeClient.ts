@@ -29,6 +29,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
   SESSION_PR_URL_MAX_LENGTH,
+  canonicalDependencyBindingUrl,
   canonicalSessionPrUrl,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
@@ -3799,12 +3800,14 @@ export class BridgeClient implements Client {
       const entry = this.resolveEntry(sessionId);
       if (!entry || !this.ownsSession(sessionId)) return;
       if (action === 'unbind' && entry.prs) {
-        const targetCanonical = canonicalSessionPrUrl(url);
+        const targetCanonical =
+          canonicalDependencyBindingUrl(url) ?? canonicalSessionPrUrl(url);
         const next = entry.prs.filter(
           (p) =>
             !(
               p.number === number &&
-              canonicalSessionPrUrl(p.url) === targetCanonical
+              (canonicalDependencyBindingUrl(p.url) ??
+                canonicalSessionPrUrl(p.url)) === targetCanonical
             ),
         );
         if (next.length !== entry.prs.length) {

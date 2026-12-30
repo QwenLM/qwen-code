@@ -70,6 +70,13 @@ import {
 import { randomUUID } from 'node:crypto';
 import * as desktopProject from '../desktop-project-permission.js';
 import { forwardPrompt } from '../channel/channel-connection.js';
+import {
+  capacityCloseStillAllowed,
+  channelSubscribersAreEvictable,
+  forgetChannelWorkerClient,
+  recordChannelWorkerClient,
+  type ChannelWorkerRole,
+} from './channel-worker-eviction.js';
 import { requestChild } from '../channel/request-child.js';
 import {
   isHumanPrompt,
@@ -111,6 +118,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
 import {
   SESSION_PR_LIST_LIMIT,
+  canonicalDependencyBindingUrl,
   canonicalSessionPrUrl,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
@@ -319,6 +327,7 @@ import {
   TURN_SKILL_LEASE_META_KEY,
   TURN_SKILL_LEASE_METHOD,
   DAEMON_MODEL_PROMPT_META_KEY,
+  DAEMON_TURN_MODEL_OVERRIDE_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   IMAGE_ONLY_PROMPT_TEXT,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
@@ -1108,6 +1117,7 @@ interface SessionEntry extends AdvertisedSessionState {
    * it as trusted originator metadata if it appears in this set.
    */
   clientIds: Map<string, number>;
+  channelWorker?: ChannelWorkerRole;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   /**
    * Admitted id for the prompt currently running on this session. ACP enforces
@@ -3516,6 +3526,7 @@ export function createSessionControlPlane(
       trigger: string;
       closeReason: string;
       allowCondemnedOwnerClose: boolean;
+      recheckCapacitySubscribers?: boolean;
       context?: BridgeClientRequestContext;
       closeOpts?: CloseSessionOpts;
     },
@@ -3528,6 +3539,15 @@ export function createSessionControlPlane(
     const graceStampAtStart = entry.promptSettledAt;
     let probeRefused = false;
     try {
+      // A granted child close destroys the child Session, so the capacity
+      // subscriber policy must block the probe before it starts rather than
+      // aborting local teardown after the child is already gone.
+      if (
+        opts.recheckCapacitySubscribers === true &&
+        !capacityCloseStillAllowed(entry)
+      ) {
+        return;
+      }
       if (!(await confirmChildUnheld(entry, opts.allowCondemnedOwnerClose))) {
         probeRefused = true;
         return;
@@ -3630,8 +3650,9 @@ export function createSessionControlPlane(
       );
       // The child answered, so the run of unanswered probes is over — granted
       // or refused. Hoisted above the `closed` branch because a granted close
-      // can still fail its local teardown and leave the entry registered and
-      // usable, and it must not carry a stale count into the next probe.
+      // still needs local teardown, and it must not carry a stale count into
+      // the next probe. A granted close has already destroyed the child
+      // Session, so local teardown must proceed even if a subscriber appears.
       entry.activeWorkCloseFailures = 0;
       entry.activeWorkCloseRetryAt = null;
       if (response.closed === true) {
@@ -4587,17 +4608,25 @@ export function createSessionControlPlane(
     isStopped: () => shuttingDown || Boolean(runtimeStop),
     getEntries: () => byId,
     getUsedSlots: activeSessionSlots,
-    isAutoCloseCandidate: (entry, allowChannelSubscribers) =>
-      entryIsAutoCloseCandidate(entry, { allowChannelSubscribers }),
+    isAutoCloseCandidate: (entry, channelSubscribers) =>
+      entryIsAutoCloseCandidate(entry, {
+        allowChannelSubscribers: channelSubscribersAreEvictable(
+          entry,
+          channelSubscribers,
+        ),
+      }),
     hasLocalBlocker: (entry, ignoreParkedDeferredRestore) =>
       hasLocalIdleEvictionBlocker(entry, retiringSessions, {
         ignoreParkedDeferredRestore,
       }),
-    closeForReason: (entry, reason) =>
+    closeForReason: (entry, reason, options) =>
       closeIfChildUnheld(entry, {
         trigger: reason,
         closeReason: reason,
         allowCondemnedOwnerClose: true,
+        ...(options?.recheckCapacitySubscribers
+          ? { recheckCapacitySubscribers: true }
+          : {}),
       }),
     reclaimDetachedForCapacity: promptSettledClose.reclaimForCapacity,
     writeLog: writeStderrLine,
@@ -5020,6 +5049,7 @@ export function createSessionControlPlane(
     }
     const clientId = createClientId();
     entry.clientIds.set(clientId, 1);
+    recordChannelWorkerClient(entry, requestedClientId, clientId);
     return clientId;
   };
 
@@ -5045,6 +5075,7 @@ export function createSessionControlPlane(
     if (count === undefined) return;
     if (count <= 1) {
       entry.clientIds.delete(clientId);
+      forgetChannelWorkerClient(entry, clientId);
       entry.suspendedWorkflowApprovalRefs?.delete(clientId);
       cancelUnavailableWorkflowApprovals(entry, clientId);
       entry.attachments.cancelClientUploads(clientId);
@@ -12623,6 +12654,7 @@ export function createSessionControlPlane(
                   if (context?.turnSkillLease)
                     meta[TURN_SKILL_LEASE_META_KEY] = context.turnSkillLease;
                   delete meta[DAEMON_MODEL_PROMPT_META_KEY];
+                  delete meta[DAEMON_TURN_MODEL_OVERRIDE_META_KEY];
                   delete meta[DAEMON_EXPECTED_APPROVAL_MODE_META_KEY];
                   delete meta[DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY];
                   delete meta[DAEMON_ATTACHMENT_REFERENCES_META_KEY];
@@ -12670,6 +12702,18 @@ export function createSessionControlPlane(
                   }
                   if (modelPrompt !== undefined) {
                     meta[DAEMON_MODEL_PROMPT_META_KEY] = modelPrompt;
+                  }
+                  if (!isPromotedMidTurn && context?.turnModelOverride) {
+                    meta[DAEMON_TURN_MODEL_OVERRIDE_META_KEY] = {
+                      modelServiceId: context.turnModelOverride.modelServiceId,
+                      ...(context.turnModelOverride.reasoningEffort !==
+                      undefined
+                        ? {
+                            reasoningEffort:
+                              context.turnModelOverride.reasoningEffort,
+                          }
+                        : {}),
+                    };
                   }
                   if (context?.expectedApprovalMode !== undefined) {
                     meta[DAEMON_EXPECTED_APPROVAL_MODE_META_KEY] =
@@ -14634,42 +14678,56 @@ export function createSessionControlPlane(
         const bound = metadata.pr;
         const existing = entry.prs ?? [];
         const latest = existing[existing.length - 1];
+        // Re-binding a number refreshes it and moves it to latest; an
+        // omitted state preserves the known one (mirrors the sidecar) —
+        // only for the same PR: a different repository's same-numbered
+        // PR is a different PR and must not inherit its state.
+        const boundIdentity =
+          canonicalDependencyBindingUrl(bound.url) ??
+          canonicalSessionPrUrl(bound.url);
+        const known = existing.find(
+          (p) =>
+            p.number === bound.number &&
+            (canonicalDependencyBindingUrl(p.url) ??
+              canonicalSessionPrUrl(p.url)) === boundIdentity,
+        );
+        const source = resolveMetadataPrSource(known?.source, bound.source);
+        const role = (bound.role ?? known?.role) as SessionPrInfo['role'];
+        const delivery =
+          (source === 'create' || source === 'worktree') &&
+          role !== 'review' &&
+          role !== 'verify';
+        const dependsOnPrs = delivery ? known?.dependsOnPrs : undefined;
+        const dependsOnPrsUpdatedAt = delivery
+          ? known?.dependsOnPrsUpdatedAt
+          : undefined;
+        const effectiveUrl = dependsOnPrs && known ? known.url : bound.url;
+        const effectiveState = bound.state ?? known?.state;
         if (
           latest?.number === bound.number &&
-          latest.url === bound.url &&
-          // A re-bind carrying a new state is a change: the live entry,
-          // the metadata event, and the catalog revision must all see it.
-          (bound.state === undefined || bound.state === latest.state) &&
-          (bound.role === undefined || bound.role === latest.role)
+          (canonicalDependencyBindingUrl(latest.url) ??
+            canonicalSessionPrUrl(latest.url)) === boundIdentity &&
+          latest.url === effectiveUrl &&
+          // A re-bind carrying a new state, role, or source is a change:
+          // the live entry, the metadata event, and the catalog revision
+          // must all see it. Prefer the effective persisted values over
+          // raw inputs.
+          latest.source === source &&
+          latest.state === effectiveState &&
+          latest.role === role
         ) {
           // Same binding repeated — no change, no event.
         } else {
-          // Re-binding a number refreshes it and moves it to latest; an
-          // omitted state preserves the known one (mirrors the sidecar) —
-          // only for the same PR: a different repository's same-numbered
-          // PR is a different PR and must not inherit its state.
-          const known = existing.find(
-            (p) =>
-              p.number === bound.number &&
-              canonicalSessionPrUrl(p.url) === canonicalSessionPrUrl(bound.url),
-          );
           entry.prs = [
             ...existing.filter((p) => p.number !== bound.number),
             {
               number: bound.number,
-              url: bound.url,
-              source: resolveMetadataPrSource(known?.source, bound.source),
-              ...((bound.state ?? known?.state)
-                ? {
-                    state: (bound.state ??
-                      known?.state) as SessionPrInfo['state'],
-                  }
-                : {}),
-              ...((bound.role ?? known?.role)
-                ? {
-                    role: (bound.role ?? known?.role) as SessionPrInfo['role'],
-                  }
-                : {}),
+              url: effectiveUrl,
+              source,
+              ...(effectiveState ? { state: effectiveState } : {}),
+              ...(role ? { role } : {}),
+              ...(dependsOnPrs ? { dependsOnPrs } : {}),
+              ...(dependsOnPrsUpdatedAt ? { dependsOnPrsUpdatedAt } : {}),
               // The issue and activity snapshots are daemon-derived, never client-bound.
               ...(known?.activity ? { activity: known.activity } : {}),
               ...(known?.issues ? { issues: known.issues } : {}),
@@ -14777,6 +14835,11 @@ export function createSessionControlPlane(
         right: SessionPrInfo['activity'],
       ): boolean =>
         JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+      const sameDependencies = (
+        left: SessionPrInfo['dependsOnPrs'],
+        right: SessionPrInfo['dependsOnPrs'],
+      ): boolean =>
+        JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
       const unchanged =
         current.length === next.length &&
         current.every(
@@ -14785,7 +14848,9 @@ export function createSessionControlPlane(
             p.url === next[index]!.url &&
             p.state === next[index]!.state &&
             sameActivity(p.activity, next[index]!.activity) &&
-            sameIssueList(p.issues, next[index]!.issues),
+            sameIssueList(p.issues, next[index]!.issues) &&
+            sameDependencies(p.dependsOnPrs, next[index]!.dependsOnPrs) &&
+            p.dependsOnPrsUpdatedAt === next[index]!.dependsOnPrsUpdatedAt,
         );
       entry.prs = next;
       recordSessionPrWrite(entry, 'persisted');
