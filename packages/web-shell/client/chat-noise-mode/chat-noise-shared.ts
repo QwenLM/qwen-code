@@ -116,12 +116,13 @@ function isTurnFromSession(data: unknown): boolean {
   return Boolean(task?.fromSession);
 }
 
-export function isCrossSessionReplyStart(item: DisplayItem): boolean {
+export function isMessageReplyStart(item: DisplayItem): boolean {
   return (
     item.type === 'message' &&
     item.message.role === 'system' &&
     item.message.source === 'background_notification_turn_started' &&
-    isTurnFromSession(item.message.data)
+    (item.message.backgroundTurn?.kind === 'teammate' ||
+      isTurnFromSession(item.message.data))
   );
 }
 

@@ -111,7 +111,7 @@ export class SessionTeamInbox {
         // The transcript uses Markdown, but ACP status labels are plain text.
         // Unwrap only TeamManager's sender prefix, never the report summary.
         const label = displayText.replace(
-          /^(\*\*[^*\n]+\*\*(?:, \*\*[^*\n]+\*\*)*)(?=: | reported back$)/,
+          /^(\*\*[^*\n]+\*\*(?:, \*\*[^*\n]+\*\*)*)/,
           (names) => names.replaceAll('**', ''),
         );
         this.host.getQueue().push({

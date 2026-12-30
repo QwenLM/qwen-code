@@ -614,6 +614,26 @@ describe('Session', () => {
       internals.notificationProcessing = false;
     });
 
+    it('keeps the plan approval sender plain in status labels only', () => {
+      const internals = session as unknown as {
+        notificationProcessing: boolean;
+        notificationQueue: Array<{ label: string; displayText: string }>;
+      };
+      internals.notificationProcessing = true;
+      const registration = vi.spyOn(manager, 'setLeaderMessageCallback');
+      const changeTeam = vi.mocked(mockConfig.onTeamManagerChange).mock
+        .calls[0]![0]!;
+      changeTeam(null);
+      changeTeam(manager);
+      const deliver = registration.mock.calls.at(-1)![0]!;
+      const displayText = '**planner** requested plan approval';
+      deliver('Review the plan.', displayText, vi.fn());
+      expect(internals.notificationQueue[0]).toMatchObject({
+        displayText,
+        label: 'planner requested plan approval',
+      });
+    });
+
     it('reserves the last slot while acknowledging an inbox report', async () => {
       const internals = session as unknown as {
         notificationProcessing: boolean;
