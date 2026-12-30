@@ -16,12 +16,14 @@ import {
   ToolDetailsContext,
   type ToolDetailsLoader,
 } from './ToolDetailsContext';
+import { MessageList } from '../../MessageList';
 import { ToolGroup } from '../ToolGroup';
 import { ToolDetailsDrawerScope } from './ToolDetailsDrawer';
 
 vi.mock('../../../WebShellContexts', async () => {
   const { createContext } = await import('react');
   return {
+    CompactModeContext: createContext(false),
     TodoTimelineContext: createContext(new Map()),
     TodoDetailContext: createContext(new Map()),
   };
@@ -89,6 +91,100 @@ function render(
 const details = () =>
   host.querySelector<HTMLButtonElement>('[aria-label="Tool details"]');
 const dialog = () => portal.querySelector('[role="dialog"]');
+
+it.each(['collapse', 'moved', 'session', 'workspace', 'Escape'])(
+  'returns focus only within the originating turn: %s',
+  async (scenario) => {
+    function transcript(done: boolean) {
+      const sessionKey = done && scenario === 'session' ? 'two' : 'one';
+      const workspaceCwd = done && scenario === 'workspace' ? '/b' : '/a';
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={portal}>
+              <ToolDetailsDrawerScope
+                sessionId={sessionKey}
+                workspaceCwd={workspaceCwd}
+              >
+                <MessageList
+                  sessionKey={sessionKey}
+                  workspaceCwd={workspaceCwd}
+                  pendingApproval={null}
+                  isResponding={!done}
+                  messages={[
+                    { role: 'user', id: 'first', content: 'previous' },
+                    {
+                      role: 'tool_group',
+                      id: 'old',
+                      tools: [{ ...tool, callId: 'old' }],
+                    },
+                    {
+                      role: 'assistant',
+                      id: 'answer',
+                      content: 'previous answer',
+                    },
+                    { role: 'user', id: 'current', content: 'question' },
+                    {
+                      role: 'tool_group',
+                      id: 'new',
+                      tools: [done ? tool : { ...tool, status: 'in_progress' }],
+                    },
+                    ...(done
+                      ? [
+                          {
+                            role: 'assistant' as const,
+                            id: 'end',
+                            content: 'done',
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
+              </ToolDetailsDrawerScope>
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        ),
+      );
+    }
+    transcript(false);
+    const trigger = details()!;
+    act(() => trigger.click());
+    expect(dialog()!.contains(document.activeElement)).toBe(true);
+    if (scenario === 'Escape') {
+      act(() => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+    } else {
+      transcript(true);
+      expect(trigger.isConnected).toBe(false);
+    }
+    expect(dialog()).toBeNull();
+    const previous = host.querySelector(
+      '[data-testid="toggle-first"]',
+    )!.parentElement!;
+    if (scenario === 'moved') act(() => previous.focus());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const current = host.querySelector(
+      '[data-testid="toggle-current"]',
+    )!.parentElement!;
+    if (scenario === 'collapse') {
+      expect(current.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(current);
+    } else if (scenario === 'Escape')
+      expect(document.activeElement).toBe(trigger);
+    else if (scenario === 'moved')
+      expect(document.activeElement).toBe(previous);
+    else expect(document.activeElement).toBe(document.body);
+  },
+);
 
 it('opens a scoped dialog without expanding and follows the mounted call', () => {
   render([{ ...tool, status: 'in_progress', rawOutput: undefined }]);

@@ -34,6 +34,7 @@ import {
 } from '../toolFormatting';
 import {
   ToolDetailsActionContext,
+  ToolTurnContext,
   type ToolDetailsActionProps,
 } from './ToolDetailsContext';
 import { localizeToolDisplayName } from './toolDisplay';
@@ -53,6 +54,7 @@ export function ToolDetailsDrawerScope({
       sessionId
         ? {
             owner: JSON.stringify([workspaceCwd, sessionId]),
+            collapsedTurns: new Map<string, HTMLElement>(),
             Action: ToolDetailsAction,
           }
         : undefined,
@@ -121,6 +123,8 @@ function ToolDetailsDrawer({
   const mobile = useIsLargeScreen(MODEL_SHEET_QUERY);
   const trajectory = useContext(OpenTrajectory);
   const navigating = useRef(false);
+  const scope = useContext(ToolDetailsActionContext);
+  const turnId = useContext(ToolTurnContext);
   const layer = useOverlayLayer({ band: 'drawer', preserveImeEscape: true });
   const specialized = hasDetailView(tool);
   const pending = isActiveToolStatus(tool.status);
@@ -148,8 +152,12 @@ function ToolDetailsDrawer({
         }
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          if (!navigating.current && trigger.isConnected)
-            trigger.focus({ preventScroll: true });
+          const doc = trigger.ownerDocument;
+          if (navigating.current || doc.activeElement !== doc.body) return;
+          const destination = trigger.isConnected
+            ? trigger
+            : turnId && scope?.collapsedTurns.get(turnId);
+          if (destination) destination.focus({ preventScroll: true });
         }}
         onEscapeKeyDown={(event) => {
           if (isImeComposingEscape(event)) event.preventDefault();

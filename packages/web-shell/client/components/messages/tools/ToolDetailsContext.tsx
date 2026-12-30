@@ -18,9 +18,12 @@ export interface ToolDetailsActionProps {
   target: { callId: string; records?: readonly string[] };
 }
 
+export const ToolTurnContext = createContext<string | null>(null);
+
 export const ToolDetailsActionContext = createContext<
   | {
       owner: string;
+      collapsedTurns: Map<string, HTMLElement>;
       Action: ComponentType<ToolDetailsActionProps>;
     }
   | undefined
