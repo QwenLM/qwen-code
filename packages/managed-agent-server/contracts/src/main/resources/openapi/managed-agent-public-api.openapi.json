@@ -20264,6 +20264,16 @@
           "previewId": { "type": "string" },
           "remainingMs": { "type": "integer", "minimum": 1, "maximum": 60000 },
           "observedAt": { "type": "integer", "format": "int64" },
+          "fromCache": {
+            "type": "boolean",
+            "description": "Present when summaryCacheMode was negotiated. True when served from the in-process preview summary cache; false on cold or refreshed live reads."
+          },
+          "cachedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Present only when fromCache is true. Wall-clock Unix timestamp in milliseconds when the validated summary entry was admitted to the cache."
+          },
           "hasMore": { "type": "boolean" },
           "rows": {
             "type": "array",
@@ -20362,10 +20372,25 @@
             "type": "integer",
             "enum": [1]
           },
-          "workspaceId": { "type": "string" },
-          "cwdRelative": { "type": "string" },
-          "clientId": { "type": "string" },
-          "previewId": { "type": "string" },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cwdRelative": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "previewId": {
+            "type": "string",
+            "minLength": 1
+          },
           "number": { "type": "integer", "minimum": 1 },
           "headSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" }
         }
@@ -20394,9 +20419,26 @@
             "type": "integer",
             "enum": [1]
           },
-          "workspaceId": { "type": "string" },
-          "cwdRelative": { "type": "string" },
-          "clientId": { "type": "string" }
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cwdRelative": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "summaryCacheMode": {
+            "type": "string",
+            "enum": ["prefer", "refresh"],
+            "description": "Only when capabilities.githubPrPreviewCache is 1. Omit for legacy live preview reads."
+          }
         }
       },
       "WebShellPrPreviewRow": {
@@ -24676,6 +24718,11 @@
                 "type": "integer",
                 "enum": [1],
                 "description": "Explicit read-only GitHub PR preview. Omitted when unavailable."
+              },
+              "githubPrPreviewCache": {
+                "type": "integer",
+                "enum": [1],
+                "description": "Explicitly negotiated in-process summary cache for GitHub PR quick preview. Omitted when disabled or unapproved."
               },
               "workspaceArtifactLibrary": {
                 "type": "boolean",
