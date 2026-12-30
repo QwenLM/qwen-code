@@ -120,6 +120,8 @@ vi.mock('./session-pr-service.js', async (importOriginal) => ({
     run: () => Promise<void>,
   ) => run(),
   withSessionPrSidecarLock: (_file: string, run: () => Promise<void>) => run(),
+  withSessionPrSidecarLockQueued: (_file: string, run: () => Promise<void>) =>
+    run(),
 }));
 // Same rationale: the goal move does real fs/promises I/O this mocked-fs
 // suite cannot host; its semantics are pinned in session-goal-sidecar.test.ts.

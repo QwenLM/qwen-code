@@ -1753,6 +1753,13 @@ export function moveSessionPrSidecar(
   });
 }
 
+export function withSessionPrSidecarLockQueued(
+  filePath: string,
+  run: () => Promise<void>,
+): Promise<void> {
+  return enqueuePrMutation(filePath, run);
+}
+
 export function withSessionPrSidecarLocks(
   a: string,
   b: string,

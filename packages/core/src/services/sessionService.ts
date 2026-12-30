@@ -5294,7 +5294,7 @@ export class SessionService {
           );
         }
       };
-      // Transfer owns its PR lock; journaled lifecycle deletion commits only the transcript.
+      // Transfer already owns its PR lock; lifecycle and transfer transcript commits must not take it.
       if (expectedLocation !== undefined) {
         if (!(await commitTranscripts())) return false;
         await releaseArtifacts();

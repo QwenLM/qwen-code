@@ -39,7 +39,7 @@ import {
   sessionPromptTimeSidecarPath,
 } from './session-prompt-time-sidecar.js';
 import {
-  withSessionPrSidecarLock,
+  withSessionPrSidecarLockQueued,
   withSessionPrSidecarLocks,
 } from './session-pr-service.js';
 import { sessionRecencyPath } from './session-recency.js';
@@ -130,6 +130,27 @@ export function createSessionDeleteBatchContext(
   };
 }
 
+async function canCreateDirectory(dir: string): Promise<boolean> {
+  for (;;) {
+    try {
+      await fs.promises.access(dir, fs.constants.W_OK);
+      return (await fs.promises.stat(dir)).isDirectory();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        const parent = path.dirname(dir);
+        if (parent === dir) return false;
+        dir = parent;
+        continue;
+      }
+      if (code === 'ENOTDIR' || code === 'EACCES' || code === 'EROFS') {
+        return false;
+      }
+      throw error;
+    }
+  }
+}
+
 async function canHostPr(file: string): Promise<boolean> {
   try {
     const dir = path.dirname(file);
@@ -138,7 +159,7 @@ async function canHostPr(file: string): Promise<boolean> {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOTDIR') return false;
-    if (code === 'ENOENT') return true;
+    if (code === 'ENOENT') return canCreateDirectory(path.dirname(file));
     if (code !== 'EACCES' && code !== 'EROFS') throw error;
     // An empty, read-only directory cannot accept a writer. Never skip a live lock.
     for (const target of [file, `${file}.lock`]) {
@@ -213,55 +234,63 @@ export async function cleanupRemovedSessionFiles(
     batch
       ? fs.promises.rm(p, { recursive: true, force: true })
       : fs.rmSync(p, { recursive: true, force: true });
-  if (batch && !deletion) assertOwned?.();
-  const snapshotIndex = batch ? await batch.getSnapshotIndex() : undefined;
-  const prPath = (s: (typeof states)[number]) =>
-    path.join(chatsDirs[s], `${sessionId}.pr.json`);
-  const [active, archived] = states.map(prPath);
-  const [useActive, useArchived] = await Promise.all([
-    canHostPr(active),
-    canHostPr(archived),
-  ]);
   let committed = false;
   let pruneSnapshots: (() => Promise<void>) | undefined;
-  const commit = async () => {
-    if (deletion && !(await deletion.commitTranscripts())) return;
-    committed = true;
-    assertOwned?.();
-    pruneSnapshots = await removeWorktreeSidecars(
-      states.map((s) => path.join(chatsDirs[s], `${sessionId}.worktree.json`)),
-      sessionId,
-      warn,
-      snapshotIndex,
-      {
-        ...(batch ? {} : { syncSidecarUnlink: true }),
-        ...(assertOwned ? { assertCleanupOwned: assertOwned } : {}),
-      },
-    );
-    if (useActive) {
-      assertOwned?.();
-      await unlinkFile(active);
-    }
-    if (useArchived) {
-      assertOwned?.();
-      await unlinkFile(archived);
-    }
-  };
   try {
+    if (batch && !deletion) assertOwned?.();
+    const snapshotIndex = batch ? await batch.getSnapshotIndex() : undefined;
+    const prPath = (s: (typeof states)[number]) =>
+      path.join(chatsDirs[s], `${sessionId}.pr.json`);
+    const [active, archived] = states.map(prPath);
+    const [useActive, useArchived] = await Promise.all([
+      canHostPr(active),
+      canHostPr(archived),
+    ]);
+    const commit = async () => {
+      if (deletion && !(await deletion.commitTranscripts())) return;
+      committed = true;
+      assertOwned?.();
+      pruneSnapshots = await removeWorktreeSidecars(
+        states.map((s) =>
+          path.join(chatsDirs[s], `${sessionId}.worktree.json`),
+        ),
+        sessionId,
+        warn,
+        snapshotIndex,
+        {
+          ...(batch ? {} : { syncSidecarUnlink: true }),
+          ...(assertOwned ? { assertCleanupOwned: assertOwned } : {}),
+        },
+      );
+      if (useActive) {
+        assertOwned?.();
+        await unlinkFile(active);
+      }
+      if (useArchived) {
+        assertOwned?.();
+        await unlinkFile(archived);
+      }
+    };
     if (useActive && useArchived) {
       await withSessionPrSidecarLocks(active, archived, commit);
     } else if (useActive || useArchived) {
-      await withSessionPrSidecarLock(useActive ? active : archived, commit);
+      await withSessionPrSidecarLockQueued(
+        useActive ? active : archived,
+        commit,
+      );
     } else {
       await commit();
     }
   } catch (error) {
-    // Journal recovery must distinguish lost ownership from a retryable lock failure.
-    if (!deletion && !committed) assertOwned?.();
+    // Lost ownership must win over prechecks and retryable lock failures.
+    if (!committed) assertOwned?.();
     throw error;
   } finally {
-    if (committed) await deletion?.releaseArtifacts();
-    await pruneSnapshots?.();
+    try {
+      if (committed) await deletion?.releaseArtifacts();
+    } finally {
+      await pruneSnapshots?.();
+    }
   }
   if (!committed) return;
   await unlinkBoth((s) => path.join(chatsDirs[s], `${sessionId}.goal.json`));

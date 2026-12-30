@@ -25,6 +25,8 @@ import {
 import { SessionOrganizationService } from './session-organization-service.js';
 import { SessionService } from './sessionService.js';
 import { SessionWriterLostError } from './session-writer-lease.js';
+import { cleanupRemovedSessionFiles } from './session-delete-cleanup.js';
+import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 
 const appendCalls = vi.hoisted(() => ({ count: 0 }));
 
@@ -206,6 +208,84 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
     expect(await readSessionPrs(active)).toHaveLength(1);
   });
 
+  it('reports lost ownership on an ordinary deletion waiting for a PR lock', async () => {
+    const id = makeUuid(810);
+    const file = service.getPrSessionPathForArchiveState(id, 'active');
+    const transcript = path.join(path.dirname(file), `${id}.jsonl`);
+    writeMinimalTranscript(transcript, id, workspaceCwd);
+    await upsertSessionPr(file, binding);
+    const lost = new SessionWriterLostError();
+    await withSessionPrSidecarLock(file, async () => {
+      await expect(
+        service.removeSession(id, {
+          assertCleanupOwned: () => {
+            throw lost;
+          },
+        }),
+      ).rejects.toBe(lost);
+      expect(fsSync.existsSync(transcript)).toBe(true);
+      expect(await readSessionPrs(file)).toHaveLength(1);
+    });
+  });
+
+  it('reports lost ownership ahead of a lifecycle cleanup precheck error', async () => {
+    const id = makeUuid(811);
+    const file = service.getPrSessionPathForArchiveState(id, 'active');
+    await upsertSessionPr(file, binding);
+    const lost = new SessionWriterLostError();
+    const ioError = Object.assign(new Error('index failed'), { code: 'EIO' });
+    let checks = 0;
+    await expect(
+      service.cleanupRemovedSessionState(id, {
+        batchCleanup: {
+          getSnapshotIndex: async () => {
+            throw ioError;
+          },
+        },
+        assertCleanupOwned: () => {
+          checks += 1;
+          if (checks > 1) throw lost;
+        },
+      }),
+    ).rejects.toBe(lost);
+    expect(checks).toBe(2);
+    expect(await readSessionPrs(file)).toHaveLength(1);
+  });
+
+  it('handles archived-first lock order when the second lock stays busy', async () => {
+    const id = 'bbbbbbbb-e29b-41d4-a716-000000000812';
+    const active = service.getPrSessionPathForArchiveState(id, 'active');
+    const archived = service.getPrSessionPathForArchiveState(id, 'archived');
+    expect(archived < active).toBe(true);
+    writeMinimalTranscript(
+      path.join(path.dirname(active), `${id}.jsonl`),
+      id,
+      workspaceCwd,
+    );
+    await upsertSessionPr(active, binding);
+    await upsertSessionPr(archived, binding);
+    await withSessionPrSidecarLock(active, async () => {
+      const targets: string[] = [];
+      const realLock = lockfile.lock;
+      vi.spyOn(lockfile, 'lock').mockImplementation((target, options) => {
+        targets.push(String(target));
+        return realLock(target, options);
+      });
+      await expect(service.removeSession(id)).rejects.toMatchObject({
+        code: 'ELOCKED',
+      });
+      expect(targets).toHaveLength(2);
+      expect(targets[0]).toContain(`${path.sep}archive${path.sep}`);
+      expect(fsSync.existsSync(`${archived}.lock`)).toBe(false);
+      expect(fsSync.existsSync(`${active}.lock`)).toBe(true);
+      expect(await readSessionPrs(active)).toHaveLength(1);
+      expect(await readSessionPrs(archived)).toHaveLength(1);
+    });
+    expect(await service.removeSession(id)).toBe(true);
+    expect(fsSync.existsSync(active)).toBe(false);
+    expect(fsSync.existsSync(archived)).toBe(false);
+  });
+
   it('reports lost cleanup ownership instead of a journal lock timeout', async () => {
     const id = makeUuid(809);
     const file = service.getPrSessionPathForArchiveState(id, 'active');
@@ -246,6 +326,32 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
       expect(fsSync.existsSync(`${file}.lock`)).toBe(false);
     }
   });
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'skips a missing PR endpoint when its nearest existing ancestor is read-only',
+    async () => {
+      const root = fsSync.mkdtempSync(path.join(os.tmpdir(), 'qwen-a8-ro-'));
+      const active = path.join(root, 'chats');
+      const archived = path.join(active, 'archive');
+      fsSync.mkdirSync(active);
+      fsSync.chmodSync(active, 0o555);
+      try {
+        await expect(
+          cleanupRemovedSessionFiles({
+            sessionId: makeUuid(813),
+            chatsDirs: { active, archived },
+            projectDir: workspaceCwd,
+            runtimeBaseDir,
+            warn: () => undefined,
+          }),
+        ).resolves.toBeUndefined();
+        expect(fsSync.existsSync(archived)).toBe(false);
+      } finally {
+        fsSync.chmodSync(active, 0o755);
+        fsSync.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('still cleans the active binding when archive is a regular file', async () => {
     const id = makeUuid(803);
@@ -556,7 +662,7 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
         batchCleanup,
         assertCleanupOwned: () => {
           checks += 1;
-          // Allow the pre-index and worktree steps, then lose ownership before PR/title/archiveMeta/org.
+          // Allow the commit and first worktree cleanup checks; lose ownership before PR/title/archiveMeta/org.
           if (checks >= 3) {
             throw new SessionWriterLostError();
           }
