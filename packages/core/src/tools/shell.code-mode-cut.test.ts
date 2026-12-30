@@ -42,9 +42,11 @@ vi.mock('../services/shellExecutionService.js', async (importOriginal) => ({
   ShellExecutionService: { execute: mockExecute },
 }));
 
-// Two four-byte characters, each two UTF-16 units.
+// Two four-byte characters, each two UTF-16 units, and a one-unit
+// character from the private use area that shell prompts print.
 const G_CLEF = '\u{1D11E}';
 const F_CLEF = '\u{1D122}';
+const POWERLINE = '\uE0B0';
 
 describe('ShellTool Code Mode cut of a long output', () => {
   let workspace: string;
@@ -116,7 +118,8 @@ describe('ShellTool Code Mode cut of a long output', () => {
   // The default budget keeps 800 units of the head and 3,200 of the tail of
   // an output past the shell's threshold. Each output is 40,000 units long
   // and places a two-unit character so that one cut lands inside it or ends
-  // exactly at it; the other cut is on a character boundary.
+  // exactly at it; the other cut is on a character boundary. The last output
+  // places a one-unit character exactly at the tail cut, where it is kept.
   it.each([
     [
       'backs the head cut off a character it lands inside',
@@ -146,6 +149,15 @@ describe('ShellTool Code Mode cut of a long output', () => {
         'c'.repeat(3_198) +
         F_CLEF,
       F_CLEF + 'a'.repeat(796) + G_CLEF + 'c'.repeat(3_198) + F_CLEF,
+    ],
+    [
+      'keeps a private use character that sits exactly at the tail cut',
+      F_CLEF +
+        'a'.repeat(798) +
+        'b'.repeat(36_000) +
+        POWERLINE +
+        'c'.repeat(3_199),
+      F_CLEF + 'a'.repeat(798) + POWERLINE + 'c'.repeat(3_199),
     ],
     [
       'leaves the tail cut where it is when a character ends exactly at it',
