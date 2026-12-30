@@ -47,6 +47,8 @@ interface LostConnection {
   attempts: number;
   lastAttemptAt: number;
   leader?: Waiter;
+  /** A late failure merits another try after this leader's attempt fails. */
+  retryLeader?: Waiter;
   /** Another session can follow if the leader's own attempt still fails. */
   reached: boolean;
   /** The timer expired while every waiting session was connecting. */
@@ -228,9 +230,15 @@ export class McpPoolReconnects {
       if (!(await this.connect(id, lost, waiter)) || lost.reached) break;
     }
     const leader = lost.leader;
+    const retryLeader = lost.retryLeader;
     lost.leader = undefined;
-    if (leader && lost.reached && waiters.has(leader))
-      this.follow(id, lost, leader);
+    lost.retryLeader = undefined;
+    if (
+      leader &&
+      (lost.reached || leader === retryLeader) &&
+      waiters.has(leader)
+    )
+      this.follow(id, lost, leader, !lost.reached);
     this.finish(id, lost);
   }
 
@@ -257,13 +265,10 @@ export class McpPoolReconnects {
         lost.waiters.has(waiter)
       ) {
         for (const other of lost.waiters) {
-          if (
-            other !== lost.leader &&
-            other.owner !== waiter.owner &&
-            !lost.followers.has(other)
-          ) {
-            this.follow(id, lost, other, true);
-          }
+          if (other.owner === waiter.owner || lost.followers.has(other))
+            continue;
+          if (other === lost.leader) lost.retryLeader = other;
+          else this.follow(id, lost, other, true);
         }
       }
       this.finish(id, lost);

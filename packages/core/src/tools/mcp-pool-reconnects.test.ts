@@ -326,6 +326,34 @@ describe('McpPoolReconnects', () => {
       expect(pending.waiting).toBe(false);
     });
 
+    it('retries the timed leader after its in-flight attempt fails', async () => {
+      let available = false;
+      const retrying = session(async (owner) => {
+        if (now() === 17) {
+          await new Promise((resolve) => setTimeout(resolve, 5_000));
+          return down();
+        }
+        return available ? up(owner) : down();
+      });
+      wait(up);
+      wait(async (owner) => {
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        await up(owner);
+      });
+      const pending = wait(retrying.connect);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      wait(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 18_000));
+        available = true;
+        await down();
+      });
+      await vi.advanceTimersByTimeAsync(20_000);
+
+      expect(retrying.at).toEqual([1, 5, 9, 17, 22]);
+      expect(pending.waiting).toBe(false);
+    });
+
     it.each([
       [0, 9_000],
       [4_000, 10_001],

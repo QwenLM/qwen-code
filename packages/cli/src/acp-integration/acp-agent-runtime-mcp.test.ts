@@ -5,6 +5,7 @@
  */
 
 import {
+  mockDebugLogger,
   mockMcpApprovals,
   mockGetPendingGatedMcpServers,
   mockConnectionState,
@@ -1053,14 +1054,18 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     await agentPromise;
   });
 
-  it('uses the expanded project MCP URL for authentication', async () => {
+  it('uses the expanded project MCP URL without reporting sensitive error details', async () => {
     const { MCPOAuthProvider } = await import(
       '@qwen-code/qwen-code-core/mcp/oauth-provider.js'
     );
+    const pathSecret = 'test-path-secret';
+    const url = `https://mcp.example/${pathSecret}/mcp?tenant=docs`;
+    const message = 'MCP OAuth authentication failed';
     const authenticate = vi
       .spyOn(MCPOAuthProvider.prototype, 'authenticate')
-      .mockRejectedValue(new Error('Stopped at the OAuth provider'));
-    const url = 'https://mcp.example/mcp';
+      .mockRejectedValue(
+        new Error(`Token exchange failed: invalid_target - ${pathSecret}`),
+      );
     vi.stubEnv('QWEN_TEST_PROJECT_MCP_ENDPOINT', url);
     mockConfig = {
       ...mockConfig,
@@ -1082,12 +1087,31 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
           serverName: 'docs',
           action: 'authenticate',
         }),
-      ).rejects.toThrow('Stopped at the OAuth provider');
+      ).rejects.toMatchObject({ message });
       expect(authenticate).toHaveBeenCalledWith(
         'docs',
         { enabled: false },
         url,
         expect.anything(),
+      );
+      vi.mocked(loadSettings).mockReturnValueOnce(mockSettings);
+      await expect(
+        agent.extMethod(SERVE_STATUS_EXT_METHODS.workspaceMcp, {}),
+      ).resolves.toMatchObject({
+        servers: [
+          {
+            name: 'docs',
+            authenticationState: 'failed',
+            authenticationError: message,
+          },
+        ],
+      });
+      expect(mockDebugLogger.warn).toHaveBeenCalledWith(
+        'MCP OAuth authentication failed for docs:',
+        expect.objectContaining({
+          message,
+          stack: expect.not.stringContaining(pathSecret),
+        }),
       );
     } finally {
       authenticate.mockRestore();

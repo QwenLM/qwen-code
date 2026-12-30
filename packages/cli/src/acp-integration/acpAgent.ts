@@ -13129,6 +13129,7 @@ class QwenAgent implements Agent {
           appEvents.on(AppEvent.OauthDisplayMessage, displayListener);
           appEvents.on(AppEvent.OauthAuthUrl, authUrlListener);
           void (async () => {
+            let mcpServerUrl = server.httpUrl || server.url;
             try {
               try {
                 const oauthConfig = server.oauth ?? { enabled: false };
@@ -13143,7 +13144,7 @@ class QwenAgent implements Agent {
                   ) === 'approved'
                     ? resolveProjectMcpServerEnvVars(server)
                     : server;
-                const mcpServerUrl = authServer.httpUrl || authServer.url;
+                mcpServerUrl = authServer.httpUrl || authServer.url;
                 const authProvider = new MCPOAuthProvider(
                   new MCPOAuthTokenStorage(),
                 );
@@ -13156,7 +13157,11 @@ class QwenAgent implements Agent {
                 this.mcpAuthenticationResults.set(serverName, {
                   state: 'succeeded',
                 });
-              } catch (error) {
+              } catch (cause) {
+                const error =
+                  mcpServerUrl === (server.httpUrl || server.url)
+                    ? cause
+                    : new Error('MCP OAuth authentication failed');
                 this.mcpAuthenticationResults.set(serverName, {
                   state: 'failed',
                   error: error instanceof Error ? error.message : String(error),
