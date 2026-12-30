@@ -27,7 +27,10 @@ import {
   type SessionTranscriptLimitDimension,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
-import type { PersistedWorkspaceHistory } from '../persisted-workspace-history.js';
+import type {
+  HistorySessionFile,
+  PersistedWorkspaceHistory,
+} from '../persisted-workspace-history.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { tryReadRuntimeWorktreeRoot } from './worktree-root.js';
 
@@ -201,6 +204,7 @@ function isLive(runtime: WorkspaceRuntime, sessionId: string) {
 export async function readPersistedWorkspaceArtifactLibrary(
   runtime: WorkspaceRuntime | PersistedWorkspaceHistory,
   sessionId: string,
+  resolved?: HistorySessionFile,
 ): Promise<WorkspaceSessionArtifactsEnvelope> {
   const service = createWorkspaceRuntimeSessionService(runtime);
   const location = await service.getMaintainableSessionLocation(sessionId);
@@ -208,7 +212,7 @@ export async function readPersistedWorkspaceArtifactLibrary(
   if (location === 'conflict') throw new SessionConflictError(sessionId);
   const snapshot = await service.readSessionArtifactSnapshot(sessionId);
   if (!snapshot && !('bridge' in runtime)) {
-    const selected = await runtime.assertCurrent(sessionId);
+    const selected = resolved ?? (await runtime.assertCurrent(sessionId));
     if (
       selected?.root !== runtime.harness ||
       selected.shadowed ||

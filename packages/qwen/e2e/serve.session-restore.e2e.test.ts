@@ -23,7 +23,7 @@ import {
   qwen,
   runQwen,
 } from './helpers/run-qwen.js';
-import type { Sandbox } from './helpers/sandbox.js';
+import { legacyChatsDir, type Sandbox } from './helpers/sandbox.js';
 
 const DELETED_ID = '4c8b15a9-f86e-45b2-8e4f-429f674349ea';
 const FOLLOWUP_ID = '5d9c26ba-f86e-45b2-8e4f-429f674349eb';
@@ -115,7 +115,7 @@ function findFilesBySuffix(dir: string, suffix: string): string[] {
 }
 
 describe('qwen serve missing-session load and archive-generation cleanup', () => {
-  it.each(['native', 'migrated', 'forked'])(
+  it.each(['native', 'migrated', 'forked', 'user', 'tool_result'])(
     'reads and archives a %s Harness conversation after its checkout disappears',
     async (format) => {
       const sandbox = await newSandbox();
@@ -125,10 +125,19 @@ describe('qwen serve missing-session load and archive-generation cleanup', () =>
         project: path.join(sandbox.root, 'primary'),
       };
       mkdirSync(primary.project);
-      const legacyId =
-        format === 'migrated'
-          ? await sandbox.seedLegacySession('text')
-          : undefined;
+      let legacyId: string | undefined;
+      if (format === 'migrated')
+        legacyId = await sandbox.seedLegacySession('text');
+      if (format === 'user' || format === 'tool_result') {
+        legacyId = await sandbox.seedLegacySession('tool-call');
+        const file = path.join(legacyChatsDir(sandbox), legacyId + '.jsonl');
+        const lines = readFileSync(file, 'utf8').trim().split('\n');
+        const tail = lines.findIndex(
+          (line) => JSON.parse(line).type === format,
+        );
+        expect(tail).toBeGreaterThanOrEqual(0);
+        writeFileSync(file, lines.slice(0, tail + 1).join('\n') + '\n');
+      }
       let sourceId: string | undefined;
       if (format === 'forked') {
         const source = await runQwen({

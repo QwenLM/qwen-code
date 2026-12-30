@@ -69,7 +69,12 @@ class HistoryWriteError extends Error {}
 
 // The replay projection omits stop reasons. For maintenance we need positive
 // evidence of a finished turn, even when the transcript ends in a title.
-async function completedHarnessReply(file: string, id: string, cwd: string) {
+async function completedHarnessReply(
+  file: string,
+  id: string,
+  cwd: string,
+  shadow?: string,
+) {
   const handle = await openNoFollow(file, { nonBlocking: true });
   try {
     // Keep only branch links and completion evidence, never message bodies.
@@ -86,10 +91,10 @@ async function completedHarnessReply(file: string, id: string, cwd: string) {
         (entry['sessionId'] !== undefined && entry['sessionId'] !== id) ||
         (entry['cwd'] !== undefined &&
           entry['cwd'] !== cwd &&
-          entry['cwd'] !== worktree) ||
-        entry['isSidechain'] === true
+          entry['cwd'] !== worktree)
       )
         return false;
+      if (entry['isSidechain'] === true) continue;
       const type = entry['type'];
       if (type === 'relocated' && entry['relocatedCwd'] !== cwd) return false;
       if (type === 'worktree-state') {
@@ -117,8 +122,9 @@ async function completedHarnessReply(file: string, id: string, cwd: string) {
       }
       if (type === 'active-leaf') {
         const target = entry['leafUuid'];
-        if (entry['rewound'] || typeof target !== 'string' || !target)
-          return false;
+        if (entry['rewound']) return false;
+        if (target === null && !leaf && entry['explicit'] === true) continue;
+        if (typeof target !== 'string' || !target) return false;
         if (target !== leaf) {
           if (
             !retained ||
@@ -194,6 +200,7 @@ async function completedHarnessReply(file: string, id: string, cwd: string) {
             !pending.delete(call)
           )
             return false;
+          node['toolResult'] = true;
         }
         if (
           block['type'] === 'text' &&
@@ -211,13 +218,15 @@ async function completedHarnessReply(file: string, id: string, cwd: string) {
         !pending.size;
     }
     if (worktree || pending.size) return false;
-    const last = resolveActiveHarnessChain(entries).findLast(
+    const branch = resolveActiveHarnessChain(entries);
+    const last = branch.findLast(
       (item) =>
         item['type'] === 'user' ||
         item['type'] === 'assistant' ||
         item['subtype'] === 'compact_boundary',
     );
-    return last?.['completed'] === true;
+    if (last?.['completed'] !== true) return false;
+    return !shadow || (await checkLegacyReply(shadow, id, { branch }));
   } finally {
     await handle.close();
   }
@@ -225,10 +234,21 @@ async function completedHarnessReply(file: string, id: string, cwd: string) {
 
 // Older headless recorders can be awaiting a model without a writer lease
 // or runtime file. Never move a pending prompt or an in-flight tool call.
-export async function hasCompletedReply(
+export function hasCompletedReply(
   file: string,
   id: string,
   service?: SessionService,
+) {
+  return checkLegacyReply(file, id, { service });
+}
+
+async function checkLegacyReply(
+  file: string,
+  id: string,
+  {
+    service,
+    branch,
+  }: { service?: SessionService; branch?: Array<Record<string, unknown>> },
 ) {
   // Check the lease's original transcript once. A later title append can
   // push the last reply outside a fixed-size tail window.
@@ -241,6 +261,19 @@ export async function hasCompletedReply(
       if (record.sessionId !== id) return false;
       if (record.type !== 'system' || (service && record.subtype === 'rewind'))
         last = record;
+    }
+    // Resume preserves the legacy message UUIDs but writes further turns
+    // only to Harness. An unmatched tail could still be a live 0.x prompt.
+    if (branch && (last?.type === 'user' || last?.type === 'tool_result')) {
+      return (
+        !last.isSidechain &&
+        branch.some(
+          (entry) =>
+            entry['type'] === 'user' &&
+            entry['uuid'] === last.uuid &&
+            (entry['toolResult'] === true) === (last.type === 'tool_result'),
+        )
+      );
     }
     // Rewind leaves discarded turns on disk. The restore reader follows
     // the active branch and verifies Goal permits and explicit tool-loop ends.
@@ -579,13 +612,14 @@ export async function changeHistoryArchive(
           };
           const completed =
             located.root === history.harness
-              ? await completedHarnessReply(file, id, workspaceCwd)
+              ? await completedHarnessReply(
+                  file,
+                  id,
+                  workspaceCwd,
+                  legacyShadow?.file,
+                )
               : await hasCompletedReply(file, id);
-          if (
-            !completed ||
-            (legacyShadow && !(await hasCompletedReply(legacyShadow.file, id)))
-          )
-            throw new HistoryWriteError('Session may be in use');
+          if (!completed) throw new HistoryWriteError('Session may be in use');
           await assertStorageUnchanged();
           assertCanMutate();
           if (from === target) {

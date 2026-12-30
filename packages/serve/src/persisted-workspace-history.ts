@@ -133,7 +133,7 @@ function missingCheckout(cwd: string): boolean {
   return false;
 }
 
-interface HistorySessionFile {
+export interface HistorySessionFile {
   storedId: string;
   state: 'active' | 'archived';
   root: string;

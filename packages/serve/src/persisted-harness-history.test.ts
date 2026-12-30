@@ -22,6 +22,7 @@ import {
   third,
   prefix,
   root,
+  store,
   install,
   setupHistoryTests,
   write,
@@ -182,7 +183,89 @@ function append(file: string, ...entries: Array<Record<string, unknown>>) {
     );
 }
 
-it.each(['finished', 'pending', 'missing', 'rewound', 'tool'] as const)(
+it('does not rescan the persisted workspace for a Harness-only artifact read', async () => {
+  write(first);
+  harness(second);
+  const reads = vi.spyOn(store, 'read');
+  await get('/session/' + first + '/artifact-library').expect(200);
+  const baseline = reads.mock.calls.length;
+  expect(baseline).toBeGreaterThan(0);
+  reads.mockClear();
+  await get('/session/' + second + '/artifact-library').expect(200);
+  expect(reads).toHaveBeenCalledTimes(baseline);
+});
+
+it('allows an empty checkpoint before the first message', async () => {
+  const file = harness(first);
+  const checkpoint = {
+    type: 'active-leaf',
+    sessionId: first,
+    leafUuid: null,
+    explicit: true,
+    timestamp: Date.now(),
+  };
+  fs.writeFileSync(
+    file,
+    JSON.stringify(checkpoint) + '\n' + fs.readFileSync(file, 'utf8'),
+  );
+  expect((await move(first)).body.archived).toEqual([first]);
+  expect((await move(first, 'unarchive')).body.unarchived).toEqual([first]);
+});
+
+it.each(['pending', 'finished'])(
+  'ignores sidechain replies when the main turn is %s',
+  async (turn) => {
+    const file = harness(first);
+    const pending = turn === 'pending';
+    if (pending)
+      append(file, {
+        type: 'assistant',
+        uuid: randomUUID(),
+        cwd,
+        message: {
+          role: 'assistant',
+          stop_reason: 'tool_use',
+          content: [{ type: 'tool_use', id: 'spawn' }],
+        },
+      });
+    const user = randomUUID();
+    append(
+      file,
+      {
+        type: 'user',
+        isSidechain: true,
+        cwd,
+        uuid: user,
+        message: {
+          role: 'user',
+          content: pending
+            ? [{ type: 'tool_result', tool_use_id: 'spawn' }]
+            : 'subtask',
+        },
+      },
+      {
+        type: 'assistant',
+        isSidechain: true,
+        cwd,
+        uuid: randomUUID(),
+        parentUuid: user,
+        message: {
+          role: 'assistant',
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'done' }],
+        },
+      },
+    );
+    if (pending) {
+      expect((await move(first)).body.errors).toHaveLength(1);
+    } else {
+      expect((await move(first)).body.archived).toEqual([first]);
+      expect((await move(first, 'unarchive')).body.unarchived).toEqual([first]);
+    }
+  },
+);
+
+it.each(['finished', 'pending', 'missing', 'rewound', 'tool', 'prefix'])(
   'checks a %s retained leaf across compaction',
   async (kind) => {
     const file = harness(first);
@@ -202,7 +285,8 @@ it.each(['finished', 'pending', 'missing', 'rewound', 'tool'] as const)(
         cwd,
         message: { role: 'user', content: 'waiting' },
       });
-    if (kind === 'tool')
+    const tool = kind === 'tool' || kind === 'prefix';
+    if (tool)
       append(file, {
         type: 'assistant',
         uuid: tail,
@@ -234,14 +318,28 @@ it.each(['finished', 'pending', 'missing', 'rewound', 'tool'] as const)(
         message: { role: 'user', content: 'Summary' },
       },
       { type: 'active-leaf', leafUuid: summary, explicit: false },
-      {
-        type: 'active-leaf',
-        leafUuid: tail,
-        explicit: false,
-        rewound: kind === 'rewound',
-      },
     );
-    if (kind === 'tool') {
+    if (kind === 'prefix') {
+      const uuid = randomUUID();
+      append(
+        file,
+        {
+          type: 'user',
+          uuid,
+          parentUuid: summary,
+          isCompactionPrefix: true,
+          message: { role: 'user', content: 'Prefix' },
+        },
+        { type: 'active-leaf', leafUuid: uuid, explicit: false },
+      );
+    }
+    append(file, {
+      type: 'active-leaf',
+      leafUuid: tail,
+      explicit: false,
+      rewound: kind === 'rewound',
+    });
+    if (tool) {
       expect((await move(first)).body.errors).toHaveLength(1);
       const result = randomUUID();
       append(
@@ -268,7 +366,7 @@ it.each(['finished', 'pending', 'missing', 'rewound', 'tool'] as const)(
       );
     }
     const before = fs.readFileSync(file);
-    if (kind === 'finished' || kind === 'tool') {
+    if (kind === 'finished' || tool) {
       expect((await move(first)).body.archived).toEqual([first]);
       expect((await move(first, 'unarchive')).body.unarchived).toEqual([first]);
     } else {
@@ -440,6 +538,69 @@ it('moves two different histories and their sidecar together and fences both gen
   expect(JSON.stringify(transcript.body.events)).toContain('Harness reply');
   expect(fs.existsSync(cwd)).toBe(false);
 });
+
+it.each(['user', 'tool_result'])(
+  'requires a migrated %s tail on the completed main branch',
+  async (type) => {
+    const legacy = write(first);
+    const file = harness(first);
+    const uuid = randomUUID();
+    const tool = type === 'tool_result';
+    append(legacy, {
+      type,
+      uuid,
+      cwd,
+      message: {
+        role: 'user',
+        parts: tool
+          ? [{ functionResponse: { id: 'call', name: 'Read' } }]
+          : [{ text: 'continue' }],
+      },
+    });
+    const call = randomUUID();
+    if (tool)
+      append(file, {
+        type: 'assistant',
+        uuid: call,
+        cwd,
+        message: {
+          role: 'assistant',
+          stop_reason: 'tool_use',
+          content: [{ type: 'tool_use', id: 'call' }],
+        },
+      });
+    const prompt = {
+      type: 'user',
+      uuid,
+      cwd,
+      parentUuid: tool ? call : null,
+      message: {
+        role: 'user',
+        content: tool
+          ? [{ type: 'tool_result', tool_use_id: 'call' }]
+          : 'continue',
+      },
+    };
+    const reply = {
+      type: 'assistant',
+      uuid: randomUUID(),
+      cwd,
+      parentUuid: uuid,
+      message: {
+        role: 'assistant',
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'done' }],
+      },
+    };
+    append(file, prompt, { ...reply, parentUuid: null });
+    expect((await move(first)).body.errors).toHaveLength(1);
+    append(file, { ...reply, uuid: randomUUID() });
+    const before = [legacy, file].map((p) => fs.readFileSync(p));
+    expect((await move(first)).body.archived).toEqual([first]);
+    expect((await move(first, 'unarchive')).body.unarchived).toEqual([first]);
+    expect([legacy, file].map((p) => fs.readFileSync(p))).toEqual(before);
+  },
+);
 
 it.each(['split', 'foreign', 'managed', 'pending legacy', 'pending Harness'])(
   'refuses a %s pair without moving either file',
@@ -698,6 +859,10 @@ it.each([
     },
   ],
   ['rewind', { type: 'active-leaf', leafUuid: null, rewound: true }],
+  [
+    'late empty checkpoint',
+    { type: 'active-leaf', leafUuid: null, explicit: true },
+  ],
   ['worktree', { type: 'worktree-state' }],
   ['foreign relocation', { type: 'relocated', relocatedCwd: '/elsewhere' }],
   [

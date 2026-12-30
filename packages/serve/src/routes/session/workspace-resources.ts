@@ -84,6 +84,7 @@ async function readHistoryResource(
     const library = await readPersistedWorkspaceArtifactLibrary(
       source,
       storedId,
+      selected,
     );
     result = { ...library, sessionId };
   } else {

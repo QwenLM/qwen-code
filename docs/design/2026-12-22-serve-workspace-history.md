@@ -146,8 +146,10 @@ the physical path fails. Stop older writers without claims
 first. Keep legacy sidecars in the corresponding chats directory.
 
 For a verified same-state pair, keep one lease keyed by session ID on
-the preferred Harness file. Check completion and managed execution
-evidence separately for each file. Record the legacy file's identity,
+the preferred Harness file. Check both files for managed execution.
+When migration leaves the legacy copy ending in a prompt or tool result,
+require its UUID and message kind on the completed active Harness branch.
+An unmatched pending tail still blocks the move. Record the legacy file's identity,
 size, modification and change times before checking completion. Reject
 changes to either file or the set of sources before the move. Hand the
 pair to Core once under its two archive locks. Core may append a title
@@ -164,8 +166,10 @@ Stream the original entries under the lease. Follow the active branch
 across compaction, including a retained tail written before its summary.
 Require an assistant text reply ending in `end_turn`, `max_tokens` or
 `refusal` with no unresolved tool calls. Allow same-directory forks and
-completed worktree visits. Refuse uncertain records, rewinds, sidechains,
-open worktrees and relocation to a different workspace. Preserve Core's
+completed worktree visits. Ignore explicit empty checkpoints before the
+first message. Sidechain messages neither complete a main turn nor clear
+its pending tool calls. Refuse uncertain records, rewinds, open worktrees
+and relocation to a different workspace. Preserve Core's
 duplicate-title handling. Verify with native and forked CLI conversations
 including a tool call, a restart after the
 checkout disappears, archive, denied replay and restore. Without a title
