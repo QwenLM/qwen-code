@@ -175,7 +175,7 @@ Broker 通过现有的、受租约隔离的通道上新增的传输操作 `obser
 
 ### 4.7 通过仅排空唤醒结算后台退出
 
-- **拉取结算执行行。** 后台进程结束时，worker 发出 `terminal` 条目。暂存这个条目的同一个事务也会结算该进程的 `ma_tool_execution` 行，使用当前代次 worker 提供的退出证据（证据和规则与今天状态路由使用的相同）。因此，挂起期间悄悄退出的 Shell 会在一个拉取周期内结算执行行，不需要单独的任务。
+- **拉取结算执行行。** 后台进程结束时，worker 发出 `terminal` 条目。暂存这个条目的同一个事务也会结算该进程的 `ma_tool_execution` 行，使用当前代次 worker 提供的退出证据（证据和规则与今天状态路由使用的相同）。因此，挂起期间悄悄退出的 Shell 会在一个拉取周期内结算执行行，不需要单独的任务。被要求停止的进程按其退出结果（`success` 或 `error`）记录，与状态路由一致，因为关闭 Session 时要求该行与 worker 的输出 manifest 相同。停止请求本身保留在任务记录中。
 - **journal 结算需要 writer，所以退出唤醒一次仅排空的加载。** 只结算执行行释放不了任何持久的东西：Runtime Session 在其 `RELEASED` 记录之前保持 `READY`（`RuntimeHoldInventory.java:38`）；回收会拒绝带有未释放 Runtime Session、`execution_storage_key`、未偿 `HOSTED_CLEANUP` 引用或未结算 `child_run` 记录的绑定（`JdbcRuntimeRetention.java:247`、`ManagedRuntimeRetentionGuard.java:19,39,70`）；公共任务投影只从 journal 提交推进（§1.4）。因此 `terminal` 条目把 Session 标记为需要唤醒，加载排空暂存并按常驻 finalize 的同样方式结算该 run：记录的终态修订、清理确认、Runtime Session 释放。**不为它提交任何输入**，所以 turn 泵不运行模型 turn；如果没有其他待处理工作，Session 重新 seal 并再次挂起。journal、清理债务、物理 Runtime 和公共输出产物在一个扫描周期加一次静默加载内收敛，现有的每一道保留与回收守卫都自行闭合。没有任何东西在 journal 结算之前把该 run 重新归类；§4.8 的豁免覆盖这个窗口。
 - **一次退出，一次静默加载。** 一个后台 run 只退出一次，所以仅排空唤醒的代价是每个 run 一次短暂加载，而不是一份常驻。来自旧代次的行无法改变当前 run。
 
