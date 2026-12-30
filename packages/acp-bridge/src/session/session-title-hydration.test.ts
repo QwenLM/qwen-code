@@ -96,6 +96,25 @@ describe('hydrateRestoredTitle', () => {
     }
   });
 
+  it('treats legacy titles without a recorded source as manual', () => {
+    const spy = vi
+      .spyOn(SessionService.prototype, 'getSessionTitleInfo')
+      .mockReturnValue({ title: 'Legacy custom title', source: undefined });
+    try {
+      const entry: {
+        displayName?: string;
+        displayNameSource?: 'auto' | 'manual';
+      } = {};
+      hydrateRestoredTitle(WORKSPACE, 'legacy-sid', {}, entry);
+      expect(entry).toEqual({
+        displayName: 'Legacy custom title',
+        displayNameSource: 'manual',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('leaves the entry unnamed when the title read throws', () => {
     const spy = vi
       .spyOn(SessionService.prototype, 'getSessionTitleInfo')
@@ -103,11 +122,33 @@ describe('hydrateRestoredTitle', () => {
         throw new Error('unreadable transcript');
       });
     try {
-      const entry: { displayName?: string } = {};
+      const entry: {
+        displayName?: string;
+        displayNameSource?: 'auto' | 'manual';
+      } = {};
       expect(() =>
         hydrateRestoredTitle(WORKSPACE, 'sid', {}, entry),
       ).not.toThrow();
-      expect(entry.displayName).toBeUndefined();
+      expect(entry).toEqual({});
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('records auto source for restored auto titles', () => {
+    const spy = vi
+      .spyOn(SessionService.prototype, 'getSessionTitleInfo')
+      .mockReturnValue({ title: 'Auto title', source: 'auto' });
+    try {
+      const entry: {
+        displayName?: string;
+        displayNameSource?: 'auto' | 'manual';
+      } = {};
+      hydrateRestoredTitle(WORKSPACE, 'auto-sid', {}, entry);
+      expect(entry).toEqual({
+        displayName: 'Auto title',
+        displayNameSource: 'auto',
+      });
     } finally {
       spy.mockRestore();
     }

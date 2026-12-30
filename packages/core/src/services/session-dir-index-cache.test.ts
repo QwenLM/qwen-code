@@ -643,4 +643,39 @@ describe('session-dir-index-cache', () => {
     expect(afterEarly.kind).toBe('indexed');
     expect(readdirSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('resolves case-variant archived sessions from extraArchivedDir on settled clocks', async () => {
+    const { root, activeDir, archivedDir } = makeSettledChatsLayout();
+    const extraArchivedDir = path.join(root, 'harness', 'archive');
+    fs.mkdirSync(extraArchivedDir, { recursive: true });
+    const archivedUpper = SESSION_D.toUpperCase();
+    fs.writeFileSync(
+      path.join(extraArchivedDir, `${archivedUpper}.jsonl`),
+      '{}\n',
+    );
+    const settledNow = () => Date.now() + 10_000;
+    const getLocation = vi.fn(async (id: string) =>
+      id === archivedUpper ? ('archived' as const) : undefined,
+    );
+
+    const withoutExtra = await lookupCachedSessionIdInChatsDirs(
+      activeDir,
+      archivedDir,
+      SESSION_D,
+      getLocation,
+      settledNow,
+    );
+    expect(withoutExtra).toEqual({ kind: 'resolved', sessionId: undefined });
+
+    const withExtra = await lookupCachedSessionIdInChatsDirs(
+      activeDir,
+      archivedDir,
+      SESSION_D,
+      getLocation,
+      settledNow,
+      undefined,
+      extraArchivedDir,
+    );
+    expect(withExtra).toEqual({ kind: 'resolved', sessionId: archivedUpper });
+  });
 });

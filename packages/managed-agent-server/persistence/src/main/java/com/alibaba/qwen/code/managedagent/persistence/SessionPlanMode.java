@@ -1,82 +1,64 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
-import com.alibaba.qwen.code.managedagent.repository.ManagedAgentDefinitionStore;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
-/** Evaluates Plan mode eligibility for single Sessions or pages in bounded batch queries. */
+/** Evaluates Plan mode eligibility and policy-change runtime gates for Sessions. */
 final class SessionPlanMode {
     private SessionPlanMode() {
     }
 
-    static boolean supportsPlanMode(AgentSessionQueries sessionQueries,
-            JdbcManagedAgentDefinitionStore definitions, JdbcTemplate jdbc, SessionRecord session) {
+    static boolean supportsPlanMode(AgentSessionQueries sessionQueries, SessionRecord session) {
         if (!isPlanModeEligibleShape(session)) {
             return false;
         }
         Map<String, SessionLineage> lineages = sessionQueries.findChildLineages(
                 session.tenantId(), List.of(session.sessionId()));
-        return planModeSupportedSessions(definitions, jdbc,
-                session.tenantId(), List.of(session), lineages).contains(session.sessionId());
+        return !lineages.containsKey(session.sessionId());
     }
 
-    static Set<String> planModeSupportedSessions(JdbcManagedAgentDefinitionStore definitions,
-            JdbcTemplate jdbc, String tenantId, List<SessionRecord> sessions,
+    static Set<String> planModeSupportedSessions(String tenantId, List<SessionRecord> sessions,
             Map<String, SessionLineage> childLineages) {
-        List<SessionRecord> eligible = sessions.stream()
+        return sessions.stream()
                 .filter(session -> tenantId.equals(session.tenantId()))
                 .filter(SessionPlanMode::isPlanModeEligibleShape)
-                .toList();
-        if (eligible.isEmpty()) {
-            return Set.of();
-        }
-        List<SessionRecord> roots = eligible.stream()
                 .filter(session -> !childLineages.containsKey(session.sessionId()))
-                .toList();
-        if (roots.isEmpty()) {
-            return Set.of();
-        }
-        List<SessionRecord> definedRoots = roots.stream()
-                .filter(session -> session.agentDefinitionDigest() != null)
-                .toList();
-        Map<String, Map<String, Object>> pinned = Map.of();
-        if (!definedRoots.isEmpty()) {
-            if (definitions == null) {
-                throw ManagedAgentDefinitionStore.notFound();
-            }
-            pinned = definitions.pinnedContents(tenantId, definedRoots);
-        }
-        List<String> rootIds = roots.stream().map(SessionRecord::sessionId).toList();
-        Set<String> withMcpSettings = ManagedMcpSettings.sessionsWithSettings(jdbc, tenantId, rootIds);
-        Set<String> supported = new HashSet<>();
-        for (SessionRecord root : roots) {
-            if (withMcpSettings.contains(root.sessionId())) {
-                continue;
-            }
-            if (root.agentDefinitionDigest() != null) {
-                Map<String, Object> content = pinned.get(root.sessionId());
-                if (!AgentDefinitionExtensions.mcpServers(
-                        content.get("mcp_servers"), root.toolProfile()).isEmpty()
-                        || content.containsKey("hook_catalog")) {
-                    continue;
-                }
-            }
-            supported.add(root.sessionId());
-        }
-        return Set.copyOf(supported);
+                .map(SessionRecord::sessionId)
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
+    static boolean isPlanModeEligibleProfile(String toolProfile) {
+        return WorkspaceToolProfiles.FILES.equals(toolProfile)
+                || WorkspaceToolProfiles.isPublicShell(toolProfile);
+    }
+
+    /**
+     * Policy and Plan changes do not alter a worker's immutable cwd/context,
+     * so idle {@code READY} durable Hook/MCP owners do not block them; active
+     * Turn runtimes, user shells, and acquiring/releasing owners still block.
+     */
+    static boolean hasBlockingRuntimeSession(JdbcTemplate jdbc, String tenantId,
+            String sessionId, boolean allowActivationHookOwners) {
+        String allowedOwners = allowActivationHookOwners
+                ? "runtime_session_id LIKE 'mcp-%' OR runtime_session_id LIKE 'extensions-components-%'"
+                        + " OR runtime_session_id LIKE 'hooks-activation-%'"
+                : "runtime_session_id LIKE 'mcp-%' OR runtime_session_id LIKE 'extensions-components-%'";
+        return !jdbc.queryForList("SELECT runtime_session_id FROM ma_runtime_session"
+                + " WHERE tenant_id = ? AND harness_session_id = ?"
+                + " AND session_state <> 'RELEASED'"
+                + " AND NOT (session_state = 'READY' AND (" + allowedOwners + ")) LIMIT 1",
+                tenantId, sessionId).isEmpty();
     }
 
     private static boolean isPlanModeEligibleShape(SessionRecord session) {
-        return (WorkspaceToolProfiles.FILES.equals(session.toolProfile())
-                || WorkspaceToolProfiles.isPublicShell(session.toolProfile()))
+        return isPlanModeEligibleProfile(session.toolProfile())
                 && WorkspaceToolProfiles.supportsApprovalSelection(session);
     }
 }

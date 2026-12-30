@@ -87,7 +87,7 @@ describe('runWithSessionStartMessage', () => {
       ['Hook message', 'session########0'],
       ['Prompt', 'session########1'],
     ]);
-    expect(run.mock.calls[1][4]).toBeUndefined();
+    expect(run.mock.calls[1][4]?.adapter).toBeUndefined();
     expect(process.stdout.write).not.toHaveBeenCalled();
   });
 

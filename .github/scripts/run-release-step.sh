@@ -1589,7 +1589,9 @@ BODY
           exit 1
         fi
         echo "::notice::Waiting for Managed Agent gate ${run_id} (attempt ${gate_attempt}) for ${release_sha}: ${run_url}"
-        for ((poll = 0; poll < 20; poll++)); do
+        # Up to 25 minutes (50 x 30s) covers queued SDK Java (fast) runs; keep
+        # prepare's timeout-minutes in release.yml well above this wait budget.
+        for ((poll = 0; poll < 50; poll++)); do
           sleep 30
           selected_run="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" 'type == "object" and (.status | type == "string")')"
           if ! jq -e --arg id "${run_id}" --arg attempt "${gate_attempt}" --arg sha "${release_sha}" '

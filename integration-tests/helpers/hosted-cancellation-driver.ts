@@ -45,10 +45,11 @@ let modelCalls = 0;
 let cancels = 0;
 let injected = false;
 let statusHeld = false;
+let askedAgain = false;
 let resumeStatus = () => {};
 let operations: string[] = [];
 let proxyFailure: unknown;
-const blocked = () => ['status-unavailable', 'cancel-reply'].includes(fault);
+const blocked = () => fault === 'status-refused';
 
 async function json(route: string, body?: unknown, expected = 200) {
   if (proxyFailure) throw proxyFailure;
@@ -197,13 +198,16 @@ const proxy = createServer(async (req, res) => {
         return;
       }
     }
+    if (operation === 'status' && injected) askedAgain = true;
     if (operation === 'status' && !injected) {
       assert(cancels > 0, 'Status must follow the real cancellation');
       assert.equal(reply.status.state, 'cancel_requested');
-      if (fault === 'status-unavailable') {
+      if (fault === 'status-unavailable' || fault === 'status-refused') {
         injected = true;
-        res.writeHead(503, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ code: 'fg6d_status_unavailable' }));
+        res.writeHead(blocked() ? 409 : 503, {
+          'Content-Type': 'application/json',
+        });
+        res.end(JSON.stringify({ code: `fg6d_${fault}` }));
         return;
       }
       assert.equal(fault, 'running');
@@ -308,6 +312,7 @@ try {
     cancels = 0;
     injected = false;
     statusHeld = false;
+    askedAgain = false;
     operations = [];
     await start();
     const connection = () => ({
@@ -329,7 +334,7 @@ try {
     const command = input(fault);
     promptId = command.promptId;
     await json(`/session/${sessionId}/prompt`, command, 202);
-    if (fault === 'running') {
+    if (!blocked() && fault !== 'prepared') {
       await waitUntil(async () => {
         const status = await json(`/session/${sessionId}/status`);
         assert.equal(
@@ -337,7 +342,7 @@ try {
           true,
           'Cancel ACK must not finish a running tool',
         );
-        return statusHeld;
+        return statusHeld || askedAgain;
       });
     } else if (blocked()) {
       await waitUntil(
@@ -371,7 +376,7 @@ try {
     await transcript(!blocked());
     await evidence('finished');
     assert.equal(modelCalls, 1);
-    assert.equal(cancels, blocked() ? 2 : 1);
+    assert.equal(cancels, blocked() || fault === 'cancel-reply' ? 2 : 1);
     for (const [operation, count] of [
       ['acquire', 1],
       ['prepare', 1],

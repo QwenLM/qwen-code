@@ -20,7 +20,14 @@ node scripts/startup-benchmark/serve-pair.mjs
 - 两组均在空项目下使用同一 bundle 的 `serve --hostname 127.0.0.1 --port 0`。Managed 追加 `--managed --managed-only --managed-data-dir /state/data`，其工作区不等同于旧模式的工作区绑定。`readyMs` 用单调时钟，从创建 CLI 进程前到模式对应启动行出现后 `/health` 首次返回 HTTP 200 且 `status: ok`。仅 Managed 探针使用启动行中的临时 Bearer 令牌，只访问回环且不跟随重定向。计时包含探针开销，仅表示入口可用，不代表模型回合、工作进程容量或界面渲染。
 - `idleMs`（无业务负载 5000 ms）后，`idleRssMiB` 汇总 CLI 及其进程树的 `/proc` VmRSS，包括采样时在树中的 Java 和工作进程。`processes` 是枚举到的进程数。不计观察器和沙箱。共享页重复计算，进程并发退出可能导致低估。不是 PSS、峰值或长期稳态。采样后再次探活。
 
-对 Managed 而言，“空闲”仅表示没有用户负载，不代表 JVM 空闲。就绪后 5 秒的快照会计入仍在运行的后台应用 CDS 训练 JVM。本机三次观测中，归档在就绪后 16.6–19.0 秒才可用（中位数 17.5 秒）。关停可能取消尚未完成的训练。暖启动复用磁盘状态，但不保证命中 `application.jsa`。本基准不判定 CDS 是否命中，也不测量训练结束后的稳态 RSS。
+对 Managed 而言，“空闲”仅表示没有用户负载，不代表 JVM 空闲。就绪后 5 秒的快照会计入仍在运行的后台应用 CDS 训练 JVM。本机三次观测中，归档在就绪后 16.6–19.0 秒才可用（中位数 17.5 秒）。关停可能取消尚未完成的训练。暖启动复用磁盘状态，但不保证命中 `application.jsa`。默认运行到此快照为止。
+
+## 可选的应用 CDS 观测
+
+运行 `node scripts/startup-benchmark/serve-pair.mjs --post-cds`，仅为 Managed 样本追加 `cds`。就绪计时和 5 秒快照不变。延长冷启动观察可能改变暖启动继承的磁盘状态，两种测法不可混合统计。
+
+- 冷启动：额外等待最多 60 秒，检查服务缓存中与解包目录 `app/` 同级的非空 `application.jsa`。在全新状态下，启动器只在训练成功退出后发布它。确认进程树中已无训练进程后，记录 `archivePresent: true`、`training: completed`、`afterReadyMs`、`rssMiB` 和 `processes`，再探活。这是第二张快照，不是稳态。`timeout` 返回 `training: timeout` 与观测到的 `archivePresent`（`true` 或 `false`）；`unknown` 返回 `archivePresent: null`。两者都不提供第二次测量值。
+- 暖启动：分开报告观测时的 `archivePresent` 和 `hit`。只有服务 JVM 的 `/proc/<pid>/smaps` 中该归档精确路径的 `archiveRssKiB` 为正才算命中。零表示未观察到驻留，不说明原因。启动参数和缓存元数据均不能证明命中。证据缺失（包括无法唯一识别服务或无法读取映射）时，未知值为 `null`。不等待暖启动重新训练。
 
 ## 隔离与验收
 

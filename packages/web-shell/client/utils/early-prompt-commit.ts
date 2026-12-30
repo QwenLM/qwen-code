@@ -7,6 +7,7 @@
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes.js';
 import type { WebShellComposerTag } from '../customization.js';
+import type { ReplyQuote } from './reply-quote.js';
 import { markPastedImagesSubmitted } from '../hooks/pasted-image-uploads.js';
 import { startsWithShellBang } from '../components/composer/shell-mode-input.js';
 
@@ -14,6 +15,7 @@ export interface EarlyPromptDraftEditor {
   hasInput(): boolean;
   setText(text: string): void;
   addTags?(tags: readonly WebShellComposerTag[]): void;
+  replaceReplyQuotes?(quotes: readonly ReplyQuote[]): void;
   restoreImages?(images: readonly PromptImage[]): void;
   restoreFiles?(files: readonly PromptFile[]): void;
   restoreInputAnnotations?(
@@ -38,6 +40,8 @@ export function createEarlyPromptCommit(params: {
   text: string;
   draftText?: string;
   draftTags?: readonly WebShellComposerTag[];
+  draftReplyQuotes?: readonly ReplyQuote[];
+  draftInputAnnotations?: DaemonInputAnnotation[];
   images?: readonly PromptImage[];
   files?: readonly PromptFile[];
   getText: () => string;
@@ -80,9 +84,13 @@ export function createEarlyPromptCommit(params: {
     if (!ownerIsCurrent()) return;
     const editor = params.getEditor();
     if (!editor || editor.hasInput()) return;
-    const annotations = params.getInputAnnotations();
+    const annotations =
+      params.draftInputAnnotations ?? params.getInputAnnotations();
     editor.setText(params.draftText ?? params.getText());
     if (params.draftTags?.length) editor.addTags?.(params.draftTags);
+    if (params.draftReplyQuotes?.length) {
+      editor.replaceReplyQuotes?.(params.draftReplyQuotes);
+    }
     if (params.images?.length) editor.restoreImages?.(params.images);
     if (params.files?.length) editor.restoreFiles?.(params.files);
     if (annotations?.length) editor.restoreInputAnnotations?.(annotations);

@@ -54,6 +54,8 @@ export const OVERVIEW_PR_BATCH_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.status.aborted': 'Stopped',
   'sessionsOverview.prBatch.skip.busy': 'Skipped: busy or waiting',
   'sessionsOverview.prBatch.skip.managed_only': 'Skipped: unavailable here',
+  'sessionsOverview.prBatch.skip.no_owned_pr':
+    'Skipped: no PR owned by this session',
   'sessionsOverview.prBatch.skip.no_workspace': 'Skipped: no workspace',
   'sessionsOverview.prBatch.fail.modelSwitch':
     'Model switch failed; prompt was not sent',
@@ -108,6 +110,7 @@ export const OVERVIEW_PR_BATCH_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.status.aborted': '已中断',
   'sessionsOverview.prBatch.skip.busy': '已跳过：会话忙碌或等待输入',
   'sessionsOverview.prBatch.skip.managed_only': '已跳过：当前视图受限',
+  'sessionsOverview.prBatch.skip.no_owned_pr': '已跳过：该会话没有自有 PR',
   'sessionsOverview.prBatch.skip.no_workspace': '已跳过：缺少工作区',
   'sessionsOverview.prBatch.fail.modelSwitch': '切模失败，已跳过发送指令',
   'sessionsOverview.prBatch.fail.prompt': '发送指令失败',
@@ -161,6 +164,7 @@ export const OVERVIEW_PR_BATCH_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.status.aborted': '已中斷',
   'sessionsOverview.prBatch.skip.busy': '已略過：工作階段忙碌或等待輸入',
   'sessionsOverview.prBatch.skip.managed_only': '已略過：目前檢視受限',
+  'sessionsOverview.prBatch.skip.no_owned_pr': '已略過：此工作階段沒有自有 PR',
   'sessionsOverview.prBatch.skip.no_workspace': '已略過：缺少工作區',
   'sessionsOverview.prBatch.fail.modelSwitch': '切換模型失敗，已略過發送指令',
   'sessionsOverview.prBatch.fail.prompt': '發送指令失敗',
@@ -219,6 +223,8 @@ export const OVERVIEW_PR_BATCH_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.skip.busy': 'Пропущено: сессия занята или ожидает',
   'sessionsOverview.prBatch.skip.managed_only':
     'Пропущено: недоступно в этом режиме',
+  'sessionsOverview.prBatch.skip.no_owned_pr':
+    'Пропущено: нет PR, принадлежащего этой сессии',
   'sessionsOverview.prBatch.skip.no_workspace':
     'Пропущено: нет рабочей области',
   'sessionsOverview.prBatch.fail.modelSwitch':
@@ -277,6 +283,8 @@ export const OVERVIEW_PR_BATCH_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.skip.busy': 'تم التخطي: الجلسة مشغولة أو تنتظر',
   'sessionsOverview.prBatch.skip.managed_only':
     'تم التخطي: غير متاح في هذا العرض',
+  'sessionsOverview.prBatch.skip.no_owned_pr':
+    'تم التخطي: لا يوجد PR مملوك لهذه الجلسة',
   'sessionsOverview.prBatch.skip.no_workspace': 'تم التخطي: لا توجد مساحة عمل',
   'sessionsOverview.prBatch.fail.modelSwitch':
     'فشل تبديل النموذج؛ تم تخطي إرسال الأمر',
@@ -333,6 +341,8 @@ export const OVERVIEW_PR_BATCH_MESSAGES_JA: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.skip.busy': 'スキップ: 使用中または入力待ち',
   'sessionsOverview.prBatch.skip.managed_only':
     'スキップ: ここでは利用できません',
+  'sessionsOverview.prBatch.skip.no_owned_pr':
+    'スキップ: このセッションが所有する PR がありません',
   'sessionsOverview.prBatch.skip.no_workspace': 'スキップ: ワークスペースなし',
   'sessionsOverview.prBatch.fail.modelSwitch':
     'モデルの切り替えに失敗したため、プロンプトは送信されませんでした',

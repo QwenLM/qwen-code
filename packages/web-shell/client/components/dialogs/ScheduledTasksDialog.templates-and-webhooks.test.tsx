@@ -138,7 +138,10 @@ const renderWebhookDialog = (onOpenSession?: (id: string) => void) =>
 async function openWebhookDialog() {
   renderWebhookDialog();
   await screen.findByText('Daily PR patrol');
-  fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+  fireEvent.keyDown(screen.getByRole('button', { name: 'More task actions' }), {
+    key: 'Enter',
+  });
+  fireEvent.click(screen.getByRole('menuitem', { name: /^webhook/i }));
 }
 const defer = <T = unknown,>() => {
   let resolve!: (v: T) => void;
@@ -207,6 +210,16 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       );
     });
   });
+  it('restores focus to the card More button after closing the Webhook dialog', async () => {
+    renderWebhookDialog();
+    await screen.findByText('Daily PR patrol');
+    const more = screen.getByRole('button', { name: 'More task actions' });
+    fireEvent.keyDown(more, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: /^webhook/i }));
+    await screen.findByText(/external webhook trigger/i);
+    fireEvent.click(screen.getByRole('button', { name: /^close$/i }));
+    await waitFor(() => expect(document.activeElement).toBe(more));
+  });
   it('configures webhook filters, reveals one-time secret on create/rotate, and inspects redacted deliveries', async () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, 'clipboard', {
@@ -246,7 +259,11 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     const onOpenSession = vi.fn();
     const { portalEl } = renderWebhookDialog(onOpenSession);
     await screen.findByText('Daily PR patrol');
-    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    fireEvent.keyDown(
+      screen.getByRole('button', { name: 'More task actions' }),
+      { key: 'Enter' },
+    );
+    fireEvent.click(screen.getByRole('menuitem', { name: /^webhook/i }));
     const dialogHeading = await screen.findByText(/external webhook trigger/i);
     expect(portalEl.contains(dialogHeading)).toBe(true);
     // Copy trigger URL once webhook config finishes loading
@@ -585,7 +602,11 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       total: 1,
     });
     renderWebhookDialog(open);
-    fireEvent.click(await screen.findByRole('button', { name: /^webhook$/i }));
+    fireEvent.keyDown(
+      await screen.findByRole('button', { name: 'More task actions' }),
+      { key: 'Enter' },
+    );
+    fireEvent.click(screen.getByRole('menuitem', { name: /^webhook/i }));
     fireEvent.click(
       await screen.findByRole('button', { name: /rotate secret/i }),
     );

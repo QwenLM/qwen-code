@@ -120,6 +120,24 @@ async function optionalStat(file: string) {
   }
 }
 
+const stagingPrefix = '.pending-';
+
+/** The staging name a publisher links from. The read-only doctor reports
+ *  residue through this grammar, so a pattern narrower than what storage
+ *  accepts would let residue pass as healthy. The pattern derives from the
+ *  same prefix `stagingName` writes, and a test drives the real writer. */
+export const pendingStaging = new RegExp(
+  `^\\${stagingPrefix}[0-9a-f-]{36}$`,
+  'u',
+);
+
+const stagingName = () => `${stagingPrefix}${randomUUID()}`;
+
+/** Where one repository's snapshots live beneath a backup root. */
+export function repositoryRoot(target: string, repositoryId: string) {
+  return path.join(target, 'qwen-code', repositoryId);
+}
+
 async function regularFile(file: string) {
   const stat = await optionalStat(file);
   if (!stat) return undefined;
@@ -127,7 +145,7 @@ async function regularFile(file: string) {
   if (stat.nlink !== 1n) {
     // A publisher may still own the staging name immediately after link().
     for (const name of await readdir(path.dirname(file))) {
-      if (!/^\.pending-[0-9a-f-]{36}$/u.test(name)) continue;
+      if (!pendingStaging.test(name)) continue;
       const pending = await optionalStat(path.join(path.dirname(file), name));
       if (pending && stat.nlink === 2n && same(stat, pending)) return stat;
     }
@@ -159,8 +177,8 @@ export class DirectoryBackupStorage {
     if (!/^[0-9a-f]{32}$/u.test(repositoryId))
       throw new Error('Invalid repository ID');
     const target = await checkTarget(directory, protectedRoots);
-    const namespace = path.join(target, 'qwen-code');
-    const root = path.join(namespace, repositoryId);
+    const root = repositoryRoot(target, repositoryId);
+    const namespace = path.dirname(root);
     const dirs = new Map<string, BigIntStats>();
     dirs.set(target, await directoryStat(target));
     dirs.set(
@@ -251,7 +269,7 @@ export class DirectoryBackupStorage {
     const file = await this.locate(key, true);
     const dir = path.dirname(file);
     const parent = await directoryStat(dir);
-    const temp = path.join(dir, `.pending-${randomUUID()}`);
+    const temp = path.join(dir, stagingName());
     const handle = await open(temp, 'wx', 0o600);
     let rollback = false;
     try {
@@ -325,6 +343,7 @@ export class DirectoryBackupStorage {
   async list(
     prefix: string,
     cursor?: string,
+    candidatesOnly = false,
   ): Promise<{ keys: string[]; nextCursor?: string }> {
     if (
       prefix !== 'snapshots/' ||
@@ -339,9 +358,11 @@ export class DirectoryBackupStorage {
       )
       .sort();
     const page = keys.slice(0, pageSize);
-    for (const key of page) {
-      if (!(await regularFile(path.join(this.root, key))))
-        throw new Error('Snapshot disappeared');
+    if (!candidatesOnly) {
+      for (const key of page) {
+        if (!(await regularFile(path.join(this.root, key))))
+          throw new Error('Snapshot disappeared');
+      }
     }
     return keys.length > pageSize
       ? { keys: page, nextCursor: page[pageSize - 1] }

@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import {
   HOSTED_HARNESS_HEALTH_FILENAME,
@@ -516,7 +516,13 @@ describe('Managed local startup supervision', () => {
             method: 'POST',
             path: '/api/agent/web-shell/v1/workspaces/create',
             tenantId: state.installationId,
-            actorId: 'local-user',
+            actorId: readFileSync(
+              path.resolve(
+                import.meta.dirname,
+                '../../managed-agent-server/verification/src/test/resources/managed-local/actor-id.txt',
+              ),
+              'utf8',
+            ).trim(),
           }),
         );
         expect(mocks.spawn.mock.calls[0]![1]).not.toContain('--hostname');
@@ -1229,7 +1235,20 @@ describe('Managed local startup supervision', () => {
     }
   });
 
-  it('starts the lightweight pure Managed gateway without calling runQwenServe or legacy workspace validation when managedOnly is true', async () => {
+  it('checks all explicit Managed directories before starting children', async () => {
+    mocks.spawn.mockClear();
+    await expect(
+      runManagedLocalServe({
+        port: 0,
+        managedOnly: true,
+        workspace: [process.cwd(), 'relative'],
+      }),
+    ).rejects.toThrow(/absolute path/u);
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each(['none', 'interrupt', 'explicit'])('imports: %s', async (mode) => {
+    const explicit = mode !== 'none';
     const directory = await mkdtemp(
       path.join(os.tmpdir(), 'managed-local-only-serve-'),
     );
@@ -1300,13 +1319,14 @@ describe('Managed local startup supervision', () => {
         children.push(child);
         return child;
       });
-      vi.stubGlobal(
-        'fetch',
-        vi
-          .fn()
-          .mockResolvedValueOnce(new Response('ready'))
-          .mockResolvedValueOnce(new Response('{}')),
-      );
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce(new Response('ready'))
+        .mockResolvedValueOnce(new Response('{}'))
+        .mockImplementation(async () =>
+          Response.json({ workspaceId: 'imported' }),
+        );
+      vi.stubGlobal('fetch', request);
       mocks.startGateway.mockResolvedValueOnce({
         url: 'http://127.0.0.1:4199',
         port: 4199,
@@ -1314,16 +1334,47 @@ describe('Managed local startup supervision', () => {
         close: gatewayClose,
       });
 
-      const handle = await runManagedLocalServe({
+      const a = path.join(directory, 'logs');
+      const b = path.join(directory, 'harness');
+      const options = {
         port: 4199,
         managedOnly: true,
+        ...(explicit ? { workspace: [a, b, a] } : {}),
         token: 'explicit-frontdoor-token',
-      });
+      };
+      if (mode === 'interrupt') {
+        const admit = vi.fn();
+        vi.doMock('./managed-local-channels.js', () => {
+          process.emit('SIGTERM');
+          return { admitManagedLocalWorkspace: admit };
+        });
+        try {
+          await expect(runManagedLocalServe(options)).rejects.toThrow(
+            /startup interrupted/u,
+          );
+          expect(admit).not.toHaveBeenCalled();
+          expect(mocks.startGateway).not.toHaveBeenCalled();
+          expect(release).toHaveBeenCalledOnce();
+        } finally {
+          vi.doUnmock('./managed-local-channels.js');
+          mocks.startGateway.mockReset();
+        }
+        return;
+      }
+      const handle = await runManagedLocalServe(options);
 
       expect(mocks.startWeb).not.toHaveBeenCalled();
-      expect(mocks.validateWorkspace).not.toHaveBeenCalled();
+      expect(mocks.validateWorkspace.mock.calls.flat()).toEqual(
+        explicit ? [a, b, a] : [],
+      );
+      expect(
+        request.mock.calls
+          .slice(2)
+          .map(([, init]) => JSON.parse(init.body.toString()).localPath),
+      ).toEqual(explicit ? [a, b] : []);
       expect(mocks.startGateway).toHaveBeenCalledOnce();
       expect(mocks.startGateway.mock.calls[0]?.[0]).toMatchObject({
+        managedOnlyWorkspaces: explicit ? [a, b] : [],
         port: 4199,
         hostname: '127.0.0.1',
         token: 'explicit-frontdoor-token',

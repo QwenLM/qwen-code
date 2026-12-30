@@ -31,6 +31,11 @@ import { setShellTracePropagation } from './trace-context.js';
 import { endAllTurnTimings } from '../core/turn-timing-tracker.js';
 import { endAllInteractionSpans } from './session-tracing.js';
 import { emitSessionEnd, emitSessionStart } from './session-events.js';
+import {
+  isTelemetrySdkInitialized,
+  setTelemetrySdkInitialized,
+} from './sdk-state.js';
+export { isTelemetrySdkInitialized };
 
 function createTelemetryDiagLogger(): DiagLogger {
   const debugLogger = createDebugLogger('OTEL');
@@ -54,7 +59,6 @@ diag.setLogger(createTelemetryDiagLogger(), DiagLogLevel.WARN);
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 let sdk: NodeSDK | undefined;
-let telemetryInitialized = false;
 let telemetryInitPromise: Promise<void> | undefined;
 let telemetryShutdownPromise: Promise<void> | undefined;
 let activeMetricReader: PeriodicExportingMetricReader | undefined;
@@ -93,21 +97,17 @@ function startSdkWithExplicitExporters(currentSdk: NodeSDK): void {
   }
 }
 
-export function isTelemetrySdkInitialized(): boolean {
-  return telemetryInitialized;
-}
-
 export function initializeTelemetry(
   config: TelemetryRuntimeConfig,
 ): Promise<void> {
   const externalEnabled = config.getTelemetryEnabled();
   const localTraceDir = config.getLocalSessionTraceDir?.()?.trim();
-  if (telemetryInitialized || (!externalEnabled && !localTraceDir)) {
+  if (isTelemetrySdkInitialized() || (!externalEnabled && !localTraceDir)) {
     return Promise.resolve();
   }
   // Single-flight: concurrent callers share one in-flight init. The promise
   // is cleared in `finally` so a failed dynamic import can be retried, while
-  // a successful init keeps returning early via `telemetryInitialized`.
+  // a successful init keeps returning early via `isTelemetrySdkInitialized()`.
   telemetryInitPromise ??= (async () => {
     const debugLogger = createDebugLogger('OTEL');
     try {
@@ -118,13 +118,13 @@ export function initializeTelemetry(
       // imports stay inside the try so a chunk-load failure degrades telemetry
       // rather than rejecting — the daemon runtime awaits this without a catch.
       const { startTelemetrySdk } = await import('./sdk-impl.js');
-      if (telemetryInitialized) return;
+      if (isTelemetrySdkInitialized()) return;
       const started = await startTelemetrySdk(config);
       if (!started) return;
       sdk = started.sdk;
       startSdkWithExplicitExporters(sdk);
       debugLogger.debug('OpenTelemetry SDK started successfully.');
-      telemetryInitialized = true;
+      setTelemetrySdkInitialized(true);
       activeMetricReader = started.metricReader;
       activeLocalSpanProcessor = started.localSpanProcessor;
       const sessionId = config.getSessionId();
@@ -156,7 +156,7 @@ export function initializeTelemetry(
  * so that SessionIdSpanProcessor stamps spans with the correct session.id.
  */
 export function refreshSessionContext(sessionId: string): void {
-  if (!telemetryInitialized) return;
+  if (!isTelemetrySdkInitialized()) return;
   try {
     setSessionContext(createSessionRootContext(sessionId), sessionId);
   } catch (error) {
@@ -175,14 +175,14 @@ export function shutdownTelemetry(): Promise<void> {
   // tear down — and flush — whatever it registers, instead of racing past the
   // synchronous `telemetryInitialized` flag and leaking a started SDK.
   const pendingInit = telemetryInitPromise;
-  if (!pendingInit && (!telemetryInitialized || !sdk)) {
+  if (!pendingInit && (!isTelemetrySdkInitialized() || !sdk)) {
     return Promise.resolve();
   }
   telemetryShutdownPromise = (async () => {
     if (pendingInit) {
       await pendingInit.catch(() => {});
     }
-    if (!telemetryInitialized || !sdk) {
+    if (!isTelemetrySdkInitialized() || !sdk) {
       // The awaited init did not finish initializing (telemetry disabled, no
       // usable exporter, or `sdk.start()` threw). Clear the promise we just set
       // so a later real shutdown isn't short-circuited by this stale no-op.
@@ -237,7 +237,7 @@ export function shutdownTelemetry(): Promise<void> {
       diag.error('Error shutting down SDK:', error);
       debugLogger.error('Error shutting down SDK:', error);
     } finally {
-      telemetryInitialized = false;
+      setTelemetrySdkInitialized(false);
       sdk = undefined;
       activeMetricReader = undefined;
       activeLocalSpanProcessor = undefined;
@@ -254,16 +254,25 @@ const FORCE_FLUSH_TIMEOUT_MS = 2_000;
 export async function forceFlushTraces(
   timeoutMs = FORCE_FLUSH_TIMEOUT_MS,
 ): Promise<void> {
-  if (!telemetryInitialized || !activeLocalSpanProcessor) return;
+  if (!isTelemetrySdkInitialized() || !activeLocalSpanProcessor) return;
   const flush = activeLocalSpanProcessor.forceFlush();
   flush.catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   const timeout = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, timeoutMs);
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve();
+    }, timeoutMs);
     timer.unref?.();
   });
   try {
     await Promise.race([flush, timeout]);
+    if (timedOut) {
+      createDebugLogger('OTEL').warn(
+        `Timed out flushing local traces after ${timeoutMs}ms`,
+      );
+    }
   } catch (error) {
     createDebugLogger('OTEL').warn('Failed to flush local traces:', error);
   } finally {
@@ -272,7 +281,7 @@ export async function forceFlushTraces(
 }
 
 export async function forceFlushMetrics(): Promise<void> {
-  if (!telemetryInitialized || !activeMetricReader) return;
+  if (!isTelemetrySdkInitialized() || !activeMetricReader) return;
   const flush = activeMetricReader.forceFlush();
   flush.catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;

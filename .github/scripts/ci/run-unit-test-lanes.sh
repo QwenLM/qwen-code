@@ -110,7 +110,7 @@ side_threads="$(half_cap "${VITEST_MAX_THREADS:-}")"
 
 # A re-run is bounded by the count in QWEN_CI_RPC_RETRY (default 1) and by
 # nothing else: no time condition survives here. A late re-run can be killed by
-# the step's `timeout-minutes: 55`, and when that happens the job fails with the
+# the test step's timeout, and when that happens the job fails with the
 # first attempt's report still teed to the suite log. That is an accepted
 # degradation, and it is deliberately the whole of the behaviour: the guard that
 # skipped a re-run once less than half the step budget remained refused one at
@@ -155,6 +155,7 @@ run_suite() {
   }
   "$@" 2>&1 | tee "$log"
   rc="${PIPESTATUS[0]}"
+  report_workspace_times "$log"
   if [ "$rc" -ne 0 ] && [ "$RPC_RETRY" -gt 0 ] &&
     rpc_only_failure_text "$rc" < "$log"; then
     retry_rpc_suite "$log" "$@"
@@ -166,23 +167,29 @@ run_suite() {
 
 # The side lane replays its log late. Use Vitest's wall time, not log timestamps
 # or JUnit's sum across parallel workers. Only copy names and numeric durations.
+# run_suite reports once per workspace, and the side lane runs in a backgrounded
+# subshell, so the header is gated on the summary itself: one table per step.
+WORKSPACE_TIMES_HEADER='| Workspace | Vitest duration (first attempt) |'
 report_workspace_times() {
   [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
-  awk '
+  local rows
+  rows="$(awk '
     /^> [@a-zA-Z0-9._\/-]+@[0-9][^ ]* test:ci$/ {
       name = $2
       sub(/@[^@]+$/, "", name)
       next
     }
     name && $1 == "Duration" && $2 ~ /^[0-9]+([.][0-9]+)?m?s$/ {
-      if (!rows++) {
-        print "\n| Workspace | Vitest duration (first attempt) |"
-        print "| --- | ---: |"
-      }
       printf "| `%s` | %s |\n", name, $2
       name = ""
     }
-  ' "$1" >> "$GITHUB_STEP_SUMMARY" || true
+  ' "$1")"
+  [ -n "$rows" ] || return 0
+  {
+    grep -qF "$WORKSPACE_TIMES_HEADER" "$GITHUB_STEP_SUMMARY" 2>/dev/null ||
+      printf '\n%s\n| --- | ---: |\n' "$WORKSPACE_TIMES_HEADER"
+    printf '%s\n' "$rows"
+  } >> "$GITHUB_STEP_SUMMARY" || true
 }
 
 # Filter out unchanged workspaces whose current test signature matches a
@@ -688,6 +695,11 @@ if [ -n "${QWEN_CI_AFFECTED_WORKSPACES:-}" ]; then
       packages/core)
         affected_main+=("--workspace=${dir}")
         needs_standalone=1
+        # The file graph includes Core consumers absent from manifest-based
+        # cache keys. Keep both lanes eligible even on selector failure.
+        if [ "${QWEN_CI_UNIT_TEST_ONLY:-}" != '1' ]; then
+          QWEN_CI_TEST_CACHE_FILE=''
+        fi
         ;;
       packages/cli)
         affected_side+=("--workspace=${dir}")

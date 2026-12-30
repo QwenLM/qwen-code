@@ -87,6 +87,23 @@ cancellation of a reserved tool goes out at once. Callers outside a Turn, such
 as an automation gate or the recovery of an interrupted Turn, keep the 30-second
 budget and their own retries.
 
+A tool's status read or cancellation can end without an answer as a Hook's can.
+One such read used to block the Turn. The recovery that followed cancelled the
+command, the result was recorded as unknown even for a command that had
+finished, and the Session took no further message. The Turn now asks again every
+250 ms. It sends the last read before 150 seconds without an answer have passed,
+so the wait ends within the same 180 seconds, and never after the tool's own
+observation window. A cancellation without an answer is sent again; the Broker
+accepts a repeated one. A 4xx answer still ends the call at once. The
+reservation and the Tool v2 acknowledgement, which the Broker deduplicates, are
+repeated after a broken connection or a timeout. All attempts, refused or
+unanswered, share one limit of 180 seconds, and cancelling the Turn ends them.
+Callers outside a Turn still get the failure of the first lost read.
+
+This does not cover a Broker that restarts while it moves the output of a Shell
+on an external Worker. The publication grant is only in the memory of the lost
+Broker, so the next one keeps answering `executing` after the command finished.
+
 ## Verification
 
 Force acquire and file-history bind onto separate Broker replicas sharing one
@@ -107,8 +124,11 @@ the Hook runs once and the Turn continues. Lose a Broker during a recovery and
 let a tool's reservation, start, status read, and acknowledgement each meet its
 claim: the tool starts once and the Turn continues when the claim lapses. Cancel
 the Turn in each of these states: a tool that was not started never starts, and
-a running one is cancelled at once. In the Hangzhou acceptance run, verify exact
-file bytes, the original Turn's terminal event, and Session cleanup.
+a running one is cancelled at once. Cut the connection to the Broker for a few
+seconds while a command runs: the command runs to its end once, the Turn
+completes with its result, and the Session takes the next message and closes. In
+the Hangzhou acceptance run, verify exact file bytes, the original Turn's
+terminal event, and Session cleanup.
 
 ## Revision 2: All external placements and remaining post-acquire routes
 

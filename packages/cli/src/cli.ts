@@ -36,6 +36,7 @@ import { initStartupProfiler } from './utils/startupProfiler.js';
 import { installBundledChunkResolver } from './utils/bundled-chunk-resolver.js';
 import { initCpuProfiler } from './utils/cpuProfiler.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
+import { exitAfterStdout } from './utils/flush-stdout.js';
 import { installCliServeHost } from './serve-host.js';
 import {
   handleUncaughtException,
@@ -67,6 +68,10 @@ export const TOP_LEVEL_COMMANDS = [
     'Internal helpers used by the /autofix-pr skill (PR worktree setup, change snapshot and its gate probe, CI logs, guarded push, replies, re-runs, the scheduled task, status, cleanup)',
   ],
   ['auth', 'Configure authentication (removed)'],
+  [
+    'backup',
+    'Back up and restore Qwen data or offline Managed H2 using a directory or OSS',
+  ],
   [
     'batch <command>',
     'Run many independent requests through the DashScope Batch API',
@@ -613,8 +618,28 @@ export async function runCliEntry(
     );
     return runRestrictedWorker();
   }
-  const workerRole = resolveWorkerRole(rawArgv);
+
+  async function enableEntryCompileCache(publishToEnv: boolean): Promise<void> {
+    const { default: nodeModule } = await import('node:module');
+    const result = nodeModule.enableCompileCache?.();
+    if (!publishToEnv) return;
+    const { publishEntryCompileCache } = await import(
+      './config/compile-cache.js'
+    );
+    publishEntryCompileCache(
+      result,
+      nodeModule.constants?.compileCacheStatus?.ENABLED,
+    );
+  }
+  const workerRole = resolveWorkerRole(normalizeServeFastPathArgv(rawArgv));
   if (workerRole?.skipsStartup) {
+    if (
+      normalizeServeFastPathArgv(rawArgv)[0] ===
+      'managed-runtime-bootstrap-worker'
+    ) {
+      await enableEntryCompileCache(false);
+      delete process.env['NODE_COMPILE_CACHE'];
+    }
     await workerRole.run();
     return;
   }
@@ -679,19 +704,18 @@ export async function runCliEntry(
     }
   }
 
-  if (route === 'serve' || route === 'default') {
+  const isRuntimeWorker =
+    route === 'worker' &&
+    normalizeServeFastPathArgv(argv)[0] === 'managed-runtime-worker';
+  if (route === 'serve' || route === 'default' || isRuntimeWorker) {
     // The bin launcher only enables the cache for its in-process fast paths;
-    // direct `node dist/cli.js serve` and default CLI launches pay for
-    // compiling every loaded chunk on each start without it. Publishing the
-    // directory also lets the ACP/tool children they spawn reuse the cache.
-    const { default: nodeModule } = await import('node:module');
-    const { publishEntryCompileCache } = await import(
-      './config/compile-cache.js'
-    );
-    publishEntryCompileCache(
-      nodeModule.enableCompileCache?.(),
-      nodeModule.constants?.compileCacheStatus?.ENABLED,
-    );
+    // direct `node dist/cli.js serve`, default CLI, and managed-runtime-worker
+    // launches pay for compiling every loaded chunk on each start without it.
+    // Only `serve`/`default` publish the directory to env for ACP/tool
+    // children; worker launches keep `process.env` clean for workspace shells,
+    // including an inherited NODE_COMPILE_CACHE from the launching host.
+    await enableEntryCompileCache(!isRuntimeWorker);
+    if (isRuntimeWorker) delete process.env['NODE_COMPILE_CACHE'];
   }
 
   if (route === 'serve') {
@@ -739,17 +763,16 @@ export async function handleCriticalError(error: unknown): Promise<void> {
     import('./utils/deferred-core-runtime.js'),
     import('./utils/errors.js'),
   ]);
-
   if (error instanceof FatalError) {
     let errorMessage = error.message;
     if (!process.env['NO_COLOR']) {
       errorMessage = `\x1b[31m${errorMessage}\x1b[0m`;
     }
     writeStderrLine(errorMessage);
-    process.exit(error.exitCode);
+    return exitAfterStdout(error.exitCode);
   }
   if (error instanceof AlreadyReportedError) {
-    process.exit(error.exitCode);
+    return exitAfterStdout(error.exitCode);
   }
   writeStderrLine('An unexpected critical error occurred:');
   if (error instanceof Error) {
@@ -757,7 +780,7 @@ export async function handleCriticalError(error: unknown): Promise<void> {
   } else {
     writeStderrLine(String(error));
   }
-  process.exit(1);
+  return exitAfterStdout(1);
 }
 
 function writeStderrLine(line: string): void {

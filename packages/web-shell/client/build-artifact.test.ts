@@ -953,7 +953,9 @@ describe('build artifact — transcript entry (#11031)', () => {
 
   it('keeps Managed tool-detail transport out of the transcript entry', () => {
     expect(readPackageJavascript()).toContain('/tool-details/get');
+    expect(readPackageJavascript()).toContain('/tool-details/batch-get');
     expect(readTranscriptBundle()).not.toContain('/tool-details/get');
+    expect(readTranscriptBundle()).not.toContain('/tool-details/batch-get');
   });
 
   it('keeps Managed MCP management transport and copy out of the transcript entry', () => {
@@ -1028,11 +1030,13 @@ describe('build artifact — transcript entry (#11031)', () => {
     }
   });
 
-  it('keeps mobile composer and local-files blocker copy in the interactive entry only', () => {
+  it('keeps AUTO approval, mobile composer and local-files blocker copy in the interactive entry only', () => {
     const transcript = readTranscriptBundle();
     const interactive = readPackageJavascript();
     const en = getTranslator('en');
+    expect(transcript).not.toContain('approval.autoMode.');
     for (const key of [
+      'approval.autoMode.external_read',
       'composerMobile.tapOrHold',
       'localFiles.blocker.mobileUnsupported',
       'localFiles.blocker.mobileInsecureContext',

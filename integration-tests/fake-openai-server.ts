@@ -130,6 +130,25 @@ export function isIncrementalMemoryRequest(body: JsonObject): boolean {
   );
 }
 
+export function incrementalMemoryResponseKey(
+  body: JsonObject,
+): 'keep' | 'changes' | undefined {
+  if (!isIncrementalMemoryRequest(body)) return undefined;
+  // 两次请求的系统标记相同，响应只能包含该次工具声明要求的键。
+  const tools = body['tools'] as
+    | Array<{
+        function?: { name?: string; parameters?: { required?: string[] } };
+      }>
+    | undefined;
+  return tools?.some(
+    ({ function: fn }) =>
+      fn?.name === 'respond_in_schema' &&
+      fn.parameters?.required?.includes('keep'),
+  )
+    ? 'keep'
+    : 'changes';
+}
+
 export function fakeToolCall(
   name: string,
   args: JsonObject,

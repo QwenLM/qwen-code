@@ -10,6 +10,7 @@ import {
   headers,
   state,
 } from './hosted-harness-session.test-helper.js';
+import type { Part } from '@google/genai';
 import { createHash, randomUUID } from 'node:crypto';
 import { type Server } from 'node:http';
 import supertest from 'supertest';
@@ -282,4 +283,71 @@ const statsOf = (server: Server) =>
     }
   ).harnessRegistration.suspensionStats();
 
-export { mockApprovalTurn, mockPublicShellApproval, sleep, statsOf, statusOf };
+const questionInput = (prompt = 'Which target?') => ({
+  questions: [
+    {
+      question: prompt,
+      header: 'Target',
+      options: [
+        { label: 'A', description: 'First target' },
+        { label: 'B', description: 'Second target' },
+      ],
+    },
+  ],
+});
+
+/** The model asks once if it can; `results` holds what each call returned. */
+function mockModelQuestion() {
+  const declared: string[][] = [];
+  const results: Part[][] = [];
+  state.model.mockImplementation(
+    async ({ toolTurn, resumeFromToolResults, signal }) => {
+      let parts = resumeFromToolResults as Part[] | undefined;
+      if (!parts) {
+        const names = (await toolTurn!.declarations(signal)).map(
+          (tool) => tool.name!,
+        );
+        declared.push(names);
+        if (!names.includes('ask_user_question'))
+          return { text: 'done', model: 'test-model' };
+        const call = {
+          name: 'ask_user_question',
+          callId: 'question-call',
+          args: questionInput(),
+          isClientInitiated: false,
+          prompt_id: PROMPT_ID,
+        };
+        parts = await toolTurn!.execute(
+          [call],
+          [
+            {
+              functionCall: {
+                id: call.callId,
+                name: call.name,
+                args: call.args,
+              },
+            },
+          ],
+          'test-model',
+          signal,
+        );
+      }
+      results.push(parts);
+      // As the model driver does, the round after a batch first completes
+      // the batch's tool Hooks.
+      await toolTurn!.resumeHookResults(parts, 'test-model', signal);
+      return { text: 'done', model: 'test-model' };
+    },
+  );
+  return { declared, results };
+}
+
+export {
+  mockApprovalTurn,
+  mockModelQuestion,
+  mockPublicShellApproval,
+  questionInput,
+  sleep,
+  statsOf,
+  statusOf,
+};

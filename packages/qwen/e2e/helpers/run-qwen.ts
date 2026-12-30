@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -75,6 +76,27 @@ export const runs: Observation[] = [];
 export async function newSandbox(): Promise<Sandbox> {
   const sandbox = await createSandbox();
   onTestFinished(() => sandbox.cleanup());
+  return sandbox;
+}
+
+/** A sandbox whose PATH leads to no Node, Bun, ripgrep or Poppler. */
+export async function bareSandbox(): Promise<Sandbox> {
+  const sandbox = await newSandbox();
+  // The system tools without those: a host may have them in /usr/bin, and
+  // the kernel prefers them to its own.
+  const bin = path.join(sandbox.root, 'bin');
+  await fs.mkdir(bin);
+  const names = new Map<string, string>();
+  for (const dir of ['/usr/bin', '/bin']) {
+    for (const name of await fs.readdir(dir)) {
+      if (/^(node|nodejs|bun|rg|pdf.*)$/.test(name)) continue;
+      if (!names.has(name)) names.set(name, path.join(dir, name));
+    }
+  }
+  await Promise.all(
+    [...names].map(([name, file]) => fs.symlink(file, path.join(bin, name))),
+  );
+  sandbox.env['PATH'] = bin;
   return sandbox;
 }
 
@@ -183,6 +205,57 @@ export function killGroup(pid: number | undefined): void {
     process.kill(-pid, 'SIGKILL');
   } catch {
     // The group is already gone.
+  }
+}
+
+export async function until<T>(
+  what: string,
+  probe: () => Promise<T | undefined> | T | undefined,
+  onTimeout?: () => string,
+): Promise<T> {
+  const deadline = Date.now() + 45_000;
+  for (;;) {
+    const value = await probe();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) {
+      const detail = onTimeout ? `\n${onTimeout()}` : '';
+      throw new Error(`timed out waiting for ${what}${detail}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+export function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** `root` and every process below it, wherever their process groups are. */
+export function processTree(root: number): number[] {
+  const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], {
+    encoding: 'utf8',
+  })
+    .trim()
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/).map(Number));
+  const tree = [root];
+  for (const pid of tree) {
+    for (const [child, parent] of rows) if (parent === pid) tree.push(child!);
+  }
+  return tree;
+}
+
+export function killAll(pids: number[]): void {
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Already gone.
+    }
   }
 }
 

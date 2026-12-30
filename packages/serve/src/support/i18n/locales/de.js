@@ -8,6 +8,24 @@
 // Deutsche Übersetzungen für Qwen Code CLI
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'Im Automatikmodus muss das Lesen außerhalb des Arbeitsbereichs manuell genehmigt werden.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'Im Automatikmodus muss das Schreiben außerhalb des Arbeitsbereichs manuell genehmigt werden.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'Im Automatikmodus müssen Befehle außerhalb des Arbeitsbereichs manuell genehmigt werden.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'Im Automatikmodus muss das Umschreiben eines Commits manuell genehmigt werden.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'Der Automatikmodus hat genau diese Aktion bereits blockiert. Bitte manuell prüfen.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'Das Limit aufeinanderfolgender Ablehnungen für diese Aktion wurde im Automatikmodus erreicht{{detail}}. Bitte manuell prüfen.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'Das Sitzungslimit für Ablehnungen wurde im Automatikmodus erreicht{{detail}}. Bitte manuell prüfen.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'Der Automatikmodus konnte mehrere Aktionen in Folge nicht klassifizieren. Bitte prüfen Sie diese Aktion manuell.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'Der Automatikmodus konnte diese Aktion nicht klassifizieren{{detail}}. Bitte manuell prüfen. Um ohne Klassifikator fortzufahren, empfehlen wir den Wechsel in den Standardmodus.',
   'Media upload failed. No video generation request was sent.':
     'Medien-Upload fehlgeschlagen. Es wurde keine Anfrage zur Videogenerierung gesendet.',
   'Video submission timed out.':
@@ -1181,12 +1199,12 @@ export default {
     'Keine verwalteten Auto-Speicher-Einträge gefunden: {{query}}',
   'Bind a GitHub pull request to this session':
     'GitHub-Pull-Request an diese Sitzung binden',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': 'An diese Sitzung sind keine PRs gebunden.',
   'Bound PRs: {{list}}': 'Gebundene PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Ungültiger PR-Verweis. Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Ungültiger PR-Verweis. Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'PR #{{number}} konnte über gh nicht aufgelöst werden. Geben Sie stattdessen die vollständige PR-URL an.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1385,6 +1403,15 @@ export default {
   Reconnect: 'Neu verbinden',
   'View tools': 'Werkzeuge anzeigen',
   'Status:': 'Status:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'läuft nicht: {{reason}}',
+  'Skipped:': 'Inaktiv:',
+  'hooks for {{events}}': 'Hooks für {{events}}',
+  'Failures:': 'Fehler:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} in dieser Sitzung, zuletzt: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'ein anderer Mod wurde deaktiviert oder entfernt; Neustart, um die übrigen auszuführen',
   'Command:': 'Befehl:',
   'Working Directory:': 'Arbeitsverzeichnis:',
   'No server selected': 'Kein Server ausgewählt',
@@ -1792,6 +1819,9 @@ export default {
     'abgelehnt — Konfiguration bearbeiten, um erneut zu genehmigen',
   'Background agent needs approval': 'Hintergrund-Agent wartet auf Genehmigung',
   'from nested agent': 'von verschachteltem Agent',
+  'Requested by {{agent}}': 'Angefordert von {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" benötigt Ihre Genehmigung. Senden oder löschen Sie Ihre Eingabe, um zu antworten.',
   'Approve or deny the request above':
     'Genehmigen oder lehnen Sie die obige Anfrage ab',
   Running: 'Läuft',
@@ -2606,4 +2636,20 @@ export default {
     'Leertaste oder d zum Umschalten · Esc zum Zurückgehen',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Um Hooks hinzuzufügen oder zu ändern, bearbeiten Sie settings.json direkt oder fragen Sie Qwen Code.',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'PR-Abhängigkeit gesetzt: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}':
+    'PR-Abhängigkeit entfernt: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR-Abhängigkeiten werden nur für GitHub-HTTPS-Pull-Request-URLs unterstützt.',
+  'A PR cannot depend on itself.':
+    'Ein PR kann nicht von sich selbst abhängen.',
+  'Cannot set a dependency on a review or verify PR.':
+    'Für einen Review- oder Verify-PR kann keine Abhängigkeit gesetzt werden.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Mehrere Bindungen entsprechen PR #{{number}}; kein Abhängigkeitsziel auswählbar.',
+  'Failed to update PR dependency: {{message}}':
+    'PR-Abhängigkeit konnte nicht aktualisiert werden: {{message}}',
+  'Failed to update PR dependency.':
+    'PR-Abhängigkeit konnte nicht aktualisiert werden.',
 };

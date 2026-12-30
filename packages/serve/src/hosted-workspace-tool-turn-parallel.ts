@@ -72,6 +72,7 @@ export interface HostedConcurrencyCandidate {
   readonly cronList?: boolean;
   readonly cronDelete?: boolean;
   readonly memory?: boolean;
+  readonly toolResult?: boolean;
   readonly spanMeta?: HostedToolSpanMeta;
   readonly input?: Record<string, unknown>;
 }
@@ -100,7 +101,8 @@ export function isHostedReadOnlyBrokerRequest(
     request.cronList ||
     request.cronDelete ||
     request.memory ||
-    request.clientFiles
+    request.clientFiles ||
+    request.toolResult
   ) {
     return false;
   }

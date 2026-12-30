@@ -84,7 +84,7 @@ final class AgentMessageProjection {
 
     StoreModels.MessagePage findMessagePage(String tenantId, String sessionId,
             String cursor, int limit, boolean backward, long afterSequence) {
-        storeRows.requireSession(tenantId, sessionId);
+        storeRows.requireSession(tenantId, sessionId, true);
         if (limit < 1 || limit > 100) {
             throw new ManagedAgentException(400, "invalid_limit",
                     "Limit must be between 1 and 100.");

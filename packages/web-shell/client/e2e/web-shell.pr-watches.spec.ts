@@ -378,7 +378,7 @@ test('lists the PR watches and stops one in the session that owns it', async ({
   await expect(pageView).toContainText('PR merged');
   await expect(watches.nth(0).getByText(/Should the cache key/)).toBeVisible();
   await expect(watches.nth(2)).toBeHidden();
-  await expect(pageView).toContainText('CI failing');
+  await expect(pageView).toContainText('Checks failing');
   await expect(pageView).toContainText('Approved');
   const search = pageView.getByRole('searchbox');
   await search.fill('strategy');

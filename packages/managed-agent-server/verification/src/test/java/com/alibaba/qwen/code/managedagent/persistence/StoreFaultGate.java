@@ -10,10 +10,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 /**
- * FG12b/FG13b (issues #14447/#14449): the test-only seam that rejects one step
- * of the MCP or Hook record state machine. The wrapper calls it from inside
- * the Session store's commit transaction, before the record is applied, so the
- * whole commit rolls back exactly as a store failure would.
+ * FG12b/FG13b (issues #14447/#14449) and Stage F team storage gates
+ * (#15750): the test-only seam that rejects one step of the MCP, Hook, or
+ * team record state machine. The wrapper calls it from inside the Session
+ * store's commit transaction, before the record is applied, so the whole
+ * commit rolls back exactly as a store failure would.
  *
  * <p>FG13a adds the acknowledgement-loss mode: the same phase is matched from
  * the faulting store's after-commit callback, so the commit lands and only the
@@ -24,7 +25,8 @@ public final class StoreFaultGate {
         INTENT, CONFIGURE_DISPATCH, CONFIGURE_SETTLED, OPERATION_DISPATCH,
         SETTLED, RELEASING, DRAINED, RELEASED,
         HOOK_INTENT, HOOK_DISPATCH_STARTED, HOOK_SETTLED, HOOK_PLAN_SETTLED,
-        HOOK_REGISTRATION_SETTLED
+        HOOK_REGISTRATION_SETTLED,
+        TEAM_STATE, TEAM_TASK
     }
 
     public static final StoreFaultGate INSTANCE = new StoreFaultGate();
@@ -104,7 +106,9 @@ public final class StoreFaultGate {
             if (!"mcp_configuration".equals(domain)
                     && !"mcp_operation".equals(domain)
                     && !"hook_execution".equals(domain)
-                    && !"hook_registration".equals(domain)) {
+                    && !"hook_registration".equals(domain)
+                    && !"team_state".equals(domain)
+                    && !"team_task".equals(domain)) {
                 continue;
             }
             StoredResource resource = resources.apply(payload.path("recordRef")
@@ -125,6 +129,8 @@ public final class StoreFaultGate {
             case "mcp_operation" -> record.path("operationId").asText();
             case "hook_registration" ->
                     record.path("registrationId").asText();
+            case "team_state" -> record.path("teamId").asText();
+            case "team_task" -> record.path("taskId").asText();
             default -> record.path("hookExecutionId").asText();
         };
         if (target != null && !target.equals(id)) {
@@ -171,6 +177,8 @@ public final class StoreFaultGate {
                     "hook_registration".equals(domain)
                             && "settled".equals(record.path("run")
                                     .path("state").asText());
+            case TEAM_STATE -> "team_state".equals(domain);
+            case TEAM_TASK -> "team_task".equals(domain);
         };
     }
 

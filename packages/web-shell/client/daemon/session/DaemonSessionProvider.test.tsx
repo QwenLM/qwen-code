@@ -20481,6 +20481,128 @@ describe('DaemonSessionProvider', () => {
     });
   });
 
+  it('updates the current model reasoning preview on a persisted config_option_update', async () => {
+    sdkMocks.workspaceProviders.mockResolvedValue(
+      workspaceProvidersWithReasoningPreview(),
+    );
+    const push = createDeferred<void>();
+    const session = createMockSession({
+      context: vi.fn(async () => sessionContextWithModels('session-1')),
+      async *events(opts: { signal?: AbortSignal } = {}) {
+        yield {
+          v: 1,
+          id: 1,
+          type: 'session_snapshot',
+          data: { sessionId: 'session-1' },
+        };
+        await push.promise;
+        yield {
+          v: 1,
+          id: 2,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: reasoningConfigOptions('low'),
+              _meta: { 'qwenCode/reasoningSelectionPersisted': true },
+            },
+          },
+        };
+        await untilAborted(opts.signal);
+        yield* [];
+      },
+    });
+    sdkMocks.sessions.push(session);
+    let connection: DaemonConnectionState | undefined;
+
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      autoReconnect: false,
+    });
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(connection?.models?.[0]?.reasoningPreview).toMatchObject({
+      effort: 'xhigh',
+    });
+
+    await act(async () => {
+      push.resolve();
+      await flushPromises();
+    });
+
+    expect(connection?.reasoning?.effort).toBe('low');
+    expect(connection?.models?.[0]?.reasoningPreview).toMatchObject({
+      enabled: true,
+      effort: 'low',
+    });
+  });
+
+  it('refreshes session reasoning after a model preference settings_changed event', async () => {
+    sdkMocks.workspaceProviders.mockResolvedValue(
+      workspaceProvidersWithReasoningPreview(),
+    );
+    let reasoningValue = 'xhigh';
+    const context = vi.fn(async () => ({
+      ...sessionContextWithModels('session-1'),
+      state: {
+        ...sessionContextWithModels('session-1').state,
+        configOptions: reasoningConfigOptions(reasoningValue),
+      },
+    }));
+    const push = createDeferred<void>();
+    const session = createMockSession({
+      context,
+      async *events(opts: { signal?: AbortSignal } = {}) {
+        yield {
+          v: 1,
+          id: 1,
+          type: 'session_snapshot',
+          data: { sessionId: 'session-1' },
+        };
+        await push.promise;
+        reasoningValue = 'low';
+        yield {
+          v: 1,
+          id: 2,
+          type: 'settings_changed',
+          data: { key: 'model.preferences', scope: 'workspace', value: [] },
+        };
+        await untilAborted(opts.signal);
+        yield* [];
+      },
+    });
+    sdkMocks.sessions.push(session);
+    let connection: DaemonConnectionState | undefined;
+
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      autoReconnect: false,
+    });
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(connection?.reasoning?.effort).toBe('xhigh');
+
+    await act(async () => {
+      push.resolve();
+      await flushPromises();
+    });
+
+    expect(connection?.reasoning?.effort).toBe('low');
+    expect(context.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
   it.each([401, 403])(
     'breaks out of the reconnect loop on %d auth failures even when autoReconnect is true (wenshao CRIT #1)',
     async (status) => {

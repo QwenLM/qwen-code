@@ -627,47 +627,151 @@ describe('runManagedLocalServe update restart wiring', () => {
     expect(readDaemonToken(4174, process.pid, discoveryDir)).toBeUndefined();
   });
 
-  it('replays boot --workspace argv verbatim for --managed-only update restart when the directory is deleted', async () => {
-    const workspaceDir = path.join(tempDir, 'managed-only-ws');
-    mkdirSync(workspaceDir, { recursive: true });
-    await runManagedLocalServe(
-      {
-        port: 0,
-        hostname: '127.0.0.1',
-        dataDirectory: dataDir,
-        managedOnly: true,
-      },
-      {
-        updateRestartArgv: [
-          'serve',
-          '--managed',
-          '--managed-only',
-          '--workspace',
-          workspaceDir,
-          '--port',
-          '0',
-        ],
-      },
-    );
-    const gwOpts = mocks.startGateway.mock.calls[0]![0] as {
-      restartForUpdate?: (launcher: string) => Promise<void>;
-    };
-    await rm(workspaceDir, { recursive: true, force: true });
-    mocks.execve.mockReturnValue(undefined as never);
+  it.each([0, 1, 2])(
+    'keeps managed-only running when workspace %i disappears or changes target before update',
+    async (index) => {
+      const a = path.join(tempDir, 'a');
+      const b = path.join(tempDir, 'b');
+      const link = path.join(tempDir, 'current');
+      const first = path.join(a, 'repo');
+      const second = path.join(b, 'repo');
+      mkdirSync(first, { recursive: true });
+      mkdirSync(second, { recursive: true });
+      await symlink(a, link, 'junction');
+      const alias = path.join(link, 'repo');
+      const workspace = [first, second, alias];
+      const workspaceDir = workspace[index]!;
+      const workspaceArgs = [
+        '--workspace',
+        first,
+        `--workspace=${second}`,
+        '--workspace',
+        alias,
+      ];
+      vi.stubGlobal('fetch', async () =>
+        Response.json({ status: 'ok', workspaceId: 'imported' }),
+      );
+      await runManagedLocalServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          dataDirectory: dataDir,
+          managedOnly: true,
+          workspace,
+        },
+        {
+          updateRestartArgv: [
+            'serve',
+            '--managed',
+            '--managed-only',
+            ...workspaceArgs,
+            '--port',
+            '0',
+          ],
+        },
+      );
+      const gwOpts = mocks.startGateway.mock.calls[0]![0] as {
+        restartForUpdate?: (launcher: string) => Promise<void>;
+      };
+      const retarget = async (target: string) => {
+        await rm(link, { recursive: true });
+        await symlink(target, link, 'junction');
+      };
+      if (workspaceDir === alias) await retarget(b);
+      else await rm(workspaceDir, { recursive: true });
+      mocks.execve.mockReturnValue(undefined as never);
 
-    await expect(
-      gwOpts.restartForUpdate!(launcherFile),
-    ).resolves.toBeUndefined();
+      await expect(gwOpts.restartForUpdate!(launcherFile)).rejects.toThrow(
+        workspaceDir,
+      );
+      expect(frontDoorClose).not.toHaveBeenCalled();
+      expect(releaseLock).not.toHaveBeenCalled();
+      expect(mocks.execve).not.toHaveBeenCalled();
 
-    expect(mocks.execve).toHaveBeenCalledTimes(1);
-    const [, execArgs] = mocks.execve.mock.calls[0] as [string, string[]];
-    const workspaceIndex = execArgs.indexOf('--workspace');
-    expect(execArgs.slice(workspaceIndex, workspaceIndex + 2)).toEqual([
-      '--workspace',
-      workspaceDir,
-    ]);
-    expect(frontDoorClose).toHaveBeenCalledTimes(1);
-  });
+      if (workspaceDir === alias) await retarget(a);
+      else mkdirSync(workspaceDir);
+      await expect(
+        gwOpts.restartForUpdate!(launcherFile),
+      ).resolves.toBeUndefined();
+      expect(mocks.execve).toHaveBeenCalledTimes(1);
+      const [, execArgs] = mocks.execve.mock.calls[0] as [string, string[]];
+      const workspaceIndex = execArgs.indexOf('--workspace');
+      expect(
+        execArgs.slice(workspaceIndex, workspaceIndex + workspaceArgs.length),
+      ).toEqual(workspaceArgs);
+      expect(frontDoorClose).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['%71wen_managed_agent', undefined, true],
+    ['qwen_managed_agent_dev', undefined, false],
+    ['qwen_managed_agent', '1', false],
+  ] as const)(
+    'checks shared MySQL before opening state: %s, consent=%s',
+    async (catalog, consent, blocked) => {
+      vi.stubEnv('QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB', consent);
+      mocks.resolveRuntime.mockResolvedValue({
+        requiresIsolatedDatabase: true,
+      });
+      mocks.openState.mockRejectedValueOnce(new Error('reached state'));
+      await expect(
+        runManagedLocalServe({
+          port: 0,
+          dataDirectory: dataDir,
+          databaseUrl: `jdbc:mysql://localhost/${catalog}`,
+          databaseUsername: 'test',
+          databasePassword: 'test',
+        }),
+      ).rejects.toThrow(
+        blocked ? 'QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB' : 'reached state',
+      );
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['direct', 'nested', 'stable', 'unmarked'])(
+    'checks the bootstrap rather than the selected CLI (%s)',
+    async (mode) => {
+      const entry =
+        '/home/test/.qwen/updates/npm/abc/versions/0.33.1/node_modules/@qwen-code/qwen-code/';
+      let bootstrap: string | undefined = `${entry}cli-entry.js`;
+      if (mode === 'nested')
+        bootstrap = bootstrap.replace(
+          'abc/versions/0.33.1',
+          'def/versions/0.32.0',
+        );
+      if (mode === 'stable') bootstrap = launcherFile;
+      if (mode === 'unmarked') bootstrap = undefined;
+      vi.stubEnv('QWEN_CODE_CLI', bootstrap);
+      const fixed = mode !== 'stable';
+      mocks.resolveRuntime.mockResolvedValue({
+        java: '/usr/bin/java',
+        serverJar: '/opt/server.jar',
+        cliEntry: `${entry}cli.js`,
+        source: 'installed',
+      });
+      const handle = await runManagedLocalServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          dataDirectory: dataDir,
+          managedOnly: true,
+        },
+        { updateRestartArgv: ['serve', '--managed', '--managed-only'] },
+      );
+      try {
+        const instructions =
+          mocks.startGateway.mock.calls[0]![0]
+            .daemonUpdateManualOnlyInstructions;
+        if (fixed)
+          expect(instructions('0.33.1')[0]).toContain('startup script');
+        else expect(instructions).toBeUndefined();
+      } finally {
+        await handle.close();
+      }
+    },
+  );
 
   it.each(['colocated', 'explicit'] as const)(
     'passes manualOnlyInstructions when runtime source is %s',

@@ -13,6 +13,8 @@
 set -eu
 
 REPO="QwenLM/qwen-code"
+OSS_BASE="https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/releases/qwen-code"
+GITHUB_BASE="https://github.com/${REPO}/releases/download"
 
 fail() {
     printf 'error: %s\n' "$1" >&2
@@ -411,11 +413,20 @@ if [ -n "${archive}" ]; then
     fi
     archive_path="${archive}"
 else
-    base_url="https://github.com/${REPO}/releases/download/${tag}"
-    fetch "${base_url}/${archive_name}" "${work}/${archive_name}" ||
-        fail "download failed: ${base_url}/${archive_name} (was ${tag} published with the Bun AOT preview archive?)"
-    fetch "${base_url}/SHA256SUMS" "${work}/SHA256SUMS" ||
-        fail "download failed: ${base_url}/SHA256SUMS"
+    download_release_from() {
+        src_base="$1/${tag}"
+        rm -f "${work}/SHA256SUMS" "${work}/${archive_name}"
+        fetch "${src_base}/SHA256SUMS" "${work}/SHA256SUMS" || return 1
+        fetch "${src_base}/${archive_name}" "${work}/${archive_name}" || {
+            rm -f "${work}/SHA256SUMS" "${work}/${archive_name}"
+            return 1
+        }
+    }
+
+    if ! download_release_from "${OSS_BASE}"; then
+        download_release_from "${GITHUB_BASE}" ||
+            fail "download failed: ${GITHUB_BASE}/${tag}/${archive_name} (was ${tag} published with the Bun AOT preview archive?)"
+    fi
 
     expected=$(awk -v n="${archive_name}" '$2 == n || $2 == "*" n { print $1 }' "${work}/SHA256SUMS")
     [ -n "${expected}" ] || fail "${archive_name} is not listed in the release SHA256SUMS"

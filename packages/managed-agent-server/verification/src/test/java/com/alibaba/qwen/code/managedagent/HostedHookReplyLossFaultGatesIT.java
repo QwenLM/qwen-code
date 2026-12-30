@@ -219,6 +219,8 @@ class HostedHookReplyLossFaultGatesIT {
         model.setExecutor(modelExecutor);
         model.createContext("/v1/chat/completions", this::modelReply);
         model.start();
+        proxy = HostedSessionRelayForwardingProxy.start("hook-broker", temporary.resolve("proxy.log"));
+        proxy.forwardTo(URI.create("http://127.0.0.1:" + brokerPort));
         spring = (ServletWebServerApplicationContext) new SpringApplicationBuilder(ManagedAgentServerApplication.class)
                 .sources(StoreFaultConfiguration.class)
                 .run("--server.address=127.0.0.1", "--server.port=" + port,
@@ -229,7 +231,7 @@ class HostedHookReplyLossFaultGatesIT {
                         "--qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
                         "--qwen.managed-agent.definition-tool-profiles=" + PROFILE,
                         "--qwen.managed-agent.session-store.enabled=true",
-                        "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
+                        "--qwen.managed-agent.session-store.base-url=" + proxy.baseUrl(),
                         "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                         "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                         "--qwen.managed-agent.session-store.writer-lease-duration=3s",
@@ -258,8 +260,6 @@ class HostedHookReplyLossFaultGatesIT {
                 tenant, WorkspaceExecutionProfile.CONFIG_REF, WorkspaceExecutionProfile.POLICY_REF);
         jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
                 + " VALUES (?, 'workspace', ?, 'OPERATOR')", tenant, "actor".getBytes(StandardCharsets.UTF_8));
-        proxy = HostedSessionRelayForwardingProxy.start("hook-broker", temporary.resolve("proxy.log"));
-        proxy.forwardTo(URI.create("http://127.0.0.1:" + brokerPort));
         startHarness();
     }
 
@@ -373,6 +373,36 @@ class HostedHookReplyLossFaultGatesIT {
         assertThat(modelRequests).hasSize(2);
         assertThat(harness.isAlive()).isTrue();
         assertThat(Files.readString(temporary.resolve("proxy.log"))).contains("PROXY rejected hook-status-refusal");
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(300)
+    void aTurnWhoseAnswersAreRefusedIsRepeatedOnceAndStillCancelsOnMySql() throws Exception {
+        boot("60000", "1000", "hook-solo");
+        for (int answer : List.of(2, 3)) {
+            proxy.arm(HostedSessionRelayForwardingProxy.Rule.reject(
+                    (method, path, body) -> path.contains("/transactions:commit") && modelRequests.size() == answer,
+                    409,
+                    "{\"error\":{\"code\":\"fixture_refusal\",\"message\":\"refused\"}}",
+                    "answer-refusal-" + answer));
+        }
+        JsonNode definition = api("POST", "/v1/agents", definition(), "definition", 202);
+        String session = createSession(definition.path("id").asText(), "initial");
+        String turn = submit(session, "FG13_ANSWER_REFUSED");
+        waitFor(() -> assertThat(Files.readString(temporary.resolve("proxy.log")))
+                .contains("PROXY rejected answer-refusal-2").contains("PROXY rejected answer-refusal-3"));
+        waitFor(() -> assertThat(turnColumn(turn, "error_code")).isEqualTo("hosted_harness_recovery_blocked"));
+
+        api("POST", "/v1/agents/sessions/" + session + "/events",
+                Map.of("type", "agent.session.cancel", "turn_id", turn), "cancel", 202);
+        waitFor(() -> assertThat(turnColumn(turn, "status")).isEqualTo("CANCELLED"));
+        assertThat(modelRequests).hasSize(3);
+        assertThat(events("hook.call")).as("physical calls").hasSize(1);
+
+        String next = submit(session, "FG13_NEXT_MESSAGE");
+        waitFor(() -> assertThat(turnColumn(next, "status")).isEqualTo("COMPLETED"));
+        assertThat(harness.isAlive()).isTrue();
         assertThat(modelFailure.get()).isNull();
     }
 
@@ -876,7 +906,7 @@ class HostedHookReplyLossFaultGatesIT {
                             "FG13_STORE_INTENT", "FG13_STORE_DISPATCH",
                             "FG13_STORE_SETTLE", "FG13_ACK_SETTLE",
                             "FG13_ACK_DISPATCH", "FG13_ACK_REGISTRATION",
-                            "FG13_STORE_PLAN_SETTLE").contains(prompt);
+                            "FG13_STORE_PLAN_SETTLE", "FG13_ANSWER_REFUSED").contains(prompt);
             var chunk = json.createObjectNode().put("id", "hook-fault").put("object", "chat.completion.chunk")
                     .put("created", 0).put("model", "hook-fault-fixture");
             var choice = chunk.putArray("choices").addObject().put("index", 0);

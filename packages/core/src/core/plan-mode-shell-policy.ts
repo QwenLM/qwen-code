@@ -6,7 +6,7 @@
 
 import { isDeepStrictEqual } from 'node:util';
 import type { Config } from '../config/config.js';
-import { ApprovalMode } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import { InputFormat } from '../output/types.js';
 import type { PermissionCheckContext } from '../permissions/types.js';
 import { ToolNames } from '../tools/tool-names.js';
