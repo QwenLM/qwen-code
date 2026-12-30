@@ -142,6 +142,7 @@ import {
 } from '../../mcpAppHostContext';
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import { ToolFilePreviewButton } from './ToolFilePreviewButton';
+import { ToolFileRollup } from './ToolFileRollup';
 import { ManagedToolResultSummary } from '../managed/ManagedToolResultSummary';
 import { ToolDetailsContext } from './tools/ToolDetailsContext';
 import { acpDataResult } from './data-result';
@@ -2874,6 +2875,20 @@ export const ToolGroup = memo(function ToolGroup({
           >
             <div className={styles.chatSummaryContentInner}>
               <div className={`${styles.group} ${styles.chatSummaryGroup}`}>
+                {import.meta.env.MODE !== 'transcript' &&
+                  transcriptRenderMode === 'interactive' &&
+                  showGroupContent &&
+                  !singleTool &&
+                  !streamingThought &&
+                  !renderToolHeaderExtra && (
+                    <ToolFileRollup
+                      tools={tools}
+                      isEdit={isEditToolName}
+                      reveal={revealTool}
+                      workspaceCwd={workspaceCwd}
+                      onOpen={onTurnOutputOpen}
+                    />
+                  )}
                 {[
                   ...renderRows((tool) => {
                     if (groupedAgentCallIds.has(tool.callId)) return [];

@@ -206,6 +206,9 @@ export const RU_PART6: Record<
   'tool.viewFile': 'Открыть файл',
   'tool.viewImage': 'Открыть изображение',
   'tool.viewCurrentFile': 'Открыть текущий файл',
+  'toolFileRollup.count': (v) =>
+    `Правок: ${v?.count} · По отдельности, без итогового сравнения`,
+  'toolFileRollup.open': (v) => `Показать правку №${v?.index} для ${v?.path}`,
   'tool.collapseHint': 'Свернуть',
   'tool.status.failed': 'Ошибка',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,

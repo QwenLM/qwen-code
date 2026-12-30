@@ -1,0 +1,18 @@
+.file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px;
+  min-width: 0;
+  font-size: var(--web-shell-text-xs, 12px);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  border-inline-start: 2px solid var(--border);
+}
+
+.path {
+  flex-basis: 100%;
+  white-space: pre-wrap;
+  font-family: monospace;
+}

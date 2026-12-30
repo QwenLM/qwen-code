@@ -5622,6 +5622,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tool.viewFile': '檢視檔案',
   'tool.viewImage': '檢視圖片',
   'tool.viewCurrentFile': '檢視當前檔案',
+  'toolFileRollup.count': (v) => `累計改寫 ${v?.count} 次 · 逐次檢視，非淨差異`,
+  'toolFileRollup.open': (v) => `檢視 ${v?.path} 的第 ${v?.index} 次改寫`,
   'tool.collapseHint': '收起',
   'tool.status.failed': '執行失敗',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
