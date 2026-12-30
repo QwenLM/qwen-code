@@ -2957,11 +2957,15 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'artifact.selectionActionRephrasePrefix': 'Rephrase this: ',
       } satisfies Messages)),
   'terminal.title': 'Terminal',
-  'terminal.tabs.new': 'New terminal',
-  'terminal.tabs.rename': 'Rename terminal',
-  'terminal.tabs.close': 'Terminate and close',
-  'terminal.tabs.confirm':
-    'Terminate and close these terminals? Running commands may stop. Hide the panel instead to keep them running.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'terminal.tabs.new': 'New terminal',
+        'terminal.tabs.rename': 'Rename terminal',
+        'terminal.tabs.close': 'Terminate and close',
+        'terminal.tabs.confirm':
+          'Terminate and close these terminals? Running commands may stop. Hide the panel instead to keep them running.',
+      } satisfies Messages)),
   'terminal.open': 'Open a terminal',
   'terminal.notice.exited': (v) =>
     `Process exited with code ${v?.exitCode ?? '?'}`,
