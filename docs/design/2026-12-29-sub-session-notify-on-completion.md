@@ -8,15 +8,14 @@ A session can start work in the background with `create_sub_session` and `comple
 
 A caller that hands out several pieces of work in its own repository therefore has to block on `first-turn`, keep calling `wait_sub_sessions`, or wait for a person to say that the work is done.
 
-The delivery path already covers this case: it queues behind a running turn, restores a closed caller, retries, and stores an undelivered notice across a daemon restart. The launcher only decides not to use it.
+The 0.x CLI's existing delivery path queues notices behind user turns, retries them, and restores a closed caller. The launcher can use this path for same-workspace launches too.
 
 ## Goals and non-goals
 
 Goals:
 
-- A caller can ask to be told when a new background sub-session in its own workspace ends, whether it completes, fails or is cancelled.
+- A caller using the 0.x CLI can ask to be told when a new background sub-session in its own workspace ends, whether it completes, fails or is cancelled.
 - Calls that do not ask behave exactly as they do today.
-- Both CLIs offer the same option.
 
 Non-goals:
 
@@ -30,7 +29,7 @@ Non-goals:
 
 ### The option
 
-`create_sub_session` gets an optional boolean, `notifyOnCompletion`. Leaving it out and setting it to `false` mean the same.
+The 0.x CLI's `create_sub_session` tool gets an optional boolean, `notifyOnCompletion`. Leaving it out and setting it to `false` mean the same. The table describes 0.x CLI sessions.
 
 | Call                                                                    | Today                        | With `notifyOnCompletion: true` |
 | ----------------------------------------------------------------------- | ---------------------------- | ------------------------------- |
@@ -43,7 +42,7 @@ The tool description says which launches always report back and which need the o
 
 ### From the tool to the daemon
 
-Both tools check the combination with `completion` and send the field only when it is `true`. It is part of the input that the Auto mode classifier sees.
+The 0.x CLI checks the combination with `completion` and sends the field only when it is `true`. It is part of the input that the Auto mode classifier sees.
 
 The daemon checks it again, because the child is a separate process. It accepts only `true`, only with `sent`, and never on a scheduled run. `bridgeClient.ts` has more than 5,000 lines and must not grow, so the new check goes into a small module, together with the existing checks of `baseSessionId`, `baseRef` and `dependsOnSessionIds`, which move there unchanged.
 
@@ -72,7 +71,7 @@ These are the rules that launches into other workspaces follow today. This chang
 
 ## Limits
 
-- **Daemon restart:** a result that was ready but not delivered is delivered after the restart. A sub-session that was still running is listed as `interrupted`, and the caller is not told. This already affects every launch that reports back and is the next change.
+- **Daemon restart.** The daemon retries a completed result if its saved delivery is still awaiting acknowledgement. If the 0.x CLI already recorded the notice and its turn was still pending, restoring the caller adds it to the context for the next turn. A sub-session still running at restart is listed as `interrupted`.
 - **No progress:** after 30 minutes without progress the task is marked as stalled, and after another 30 it is reported as failed, although the sub-session may still be running. Time spent waiting for a person does not count.
 - **Waiting as well:** a caller that sets the option and also calls `wait_sub_sessions` can receive the result twice. The tool description advises against it.
 - **Repeated turns:** a caller can start new work from a notice, which leads to another notice. The concurrency and depth limits bound the work at any one time, but not the number of turns. The same is possible today with launches into other workspaces.
@@ -82,13 +81,13 @@ These are the rules that launches into other workspaces follow today. This chang
 
 - **Launcher:** with the option, a new sub-session in the same workspace leads to exactly one notice when it completes, fails or is cancelled, also from a worktree. Without the option there is none. A caller without chat recording is refused before a session exists. A closed caller is restored. With `sessionId` or another `workspace` there is still one notice.
 - **Daemon boundary:** `true` is passed on. Any other value, `first-turn`, and a scheduled run are refused. The tests of the moved checks pass without changes.
-- **Both tools:** the field is sent only when it is `true`, `first-turn` is refused, and the result text mentions the notice only when the option is set.
-- **Protocol:** the conformance case for `create_sub_session` covers the field against both CLIs.
-- **End to end:** on a real daemon, one session starts two sub-sessions with the option and ends its turn. The user then sends a message whose turn is still running when both end. The user's message is answered first, and each result follows in its own turn.
+- **0.x CLI.** The field is sent only when it is `true`, `first-turn` is refused, and the result text mentions the notice only when the option is set.
+- **Harness-based CLI.** The tool rejects the option.
+- **End to end.** On a real daemon using the 0.x CLI, one session starts two sub-sessions with the option and ends its turn. The user then sends a message whose turn is still running when both end. The user's message is answered first, and each result follows in its own turn.
 
 ## Acceptance
 
-- A session can hand out work in its own workspace, end its turn, and continue on its own when each piece ends.
+- A 0.x CLI session can hand out work in its own workspace, end its turn, and continue on its own when each piece ends.
 - Existing calls produce the same requests, notices and turns as before.
 - Neither `bridgeClient.ts` nor any other production file over 5,000 lines grows.
 - The user guide describes the option, and the open question in the [cross-workspace design](2026-11-16-cross-workspace-sub-sessions.md) points here.
