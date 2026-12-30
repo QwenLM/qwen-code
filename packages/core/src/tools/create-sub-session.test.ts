@@ -1166,6 +1166,49 @@ describe('CreateSubSessionTool', () => {
     expect(res.returnDisplay).toBe('[sub-2](qwen-session://sub-2) started');
   });
 
+  it('notifyOnCompletion: asks for a notice and tells the model not to wait', async () => {
+    const spawner = vi.fn(async () => ({ sessionId: 'sub-2' }));
+    const tool = new CreateSubSessionTool(makeConfig(spawner));
+    const run = (notifyOnCompletion: boolean) =>
+      tool
+        .build({ prompt: 'go', completion: 'sent', notifyOnCompletion })
+        .execute(new AbortController().signal);
+
+    const asked = await run(true);
+    expect(spawner).toHaveBeenLastCalledWith({
+      prompt: 'go',
+      completion: 'sent',
+      notifyOnCompletion: true,
+    });
+    expect(asked.llmContent).toContain('You will be told when it ends');
+
+    const plain = await run(false);
+    expect(spawner).toHaveBeenLastCalledWith({
+      prompt: 'go',
+      completion: 'sent',
+    });
+    expect(plain.llmContent).not.toContain('You will be told');
+  });
+
+  it('notifyOnCompletion: needs completion "sent" and reaches the classifier', () => {
+    const tool = new CreateSubSessionTool(makeConfig());
+    for (const extra of [{}, { completion: 'first-turn' as const }]) {
+      expect(() =>
+        tool.build({ prompt: 'go', notifyOnCompletion: true, ...extra }),
+      ).toThrow(/"notifyOnCompletion" requires completion: "sent"/);
+      expect(() =>
+        tool.build({ prompt: 'go', notifyOnCompletion: false, ...extra }),
+      ).not.toThrow();
+    }
+    expect(
+      tool.toAutoClassifierInput({
+        prompt: 'go',
+        completion: 'sent',
+        notifyOnCompletion: true,
+      }),
+    ).toEqual({ prompt: 'go', completion: 'sent', notifyOnCompletion: true });
+  });
+
   it('reports a completed-but-empty first turn without an error', async () => {
     const spawner = vi.fn(async () => ({
       sessionId: 'sub-3',

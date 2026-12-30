@@ -219,10 +219,11 @@ Shift+Tab (or Tab on Windows) # Switch from other modes
 
 ## 4. Auto Mode - Classifier-Driven Approval
 
-Auto Mode sits between Auto-Edit and YOLO. An LLM classifier evaluates each
-shell command, network call, and out-of-workspace edit and auto-approves
-the ones it judges safe while blocking risky ones. Most read-only operations
-and in-workspace edits skip the classifier for speed.
+Auto Mode lets ordinary local reads run across workspace boundaries without
+an approval prompt or a classifier request. Routine edits in the workspace
+or temporary directories and recognized read-only commands can also skip
+review. A classifier evaluates other actions such as ordinary external
+writes and scripts. Explicit ask and deny rules still apply.
 
 See [auto-mode.md](./auto-mode.md) for the full reference (hints
 configuration, troubleshooting, FAQ).
