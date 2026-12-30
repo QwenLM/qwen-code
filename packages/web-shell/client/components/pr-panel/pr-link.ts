@@ -86,8 +86,10 @@ export function parseGitHubPrUrl(href: string): ParsedGitHubPrLink | null {
   }
 
   const [, owner, repo, resource, numberStr, subpage] = segments;
+  const lowerResource = resource?.toLowerCase();
+  const lowerSubpage = subpage?.toLowerCase();
   if (
-    resource !== 'pull' ||
+    lowerResource !== 'pull' ||
     !owner ||
     !repo ||
     !numberStr ||
@@ -99,9 +101,9 @@ export function parseGitHubPrUrl(href: string): ParsedGitHubPrLink | null {
   }
 
   let section: PrPanelSection;
-  if (subpage === undefined || subpage === 'commits') {
+  if (lowerSubpage === undefined || lowerSubpage === 'commits') {
     section = 'summary';
-  } else if (subpage === 'files') {
+  } else if (lowerSubpage === 'files') {
     section = 'changes';
   } else {
     return null;

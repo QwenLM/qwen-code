@@ -443,25 +443,30 @@ describe('OverviewStackGroup', () => {
       url: 'HTTPS://github.com/org/one/pull/46/checks?tab=ci',
       number: 46,
     };
+    const uppercasePath = {
+      url: 'https://github.com/org/one/PULL/47/checks?tab=ci',
+      number: 47,
+    };
     card.prs = [
       binding,
       uppercase,
+      uppercasePath,
       { url, number: 44 },
       { url: 'https://github.com/org/three/pull/44', number: 43 },
       { url: 'https://user@github.com/org/one/pull/45/checks', number: 45 },
     ];
     const onOpenPr = vi.fn();
     render({ ...props, members: [card], onOpenPr });
-    expect(host.querySelectorAll('button')).toHaveLength(2);
-    host
-      .querySelector<HTMLButtonElement>('[aria-label="Open PR #43"]')!
-      .click();
-    host
-      .querySelector<HTMLButtonElement>('[aria-label="Open PR #46"]')!
-      .click();
+    expect(host.querySelectorAll('button')).toHaveLength(3);
+    for (const number of [43, 46, 47]) {
+      host
+        .querySelector<HTMLButtonElement>(`[aria-label="Open PR #${number}"]`)!
+        .click();
+    }
     expect(onOpenPr.mock.calls.map((call) => call[1])).toEqual([
       binding,
       uppercase,
+      uppercasePath,
     ]);
     expect(host.innerHTML).not.toMatch(/private|details|github\.com/);
   });

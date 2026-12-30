@@ -91,9 +91,9 @@ function nonEmpty(value: string | undefined): string | undefined {
 
 /**
  * A stack edge must come from a binding that is this session's own delivery
- * unit. A `review` binding is a PR the session merely reviewed, so letting it
- * define the edge would stack unrelated work. Active bindings outrank terminal
- * ones, matching every other PR summary surface.
+ * unit. Review and verification bindings belong to somebody else's PR, so
+ * letting them define the edge would stack unrelated work. Active bindings
+ * outrank terminal ones, matching every other PR summary surface.
  */
 function stackPr(session: StackSession): StackPrInfo | undefined {
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
