@@ -73,6 +73,15 @@ describe('SidebarUnifiedFooter', () => {
     expect(dock.querySelector('button[aria-label="Settings"]')).toBeNull();
   });
 
+  it('hides an empty above slot and empty waterline', () => {
+    const empty = mount({
+      moreVisible: false,
+      above: [],
+      expanded: { waterline: <></> },
+    });
+    expect(empty.querySelector('[data-web-shell-unified-footer]')).toBeNull();
+  });
+
   it('renders a custom expanded primary without a More trigger', () => {
     mount({
       moreVisible: false,

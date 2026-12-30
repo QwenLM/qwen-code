@@ -510,35 +510,62 @@ export function SidebarRail({
       focusInMoreRef.current = false;
       focusOnOverflowRef.current = false;
     };
-    document.addEventListener('focusin', handleFocusIn);
-    document.addEventListener('pointerdown', handlePointerDown, true);
+    const roots = new Set<EventTarget>([document]);
+    const railRootNode = primaryRef.current?.getRootNode();
+    if (railRootNode instanceof ShadowRoot) roots.add(railRootNode);
+    const portalShadowRoot = document.querySelector(
+      '[data-web-shell-shadow-host="portals"]',
+    )?.shadowRoot;
+    if (portalShadowRoot) roots.add(portalShadowRoot);
+    const focusListener = handleFocusIn as EventListener;
+    const pointerListener = handlePointerDown as EventListener;
+    for (const root of roots) {
+      root.addEventListener('focusin', focusListener);
+      root.addEventListener('pointerdown', pointerListener, true);
+    }
     window.addEventListener('blur', handleBlur);
     return () => {
-      document.removeEventListener('focusin', handleFocusIn);
-      document.removeEventListener('pointerdown', handlePointerDown, true);
+      for (const root of roots) {
+        root.removeEventListener('focusin', focusListener);
+        root.removeEventListener('pointerdown', pointerListener, true);
+      }
       window.removeEventListener('blur', handleBlur);
     };
-  }, []);
+  }, [moreOpen]);
   useLayoutEffect(() => {
     let active: Element | null = document.activeElement;
     while (active?.shadowRoot?.activeElement) {
       active = active.shadowRoot.activeElement;
     }
+    const railRoot =
+      primaryRef.current?.closest('[data-web-shell-navigation-rail]')
+        ?.parentElement ?? primaryRef.current?.parentElement;
     const focusLost =
       !active ||
       active === document.body ||
       active === document.documentElement ||
       Boolean(active.shadowRoot && !active.shadowRoot.activeElement);
+    if (!focusLost && active) {
+      const trigger = active.closest('[data-web-shell-rail-more-trigger]');
+      const panel = active.closest(
+        '[data-web-shell-sidebar-more], [data-web-shell-update-manual], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel]',
+      );
+      const overflow = active.closest('[data-web-shell-rail-overflow-pill]');
+      focusOnOverflowRef.current = Boolean(
+        overflow && (!railRoot || railRoot.contains(overflow)),
+      );
+      focusInMoreRef.current = Boolean(
+        (trigger && (!railRoot || railRoot.contains(trigger))) ||
+          (panel && moreOpenRef.current),
+      );
+      return;
+    }
     if (!focusLost || (!focusInMoreRef.current && !focusOnOverflowRef.current))
       return;
-    const fromOverflow = focusOnOverflowRef.current;
     focusInMoreRef.current = false;
     focusOnOverflowRef.current = false;
-    const railRoot =
-      primaryRef.current?.closest('[data-web-shell-navigation-rail]')
-        ?.parentElement ?? primaryRef.current?.parentElement;
     const fallback =
-      (fromOverflow && finalMoreVisible
+      (finalMoreVisible
         ? railRoot?.querySelector<HTMLElement>(
             '[data-web-shell-rail-more-trigger]',
           )
@@ -549,11 +576,6 @@ export function SidebarRail({
       primaryRef.current?.querySelector<HTMLElement>(
         '[data-web-shell-home-trigger]',
       ) ??
-      (finalMoreVisible
-        ? railRoot?.querySelector<HTMLElement>(
-            '[data-web-shell-rail-more-trigger]',
-          )
-        : null) ??
       railRoot?.querySelector<HTMLElement>(
         '[data-web-shell-rail-overflow-pill]',
       );

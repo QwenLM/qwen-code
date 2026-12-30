@@ -77,6 +77,8 @@ export function SidebarUnifiedFooter({
   const { waterline, primary, actions, versionLabel } = expanded ?? {};
   const hasPrimary = hasSidebarSlotContent(primary);
   const hasRailFooterSlot = hasSidebarSlotContent(railFooterSlot);
+  const hasAbove = hasSidebarSlotContent(above);
+  const hasWaterline = hasSidebarSlotContent(waterline);
   const hasRow = Boolean(
     moreVisible ||
       hasPrimary ||
@@ -84,7 +86,7 @@ export function SidebarUnifiedFooter({
       hasRailFooterSlot ||
       (expanded && settings),
   );
-  if (!waterline && !above && !hasRow) return null;
+  if (!hasWaterline && !hasAbove && !hasRow) return null;
 
   const useEllipsis = !expanded && !mobileOpen && !hasRailFooterSlot;
   const gearCarriesDisconnect = !moreVisible && Boolean(settings);
@@ -94,7 +96,7 @@ export function SidebarUnifiedFooter({
       ? t('status.disconnected')
       : undefined;
   const staticDisconnect = expanded
-    ? disconnected && !hasPrimary && !gearCarriesDisconnect
+    ? disconnected && !gearCarriesDisconnect
     : showDisconnect && !gearCarriesDisconnect;
   const label = expanded ? (
     hasPrimary ? (
@@ -159,10 +161,10 @@ export function SidebarUnifiedFooter({
       data-web-shell-unified-footer={expanded ? '' : undefined}
       hidden={!expanded && !hasRow}
     >
-      {waterline && (
+      {hasWaterline && (
         <div className={styles.unifiedFooterWaterline}>{waterline}</div>
       )}
-      {above && (
+      {hasAbove && (
         <div
           hidden={!expanded}
           className={`${styles.unifiedFooterAbove} ${styles.homeFooter}`}
@@ -209,8 +211,12 @@ export function SidebarUnifiedFooter({
                 aria-label={t('sidebar.more')}
                 data-web-shell-sidebar-more
                 onOpenAutoFocus={() => {
+                  let active: Element | null = document.activeElement;
+                  while (active?.shadowRoot?.activeElement) {
+                    active = active.shadowRoot.activeElement;
+                  }
                   overflowOpener.current =
-                    document.activeElement?.closest<HTMLButtonElement>(
+                    active?.closest<HTMLButtonElement>(
                       '[data-web-shell-rail-overflow-pill]',
                     ) ?? null;
                 }}

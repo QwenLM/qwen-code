@@ -209,6 +209,9 @@ describe('SidebarRail', () => {
       const [hasMore, setHasMore] = useState(true);
       return (
         <>
+          <button type="button" data-testid="other">
+            Other
+          </button>
           <button
             type="button"
             data-testid="hide-more"
@@ -248,6 +251,7 @@ describe('SidebarRail', () => {
     const trigger = shadow.querySelector<HTMLButtonElement>(
       '[data-web-shell-rail-more-trigger]',
     )!;
+    shadow.querySelector<HTMLButtonElement>('[data-testid="other"]')!.focus();
     trigger.focus();
     act(() => {
       shadow
