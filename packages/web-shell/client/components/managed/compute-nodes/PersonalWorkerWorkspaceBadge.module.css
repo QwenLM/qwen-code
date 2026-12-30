@@ -7,6 +7,14 @@
   flex-shrink: 0;
 }
 
+.headerHost {
+  min-width: 0;
+  flex-shrink: 3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .headerStatusIcon {
   display: none;
   width: 12px;
@@ -14,8 +22,13 @@
   flex-shrink: 0;
 }
 
-.headerStatusText {
-  flex-shrink: 0;
+.headerStatusText,
+.headerStatusTextNonBusy {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @container (max-width: 40rem) {
@@ -25,7 +38,6 @@
   }
 
   .headerBadgeBusy {
-    flex-shrink: 0;
     font-size: var(--web-shell-text-2xs);
   }
 
@@ -34,15 +46,48 @@
     display: none;
   }
 
-  .headerHostBusy {
-    display: none;
-  }
-
   .headerStatusIcon {
     display: block;
   }
 
   .headerStatusTextNonBusy {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
+  }
+}
+
+.inlineStatusBadge {
+  min-width: min-content;
+}
+
+.inlineStatusHost {
+  flex: 0 1 0px;
+}
+
+.inlineStatusIcon {
+  display: none;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.inlineStatusText {
+  flex-shrink: 0;
+}
+
+@container (max-width: 16rem) {
+  .inlineStatusIcon {
+    display: block;
+  }
+
+  .inlineStatusTextNonBusy {
     position: absolute;
     width: 1px;
     height: 1px;

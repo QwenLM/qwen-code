@@ -132,6 +132,8 @@ export function usePersonalWorkerCatalogController({
   const [workspaces, setWorkspaces] = useState<
     readonly PersonalWorkspaceRecord[]
   >([]);
+  const [workspacesFailed, setWorkspacesFailed] = useState(false);
+  const workspacesFailedRef = useRef(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const inFlightRef = useRef<'load' | 'poll' | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -155,6 +157,8 @@ export function usePersonalWorkerCatalogController({
         setError(null);
         setNodes([]);
         setWorkspaces([]);
+        workspacesFailedRef.current = false;
+        setWorkspacesFailed(false);
         return;
       }
 
@@ -163,6 +167,8 @@ export function usePersonalWorkerCatalogController({
         setNodes([]);
         setWorkspaces([]);
         setError(null);
+        workspacesFailedRef.current = false;
+        setWorkspacesFailed(false);
       }
 
       abortRef.current?.abort();
@@ -183,11 +189,13 @@ export function usePersonalWorkerCatalogController({
           setSupported(false);
           setNodes([]);
           setWorkspaces([]);
+          workspacesFailedRef.current = false;
+          setWorkspacesFailed(false);
           return;
         }
         setSupported(true);
         setNodes(sortPersonalWorkerNodes(nodeResult.nodes));
-        if (poll) return;
+        if (poll && !workspacesFailedRef.current) return;
 
         try {
           const wsResult = await withWorkerTimeout(
@@ -196,9 +204,15 @@ export function usePersonalWorkerCatalogController({
           );
           if (!controller.signal.aborted && wsResult.supported) {
             setWorkspaces(wsResult.workspaces);
+            workspacesFailedRef.current = false;
+            setWorkspacesFailed(false);
           }
         } catch {
-          // Supplemental metadata lookup; preserve loaded nodes and pw_ fallback detection.
+          // Supplemental metadata lookup; retry on background polls while nodes stay available.
+          if (!controller.signal.aborted) {
+            workspacesFailedRef.current = true;
+            setWorkspacesFailed(true);
+          }
         }
       } catch (failure) {
         if (controller.signal.aborted) return;
@@ -249,7 +263,7 @@ export function usePersonalWorkerCatalogController({
 
   const pollCapacity =
     effectiveEnabled &&
-    workspaces.length > 0 &&
+    (workspaces.length > 0 || workspacesFailed) &&
     nodes.some((node) =>
       [node.maxSessions, node.maxTurns].some(
         (limit) => Number.isSafeInteger(limit) && (limit ?? 0) > 0,

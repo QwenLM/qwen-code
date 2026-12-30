@@ -175,6 +175,69 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
     expect(latest.error).toBeTruthy();
   });
 
+  it('retries a failed initial workspaces lookup during capacity polling until it recovers', async () => {
+    vi.useFakeTimers();
+    const ws = makePersonalWorkspace();
+    let workspacesOk = false;
+    let nodeActive = 4;
+    let workspacesCalls = 0;
+    const request = vi.fn<WorkerGatewayRequester>(async (path) => {
+      if (path.includes('/nodes')) {
+        return jsonResponse({
+          nodes: [
+            makeWorkerNode({ activeSessions: nodeActive, maxSessions: 8 }),
+          ],
+        });
+      }
+      workspacesCalls += 1;
+      return workspacesOk
+        ? jsonResponse({ workspaces: [ws] })
+        : jsonResponse({ error: 'Restarting' }, 503);
+    });
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider enabled request={request}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(latest.supported).toBe(true);
+    expect(
+      latest.getWorkspaceMeta(ws.workspaceId)?.nodeDisplayName,
+    ).toBeUndefined();
+    expect(workspacesCalls).toBe(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await flushMicrotasks();
+    });
+    expect(workspacesCalls).toBe(2);
+    expect(
+      latest.getWorkspaceMeta(ws.workspaceId)?.nodeDisplayName,
+    ).toBeUndefined();
+
+    workspacesOk = true;
+    nodeActive = 8;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await flushMicrotasks();
+    });
+    expect(workspacesCalls).toBe(3);
+    expect(latest.getWorkspaceMeta(ws.workspaceId)?.nodeDisplayName).toBe(
+      'MacBook Pro',
+    );
+    expect(
+      latest.getWorkspaceMeta(ws.workspaceId)?.capacity?.activeSessions,
+    ).toBe(8);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+      await flushMicrotasks();
+    });
+    expect(workspacesCalls).toBe(3);
+  });
+
   it('makes zero requests when disabled and still falls back on 16-hex pw_ IDs', async () => {
     const request = vi.fn<WorkerGatewayRequester>();
     await act(async () => {

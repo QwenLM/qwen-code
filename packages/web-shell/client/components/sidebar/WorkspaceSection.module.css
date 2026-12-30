@@ -55,6 +55,7 @@
 .headerRow:has([data-worker-status]) {
   flex-wrap: wrap;
   justify-content: flex-end;
+  container-type: inline-size;
 }
 
 /* Non-mixed row actions are normally absolute overlays; keep them in flow so flex-wrap reserves space. */
@@ -64,16 +65,12 @@
   transform: none;
 }
 
-.header:has([data-worker-status]) {
-  flex-basis: 0;
-}
-
 .headerContent:has([data-worker-status]) {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 
 .headerContent:has([data-worker-status]) > .name {
-  flex-shrink: 4;
+  min-width: 3rem;
 }
 
 .chevron {

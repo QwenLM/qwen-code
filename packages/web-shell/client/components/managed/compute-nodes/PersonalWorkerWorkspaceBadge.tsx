@@ -230,12 +230,40 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
       )}${capacityLabel ? `, ${capacityLabel}` : ''}`
     : copy.ariaLocalWorkspace(workspaceLabel);
 
+  const InlineStatusIcon =
+    badgeParts?.status && badgeParts.status.state !== 'BUSY'
+      ? WORKER_STATUS_ICONS[badgeParts.status.state]
+      : undefined;
   const badgeContent = (
     <>
-      <span className="min-w-0 truncate">
+      <span
+        className={cn(
+          'min-w-0 truncate',
+          badgeParts?.status && badgeStyles.inlineStatusHost,
+        )}
+      >
         {badgeParts?.host ?? copy.localBadge}
       </span>
-      {badgeParts?.status && <WorkerBadgeStatus status={badgeParts.status} />}
+      {badgeParts?.status?.state === 'BUSY' ? (
+        <span className={badgeStyles.inlineStatusText}>
+          {badgeParts.status.suffix}
+        </span>
+      ) : InlineStatusIcon && badgeParts?.status ? (
+        <>
+          <InlineStatusIcon
+            className={badgeStyles.inlineStatusIcon}
+            aria-hidden="true"
+          />
+          <span
+            className={cn(
+              badgeStyles.inlineStatusText,
+              badgeStyles.inlineStatusTextNonBusy,
+            )}
+          >
+            {badgeParts.status.suffix}
+          </span>
+        </>
+      ) : null}
     </>
   );
 
@@ -283,12 +311,7 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
             aria-hidden="true"
           />
         )}
-        <span
-          className={cn(
-            'min-w-0 truncate',
-            isBusy && badgeStyles.headerHostBusy,
-          )}
-        >
+        <span className={badgeStyles.headerHost}>
           {badgeParts?.host ?? copy.localBadge}
         </span>
         {badgeParts?.status?.state === 'BUSY' ? (
@@ -360,7 +383,8 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
       className={cn(
         sectionStyles.badge,
         'inline-flex min-w-0 max-w-[48%] shrink-0 items-center gap-1 truncate',
-        badgeParts?.status && 'max-w-full shrink',
+        badgeParts?.status &&
+          cn('max-w-full shrink', badgeStyles.inlineStatusBadge),
         isRemote &&
           'border border-[var(--agent-blue-500)]/35 bg-[var(--agent-blue-500)]/10 text-foreground',
         className,

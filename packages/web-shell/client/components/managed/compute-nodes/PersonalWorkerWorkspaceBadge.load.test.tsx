@@ -85,7 +85,7 @@ describe('PersonalWorkerWorkspaceBadge load', () => {
       (span) => span.textContent === ' (Busy)',
     );
     expect(statusSuffix).toBeDefined();
-    expect(statusSuffix?.className).toContain('shrink-0');
+    expect(statusSuffix?.className).toContain('inlineStatusText');
   });
 
   it('announces occupancy to assistive technology on the header badge', () => {
