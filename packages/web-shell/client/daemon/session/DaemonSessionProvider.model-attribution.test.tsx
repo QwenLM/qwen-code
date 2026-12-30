@@ -377,4 +377,85 @@ describe('DaemonSessionProvider composer model attribution', () => {
     expect(connection?.currentModel).toBe('qwen4-max');
     expect(connection?.currentModelSessionId).toBe('session-b');
   });
+
+  it.each([401, 403])(
+    'clears the composer model attribution when the SSE stream fails with %d',
+    async (status) => {
+      const streamFailure = createDeferred<void>();
+      sdkMocks.sessions.push(
+        makeMockSession({
+          sessionId: 'session-a',
+          context: vi.fn(async () => ({
+            v: 1 as const,
+            sessionId: 'session-a',
+            workspaceCwd: '/mock-workspace',
+            state: { models: { currentModelId: 'qwen4-max' } },
+          })),
+          events: async function* authFailureEvents() {
+            await streamFailure.promise;
+            yield* [];
+            throw Object.assign(new Error('Unauthorized'), { status });
+          },
+        }),
+      );
+      await renderWithProvider(<Harness />, {
+        autoConnect: true,
+        autoReconnect: true,
+      });
+      await act(async () => {
+        await flushPromises();
+      });
+      expect(connection?.sessionId).toBe('session-a');
+      expect(connection?.currentModelSessionId).toBe('session-a');
+
+      await act(async () => {
+        streamFailure.resolve();
+        await wait(20);
+        await flushPromises();
+      });
+
+      expect(connection?.status).toBe('error');
+      expect(connection?.sessionId).toBeUndefined();
+      expect(connection?.currentModelSessionId).toBeUndefined();
+    },
+  );
+
+  it('clears the composer model attribution when the SSE stream fails terminally', async () => {
+    const streamFailure = createDeferred<void>();
+    sdkMocks.sessions.push(
+      makeMockSession({
+        sessionId: 'session-a',
+        context: vi.fn(async () => ({
+          v: 1 as const,
+          sessionId: 'session-a',
+          workspaceCwd: '/mock-workspace',
+          state: { models: { currentModelId: 'qwen4-max' } },
+        })),
+        events: async function* terminalErrorEvents() {
+          await streamFailure.promise;
+          yield* [];
+          throw Object.assign(new Error('session gone'), { status: 410 });
+        },
+      }),
+    );
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      autoReconnect: false,
+    });
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(connection?.sessionId).toBe('session-a');
+    expect(connection?.currentModelSessionId).toBe('session-a');
+
+    await act(async () => {
+      streamFailure.resolve();
+      await wait(20);
+      await flushPromises();
+    });
+
+    expect(connection?.status).toBe('disconnected');
+    expect(connection?.sessionId).toBeUndefined();
+    expect(connection?.currentModelSessionId).toBeUndefined();
+  });
 });
