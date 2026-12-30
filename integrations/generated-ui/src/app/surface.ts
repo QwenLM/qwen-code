@@ -241,6 +241,7 @@ export class ViewSurface {
           focus: focusedTab && { kind: 'restore', ...focusedTab },
           onUnavailable: this.rememberUnavailableTabBar,
         });
+        this.trackPendingTabAnimations(doc.body);
       }
     };
     let scrollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -649,16 +650,19 @@ export class ViewSurface {
       if (!retryBars || typeof this.tabBarRetries.get(bar) !== 'object')
         this.tabBarRetries.delete(bar);
     }
+    if (laidOut) this.trackPendingTabAnimations(body);
+  }
+
+  private trackPendingTabAnimations(body: HTMLElement): void {
     const pendingBars = Array.from(body.querySelectorAll(PLAIN_TAB_BAR)).filter(
       (bar) => this.tabBarRetries.get(bar) === 'pending',
     );
-    if (laidOut && pendingBars.length) {
-      // A delayed animation can be canceled without sending animationstart.
-      const animating = animatingTabElements(body.ownerDocument);
-      for (const bar of pendingBars) {
-        if (animating.some((element) => affectsTabBar(element, bar)))
-          this.tabBarRetries.set(bar, 'waiting');
-      }
+    if (!pendingBars.length) return;
+    // A delayed animation can be canceled without sending animationstart.
+    const animating = animatingTabElements(body.ownerDocument);
+    for (const bar of pendingBars) {
+      if (animating.some((element) => affectsTabBar(element, bar)))
+        this.tabBarRetries.set(bar, 'waiting');
     }
   }
 

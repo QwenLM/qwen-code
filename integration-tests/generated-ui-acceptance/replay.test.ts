@@ -897,6 +897,7 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
         #partial-bar > button:last-child { opacity: 1; transition: opacity 150ms 3s }
         #partial-bar:hover > button:last-child { transition: none }
         #keyframe-bar > button:last-child, #role-bar[role=tablist] > button:last-child { animation: label-fade 180ms 160ms both }
+        #role-bar[role=tablist] > button:last-child:not([id]) { animation-delay: 2s }
         #delayed-bar > button:last-child { animation: label-fade 180ms 5s both }
         #delayed-bar:hover > button:last-child { animation: none }
         @keyframes label-fade { from { opacity: 0 } }
@@ -980,8 +981,9 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
       });
       for (const type of ['animationstart', 'animationcancel'] as const) {
         doc.addEventListener(type, (event) => {
-          if ((event.target as Element).parentElement?.id === 'delayed-bar')
-            note.setAttribute(`data-${type}`, '');
+          const id = (event.target as Element).parentElement?.id;
+          if (id === 'delayed-bar' || id === 'role-bar')
+            note.setAttribute(`data-${id}-${type}`, '');
         });
       }
     });
@@ -1015,9 +1017,11 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     const delayed = view.locator('#delayed-bar');
     await delayed.locator('button:first-child').hover();
     await view
-      .locator('#note[data-animationcancel]')
+      .locator('#note[data-delayed-bar-animationcancel]')
       .waitFor({ timeout: 4000 });
-    expect(await view.locator('#note[data-animationstart]').count()).toBe(0);
+    expect(
+      await view.locator('#note[data-delayed-bar-animationstart]').count(),
+    ).toBe(0);
     await delayed.getByRole('tab', { name: 'Paths' }).click({ timeout: 4000 });
     expect(await view.locator('section:visible').allTextContents()).toEqual([
       'Paths',
@@ -1026,13 +1030,21 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     await view
       .getByRole('button', { name: 'Refresh role-styled topic' })
       .click();
+    const fadingTab = view
+      .locator('#role-bar')
+      .getByRole('tab', { name: 'Timeouts', selected: true });
+    await fadingTab.waitFor({ timeout: 4000 });
+    expect(
+      await fadingTab.evaluate((tab) => getComputedStyle(tab).opacity),
+    ).toBe('0');
+    await fadingTab.press('End');
     await view
       .locator('#note[data-role-bar-finished]')
       .waitFor({ timeout: 4000 });
-    await view
-      .locator('#role-bar')
-      .getByRole('tab', { name: 'Timeouts', selected: true })
-      .waitFor({ timeout: 4000 });
+    expect(
+      await view.locator('#note[data-role-bar-animationcancel]').count(),
+    ).toBe(0);
+    await fadingTab.waitFor({ timeout: 4000 });
     expect(await view.locator('section:visible').allTextContents()).toEqual([
       'Timeouts',
     ]);
@@ -1223,6 +1235,56 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     await view.getByRole('tab', { name: 'Timeouts' }).click({ timeout: 4000 });
     expect(await visible()).toEqual(['Timeouts']);
   }, 30_000);
+
+  it.each(['before', 'after'])(
+    'restores the only enabled tab when its fade is canceled %s the start',
+    async (phase) => {
+      const { page, view } = await openDiagram(
+        `#bar { border: 2px solid transparent; transition: border-top-color 110ms }
+         body:has(#filter:focus) #bar { border-top-color: #a30 }
+         body:has(#filter:focus) #bar > button:first-child { animation: edit-fade 850ms 1200ms both }
+         body:has(#filter:focus) #bar:hover > button:first-child { animation: none }
+         @keyframes edit-fade { from { opacity: 0 } }`,
+        760,
+        ['Paths', 'Timeouts'],
+        '<label>Filter <input id="filter"></label>',
+      );
+      await page.locator('iframe').evaluate((frame) => {
+        const doc = (frame as HTMLIFrameElement).contentDocument!;
+        const bar = doc.getElementById('bar')!;
+        (bar.lastElementChild as HTMLButtonElement).disabled = true;
+        doc
+          .getElementById('paths')!
+          .append(doc.getElementById('filter')!.parentElement!);
+        for (const type of [
+          'transitionend',
+          'animationstart',
+          'animationcancel',
+        ] as const) {
+          bar.addEventListener(type, () =>
+            bar.setAttribute(`data-${type}`, ''),
+          );
+        }
+      });
+      const bar = view.locator('#bar');
+      await bar.getByRole('tab', { name: 'Paths', selected: true }).waitFor();
+      await view.getByRole('textbox', { name: 'Filter' }).focus();
+      const event = phase === 'before' ? 'transitionend' : 'animationstart';
+      await view
+        .locator(`#bar:not([role=tablist])[data-${event}]`)
+        .waitFor({ timeout: 4000 });
+      await bar.getByRole('button', { name: 'Paths' }).hover();
+      await view
+        .locator('#bar[role=tablist][data-animationcancel]')
+        .waitFor({ timeout: 4000 });
+      expect((await bar.getAttribute('data-animationstart')) !== null).toBe(
+        phase === 'after',
+      );
+      expect(await view.locator('#timeouts').isVisible()).toBe(false);
+      expect(await view.locator('#filter:focus').count()).toBe(1);
+    },
+    30_000,
+  );
 
   it('stops retrying when a tab role starts another transition', async () => {
     const { page, view } = await openDiagram(

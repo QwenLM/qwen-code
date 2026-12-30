@@ -287,7 +287,8 @@ function canUseTabBar(selected: HTMLButtonElement) {
     }
     if (!button.contains(doc.elementFromPoint(x, y))) return false;
   }
-  return hasVisibleTab;
+  if (hasVisibleTab) return true;
+  return focusedElementInTabPanel(list) ? 'unavailable' : false;
 }
 
 const originals = new WeakMap<Element, Map<string, string | null>>();
@@ -458,7 +459,7 @@ function showTabs(
     laidOut &&
     preferredButton &&
     !preferredButton.matches(':disabled') &&
-    !isAvailableTab(preferredButton, true) &&
+    !isNavigableTab(preferredButton, true) &&
     activeAnimations(preferredButton).some(animatesOpacity)
   ) {
     // A fade tied to the tab roles can disappear when the bar expands.
