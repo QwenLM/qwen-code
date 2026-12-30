@@ -102,6 +102,7 @@ import {
   type ArtifactEditOptions,
 } from './artifact-composer';
 import { ArtifactPanelHeaderLeading } from './ArtifactPanelHeaderLeading';
+import { ArtifactDetailTab } from './ArtifactDetailTab';
 import {
   ArtifactSourceProvider,
   useArtifactLinkedSource,
@@ -1900,6 +1901,9 @@ export function ArtifactPanel({
                 previewContent={activeTab.previewContent}
                 loading={loading}
                 error={error}
+                renderArtifact={(artifact, props) => (
+                  <ArtifactDetail artifact={artifact} {...props} />
+                )}
               />
             </ArtifactSourceProvider>
           ) : activeTab.kind === 'subagent' ? (
@@ -2199,44 +2203,6 @@ function TabScheduledTaskIcon() {
       />
     </svg>
   );
-}
-
-function ArtifactDetailTab({
-  artifacts,
-  artifactId,
-  sourceSessionId,
-  workspaceActions,
-  previewContent,
-  loading,
-  error,
-}: {
-  artifacts: readonly DaemonSessionArtifact[];
-  artifactId: string;
-  sourceSessionId?: string;
-  workspaceActions?: ArtifactWorkspaceActions;
-  previewContent?: string;
-  loading?: boolean;
-  error?: string | null;
-}) {
-  const { t } = useI18n();
-  const artifact = artifacts.find((item) => item.id === artifactId);
-  if (artifact) {
-    return (
-      <ArtifactDetail
-        artifact={artifact}
-        sourceSessionId={sourceSessionId}
-        workspaceActions={workspaceActions}
-        previewContent={previewContent}
-      />
-    );
-  }
-  if (loading) {
-    return <div className={styles.empty}>{t('artifact.loading')}</div>;
-  }
-  if (error) {
-    return <div className={styles.empty}>{error}</div>;
-  }
-  return <div className={styles.empty}>{t('artifact.notFound')}</div>;
 }
 
 function matchesScheduledTaskScope(
