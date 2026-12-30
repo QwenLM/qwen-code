@@ -115,7 +115,7 @@ function findFilesBySuffix(dir: string, suffix: string): string[] {
 }
 
 describe('qwen serve missing-session load and archive-generation cleanup', () => {
-  it.each(['native', 'migrated'])(
+  it.each(['native', 'migrated', 'forked'])(
     'reads and archives a %s Harness conversation after its checkout disappears',
     async (format) => {
       const sandbox = await newSandbox();
@@ -129,12 +129,25 @@ describe('qwen serve missing-session load and archive-generation cleanup', () =>
         format === 'migrated'
           ? await sandbox.seedLegacySession('text')
           : undefined;
+      let sourceId: string | undefined;
+      if (format === 'forked') {
+        const source = await runQwen({
+          sandbox,
+          args: ['-p', 'source prompt', '--output-format', 'json'],
+          model: [reply('source reply')],
+        });
+        expect(source.exitCode).toBe(0);
+        sourceId = (JSON.parse(source.stdout) as { session_id: string })
+          .session_id;
+        expect(sourceId).toBeTruthy();
+      }
       const note = path.join(cwd, 'note.txt');
       writeFileSync(note, 'history tool output');
       const recorded = await runQwen({
         sandbox,
         args: [
           ...(legacyId ? ['--resume', legacyId] : []),
+          ...(sourceId ? ['--resume', sourceId, '--fork-session'] : []),
           '-p',
           'history prompt',
           '--output-format',
@@ -151,12 +164,15 @@ describe('qwen serve missing-session load and archive-generation cleanup', () =>
       };
       expect(id).toBeTruthy();
       if (legacyId) expect(id).toBe(legacyId);
+      if (sourceId) expect(id).not.toBe(sourceId);
       const files = findFilesBySuffix(
         path.join(sandbox.home, '.qwen', 'projects'),
         id + '.jsonl',
       ).sort();
       expect(files).toHaveLength(legacyId ? 2 : 1);
       const before = files.map((file) => readFileSync(file));
+      if (sourceId)
+        expect(before[0].toString()).toContain('"type":"relocated"');
       const initial = await startServe(primary);
       const added = await until('workspace registration', async () => {
         const response = await request(initial.url + '/workspaces', 'POST', {
@@ -167,6 +183,22 @@ describe('qwen serve missing-session load and archive-generation cleanup', () =>
       });
       expect(added.status).toBe(201);
       const workspace = ((await added.json()) as { id: string }).id;
+      if (format === 'native') {
+        const library = await request(
+          initial.url +
+            '/workspaces/' +
+            workspace +
+            '/session/' +
+            id +
+            '/artifact-library',
+          'GET',
+        );
+        expect(library.status).toBe(200);
+        expect(await library.json()).toMatchObject({
+          sessionId: id,
+          artifacts: [],
+        });
+      }
       initial.child.kill('SIGTERM');
       await until('Serve shutdown', () =>
         initial.child.exitCode !== null || initial.child.signalCode !== null
@@ -181,7 +213,12 @@ describe('qwen serve missing-session load and archive-generation cleanup', () =>
         return response.status === 503 ? undefined : response;
       });
       expect(await listed.json()).toMatchObject({
-        sessions: [{ sessionId: id }],
+        sessions: sourceId
+          ? expect.arrayContaining([
+              expect.objectContaining({ sessionId: id }),
+              expect.objectContaining({ sessionId: sourceId }),
+            ])
+          : [{ sessionId: id }],
       });
       const replay = () =>
         request(base + '/session/' + id + '/transcript', 'GET');
@@ -210,7 +247,20 @@ describe('qwen serve missing-session load and archive-generation cleanup', () =>
         errors: [],
       });
       expect(await (await replay()).text()).toContain('history reply');
-      expect(files.map((file) => readFileSync(file))).toEqual(before);
+      if (sourceId) {
+        // The fork shares its first prompt with the still-active source.
+        const restored = readFileSync(files[0]);
+        expect(restored.subarray(0, before[0].length)).toEqual(before[0]);
+        expect(JSON.parse(restored.toString('utf8', before[0].length))).toEqual(
+          {
+            type: 'ai-title',
+            sessionId: id,
+            aiTitle: 'source prompt(1)',
+          },
+        );
+      } else {
+        expect(files.map((file) => readFileSync(file))).toEqual(before);
+      }
       expect(existsSync(cwd)).toBe(false);
     },
   );

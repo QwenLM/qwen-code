@@ -3,6 +3,9 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { getHarnessSessionFilePath } from '@qwen-code/qwen-code-core/services/harness-transcript-io.js';
 import {
   SessionArtifactStore,
   type SessionArtifactMutationResult,
@@ -204,9 +207,7 @@ export async function readPersistedWorkspaceArtifactLibrary(
   if (!location) throw new SessionNotFoundError(sessionId);
   if (location === 'conflict') throw new SessionConflictError(sessionId);
   const snapshot = await service.readSessionArtifactSnapshot(sessionId);
-  if (!snapshot) {
-    // Native Harness transcripts do not carry legacy artifact snapshots.
-    if ('bridge' in runtime) throw new SessionNotFoundError(sessionId);
+  if (!snapshot && !('bridge' in runtime)) {
     const selected = await runtime.assertCurrent(sessionId);
     if (
       selected?.root !== runtime.harness ||
@@ -220,6 +221,25 @@ export async function readPersistedWorkspaceArtifactLibrary(
       ? await service.getSessionListItem(sessionId, location)
       : await service.getSessionListItem(sessionId, location, false);
   if (!metadata) throw new SessionNotFoundError(sessionId);
+  if (!snapshot) {
+    // Only a Harness-only transcript can omit the legacy artifact snapshot.
+    const native = getHarnessSessionFilePath(
+      runtime.sessionRuntimeBaseDir,
+      runtime.workspaceCwd,
+      sessionId,
+      location,
+    );
+    const legacy = path.join(
+      service.getChatsDirForArchiveState(location),
+      sessionId + '.jsonl',
+    );
+    if (
+      metadata.sessionId !== sessionId ||
+      metadata.filePath !== native ||
+      fs.lstatSync(legacy, { throwIfNoEntry: false })
+    )
+      throw new SessionNotFoundError(sessionId);
+  }
   const store = new SessionArtifactStore({
     sessionId,
     workspaceCwd: runtime.workspaceCwd,

@@ -28,10 +28,12 @@ function ownerDomain(): string {
 
 export function holdCliHistoryOwner(root: string, cwd: string): void {
   try {
-    const keys = new Set([
-      sanitizeLegacyCwd(cwd),
-      sanitizeLegacyCwd(fs.realpathSync.native(cwd)),
-    ]);
+    const keys = new Set([sanitizeLegacyCwd(path.resolve(cwd))]);
+    try {
+      keys.add(sanitizeLegacyCwd(fs.realpathSync.native(cwd)));
+    } catch {
+      // A disappearing checkout still needs the plain workspace claim.
+    }
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     const dir = fs.realpathSync.native(root);
     const suffix = '.owner-' + ownerDomain() + '-' + process.pid + '-';

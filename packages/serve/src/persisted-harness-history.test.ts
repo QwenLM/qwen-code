@@ -29,7 +29,12 @@ import {
 
 setupHistoryTests();
 
-function harness(id: string, archived = false, owner = cwd) {
+function harness(
+  id: string,
+  archived = false,
+  owner = cwd,
+  stopReason = 'end_turn',
+) {
   const dir = getHarnessProjectDir(root, cwd);
   const file = path.join(dir, archived ? 'archive' : '', id + '.jsonl');
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -69,7 +74,7 @@ function harness(id: string, archived = false, owner = cwd) {
       message: {
         role: 'assistant',
         type: 'message',
-        stop_reason: 'end_turn',
+        stop_reason: stopReason,
         content: [{ type: 'text', text: 'Harness reply' }],
       },
     },
@@ -167,6 +172,183 @@ it('archives and restores the same Harness bytes across restarts and refuses a c
   expect(fs.readFileSync(file)).toEqual(bytes);
   await get('/session/' + first + '/transcript').expect(200);
   expect(fs.existsSync(cwd)).toBe(false);
+});
+
+function append(file: string, ...entries: Array<Record<string, unknown>>) {
+  for (const entry of entries)
+    fs.appendFileSync(
+      file,
+      JSON.stringify({ sessionId: first, ...entry }) + '\n',
+    );
+}
+
+it.each(['finished', 'pending', 'missing', 'rewound', 'tool'] as const)(
+  'checks a %s retained leaf across compaction',
+  async (kind) => {
+    const file = harness(first);
+    const reply = fs
+      .readFileSync(file, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { type: string; uuid: string })
+      .find((entry) => entry.type === 'assistant')!.uuid;
+    const tail =
+      kind === 'finished' || kind === 'rewound' ? reply : randomUUID();
+    if (kind === 'pending')
+      append(file, {
+        type: 'user',
+        uuid: tail,
+        parentUuid: reply,
+        cwd,
+        message: { role: 'user', content: 'waiting' },
+      });
+    if (kind === 'tool')
+      append(file, {
+        type: 'assistant',
+        uuid: tail,
+        parentUuid: reply,
+        message: {
+          role: 'assistant',
+          stop_reason: 'tool_use',
+          content: [{ type: 'tool_use', id: 'call' }],
+        },
+      });
+    const boundary = randomUUID();
+    const summary = randomUUID();
+    append(
+      file,
+      {
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: boundary,
+        parentUuid: null,
+        logicalParentUuid: tail,
+        content: 'Compacted',
+        compactMetadata: { preservedSegment: { tailUuid: tail } },
+      },
+      {
+        type: 'user',
+        uuid: summary,
+        parentUuid: boundary,
+        isCompactSummary: true,
+        message: { role: 'user', content: 'Summary' },
+      },
+      { type: 'active-leaf', leafUuid: summary, explicit: false },
+      {
+        type: 'active-leaf',
+        leafUuid: tail,
+        explicit: false,
+        rewound: kind === 'rewound',
+      },
+    );
+    if (kind === 'tool') {
+      expect((await move(first)).body.errors).toHaveLength(1);
+      const result = randomUUID();
+      append(
+        file,
+        {
+          type: 'user',
+          uuid: result,
+          parentUuid: tail,
+          message: {
+            role: 'user',
+            content: [{ type: 'tool_result', tool_use_id: 'call' }],
+          },
+        },
+        {
+          type: 'assistant',
+          uuid: randomUUID(),
+          parentUuid: result,
+          message: {
+            role: 'assistant',
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: 'Done' }],
+          },
+        },
+      );
+    }
+    const before = fs.readFileSync(file);
+    if (kind === 'finished' || kind === 'tool') {
+      expect((await move(first)).body.archived).toEqual([first]);
+      expect((await move(first, 'unarchive')).body.unarchived).toEqual([first]);
+    } else {
+      expect((await move(first)).body.errors).toHaveLength(1);
+    }
+    expect(fs.readFileSync(file)).toEqual(before);
+  },
+);
+
+it.each(['fork', 'worktree visit', 'max_tokens', 'refusal'])(
+  'archives a finished %s session',
+  async (kind) => {
+    const file = harness(
+      first,
+      false,
+      cwd,
+      kind === 'max_tokens' || kind === 'refusal' ? kind : 'end_turn',
+    );
+    if (kind === 'fork')
+      append(
+        file,
+        { type: 'relocated', relocatedCwd: cwd },
+        { type: 'worktree-state', worktreeSession: null },
+      );
+    if (kind === 'worktree visit') {
+      const tree = path.join(cwd, '.qwen', 'worktrees', 'visit');
+      append(
+        file,
+        {
+          type: 'worktree-state',
+          worktreeSession: {
+            originalCwd: cwd,
+            worktreePath: tree,
+            sessionId: first,
+            worktreeName: 'visit',
+          },
+        },
+        {
+          type: 'system',
+          uuid: randomUUID(),
+          cwd: tree,
+          level: 'info',
+          content: 'Visited',
+        },
+      );
+      expect((await move(first)).body.errors).toHaveLength(1);
+      append(file, { type: 'worktree-state', worktreeSession: null });
+    }
+    expect((await move(first)).body.archived).toEqual([first]);
+    expect((await move(first, 'unarchive')).body.unarchived).toEqual([first]);
+  },
+);
+
+it('shows a matching worktree pair once and leaves it read-only', async () => {
+  const tree = path.join(cwd, '.qwen', 'worktrees', 'one');
+  write(first, false, tree);
+  harness(first, false, tree);
+  await get('/session/' + first + '/transcript').expect(200);
+  expect((await get('/sessions').expect(200)).body.sessions).toMatchObject([
+    { sessionId: first },
+  ]);
+  expect(
+    (await get('/sessions/search?q=needle').expect(200)).body.results,
+  ).toHaveLength(1);
+  expect((await move(first)).body.errors).toHaveLength(1);
+});
+
+it('rejects paired histories from different worktrees or a mix of checkout and worktree', async () => {
+  const tree = path.join(cwd, '.qwen', 'worktrees', 'one');
+  write(first, false, tree);
+  harness(first, false, path.join(cwd, '.qwen', 'worktrees', 'two'));
+  write(second);
+  harness(second, false, tree);
+  write(third, false, tree);
+  harness(third);
+  for (const id of [first, second, third]) {
+    await get('/session/' + id + '/transcript').expect(404);
+    expect((await move(id)).body.errors).toHaveLength(1);
+  }
+  expect((await get('/sessions').expect(200)).body.sessions).toEqual([]);
 });
 
 it('keeps the original session intact when restoring a duplicate Harness title', async () => {
@@ -517,6 +699,18 @@ it.each([
   ],
   ['rewind', { type: 'active-leaf', leafUuid: null, rewound: true }],
   ['worktree', { type: 'worktree-state' }],
+  ['foreign relocation', { type: 'relocated', relocatedCwd: '/elsewhere' }],
+  [
+    'unsettled tool',
+    {
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        stop_reason: 'tool_use',
+        content: [{ type: 'text', text: 'calling' }],
+      },
+    },
+  ],
   ['unknown record', { type: 'unknown' }],
 ] as const)('keeps a transcript with %s read-only', async (_, entry) => {
   const file = harness(first);

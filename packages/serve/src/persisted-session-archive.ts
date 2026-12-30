@@ -7,7 +7,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isHarnessEntryObject } from '@qwen-code/acp-protocol/transcript/index.js';
+import {
+  isHarnessEntryObject,
+  resolveActiveHarnessChain,
+} from '@qwen-code/acp-protocol/transcript/index.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   getCronFilePath,
   parseCronTasks,
@@ -68,43 +72,99 @@ class HistoryWriteError extends Error {}
 async function completedHarnessReply(file: string, id: string, cwd: string) {
   const handle = await openNoFollow(file, { nonBlocking: true });
   try {
+    // Keep only branch links and completion evidence, never message bodies.
+    const entries: Array<Record<string, unknown>> = [];
     let leaf: string | undefined;
-    let completed = false;
-    const pending = new Set<string>();
+    let worktree: string | undefined;
+    let pending = new Set<string>();
+    let retained: { uuid: string; pending: Set<string> } | undefined;
     for await (const line of handle.readLines()) {
       if (!line.trim()) continue;
       const entry = JSON.parse(line) as Record<string, unknown>;
       if (
         !isHarnessEntryObject(entry) ||
         (entry['sessionId'] !== undefined && entry['sessionId'] !== id) ||
-        (entry['cwd'] !== undefined && entry['cwd'] !== cwd) ||
-        entry['type'] === 'worktree-state' ||
-        entry['type'] === 'relocated' ||
+        (entry['cwd'] !== undefined &&
+          entry['cwd'] !== cwd &&
+          entry['cwd'] !== worktree) ||
         entry['isSidechain'] === true
       )
         return false;
       const type = entry['type'];
+      if (type === 'relocated' && entry['relocatedCwd'] !== cwd) return false;
+      if (type === 'worktree-state') {
+        const state = entry['worktreeSession'] as Record<
+          string,
+          unknown
+        > | null;
+        if (state === null) {
+          worktree = undefined;
+          continue;
+        }
+        const root = state?.['worktreePath'];
+        const target = state?.['worktreeCwd'] ?? root;
+        if (
+          state?.['originalCwd'] !== cwd ||
+          state['sessionId'] !== id ||
+          typeof root !== 'string' ||
+          !path.isAbsolute(root) ||
+          typeof target !== 'string' ||
+          !path.isAbsolute(target) ||
+          !isWithinRoot(target, root)
+        )
+          return false;
+        worktree = target;
+      }
+      if (type === 'active-leaf') {
+        const target = entry['leafUuid'];
+        if (entry['rewound'] || typeof target !== 'string' || !target)
+          return false;
+        if (target !== leaf) {
+          if (
+            !retained ||
+            retained.uuid !== target ||
+            entry['explicit'] ||
+            pending.size
+          )
+            return false;
+          pending = retained.pending;
+          retained = undefined;
+          leaf = target;
+        }
+        entries.push({ type, leafUuid: target });
+        continue;
+      }
       if (
-        type === 'active-leaf' &&
-        (!leaf || entry['leafUuid'] !== leaf || entry['rewound'])
+        type !== 'user' &&
+        type !== 'assistant' &&
+        type !== 'system' &&
+        type !== 'attachment'
       )
-        return false;
-      if (type === 'system' && entry['subtype'] === 'compact_boundary')
-        completed = false;
-      if (
-        (type === 'system' || type === 'attachment') &&
-        typeof entry['uuid'] === 'string'
-      )
-        leaf = entry['uuid'];
+        continue;
+      const uuid = entry['uuid'];
+      if (typeof uuid !== 'string' || !uuid) return false;
+      const subtype = entry['subtype'];
+      if (type === 'system' && subtype === 'compact_boundary') {
+        const metadata = entry['compactMetadata'] as
+          | { preservedSegment?: { tailUuid?: string } }
+          | undefined;
+        const tail = metadata?.preservedSegment?.tailUuid ?? leaf;
+        retained = tail ? { uuid: tail, pending } : undefined;
+        pending = new Set();
+      }
+      leaf = uuid;
+      const node: Record<string, unknown> = {
+        type,
+        uuid,
+        subtype,
+        parentUuid: entry['parentUuid'],
+        logicalParentUuid: entry['logicalParentUuid'],
+      };
+      entries.push(node);
       if (type !== 'user' && type !== 'assistant') continue;
-      if (
-        entry['sessionId'] !== id ||
-        typeof entry['uuid'] !== 'string' ||
-        !entry['uuid']
-      )
-        return false;
-      leaf = entry['uuid'];
-      completed = false;
+      if (entry['sessionId'] !== id) return false;
+      if (!entry['isCompactSummary'] && !entry['isCompactionPrefix'])
+        retained = undefined;
       const message = entry['message'] as {
         role?: string;
         stop_reason?: string;
@@ -142,13 +202,22 @@ async function completedHarnessReply(file: string, id: string, cwd: string) {
         )
           text = true;
       }
-      completed =
+      node['completed'] =
         type === 'assistant' &&
-        message.stop_reason === 'end_turn' &&
+        (message.stop_reason === 'end_turn' ||
+          message.stop_reason === 'max_tokens' ||
+          message.stop_reason === 'refusal') &&
         text &&
         !pending.size;
     }
-    return completed;
+    if (worktree || pending.size) return false;
+    const last = resolveActiveHarnessChain(entries).findLast(
+      (item) =>
+        item['type'] === 'user' ||
+        item['type'] === 'assistant' ||
+        item['subtype'] === 'compact_boundary',
+    );
+    return last?.['completed'] === true;
   } finally {
     await handle.close();
   }

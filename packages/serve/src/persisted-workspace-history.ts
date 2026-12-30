@@ -106,6 +106,7 @@ export function sendHistoryAccessError(
 }
 
 function sameStorage(left: string, right: string): boolean {
+  // Harness truncates long bucket names and appends a short hash.
   return (
     sanitizeCwd(left) === sanitizeCwd(right) ||
     sanitizeHarnessPath(left) === sanitizeHarnessPath(right)
@@ -350,8 +351,9 @@ async function verifyHistorySessionWithIndex(
   const legacy = match.shadowed
     ? await verifyHistoryFile(history, id, state, history.chats)
     : undefined;
-  if (legacy?.worktree) throw new SessionNotFoundError(id);
   const selected = await verifyHistoryFile(history, id, state, match.root);
+  if (legacy && legacy.owner !== selected.owner)
+    throw new SessionNotFoundError(id);
   return {
     ...selected,
     legacyShadow: legacy,
@@ -392,8 +394,8 @@ async function verifyHistoryFile(
       : await readLegacyHead(file);
   if (head?.sessionId !== id || typeof head.cwd !== 'string' || !head.cwd)
     throw new SessionNotFoundError(id);
-  const worktree =
-    getProjectHash(head.cwd) !== getProjectHash(history.workspaceCwd);
+  const owner = getProjectHash(head.cwd);
+  const worktree = owner !== getProjectHash(history.workspaceCwd);
   if (worktree) {
     const trees = path.join(history.workspaceCwd, '.qwen', 'worktrees');
     const service = new SessionService(history.workspaceCwd, {
@@ -407,7 +409,7 @@ async function verifyHistoryFile(
       throw new SessionNotFoundError(id);
   }
   assertSessionArchiveReadIdentity(file, identity, true);
-  return { file, identity, worktree, root };
+  return { file, identity, worktree, root, owner };
 }
 
 export async function verifyHistorySession(

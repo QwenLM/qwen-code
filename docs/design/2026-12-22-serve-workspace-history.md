@@ -86,7 +86,8 @@ writer checks competing claims and colliding or nested daemon discovery entries
 in both the daemon discovery directory and `<runtimeBaseDir>/daemon`.
 It ignores and cleans up an abandoned claim only for a confirmed absent or
 zombie PID on the same host and, on Linux, the same boot and PID namespace. Unknown claims block
-maintenance regardless of age. The CLI and TUI entry points stay unchanged.
+maintenance regardless of age. CLI and TUI commands stay unchanged. The CLI
+publishes the same owner claim at session framework creation as described in H4.
 
 Also require a writer lease on the actual source with Core's local dead
 owner recovery and no takeover of a sealed lease. Use
@@ -96,7 +97,7 @@ lease. Stream the original JSONL once under the lease and require a completed
 assistant text reply with no pending tool call. Uncertain sessions stay
 read-only. Revalidate trust, registration, absence, owners, identity and
 sidecars before rename. Refuse conflicting copies even with conflict
-resolution requested. Managed sessions and worktree evidence block writes.
+resolution requested. Managed sessions and worktree-owned sessions block writes.
 An empty schedule or tasks owned exclusively by other sessions allow maintenance.
 Block a task or run tied to the target, unresolved ownership, malformed data
 and concurrent task updates. Move unambiguous legacy sidecars with uppercase
@@ -125,19 +126,23 @@ Core reads the transcript identity even when metadata precedes the first
 message. Require the stored session ID and workspace ownership before
 including the session in a result.
 
-For two copies with identical ID spelling and state, verify both and prefer
-Harness for replay. A foreign copy, ambiguous spelling or conflicting state
+For two copies with identical ID spelling and state, require the same
+verified owner and prefer Harness for replay. Matching worktree copies
+remain readable. A foreign copy, ambiguous spelling or conflicting state
 cannot authorize a read. Check the selected layout and file identities
 again before returning replay or details. Read archive generations beside
 the active file in that layout. A verified Harness-only session has no
-legacy artifact snapshot and returns an empty library.
+legacy artifact snapshot and returns an empty library even when the workspace
+is running and the session is unloaded. Track changes to both layouts in
+the artifact cache.
 
 ## H4 · Harness archive and restore
 
 Apply H2 to the actual Harness source. The Qwen CLI host publishes a claim
 for the startup workspace and Harness config home when creating a session
 framework, through process exit. The CLI writes the existing owner marker
-without loading Serve or legacy Core. Stop older writers without claims
+without loading Serve or legacy Core. Keep the plain path claim if resolving
+the physical path fails. Stop older writers without claims
 first. Keep legacy sidecars in the corresponding chats directory.
 
 For a verified same-state pair, keep one lease keyed by session ID on
@@ -155,11 +160,14 @@ rollback on a failed rename. A crash or failed rollback can still split
 the pair, which requires online maintenance. Verify with a resumed legacy
 fixture, concurrent writes, rename failures and repeated archive/restore.
 
-Stream the original entries under the lease. Require an assistant text
-reply ending in `end_turn`, no unresolved tool calls and consistent leaf
-markers. Refuse uncertain records, rewinds, sidechains and worktree or
-relocation evidence. Preserve Core's duplicate-title handling. Verify with
-a native CLI conversation including a tool call, a restart after the
+Stream the original entries under the lease. Follow the active branch
+across compaction, including a retained tail written before its summary.
+Require an assistant text reply ending in `end_turn`, `max_tokens` or
+`refusal` with no unresolved tool calls. Allow same-directory forks and
+completed worktree visits. Refuse uncertain records, rewinds, sidechains,
+open worktrees and relocation to a different workspace. Preserve Core's
+duplicate-title handling. Verify with native and forked CLI conversations
+including a tool call, a restart after the
 checkout disappears, archive, denied replay and restore. Without a title
 collision the restored bytes must match and the checkout must stay absent.
 
