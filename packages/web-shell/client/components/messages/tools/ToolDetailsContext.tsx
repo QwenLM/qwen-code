@@ -3,12 +3,55 @@ import {
   useContext,
   useEffect,
   useState,
+  type ComponentType,
   type ReactNode,
 } from 'react';
 import { isShellResultDisplay } from '../../../utils/shell-result-display';
 import type { ACPToolCall } from '../../../adapters/types';
 import { isActiveToolStatus } from '../toolFormatting';
 import { useI18n } from '../../../i18n';
+import { TrajectoryLink } from '../../../trajectory/TrajectoryLink';
+import styles from './ToolChrome.module.css';
+
+export interface ToolDetailsActionProps {
+  tool: ACPToolCall;
+  target: { callId: string; records?: readonly string[] };
+}
+
+export const ToolDetailsActionContext = createContext<
+  | {
+      owner: string;
+      Action: ComponentType<ToolDetailsActionProps>;
+    }
+  | undefined
+>(undefined);
+
+export function ToolRowActions({
+  tool,
+  sourceRecordIds,
+}: {
+  tool: ACPToolCall;
+  sourceRecordIds?: readonly string[];
+}) {
+  const scope = useContext(ToolDetailsActionContext);
+  const loader = useContext(ToolDetailsContext);
+  const target = {
+    callId: tool.toolCallId?.trim() || tool.callId,
+    records: tool.sourceRecordIds ?? sourceRecordIds,
+  };
+  return (
+    <>
+      <TrajectoryLink target={target} className={styles.trajectoryLink} />
+      {scope && !loader && (
+        <scope.Action
+          key={JSON.stringify([scope.owner, tool.callId, tool.toolName])}
+          tool={tool}
+          target={target}
+        />
+      )}
+    </>
+  );
+}
 
 export type ToolDetailsNote =
   | 'input_too_large'

@@ -122,7 +122,6 @@ import {
   type ToolHeaderKind,
   useWebShellCustomization,
 } from '../../customization';
-import { TrajectoryLink } from '../../trajectory/TrajectoryLink';
 import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './tools/ToolChrome.module.css';
 import {
@@ -141,7 +140,7 @@ import {
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import { ToolFilePreviewButton } from './ToolFilePreviewButton';
 import { ManagedToolResultSummary } from '../managed/ManagedToolResultSummary';
-import { ToolDetailsContext } from './tools/ToolDetailsContext';
+import { ToolDetailsContext, ToolRowActions } from './tools/ToolDetailsContext';
 import { acpDataResult } from './data-result';
 import { DataResultCard } from './DataResultCard';
 import { getAutofixPrToolView } from './autofix-pr-tool';
@@ -203,7 +202,7 @@ function openMonitorDetailsOnce(
 // ToolLine's lineDetail block below. Tools NOT in this set render the call's
 // own arguments and recorded output in their expanded card; the collapsed row
 // still shows the one-line summary from getToolResultSummary.
-function hasDetailView(tool: ACPToolCall): boolean {
+export function hasDetailView(tool: ACPToolCall): boolean {
   const name = tool.toolName.toLowerCase();
   return (
     isShellToolName(name) ||
@@ -607,7 +606,7 @@ function cancelledOutputText(rawOutput: unknown): string {
   return '';
 }
 
-function GenericToolDetails({
+export function GenericToolDetails({
   tool,
   pending,
   cancelled,
@@ -1509,6 +1508,9 @@ function areToolLinePropsEqual(
   const b = next.tool;
   return (
     a.callId === b.callId &&
+    a.toolCallId === b.toolCallId &&
+    a.sourceRecordIds === b.sourceRecordIds &&
+    prev.sourceRecordIds === next.sourceRecordIds &&
     a.generatedUiToolCallId === b.generatedUiToolCallId &&
     a.toolName === b.toolName &&
     a.status === b.status &&
@@ -2032,13 +2034,7 @@ export const ToolLine = memo(function ToolLine({
   return (
     <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
       {!hideHeader && summaryOnly && transcriptRenderMode === 'interactive' && (
-        <TrajectoryLink
-          target={{
-            callId: tool.toolCallId?.trim() || tool.callId,
-            records: tool.sourceRecordIds ?? sourceRecordIds,
-          }}
-          className={styles.trajectoryLink}
-        />
+        <ToolRowActions tool={tool} sourceRecordIds={sourceRecordIds} />
       )}
       {hideHeader && isRunningTool && elapsed && (
         <div className={styles.lineMain}>
@@ -2697,13 +2693,7 @@ export const ToolGroup = memo(function ToolGroup({
         className={`${styles.groupWrap}${compactShellHistory ? ` ${shellHistoryCompactContainerClass}` : ''}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
       >
         {singleTool && !compactToolLines && !documentMode && (
-          <TrajectoryLink
-            target={{
-              callId: singleTool.toolCallId?.trim() || singleTool.callId,
-              records: singleTool.sourceRecordIds ?? sourceRecordIds,
-            }}
-            className={styles.trajectoryLink}
-          />
+          <ToolRowActions tool={singleTool} sourceRecordIds={sourceRecordIds} />
         )}
         <button
           ref={setRevealTarget}

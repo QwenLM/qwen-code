@@ -273,6 +273,10 @@
   width: calc(100% - 22px);
 }
 
+.trajectoryLink + .trajectoryLink + .chatSummary {
+  width: calc(100% - 44px);
+}
+
 .groupWrap {
   min-width: 0;
   max-width: 100%;
