@@ -29106,6 +29106,17 @@ export function App({
             }}
             initialFocusRef={focusRefs.headingRef}
             onSettingsDirtyChange={onSettingsDirtyChange}
+            onOpenModelSettings={
+              standalone &&
+              !managedMode &&
+              projectFeaturesAvailable &&
+              modelManagementPolicy.allowAdd &&
+              hostSidebar?.footer !== false &&
+              (hostSidebar?.footer?.items?.includes('settings') ?? true) &&
+              isItemVisible('builtin:model-management', settingsPresentation)
+                ? handleOpenModelSettings
+                : undefined
+            }
           />
         );
       case 'sessions':

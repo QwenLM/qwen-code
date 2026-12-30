@@ -301,10 +301,12 @@ export function InboxScheduler({
   closeDetailRef,
   onSettingsDirty,
   onRefreshModels,
+  onOpenModelSettings,
   settingsResetToken,
 }: {
   onSettingsDirty?: (dirty: boolean) => void;
   onRefreshModels?: () => Promise<void>;
+  onOpenModelSettings?: () => void;
   settingsResetToken?: number;
   start?: Bucket | 'settings';
   decisions?: InboxDecisionSnapshot;
@@ -1613,6 +1615,7 @@ export function InboxScheduler({
                   onReveal={revealSettingsControl}
                   onSave={save}
                   onDirtyChange={setDirty}
+                  onOpenModelSettings={onOpenModelSettings}
                   onDiscard={() => setPendingDraftPolicy(undefined)}
                   onRefreshModels={() =>
                     void run(refreshModels, {
