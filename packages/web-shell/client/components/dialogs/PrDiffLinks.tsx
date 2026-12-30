@@ -285,7 +285,14 @@ function resolveLayer(
   )
     return null;
   const listed = listedPrs.filter((p) => bindingIdentity(p)?.repoSlug === slug);
-  if (listedComplete === true && !listed.some((p) => p.number === down.number))
+  const listedCompleteForSlug =
+    listedComplete === true && listedPrs.length > 0 && listed.length === 0
+      ? undefined
+      : listedComplete;
+  if (
+    listedCompleteForSlug === true &&
+    !listed.some((p) => p.number === down.number)
+  )
     return null;
   const downstream = listed.find((p) => p.number === down.number);
   if (
@@ -299,7 +306,7 @@ function resolveLayer(
   )
     return null;
   const upstream = listed.find((p) => p.number === up.number);
-  if (listedComplete === true && !upstream) return null;
+  if (listedCompleteForSlug === true && !upstream) return null;
   if (
     upstream &&
     (upstream.state === 'merged' ||

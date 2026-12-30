@@ -822,6 +822,29 @@ describe('PR layer diff', () => {
     },
   );
 
+  it('does not treat a complete foreign-repo catalog as missing evidence', () => {
+    const foreignListed = [
+      {
+        ...pr,
+        number: 9,
+        url: 'https://github.com/other/repo/pull/9',
+      },
+    ];
+    const root = document.createElement('div');
+    root.innerHTML = renderToStaticMarkup(
+      <I18nProvider language="en">
+        <PrDiffLinks
+          pr={pr}
+          workspaceCwd="/repo"
+          sessions={[up, down]}
+          listedPrs={foreignListed}
+          listedPrsComplete
+        />
+      </I18nProvider>,
+    );
+    expect(root.querySelectorAll('a')).toHaveLength(3);
+  });
+
   it('suppresses comparison when the listed PR catalog is incomplete', () => {
     const root = document.createElement('div');
     root.innerHTML = renderToStaticMarkup(

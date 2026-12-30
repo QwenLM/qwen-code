@@ -265,4 +265,58 @@ describe('github-prs-session-links', () => {
     ).toEqual(new Map());
     expect(findLinkedSessionsForPr(new Map(), null as never)).toEqual([]);
   });
+
+  it('skips activities with malformed nested fields', () => {
+    const observedAt = '2026-12-29T00:00:00.000Z';
+    expect(
+      indexPrActivitiesFromLinks([
+        {
+          url: prUrl(1),
+          sessionId: 'a',
+          activity: {
+            observedAt,
+            unresolvedReviewThreadAuthors: 42 as never,
+          },
+        },
+        {
+          url: prUrl(1),
+          sessionId: 'b',
+          activity: {
+            observedAt,
+            approvedBy: 42 as never,
+          },
+        },
+      ]),
+    ).toEqual(new Map());
+    expect(
+      indexPrActivitiesFromSessions([
+        {
+          prs: [
+            {
+              number: 1,
+              url: prUrl(1),
+              activity: {
+                observedAt,
+                unresolvedReviewThreadAuthors: 42 as never,
+              },
+            } as never,
+          ],
+        },
+      ]),
+    ).toEqual(new Map());
+    expect(
+      mergePrActivityMaps(
+        new Map([
+          [
+            prUrl(1),
+            {
+              observedAt,
+              approvedBy: 42 as never,
+            } as never,
+          ],
+        ]),
+        new Map(),
+      ),
+    ).toEqual(new Map());
+  });
 });

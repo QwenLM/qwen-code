@@ -34,6 +34,46 @@ function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
+function isSafePrActivity(value: unknown): value is MergeablePrActivity {
+  if (!isRecord(value)) return false;
+  for (const field of ['observedAt', 'commentsObservedAt', 'headSha']) {
+    if (value[field] !== undefined && typeof value[field] !== 'string') {
+      return false;
+    }
+  }
+  for (const field of [
+    'failingChecks',
+    'pendingChecks',
+    'approvedBy',
+    'changesRequestedBy',
+  ]) {
+    const list = value[field];
+    if (
+      list !== undefined &&
+      (!Array.isArray(list) || !list.every((item) => typeof item === 'string'))
+    ) {
+      return false;
+    }
+  }
+  const authors = value['unresolvedReviewThreadAuthors'];
+  if (
+    authors !== undefined &&
+    (!Array.isArray(authors) || !authors.every((item) => isRecord(item)))
+  ) {
+    return false;
+  }
+  for (const field of ['latestComment', 'verification', 'inboxAttention']) {
+    if (
+      value[field] !== undefined &&
+      value[field] !== null &&
+      !isRecord(value[field])
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function shortSessionLabel(sessionId: string, title?: unknown): string {
   const id = typeof sessionId === 'string' ? sessionId : '';
   const trimmed = typeof title === 'string' ? title.trim() : '';
@@ -138,16 +178,13 @@ export function indexPrActivitiesFromLinks(
     if (
       !isRecord(link) ||
       !nonEmptyString(link.url) ||
-      !isRecord(link.activity)
+      !isSafePrActivity(link.activity)
     ) {
       continue;
     }
     const key = canonicalSessionPrBindingUrl(link.url);
     if (!key) continue;
-    map.set(
-      key,
-      pickNewerActivity(map.get(key), link.activity as MergeablePrActivity),
-    );
+    map.set(key, pickNewerActivity(map.get(key), link.activity));
   }
   return map;
 }
@@ -163,16 +200,13 @@ export function indexPrActivitiesFromSessions(
       if (
         !isRecord(bound) ||
         !nonEmptyString(bound.url) ||
-        !isRecord(bound.activity)
+        !isSafePrActivity(bound.activity)
       ) {
         continue;
       }
       const key = canonicalSessionPrBindingUrl(bound.url);
       if (!key) continue;
-      map.set(
-        key,
-        pickNewerActivity(map.get(key), bound.activity as MergeablePrActivity),
-      );
+      map.set(key, pickNewerActivity(map.get(key), bound.activity));
     }
   }
   return map;
@@ -183,8 +217,11 @@ export function mergePrActivityMaps(
   fallback: ReadonlyMap<string, DaemonSessionPrActivity>,
 ): Map<string, DaemonSessionPrActivity> {
   const merged = new Map<string, DaemonSessionPrActivity>();
-  for (const [key, activity] of primary) merged.set(key, activity);
+  for (const [key, activity] of primary) {
+    if (isSafePrActivity(activity)) merged.set(key, activity);
+  }
   for (const [key, activity] of fallback) {
+    if (!isSafePrActivity(activity)) continue;
     merged.set(key, pickNewerActivity(merged.get(key), activity));
   }
   return merged;
