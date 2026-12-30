@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 const mockClient = {
+  inboxPrSettings: vi.fn(),
   getInboxAgent: vi.fn(),
   getInboxEvent: vi.fn(),
   getInboxAgentSettings: vi.fn(),
@@ -221,6 +222,7 @@ describe('EventInboxPanel numbered records boundaries', () => {
     mocks.basePath = '';
     mocks.containerWidth = 1280;
     mockScopedSessionsResult.sessions = [];
+    mockClient.inboxPrSettings.mockReset().mockRejectedValue(new Error());
     mockClient.getInboxAgent.mockReset();
     mockClient.getInboxAgent.mockResolvedValue(undefined);
     mockClient.getInboxEvent.mockReset();
@@ -236,6 +238,122 @@ describe('EventInboxPanel numbered records boundaries', () => {
     cleanup();
     window.history.replaceState(null, '', '/');
     vi.unstubAllGlobals();
+  });
+
+  const settings = {
+    enabled: true,
+    revision: 'one',
+    modelServiceId: 'flash',
+    models: ['flash'],
+    repositories: { 'github.com/team/a': 'ws-a', 'github.com/team/b': 'ws-b' },
+    maxConcurrentTasks: 1,
+  };
+  const save = () => screen.getByText('Save for next daemon start');
+
+  it('preserves locked-out mappings without allowing edits or collisions', async () => {
+    mockClient.inboxPrSettings.mockResolvedValue(settings);
+    renderPanel({ workspaceCwd: '/repo/alpha' });
+    fireEvent.click(await screen.findByText(/Automated GitHub PR tasks/));
+    expect(screen.queryByDisplayValue('github.com/team/b')).toBeNull();
+    expect(screen.queryByLabelText('− github.com/team/b')).toBeNull();
+    expect(screen.queryByRole('option', { name: '/repo/beta' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('GitHub'), {
+      target: { value: 'github.com/Team/B' },
+    });
+    expect(save().hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByLabelText('− github.com/Team/B'));
+    fireEvent.change(screen.getByLabelText(/Maximum concurrent tasks/), {
+      target: { value: '3' },
+    });
+    fireEvent.click(save());
+    expect(mockClient.inboxPrSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        enabled: true,
+        maxConcurrentTasks: 3,
+        repositories: { 'github.com/team/b': 'ws-b' },
+      }),
+    );
+    await screen.findByText(/Saved. Restart/);
+    fireEvent.click(screen.getByLabelText('Review PR updates automatically'));
+    fireEvent.click(save());
+    await screen.findByText(/Saved. Restart/);
+    expect(mockClient.inboxPrSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        enabled: false,
+        repositories: settings.repositories,
+      }),
+    );
+  });
+
+  it('does not treat an unknown mapping as a trusted locked-out workspace', async () => {
+    mockClient.inboxPrSettings.mockResolvedValue({
+      ...settings,
+      repositories: { 'github.com/team/b': 'unknown' },
+    });
+    renderPanel({ workspaceCwd: '/repo/alpha' });
+    fireEvent.click(await screen.findByText(/Automated GitHub PR tasks/));
+    fireEvent.click(screen.getByLabelText('Review PR updates automatically'));
+    expect(save().hasAttribute('disabled')).toBe(true);
+  });
+
+  it('keeps drafts on session updates and ignores a late refresh from another lock', async () => {
+    let finish!: (value: typeof settings) => void;
+    mockClient.inboxPrSettings
+      .mockResolvedValueOnce(settings)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      )
+      .mockResolvedValue({ ...settings, maxConcurrentTasks: 6 });
+    const panel = (workspaceCwd: string) => (
+      <I18nProvider language="en">
+        <EventInboxPanel
+          includeOtherWorkspaces={false}
+          workspaceCwd={workspaceCwd}
+          onOpenSession={vi.fn()}
+        />
+      </I18nProvider>
+    );
+    const view = render(panel('/repo/alpha'));
+    fireEvent.click(await screen.findByText(/Automated GitHub PR tasks/));
+    fireEvent.change(screen.getByLabelText(/Maximum concurrent tasks/), {
+      target: { value: '3' },
+    });
+    mockScopedSessionsResult.sessions = [makeSession()];
+    view.rerender(panel('/repo/alpha'));
+    expect(mockClient.inboxPrSettings).toHaveBeenCalledTimes(1);
+    expect(screen.getByDisplayValue('3')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+    view.rerender(panel('/repo/beta'));
+    await screen.findByDisplayValue('6');
+    await act(async () => finish(settings));
+    expect(screen.getByDisplayValue('6')).toBeTruthy();
+    expect(screen.getByDisplayValue('github.com/team/b')).toBeTruthy();
+    expect(screen.queryByDisplayValue('github.com/team/a')).toBeNull();
+  });
+
+  it('reloads the PR settings revision on explicit refresh after a conflict', async () => {
+    const latest = { ...settings, revision: 'two', maxConcurrentTasks: 4 };
+    mockClient.inboxPrSettings
+      .mockResolvedValueOnce(settings)
+      .mockRejectedValueOnce(new Error('409'))
+      .mockResolvedValue(latest);
+    renderPanel();
+    fireEvent.click(await screen.findByText(/Automated GitHub PR tasks/));
+    fireEvent.click(save());
+    await screen.findByText(/Could not save/);
+    fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+    fireEvent.click(await screen.findByText(/Automated GitHub PR tasks/));
+    expect(screen.getByDisplayValue('4')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Maximum concurrent tasks/), {
+      target: { value: '5' },
+    });
+    fireEvent.click(save());
+    await screen.findByText(/Saved. Restart/);
+    expect(mockClient.inboxPrSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ revision: 'two', maxConcurrentTasks: 5 }),
+    );
   });
 
   it('filters the numbered list by the locked workspace and refreshes on lock changes', async () => {

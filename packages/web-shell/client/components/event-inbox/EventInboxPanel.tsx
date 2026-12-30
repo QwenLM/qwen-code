@@ -141,6 +141,8 @@ import {
   useMergedCleanupBatchArchive,
 } from './InboxMergedCleanupGroup';
 import { InboxRecovery } from './InboxRecovery';
+import { WorkspacePrTasks } from './GitHubPrTasksPanel';
+import { GitHubPrSettings } from './GitHubPrSettings';
 import { InboxViews, type Bucket } from './InboxScheduler';
 import {
   resolveInboxDecisionScope,
@@ -435,6 +437,9 @@ export function EventInboxPanel({
           (entry) => entry.primary || entry.trusted,
         );
   }, [registeredWorkspaces, workspaceCatalogAdvertised, workspaceCwd]);
+  const prWorkspaces = (registeredWorkspaces ?? []).filter(
+    (w) => w.trusted && !w.ssh,
+  );
   const lockedWorkspaceIds = useMemo(() => {
     if (!workspaceCwd) return undefined;
     return [
@@ -1169,6 +1174,7 @@ export function EventInboxPanel({
   );
 
   const [recoveryRevision, setRecoveryRevision] = useState(0);
+  const [prSettingsRefresh, setPrSettingsRefresh] = useState(0);
   const handleRefreshAll = useCallback(() => {
     setRecoveryRevision((value) => value + 1);
     refreshDecisions();
@@ -1741,7 +1747,10 @@ export function EventInboxPanel({
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                onClick={handleRefreshAll}
+                onClick={() => {
+                  setPrSettingsRefresh((value) => value + 1);
+                  handleRefreshAll();
+                }}
                 aria-label={t('eventInbox.refresh')}
                 title={t('eventInbox.refresh')}
                 data-testid="event-inbox-refresh"
@@ -1941,6 +1950,54 @@ export function EventInboxPanel({
                 </Button>
               </div>
             )}
+            {!eventNumber &&
+              !recordsOpen &&
+              available &&
+              activeTab === 'inbox' &&
+              !searchQuery.trim() &&
+              filter === 'all' &&
+              workspace.client && (
+                <>
+                  <GitHubPrSettings
+                    key={JSON.stringify([
+                      workspace.baseUrl,
+                      scope,
+                      workspaceCwd,
+                      prSettingsRefresh,
+                      prWorkspaces
+                        .map((w) =>
+                          JSON.stringify([w.id, w.cwd, w.workspaceGeneration]),
+                        )
+                        .sort(),
+                    ])}
+                    client={workspace.client}
+                    lockedCwd={workspaceCwd}
+                    workspaces={prWorkspaces}
+                  />
+                  {visibleWorkspaces?.map((entry) =>
+                    entry.trusted &&
+                    !entry.ssh &&
+                    (entry.cwd === scopedWorkspaceCwd ||
+                      includeOtherWorkspaces) &&
+                    (workspaceFilter === ALL_WORKSPACES_FILTER ||
+                      workspaceFilter === entry.cwd) ? (
+                      <WorkspacePrTasks
+                        key={JSON.stringify([
+                          workspace.baseUrl,
+                          scopedWorkspaceCwd,
+                          workspaceFilter,
+                          entry.id,
+                          entry.cwd,
+                          entry.workspaceGeneration,
+                        ])}
+                        client={workspace.client!}
+                        workspaceId={entry.id}
+                        revision={recoveryRevision}
+                      />
+                    ) : null,
+                  )}
+                </>
+              )}
             {available && activeTab === 'inbox' && !searchQuery.trim() && (
               <InboxRecovery
                 client={workspace.client}
