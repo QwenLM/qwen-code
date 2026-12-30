@@ -105,6 +105,7 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     fs.rmSync(tempRoot, { recursive: true, force: true });
   });
 
@@ -361,6 +362,7 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
   });
 
   it('reuses settings referencing environment variables until workspace env changes', async () => {
+    vi.stubEnv('S4_FAST_MODEL', undefined);
     const { settings } = createRealDiskSettings(tempRoot, {
       workspaceDir,
       modelKey: 'qwen-oauth/qwen3-coder-plus',
@@ -371,7 +373,6 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
       settings,
       'reloadScopesFromDiskAtomically',
     );
-    const prevEnvFastModel = process.env['S4_FAST_MODEL'];
 
     const s1 = makeSessionConfig('sess-env-ref', workspaceDir);
     const s2 = makeSessionConfig('sess-env-ref-2', workspaceDir);
@@ -425,7 +426,7 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
       expect(s2.setFastModel).toHaveBeenCalledWith('$S4_FAST_MODEL');
 
       // Once S4_FAST_MODEL resolves, real scope reload expands and forwards the new value.
-      process.env['S4_FAST_MODEL'] = 'override-model';
+      vi.stubEnv('S4_FAST_MODEL', 'override-model');
       fs.writeFileSync(envPath, 'S4_EXTRA_ENV_FLAG=2\n');
       const later = new Date(Date.now() + 10_000);
       fs.utimesSync(envPath, later, later);
@@ -438,11 +439,6 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
       expect(atomicReloadSpy).toHaveBeenCalledTimes(2);
       expect(s3.setFastModel).toHaveBeenCalledWith('override-model');
     } finally {
-      if (prevEnvFastModel === undefined) {
-        delete process.env['S4_FAST_MODEL'];
-      } else {
-        process.env['S4_FAST_MODEL'] = prevEnvFastModel;
-      }
       mockConnectionState.resolve();
       await agentPromise;
     }
