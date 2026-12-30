@@ -66,7 +66,7 @@ interface StackEdge {
 
 export function stackDeliveryUrl({ url, number }: DaemonSessionPrInfo): string {
   const checks =
-    /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d{0,9}))\/checks\/?(?:[?#].*)?$/.exec(
+    /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d{0,9}))\/checks\/?(?:[?#].*)?$/i.exec(
       url.trim(),
     );
   return checks && Number(checks[2]) === number ? checks[1]! : url;
@@ -83,10 +83,13 @@ export function prRepoKey(pr: DaemonSessionPrInfo): string | undefined {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return undefined;
   }
+  if (parsed.username || parsed.password) return undefined;
   const path = parsed.pathname.replace(/\/+$/, '');
   const match =
-    /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+(?:\/(?:files|commits))?$/.exec(path);
-  if (!match) return undefined;
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d{0,9})(?:\/(?:files|commits))?$/.exec(
+      path,
+    );
+  if (!match || Number(match[3]) !== pr.number) return undefined;
   return `${parsed.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`;
 }
 

@@ -417,18 +417,29 @@ describe('OverviewStackGroup', () => {
     const card = member('base', [], []);
     const url = 'https://github.com/org/one/pull/43/checks?tab=private#details';
     const binding = { url, number: 43 };
+    const uppercase = {
+      url: 'HTTPS://github.com/org/one/pull/46/checks?tab=ci',
+      number: 46,
+    };
     card.prs = [
       binding,
+      uppercase,
       { url, number: 44 },
       { url: 'https://user@github.com/org/one/pull/45/checks', number: 45 },
     ];
     const onOpenPr = vi.fn();
     render({ ...props, members: [card], onOpenPr });
-    expect(host.querySelectorAll('button')).toHaveLength(1);
+    expect(host.querySelectorAll('button')).toHaveLength(2);
     host
       .querySelector<HTMLButtonElement>('[aria-label="Open PR #43"]')!
       .click();
-    expect(onOpenPr.mock.calls[0]?.[1]).toBe(binding);
+    host
+      .querySelector<HTMLButtonElement>('[aria-label="Open PR #46"]')!
+      .click();
+    expect(onOpenPr.mock.calls.map((call) => call[1])).toEqual([
+      binding,
+      uppercase,
+    ]);
     expect(host.innerHTML).not.toMatch(/private|details|github\.com/);
   });
 

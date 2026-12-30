@@ -658,21 +658,27 @@ describe('deriveSessionStacks — evidence scope and determinism', () => {
 });
 
 describe('sessionStackEntryLabel', () => {
-  it('names the latest delivered PR, skipping ones the session only reviewed', () => {
+  it('names the latest delivered PR, skipping reviewed and verified bindings', () => {
     const member = session('a', {
       prs: [
         pr(101, { head: 'feat/a' }),
         { ...pr(999, { head: 'feat/other' }), source: 'review' },
+        { ...pr(998, { head: 'feat/verify' }), role: 'verify' },
+        { ...pr(997, { head: 'feat/review' }), role: 'review' },
       ],
     });
 
     expect(sessionStackEntryLabel(member, 'Untitled')).toBe('#101');
   });
 
-  it('falls back to the name when every binding is a reviewed PR', () => {
+  it('falls back to the name when every binding is a reviewed or verified PR', () => {
     const member = session('a', {
       displayName: 'Payment retry',
-      prs: [{ ...pr(999, { head: 'feat/other' }), source: 'review' }],
+      prs: [
+        { ...pr(999, { head: 'feat/other' }), source: 'review' },
+        { ...pr(998, { head: 'feat/verify' }), role: 'verify' },
+        { ...pr(997, { head: 'feat/review' }), role: 'review' },
+      ],
     });
 
     expect(sessionStackEntryLabel(member, 'Untitled')).toBe('Payment retry');
