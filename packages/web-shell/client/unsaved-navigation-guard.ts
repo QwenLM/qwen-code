@@ -9,28 +9,10 @@ type NavigationGuard = (proceed: () => void, cancel: () => void) => void;
 let activeGuard: NavigationGuard | null = null;
 let bypassDepth = 0;
 let guardRevision = 0;
-let guardStateEpoch = 0;
-const guardStateListeners = new Set<() => void>();
 
 export interface NavigationApproval {
   readonly guard: NavigationGuard | null;
   readonly revision: number;
-}
-
-function notifyGuardStateChange(): void {
-  guardStateEpoch += 1;
-  for (const listener of guardStateListeners) listener();
-}
-
-export function subscribeNavigationGuard(listener: () => void): () => void {
-  guardStateListeners.add(listener);
-  return () => {
-    guardStateListeners.delete(listener);
-  };
-}
-
-export function getNavigationGuardEpoch(): number {
-  return guardStateEpoch;
 }
 
 export function captureNavigationApproval(): NavigationApproval {
@@ -45,12 +27,8 @@ export function registerUnsavedNavigationGuard(
   guard: NavigationGuard,
 ): () => void {
   activeGuard = guard;
-  notifyGuardStateChange();
   return () => {
-    if (activeGuard === guard) {
-      activeGuard = null;
-      notifyGuardStateChange();
-    }
+    if (activeGuard === guard) activeGuard = null;
   };
 }
 
@@ -70,8 +48,11 @@ function dispatchNavigationWithGuard(
   return true;
 }
 
-export function runNavigationWithGuard(proceed: () => void): boolean {
-  return dispatchNavigationWithGuard(proceed, () => {});
+export function runNavigationWithGuard(
+  proceed: () => void,
+  onCancel?: () => void,
+): boolean {
+  return dispatchNavigationWithGuard(proceed, onCancel ?? (() => {}));
 }
 
 export function runNavigationWithGuardAsync<T>(

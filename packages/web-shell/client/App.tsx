@@ -51,16 +51,8 @@ import {
   useWebShellNavigation,
   type WebShellSettingsRouteOptions,
 } from './navigation';
-import {
-  hasUnsavedNavigationGuard as hasUnsavedGuard,
-  runNavigationWithGuard,
-  runNavigationWithGuardAsync,
-  runWithNavigationApprovalAsync,
-  useGuardedCallback,
-  useGuardedCallbackAsync,
-  useGuardedCreateSession,
-  useNavigateToPlugins,
-} from './app-guarded-navigation';
+import * as navGuards from './app-guarded-navigation';
+import { runWithNavigationApprovalAsync } from './unsaved-navigation-guard';
 import {
   isCoarsePointerDevice,
   useIsTouchComposer,
@@ -9864,7 +9856,7 @@ export function App({
     (!managedMode &&
       canActOnPendingApproval &&
       transcriptSummary.rawPendingApproval !== null);
-  const preserveSkillsPanel = approvalOverlayActive && hasUnsavedGuard();
+  const preserveSkillsPanel = approvalOverlayActive && navGuards.hasGuard();
   const panelCoveringChat = activePanel !== null && !preserveSkillsPanel;
   const floatingTodosState = useMemo(
     () => getFloatingTodos(toolActivityMessages),
@@ -12157,7 +12149,7 @@ export function App({
       t('eventInbox.schedulerSettings.confirmDiscard'),
     );
   const canLeaveRef = useRef(canLeaveEventInbox);
-  const openPanel = useGuardedCallback(
+  const openPanel = navGuards.useGuardedCallback(
     (
       panel: BuiltinActivePanel,
       settingsOptions?: WebShellSettingsRouteOptions,
@@ -12183,7 +12175,7 @@ export function App({
     },
     [showChat],
   );
-  const navigateToPlugins = useNavigateToPlugins(
+  const navigateToPlugins = navGuards.useNavigateToPlugins(
     setPluginInitialTab,
     setPluginWorkspaceCwd,
     setPluginNavigationRequest,
@@ -12233,7 +12225,7 @@ export function App({
     () => ({ ...customization, hostOwnsEditDiffPreview }),
     [customization, hostOwnsEditDiffPreview],
   );
-  const openFullPage = useGuardedCallback(
+  const openFullPage = navGuards.useGuardedCallback(
     (view: MainView, page: WebShellPage) => {
       if (!canLeaveRef.current()) return;
       splitClassificationGenerationRef.current += 1;
@@ -12252,7 +12244,7 @@ export function App({
     () => openFullPage('scheduledTasks', 'scheduled-tasks'),
     [openFullPage],
   );
-  const openWorkflows = useGuardedCallback(() => {
+  const openWorkflows = navGuards.useGuardedCallback(() => {
     if (!projectFeaturesAvailable || !workflowsEnabled) return;
     if (!canLeaveRef.current()) return;
     splitClassificationGenerationRef.current += 1;
@@ -12287,7 +12279,7 @@ export function App({
       showChat();
     }
   }, [mainView, prWatchesAvailable, projectFeaturesAvailable, showChat]);
-  const openArtifacts = useGuardedCallback(() => {
+  const openArtifacts = navGuards.useGuardedCallback(() => {
     if (!projectFeaturesAvailable || !workspaceArtifactLibraryAvailable) return;
     if (!canLeaveRef.current()) return;
     splitClassificationGenerationRef.current += 1;
@@ -12309,7 +12301,7 @@ export function App({
     showChat,
     workspaceArtifactLibraryAvailable,
   ]);
-  const returnToChat = useGuardedCallback(() => {
+  const returnToChat = navGuards.useGuardedCallback(() => {
     if (navigationRef.current && navigationRef.current.route.page !== 'chat') {
       if (pendingCustomPanelRef.current) closePanel();
       navigationRef.current.returnToChat();
@@ -12606,7 +12598,7 @@ export function App({
     }
     navigation.reconcilePage(visibleNavigationPage);
   }, [navigation, visibleNavigationPage, workspaceCapabilitiesReady]);
-  const openSessionDrawer = useGuardedCallback(() => {
+  const openSessionDrawer = navGuards.useGuardedCallback(() => {
     if (!sidebarOptions.enabled) return;
     if (!canLeaveRef.current()) return;
     splitClassificationGenerationRef.current += 1;
@@ -12738,7 +12730,7 @@ export function App({
   // Open the in-window split view showing 2+ sessions side by side. `splitSessionIds`
   // is the live pane set — SplitView mirrors add/remove back into it via
   // onPanesChange — so it must be preserved across entries, not blindly reset.
-  const openSplitView = useGuardedCallback(
+  const openSplitView = navGuards.useGuardedCallback(
     (
       sessionIds?: readonly string[],
       explicitReturnTarget?: SplitReturnTarget,
@@ -19202,7 +19194,9 @@ export function App({
       workspace.status,
     ],
   );
-  const createNewSession = useGuardedCreateSession(createNewSessionInner);
+  const createNewSession = navGuards.useGuardedCreateSession(
+    createNewSessionInner,
+  );
   /**
    * Serializes workspace intent. An active session keeps its owner and is
    * replaced by a fresh chat; a draft only changes its next-session target.
@@ -20468,7 +20462,7 @@ export function App({
     ],
   );
 
-  const selectCurrentSidebarSession = useGuardedCallback(() => {
+  const selectCurrentSidebarSession = navGuards.useGuardedCallback(() => {
     if (!canLeaveRef.current()) return;
     setManagedHome(false);
     closeMobileDrawer();
@@ -20477,7 +20471,7 @@ export function App({
     returnToChat();
   }, [closeMobileDrawer, closePanel, returnToChat]);
 
-  const handleSidebarBranchSession = useGuardedCallbackAsync(
+  const handleSidebarBranchSession = navGuards.useGuardedCallbackAsync(
     async (branchApproval, sessionId: string, workspaceCwd: string) => {
       const current = connectionRef.current;
       if (
@@ -20549,7 +20543,7 @@ export function App({
     ],
   );
 
-  const openSessionFromArtifactLibrary = useGuardedCallback(
+  const openSessionFromArtifactLibrary = navGuards.useGuardedCallback(
     (
       sessionId: string,
       archiveState: 'active' | 'archived',
@@ -20595,7 +20589,7 @@ export function App({
     ],
   );
 
-  const retrySessionPreview = useGuardedCallback(() => {
+  const retrySessionPreview = navGuards.useGuardedCallback(() => {
     const { sessionId, workspaceCwd, sessionContext } = connection;
     if (sessionId) {
       void loadSidebarSession(sessionId, workspaceCwd, sessionContext).catch(
@@ -20604,7 +20598,7 @@ export function App({
     }
   }, [connection, loadSidebarSession]);
 
-  const handleRetryStandaloneSession = useGuardedCallback(() => {
+  const handleRetryStandaloneSession = navGuards.useGuardedCallback(() => {
     const sessionId = connectionRef.current.sessionId;
     if (!sessionId || standaloneRetryRef.current?.sessionId === sessionId)
       return;
@@ -20623,7 +20617,7 @@ export function App({
   // A session row opened from a fan-out host group (#13727): same in-app
   // focus switch as the hosted composer pick, with an 'open' intent drained
   // by the handoff effect below.
-  const handleOpenHostSession = useGuardedCallback(
+  const handleOpenHostSession = navGuards.useGuardedCallback(
     (origin: string, sessionId: string, workspaceCwd?: string) => {
       if (!daemonTarget) return;
       if (origin === focusedHostOrigin) {
@@ -20883,7 +20877,7 @@ export function App({
   // Clicking a card in the Session Overview panel switches the current window
   // to that session. loadSidebarSession already closes the panel, so this just
   // returns to the chat view and reports load failures.
-  const handleOpenSessionFromOverview = useGuardedCallback(
+  const handleOpenSessionFromOverview = navGuards.useGuardedCallback(
     (
       sessionId: string,
       workspaceCwd?: string,
@@ -21900,7 +21894,7 @@ export function App({
         );
       }
       let carriedManualTitleToken: { displayName: string } | undefined;
-      const createPromise = runNavigationWithGuardAsync(() => {
+      const createPromise = navGuards.runNavigationWithGuardAsync(() => {
         const prevTitleBeforeCreate = pendingManualTitleRef.current;
         const createResult = createNewSessionInner(
           { kind: 'workspace', cwd: targetCwd },
@@ -22009,7 +22003,7 @@ export function App({
     },
     [reportScheduledTaskError, runTaskManually, t, workspace.client],
   );
-  const openAutofixPrWatch = useGuardedCallbackAsync(
+  const openAutofixPrWatch = navGuards.useGuardedCallbackAsync(
     async (openApproval, entry: IndexedAutofixPrWatch) => {
       const openSeq = sessionOpenInvocationRef.current;
       const startClient = workspaceClientRef.current;
@@ -22222,7 +22216,7 @@ export function App({
     if (!workflowSurfaceEnabled || approvalOverlayActive) return false;
     if (!canLeaveRef.current()) return false;
     if (!requireActiveSessionForLocalCommand()) return false;
-    return !runNavigationWithGuard(() => {
+    return !navGuards.runNavigationWithGuard(() => {
       if (!cockpitViewRequested()) updateCockpitLocation(true);
       setActivePanel(null);
       closeTasksPanel();
@@ -25746,10 +25740,11 @@ export function App({
 
   // The sidebar footer buttons for Session Overview and Split View; the view
   // hotkeys below run these same callbacks.
+  const activeCustomPanelId = activeCustomPanel?.id ?? null;
   const prevControlledCustomItemIdRef = useRef<string | null | undefined>(
     undefined,
   );
-  const openCustomSidebarPanel = useGuardedCallback(
+  const openCustomSidebarPanel = navGuards.useGuardedCallback(
     (id: string, controlledId?: string) => {
       if (controlledId) prevControlledCustomItemIdRef.current = controlledId;
       const key = toCustomSidebarPageKey(id);
@@ -25773,6 +25768,11 @@ export function App({
       }
     },
     [showChat],
+    (_id, controlledId) => {
+      if (!controlledId) return;
+      prevControlledCustomItemIdRef.current = controlledId;
+      onActiveCustomSidebarItemChange?.(activeCustomPanelId);
+    },
   );
   const handleSelectCustomSidebarItem = useCallback(
     (item: WebShellSidebarCustomItem) => {
@@ -25780,13 +25780,12 @@ export function App({
       if (item.renderContent && !canLeaveRef.current()) return;
       closeMobileDrawer();
       if (item.renderContent) {
-        openCustomSidebarPanel(item.id);
+        openCustomSidebarPanel(item.id, undefined);
       }
       item.onClick?.();
     },
     [closeMobileDrawer, openCustomSidebarPanel],
   );
-  const activeCustomPanelId = activeCustomPanel?.id ?? null;
   useEffect(() => {
     if (activeCustomSidebarItemId === undefined) {
       prevControlledCustomItemIdRef.current = undefined;
@@ -25804,6 +25803,8 @@ export function App({
     if (!targetItem?.renderContent) return;
     if (activePanel !== toCustomSidebarPageKey(targetItem.id)) {
       openCustomSidebarPanel(targetItem.id, activeCustomSidebarItemId);
+    } else {
+      prevControlledCustomItemIdRef.current = activeCustomSidebarItemId;
     }
   }, [
     activeCustomSidebarItemId,
@@ -29857,7 +29858,7 @@ export function App({
                   activePage={sidebarPage}
                   onOpenHome={() => {
                     if (!canLeaveRef.current()) return;
-                    runNavigationWithGuard(() => {
+                    navGuards.runNavigationWithGuard(() => {
                       // No handleSidebarCollapsedChange here in the general
                       // case: the rail's openNavigation already restores the
                       // column when it is actually collapsed, and writing from
@@ -29943,7 +29944,7 @@ export function App({
                     managedAgentProvider
                       ? () => {
                           if (!canLeaveRef.current()) return;
-                          runNavigationWithGuard(() => {
+                          navGuards.runNavigationWithGuard(() => {
                             closeMobileDrawer();
                             closePanel();
                             setManagedHome(true);
@@ -30267,7 +30268,7 @@ export function App({
                       return;
                     }
                     if (target === 'channels') {
-                      runNavigationWithGuard(() => {
+                      navGuards.runNavigationWithGuard(() => {
                         channelNav.setChannelsWorkspaceCwd(workspaceCwd);
                         channelNav.setChannelsNavigationRequest(
                           (n) => (n ?? 0) + 1,
@@ -30277,7 +30278,7 @@ export function App({
                       return;
                     }
                     if (target === 'settings') {
-                      runNavigationWithGuard(() => {
+                      navGuards.runNavigationWithGuard(() => {
                         setSettingsWorkspaceCwd(workspaceCwd);
                         openPanel('settings');
                       });

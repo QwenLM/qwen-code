@@ -284,6 +284,7 @@ export function SkillsManagerPage({
     () => displayedSkills.find((skill) => skill.name === selectedName),
     [displayedSkills, selectedName],
   );
+  const hasSelectedSkill = selectedSkill !== undefined;
   const selectedSkillKeyRef = useRef<string | null>(null);
   selectedSkillKeyRef.current = selectedSkill
     ? `${selectedSkill.level}:${selectedSkill.name}`
@@ -594,7 +595,7 @@ export function SkillsManagerPage({
   }
 
   useLayoutEffect(() => {
-    if (!selectedSkill || !editorDirty) return;
+    if (!hasSelectedSkill || !editorDirty) return;
     return registerUnsavedNavigationGuard((proceed, cancel) => {
       if (pendingLeaveActionRef.current) {
         cancel();
@@ -602,7 +603,7 @@ export function SkillsManagerPage({
       }
       updatePendingLeaveAction({ type: 'external', proceed, cancel });
     });
-  }, [selectedSkill, editorDirty, updatePendingLeaveAction]);
+  }, [hasSelectedSkill, editorDirty, updatePendingLeaveAction]);
 
   useEffect(
     () => () => {

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, type DependencyList } from 'react';
+import { useCallback, useRef, type DependencyList } from 'react';
 import {
   captureNavigationApproval,
   hasUnsavedNavigationGuard,
@@ -18,6 +18,7 @@ import {
 export {
   captureNavigationApproval,
   hasUnsavedNavigationGuard,
+  hasUnsavedNavigationGuard as hasGuard,
   runNavigationWithGuard,
   runNavigationWithGuardAsync,
   runWithNavigationApprovalAsync,
@@ -28,12 +29,18 @@ type PluginsTab = 'extensions' | 'mcp' | 'skills';
 export function useGuardedCallback<Args extends unknown[]>(
   callback: (...args: Args) => void,
   deps: DependencyList,
+  onCancel?: (...args: Args) => void,
 ): (...args: Args) => void {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const guarded = useCallback(callback, deps);
+  const cancelRef = useRef(onCancel);
+  cancelRef.current = onCancel;
   return useCallback(
     (...args: Args) => {
-      runNavigationWithGuard(() => guarded(...args));
+      runNavigationWithGuard(
+        () => guarded(...args),
+        () => cancelRef.current?.(...args),
+      );
     },
     [guarded],
   );

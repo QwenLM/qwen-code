@@ -239,7 +239,7 @@ export function SkillFilesEditor({
     onDirtyChange?.(isDirty);
   }, [isDirty, onDirtyChange]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     invalidateNavigationApproval();
   }, [draftContent]);
 
