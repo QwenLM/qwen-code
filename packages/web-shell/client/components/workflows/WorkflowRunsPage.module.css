@@ -342,22 +342,6 @@
   font-weight: 600;
 }
 
-.startingIcon {
-  animation: workflow-saved-spin 900ms linear infinite;
-}
-
-@keyframes workflow-saved-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .startingIcon {
-    animation: none;
-  }
-}
-
 @media (max-width: 640px) {
   .root {
     gap: 10px;

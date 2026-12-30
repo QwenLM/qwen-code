@@ -10,8 +10,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WorkflowRunPreview } from './WorkflowRunPreview';
 import { readFields, workflowArgs } from './workflow-inputs';
 
-const { actions, connection } = vi.hoisted(() => ({
+const { actions, connection, useActions } = vi.hoisted(() => ({
   actions: { readSavedWorkflow: vi.fn() },
+  useActions: vi.fn(),
   connection: {
     sessionId: 's',
     supportedCommands: { workflowToolFeatures: { runSavedArgs: true } },
@@ -19,7 +20,7 @@ const { actions, connection } = vi.hoisted(() => ({
 }));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => connection,
-  useActions: () => actions,
+  useActions,
 }));
 const workflow = { name: 'echo', source: 'project' } as const;
 const detail = {
@@ -44,6 +45,7 @@ afterEach(() => {
 });
 async function open(result: unknown) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  useActions.mockReturnValue(actions);
   actions.readSavedWorkflow.mockResolvedValueOnce(result);
   document.body.append(host);
   root = createRoot(host);
@@ -115,6 +117,42 @@ describe('saved workflow preview', () => {
     await fill(input, 'null');
     await act(async () => confirm().click());
     expect(run).toHaveBeenCalledExactlyOnceWith(null);
+  });
+  it('keeps drafts only while the input declaration stays the same', async () => {
+    const topic = { name: 'topic', type: 'string', default: 'initial' };
+    const dialog = await open({ ...detail, inputs: [topic] });
+    const refresh = async (inputs: unknown[]) => {
+      useActions.mockReturnValue({
+        readSavedWorkflow: vi.fn().mockResolvedValue({ ...detail, inputs }),
+      });
+      await act(async () =>
+        root.render(
+          <WorkflowRunPreview
+            workflow={workflow}
+            startingName={null}
+            onRun={run}
+          />,
+        ),
+      );
+    };
+    const draft = () => dialog.querySelector('textarea')!;
+    await fill(draft(), 'edited');
+    await refresh([{ default: 'initial', name: 'topic', type: 'string' }]);
+    expect(draft().value).toBe('edited');
+    await refresh([topic, { name: 'count', type: 'number', required: true }]);
+    expect(draft().value).toBe('initial');
+    expect(confirm().disabled).toBe(true);
+    await fill(dialog.querySelector('input')!, '3');
+    await refresh([
+      { ...topic, name: 'title' },
+      { name: 'dry', type: 'boolean', default: false },
+    ]);
+    expect(run).not.toHaveBeenCalled();
+    await act(async () => confirm().click());
+    expect(run).toHaveBeenCalledExactlyOnceWith({
+      title: 'initial',
+      dry: false,
+    });
   });
   it('discards canceled drafts and restores focus to Run', async () => {
     const dialog = await open(detail);

@@ -920,6 +920,8 @@ const POSIX_TMP_LOCAL_READ_ROOT = '/tmp';
 const BTW_CHILD_TIMEOUT_MS = 55_000;
 const MCP_OAUTH_START_TIMEOUT_MS = 30_000;
 const SESSION_DRAIN_TIMEOUT_MS = 30_000;
+// The synchronous shape scan can revisit nested calls on a detail read.
+const MAX_WORKFLOW_PREVIEW_BYTES = 8 * 1024;
 const SESSION_ID_RE = /^[0-9a-fA-F-]{32,36}$/;
 // Must be less than WORKSPACE_MEMORY_REMEMBER_TIMEOUT_MS (300s) in bridge.ts.
 const WORKSPACE_MEMORY_REMEMBER_CHILD_TIMEOUT_MS = 295_000;
@@ -10693,26 +10695,33 @@ class QwenAgent implements Agent {
     }
     if (!resolved.source) return envelope(null);
     const { script } = resolved;
-    let meta: ServeSessionSavedWorkflowDetail['meta'] = null;
+    let definition: ReturnType<typeof extractAndStripMeta> | undefined;
     let metaError: string | undefined;
-    let inputs: unknown;
-    let preview: ServeSessionSavedWorkflowDetail['preview'];
     try {
-      const definition = extractAndStripMeta(script);
-      meta = definition.meta;
-      inputs = definition.inputs;
-      const caps = resolveWorkflowSizeCaps(
-        config.getWorkflowSizeGuideline?.() ??
-          resolveWorkflowSizeGuidelineSetting(undefined),
-      );
-      preview = {
-        agentCallSites: scanWorkflowScriptShape(definition.stripped).agentCalls,
-        argsMaxDepth: ARGS_MAX_DEPTH,
-        warningAgents: caps.agentCap,
-        warningTokens: caps.tokenCap,
-      };
+      definition = extractAndStripMeta(script);
     } catch (error) {
       metaError = error instanceof Error ? error.message : String(error);
+    }
+    let preview: ServeSessionSavedWorkflowDetail['preview'];
+    if (
+      definition &&
+      Buffer.byteLength(definition.stripped) <= MAX_WORKFLOW_PREVIEW_BYTES
+    ) {
+      try {
+        const caps = resolveWorkflowSizeCaps(
+          config.getWorkflowSizeGuideline?.() ??
+            resolveWorkflowSizeGuidelineSetting(undefined),
+        );
+        preview = {
+          agentCallSites: scanWorkflowScriptShape(definition.stripped)
+            .agentCalls,
+          argsMaxDepth: ARGS_MAX_DEPTH,
+          warningAgents: caps.agentCap,
+          warningTokens: caps.tokenCap,
+        };
+      } catch {
+        debugLogger.debug('Saved workflow preview unavailable');
+      }
     }
     return envelope({
       v: STATUS_SCHEMA_VERSION,
@@ -10721,8 +10730,10 @@ class QwenAgent implements Agent {
       source: resolved.source,
       scriptPath: resolved.scriptPath,
       script,
-      meta,
-      ...(inputs !== undefined ? { inputs } : {}),
+      meta: definition?.meta ?? null,
+      ...(definition?.inputs !== undefined
+        ? { inputs: definition.inputs }
+        : {}),
       ...(preview ? { preview } : {}),
       ...(metaError !== undefined ? { metaError } : {}),
     });

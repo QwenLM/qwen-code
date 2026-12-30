@@ -174,6 +174,12 @@ function Definition({
             </p>
           ) : (
             <Inputs
+              key={JSON.stringify(detail.inputs, [
+                'name',
+                'type',
+                'required',
+                'default',
+              ])}
               detail={detail}
               disabled={startingName !== null || unsupported === true}
               onRun={onRun}
