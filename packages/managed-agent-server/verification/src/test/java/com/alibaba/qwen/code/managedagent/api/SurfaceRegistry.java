@@ -878,6 +878,10 @@ public enum SurfaceRegistry {
             "/internal/managed-ops/v1/queues/summary",
             Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
             EnumSet.of(Capability.OPS_QUEUES_SUMMARY)),
+    INTERNAL_OPS_RUNTIME_WORK(Method.GET,
+            "/internal/managed-ops/v1/runtime/work",
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            EnumSet.of(Capability.OPS_RUNTIME_WORK)),
     INTERNAL_OPS_UI_INDEX(Method.GET,
             "/internal/managed-ops/v1/ui",
             Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR_ASSET,
@@ -1386,6 +1390,7 @@ public enum SurfaceRegistry {
         OPS_TENANTS_TOP,
         OPS_TENANT_THROTTLE,
         OPS_QUEUES_SUMMARY,
+        OPS_RUNTIME_WORK,
         OPS_UI_INDEX,
         OPS_UI_STYLES,
         OPS_UI_SCRIPT

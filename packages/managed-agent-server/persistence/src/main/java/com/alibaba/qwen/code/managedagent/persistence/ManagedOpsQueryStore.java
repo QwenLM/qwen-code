@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.Recover
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RecoveryCleanupRetryItem;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RecoveryInboxSnapshot;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RecoveryStorageFenceItem;
+import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RuntimeWorkSnapshot;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.TenantTopEntry;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsQueryPort;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -324,6 +325,27 @@ public class ManagedOpsQueryStore implements ManagedOpsQueryPort {
             return List.copyOf(entries.subList(0, limit));
         }
         return List.copyOf(entries);
+    }
+
+    @Override
+    public RuntimeWorkSnapshot queryRuntimeWork(String provisionRequestId) {
+        // The request id is the binding id and its generation, and only the binding id has an index.
+        int generation = provisionRequestId.lastIndexOf(':');
+        String bindingId = generation < 0 ? provisionRequestId : provisionRequestId.substring(0, generation);
+        long now = databaseNow();
+        return jdbc.query("SELECT COUNT(e.id), COALESCE(SUM(CASE WHEN e.execution_call_id LIKE '%:process'"
+                        + " THEN 1 ELSE 0 END), 0) FROM ma_runtime_binding b LEFT JOIN ma_tool_execution e"
+                        + " ON e.binding_id = b.binding_id AND e.runtime_generation = b.runtime_generation"
+                        + " AND e.execution_state NOT IN ('SETTLED', 'ABANDONED')"
+                        + " WHERE b.binding_id = ? AND b.provision_request_id = ? GROUP BY b.id",
+                rows -> {
+                    if (!rows.next()) {
+                        return null;
+                    }
+                    long background = rows.getLong(2);
+                    return new RuntimeWorkSnapshot(
+                            now, provisionRequestId, rows.getLong(1) - background, background);
+                }, bindingId, provisionRequestId);
     }
 
     @Override

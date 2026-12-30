@@ -22,6 +22,7 @@ import {
   HostedWorkspaceBrokerRejection,
   type HostedWorkspaceBrokerOptions,
 } from './hosted-workspace-broker.js';
+import { pullsDetachedWork } from './hosted-workspace-tool-turn-detached.js';
 
 export interface BackgroundDeliveryRecoveryLane {
   publisher?: HostedShellPublisher;
@@ -176,6 +177,63 @@ export async function detachBackgroundPublishers(
   }
 }
 
+function lanePublisher(
+  input: BackgroundDeliveryRecoveryInput,
+): HostedShellPublisher {
+  return (input.lane.publisher ??= new HostedShellPublisher(
+    input.managed,
+    input.lane.resources,
+    input.lane.assertWritable,
+    input.childRuns,
+    input.monitors,
+    () => input.lane.monitorWakeKick?.(),
+  ));
+}
+
+/** Reads the output of an external Worker from the Broker while runs live. */
+export function followStagedDeliveries(
+  input: BackgroundDeliveryRecoveryInput,
+): void {
+  const key = input.managed.authority.sessionHeader.sessionKey;
+  const broker = new HostedWorkspaceBroker(
+    input.brokerOptions,
+    key,
+    key.sessionId,
+  );
+  lanePublisher(input).followStaged({
+    list: async () =>
+      broker.listStagedDeliveries(await input.writerOwner.owner()),
+    acknowledge: async (executionCallId, throughSeq) =>
+      broker.acknowledgeStagedDeliveries(
+        await input.writerOwner.owner(),
+        executionCallId,
+        throughSeq,
+      ),
+  });
+}
+
+/**
+ * Follows the background runs that a new Harness finds on an external Worker,
+ * also while a Turn is unsettled. Answers false for other Workers, which the
+ * publisher has to re-attach to.
+ */
+export async function recoverStagedDeliveries(
+  input: BackgroundDeliveryRecoveryInput,
+): Promise<boolean> {
+  if (!collectKnownRuns(input.managed).some((run) => !run.settled))
+    return false;
+  const key = input.managed.authority.sessionHeader.sessionKey;
+  const broker = new HostedWorkspaceBroker(
+    input.brokerOptions,
+    key,
+    key.sessionId,
+  );
+  await broker.resolveCapabilities();
+  if (!pullsDetachedWork(broker)) return false;
+  followStagedDeliveries(input);
+  return true;
+}
+
 /**
  * Phase 3b (§4.6): re-attaches the fresh Harness publisher on each Runtime
  * Session owning an unsettled background run, then drains and acknowledges
@@ -191,14 +249,7 @@ export async function reattachAndDrainBackgroundDeliveries(
   const sessionKey = input.managed.authority.sessionHeader.sessionKey;
   const writer = await input.writerOwner.owner();
   const created = !input.lane.publisher;
-  const publisher = (input.lane.publisher ??= new HostedShellPublisher(
-    input.managed,
-    input.lane.resources,
-    input.lane.assertWritable,
-    input.childRuns,
-    input.monitors,
-    () => input.lane.monitorWakeKick?.(),
-  ));
+  const publisher = lanePublisher(input);
 
   const releaseGate = publisher.holdDeliveries();
   try {
@@ -261,7 +312,7 @@ export async function reattachAndDrainBackgroundDeliveries(
     );
     let staged: ManagedDeliveryEntry[];
     try {
-      staged = await stageBroker.listStagedDeliveries(writer);
+      staged = (await stageBroker.listStagedDeliveries(writer)).entries;
     } catch (cause) {
       if (isUnmountedStageRoute(cause)) {
         staged = [];

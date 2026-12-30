@@ -5,11 +5,9 @@
  */
 
 import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
+import type { StagedDeliveries } from './hosted-staged-delivery-reader.js';
 import { workerLabels } from './hosted-worker-environment.js';
-import {
-  parseManagedDeliveryEntry,
-  type ManagedDeliveryEntry,
-} from '@qwen-code/qwen-code-core/managed-runtime/managed-delivery-entry.js';
+import { parseManagedDeliveryEntry } from '@qwen-code/qwen-code-core/managed-runtime/managed-delivery-entry.js';
 import {
   parseManagedRuntimeProviderResult,
   type DeliverableFileChunkOperation,
@@ -361,6 +359,8 @@ export class HostedWorkspaceBroker {
   private capabilityResolution?: Promise<void>;
   provisionerKind?: string;
   mcpParkable = false;
+  /** The external Worker declared that it supervises background work. */
+  backgroundWork = false;
   private readonly identity: {
     harnessSessionId: string;
     runtimeSessionId: string;
@@ -622,6 +622,7 @@ export class HostedWorkspaceBroker {
       throw new Error('Runtime did not acquire the Session.');
     this.readRuntime(response);
     this.mcpParkable = response['mcpParkable'] === true;
+    this.backgroundWork = response['backgroundWork'] === true;
     this.leaseAcquired = true;
   }
 
@@ -753,7 +754,7 @@ export class HostedWorkspaceBroker {
   async listStagedDeliveries(writer: {
     readonly writerId: string;
     readonly writerGeneration: number;
-  }): Promise<ManagedDeliveryEntry[]> {
+  }): Promise<StagedDeliveries> {
     const response = await this.request(
       `/harness-sessions/${encodeURIComponent(this.key.sessionId)}/staged-deliveries/list`,
       {
@@ -764,10 +765,16 @@ export class HostedWorkspaceBroker {
       16 * 1024 * 1024,
     );
     const entries = response['entries'];
-    if (!Array.isArray(entries)) {
+    // An older Broker never gives a background run up.
+    const givenUp = response['givenUp'] ?? [];
+    if (
+      !Array.isArray(entries) ||
+      !Array.isArray(givenUp) ||
+      !givenUp.every((id) => typeof id === 'string')
+    ) {
       throw new Error('Runtime Broker staged deliveries response is invalid.');
     }
-    return entries.map(parseManagedDeliveryEntry);
+    return { entries: entries.map(parseManagedDeliveryEntry), givenUp };
   }
 
   async acknowledgeStagedDeliveries(

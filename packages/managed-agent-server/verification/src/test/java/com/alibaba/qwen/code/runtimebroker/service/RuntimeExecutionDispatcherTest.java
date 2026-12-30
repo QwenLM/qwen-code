@@ -1948,7 +1948,8 @@ class RuntimeExecutionDispatcherTest {
         when(fixture.transport.execute(fixture.lease, fixture.session, reference, payload))
                 .thenReturn(CompletableFuture.completedFuture(result));
 
-        var admitted = new RuntimeDispatchPayloadAdmission(fixture.verifier, fixture.executions, Clock.systemUTC())
+        var admitted = new RuntimeDispatchPayloadAdmission(fixture.verifier, fixture.executions,
+                mock(ExternalBackgroundRuns.class), Clock.systemUTC())
                 .admit(fixture.context, fixture.prepared, false, new String(bytes, StandardCharsets.UTF_8));
         when(fixture.executions.claimValidatedDispatch("execution", "broker", Fixture.LEASE, admitted.verified()))
                 .thenReturn(fixture.prepared);

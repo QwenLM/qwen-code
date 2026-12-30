@@ -419,6 +419,60 @@ describe('on a Worker that runs packages in plain process groups', () => {
     expect(rig.orchestrator.calls).toEqual([]);
     expect(broker.prepareV3).not.toHaveBeenCalled();
   });
+
+  it.each(['background Shell', 'Monitor'])(
+    'starts a %s once the Worker declared it, and reads its output from the Broker',
+    async (kind) => {
+      broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+      broker.backgroundWork = true;
+      broker.runtime = { bindingId: 'binding-1', generation: '1' };
+      const started: ToolResultEnvelope = {
+        executionStatus: 'success',
+        responseParts: [{ text: 'Started.' }],
+        capture: {
+          captureStatus: 'detached',
+          captureReason: null,
+          manifest: null,
+          previewTruncated: false,
+          deliveryStatus: 'pending',
+        },
+      };
+      const order: string[] = [];
+      const followed = {
+        ...lane(),
+        followStaged: () => order.push('followStaged'),
+        publisher: {
+          start: vi.fn(),
+          register: vi.fn(),
+          settleAttached: async () => order.push('settleAttached'),
+          close: async () => undefined,
+        } as never,
+      };
+      const isMonitor = kind === 'Monitor';
+      const shellRig = isMonitor
+        ? undefined
+        : backgroundTurnRig(started, { lane: followed });
+      const monitorRig = isMonitor
+        ? monitorTurnRig(started, { lane: followed })
+        : undefined;
+      turn = (shellRig ?? monitorRig)!.turn;
+      const { call, parts } = isMonitor ? monitorCall() : backgroundCall();
+      const result = await turn.execute([call], parts, 'model', signal);
+
+      expect(result[0]?.functionResponse?.response).toMatchObject({
+        executionStatus: 'success',
+      });
+      expect(
+        (shellRig?.orchestrator ?? monitorRig!.monitors).calls.map(
+          ([name]) => name,
+        ),
+      ).toEqual(['admit', 'dispatchStarted', 'attach']);
+      // The Worker cannot reach the publisher of this Harness.
+      expect(broker.registerPublisher).not.toHaveBeenCalled();
+      expect(order).toEqual(['settleAttached', 'followStaged']);
+      expect(broker.monitorControl).not.toHaveBeenCalled();
+    },
+  );
 });
 
 it('admits a background Shell through its child_run orchestrator and lands the detached receipt family', async () => {
