@@ -14,11 +14,11 @@ import {
 } from './test/app-fixture';
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
+import type { WebShellSessionArtifact } from './components/artifacts/session-artifact-contract';
 
 function makeArtifact(
-  overrides: Partial<DaemonSessionArtifact> & { id: string },
-): DaemonSessionArtifact {
+  overrides: Partial<WebShellSessionArtifact> & { id: string },
+): WebShellSessionArtifact {
   return {
     kind: 'document',
     storage: 'workspace',
@@ -26,6 +26,7 @@ function makeArtifact(
     status: 'available',
     title: overrides.id,
     workspacePath: `${overrides.id}.md`,
+    retention: 'restorable',
     clientRetained: false,
     createdAt: '2026-09-07T00:00:00.000Z',
     updatedAt: '2026-09-07T00:00:00.000Z',
@@ -77,7 +78,7 @@ describe('App session artifact list wiring', () => {
       ...mockConnection.capabilities,
       features: ['session_artifacts'],
     };
-    notifyTranscriptUpdate([
+    const turns = [
       {
         id: 'u1',
         kind: 'user',
@@ -92,7 +93,8 @@ describe('App session artifact list wiring', () => {
         promptId: 'prompt-2',
         timestamp: 2,
       },
-    ]);
+    ];
+    notifyTranscriptUpdate(turns);
     mockSessionActions.loadArtifacts.mockResolvedValue({
       artifacts: [
         makeArtifact({
@@ -153,20 +155,7 @@ describe('App session artifact list wiring', () => {
     // An echoed local command or local-command prompt id must not collapse grouping.
     await act(async () => {
       notifyTranscriptUpdate([
-        {
-          id: 'u1',
-          kind: 'user',
-          text: 'turn 1',
-          promptId: 'prompt-1',
-          timestamp: 1,
-        },
-        {
-          id: 'u2',
-          kind: 'user',
-          text: 'turn 2',
-          promptId: 'prompt-2',
-          timestamp: 2,
-        },
+        ...turns,
         {
           id: 'local-cmd',
           kind: 'user',
@@ -199,36 +188,19 @@ describe('App session artifact list wiring', () => {
       container.querySelector('ul[aria-label="Earlier"]')?.textContent,
     ).toContain('old.md');
 
-    // A new turn arriving via transcript store updates grouping without a parent rerender.
-    await act(async () => {
-      notifyTranscriptUpdate([
-        {
-          id: 'u1',
-          kind: 'user',
-          text: 'turn 1',
-          promptId: 'prompt-1',
-          timestamp: 1,
-        },
-        {
-          id: 'u2',
-          kind: 'user',
-          text: 'turn 2',
-          promptId: 'prompt-2',
-          timestamp: 2,
-        },
-        {
-          id: 'u3',
-          kind: 'user',
-          text: 'turn 3',
-          promptId: 'prompt-3',
-          timestamp: 3,
-        },
-      ]);
-    });
-    await flush();
-    expect(
-      container.querySelector('[data-testid="artifacts-list"] h3'),
-    ).toBeNull();
+    // A new user turn supersedes the last turn even before it has a prompt ID.
+    for (const promptId of [undefined, 'prompt-3']) {
+      await act(async () => {
+        notifyTranscriptUpdate([
+          ...turns,
+          { id: 'u3', kind: 'user', text: 'turn 3', promptId, timestamp: 3 },
+        ]);
+      });
+      await flush();
+      const list = container.querySelector('[data-testid="artifacts-list"]')!;
+      expect(list.querySelectorAll('li')).toHaveLength(2);
+      expect(list.querySelector('h3')).toBeNull();
+    }
   });
 
   it('preserves search and role filters when previewing an artifact and returning to the list tab, and resets on session switch', async () => {

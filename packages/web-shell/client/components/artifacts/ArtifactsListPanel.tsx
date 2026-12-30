@@ -8,7 +8,10 @@ import { Input } from '../ui/input';
 import { Skeleton } from '../ui/skeleton';
 import { artifactDisplayName, formatArtifactSize } from './artifactUtils';
 import { ArtifactIcon } from './ArtifactIcon';
-import type { WebShellSessionArtifact } from './session-artifact-contract';
+import {
+  isHttpArtifactUrl,
+  type WebShellSessionArtifact,
+} from './session-artifact-contract';
 import styles from './ArtifactsListPanel.module.css';
 
 export type ArtifactListRoleFilter = 'all' | 'deliverable' | 'reference';
@@ -173,6 +176,11 @@ function SessionList({
   }: (typeof rows)[number]) {
     const subtitle = meta?.subtitle?.trim();
     const iconKey = meta?.iconKey?.trim();
+    const isUrlOnly =
+      artifact.contentStatus === 'none' &&
+      (artifact.storage === 'external_url' ||
+        artifact.storage === 'published') &&
+      isHttpArtifactUrl(artifact.url);
     // Mirrors `TurnOutputs`: an explicit host badge wins over the marker.
     const badge =
       meta?.badge?.trim() ||
@@ -233,7 +241,7 @@ function SessionList({
               {artifact.contentStatus === 'oversized' ? (
                 <span>{t('turnOutputs.artifactOversized')}</span>
               ) : artifact.contentStatus === 'unavailable' ||
-                artifact.canReadContent === false ? (
+                (artifact.canReadContent === false && !isUrlOnly) ? (
                 <span>{t('turnOutputs.artifactContentUnavailable')}</span>
               ) : null}
             </span>

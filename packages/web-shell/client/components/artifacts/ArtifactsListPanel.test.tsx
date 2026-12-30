@@ -148,6 +148,32 @@ describe('ArtifactsListPanel', () => {
     expect(rows[5].textContent).not.toContain('-1 B');
   });
 
+  it('distinguishes links without stored content from unavailable content', () => {
+    const link = artifact({
+      id: 'external',
+      kind: 'link',
+      storage: 'external_url',
+      workspacePath: undefined,
+      url: 'https://example.com/report',
+      contentStatus: 'none',
+      canReadContent: false,
+    });
+    const view = mount({
+      artifacts: [
+        link,
+        { ...link, id: 'published', storage: 'published' },
+        { ...link, id: 'unreadable', contentStatus: 'unavailable' },
+        { ...link, id: 'no-url', url: undefined },
+      ],
+    });
+    const rows = view.querySelectorAll('li');
+    expect(rows).toHaveLength(4);
+    expect(rows[0].textContent).not.toContain('Unavailable');
+    expect(rows[1].textContent).not.toContain('Unavailable');
+    expect(rows[2].textContent).toContain('Unavailable');
+    expect(rows[3].textContent).toContain('Unavailable');
+  });
+
   it('uses live turn attributions over the top-level ID and never guesses from recency', () => {
     const old = artifact({
       id: 'old',

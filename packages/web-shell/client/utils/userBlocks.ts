@@ -36,10 +36,7 @@ export function getLatestPromptId(
     const block = blocks[index];
     if (!isDaemonRewindUserBlock(block)) continue;
     if (localCommandIdOf(block) !== undefined) continue;
-    const promptId = block.promptId?.trim();
-    if (promptId) {
-      return promptId;
-    }
+    return block.promptId?.trim() || undefined;
   }
   return undefined;
 }

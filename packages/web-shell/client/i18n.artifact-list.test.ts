@@ -44,8 +44,13 @@ describe('artifact list i18n catalog parity', () => {
     }
   });
 
-  it('defines every derived artifactList.* key in all shipped Web Shell locales', () => {
-    for (const key of Object.keys(messages.ARTIFACT_LIST_MESSAGES_EN)) {
+  it('localizes list controls and file metadata in every shipped locale', () => {
+    for (const key of [
+      ...Object.keys(messages.ARTIFACT_LIST_MESSAGES_EN),
+      'artifact.field.updated',
+      'artifact.value.status.changed',
+      'artifact.value.status.missing',
+    ]) {
       const en = getTranslator('en')(key);
       expect(en).not.toBe(key);
       for (const language of WEB_SHELL_LANGUAGES) {
