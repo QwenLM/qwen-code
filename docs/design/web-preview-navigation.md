@@ -1,0 +1,17 @@
+# Web preview navigation and recovery
+
+[English](web-preview-navigation.md) | [简体中文](web-preview-navigation.zh-CN.md)
+
+## Problem and scope
+
+`WebPreviewPanel` currently refreshes the entry URL even when the bridge reports another route. Direct previews use a nested sandbox: a load event cannot prove the application rendered. Keep the sandbox, no-referrer policy, desktop registration, tabs, viewport, diagnostics list and empty state unchanged.
+
+## Decisions
+
+- S2: `PreviewAddress` owns an editable draft until submit or Escape. Expand only explicit `localhost:port` input before `parseWebPreviewUrl`. Copy, refresh and external open use the validated preview address, never an unfinished draft. Label the initial address when tracking is unavailable.
+- Only accept routes from the active bridge window, origin and nonce. Treat reports as untrusted: require the proxy origin, map to the original origin and validate again. Replay a bounded, in-memory list of distinct consecutive reported addresses via fresh bridge sessions, only while ready. This is not browser history: the protocol cannot distinguish push from replace. Never traverse host history or persist reported URLs. Stop returns to the entry address.
+- S3: show pending direct loads and bridge waits separately. After load or a slow direct request, stay neutral about reachability. Bound bridge creation and handshake waits, revoke on failure, restore direct mode and offer explicit retry and external open. Never display raw service errors. Explain local-only capture and reloads before switching modes.
+
+## Acceptance and limits
+
+Run panel tests and Chromium with a local server. Check editing during SPA navigation, query/hash replay, rejected URLs, copy, host URL stability, timeout, retry, stop, remote restrictions and narrow layouts. A reported route is not proof of application health; replay reloads the page and cannot restore form state. No daemon protocol change or open decision.

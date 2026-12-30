@@ -2910,6 +2910,26 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'webPreview.copyAddress': 'Copy preview address',
+        'webPreview.loadingFrame': 'Loading preview…',
+        'webPreview.checkFrame':
+          'Blank page? Check the server, refresh or open externally.',
+        'webPreview.waitingBridge': 'Waiting for the capture bridge…',
+        'webPreview.retryCapture': 'Retry capture',
+        'webPreview.startReload':
+          'First use of Inspect or Console reloads the page. Save edits first.',
+        'webPreview.stopReload':
+          'Stopping capture reloads the initial address.',
+        'webPreview.remoteCapture':
+          'Inspect and Console require a local daemon and a loopback URL. Use a browser-accessible URL for remote apps.',
+        'webPreview.addressCopied': 'Address copied',
+        'webPreview.copyFailed': 'Could not copy the address',
+        'webPreview.previousRoute': 'Reload previous preview address',
+        'webPreview.nextRoute': 'Reload next preview address',
+        'webPreview.entryAddress':
+          'Initial address · In-page navigation is not tracked.',
+        'webPreview.currentAddress':
+          'Current address · Navigation reloads the preview.',
         'webPreview.services.heading': 'Open a preview from this session',
         'webPreview.services.monitor': 'Task output',
         'webPreview.services.published': 'Published',
