@@ -57,7 +57,7 @@ Use these viewport sizes:
 | Tablet  |                       768 px |                       1024 px |
 | Mobile  |                       390 px |                        844 px |
 
-Desktop remains fluid. Tablet and Mobile are fixed logical viewports centered in a horizontally scrollable stage. Custom uses the validated width and height fields. Scale is clamped to a readable range and applied to the stage frame, not to the iframe security context.
+Desktop remains fluid. Tablet and Mobile are fixed logical viewports centered when space allows and start-aligned when wider than the stage, keeping every pixel reachable in the horizontally scrollable stage. Custom uses the validated width and height fields. Scale is clamped to a readable range and applied to the stage frame, not to the iframe security context.
 
 ### Toolbar and controls
 
@@ -66,7 +66,7 @@ Render a toolbar above the stage with:
 - Four compact preset buttons (`Desktop`, `Tablet`, `Mobile`, `Custom`) using the existing `Button` primitive and `aria-pressed`.
 - Custom width/height text drafts appear only for the Custom preset. Multi-digit input is preserved; blur or Enter commits a numeric value and clamps it to the allowed range.
 - A scale control with a labeled range input and a visible percentage remains in the compact toolbar.
-- Refresh and Preview/Source actions render only when the caller does not own them. `WorkspaceFileBrowser` passes both controls as hidden because its top bar owns source/refresh and supplies `source`/`version`; `ArtifactDetail` keeps the workbench controls. Refresh only changes the local revision; it does not change the content-loading authority or HTML wrapper.
+- Refresh and Preview/Source actions render only when the caller does not own them. `WorkspaceFileBrowser` passes both controls as hidden because its top bar owns source/refresh and supplies `source`/`version`; preview-only attachment tabs hide the workbench source action because the attachment preview button owns the source toggle, while refresh remains local to the workbench; `LargeDocumentPreview` hides the workbench source action while its full-preview toggle owns source; `ArtifactDetail` keeps the workbench controls. Refresh only changes the local revision; it does not change the content-loading authority or HTML wrapper.
 - A concise status line naming the active viewport and scale so the state is available without hover.
 
 On narrow screens the toolbar wraps into rows, controls retain touch-sized targets, and the stage owns horizontal overflow. The panel itself must remain within the viewport. Directional layout uses logical properties where CSS positioning is needed.
@@ -125,7 +125,7 @@ Interactive workbench copy lives in `html-preview-workbench-messages.ts` with an
 2. Add browser coverage that opens an HTML workspace artifact, exercises desktop/tablet/mobile/custom controls, checks no panel-level horizontal overflow at 320px and 390px, and verifies English and Simplified Chinese labels.
 3. Preserve existing artifact, source, large-document, host ownership, and non-HTML tests.
 4. Run focused Web Shell tests, formatting, lint, typecheck, build, bundle, and the browser regression spec against the local build.
-5. Inspect the final diff and verify the workbench in desktop and narrow layouts; do not commit, push, publish screenshots, or register a watch in this local-only task.
+5. Inspect the final diff and verify the workbench in desktop and narrow layouts; publish head-bound UI verification evidence outside the PR branch and do not register a watch.
 
 ## Acceptance criteria
 

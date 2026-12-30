@@ -107,6 +107,32 @@ function renderWorkbench(
   return container;
 }
 
+function makeWorkspaceActions(content: string): ArtifactWorkspaceActions {
+  return {
+    listDirectory: vi.fn(async () => ({
+      path: '',
+      entries: [],
+      truncated: false,
+    })),
+    stat: vi.fn(async () => ({
+      type: 'file' as const,
+      sizeBytes: content.length,
+      modifiedMs: 1,
+    })),
+    readWorkspaceFile: vi.fn(async () => ({
+      content,
+      encoding: 'utf-8',
+      truncated: false,
+    })),
+    readFileBytes: vi.fn(async () => ({
+      data: '',
+      bytesRead: 0,
+      sizeBytes: content.length,
+      eof: true,
+    })),
+  };
+}
+
 afterEach(() => {
   for (const { root, container } of mounted) {
     act(() => root.unmount());
@@ -241,6 +267,35 @@ describe('HtmlArtifactPreviewWorkbench', () => {
     await flush();
     expect(container.querySelector('output')?.textContent).toBe('75%');
     expect(frameBox?.style.width).toBe('1080px');
+
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(width, '10');
+      width.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      width.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(width.value).toBe('320');
+    expect(frameBox?.style.width).toBe('240px');
+    expect(container.textContent).toContain('320 × 768px');
+
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(width, 'abc');
+      width.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      width.focus();
+      width.blur();
+    });
+    expect(width.value).toBe('320');
   });
 
   it('hides outer-owned source and refresh controls', async () => {
@@ -285,29 +340,6 @@ describe('HtmlArtifactPreviewWorkbench', () => {
 
   it('hides the workbench source toggle when outer attachment preview or large-document toggle owns source', async () => {
     const html = '<!doctype html><html><body><p>Attachment</p></body></html>';
-    const makeActions = (content: string): ArtifactWorkspaceActions => ({
-      listDirectory: vi.fn(async () => ({
-        path: '',
-        entries: [],
-        truncated: false,
-      })),
-      stat: vi.fn(async () => ({
-        type: 'file' as const,
-        sizeBytes: content.length,
-        modifiedMs: 1,
-      })),
-      readWorkspaceFile: vi.fn(async () => ({
-        content,
-        encoding: 'utf-8',
-        truncated: false,
-      })),
-      readFileBytes: vi.fn(async () => ({
-        data: '',
-        bytesRead: 0,
-        sizeBytes: content.length,
-        eof: true,
-      })),
-    });
 
     const attachmentTab: ArtifactPanelTab = {
       id: 'file:attachment-html',
@@ -337,7 +369,7 @@ describe('HtmlArtifactPreviewWorkbench', () => {
             onCloseTab={() => {}}
             onOpenFilePreview={() => {}}
             onClose={() => {}}
-            workspaceActions={makeActions(html)}
+            workspaceActions={makeWorkspaceActions(html)}
           />
         </I18nProvider>,
       ),
@@ -403,7 +435,7 @@ describe('HtmlArtifactPreviewWorkbench', () => {
             onCloseTab={() => {}}
             onOpenFilePreview={() => {}}
             onClose={() => {}}
-            workspaceActions={makeActions(largeHtml)}
+            workspaceActions={makeWorkspaceActions(largeHtml)}
           />
         </I18nProvider>,
       ),
@@ -430,10 +462,75 @@ describe('HtmlArtifactPreviewWorkbench', () => {
     ).not.toBeNull();
   });
 
+  it('keeps workbench source and refresh controls for artifact detail when no outer toggle owns them', async () => {
+    const html = '<!doctype html><html><body><p>Artifact</p></body></html>';
+    const artifact: DaemonSessionArtifact = {
+      id: 'artifact-html-small',
+      title: 'small.html',
+      kind: 'html',
+      storage: 'workspace',
+      status: 'available',
+      source: 'tool',
+      workspacePath: 'small.html',
+      mimeType: 'text/html',
+      sizeBytes: html.length,
+      createdAt: '2026-12-30T00:00:00.000Z',
+      updatedAt: '2026-12-30T00:00:00.000Z',
+    };
+    const tab: ArtifactPanelTab = {
+      id: 'artifact:artifact-html-small',
+      kind: 'artifact',
+      title: 'small.html',
+      artifactId: artifact.id,
+      previewContent: html,
+      workspaceCwd: '/workspace',
+      workspaceId: 'ws-1',
+    };
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ArtifactPanel
+            artifacts={[artifact]}
+            tabs={[tab]}
+            activeTabId={tab.id}
+            reviewChanges={[]}
+            selectedReviewPath={null}
+            onSelectTab={() => {}}
+            onCloseTab={() => {}}
+            onOpenFilePreview={() => {}}
+            onClose={() => {}}
+            workspaceActions={makeWorkspaceActions(html)}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await flush();
+    expect(
+      container.querySelector('[data-testid="html-preview-workbench"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="html-preview-source-toggle"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="html-preview-refresh"]'),
+    ).not.toBeNull();
+  });
+
   it('stubs interactive HTML workbench messages in transcript builds', () => {
     expect(Object.keys(workbenchMessagesStub).sort()).toEqual(
       Object.keys(workbenchMessages).sort(),
     );
+    const expectedKeys = Object.keys(
+      workbenchMessages.HTML_PREVIEW_WORKBENCH_MESSAGES_EN,
+    ).sort();
+    expect(expectedKeys).toHaveLength(10);
+    for (const localeMessages of Object.values(workbenchMessages)) {
+      expect(Object.keys(localeMessages).sort()).toEqual(expectedKeys);
+    }
     for (const exportMap of Object.values(workbenchMessagesStub)) {
       expect(exportMap).toEqual({});
     }

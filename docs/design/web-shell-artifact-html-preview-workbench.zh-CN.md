@@ -57,7 +57,7 @@ HTML 工作区产物当前通过 `packages/web-shell/client/components/artifacts
 | Tablet  |           768 px |          1024 px |
 | Mobile  |           390 px |           844 px |
 
-Desktop 保持流式布局。Tablet 和 Mobile 是固定逻辑视口，在可横向滚动的舞台中居中。Custom 使用校验后的宽高字段。Scale 限制在可读范围内，并作用于舞台框，而不是 iframe 的安全上下文。
+Desktop 保持流式布局。Tablet 和 Mobile 是固定逻辑视口，在空间充足时居中，超出舞台宽度时从起点对齐，确保可在横向滚动的舞台中访问全部像素。Custom 使用校验后的宽高字段。Scale 限制在可读范围内，并作用于舞台框，而不是 iframe 的安全上下文。
 
 ### 工具栏与控件
 
@@ -66,7 +66,7 @@ Desktop 保持流式布局。Tablet 和 Mobile 是固定逻辑视口，在可横
 - 四个紧凑的预设按钮（`Desktop`、`Tablet`、`Mobile`、`Custom`），复用现有 `Button` 原语并使用 `aria-pressed`。
 - 只有选中 Custom 时才显示自定义宽高字符串草稿；多位数字可连续输入，blur 或 Enter 时提交并限制在合法范围内。
 - 缩放 range 输入和可见百分比保留在紧凑工具栏中。
-- 仅在调用方没有拥有这些操作时显示刷新与 Preview/Source。`WorkspaceFileBrowser` 传入隐藏参数，因为它的顶栏已经拥有源码/刷新并负责 source/version；`ArtifactDetail` 保留工作台控件。刷新只改变本地 revision，不改变内容加载权限或 HTML wrapper。
+- 仅在调用方没有拥有这些操作时显示刷新与 Preview/Source。`WorkspaceFileBrowser` 传入隐藏参数，因为它的顶栏已经拥有源码/刷新并负责 source/version；仅预览附件 tab 会隐藏工作台源码按钮，因为附件预览按钮负责源码切换，而刷新仍由工作台本地负责；`LargeDocumentPreview` 在完整预览按钮负责源码时隐藏工作台源码按钮；`ArtifactDetail` 保留工作台控件。刷新只改变本地 revision，不改变内容加载权限或 HTML wrapper。
 - 简短状态行，说明当前视口和缩放，因此无需悬停即可获得状态。
 
 窄屏下工具栏分行，控件保持适合触摸的尺寸，横向溢出由舞台负责。右侧面板本身必须保持在视口内。CSS 定位需要时使用逻辑属性。
@@ -125,7 +125,7 @@ Desktop 保持流式布局。Tablet 和 Mobile 是固定逻辑视口，在可横
 2. 增加浏览器覆盖：打开 HTML 工作区产物，操作 desktop/tablet/mobile/custom 控件，在 320px 和 390px 下检查面板没有横向溢出，并验证 English 与简体中文标签。
 3. 保留现有 artifact、源码、大文件、host ownership 和非 HTML 测试。
 4. 针对本地构建运行 focused Web Shell 测试、格式化、lint、typecheck、build、bundle 及浏览器回归 spec。
-5. 检查最终 diff，并在桌面和窄屏布局中验证工作台；本地任务不提交、不推送、不发布截图、不注册 watch。
+5. 检查最终 diff，并在桌面和窄屏布局中验证工作台；在 PR 分支之外发布绑定 head 的 UI 验证证据，不注册 watch。
 
 ## 验收标准
 

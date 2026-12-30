@@ -150,6 +150,22 @@ test.describe('HTML artifact preview workbench', () => {
     await expect(workbench.getByLabel('Width (px)')).toBeVisible();
     await expect(workbench.getByLabel('Height (px)')).toBeVisible();
     await expect(workbench.getByLabel('Scale')).toBeVisible();
+    const stage = workbench.getByTestId('html-workbench-stage');
+    const stageBox = await stage.boundingBox();
+    const frameBox = await workbench
+      .getByTestId('html-preview-frame')
+      .boundingBox();
+    expect(stageBox).not.toBeNull();
+    expect(frameBox).not.toBeNull();
+    expect(frameBox!.x).toBeGreaterThanOrEqual(stageBox!.x - 1);
+    expect(
+      await stage.evaluate((element) => element.scrollWidth),
+    ).toBeGreaterThanOrEqual(1024);
+    expect(
+      await workbench.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(0);
     const overflow = await page.evaluate(
       () =>
         document.documentElement.scrollWidth -
@@ -181,10 +197,36 @@ test.describe('HTML artifact preview workbench', () => {
     await width.press('Enter');
     await height.press('Enter');
     await expect(workbench).toContainText('1440 × 900px');
-    const customBox = await workbench
-      .getByTestId('html-preview-frame')
-      .boundingBox();
+    const frame = workbench.getByTestId('html-preview-frame');
+    const stage = workbench.getByTestId('html-workbench-stage');
+    const customBox = await frame.boundingBox();
+    const stageBox = await stage.boundingBox();
     expect(customBox?.width).toBeCloseTo(1440, 0);
+    expect(stageBox).not.toBeNull();
+    expect(customBox!.x).toBeGreaterThanOrEqual(stageBox!.x - 1);
+    const scrollMetrics = await stage.evaluate((element) => {
+      element.scrollLeft = element.scrollWidth;
+      return {
+        scrollLeft: element.scrollLeft,
+        scrollWidth: element.scrollWidth,
+        clientWidth: element.clientWidth,
+      };
+    });
+    expect(scrollMetrics.scrollWidth).toBeGreaterThan(
+      scrollMetrics.clientWidth,
+    );
+    expect(
+      scrollMetrics.scrollLeft + scrollMetrics.clientWidth,
+    ).toBeGreaterThanOrEqual(1440);
+    const scrolledBox = await frame.boundingBox();
+    expect(scrolledBox!.x + scrolledBox!.width).toBeLessThanOrEqual(
+      stageBox!.x + stageBox!.width + 1,
+    );
+    expect(
+      await workbench.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(0);
     const outerSource = page.getByRole('button', { name: '源码' });
     await expect(outerSource).toBeVisible();
     await outerSource.click();
@@ -194,6 +236,11 @@ test.describe('HTML artifact preview workbench', () => {
     const restoredWorkbench = page.getByTestId('html-preview-workbench');
     await expect(restoredWorkbench).toBeVisible();
     await expect(restoredWorkbench.locator('iframe')).toHaveCount(1);
+    expect(
+      await restoredWorkbench.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(0);
     const overflow = await page.evaluate(
       () =>
         document.documentElement.scrollWidth -

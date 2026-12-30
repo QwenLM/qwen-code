@@ -227,7 +227,10 @@ export function HtmlArtifactPreviewWorkbench({
           scale,
         })}
       </p>
-      <div className={styles.htmlWorkbenchStage}>
+      <div
+        className={styles.htmlWorkbenchStage}
+        data-testid="html-workbench-stage"
+      >
         {sourceMode ? (
           <div className={styles.htmlWorkbenchSource}>
             {renderSource(content)}

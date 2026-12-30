@@ -1343,6 +1343,14 @@ button.treeRow:hover {
   gap: 4px;
 }
 
+.htmlWorkbenchScale {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
 .htmlWorkbenchToolbar > .htmlWorkbenchScale {
   min-width: 150px;
   flex: 1 1 150px;
@@ -1360,12 +1368,13 @@ button.treeRow:hover {
 }
 
 .htmlWorkbenchScale input[type='range'] {
-  min-width: 80px;
-  flex: 1 1 auto;
+  width: 0;
+  min-width: 0;
+  flex: 1 1 60px;
 }
 
 .htmlWorkbenchScale output {
-  min-width: 42px;
+  min-width: 5ch;
   color: var(--foreground);
   font-variant-numeric: tabular-nums;
   text-align: end;
@@ -1388,7 +1397,6 @@ button.treeRow:hover {
   flex: 1 1 auto;
   overflow: auto;
   align-items: flex-start;
-  justify-content: center;
   padding: 4px;
   background: color-mix(in srgb, var(--muted) 55%, transparent);
   border: 1px solid var(--border);
