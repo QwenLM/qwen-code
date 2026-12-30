@@ -761,6 +761,21 @@ describe('SkillsManagerPage', () => {
       '#2FailedNo timing',
       '#1Succeeded0 ms',
     ]);
+    await renderPage(undefined, vi.fn(), {
+      ...composer,
+      activity: [
+        { role: 'tool_group', id: 'first', tools: [call, call] },
+        { role: 'user', id: 'next', content: 'again' },
+        {
+          role: 'tool_group',
+          id: 'second',
+          tools: [{ ...call, skillDurationMs: undefined }],
+        },
+      ],
+    });
+    expect(
+      Array.from(history()!.querySelectorAll('li'), (row) => row.textContent),
+    ).toEqual(['#2SucceededNo timing', '#1Succeeded0 ms']);
     await renderPage(undefined, vi.fn(), { ...composer, activity: [] });
     expect(history()?.textContent).toContain('No matching calls');
     await renderPage('/other', vi.fn(), composer);

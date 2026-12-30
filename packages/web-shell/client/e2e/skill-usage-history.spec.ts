@@ -26,6 +26,44 @@ for (const touch of [false, true]) {
     test('skill call history', async ({ page, baseURL }, info) => {
       const name = 'probe-history';
       const scenario = createWebShellDaemonScenario({
+        events: [
+          userTextEvent('History turn', { id: 1 }),
+          sessionUpdateEvent(
+            {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'history-2',
+              status: 'in_progress',
+              rawInput: { skill: name, args: 'private-value' },
+              _meta: { toolName: 'skill' },
+            },
+            2,
+          ),
+          sessionUpdateEvent(
+            {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: '' },
+              _meta: {
+                timing: {
+                  kind: 'tool',
+                  callId: 'history-2',
+                  toolName: 'skill',
+                  toolStatus: 'success',
+                  durationMs: 37,
+                },
+              },
+            },
+            3,
+          ),
+          sessionUpdateEvent(
+            {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'history-2',
+              status: 'completed',
+              _meta: { toolName: 'skill', skillActivation: { kind: 'loaded' } },
+            },
+            4,
+          ),
+        ],
         supportedCommands: { availableSkills: [name] },
         skills: {
           skills: [
@@ -43,31 +81,24 @@ for (const touch of [false, true]) {
       const daemon = await installMockDaemon(page, scenario, { baseURL });
       await page.goto(`/session/${scenario.sessionId}?lang=en`);
       await daemon.sse.waitForConnection(scenario.sessionId);
-      await daemon.sendEvent(userTextEvent('History turn', { id: 1 }));
-      for (const id of [2, 3]) {
-        await daemon.sendEvent(
-          sessionUpdateEvent(
-            {
-              sessionUpdate: 'tool_call',
-              toolCallId: `history-${id}`,
-              toolName: 'skill',
-              title: 'skill',
-              kind: 'other',
-              status: id === 2 ? 'completed' : 'failed',
-              rawInput: { skill: name, args: 'private-value' },
-              _meta:
-                id === 2
-                  ? { durationMs: 37, skillActivation: { kind: 'loaded' } }
-                  : {},
-            },
-            id,
-          ),
-        );
-      }
+      await daemon.sendEvent(
+        sessionUpdateEvent(
+          {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'history-3',
+            toolName: 'skill',
+            title: 'skill',
+            kind: 'other',
+            status: 'failed',
+            rawInput: { skill: name, args: 'private-value' },
+          },
+          5,
+        ),
+      );
       await daemon.sendEvent(
         replayCompleteEvent({
           sessionId: scenario.sessionId,
-          replayedCount: 3,
+          replayedCount: scenario.events.length,
         }),
       );
       const turn = page.getByText('History turn', { exact: true }).first();

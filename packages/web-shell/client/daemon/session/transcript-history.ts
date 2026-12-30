@@ -9,6 +9,7 @@ import type {
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
 } from '@qwen-code/sdk/daemon';
+import type { SkillReplayTimings } from './skill-replay-timing.js';
 import {
   WEB_SHELL_HISTORICAL_MAX_PAGES,
   WEB_SHELL_HISTORY_PAGE_SIZE,
@@ -21,6 +22,7 @@ const RESTORE_PAGE_SIZE = Math.ceil(
 
 export interface TranscriptHistory {
   sessionId?: string;
+  skillTimings?: SkillReplayTimings;
   beforeRecordId?: string;
   cursor?: string;
   initialPage?: 'pending' | 'attempted';

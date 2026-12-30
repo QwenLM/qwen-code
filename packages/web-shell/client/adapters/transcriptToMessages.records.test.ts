@@ -71,6 +71,28 @@ it.each([0, 37, undefined, -1, Infinity, NaN])(
   },
 );
 
+it('does not copy an older skill duration onto a reused call ID in another turn', () => {
+  const skill = {
+    kind: 'tool',
+    toolName: 'skill',
+    toolCallId: 'call_0',
+    title: 'Skill',
+    status: 'completed',
+    preview: {},
+    rawInput: { skill: 'probe' },
+  };
+  const messages = transcriptBlocksToDaemonMessages([
+    block({ ...skill, id: 'one', durationMs: 37, sourceRecordIds: ['first'] }),
+    block({ kind: 'user', id: 'next', text: 'again' }),
+    block({ ...skill, id: 'two', sourceRecordIds: ['second'] }),
+  ]);
+  expect(
+    messages.flatMap((m) =>
+      m.role === 'tool_group' ? m.tools.map((t) => t.skillDurationMs) : [],
+    ),
+  ).toEqual([37, undefined]);
+});
+
 describe('per-tool records identity', () => {
   it('unions the approval and tool blocks of the own call, not sub-agent blocks', () => {
     const messages = transcriptBlocksToDaemonMessages(
