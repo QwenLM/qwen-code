@@ -2537,6 +2537,7 @@ export function createManager(config, dependencies = {}) {
               failure.retryAt = cleanupError.retryAt;
             if (cleanupError.issue !== undefined)
               failure.issue = cleanupError.issue;
+            if (cleanupError.pending) failure.pending = true;
             if (cleanupError.quotaPaused) failure.quotaPaused = true;
             const current = await ownedSlotName(slot).catch(() => undefined);
             if (current !== undefined && current !== state.name) {
