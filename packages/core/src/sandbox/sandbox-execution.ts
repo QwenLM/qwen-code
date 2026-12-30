@@ -14,6 +14,7 @@ import {
   ShellExecutionService,
   isSignalTermination,
 } from '../services/shellExecutionService.js';
+import { resolveActiveExecutionPolicy } from '../services/shell-execution-policy.js';
 import type {
   ProcessLaunch,
   ShellExecutionConfig,
@@ -227,6 +228,11 @@ export async function executeSandboxRelay(
   const inheritStdin = payload.inheritStdin;
   const filesystem = policy.filesystem;
   const network = policy.network;
+  if (resolveActiveExecutionPolicy(config.executionPolicy)) {
+    throw new Error(
+      'Command execution policy (read-only bwrap) cannot be combined with tools.executionSandbox; enable only one isolation mechanism.',
+    );
+  }
   const control = await mkdtemp(path.join(state, 'sandbox-control-'));
   let scratch: string | undefined;
   const cleanup = async () => {

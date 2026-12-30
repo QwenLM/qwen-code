@@ -621,6 +621,7 @@ import {
   loadTrustedFolders,
 } from '../config/trustedFolders.js';
 import { createParentWorkflowAncestorTrustProvider } from './workflow-ancestor-trust.js';
+import { buildSavedWorkflowPreview } from './acp-agent-workflow-preview.js';
 import {
   ACP_PREFLIGHT_KINDS,
   STATUS_SCHEMA_VERSION,
@@ -10688,13 +10689,15 @@ class QwenAgent implements Agent {
     }
     if (!resolved.source) return envelope(null);
     const { script } = resolved;
-    let meta: ServeSessionSavedWorkflowDetail['meta'] = null;
+    let definition: ReturnType<typeof extractAndStripMeta> | undefined;
     let metaError: string | undefined;
     try {
-      meta = extractAndStripMeta(script).meta;
+      definition = extractAndStripMeta(script);
     } catch (error) {
       metaError = error instanceof Error ? error.message : String(error);
     }
+    const preview =
+      definition && buildSavedWorkflowPreview(definition.stripped, config);
     return envelope({
       v: STATUS_SCHEMA_VERSION,
       sessionId,
@@ -10702,7 +10705,11 @@ class QwenAgent implements Agent {
       source: resolved.source,
       scriptPath: resolved.scriptPath,
       script,
-      meta,
+      meta: definition?.meta ?? null,
+      ...(definition?.inputs !== undefined
+        ? { inputs: definition.inputs }
+        : {}),
+      ...(preview ? { preview } : {}),
       ...(metaError !== undefined ? { metaError } : {}),
     });
   }

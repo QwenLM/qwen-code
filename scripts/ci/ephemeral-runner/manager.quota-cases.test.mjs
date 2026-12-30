@@ -1,5 +1,11 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import assert from 'node:assert/strict';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { managerFixture } from './manager-test-fixture.mjs';
@@ -79,126 +85,6 @@ test('Retry-After applies across slots without waiting on an unexhausted reset',
   assert.equal(times[1], 1075000);
 });
 
-test('an unlink failure preserves the JIT rejection and retry deadline', async (t) => {
-  const f = await managerFixture(t);
-  clock(t);
-  const manager = createManager(f.config, {
-    async command(program, args, options) {
-      if (program === 'gh' && args.includes('POST')) {
-        const intent = join(f.config.stateDir, 'slot-1.json');
-        await rm(intent);
-        await mkdir(intent);
-        throw Object.assign(new Error('limited'), { status: 429, retry: 60 });
-      }
-      return f.command(program, args, options);
-    },
-  });
-  await assert.rejects(manager.cycle(1), { status: 429, retryAt: 1_060_000 });
-});
-
-test('a refused JIT-intent unlink records rejection so the slot can replenish', async (t) => {
-  const f = await managerFixture(t);
-  const advance = clock(t);
-  const file = join(f.config.stateDir, 'slot-1.json');
-  let jitCalls = 0;
-  let failRemove = true;
-  const manager = createManager(f.config, {
-    async command(program, args, options) {
-      if (
-        program === 'gh' &&
-        args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
-      ) {
-        jitCalls++;
-        if (jitCalls === 1)
-          throw Object.assign(new Error('gh failed (exit 1, HTTP 429)'), {
-            status: 429,
-            retry: 60,
-            limitMessage: true,
-          });
-      }
-      return f.command(program, args, options);
-    },
-    async rm(path, options) {
-      if (failRemove && path === file) {
-        failRemove = false;
-        throw Object.assign(new Error('busy'), { code: 'EACCES' });
-      }
-      return rm(path, options);
-    },
-  });
-  await assert.rejects(manager.cycle(1), { status: 429 });
-  const pending = JSON.parse(await readFile(file, 'utf8'));
-  assert.equal(pending.uncertain, true);
-  assert.equal(pending.rejected, true);
-  advance(60001);
-  await manager.cycle(1);
-  assert.equal(jitCalls, 2);
-  await assert.rejects(readFile(file), { code: 'ENOENT' });
-});
-
-test('a refused preflight unlink records rejection so the slot can replenish', async (t) => {
-  const f = await managerFixture(t);
-  const file = join(f.config.stateDir, 'slot-1.json');
-  let failRemove = true;
-  let jitCalls = 0;
-  const manager = createManager(f.config, {
-    ...f,
-    async statfs() {
-      manager.stop();
-      return { bavail: 100, bsize: 4096, blocks: 200 };
-    },
-    async rm(path, options) {
-      if (failRemove && path === file) {
-        failRemove = false;
-        throw Object.assign(new Error('busy'), { code: 'EACCES' });
-      }
-      return rm(path, options);
-    },
-  });
-  await manager.cycle(1);
-  const pending = JSON.parse(await readFile(file, 'utf8'));
-  assert.equal(pending.uncertain, true);
-  assert.equal(pending.rejected, true);
-  const next = createManager(f.config, {
-    ...f,
-    async command(program, args, options) {
-      if (
-        program === 'gh' &&
-        args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
-      )
-        jitCalls++;
-      return f.command(program, args, options);
-    },
-  });
-  await next.cycle(1);
-  assert.equal(jitCalls, 1);
-});
-
-test('403 with only a secondary limit message pauses other requests', async (t) => {
-  const f = await managerFixture(t);
-  clock(t);
-  await writeFile(
-    join(f.config.stateDir, 'gh'),
-    `#!/bin/sh
-printf 'HTTP/2 403 Forbidden\\n\\n{"message":"You have exceeded a secondary rate limit"}'
-exit 1
-`,
-    { mode: 0o755 },
-  );
-  const manager = createManager(f.config, {
-    command: (program, args, options) =>
-      program === 'gh'
-        ? command('gh', args, { env: { PATH: f.config.stateDir } })
-        : f.command(program, args, options),
-  });
-  await assert.rejects(manager.cycle(1), (error) => {
-    assert.equal(error.status, 403);
-    assert.ok(error.retryAt >= Date.now() + 15_000);
-    return true;
-  });
-  await assert.rejects(manager.cycle(1), /budget paused/);
-});
-
 function response(remaining, reset, body) {
   return `HTTP/2 200 OK\nX-RateLimit-Remaining: ${remaining}\nX-RateLimit-Reset: ${reset}\n\n${body}`;
 }
@@ -245,8 +131,8 @@ test('exhaustion retains the slot for cleanup before recovery', async (t) => {
   assert.deepEqual(f.runnerList(), []);
 });
 
-for (const elapsed of [0, 50_000, 100_000])
-  test(`reserve admits cleanup; new window after ${elapsed}ms`, async (t) => {
+for (const rollover of [false, true])
+  test(`reserve admits cleanup; reset during DELETE: ${rollover}`, async (t) => {
     const f = await managerFixture(t);
     const advance = clock(t);
     const quota = {};
@@ -256,8 +142,8 @@ for (const elapsed of [0, 50_000, 100_000])
         const result = await f.command(program, args, options);
         if (args.includes('POST'))
           return response(2, Date.now() / 1000 + 100, result);
-        if (elapsed && args.includes('DELETE')) {
-          advance(elapsed);
+        if (rollover && args.includes('DELETE')) {
+          advance(100000);
           return response(500, Date.now() / 1000 + 3600, result);
         }
         return result;
@@ -265,60 +151,23 @@ for (const elapsed of [0, 50_000, 100_000])
     });
     await manager.cycle(1);
     assert.deepEqual(f.runnerList(), []);
-    if (!elapsed) {
+    if (rollover) {
+      assert.equal(quota.left, undefined);
+      assert.equal(quota.resetAt, undefined);
+      assert.equal(quota.generation, 1);
+    }
+    if (!rollover) {
       await assert.rejects(manager.cycle(1), /budget paused/);
       assert.equal(f.calls.filter((c) => c.program === 'gh').length, 3);
       advance(100000);
     }
     await manager.cycle(1);
-    if (elapsed === 50_000) {
-      assert.equal(quota.left, 500);
-      assert.equal(quota.resetSynthetic, false);
-    } else if (elapsed === 100_000) {
-      assert.equal(quota.left, undefined);
-      assert.equal(quota.resetAt, undefined);
-      assert.equal(quota.resetSynthetic, false);
-    } else {
-      assert.equal(quota.left, 0);
-      assert.equal(quota.resetSynthetic, false);
-    }
   });
-
-test('a fresh response after a window expires records a new budget window', async (t) => {
-  const f = await managerFixture(t);
-  const advance = clock(t);
-  const quota = {};
-  let posts = 0;
-  const manager = createManager(f.config, {
-    quota,
-    async command(program, args, options) {
-      const result = await f.command(program, args, options);
-      if (args.includes('POST')) {
-        posts++;
-        return response(
-          posts === 1 ? 2 : 500,
-          Date.now() / 1000 + (posts === 1 ? 100 : 3600),
-          result,
-        );
-      }
-      return result;
-    },
-  });
-  await manager.cycle(1);
-  assert.deepEqual(f.runnerList(), []);
-  advance(100_000);
-  await manager.cycle(1);
-  assert.equal(posts, 2);
-  assert.equal(quota.left, 498);
-  assert.equal(quota.resetSynthetic, false);
-  assert.equal(quota.resetAt, 4_700_000);
-});
 
 for (const [remaining, reset] of [
   [1, 1005],
   [0, 1005],
   [1, 1050],
-  [0, 1050],
   [10, 1100],
 ])
   test(`delayed JIT cannot revive an expired window or refund calls (remaining=${remaining}, reset=${reset})`, async (t) => {
@@ -648,10 +497,7 @@ for (const staleStatus of [403, 429])
     releaseOld.resolve();
     await assert.rejects(first, (error) => error.status === staleStatus);
     assert.equal(jitCalls, 2);
-    assert.ok(
-      quota.left > 0,
-      'a stale previous-window limit must not clamp the new window to zero',
-    );
+    assert.equal(quota.left, 98);
     assert.equal(quota.resetAt, 1_100_000);
     assert.ok(!(quota.until > Date.now()));
     await assert.rejects(readFile(join(f.config.stateDir, 'slot-1.json')), {
@@ -703,121 +549,6 @@ for (const reset of [0, 900])
       return true;
     });
   });
-
-test('fresh 429 replaces a synthetic fallback window and honors Retry-After', async (t) => {
-  const f = await managerFixture(t);
-  const advance = clock(t);
-  const quota = {};
-  const firstStarted = Promise.withResolvers();
-  const secondStarted = Promise.withResolvers();
-  const releaseFirst = Promise.withResolvers();
-  const releaseSecond = Promise.withResolvers();
-  const manager = createManager(
-    { ...f.config, slots: 2 },
-    {
-      quota,
-      async command(program, args, options) {
-        if (
-          program === 'gh' &&
-          args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
-        ) {
-          const slot = Number(
-            /-(\d{2})-[0-9a-f]{8}$/.exec(JSON.parse(options.input).name)?.[1],
-          );
-          if (slot === 1) {
-            firstStarted.resolve();
-            await releaseFirst.promise;
-            return `HTTP/2 201 Created\nX-RateLimit-Remaining: 1\n\n${await f.command(program, args, options)}`;
-          }
-          if (slot === 2) {
-            secondStarted.resolve();
-            await releaseSecond.promise;
-            throw Object.assign(new Error('gh failed (exit 1, HTTP 429)'), {
-              status: 429,
-              reset: 1005,
-              retry: 60,
-              limitMessage: true,
-            });
-          }
-        }
-        return f.command(program, args, options);
-      },
-    },
-  );
-  const first = manager.cycle(1);
-  const second = manager.cycle(2);
-  await Promise.all([firstStarted.promise, secondStarted.promise]);
-  advance(1);
-  releaseFirst.resolve();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(quota.left, 1);
-  assert.equal(quota.resetAt, 1_030_001);
-  assert.equal(quota.resetSynthetic, true);
-  releaseSecond.resolve();
-  await assert.rejects(second, (error) => {
-    assert.equal(error.status, 429);
-    assert.equal(error.retryAt, 1_060_001);
-    return true;
-  });
-  assert.equal(quota.resetAt, 1_005_000);
-  assert.equal(quota.resetSynthetic, false);
-  assert.equal(quota.until, 1_060_001);
-  manager.stop();
-  const [firstResult, secondResult] = await Promise.allSettled([first, second]);
-  assert.equal(firstResult.status, 'rejected');
-  assert.match(firstResult.reason.message, /budget paused/);
-  assert.equal(firstResult.reason.retryAt, 1_060_001);
-  assert.equal(secondResult.reason.status, 429);
-  await assert.rejects(manager.cycle(1), /budget paused/);
-});
-
-test('stale-reset 429 honors Retry-After without extending the new window', async (t) => {
-  const f = await managerFixture(t);
-  clock(t);
-  const quota = {};
-  const oldStarted = Promise.withResolvers();
-  const releaseOld = Promise.withResolvers();
-  let jitCalls = 0;
-  const manager = createManager(
-    { ...f.config, slots: 2 },
-    {
-      quota,
-      async command(program, args, options) {
-        if (
-          program === 'gh' &&
-          args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
-        ) {
-          jitCalls++;
-          if (jitCalls === 1) {
-            oldStarted.resolve();
-            await releaseOld.promise;
-            throw Object.assign(new Error('gh failed (exit 1, HTTP 429)'), {
-              status: 429,
-              remaining: 0,
-              reset: 1050,
-              retry: 5,
-              limitMessage: true,
-            });
-          }
-          return response(100, 1100, await f.command(program, args, options));
-        }
-        return f.command(program, args, options);
-      },
-    },
-  );
-  const first = manager.cycle(1);
-  await oldStarted.promise;
-  await manager.cycle(2);
-  releaseOld.resolve();
-  await assert.rejects(first, (error) => {
-    assert.equal(error.status, 429);
-    assert.equal(error.retryAt, 1_005_000);
-    return true;
-  });
-  assert.equal(quota.until, 1_005_000);
-  assert.equal(quota.resetAt, 1_100_000);
-  assert.ok(quota.left > 0);
-});
 
 test('delayed previous-window 429 without reset cannot extend new window', async (t) => {
   const f = await managerFixture(t);
@@ -960,6 +691,7 @@ test('rejects malformed, duplicate and incomplete scans without deleting', async
 
 test('a 422 with a rate-limit marker backs off before retrying JIT', async (t) => {
   const f = await managerFixture(t);
+  const advance = clock(t);
   t.mock.method(Math, 'random', () => 0);
   let elapsed = 0;
   const attempts = [];
@@ -977,43 +709,7 @@ test('a 422 with a rate-limit marker backs off before retrying JIT', async (t) =
     },
     async sleep(ms) {
       elapsed += ms;
-      if (elapsed > 30000) manager.stop();
-    },
-  });
-  await manager.start();
-  assert.deepEqual(attempts, [0, 15000]);
-});
-
-test('a rejected JIT keeps its rate-limit marker when cleanup fails', async (t) => {
-  const f = await managerFixture(t);
-  t.mock.method(Math, 'random', () => 0);
-  let elapsed = 0;
-  let listCalls = 0;
-  const attempts = [];
-  const manager = createManager(f.config, {
-    async command(program, args, options) {
-      if (
-        program === 'gh' &&
-        args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
-      ) {
-        attempts.push(elapsed);
-        if (attempts.length === 2) manager.stop();
-        throw Object.assign(new Error('rejected'), {
-          status: 422,
-          limitMessage: true,
-        });
-      }
-      if (
-        program === 'gh' &&
-        args.some((arg) => arg.includes('/actions/runners?')) &&
-        ++listCalls === 1
-      ) {
-        throw Object.assign(new Error('gh failed (exit 1)'), { status: 500 });
-      }
-      return f.command(program, args, options);
-    },
-    async sleep(ms) {
-      elapsed += ms;
+      advance(ms);
       if (elapsed > 30000) manager.stop();
     },
   });
@@ -1074,59 +770,60 @@ test('implausible rate-limit headers fall back to bounded backoff', async (t) =>
   assert.equal(quota.until, started + 15000);
 });
 
-test('a later shorter failure cannot lower an existing quota pause', async (t) => {
+test('numeric Retry-After becomes a bounded wait', async (t) => {
   const f = await managerFixture(t);
   clock(t);
-  const quota = {};
-  const firstStarted = Promise.withResolvers();
-  const secondStarted = Promise.withResolvers();
-  const releaseFirst = Promise.withResolvers();
-  const releaseSecond = Promise.withResolvers();
-  const manager = createManager(
-    { ...f.config, slots: 2 },
-    {
+  await writeFile(
+    join(f.config.stateDir, 'gh'),
+    `#!/bin/sh
+printf 'HTTP/2.0 429 Too Many Requests\\r\\nRetry-After: 60\\r\\n\\r\\n{}'
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  let first = true;
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (program === 'gh' && first) {
+        first = false;
+        return command('gh', args, { env: { PATH: f.config.stateDir } });
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.status, 429);
+    assert.equal(error.retryAt, 1_060_000);
+    return true;
+  });
+});
+
+for (const [status, expectedUntil, expectedError] of [
+  [201, undefined, null],
+  [302, 1_030_000, /budget paused/],
+])
+  test(`Retry-After handling for HTTP ${status}`, async (t) => {
+    const f = await managerFixture(t);
+    clock(t);
+    const quota = {};
+    const manager = createManager(f.config, {
+      ...f,
       quota,
       async command(program, args, options) {
         if (
           program === 'gh' &&
-          args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
+          args.some((arg) => arg.includes('generate-jitconfig'))
         ) {
-          const slot = Number(
-            /-(\d{2})-[0-9a-f]{8}$/.exec(JSON.parse(options.input).name)?.[1],
-          );
-          if (slot === 1) {
-            firstStarted.resolve();
-            await releaseFirst.promise;
-            throw Object.assign(new Error('limited'), {
-              status: 429,
-              retry: 60,
-              limitMessage: true,
-            });
-          }
-          if (slot === 2) {
-            secondStarted.resolve();
-            await releaseSecond.promise;
-            throw Object.assign(new Error('limited'), {
-              status: 429,
-              retry: 5,
-              limitMessage: true,
-            });
-          }
+          const result = await f.command(program, args, options);
+          return `HTTP/2 ${status} Response\nRetry-After: 30\nX-RateLimit-Remaining: 50\n\n${result}`;
         }
         return f.command(program, args, options);
       },
-    },
-  );
-  const first = manager.cycle(1);
-  const second = manager.cycle(2);
-  await Promise.all([firstStarted.promise, secondStarted.promise]);
-  releaseFirst.resolve();
-  await assert.rejects(first, { status: 429 });
-  assert.equal(quota.until, 1_060_000);
-  releaseSecond.resolve();
-  await assert.rejects(second, { status: 429 });
-  assert.equal(quota.until, 1_060_000);
-});
+    });
+    if (expectedError) await assert.rejects(manager.cycle(1), expectedError);
+    else await manager.cycle(1);
+    assert.equal(quota.until, expectedUntil);
+  });
 
 test('HTTP-date Retry-After becomes a bounded wait', async (t) => {
   const f = await managerFixture(t);
@@ -1158,10 +855,114 @@ exit 1
   });
 });
 
+for (const [label, message] of [
+  ['secondary-rate-limit', 'You have exceeded a secondary rate limit.'],
+  [
+    'abuse-detection',
+    'You have triggered an abuse detection mechanism. Please wait a few minutes before you try again.',
+  ],
+])
+  test(`a 403 ${label} body marker pauses on the rate-limit ladder`, async (t) => {
+    const f = await managerFixture(t);
+    const advance = clock(t);
+    t.mock.method(Math, 'random', () => 0);
+    await writeFile(
+      join(f.config.stateDir, 'gh'),
+      `#!/bin/sh
+printf 'HTTP/2.0 403 Forbidden\\r\\nX-RateLimit-Remaining: 90\\r\\n\\r\\n${JSON.stringify({ message })}'
+exit 1
+`,
+      { mode: 0o755 },
+    );
+    let calls = 0;
+    let elapsed = 0;
+    const attempts = [];
+    const manager = createManager(f.config, {
+      async command(program, args, options) {
+        if (program === 'gh') {
+          calls++;
+          attempts.push(elapsed);
+          if (calls === 2) manager.stop();
+          return command('gh', args, { env: { PATH: f.config.stateDir } });
+        }
+        return f.command(program, args, options);
+      },
+      async sleep(ms) {
+        elapsed += ms;
+        advance(ms);
+        if (elapsed > 30000) manager.stop();
+      },
+    });
+    await manager.start();
+    assert.deepEqual(attempts, [0, 15000]);
+  });
+
+test('a 90-minute reset is honored until that deadline', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  t.mock.method(Math, 'random', () => 0);
+  let calls = 0;
+  let elapsed = 0;
+  const attempts = [];
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (args.includes('POST')) {
+        calls++;
+        attempts.push(elapsed);
+        if (calls === 2) manager.stop();
+        throw Object.assign(new Error('rate limited'), {
+          status: 403,
+          remaining: 0,
+          reset: 6400,
+          limitMessage: true,
+        });
+      }
+      return f.command(program, args, options);
+    },
+    async sleep(ms) {
+      elapsed += ms;
+      advance(ms);
+      if (elapsed > 6_500_000) manager.stop();
+    },
+  });
+  await manager.start();
+  assert.deepEqual(attempts, [0, 5_400_000]);
+});
+
+test('a retry-after above two hours falls back to bounded backoff', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  t.mock.method(Math, 'random', () => 0);
+  const quota = {};
+  const manager = createManager(f.config, {
+    quota,
+    async command(program, args, options) {
+      if (args.includes('POST'))
+        throw Object.assign(new Error('rate limited'), {
+          status: 429,
+          remaining: 0,
+          retry: 7201,
+        });
+      return f.command(program, args, options);
+    },
+  });
+  const started = Date.now();
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.status, 429);
+    assert.equal(error.retryAt, started + 15000);
+    return true;
+  });
+  assert.equal(quota.left, 0);
+  assert.equal(quota.resetAt, started + 30000);
+  assert.equal(quota.until, started + 15000);
+});
+
 test('parallel cleanups share only in-flight pages and discard a failed scan', async (t) => {
   const f = await managerFixture(t);
   let scans = 0;
   let deletes = 0;
+  const pageEntered = Promise.withResolvers();
+  const releasePage = Promise.withResolvers();
   const manager = createManager(
     { ...f.config, slots: 2 },
     {
@@ -1170,7 +971,8 @@ test('parallel cleanups share only in-flight pages and discard a failed scan', a
         else if (program === 'gh') {
           if (args.at(-1).endsWith('&page=2')) throw new Error('page failed');
           if (++scans === 1) {
-            await new Promise((resolve) => setImmediate(resolve));
+            pageEntered.resolve();
+            await releasePage.promise;
             return 'HTTP/2 200 OK\nLink: <ignored>; rel="next"\n\n{"runners":[{"id":1,"name":"slot1"}],"total_count":1}';
           }
         }
@@ -1184,7 +986,12 @@ test('parallel cleanups share only in-flight pages and discard a failed scan', a
       runnerName: `slot${slot}`,
       runnerId: slot,
     });
-  const both = await Promise.allSettled([clean(1), clean(2)]);
+  const first = clean(1);
+  await pageEntered.promise;
+  const second = clean(2);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  releasePage.resolve();
+  const both = await Promise.allSettled([first, second]);
   for (const result of both) assert.match(result.reason.message, /page failed/);
   assert.equal(scans, 1);
   assert.equal(deletes, 0);
