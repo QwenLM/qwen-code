@@ -775,6 +775,7 @@ export function SessionDetailsContent({
     : [];
   const fallbackTerminalEntries =
     sidebarPreview &&
+    !showTerminalPrs &&
     activeEntries.length === 0 &&
     terminalEntries.length > 0 &&
     retainedTerminalEntries.length === 0
@@ -1365,6 +1366,7 @@ export function SessionDetailsTooltip({
   }, []);
   const copyButtonRef = useRef<HTMLButtonElement>(null);
   const restoreFocusRef = useRef(false);
+  const keyboardOwnedRef = useRef(false);
   const hoverSuppressionActive = useContext(SidebarHoverSuppressionContext);
   const hoverSuppressedRef = useRef(hoverSuppressionActive);
   hoverSuppressedRef.current = hoverSuppressionActive;
@@ -1423,6 +1425,7 @@ export function SessionDetailsTooltip({
     if (!open) {
       cancelOpenTimer();
       cancelClose();
+      keyboardOwnedRef.current = false;
     }
   }, [session.sessionId, open, cancelOpenTimer, cancelClose]);
 
@@ -1465,6 +1468,7 @@ export function SessionDetailsTooltip({
         return;
       }
       dismissPrBadgeTooltips();
+      keyboardOwnedRef.current = false;
       setOpen(true);
     }, 300);
   };
@@ -1523,9 +1527,10 @@ export function SessionDetailsTooltip({
       if (
         sidebarRow &&
         (contentRef.current?.querySelector(':focus-visible') ||
-          anchorRef.current?.querySelector(
-            '[data-web-shell-pr-badge]:focus-visible',
-          ))
+          (keyboardOwnedRef.current &&
+            anchorRef.current?.querySelector(
+              '[data-web-shell-pr-badge]:focus-visible',
+            )))
       )
         return;
       close();
@@ -1654,12 +1659,16 @@ export function SessionDetailsTooltip({
               ) {
                 cancelOpenTimer();
                 cancelClose();
+                keyboardOwnedRef.current = true;
                 handleOpenChange(true);
               }
             }}
             onKeyDownCapture={(event) => {
               if (
                 event.key !== 'Tab' ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.altKey ||
                 event.shiftKey ||
                 !open ||
                 !isPrBadge(event.target)
@@ -1717,6 +1726,9 @@ export function SessionDetailsTooltip({
           if (
             !sidebarRow ||
             event.key !== 'Tab' ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.altKey ||
             !event.shiftKey ||
             !contentRef.current
           )

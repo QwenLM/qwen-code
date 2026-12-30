@@ -139,6 +139,17 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
       });
       expect(document.activeElement).toBe(badgeA);
       expect(rowADialog()).not.toBeNull();
+      const modifiedBadgeTab = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        badgeA.dispatchEvent(modifiedBadgeTab);
+      });
+      expect(modifiedBadgeTab.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(badgeA);
       act(() => {
         badgeA.dispatchEvent(
           new KeyboardEvent('keydown', {
@@ -151,6 +162,17 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
       const reenteredLink = rowADialog()?.querySelector<HTMLAnchorElement>(
         '[data-web-shell-session-pr-group] a',
       );
+      expect(document.activeElement).toBe(reenteredLink);
+      const modifiedPreviewTab = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        reenteredLink!.dispatchEvent(modifiedPreviewTab);
+      });
+      expect(modifiedPreviewTab.defaultPrevented).toBe(false);
       expect(document.activeElement).toBe(reenteredLink);
 
       act(() => {
@@ -175,17 +197,30 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
       expect(document.activeElement).toBe(badgeA);
 
       act(() => {
-        titleB.dispatchEvent(
+        titleA.dispatchEvent(
           new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
         );
       });
       await act(async () => {
         vi.advanceTimersByTime(350);
       });
+      expect(rowADialog()).not.toBeNull();
+      act(() => {
+        titleA.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }));
+        titleB.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(rowADialog()).toBeNull();
+      await act(async () => {
+        vi.advanceTimersByTime(250);
+      });
       expect(
         document.querySelector('[role="dialog"][aria-label="Row B"]'),
       ).not.toBeNull();
-      expect(rowADialog()).toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -329,6 +364,70 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
       expect(
         container.querySelector('[data-web-shell-session-pr-terminal-toggle]'),
       ).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('keeps an expanded terminal history row mounted when the last active PR disappears', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const openPr = {
+      number: 201,
+      url: 'https://github.com/QwenLM/qwen-code/pull/201',
+      state: 'open' as const,
+    };
+    const mergedPr = {
+      number: 202,
+      url: 'https://github.com/QwenLM/qwen-code/pull/202',
+      state: 'merged' as const,
+    };
+    const render = (prs: Array<typeof openPr | typeof mergedPr>) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 'expanded-history-removal',
+                workspaceCwd: '/workspace',
+                prs,
+              }}
+              variant="sidebar"
+              label="Expanded history"
+              time=""
+              completedUnread={false}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    try {
+      render([openPr, mergedPr]);
+      const toggle = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-terminal-toggle]',
+      )!;
+      expect(toggle.textContent).toBe('Merged / closed PRs (1)');
+      act(() => {
+        toggle.click();
+      });
+      const link = container.querySelector<HTMLAnchorElement>(
+        '[data-web-shell-session-pr-terminal-list] [data-web-shell-session-pr-group="202"] a',
+      )!;
+      expect(link).not.toBeNull();
+      act(() => {
+        link.focus();
+      });
+      expect(document.activeElement).toBe(link);
+
+      render([mergedPr]);
+      expect(
+        container.querySelector(
+          '[data-web-shell-session-pr-terminal-list] [data-web-shell-session-pr-group="202"] a',
+        ),
+      ).toBe(link);
+      expect(document.activeElement).toBe(link);
     } finally {
       act(() => root.unmount());
       container.remove();
