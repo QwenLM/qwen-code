@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
 import { RemoteComputeNodesCard } from './RemoteComputeNodesCard';
@@ -63,17 +63,26 @@ it('forwards fleetOnly to the daemon card variant', async () => {
       ? jsonResponse({ nodes: [host] })
       : jsonResponse({ workspaces: [] }),
   );
-  render(
+  const { container } = render(
     <I18nProvider language="en">
       <RemoteComputeNodesCard fleetOnly />
     </I18nProvider>,
   );
   expect(await screen.findByText('GitHub Actions')).toBeTruthy();
+  await waitFor(() =>
+    expect(container.textContent).toContain('team/code · ci · x'),
+  );
+  expect(container.textContent).toContain('Runner enabled');
   expect(screen.getByText(/GitHub API/)).toBeTruthy();
+  expect(
+    mocks.request.mock.calls.some(
+      ([path]) => path === '/v1/personal-workers/nodes',
+    ),
+  ).toBe(true);
   expect(screen.queryByRole('button', { name: 'Pair device' })).toBeNull();
 });
 
-it('shows the loading fleet panel and hides it when it stays empty', async () => {
+it('hides an empty fleet panel after loading finishes', async () => {
   const pending = Promise.withResolvers<Response>();
   mocks.request.mockImplementation((path: string) =>
     path === '/v1/personal-workers/nodes'
@@ -86,7 +95,7 @@ it('shows the loading fleet panel and hides it when it stays empty', async () =>
     </I18nProvider>,
   );
   await act(async () => {});
-  expect(screen.getByText('GitHub Actions')).toBeTruthy();
+  expect(screen.queryByText('GitHub Actions')).not.toBeNull();
   await act(async () => {
     pending.resolve(jsonResponse({ nodes: [] }));
   });

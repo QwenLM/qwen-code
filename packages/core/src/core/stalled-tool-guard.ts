@@ -254,9 +254,7 @@ export class StalledToolGuard {
       this.transcript = path;
       return this.escalate('transcript', pending);
     }
-    // Narrated launches still identify the job so ordinary polls stay exempt.
     const hasText = last.parts?.some((p) => !p.thought && p.text?.trim());
-    if (hasText) this.resetProgress();
     this.batch++;
     const now = Date.now();
     const results: Array<Pattern | undefined> = [];
@@ -297,7 +295,9 @@ export class StalledToolGuard {
           output.startsWith('Background shell started.')) ||
           /(?:^|__)start_background_wait$/.test(name))
       ) {
+        // Narrated launches still identify the job so ordinary polls stay exempt.
         if (
+          hasText ||
           started !== undefined ||
           (this.lastStatusAt !== undefined &&
             now - this.lastStatusAt >= POLL_INTERVAL_MS)
@@ -327,7 +327,12 @@ export class StalledToolGuard {
             : undefined;
         return;
       }
-      if (hasText) return;
+      // Describing a reread does not make the returned lines new.
+      const ordinaryRead = file && !sleep && !args['pages'];
+      if (hasText && !ordinaryRead) {
+        this.resetProgress();
+        return;
+      }
       // A shell command prints the same thing while its side effects advance,
       // so only a tool that reports status gives evidence here.
       const quick = started !== undefined && now - started < POLL_INTERVAL_MS;
@@ -376,7 +381,7 @@ export class StalledToolGuard {
         );
         this.lastStatusAt = next ? now : undefined;
         this.status = next;
-      } else if (file && !args['pages']) {
+      } else if (ordinaryRead) {
         const source = getToolOutputProvenance(part);
         results.push(
           (!source?.truncated && isUnchangedReadPlaceholder(output)) ||

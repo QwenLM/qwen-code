@@ -47,6 +47,7 @@ import {
   PROMPT_CANCEL_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
+  SKIP_RETRY_DELAY_EXT_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import {
   parseHarnessTranscriptJsonl,
@@ -1232,6 +1233,7 @@ export class QwenAcpServer extends AcpServer {
             cancel: (sessionId) => this.cancel({ sessionId }),
           }),
       ],
+      [SKIP_RETRY_DELAY_EXT_METHOD, (request) => this.skipRetryDelay(request)],
       [MID_TURN_SEND_NOW_METHOD, (request) => this.sendMidTurnNow(request)],
       ...createSessionDataHandlers({
         isLive: (sessionId) => this.manager.isLive(sessionId),
@@ -1984,6 +1986,29 @@ export class QwenAcpServer extends AcpServer {
       modes,
       ...(configOptions !== undefined ? { configOptions } : {}),
     };
+  }
+
+  private async skipRetryDelay(
+    request: Record<string, unknown>,
+  ): Promise<{ skipped: boolean }> {
+    const { sessionId } = request;
+    if (typeof sessionId !== 'string' || sessionId.length === 0) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Invalid or missing sessionId',
+      );
+    }
+    // isLive also includes sessions still opening, which cannot accept commands.
+    const session = this.getLiveSession(sessionId);
+    if (!session) {
+      throw RequestError.invalidParams(
+        undefined,
+        `Session not found: ${sessionId}`,
+      );
+    }
+    const result = await this.manager.skipRetryDelay(session.sessionId);
+    if (result.skipped) this.retryStatus.clear(session.sessionId);
+    return result;
   }
 
   /**

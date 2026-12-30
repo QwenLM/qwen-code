@@ -23,6 +23,9 @@ import './manager.registration-retry-cases.mjs';
 import './manager-job-cases.mjs';
 import './manager-drain-cases.mjs';
 import './manager.quota.test.mjs';
+import './manager-pool-cases.mjs';
+import './manager-reconciliation-cases.mjs';
+import './manager-orphan-cases.mjs';
 
 test('creates a new runner and container per job and keeps GitHub token out of Docker', async (t) => {
   const previousToken = process.env.GH_TOKEN;
@@ -389,8 +392,8 @@ test('rejects same-name runner with a different ID without deleting it', async (
     if (program === 'gh' && args.some((arg) => arg.includes('?per_page=')))
       return Promise.resolve(
         JSON.stringify({
-          runners: [{ name: state.runnerName, id: 43 }],
           total_count: 1,
+          runners: [{ name: state.runnerName, id: 43 }],
         }),
       );
     return f.command(program, args, options);
@@ -577,35 +580,6 @@ test('multi-identity orphan pile without slot state self-heals instead of stalli
       .length,
     1,
     'slot replenished in the same cycle',
-  );
-});
-
-test('the identity-less sweep never deletes an online registration', async (t) => {
-  const f = await fixture(t);
-  const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
-  });
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
-  });
-  f.setRunner({
-    id: 77,
-    name: 'ecs-qwen-trial-01-deadbeef',
-    status: 'online',
-    busy: true,
-  });
-  await createManager(f.config, { command: f.command }).cycle(1);
-  assert.ok(
-    !f.calls.some(
-      (c) =>
-        c.program === 'gh' &&
-        c.args.includes('DELETE') &&
-        c.args.includes('/repos/owner/repo/actions/runners/77'),
-    ),
-    'an online registration may belong to a live runner elsewhere',
   );
 });
 
@@ -826,34 +800,6 @@ test('a foreign or missing identity blocks sweeping even this slot offline regis
   );
 });
 
-test('the identity-less sweep never deletes a registration without a status', async (t) => {
-  const f = await fixture(t);
-  const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
-  });
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
-  });
-  f.setRunner({
-    id: 77,
-    name: 'ecs-qwen-trial-01-deadbeef',
-    status: undefined,
-  });
-  await createManager(f.config, { command: f.command }).cycle(1);
-  assert.ok(
-    !f.calls.some(
-      (c) =>
-        c.program === 'gh' &&
-        c.args.includes('DELETE') &&
-        c.args.includes('/repos/owner/repo/actions/runners/77'),
-    ),
-    'only registrations GitHub explicitly reports offline may be swept',
-  );
-});
-
 test('the identity-less sweep only deletes registrations under the slot naming scheme', async (t) => {
   const f = await fixture(t);
   const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
@@ -1011,7 +957,11 @@ test('HTTP 429 rejection does not leave uncertain state and the next cycle can r
     return f.command(program, args, options);
   };
   const manager = createManager(f.config, { command });
-  await assert.rejects(manager.cycle(1), (error) => error.status === 429);
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.status, 429);
+    assert.match(error.stderr, /API rate limit exceeded/);
+    return true;
+  });
   await assert.rejects(manager.cycle(1), /budget paused/);
   const resumed = Date.now() + 30001;
   t.mock.method(Date, 'now', () => resumed);
@@ -1953,7 +1903,7 @@ test('a rejected runner deletion keeps slot state so the next cycle retries it',
   );
 });
 
-test('a rejected JIT request reconciles a leftover registration instead of orphaning it', async (t) => {
+test('a rejected JIT request does not own a colliding registration', async (t) => {
   const f = await fixture(t);
   let rejectedName;
   let rejected = false;
@@ -1974,15 +1924,8 @@ test('a rejected JIT request reconciles a leftover registration instead of orpha
   };
   const manager = createManager(f.config, { command });
   await assert.rejects(manager.cycle(1), (error) => error.status === 422);
-  assert.ok(
-    f.calls.some(
-      (c) =>
-        c.program === 'gh' &&
-        c.args.includes('DELETE') &&
-        c.args.includes('/repos/owner/repo/actions/runners/77'),
-    ),
-    'deletes the registration that would reject every later request',
-  );
+  assert.equal(f.runnerList()[0].id, 77);
+  assert.ok(!f.calls.some((c) => c.args.includes('DELETE')));
   await manager.cycle(1);
 });
 

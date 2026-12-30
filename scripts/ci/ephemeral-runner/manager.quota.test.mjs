@@ -13,6 +13,7 @@ function clock(t) {
 test('Core exhaustion pauses the pool for 515s then replenishes without restart', async (t) => {
   const f = await managerFixture(t);
   const advance = clock(t);
+  t.mock.method(Math, 'random', () => 0);
   const messages = [];
   t.mock.method(console, 'log', (message) => messages.push(message));
   await writeFile(
@@ -402,7 +403,7 @@ test('a deterministic 4xx JIT rejection is not stranded by a quota-paused cleanu
   await assert.rejects(readFile(file), { code: 'ENOENT' });
 });
 
-test('a definitive 4xx rejection keeps a cleanup anchor when deletion is refused', async (t) => {
+test('a definitive 4xx rejection never deletes the colliding registration', async (t) => {
   const f = await managerFixture(t);
   const file = join(f.config.stateDir, 'slot-1.json');
   let jitCalls = 0;
@@ -417,16 +418,24 @@ test('a definitive 4xx rejection keeps a cleanup anchor when deletion is refused
         if (jitCalls === 1) {
           const { name } = JSON.parse(options.input);
           f.setRunner({ id: 77, name });
-          f.setRejectFirstDelete(422);
           throw Object.assign(new Error('gh failed (exit 1, HTTP 422)'), {
             status: 422,
           });
         }
       }
+      if (
+        program === 'gh' &&
+        failList &&
+        args.some((arg) => arg.includes('/actions/runners?'))
+      ) {
+        failList = false;
+        throw Object.assign(new Error('unavailable'), { status: 503 });
+      }
       return f.command(program, args, options);
     },
   });
-  await assert.rejects(manager.cycle(1), /deletion was rejected/);
+  let failList = true;
+  await assert.rejects(manager.cycle(1), { status: 503 });
   assert.deepEqual(
     f.runnerList().map((runner) => runner.id),
     [77],
@@ -434,7 +443,17 @@ test('a definitive 4xx rejection keeps a cleanup anchor when deletion is refused
   assert.equal(JSON.parse(await readFile(file, 'utf8')).rejected, true);
   await manager.cycle(1);
   assert.equal(jitCalls, 2);
-  assert.ok(!f.runnerList().some((runner) => runner.id === 77));
+  assert.deepEqual(
+    f.runnerList().map((runner) => runner.id),
+    [77],
+  );
+  assert.ok(
+    !f.calls.some(
+      ({ args }) =>
+        args.includes('DELETE') &&
+        args.includes('/repos/owner/repo/actions/runners/77'),
+    ),
+  );
 });
 
 test('fresh 429 with an expired reset header still honors Retry-After', async (t) => {
