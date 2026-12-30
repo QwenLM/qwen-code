@@ -1257,6 +1257,9 @@ export default {
     'لا توجد إضافات مفعّلة في مساحة العمل هذه. استخدم --all لعرض جميع الإصدارات المثبتة.',
   'Removes unreferenced versioned extensions.':
     'يزيل الإضافات متعددة الإصدارات غير المرجعية.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'يفحص الـ Mod في إضافة محلية ويعرض ما يعمل منه في Qwen Code.',
+  'The directory of the extension.': 'مجلد الإضافة.',
   'Show what would be pruned without modifying disk or store state.':
     'عرض ما سيتم تنظيفه دون تعديل القرص أو حالة المخزن.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
