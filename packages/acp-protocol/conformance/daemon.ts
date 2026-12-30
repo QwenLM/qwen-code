@@ -20,6 +20,8 @@ import {
   type LoadSessionResponse,
   type NewSessionResponse,
   type PromptResponse,
+  type RequestPermissionRequest,
+  type RequestPermissionResponse,
   type SessionNotification,
   type SessionUpdate,
 } from '@agentclientprotocol/sdk';
@@ -43,6 +45,9 @@ import type { Sandbox } from './sandbox.js';
 
 type Params = Record<string, unknown>;
 type Answer = (params: Params) => Params | Promise<Params>;
+type Decide = (
+  request: RequestPermissionRequest,
+) => RequestPermissionResponse | Promise<RequestPermissionResponse>;
 
 const DEFAULT_WAIT_MS = 10_000;
 
@@ -66,6 +71,15 @@ const DEFAULT_ANSWERS: ReadonlyArray<readonly [string, Answer]> = [
     () => ({ allowed: true }),
   ],
 ];
+
+export const ALLOW_ONCE: Decide = ({ options }) => {
+  const once = options.find(({ kind }) => kind === 'allow_once');
+  return {
+    outcome: once
+      ? { outcome: 'selected', optionId: once.optionId }
+      : { outcome: 'cancelled' },
+  };
+};
 
 /** The child did not send this in time. */
 export class NotReceivedError extends Error {
@@ -160,6 +174,7 @@ export async function startDaemon(
   let nextSequence = 0;
   let updates: SessionNotification[] = [];
   let answers = new Map(DEFAULT_ANSWERS);
+  let decide = ALLOW_ONCE;
   /** Maps each method-not-found error to the request that produced it. */
   const notImplemented = new Map<unknown, MethodName>();
   /** The child's answers to requests, with their positions in its stream. */
@@ -192,14 +207,7 @@ export async function startDaemon(
   const connection = new ClientSideConnection(
     () => ({
       sessionUpdate: async (update) => void updates.push(update),
-      requestPermission: async ({ options }) => {
-        const once = options.find(({ kind }) => kind === 'allow_once');
-        return {
-          outcome: once
-            ? { outcome: 'selected', optionId: once.optionId }
-            : { outcome: 'cancelled' },
-        };
-      },
+      requestPermission: async (request) => decide(request),
       writeTextFile: async ({ path, content }) => {
         await writeFile(path, content);
         return {};
@@ -372,6 +380,7 @@ export async function startDaemon(
       received = [];
       updates = [];
       answers = new Map(DEFAULT_ANSWERS);
+      decide = ALLOW_ONCE;
       notImplemented.clear();
       await afterTools({});
     },
@@ -388,13 +397,17 @@ export async function startDaemon(
       meta?: Params,
     ): Promise<string> => (await openSession(requestedId, cwd, meta)).sessionId,
 
-    /** The child sends the history as updates. */
-    loadSession: (sessionId: string): Promise<LoadSessionResponse> =>
+    /** The child sends the history as updates, unless this asks otherwise. */
+    loadSession: (
+      sessionId: string,
+      meta?: Params,
+    ): Promise<LoadSessionResponse> =>
       settled(
         connection.loadSession({
           sessionId,
           cwd: sandbox.project,
           mcpServers: [],
+          ...(meta && { _meta: meta }),
         }),
       ),
 
@@ -415,6 +428,7 @@ export async function startDaemon(
       sessionId: string,
       text: string,
       promptId: string = randomUUID(),
+      meta: Params = {},
     ): Promise<PromptResponse> {
       const tracked: { promise?: Promise<PromptResponse> } = {};
       const pending = (async () => {
@@ -429,6 +443,7 @@ export async function startDaemon(
                   sessionId,
                   promptId,
                 },
+                ...meta,
               },
             }),
           );
@@ -485,6 +500,11 @@ export async function startDaemon(
     /** Answers a private request from the child, for the rest of the case. */
     answer(method: MethodName, answer: Answer): void {
       answers.set(method, answer);
+    },
+
+    /** Decides about permission requests, for the rest of the case. */
+    onPermission(decision: Decide): void {
+      decide = decision;
     },
 
     /** The matching message and its position in the child's stream. */

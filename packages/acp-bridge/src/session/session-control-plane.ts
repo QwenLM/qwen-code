@@ -200,7 +200,6 @@ import {
   SERVE_STATUS_EXT_METHODS,
   SKIP_RETRY_DELAY_EXT_METHOD,
   STATUS_SCHEMA_VERSION,
-  type BridgeModRowAnswer,
   type ServeSessionContextStatus,
   type ServeWorkspaceMcpResourcesStatus,
   type ServeWorkspaceMcpStatus,
@@ -226,6 +225,7 @@ import type {
 } from '@qwen-code/acp-protocol/child/families/history.js';
 import type {
   DaemonToChildRequests,
+  ParamsOf,
   ResultOf,
 } from '@qwen-code/acp-protocol/child/contract.js';
 import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
@@ -235,6 +235,7 @@ import type {
   UserLanguageResult,
 } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type { SkillsRefreshParams } from '@qwen-code/acp-protocol/child/families/skills.js';
+import type * as ui from '@qwen-code/acp-protocol/child/families/ui.js';
 import type {
   SessionTurnStatusResult,
   TurnResultRecordPayload,
@@ -242,7 +243,6 @@ import type {
 import {
   createSessionStatusReadCoordinator,
   isWorkspaceContextInvalidatingMethod,
-  type UntypedMethodName,
 } from './session-status-read-cache.js';
 import {
   countActiveSessionSlots,
@@ -7409,30 +7409,24 @@ export function createSessionControlPlane(
     resolveSessionSourcesEntry,
   } = statusCache;
 
-  const requestGeneratedUiState = async <T>(
+  type UiState = ui.GeneratedUiStateRequests;
+  const requestGeneratedUiState = async <M extends keyof UiState>(
     sessionId: string,
-    method: UntypedMethodName,
-    params: Record<string, unknown>,
+    method: M,
+    params: Omit<ParamsOf<UiState, M>, 'sessionId'>,
     clientId: string,
-  ): Promise<T> => {
+  ): Promise<Exclude<ResultOf<UiState, M>, ui.GeneratedUiStateFailure>> => {
     const entry = byId.get(sessionId);
     if (!entry) throw new SessionNotFoundError(sessionId);
     if (!resolveTrustedClientId(entry, clientId))
       throw new Error('A session-bound client id is required');
     if (entry.closing) throw new SessionNotFoundError(sessionId);
     assertSessionResetNotPending(sessionId);
-    const result = await requestSessionStatus<
-      T & {
-        stateError?: { code: GeneratedUiStateError['code']; message: string };
-      }
-    >(sessionId, method, params);
-    if (result.stateError) {
-      throw new GeneratedUiStateError(
-        result.stateError.code,
-        result.stateError.message,
-      );
-    }
-    return result;
+    const result = await requestSessionStatus(sessionId, method, params);
+    const { stateError } = result as Partial<ui.GeneratedUiStateFailure>;
+    if (stateError)
+      throw new GeneratedUiStateError(stateError.code, stateError.message);
+    return result as Exclude<typeof result, ui.GeneratedUiStateFailure>;
   };
 
   const notifyAgentSessionClose = async (
@@ -16595,7 +16589,7 @@ export function createSessionControlPlane(
     },
 
     async setSessionLiveConversationActive(sessionId, active) {
-      await requestSessionStatus<Record<string, unknown>>(
+      await requestSessionStatus(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionLiveConversation,
         { active },
@@ -16603,7 +16597,7 @@ export function createSessionControlPlane(
     },
 
     async appendSessionLiveTranscript(sessionId, entries, model) {
-      await requestSessionStatus<Record<string, unknown>>(
+      await requestSessionStatus(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionLiveTranscript,
         { entries, model },
@@ -16658,9 +16652,10 @@ export function createSessionControlPlane(
       assertAttachableSessionEntry(sessionId, entry);
       const endSideRequest = beginSideRequest(entry);
       try {
-        return (await raceLongLived(
+        return await raceLongLived(
           withTimeout(
-            entry.connection.extMethod(
+            requestChild(
+              entry.connection,
               SERVE_CONTROL_EXT_METHODS.sessionModRow,
               { sessionId, component: row.component, props: row.props },
             ),
@@ -16668,7 +16663,7 @@ export function createSessionControlPlane(
             SERVE_CONTROL_EXT_METHODS.sessionModRow,
           ),
           getTransportClosedReject(entry),
-        )) as BridgeModRowAnswer;
+        );
       } finally {
         endSideRequest();
       }

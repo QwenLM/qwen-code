@@ -65,7 +65,9 @@ import {
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { LiveSpeakToUserResult } from '@qwen-code/acp-protocol/child/families/live.js';
 import type * as mcp from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type { SessionAccessResult } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type * as subSessions from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 import {
   MAX_SCHEDULED_TASK_CRON_CHARS,
@@ -149,7 +151,9 @@ import type {
   CreateSubSessionHandler,
   CurrentSessionScheduledTaskCreateHandler,
   ExternalToolGuardHandler,
+  ExternalToolGuardPrepareResult,
   LiveScreenContextCaptureHandler,
+  LiveScreenContextCaptureResult,
   LiveSpeakToUserHandler,
   LiveTaskToolRequestHandler,
   ResolveSubSessionWorkspaceHandler,
@@ -359,7 +363,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function normalizeExternalToolGuardResult(
   value: unknown,
-): Record<string, unknown> {
+): ExternalToolGuardPrepareResult {
   if (!isRecord(value)) {
     throw new Error('External tool guard handler returned an invalid result.');
   }
@@ -1940,7 +1944,8 @@ export class BridgeClient implements Client {
         );
       }
       if (entry.sourceType === 'channel') return {};
-      return this.resolveSessionAccess?.(entry.workspaceCwd, directory) ?? {};
+      return (this.resolveSessionAccess?.(entry.workspaceCwd, directory) ??
+        {}) satisfies SessionAccessResult;
     }
     if (method === SERVE_CONTROL_EXT_METHODS.resolveSubSessionWorkspace) {
       const resolve = this.onResolveSubSessionWorkspace;
@@ -2338,7 +2343,7 @@ export class BridgeClient implements Client {
 
   private async handleExternalToolGuardPrepare(
     params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<ExternalToolGuardPrepareResult> {
     if (!this.externalToolGuard) {
       throw RequestError.methodNotFound(
         SERVE_CONTROL_EXT_METHODS.externalToolGuardPrepare,
@@ -2483,7 +2488,7 @@ export class BridgeClient implements Client {
 
   private async handleChannelDelivery(
     params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<ChannelDeliveryHostResult> {
     if (!this.onChannelDelivery) {
       throw RequestError.methodNotFound(
         SERVE_CONTROL_EXT_METHODS.channelDelivery,
@@ -3246,7 +3251,7 @@ export class BridgeClient implements Client {
       ...(result.windowTitle ? { windowTitle: result.windowTitle } : {}),
       accessibilityText: result.accessibilityText,
       screenshotPath: result.screenshotPath,
-    };
+    } satisfies LiveScreenContextCaptureResult;
   }
 
   private async handleLiveTaskTool(
@@ -3285,7 +3290,7 @@ export class BridgeClient implements Client {
 
   private async handleLiveSpeakToUser(
     params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<LiveSpeakToUserResult> {
     const handler = this.getLiveSpeakToUserHandler();
     if (!handler) {
       throw RequestError.methodNotFound(
