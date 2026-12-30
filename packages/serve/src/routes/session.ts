@@ -286,13 +286,17 @@ import { ArtifactLibraryStream } from '../server/artifact-library-stream.js';
 import type { SseAdmissionCaps } from '../daemon-status.js';
 import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
 import {
-  PROMPT_IDEMPOTENCY_KEY_MAX_LENGTH,
   admitSessionPrompt,
   findPromptReceipt,
   promptReceiptScope,
   classifyPromptRequest,
   type SessionPromptAdmission,
 } from './session-prompt-admission.js';
+import {
+  readPromptIdentity,
+  rejectPromptId,
+  incompatiblePromptReceipt,
+} from './session-prompt-id.js';
 import type { PromptLinkStore } from '../prompt-link-store.js';
 import { preparePromptLinkSentRecorder } from './prompt-links.js';
 import {
@@ -7140,44 +7144,9 @@ export function registerSessionRoutes(
           }
           requestDeadlineMs = rawRequestDeadline;
         }
-        const promptId = body['promptId'];
-        if (
-          promptId !== undefined &&
-          (typeof promptId !== 'string' ||
-            !z.uuidv4().lowercase().safeParse(promptId).success)
-        ) {
-          res.status(400).json({
-            code: 'invalid_prompt_id',
-            error: 'promptId must be a lowercase UUID v4',
-          });
-          return;
-        }
-        const rawIdempotencyKey = body['idempotencyKey'];
-        let idempotencyKey: string | undefined;
-        if (rawIdempotencyKey !== undefined && rawIdempotencyKey !== null) {
-          if (
-            typeof rawIdempotencyKey !== 'string' ||
-            rawIdempotencyKey.length === 0 ||
-            rawIdempotencyKey.length > PROMPT_IDEMPOTENCY_KEY_MAX_LENGTH
-          ) {
-            res.status(400).json({
-              error: `\`idempotencyKey\` must be a non-empty string of at most ${PROMPT_IDEMPOTENCY_KEY_MAX_LENGTH} characters`,
-              code: 'invalid_idempotency_key',
-            });
-            return;
-          }
-          idempotencyKey = rawIdempotencyKey;
-        }
-        if (promptId !== undefined) {
-          if (idempotencyKey !== undefined && idempotencyKey !== promptId) {
-            res.status(400).json({
-              code: 'invalid_idempotency_key',
-              error: 'When promptId is supplied, idempotencyKey must match it',
-            });
-            return;
-          }
-          idempotencyKey = promptId;
-        }
+        const identity = readPromptIdentity(body, res);
+        if (!identity) return;
+        const { promptId, idempotencyKey } = identity;
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
 
@@ -7347,41 +7316,14 @@ export function registerSessionRoutes(
               promptPreparations.set(key, pending);
             }
           }
-          const rejectPromptId = () => {
-            res.status(409).json({
-              code: 'prompt_id_conflict',
-              error: 'This promptId is already in use in this session',
+          const hasIncompatibleReceipt = () =>
+            incompatiblePromptReceipt(res, {
+              previous: findPromptReceipt(receiptScope, idempotencyKey),
+              promptId,
+              promptHash,
+              extensionGeneration,
+              eventEpoch: () => runtime.bridge.getSessionEventEpoch(sessionId),
             });
-            return true;
-          };
-          const hasIncompatibleReceipt = () => {
-            const previous = findPromptReceipt(receiptScope, idempotencyKey);
-            if (
-              previous &&
-              promptId !== undefined &&
-              (previous.promptId !== promptId ||
-                previous.promptHash !== promptHash)
-            ) {
-              return rejectPromptId();
-            }
-            if (
-              !previous ||
-              (!reserveResources &&
-                previous.extensionGeneration === undefined) ||
-              (reserveResources &&
-                previous.replayCursor?.eventEpoch ===
-                  runtime.bridge.getSessionEventEpoch(sessionId) &&
-                previous.extensionGeneration === extensionGeneration &&
-                previous.promptHash === promptHash)
-            )
-              return false;
-            res.status(409).json({
-              code: 'turn_extension_receipt_conflict',
-              error:
-                'The idempotency key belongs to a different prompt or extension generation',
-            });
-            return true;
-          };
           if (hasIncompatibleReceipt()) return;
           // A receipt can be evicted or lost on restart. Never enqueue over
           // a known turn, and do not guess that a failed lookup means absent.
@@ -7397,7 +7339,7 @@ export function registerSessionRoutes(
             abort.signal.throwIfAborted();
             runtime.generationGuard?.assertOpen();
             if (existing) {
-              rejectPromptId();
+              rejectPromptId(res);
               return;
             }
           }
@@ -7460,7 +7402,7 @@ export function registerSessionRoutes(
             replayingCallerId &&
             !findPromptReceipt(receiptScope, idempotencyKey)
           ) {
-            rejectPromptId();
+            rejectPromptId(res);
             return;
           }
           admission = withPrimedTranscriptTailUuid(

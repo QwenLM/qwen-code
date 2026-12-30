@@ -68,6 +68,7 @@ export const PROMPT_IDEMPOTENCY_KEY_MAX_LENGTH = 200;
 const PROMPT_IDEMPOTENCY_KEYS_PER_SESSION = 128;
 const PROMPT_IDEMPOTENCY_MAX_SESSIONS = 1024;
 interface PromptReceipt {
+  callerAssigned?: boolean;
   modelRouting?: InboxModelRoutingAudit;
   promptId: string;
   promptHash?: string;
@@ -538,6 +539,8 @@ export function admitSessionPrompt(
       promptId,
       extensionGeneration: input.extensionGeneration,
       promptHash: input.promptHash,
+      callerAssigned:
+        input.promptId !== undefined && input.promptHash !== undefined,
       modelRouting: input.modelRouting,
       ...(input.extensionGeneration !== undefined ||
       input.promptId !== undefined

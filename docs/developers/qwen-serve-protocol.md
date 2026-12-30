@@ -4982,7 +4982,8 @@ and conflicting keys return `400 invalid_idempotency_key`.
 
 The `202` response echoes the supplied ID. While the receipt is cached,
 an identical retry returns the original cursor and `deduplicated: true`.
-Reuse with a different serialized prompt or a key bound to another ID
+Changing the serialized prompt, switching between explicit ID and key-only
+requests on the same key, or replaying an explicit ID across event epochs
 returns `409 prompt_id_conflict`. Keep all other options unchanged.
 On a cache miss, the daemon checks live and persisted turn status before
 enqueueing. A known turn without a matching receipt also returns
