@@ -52,6 +52,20 @@
   gap: 6px;
 }
 
+.headerRow:has([data-worker-status]) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* Leave room for the host and localized status before fitting row actions. */
+.header:has([data-worker-status]) {
+  flex-basis: 11rem;
+}
+
+.headerContent:has([data-worker-status]) {
+  flex-wrap: wrap;
+}
+
 .chevron {
   display: inline-flex;
   align-items: center;
@@ -150,7 +164,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-bottom: 12px;
+  margin-bottom: var(--sidebar-workspace-margin, 12px);
 }
 
 .empty {

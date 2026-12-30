@@ -330,7 +330,7 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
       className={cn(
         sectionStyles.badge,
         'inline-flex min-w-0 max-w-[48%] shrink-0 items-center gap-1 truncate',
-        badgeParts?.status && 'sm:max-w-[60%]',
+        badgeParts?.status && 'max-w-full',
         isRemote &&
           'border border-[var(--agent-blue-500)]/35 bg-[var(--agent-blue-500)]/10 text-foreground',
         className,
@@ -339,6 +339,7 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
       data-testid={testId}
       data-workspace-execution={executionKind}
       data-worker-node-id={meta?.nodeId}
+      data-worker-status={badgeParts?.status?.state}
       {...rest}
     >
       {isRemote && (

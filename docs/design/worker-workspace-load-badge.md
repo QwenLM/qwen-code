@@ -19,10 +19,11 @@ In Local Managed Agent, a workspace can execute on a remote Personal Worker node
 
 ## Behavior
 
-- No capacity, or no active sessions and turns: the badge stays exactly as it is today.
+- With no capacity data or no active work, the badge adds no load indicator.
 - Active sessions or turns: the badge tooltip and accessible name add `n/m sessions · n/m turns` for the dimensions the node reports.
 - Sessions or turns at their limit: the badge text adds a localized `(Busy)` suffix. Draining, offline, and revoked state still take precedence.
 - The sidebar, header, workspace selector and filter menus render the host and status separately. Long names truncate first. Narrow layouts and the compact selector button use icons for draining, offline and revoked nodes and retain the localized text for assistive technology. Busy stays visible as text.
+- Sidebar rows with a status allow the badge and actions to wrap when they cannot fit together. The desktop and touch filters include the status in the accessible option name.
 - When there are bound workspaces and the gateway supplies capacity limits, the visible page refreshes nodes every 10 seconds and on return to the foreground. Polling skips pending requests and does not reload workspace paths. A transient failure clears active counts and preserves node identity and limits for retries.
 - Inline badges expose the detail through `title`; header badges expose it through the tooltip and `aria-label`.
 

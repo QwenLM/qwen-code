@@ -63,6 +63,7 @@ describe('PersonalWorkerWorkspaceBadge load', () => {
   it('keeps idle nodes quiet and exposes reported occupancy on the badge', () => {
     const idle = renderBadge({});
     expect(idle.textContent).toBe('MacBook Pro');
+    expect(idle.hasAttribute('data-worker-status')).toBe(false);
     expect(idle.getAttribute('title')).not.toContain('sessions');
 
     const active = renderBadge({ activeSessions: 3, activeTurns: 1 });
@@ -71,6 +72,7 @@ describe('PersonalWorkerWorkspaceBadge load', () => {
 
     const saturated = renderBadge({ activeSessions: 8, activeTurns: 2 });
     expect(saturated.textContent).toBe('MacBook Pro (Busy)');
+    expect(saturated.dataset.workerStatus).toBe('BUSY');
     expect(saturated.getAttribute('title')).toContain(
       '8/8 sessions · 2/4 turns',
     );

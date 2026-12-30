@@ -93,6 +93,7 @@ import { writeStderrLineSafe } from './support/utils/stdioHelpers.js';
 
 import {
   HostedModelUnavailableError,
+  hostInstructionsSection,
   type HostedAgentDefinition,
 } from './hosted-agent-definition.js';
 import {
@@ -818,6 +819,8 @@ export async function runHostedHarnessTextTurn(input: {
   agentInstructions?: string;
   /** The user instructions the Session pinned; they precede the Workspace's. */
   userInstructions?: string;
+  /** The text the host set for this Turn; it is the last layer. */
+  hostInstructions?: string;
   extensionInstructions?: string;
   skills?: HostedSkillCatalog;
   textDeltas?: HostedHarnessTextDeltas;
@@ -973,6 +976,7 @@ async function runPreparedHostedHarnessTextTurn(
     input.excludedPromptIds,
   );
   let todoContext = await input.toolTurn?.todoInstructions?.();
+  const hostInstructions = hostInstructionsSection(input.hostInstructions);
   const contextWithInstructions = (context: string | undefined) =>
     [
       input.agentInstructions
@@ -986,6 +990,7 @@ async function runPreparedHostedHarnessTextTurn(
         ? `# User instructions\n\n${input.userInstructions}`
         : undefined,
       context,
+      hostInstructions,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -2036,6 +2041,11 @@ async function runPreparedHostedHarnessTextTurn(
                   category: 'instructionFiles',
                   name: 'Workspace instructions',
                   text: input.workspaceContext?.read(),
+                },
+                {
+                  category: 'instructionFiles',
+                  name: 'Additional instructions',
+                  text: hostInstructions,
                 },
                 {
                   category: 'skills',
