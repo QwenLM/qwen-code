@@ -3362,6 +3362,10 @@ export class CoreToolScheduler {
       .catch(next.reject);
   }
 
+  resetValidationRetryCounts(): void {
+    this.validationRetryCounts.clear();
+  }
+
   /**
    * Removes all validation retry counters for the given tool. Keys are
    * "<toolName>:<errorMessage>", so a plain `Map.delete(toolName)` would not

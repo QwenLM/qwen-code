@@ -195,6 +195,9 @@ export class InteractiveModToolScheduler {
           )
         )
           return scheduleNative(active);
+        if (abandoned?.aborted) return;
+        // Per-call schedulers do not update the native batch's retry counts.
+        this.native.resetValidationRetryCounts();
         const calls: InteractiveToolCall[] = requests.map((item) => ({
           status: 'scheduled',
           request: item,

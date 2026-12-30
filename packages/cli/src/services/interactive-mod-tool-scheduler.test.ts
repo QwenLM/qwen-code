@@ -39,6 +39,7 @@ vi.mock(
       ...actual,
       CoreToolScheduler: class {
         constructor(private readonly options: Record<string, unknown>) {}
+        resetValidationRetryCounts = vi.fn();
         schedule(
           request: ToolCallRequestInfo,
           signal: AbortSignal,
