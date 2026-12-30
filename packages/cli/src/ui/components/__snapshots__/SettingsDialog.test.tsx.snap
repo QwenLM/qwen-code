@@ -2,11 +2,9 @@
 
 exports[`SettingsDialog > Snapshot Tests > should render default state correctly 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                                                  │
-│  Settings    Status    Stats   (↑ to switch tabs)                                                │
+│ ▏Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
 │ / Search settings…                                                                               │
-│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
 │ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
@@ -16,21 +14,24 @@ exports[`SettingsDialog > Snapshot Tests > should render default state correctly
 │   Theme                                                                              Qwen Dark ▸ │
 │   Vim Mode                                                                                 false │
 │   Interactive Shell (PTY)                                                              (not set) │
+│   Preferred Editor                                                                             ▸ │
+│   Auto-connect to IDE                                                                      false │
+│   Show Line Numbers in Code                                                                 true │
+│   Hide Tips                                                                                false │
+│   Show Tool Call Details                                                                    true │
+│   Terminal Bell Notification                                                                true │
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
 │ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
-│                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
 exports[`SettingsDialog > Snapshot Tests > should render focused on scope selector 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                                                  │
-│  Settings    Status    Stats   (↑ to switch tabs)                                                │
+│ ▏Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
 │ / Search settings…                                                                               │
-│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
 │ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
@@ -40,21 +41,24 @@ exports[`SettingsDialog > Snapshot Tests > should render focused on scope select
 │   Theme                                                                              Qwen Dark ▸ │
 │   Vim Mode                                                                                 false │
 │   Interactive Shell (PTY)                                                              (not set) │
+│   Preferred Editor                                                                             ▸ │
+│   Auto-connect to IDE                                                                      false │
+│   Show Line Numbers in Code                                                                 true │
+│   Hide Tips                                                                                false │
+│   Show Tool Call Details                                                                    true │
+│   Terminal Bell Notification                                                                true │
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
 │ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
-│                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
 exports[`SettingsDialog > Snapshot Tests > should render with accessibility settings enabled 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                                                  │
-│  Settings    Status    Stats   (↑ to switch tabs)                                                │
+│ ▏Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
 │ / Search settings…                                                                               │
-│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
 │ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
@@ -64,21 +68,24 @@ exports[`SettingsDialog > Snapshot Tests > should render with accessibility sett
 │   Theme                                                                              Qwen Dark ▸ │
 │   Vim Mode                                                                                 true* │
 │   Interactive Shell (PTY)                                                              (not set) │
+│   Preferred Editor                                                                             ▸ │
+│   Auto-connect to IDE                                                                      false │
+│   Show Line Numbers in Code                                                                true* │
+│   Hide Tips                                                                                false │
+│   Show Tool Call Details                                                                    true │
+│   Terminal Bell Notification                                                                true │
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
 │ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
-│                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
 exports[`SettingsDialog > Snapshot Tests > should render with all boolean settings disabled 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                                                  │
-│  Settings    Status    Stats   (↑ to switch tabs)                                                │
+│ ▏Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
 │ / Search settings…                                                                               │
-│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
 │ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
@@ -88,21 +95,24 @@ exports[`SettingsDialog > Snapshot Tests > should render with all boolean settin
 │   Theme                                                                              Qwen Dark ▸ │
 │   Vim Mode                                                                                false* │
 │   Interactive Shell (PTY)                                                              (not set) │
+│   Preferred Editor                                                                             ▸ │
+│   Auto-connect to IDE                                                                     false* │
+│   Show Line Numbers in Code                                                               false* │
+│   Hide Tips                                                                               false* │
+│   Show Tool Call Details                                                                    true │
+│   Terminal Bell Notification                                                                true │
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
 │ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
-│                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
 exports[`SettingsDialog > Snapshot Tests > should render with different scope selected (System) 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                                                  │
-│  Settings    Status    Stats   (↑ to switch tabs)                                                │
+│ ▏Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
 │ / Search settings…                                                                               │
-│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
 │ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
@@ -112,21 +122,24 @@ exports[`SettingsDialog > Snapshot Tests > should render with different scope se
 │   Theme                                                                              Qwen Dark ▸ │
 │   Vim Mode (Modified in System)                                                            false │
 │   Interactive Shell (PTY)                                                              (not set) │
+│   Preferred Editor                                                                             ▸ │
+│   Auto-connect to IDE                                                                      false │
+│   Show Line Numbers in Code                                                                 true │
+│   Hide Tips                                                                                false │
+│   Show Tool Call Details                                                                    true │
+│   Terminal Bell Notification                                                                true │
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
 │ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
-│                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
 exports[`SettingsDialog > Snapshot Tests > should render with different scope selected (Workspace) 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                                                  │
-│  Settings    Status    Stats   (↑ to switch tabs)                                                │
+│ ▏Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
 │ / Search settings…                                                                               │
-│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
 │ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
@@ -136,21 +149,24 @@ exports[`SettingsDialog > Snapshot Tests > should render with different scope se
 │   Theme                                                                              Qwen Dark ▸ │
 │   Vim Mode (Modified in Workspace)                                                         false │
 │   Interactive Shell (PTY)                                                              (not set) │
+│   Preferred Editor                                                                             ▸ │
+│   Auto-connect to IDE                                                                      false │
+│   Show Line Numbers in Code                                                                 true │
+│   Hide Tips                                                                                false │
+│   Show Tool Call Details                                                                    true │
+│   Terminal Bell Notification                                                                true │
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
 │ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
-│                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
 exports[`SettingsDialog > Snapshot Tests > should render with file filtering settings configured 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                                                  │
-│  Settings    Status    Stats   (↑ to switch tabs)                                                │
+│ ▏Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
 │ / Search settings…                                                                               │
-│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
 │ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
@@ -160,21 +176,24 @@ exports[`SettingsDialog > Snapshot Tests > should render with file filtering set
 │   Theme                                                                              Qwen Dark ▸ │
 │   Vim Mode                                                                                 false │
 │   Interactive Shell (PTY)                                                              (not set) │
+│   Preferred Editor                                                                             ▸ │
+│   Auto-connect to IDE                                                                      false │
+│   Show Line Numbers in Code                                                                 true │
+│   Hide Tips                                                                                false │
+│   Show Tool Call Details                                                                    true │
+│   Terminal Bell Notification                                                                true │
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
 │ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
-│                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
 exports[`SettingsDialog > Snapshot Tests > should render with mixed boolean and number settings 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                                                  │
-│  Settings    Status    Stats   (↑ to switch tabs)                                                │
+│ ▏Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
 │ / Search settings…                                                                               │
-│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
 │ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
@@ -184,21 +203,24 @@ exports[`SettingsDialog > Snapshot Tests > should render with mixed boolean and 
 │   Theme                                                                              Qwen Dark ▸ │
 │   Vim Mode                                                                                false* │
 │   Interactive Shell (PTY)                                                              (not set) │
+│   Preferred Editor                                                                             ▸ │
+│   Auto-connect to IDE                                                                      false │
+│   Show Line Numbers in Code                                                                 true │
+│   Hide Tips                                                                                false │
+│   Show Tool Call Details                                                                    true │
+│   Terminal Bell Notification                                                                true │
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
 │ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
-│                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
 exports[`SettingsDialog > Snapshot Tests > should render with tools and security settings 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                                                  │
-│  Settings    Status    Stats   (↑ to switch tabs)                                                │
+│ ▏Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
 │ / Search settings…                                                                               │
-│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
 │ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
@@ -208,21 +230,24 @@ exports[`SettingsDialog > Snapshot Tests > should render with tools and security
 │   Theme                                                                              Qwen Dark ▸ │
 │   Vim Mode                                                                                 false │
 │   Interactive Shell (PTY)                                                              (not set) │
+│   Preferred Editor                                                                             ▸ │
+│   Auto-connect to IDE                                                                      false │
+│   Show Line Numbers in Code                                                                 true │
+│   Hide Tips                                                                                false │
+│   Show Tool Call Details                                                                    true │
+│   Terminal Bell Notification                                                                true │
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
 │ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
-│                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
 exports[`SettingsDialog > Snapshot Tests > should render with various boolean settings enabled 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                                                  │
-│  Settings    Status    Stats   (↑ to switch tabs)                                                │
+│ ▏Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
 │ / Search settings…                                                                               │
-│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
 │ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
@@ -232,10 +257,15 @@ exports[`SettingsDialog > Snapshot Tests > should render with various boolean se
 │   Theme                                                                              Qwen Dark ▸ │
 │   Vim Mode                                                                                 true* │
 │   Interactive Shell (PTY)                                                              (not set) │
+│   Preferred Editor                                                                             ▸ │
+│   Auto-connect to IDE                                                                      true* │
+│   Show Line Numbers in Code                                                                true* │
+│   Hide Tips                                                                                true* │
+│   Show Tool Call Details                                                                    true │
+│   Terminal Bell Notification                                                                true │
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
 │ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
-│                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;

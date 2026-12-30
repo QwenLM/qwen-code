@@ -38,9 +38,8 @@ function WarningNoticeRow({ warning }: { warning: string }) {
   return (
     <Box flexDirection="column" paddingLeft={2} paddingRight={2}>
       <Box flexDirection="row">
-        <Box flexShrink={0}>
+        <Box width={8} flexShrink={0}>
           <Text color={theme.status.warning}>warn</Text>
-          <Text>{'  '}</Text>
         </Box>
         {hasMore ? (
           <MouseTarget onClick={() => setExpanded((v) => !v)} flexShrink={1}>
@@ -79,7 +78,7 @@ function WarningNoticeRow({ warning }: { warning: string }) {
         </MouseTarget>
       </Box>
       {expanded && (
-        <Box paddingLeft={6}>
+        <Box paddingLeft={8}>
           <Text color={theme.ui.comment} wrap="wrap">
             {warning}
           </Text>
@@ -111,12 +110,14 @@ export const Notifications = () => {
       )}
       {showInitError && (
         <Box flexDirection="row" paddingLeft={2} paddingRight={2}>
-          <Box flexShrink={0}>
+          <Box width={8} flexShrink={0}>
             <Text color={theme.status.error}>error</Text>
           </Box>
-          <Text color={theme.text.secondary} wrap="wrap">
-            {`  Initialization Error: ${initError} Please check API key and configuration.`}
-          </Text>
+          <Box flexShrink={1}>
+            <Text color={theme.text.secondary} wrap="truncate-end">
+              {`Initialization Error: ${initError} Please check API key and configuration.`}
+            </Text>
+          </Box>
           <Box flexShrink={0}>
             <Text>{'   '}</Text>
           </Box>

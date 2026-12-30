@@ -75,7 +75,7 @@ export function useMouseTarget({
   hover = true,
 }: UseMouseTargetOptions): MouseTargetState {
   const settings = useContext(SettingsContext);
-  const isVpMode = useVirtualViewport(settings?.merged.ui?.useTerminalBuffer);
+  const isVpMode = useVirtualViewport(settings?.merged?.ui?.useTerminalBuffer);
   const mouseTrackingEnabled = useMouseTrackingEnabled();
   const { menu: contextMenu } = useContextMenu();
   const { rows: terminalHeight } = useTerminalSize();

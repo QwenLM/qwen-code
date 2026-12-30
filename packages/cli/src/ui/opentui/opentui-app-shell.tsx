@@ -326,12 +326,14 @@ function OpenTuiUpdateBar({
 
   return (
     <box flexDirection="row" paddingLeft={2} paddingRight={2} flexShrink={0}>
-      <text fg={C.yellow} flexShrink={0}>
-        update
-      </text>
-      <text fg={C.secondary ?? C.dim}>
-        {`  ${firstLine}${isGitClone ? ' · local clone (git pull)' : ''}`}
-      </text>
+      <box width={8} flexShrink={0}>
+        <text fg={C.yellow}>update</text>
+      </box>
+      <box flexShrink={1}>
+        <text fg={C.secondary ?? C.dim} wrapMode="none">
+          {`${firstLine}${isGitClone ? ' · local clone (git pull)' : ''}`}
+        </text>
+      </box>
       {showUpdateCommand ? (
         <>
           <text flexShrink={0}>{'   '}</text>
@@ -2160,7 +2162,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
                     screenReader={props.screenReader}
                     placeholder={
                       subscriptionActive
-                        ? '  ' + t('Type your request, or /usage')
+                        ? t('Type your request, or /usage')
                         : undefined
                     }
                     onSubmit={onSubmit}

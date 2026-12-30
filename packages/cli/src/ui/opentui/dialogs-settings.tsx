@@ -79,7 +79,7 @@ export const SETTINGS_TAB_ORDER: readonly SettingsTab[] = [
   'stats',
 ];
 
-export const SETTINGS_LIST_MAX_ITEMS = 8;
+export const SETTINGS_LIST_MAX_ITEMS = 18;
 
 // Rows the dialog spends outside the settings list: the frame's border and
 // padding (4), the tab bar and its spacer (2), the bordered search box and
@@ -94,7 +94,7 @@ export const SETTINGS_LIST_MAX_ITEMS = 8;
 // footer hint are clipped to the frame's content width at paint time, the
 // way ink's wrap="truncate" keeps them to the charged row; the restart
 // prompt stays wrapped, so its rows are measured and charged on top.
-const SETTINGS_LIST_CHROME_ROWS = 14;
+const SETTINGS_LIST_CHROME_ROWS = 10;
 // The scope step beside it has no search box, arrows, description or restart
 // prompt: its chrome is the frame (4), the tab bar and its spacer (2), the
 // `> Apply To` title and its spacer (2), and the footer hint (2), which this
@@ -841,8 +841,10 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
     }
   };
 
+  const activeTabBg = C.text === '' ? undefined : C.bg ? '#ECEAF8' : '#252236';
+
   return (
-    <DialogFrame>
+    <DialogFrame bodyLayout={{ compact: true, border: true }}>
       <box flexDirection="row">
         {SETTINGS_TAB_ORDER.map((tab) => {
           const isActive = tab === activeTab;
@@ -851,6 +853,9 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
             <box
               key={tab}
               marginRight={2}
+              backgroundColor={
+                isActive ? activeTabBg : isHovered ? C.hover : undefined
+              }
               onMouseOver={() => setHoveredTab(tab)}
               onMouseOut={() =>
                 setHoveredTab((cur) => (cur === tab ? null : cur))
@@ -860,13 +865,18 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
                 setFocusZone(tab === 'settings' ? 'list' : 'tabs');
               }}
             >
-              <text
-                fg={isActive ? (C.bg ?? '#121214') : isHovered ? C.text : C.dim}
-                bg={isActive ? C.accent : isHovered ? C.hover : undefined}
-                attributes={isActive ? 1 : undefined}
-              >
-                {` ${settingsTabLabel(tab)} `}
-              </text>
+              {isActive ? (
+                <box flexDirection="row">
+                  <text fg={C.accent}>{'▏'}</text>
+                  <text fg={C.text} attributes={1}>
+                    {`${settingsTabLabel(tab)} `}
+                  </text>
+                </box>
+              ) : (
+                <text fg={isHovered ? C.text : C.dim}>
+                  {` ${settingsTabLabel(tab)} `}
+                </text>
+              )}
             </box>
           );
         })}
@@ -956,31 +966,22 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
           }}
         >
           <box
-            flexDirection="column"
-            backgroundColor={searchHovered ? C.hover : undefined}
+            flexDirection="row"
+            backgroundColor={
+              focusZone === 'search' || searchHovered ? C.hover : undefined
+            }
             onMouseOver={() => setSearchHovered(true)}
             onMouseOut={() => setSearchHovered(false)}
             onMouseUp={() => setFocusZone('search')}
           >
-            <box flexDirection="row">
-              <text fg={focusZone === 'search' ? C.accent : C.dim}>{'/ '}</text>
-              {searchQuery ? (
-                <text fg={C.text}>
-                  {truncateToWidth(searchQuery, contentWidth - 4)}
-                </text>
-              ) : (
-                <text fg={C.dim}>{t('Search settings…')}</text>
-              )}
-            </box>
-            <text
-              fg={
-                focusZone === 'search' || searchHovered
-                  ? C.accent
-                  : C.borderDefault
-              }
-            >
-              {'─'.repeat(Math.max(1, contentWidth))}
-            </text>
+            <text fg={focusZone === 'search' ? C.accent : C.dim}>{'/ '}</text>
+            {searchQuery ? (
+              <text fg={C.text}>
+                {truncateToWidth(searchQuery, contentWidth - 4)}
+              </text>
+            ) : (
+              <text fg={C.dim}>{t('Search settings…')}</text>
+            )}
           </box>
           <box height={1} />
           {showScrollUp && <text fg={C.dim}>▲</text>}

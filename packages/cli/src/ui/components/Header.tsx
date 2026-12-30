@@ -12,6 +12,7 @@ import {
   tildeifyPath,
 } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { theme } from '../semantic-colors.js';
+import { themeManager } from '../themes/theme-manager.js';
 import { shortAsciiLogo } from './AsciiArt.js';
 import {
   getAsciiArtWidth,
@@ -88,6 +89,13 @@ function splitLogoLineRuns(
 
 function StructuredLogo({ logo }: { logo: string }) {
   const lines = logo.replace(/^\n/, '').replace(/\n$/, '').split('\n');
+  const activeTheme = themeManager.getActiveTheme();
+  const shadowColor =
+    activeTheme.name === 'NoColor'
+      ? theme.ui.comment
+      : activeTheme.type === 'light'
+        ? '#8E84BF'
+        : '#685D9C';
   return (
     <Box flexDirection="column" flexShrink={0}>
       {lines.map((line, idx) => (
@@ -95,7 +103,7 @@ function StructuredLogo({ logo }: { logo: string }) {
           {splitLogoLineRuns(line).map((run, runIdx) => (
             <Text
               key={runIdx}
-              color={run.isShadow ? theme.ui.comment : theme.text.accent}
+              color={run.isShadow ? shadowColor : theme.text.primary}
             >
               {run.text}
             </Text>

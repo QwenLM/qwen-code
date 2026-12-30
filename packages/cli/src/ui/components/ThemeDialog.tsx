@@ -185,7 +185,7 @@ export function ThemeDialog({
 
   const maxThemeItems = Math.max(
     1,
-    Math.min(12, availableTerminalHeight - (includePadding ? 2 : 0) - 3),
+    Math.min(18, availableTerminalHeight - (includePadding ? 2 : 0) - 3),
   );
   const showPreview = terminalWidth >= 80 && availableTerminalHeight >= 12;
   const availableTerminalHeightCodeBlock =

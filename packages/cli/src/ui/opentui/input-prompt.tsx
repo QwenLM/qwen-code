@@ -208,7 +208,7 @@ function buildCompletionContext(
   } as unknown as CommandContext;
 }
 
-const DEFAULT_PLACEHOLDER = '  Type your message or @path/to/file';
+const DEFAULT_PLACEHOLDER = 'Type your message or @path/to/file';
 const ESCAPE_ARM_HINT = 'Press Esc again to clear.';
 const noPathInference = () => false;
 /** Floor a described `@` row keeps for its description (ink parity). */
@@ -2317,7 +2317,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
           placeholder={
             availableSuggestion ??
             (vimModeEnabled
-              ? '  ' + t("Press 'i' for INSERT mode and 'Esc' for NORMAL mode.")
+              ? t("Press 'i' for INSERT mode and 'Esc' for NORMAL mode.")
               : placeholder)
           }
           placeholderColor={C.dim}

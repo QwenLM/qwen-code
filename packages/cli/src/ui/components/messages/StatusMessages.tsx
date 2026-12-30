@@ -128,22 +128,27 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
         <MouseTarget onClick={() => setExpanded((prev) => !prev)}>
           {({ hovered }) => (
             <Box flexDirection="row">
-              <Box flexShrink={0}>
+              <Box width={8} flexShrink={0}>
                 <Text
                   color={theme.ui.comment}
                   backgroundColor={
                     hovered ? theme.background.surface : undefined
                   }
                 >
-                  {'context  '}
+                  context
                 </Text>
               </Box>
-              <Text
-                color={hovered ? theme.text.primary : theme.text.secondary}
-                backgroundColor={hovered ? theme.background.surface : undefined}
-              >
-                {summary}
-              </Text>
+              <Box flexShrink={1}>
+                <Text
+                  wrap="truncate-end"
+                  color={hovered ? theme.text.primary : theme.text.secondary}
+                  backgroundColor={
+                    hovered ? theme.background.surface : undefined
+                  }
+                >
+                  {summary}
+                </Text>
+              </Box>
               <Box flexShrink={0}>
                 <Text
                   color={hovered ? theme.text.accent : theme.ui.comment}
@@ -159,7 +164,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
         </MouseTarget>
         {expanded &&
           parsed.files.map((filePath) => (
-            <Box key={filePath} paddingLeft={9}>
+            <Box key={filePath} paddingLeft={8}>
               <Text color={theme.ui.comment}>{filePath}</Text>
             </Box>
           ))}
@@ -176,11 +181,18 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
     const summary =
       parsed.kind === 'extension-update' ? parsed.summary : parsed.body;
     return (
-      <Box flexDirection="row" flexWrap="wrap">
-        <Box flexShrink={0}>
+      <Box flexDirection="row">
+        <Box width={8} flexShrink={0}>
           <Text color={tagColor}>{tag}</Text>
         </Box>
-        <Text color={theme.text.secondary}>{`  ${summary}   `}</Text>
+        <Box flexShrink={1}>
+          <Text color={theme.text.secondary} wrap="truncate-end">
+            {summary}
+          </Text>
+        </Box>
+        <Box flexShrink={0}>
+          <Text>{'   '}</Text>
+        </Box>
         <MouseTarget
           isActive={Boolean(runCommand)}
           onClick={() => runCommand?.(parsed.command)}
@@ -196,7 +208,9 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
             </Text>
           )}
         </MouseTarget>
-        <Text>{'   '}</Text>
+        <Box flexShrink={0}>
+          <Text>{'   '}</Text>
+        </Box>
         <MouseTarget onClick={() => setDismissed(true)} flexShrink={0}>
           {({ hovered }) => (
             <Text

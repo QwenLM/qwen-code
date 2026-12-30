@@ -272,7 +272,7 @@ describe('SettingsDialog', () => {
       expect(output).toContain('Enter to select');
     });
 
-    it('keeps the existing eight-item list limit on tall terminals', () => {
+    it('expands the settings list dynamically up to 18 items on tall terminals', () => {
       const { lastFrame } = render(
         <KeypressProvider kittyProtocolEnabled={false}>
           <SettingsDialog
@@ -282,9 +282,14 @@ describe('SettingsDialog', () => {
           />
         </KeypressProvider>,
       );
-      const ninthLabel = getSettingDefinition(getDialogSettingKeys()[8])?.label;
+      const keys = getDialogSettingKeys();
+      const ninthLabel = getSettingDefinition(keys[8])?.label;
+      const nineteenthLabel = getSettingDefinition(keys[18])?.label;
       expect(ninthLabel).toBeTruthy();
-      expect(lastFrame()).not.toContain(ninthLabel);
+      expect(lastFrame()).toContain(ninthLabel);
+      if (nineteenthLabel) {
+        expect(lastFrame()).not.toContain(nineteenthLabel);
+      }
       expect((lastFrame() ?? '').split('\n').length).toBeLessThan(32);
     });
 

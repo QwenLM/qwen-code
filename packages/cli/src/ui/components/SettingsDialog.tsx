@@ -8,6 +8,7 @@ import type React from 'react';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Box, Text, type DOMElement } from 'ink';
 import { theme } from '../semantic-colors.js';
+import { themeManager } from '../themes/theme-manager.js';
 import { MouseTarget } from './shared/MouseTarget.js';
 import { RowMouseController } from './shared/RowMouseController.js';
 import { useVirtualViewport } from '../contexts/VirtualViewportContext.js';
@@ -78,7 +79,7 @@ interface SettingsDialogProps {
 
 const debugLogger = createDebugLogger('SETTINGS_DIALOG');
 
-const maxItemsToShow = 8;
+const maxItemsToShow = 18;
 
 // Top tab bar for the settings dialog, mirroring Claude Code's /config layout.
 // The "Settings" tab hosts the editable settings list; the others surface the
@@ -110,6 +111,13 @@ function ConfigTabBar({
   focused: boolean;
   onSelectTab: (tab: ConfigTab) => void;
 }): React.JSX.Element {
+  const activeTheme = themeManager.getActiveTheme();
+  const activeTabBg =
+    activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#ECEAF8'
+        : '#252236';
   return (
     <Box>
       {CONFIG_TAB_ORDER.map((tab) => {
@@ -121,10 +129,11 @@ function ConfigTabBar({
                 isActive ? (
                   <Text
                     bold
-                    backgroundColor={theme.text.accent}
-                    color={theme.background.primary}
+                    backgroundColor={activeTabBg}
+                    color={theme.text.primary}
                   >
-                    {` ${configTabLabel(tab)} `}
+                    <Text color={theme.text.accent}>{'▏'}</Text>
+                    {`${configTabLabel(tab)} `}
                   </Text>
                 ) : (
                   <Text
@@ -657,9 +666,9 @@ export function SettingsDialog({
       : undefined;
 
   // Height constraint calculations similar to ThemeDialog
-  const DIALOG_PADDING = 2;
+  const DIALOG_PADDING = 0; // Compact paddingY={0} lets list fill vertical space
   const TAB_BAR_HEIGHT = 2; // Top tab bar + spacing below it
-  const SEARCH_BOX_HEIGHT = 4; // Bordered search box (3 rows) + spacing
+  const SEARCH_BOX_HEIGHT = 2; // Single-line search bar + 1-row whitespace
   const SCROLL_ARROWS_HEIGHT = 2; // Up and down arrows
   const DESCRIPTION_HEIGHT = 2; // Description line + margin
   const BOTTOM_HELP_TEXT_HEIGHT = 1; // Help text
@@ -688,10 +697,11 @@ export function SettingsDialog({
   // Each setting item takes 1 line
   const maxVisibleItems = Math.max(1, availableHeightForSettings);
 
-  // Use the calculated maxVisibleItems or fall back to the original maxItemsToShow
+  // Dynamically expand up to maxItemsToShow (18) on tall terminals; compact
+  // gracefully on shorter terminals.
   const effectiveMaxItemsToShow = availableTerminalHeight
     ? Math.min(maxItemsToShow, maxVisibleItems, items.length)
-    : maxItemsToShow;
+    : Math.min(14, items.length);
 
   // Scroll logic for settings
   const visibleItems = items.slice(
@@ -1263,7 +1273,8 @@ export function SettingsDialog({
       borderStyle="round"
       borderColor={theme.border.default}
       flexDirection="column"
-      padding={1}
+      paddingX={1}
+      paddingY={0}
       width="100%"
     >
       <ConfigTabBar
@@ -1322,17 +1333,11 @@ export function SettingsDialog({
           <MouseTarget onClick={() => setFocusZone('search')}>
             {({ hovered }) => (
               <Box
-                borderStyle="single"
-                borderTop={false}
-                borderLeft={false}
-                borderRight={false}
-                borderBottom={true}
-                borderColor={
+                backgroundColor={
                   focusZone === 'search' || hovered
-                    ? theme.border.focused
-                    : theme.border.default
+                    ? theme.background.surface
+                    : undefined
                 }
-                backgroundColor={hovered ? theme.background.surface : undefined}
                 width="100%"
               >
                 <Text

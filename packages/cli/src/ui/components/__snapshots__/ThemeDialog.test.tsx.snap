@@ -30,6 +30,10 @@ exports[`ThemeDialog Snapshots > should render correctly in theme selection mode
 │   10. Shades Of Purple Dark                  │ 1 + print(f"Hello, {name}!")                    │ │
 │   11. ANSI Light                             │                                                 │ │
 │   12. Ayu Light                              ╰─────────────────────────────────────────────────╯ │
+│   13. Default Light                                                                              │
+│   14. GitHub Light                                                                               │
+│   15. Google Code Light                                                                          │
+│   16. Xcode Light                                                                                │
 │ ▼                                                                                                │
 │                                                                                                  │
 │ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │

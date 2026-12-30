@@ -45,7 +45,7 @@ import {
   truncateToWidth,
 } from '../utils/textUtils.js';
 
-export const THEME_DIALOG_MAX_ITEMS_TO_SHOW = 12;
+export const THEME_DIALOG_MAX_ITEMS_TO_SHOW = 18;
 
 /** The preview pane's code sample — byte-for-byte the ink original. */
 export const THEME_PREVIEW_CODE = `# function

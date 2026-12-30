@@ -16,7 +16,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Box, Text, useIsScreenReaderEnabled } from 'ink';
+import { Box, Text } from 'ink';
 import type {
   AvailableModel as CoreAvailableModel,
   Config,
@@ -41,6 +41,7 @@ import { useKeypress } from '../hooks/useKeypress.js';
 import { theme } from '../semantic-colors.js';
 import { DescriptiveRadioButtonSelect } from './shared/DescriptiveRadioButtonSelect.js';
 import { DialogFrame } from './shared/DialogFrame.js';
+import { MouseTarget } from './shared/MouseTarget.js';
 import { ConfigContext } from '../contexts/ConfigContext.js';
 import { UIStateContext, type UIState } from '../contexts/UIStateContext.js';
 import { useSettings } from '../contexts/SettingsContext.js';
@@ -109,17 +110,12 @@ interface ModelDialogProps {
   availableTerminalHeight?: number;
 }
 
-const MAX_MODEL_ITEMS_TO_SHOW = 10;
+const MAX_MODEL_ITEMS_TO_SHOW = 18;
 // Non-list dialog chrome to reserve when capping visible model rows: outer
-// round border (2) + outer padding (2) + title (1) + gap before the list (1)
-// + highlighted-entry detail panel (divider + up to 4 detail rows, ~6) +
-// footer gap and hint text (2). The list intentionally omits the ▲/▼ scroll
-// indicators other list dialogs enable: they are two always-rendered chrome
-// rows, and in a height-capped dialog those rows are better spent on two
-// more entries — the entry numbering already shows where the visible window
-// sits in the list. Adjust this whenever the surrounding layout changes, and
-// re-verify with an E2E height sweep rather than guessing.
-const MODEL_DIALOG_FIXED_ROWS = 14;
+// round border (2) + outer padding (2) + title (1) + search row (1) +
+// highlighted-entry detail panel (gap + up to 4 detail rows, ~5) +
+// footer gap and hint text (2).
+const MODEL_DIALOG_FIXED_ROWS = 13;
 const MODEL_OPTION_ROW_HEIGHT = 1;
 const MODEL_OPTION_ROW_HEIGHT_WITH_DESCRIPTION = 2;
 const ADVISOR_OFF_OPTION = '$advisor-off';
@@ -310,7 +306,6 @@ export function ModelDialog({
   availableTerminalHeight,
 }: ModelDialogProps): React.JSX.Element {
   const config = useContext(ConfigContext);
-  const screenReader = useIsScreenReaderEnabled();
   const uiState = useContext(UIStateContext);
   const settings = useSettings();
   const subscriptionSignedIn = useSubscriptionSignedIn();
@@ -519,6 +514,7 @@ export function ModelDialog({
     searching,
     matches,
     handleKey,
+    enterSearch,
     exitSearch,
     ignoreListKey,
     hint,
@@ -540,31 +536,34 @@ export function ModelDialog({
               );
 
         const isQwenOAuth = t2 === AuthType.QWEN_OAUTH;
+        const bracketMatch = model.label.match(/^\[([^\]]+)\]\s*(.+)$/);
+        const providerTag = bracketMatch?.[1]?.trim();
+        const primaryName = bracketMatch?.[2]?.trim() || model.label;
+        const idAlreadyShown =
+          !model.id ||
+          primaryName.toLowerCase().includes(model.id.toLowerCase()) ||
+          model.label.toLowerCase().includes(model.id.toLowerCase());
+        const metaParts: string[] = [];
+        if (!idAlreadyShown) metaParts.push(model.id);
+        if (providerTag) metaParts.push(providerTag);
+        if (
+          t2 &&
+          (!providerTag ||
+            providerTag.toLowerCase() !== String(t2).toLowerCase())
+        ) {
+          metaParts.push(String(t2));
+        }
+        const metaSuffix = metaParts.join(' · ');
 
         const title = (
           <Text>
-            <Text
-              bold
-              color={
-                isQwenOAuth
-                  ? theme.status.warning
-                  : isRuntime
-                    ? theme.status.warning
-                    : theme.text.accent
-              }
-            >
-              [{t2}]
-            </Text>
-            <Text>{` ${model.label}`}</Text>
-            {model.id !== model.label && (
-              <Text color={theme.text.secondary} italic>
-                {' '}
-                ({model.id})
-              </Text>
+            <Text color={theme.text.primary}>{primaryName}</Text>
+            {metaSuffix && (
+              <Text color={theme.ui.comment}>{`  ${metaSuffix}`}</Text>
             )}
-            {isRuntime && <Text color={theme.status.warning}> (Runtime)</Text>}
+            {isRuntime && <Text color={theme.status.warning}> · Runtime</Text>}
             {isQwenOAuth && !isRuntime && (
-              <Text color={theme.status.warning}> ({t('Discontinued')})</Text>
+              <Text color={theme.status.warning}> · {t('Discontinued')}</Text>
             )}
           </Text>
         );
@@ -1445,9 +1444,27 @@ export function ModelDialog({
         </Box>
       ) : (
         <Box flexDirection="column">
-          <Text color={theme.text.secondary} wrap="truncate">
-            {hint(MODEL_OPTIONS.length)}
-          </Text>
+          <Box marginTop={1} marginBottom={1}>
+            <MouseTarget onClick={enterSearch}>
+              {({ hovered }) => (
+                <Text
+                  color={
+                    searching
+                      ? theme.text.primary
+                      : hovered
+                        ? theme.text.primary
+                        : theme.ui.comment
+                  }
+                  backgroundColor={
+                    hovered ? theme.background.surface : undefined
+                  }
+                  wrap="truncate"
+                >
+                  {hint(MODEL_OPTIONS.length)}
+                </Text>
+              )}
+            </MouseTarget>
+          </Box>
           {/* Ink defers selection to an effect. Discard pending indices when the filter changes. */}
           <DescriptiveRadioButtonSelect
             key={searchQuery ?? ''}
@@ -1465,20 +1482,9 @@ export function ModelDialog({
 
       {highlightedEntry && !compactDialog && (
         <Box marginTop={1} flexDirection="column">
-          <Box
-            borderStyle="single"
-            borderTop
-            borderBottom={false}
-            borderLeft={false}
-            borderRight={false}
-            borderColor={theme.border.default}
-            borderBackgroundColor={
-              screenReader ? undefined : theme.background.surface
-            }
-          />
           {highlightedEntry.authType === AuthType.QWEN_OAUTH &&
             !highlightedEntry.isRuntime && (
-              <Box marginTop={1}>
+              <Box marginBottom={1}>
                 <Text color={theme.status.warning}>
                   ⚠ {t('Discontinued — switch to Coding Plan or API Key')}
                 </Text>

@@ -1109,22 +1109,25 @@ function InfoRow({
           onMouseOut={() => setContextHovered(false)}
           onMouseUp={() => setExpanded((v) => !v)}
         >
-          <text fg={C.dim} flexShrink={0}>
-            {'context  '}
-          </text>
-          <text
-            fg={contextHovered ? C.text : (C.secondary ?? C.dim)}
-            {...selectionProps()}
-          >
-            {sanitizeTerminalText(summary)}
-          </text>
+          <box width={8} flexShrink={0}>
+            <text fg={C.dim}>context</text>
+          </box>
+          <box flexShrink={1}>
+            <text
+              fg={contextHovered ? C.text : (C.secondary ?? C.dim)}
+              wrapMode="none"
+              {...selectionProps()}
+            >
+              {sanitizeTerminalText(summary)}
+            </text>
+          </box>
           <text fg={contextHovered ? C.accent : C.dim} flexShrink={0}>
             {expanded ? '  ▾' : '  ▸'}
           </text>
         </box>
         {expanded &&
           parsed.files.map((filePath) => (
-            <box key={filePath} paddingLeft={9}>
+            <box key={filePath} paddingLeft={8}>
               <text fg={C.dim} {...selectionProps()}>
                 {sanitizeTerminalText(filePath)}
               </text>
@@ -1141,13 +1144,15 @@ function InfoRow({
       parsed.kind === 'extension-update' ? parsed.summary : parsed.body;
     return (
       <box flexDirection="row">
-        <text fg={tagColor} flexShrink={0}>
-          {tag}
-        </text>
-        <text
-          fg={C.secondary ?? C.dim}
-          {...selectionProps()}
-        >{`  ${sanitizeTerminalText(summary)}   `}</text>
+        <box width={8} flexShrink={0}>
+          <text fg={tagColor}>{tag}</text>
+        </box>
+        <box flexShrink={1}>
+          <text fg={C.secondary ?? C.dim} wrapMode="none" {...selectionProps()}>
+            {sanitizeTerminalText(summary)}
+          </text>
+        </box>
+        <text flexShrink={0}>{'   '}</text>
         <box
           flexShrink={0}
           backgroundColor={actionHovered ? C.hover : undefined}

@@ -157,15 +157,15 @@ export const DefaultAppLayout: React.FC = () => {
         <>
           {/* Agent view: chat history + agent-specific composer */}
           <AgentChatView agentId={activeView} />
+          {!uiState.dialogsVisible && uiState.updateInfo && (
+            <UpdateNotification message={uiState.updateInfo.message} />
+          )}
           {uiState.useTerminalBuffer && <Box flexGrow={1} />}
           <Box
             flexDirection="column"
             flexShrink={0}
             ref={uiState.mainControlsRef}
           >
-            {!uiState.dialogsVisible && uiState.updateInfo && (
-              <UpdateNotification message={uiState.updateInfo.message} />
-            )}
             <AgentComposer
               key={activeView}
               agentId={activeView}
@@ -197,15 +197,15 @@ export const DefaultAppLayout: React.FC = () => {
             footerRef={footerRef}
             scrollActionsRef={scrollActionsRef}
           />
+          {!uiState.dialogsVisible && uiState.updateInfo && (
+            <UpdateNotification message={uiState.updateInfo.message} />
+          )}
           {uiState.useTerminalBuffer && <Box flexGrow={1} />}
           <Box
             flexDirection="column"
             flexShrink={0}
             ref={uiState.mainControlsRef}
           >
-            {!uiState.dialogsVisible && uiState.updateInfo && (
-              <UpdateNotification message={uiState.updateInfo.message} />
-            )}
             {floatingDialog ? (
               inactiveComposer
             ) : uiState.dialogsVisible ? (
@@ -297,29 +297,37 @@ export const DefaultAppLayout: React.FC = () => {
           left={0}
           width={terminalWidth}
           height={uiState.terminalHeight}
-          alignItems="center"
+          flexDirection="column"
           justifyContent="center"
         >
           <Box
+            width={terminalWidth}
             flexDirection="column"
-            width={Math.min(terminalWidth, dialogWidth + 2)}
-            maxHeight={floatingDialogMaxHeight}
-            paddingX={1}
-            overflow="hidden"
-            // Erase underlying transcript behind the modal using the terminal's
-            // own default background so border/padding cells have zero seams.
+            alignItems="center"
+            paddingY={
+              floatingDialogMaxHeight + 2 <= uiState.terminalHeight ? 1 : 0
+            }
+            // Clear the full horizontal band behind the floating modal so
+            // underlying homepage text never bleeds against the modal border.
             backgroundColor="default"
           >
-            <DialogSizeProvider
-              value={{ columns: dialogWidth, rows: floatingDialogMaxHeight }}
+            <Box
+              flexDirection="column"
+              width={dialogWidth}
+              maxHeight={floatingDialogMaxHeight}
+              overflow="hidden"
             >
-              <DialogManager
-                terminalWidth={dialogWidth}
-                availableTerminalHeight={floatingDialogMaxHeight}
-                statusLineReservedRows={0}
-                addItem={uiState.historyManager.addItem}
-              />
-            </DialogSizeProvider>
+              <DialogSizeProvider
+                value={{ columns: dialogWidth, rows: floatingDialogMaxHeight }}
+              >
+                <DialogManager
+                  terminalWidth={dialogWidth}
+                  availableTerminalHeight={floatingDialogMaxHeight}
+                  statusLineReservedRows={0}
+                  addItem={uiState.historyManager.addItem}
+                />
+              </DialogSizeProvider>
+            </Box>
           </Box>
         </Box>
       )}

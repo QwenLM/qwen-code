@@ -195,12 +195,20 @@ export function SuggestionsDisplay({
                 }}
               >
                 <Text
-                  color={
-                    active ? theme.background.primary : theme.text.secondary
+                  bold={active}
+                  color={active ? theme.text.primary : theme.text.secondary}
+                  backgroundColor={
+                    active ? theme.background.surface : undefined
                   }
-                  backgroundColor={active ? theme.text.accent : undefined}
                 >
-                  {` ${categoryLabel(cat)} `}
+                  {active ? (
+                    <>
+                      <Text color={theme.text.accent}>{'▏'}</Text>
+                      {`${categoryLabel(cat)} `}
+                    </>
+                  ) : (
+                    ` ${categoryLabel(cat)} `
+                  )}
                 </Text>
               </Box>
             );

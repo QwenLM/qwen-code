@@ -93,7 +93,7 @@ describe('markdownMarkupTokens', () => {
         expect(tokens[key], `${mode}:${key}`).toBeDefined();
       }
       expect(tokens['markup.heading.1']).toMatchObject({ bold: true });
-      const expectedFg = mode === 'light' ? '#18181B' : '#E8E8EA';
+      const expectedFg = mode === 'light' ? '#18181B' : '#ECECEF';
       expect(tokens['markup.italic']).toMatchObject({
         fg: expectedFg,
         italic: true,
@@ -132,13 +132,13 @@ describe('applyThemeMode', () => {
 
     applyThemeMode('dark');
     expect(C.bg).toBeUndefined();
-    expect(syntaxTokens()['default']).toMatchObject({ fg: '#E8E8EA' });
+    expect(syntaxTokens()['default']).toMatchObject({ fg: '#ECECEF' });
     expect(syntaxTokens()['markup.strong']).toMatchObject({
-      fg: '#E8E8EA',
+      fg: '#ECECEF',
       bold: true,
     });
     expect(syntaxTokens()['markup.italic']).toMatchObject({
-      fg: '#E8E8EA',
+      fg: '#ECECEF',
       italic: true,
     });
     expect(syntaxTokens()['markup.raw']).toBeDefined();
@@ -225,7 +225,7 @@ describe('applyOpenTuiTheme (settings ui.theme face)', () => {
       syntaxStyles: {},
       gradient: [],
     } satisfies OpenTuiThemeDefinition);
-    expect(C.text).toBe('#E8E8EA');
+    expect(C.text).toBe('#ECECEF');
     expect(C.hover).toBe('#242428');
     expect(C.errorDim).toBe('#8A454C');
     expect(C.bg).toBeUndefined();
@@ -258,7 +258,7 @@ describe('applyOpenTuiTheme (settings ui.theme face)', () => {
       syntaxStyles: { keyword: { fg: 'not-a-color' } },
       gradient: [],
     } satisfies OpenTuiThemeDefinition);
-    expect(C.text).toBe('#E8E8EA');
+    expect(C.text).toBe('#ECECEF');
     // The unresolvable style registered without a fg color.
     expect(syntaxTokens()['keyword']).toMatchObject({});
     expect((syntaxTokens()['keyword'] as { fg?: string }).fg).toBeUndefined();

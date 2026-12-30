@@ -7,15 +7,15 @@
 import { type ColorsTheme, Theme } from './theme.js';
 import { darkSemanticColors } from './semantic-tokens.js';
 
-// Quiet-luxury dark palette: pure neutral charcoal grays, 4-tier text hierarchy,
-// restrained editorial Qwen violet accent, and semantic status/diff colors.
+// Quiet-luxury dark palette: 95% pure neutral charcoal/white + <=2% cool
+// editorial Qwen indigo-violet accent for tiny focus cues, plus semantic status/diff.
 const qwenDarkColors: ColorsTheme = {
   type: 'dark',
   Background: '#121214',
-  Foreground: '#E8E8EA',
-  LightBlue: '#E8E8EA',
-  AccentBlue: '#9E86D8',
-  AccentPurple: '#9E86D8',
+  Foreground: '#ECECEF',
+  LightBlue: '#ECECEF',
+  AccentBlue: '#8B7CF6',
+  AccentPurple: '#8B7CF6',
   AccentCyan: '#71717A',
   AccentGreen: '#5FA870',
   AccentYellow: '#C9A24B',
@@ -136,7 +136,7 @@ export const QwenDark: Theme = new Theme(
         removed: qwenDarkColors.DiffRemoved,
       },
     },
-    border: { default: '#3A3A3F', focused: '#9E86D8' },
+    border: { default: '#3A3A3F', focused: '#8B7CF6' },
     ui: {
       ...darkSemanticColors.ui,
       comment: qwenDarkColors.Comment,

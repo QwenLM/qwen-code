@@ -48,18 +48,18 @@ export interface Palette {
 // Qwen Dark / Qwen Light. Main background stays transparent; subtle neutral
 // `hover` tints support interactive focus without cool blue-gray seams.
 const DARK: Palette = {
-  text: '#E8E8EA',
+  text: '#ECECEF',
   secondary: '#A0A0A6',
   dim: '#71717A',
-  accent: '#9E86D8',
+  accent: '#8B7CF6',
   green: '#5FA870',
   red: '#CF6670',
   yellow: '#C9A24B',
   warningDim: '#8A7238',
   errorDim: '#8A454C',
-  purple: '#9E86D8',
+  purple: '#8B7CF6',
   symbol: '#71717A',
-  borderFocused: '#9E86D8',
+  borderFocused: '#8B7CF6',
   borderDefault: '#3A3A3F',
   hover: '#242428',
   surface: '#242428',
@@ -72,15 +72,15 @@ const LIGHT: Palette = {
   text: '#18181B',
   secondary: '#52525B',
   dim: '#71717A',
-  accent: '#6D52B5',
+  accent: '#6351D4',
   green: '#2F7D4A',
   red: '#B83B46',
   yellow: '#9A6B16',
   warningDim: '#7A5612',
   errorDim: '#8C323B',
-  purple: '#6D52B5',
+  purple: '#6351D4',
   symbol: '#71717A',
-  borderFocused: '#6D52B5',
+  borderFocused: '#6351D4',
   borderDefault: '#D4D4D8',
   hover: '#EFEFF2',
   surface: '#EFEFF2',
@@ -104,35 +104,35 @@ function buildSyntax(
     mode === 'light'
       ? {
           default: { fg: '#18181B' },
-          keyword: { fg: '#6D52B5', bold: true },
+          keyword: { fg: '#6351D4', bold: true },
           string: { fg: '#2F7D4A' },
           comment: { fg: '#71717A', italic: true },
           function: { fg: '#18181B', bold: true },
           type: { fg: '#9A6B16' },
-          number: { fg: '#6D52B5' },
+          number: { fg: '#6351D4' },
           operator: { fg: '#71717A' },
           variable: { fg: '#18181B' },
           heading: { fg: '#18181B', bold: true },
           emphasis: { italic: true },
           strong: { bold: true },
-          link: { fg: '#6D52B5' },
+          link: { fg: '#6351D4' },
           code: { fg: '#18181B' },
         }
       : {
-          default: { fg: '#E8E8EA' },
-          keyword: { fg: '#9E86D8', bold: true },
+          default: { fg: '#ECECEF' },
+          keyword: { fg: '#8B7CF6', bold: true },
           string: { fg: '#5FA870' },
           comment: { fg: '#71717A', italic: true },
-          function: { fg: '#E8E8EA', bold: true },
+          function: { fg: '#ECECEF', bold: true },
           type: { fg: '#C9A24B' },
-          number: { fg: '#9E86D8' },
+          number: { fg: '#8B7CF6' },
           operator: { fg: '#71717A' },
-          variable: { fg: '#E8E8EA' },
-          heading: { fg: '#E8E8EA', bold: true },
+          variable: { fg: '#ECECEF' },
+          heading: { fg: '#ECECEF', bold: true },
           emphasis: { italic: true },
           strong: { bold: true },
-          link: { fg: '#9E86D8' },
-          code: { fg: '#E8E8EA' },
+          link: { fg: '#8B7CF6' },
+          code: { fg: '#ECECEF' },
         };
   return {
     ...styles,
@@ -156,8 +156,8 @@ export function markdownMarkupTokens(
   string,
   { fg?: string; bold?: boolean; italic?: boolean; underline?: boolean }
 > {
-  const text = textFg || (mode === 'light' ? '#18181B' : '#E8E8EA');
-  const link = mode === 'light' ? '#6D52B5' : '#9E86D8';
+  const text = textFg || (mode === 'light' ? '#18181B' : '#ECECEF');
+  const link = mode === 'light' ? '#6351D4' : '#8B7CF6';
   // Headings distinguish hierarchy via weight and spacing, not rainbow colors.
   const headingStyle = { fg: text, bold: true };
   return {

@@ -103,8 +103,8 @@ describe('preview pane content parity', () => {
     );
   });
 
-  it('uses the original 12-row window', () => {
-    expect(THEME_DIALOG_MAX_ITEMS_TO_SHOW).toBe(12);
+  it('uses the expanded 18-row window', () => {
+    expect(THEME_DIALOG_MAX_ITEMS_TO_SHOW).toBe(18);
   });
 });
 

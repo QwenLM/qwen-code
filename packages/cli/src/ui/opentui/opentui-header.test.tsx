@@ -323,7 +323,7 @@ describe('two-tone neutral logo and custom art', () => {
     const acmeSpan = [...customUi.container.querySelectorAll('span')].find(
       (s) => s.textContent === 'ACME',
     );
-    expect(acmeSpan?.getAttribute('data-fg')).toBe(C.accent);
+    expect(acmeSpan?.getAttribute('data-fg')).toBe(C.text);
     customUi.unmount();
   });
 });

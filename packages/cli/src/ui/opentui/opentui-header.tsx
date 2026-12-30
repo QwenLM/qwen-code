@@ -54,12 +54,13 @@ function splitLogoLineRuns(
 
 function StructuredLogo({ logo }: { logo: string }) {
   const lines = logo.replace(/^\n/, '').replace(/\n$/, '').split('\n');
+  const shadowColor = C.text === '' ? C.dim : C.bg ? '#8E84BF' : '#685D9C';
   return (
     <box flexDirection="column" flexShrink={0}>
       {lines.map((line, li) => (
         <box key={li} flexDirection="row">
           {splitLogoLineRuns(line).map((run, ri) => (
-            <text key={ri} fg={run.isShadow ? C.dim : C.accent}>
+            <text key={ri} fg={run.isShadow ? shadowColor : C.text}>
               {run.text}
             </text>
           ))}

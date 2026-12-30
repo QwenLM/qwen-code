@@ -169,7 +169,7 @@ export function useMouseEvents(
   // pass `bypassVpGate` to opt in. This keeps the non-VP main screen scrollable
   // no matter how many click/hover subscribers are added later.
   const settings = useContext(SettingsContext);
-  const isVpMode = useVirtualViewport(settings?.merged.ui?.useTerminalBuffer);
+  const isVpMode = useVirtualViewport(settings?.merged?.ui?.useTerminalBuffer);
   const vpGateOpen = isVpMode || bypassVpGate;
 
   const handlerRef = useRef(handler);
