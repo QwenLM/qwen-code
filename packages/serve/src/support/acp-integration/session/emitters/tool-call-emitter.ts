@@ -278,6 +278,7 @@ export class ToolCallEmitter extends BaseEmitter {
       toolName: params.toolName,
       callId: params.callId,
       success: params.success,
+      skillActivation: params.skillActivation,
       message: params.message,
       resultDisplay: stripBoundaryArtifactsFromRawOutput(params.resultDisplay),
       errorMessage: params.error?.message,

@@ -425,6 +425,18 @@ function applyDaemonTranscriptEvent(
     case 'user.shell.command':
       appendUserShellCommandBlock(next, event);
       break;
+    case 'user.skill': {
+      const user = next.blocks.find(
+        (block) => block.kind === 'user' && block.promptId === event.promptId,
+      );
+      const block = user && getWritableBlockById(next, user.id);
+      if (block?.kind === 'user') {
+        const before = estimateBlockBytes(block);
+        block.meta = { ...block.meta, skillActivation: event.skillActivation };
+        next.retainedBytes += estimateBlockBytes(block) - before;
+      }
+      break;
+    }
     case 'user.text.delta':
       if (!next.activeUserBlockId) {
         next.lastFollowupSuggestion = undefined;
@@ -1397,6 +1409,12 @@ function upsertToolBlock(
     if (event.startedAt !== undefined) existing.startedAt = event.startedAt;
     if (event.durationMs !== undefined) existing.durationMs = event.durationMs;
     if (completedAt !== undefined) existing.completedAt ??= completedAt;
+    if (event.skillActivation) {
+      existing.skillActivation = {
+        ...existing.skillActivation,
+        ...event.skillActivation,
+      };
+    }
     if (event.subagentSessionReady !== undefined) {
       existing.subagentSessionReady =
         existing.subagentSessionReady === true || event.subagentSessionReady;
@@ -1590,6 +1608,7 @@ function upsertToolBlock(
     }),
     ...(resultPreview ? { resultPreview } : {}),
     ...(isBackgroundToolOutput(rawOutput) ? { background: true } : {}),
+    ...(event.skillActivation && { skillActivation: event.skillActivation }),
     ...(event.subagentSessionReady !== undefined
       ? { subagentSessionReady: event.subagentSessionReady }
       : {}),

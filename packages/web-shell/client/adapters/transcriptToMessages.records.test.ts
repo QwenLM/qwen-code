@@ -11,6 +11,41 @@ import { transcriptBlocksToDaemonMessages } from './transcriptToMessages';
 const block = (value: Record<string, unknown>) =>
   value as unknown as DaemonTranscriptBlock;
 
+it('keeps manual and automatic skill metadata on their own rows', () => {
+  const messages = transcriptBlocksToDaemonMessages([
+    block({
+      id: 'u',
+      kind: 'user',
+      text: '/demo',
+      meta: {
+        skillActivation: {
+          trigger: 'manual',
+          source: 'project',
+          args: 'private',
+        },
+      },
+    }),
+    block({
+      id: 't',
+      kind: 'tool',
+      toolName: 'skill',
+      toolCallId: 'c',
+      title: 'Skill',
+      status: 'completed',
+      preview: {},
+      skillActivation: { kind: 'reused', trigger: 'auto' },
+    }),
+  ]);
+  expect(messages).toMatchObject([
+    { role: 'user', skillActivation: { trigger: 'manual', source: 'project' } },
+    {
+      role: 'tool_group',
+      tools: [{ skillActivation: { kind: 'reused', trigger: 'auto' } }],
+    },
+  ]);
+  expect(JSON.stringify(messages)).not.toContain('private');
+});
+
 describe('per-tool records identity', () => {
   it('unions the approval and tool blocks of the own call, not sub-agent blocks', () => {
     const messages = transcriptBlocksToDaemonMessages(

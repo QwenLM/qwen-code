@@ -215,7 +215,6 @@ function hasDetailView(tool: ACPToolCall): boolean {
     name === 'read' ||
     name === 'read_file' ||
     name === 'readfile' ||
-    isSkillToolName(name) ||
     isAdvisorToolName(name) ||
     isAskUserQuestionToolName(tool.toolName) ||
     isWorkflowToolName(name)
@@ -618,34 +617,40 @@ function GenericToolDetails({
 }) {
   const { t } = useI18n();
   const execSource = getExecSource(tool);
+  const skill = isSkillToolName(tool.toolName);
   const argumentsText = useMemo(
     () =>
-      execSource ??
-      (tool.args && Object.keys(tool.args).length > 0
-        ? stringifyValue(tool.args)
-        : ''),
-    [tool, execSource],
+      skill
+        ? getToolDescription(tool) || '—'
+        : (execSource ??
+          (tool.args && Object.keys(tool.args).length > 0
+            ? stringifyValue(tool.args)
+            : '')),
+    [tool, execSource, skill],
   );
   const resultText = useMemo(
     () =>
-      toolResultText(tool, !tool.wasCancelled) ||
-      (tool.wasCancelled
-        ? cancelledOutputText(tool.rawOutput)
-        : stringifyValue(tool.rawOutput)) ||
-      '',
-    [tool],
+      skill
+        ? getToolResultSummary(tool) || (pending || cancelled ? '' : '—')
+        : toolResultText(tool, !tool.wasCancelled) ||
+          (tool.wasCancelled
+            ? cancelledOutputText(tool.rawOutput)
+            : stringifyValue(tool.rawOutput)) ||
+          '',
+    [tool, skill, pending, cancelled],
   );
   const renderMode = useTranscriptRenderMode();
   const sessionId = useContext(McpAppSessionContext);
   const detailLoader = useContext(ToolDetailsContext);
   const dataResult = useMemo(
     () =>
+      !skill &&
       import.meta.env.MODE !== 'transcript' &&
       renderMode === 'interactive' &&
       !detailLoader
         ? acpDataResult(tool)
         : undefined,
-    [renderMode, detailLoader, tool],
+    [renderMode, detailLoader, tool, skill],
   );
   const documentMode = renderMode === 'document';
   const formatBudget = documentMode
@@ -899,26 +904,6 @@ function ExpandedAskUserQuestionOutput({ tool }: { tool: ACPToolCall }) {
   );
 }
 
-function ExpandedSkillOutput({ tool }: { tool: ACPToolCall }) {
-  const content =
-    getFirstToolContentText(tool) ||
-    (typeof tool.args?.args === 'string' && tool.args.args.trim()
-      ? tool.args.args.trim()
-      : (tool.title ?? ''));
-
-  return (
-    <pre className={styles.expandedOutput} dir="auto">
-      {content}
-    </pre>
-  );
-}
-
-function getFirstToolContentText(tool: ACPToolCall): string {
-  const block = tool.content?.[0];
-  if (block?.type !== 'content') return '';
-  return typeof block.content?.text === 'string' ? block.content.text : '';
-}
-
 export function getToolHeaderKind(tool: ACPToolCall): ToolHeaderKind {
   const name = tool.toolName.toLowerCase();
   if (isSubAgentToolCall(tool)) return 'agent';
@@ -1068,13 +1053,46 @@ function autofixSummary(tool: ACPToolCall, language: WebShellLanguage) {
   return view ? formatAutofixPrToolView(view, language) : undefined;
 }
 
+function toolCallLabel(tool: ACPToolCall, t: ReturnType<typeof useI18n>['t']) {
+  const name = localizeToolDisplayName(tool.toolName, t);
+  if (!isSkillToolName(tool.toolName)) return name;
+  if (tool.wasCancelled) return `${name} · ${t('shell.result.cancelled')}`;
+  if (tool.status === 'failed') return `${name} · ${t('tool.status.failed')}`;
+  if (
+    import.meta.env.MODE !== 'transcript' &&
+    tool.status === 'completed' &&
+    tool.skillActivation?.kind
+  ) {
+    const activation = tool.skillActivation;
+    if (activation.kind === 'query') return t('tool.skill.query');
+    return [
+      name,
+      t(`tool.skill.${activation.kind}`),
+      activation.trigger === 'auto' && t('tool.skill.auto'),
+      activation.source && t(`skills.level.${activation.source}`),
+      activation.warning === 'mcp'
+        ? t('tool.skill.mcp')
+        : activation.warning && t('daemon.level.warning'),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+  const { query, skill, args } = tool.args ?? {};
+  return typeof query === 'string' &&
+    query.trim() &&
+    skill === undefined &&
+    (args === undefined || args === '')
+    ? t('tool.skill.query')
+    : name;
+}
+
 function getSingleToolSummaryInfo(
   tool: ACPToolCall,
   t: ReturnType<typeof useI18n>['t'],
   workspaceCwd?: string,
   language: WebShellLanguage = 'en',
 ): ToolHeaderExtraRenderInfo & { hideDisplayName: boolean } {
-  const displayName = localizeToolDisplayName(tool.toolName, t);
+  const displayName = toolCallLabel(tool, t);
   const mcpSummary = formatMcpToolSummary(tool, t);
   if (mcpSummary) {
     return {
@@ -1164,7 +1182,13 @@ function SingleToolSummary({
       {runningPrefix && <span>{runningPrefix} </span>}
       <span className={styles.chatSummaryInline}>
         {!info.hideDisplayName && (
-          <span className={styles.lineName}>{info.displayName}</span>
+          <span
+            className={styles.lineName}
+            {...(import.meta.env.MODE !== 'transcript' &&
+              tool.skillActivation && { 'data-skill-activation': true })}
+          >
+            {info.displayName}
+          </span>
         )}
         <ToolHeaderExtra info={info} />
       </span>
@@ -1905,20 +1929,18 @@ export const ToolLine = memo(function ToolLine({
       : autofixSummary(tool, language);
   // Document exports carry a bounded, safe text preview. Keep the full answer
   // in an expanded row instead of reducing it to the one-line header summary.
+  const skill = isSkillToolName(tool.toolName);
+  const documentDetail = transcriptRenderMode === 'document' && expanded;
   const quotaDisplay =
-    tool.status === 'failed'
+    tool.status === 'failed' && !skill
       ? formatSubscriptionQuotaDisplay(tool.rawOutput, t)
       : undefined;
-  const baseResult =
-    quotaDisplay ??
-    (transcriptRenderMode === 'document' && expanded
-      ? (extractText(tool) ?? getToolResultSummary(tool))
-      : getToolResultSummary(tool));
-  const result =
-    quotaDisplay ??
-    (autofixText?.result && !(transcriptRenderMode === 'document' && expanded)
-      ? autofixText.result
-      : baseResult);
+  const result = skill
+    ? ''
+    : (quotaDisplay ??
+      (documentDetail
+        ? (extractText(tool) ?? getToolResultSummary(tool))
+        : autofixText?.result || getToolResultSummary(tool)));
   const summaryShell = isShellToolName(tool.toolName);
   const autofixDescription = autofixText
     ? [
@@ -1930,13 +1952,15 @@ export const ToolLine = memo(function ToolLine({
     : '';
   const description = autofixDescription
     ? truncateText(autofixDescription, 160)
-    : summaryShell
+    : summaryShell || skill
       ? getToolSummaryDescription(tool, workspaceCwd)
       : fullDescription;
   const mcpSummary = formatMcpToolSummary(tool, t);
   const omitAutoMcpDetail = isAutoGeneratedMcpTitle(tool.toolName, tool.title);
   const summaryDescription = mcpSummary ? mcpSummary.text : description;
-  const displayName = localizeToolDisplayName(tool.toolName, t);
+  const cancelled =
+    mcpSummary?.phase === 'cancelled' || (skill && tool.wasCancelled);
+  const displayName = toolCallLabel(tool, t);
   const elapsed =
     waitingForApproval ||
     isShellToolName(tool.toolName) ||
@@ -2104,12 +2128,16 @@ export const ToolLine = memo(function ToolLine({
           }
         >
           <ToolSummaryIcon tool={tool} />
-          {mcpSummary?.phase !== 'cancelled' && (
-            <StatusIcon status={tool.status} />
-          )}
+          {!cancelled && <StatusIcon status={tool.status} />}
           {fileLocationBadge(tool.toolName, t)}
           {!mcpSummary && (
-            <span className={styles.lineName}>{displayName}</span>
+            <span
+              className={styles.lineName}
+              {...(import.meta.env.MODE !== 'transcript' &&
+                tool.skillActivation && { 'data-skill-activation': true })}
+            >
+              {displayName}
+            </span>
           )}
           {isTodo && hasTodoList && (
             <span className={styles.todoProgress}>
@@ -2198,7 +2226,7 @@ export const ToolLine = memo(function ToolLine({
       {!mcpApp && showExpandedSummaryPanel && (
         <ToolDetails tool={tool} enabled={detailsVisible}>
           {(tool, notes) => {
-            const hasPayload = hasGenericPayload(tool);
+            const hasPayload = skill || hasGenericPayload(tool);
             return (
               <ToolExpandedCard
                 title={displayName}
@@ -2212,9 +2240,7 @@ export const ToolLine = memo(function ToolLine({
                     ? undefined
                     : expandedCardDetail
                 }
-                status={
-                  mcpSummary?.phase === 'cancelled' ? undefined : tool.status
-                }
+                status={cancelled ? undefined : tool.status}
                 action={filePreviewAction}
               >
                 {hasPayload || notes.length > 0 ? (
@@ -2321,9 +2347,6 @@ export const ToolLine = memo(function ToolLine({
                     )}
                     {isAskUserQuestionToolName(tool.toolName) && (
                       <ExpandedAskUserQuestionOutput tool={tool} />
-                    )}
-                    {isSkillToolName(name) && (
-                      <ExpandedSkillOutput tool={tool} />
                     )}
                     {isAdvisor && (
                       <Markdown content={getAdvisorDisplayText(tool) ?? ''} />

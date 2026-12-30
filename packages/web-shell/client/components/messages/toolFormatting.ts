@@ -535,8 +535,13 @@ export function getToolDescription(
   workspaceCwd?: string,
 ): string {
   if (isSkillToolName(tool.toolName)) {
-    const skillName = getStringArg(tool.args, 'skill');
-    if (skillName) return truncateText(skillName, MAX_DESCRIPTION_LENGTH);
+    const name = tool.args?.skill;
+    // Mirror SKILL_NAME_PATTERN in core/src/skills/types.ts without importing core.
+    return typeof name === 'string' &&
+      /^[\p{L}\p{N}_:.-]+$/u.test(name) &&
+      !SKILL_CREDENTIAL.test(name)
+      ? truncateText(name, 128)
+      : '';
   }
   if (tool.toolName === GENERATED_UI_TOOL_NAME) {
     // The card title says what the view shows; the tool title only repeats
@@ -736,6 +741,14 @@ export function getToolSummaryDescription(
   tool: ACPToolCall,
   workspaceCwd?: string,
 ): string {
+  if (isSkillToolName(tool.toolName)) {
+    return [
+      truncateText(getToolDescription(tool), 48),
+      getToolResultSummary(tool),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
   if (!isShellToolName(tool.toolName)) {
     return getToolDescription(tool, workspaceCwd);
   }
@@ -790,7 +803,53 @@ export function getAdvisorDisplayText(tool: ACPToolCall): string | null {
   return extractRawOutputText(tool.rawOutput) ?? extractText(tool);
 }
 
+// Screen the provider families in daemon-status-export before clipping either field.
+const SKILL_CREDENTIAL =
+  /(?:gh[pousr]_|github_pat_|npm_)[\w-]{16}|glpat-|xox[baprs]-|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{20}|[sr]k_(?:live|test)_|\bsk-|eyJ[\w-]{10}/i;
+
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
+function normalizeSkillText(text: string) {
+  return text.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+// ACP rawOutput carries resultDisplay, not a guarantee of shareability.
+// Never fall back to model content or include free-form output in portable HTML.
+function skillDisplay(tool: ACPToolCall): string {
+  if (typeof __QWEN_HTML_EXPORT__ !== 'undefined') return '';
+  const text = tool.rawOutput;
+  if (
+    tool.status !== 'completed' ||
+    tool.wasCancelled ||
+    typeof text !== 'string' ||
+    text.length > 1024 ||
+    SKILL_CREDENTIAL.test(text) ||
+    // Even when replay omits args, quoted output may contain a truncated query.
+    /["“‘]/.test(text) ||
+    /password|secret|token|bearer|api[ _-]?key|skill\.md|[a-z0-9]{32}|[\p{C}\p{Zl}\p{Zp}]/iu.test(
+      text,
+    )
+  )
+    return '';
+  const normalized = normalizeSkillText(text);
+  for (const value of [tool.args?.args, tool.args?.query]) {
+    if (typeof value !== 'string') continue;
+    const needle = normalizeSkillText(value);
+    if (!needle) continue;
+    if (
+      normalized === needle ||
+      (needle.length >= 4 && normalized.includes(needle))
+    )
+      return '';
+  }
+  const preview = truncateText(text.trim(), 64);
+  return /^[\p{L}\p{M}\p{N} .,，。、！？()（）!?:;'’—–…-]+$/u.test(preview)
+    ? preview
+    : '';
+}
+
 export function getToolResultSummary(tool: ACPToolCall): string {
+  if (isSkillToolName(tool.toolName)) return skillDisplay(tool);
   if (tool.status !== 'completed' && tool.status !== 'failed') return '';
 
   const name = tool.toolName.toLowerCase();

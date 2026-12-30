@@ -981,6 +981,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       ];
       return {
         llmContent: llmParts.join('\n'),
+        skillActivation: { kind: 'query' },
         returnDisplay: `No skills matched the query "${formatArgsForDescription(rawQuery)}".`,
       };
     }
@@ -1023,6 +1024,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     return {
       llmContent: [{ text }],
       returnDisplay: `Queried ${admitted.length} skill(s)`,
+      skillActivation: { kind: 'query' },
     };
   }
 }
@@ -1046,6 +1048,10 @@ function formatDroppedSkillNames(dropped: readonly string[]): string {
   return extra > 0
     ? `${shown.join(', ')}, and ${extra} more`
     : shown.join(', ');
+}
+
+function skillFailure(message: string): ToolResult {
+  return { isError: true, llmContent: message, returnDisplay: message };
 }
 
 class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
@@ -1154,8 +1160,11 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
    * live) suspends the already-applied hooks and allow rules without a
    * restart, and a trust granted again restores them.
    */
-  private async applySideEffects(skill: SkillConfig): Promise<void> {
-    await applySkillSideEffects(this.config, skill);
+  private async applySideEffects(
+    skill: SkillConfig,
+    warnings: string[],
+  ): Promise<void> {
+    await applySkillSideEffects(this.config, skill, warnings);
   }
 
   private async recordAutoSkillUsageBestEffort(
@@ -1186,10 +1195,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           this.params.args ?? '',
         );
         if (content && typeof content === 'object' && 'error' in content) {
-          return {
-            llmContent: content.error,
-            returnDisplay: content.error,
-          };
+          return skillFailure(content.error);
         }
         if (typeof content === 'string') {
           // Delegated to a same-named non-skill command (file command
@@ -1200,6 +1206,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           return {
             llmContent: [{ text: content }],
             returnDisplay: `Delegated to command: ${this.skillName}`,
+            skillActivation: { kind: 'command' },
           };
         }
       } catch {
@@ -1217,7 +1224,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       });
     }
     const msg = `Skill "${this.skillName}" is disabled. Re-enable it via /skills or remove it from skills.disabled.`;
-    return { llmContent: msg, returnDisplay: msg };
+    return skillFailure(msg);
   }
 
   async execute(
@@ -1235,15 +1242,13 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
             this.params.args ?? '',
           );
           if (content && typeof content === 'object' && 'error' in content) {
-            return {
-              llmContent: content.error,
-              returnDisplay: content.error,
-            };
+            return skillFailure(content.error);
           }
           if (typeof content === 'string') {
             return {
               llmContent: [{ text: content }],
               returnDisplay: `Delegated to command: ${this.skillName}`,
+              skillActivation: { kind: 'command' },
             };
           }
         } catch (error) {
@@ -1265,7 +1270,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         });
       }
       const msg = `Skill "${this.skillName}" not found.`;
-      return { llmContent: msg, returnDisplay: msg };
+      return skillFailure(msg);
     }
 
     // Disabled-skill guard. Mirrors validateToolParams's commandExists →
@@ -1309,7 +1314,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           success: false,
         });
         const msg = `Skill "${this.skillName}" was not loaded: its hooks or allowedTools now apply differently than when this call was checked. Call it again to use the current version.`;
-        return { llmContent: msg, returnDisplay: msg };
+        return skillFailure(msg);
       }
 
       if (!skill) {
@@ -1329,10 +1334,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
               this.config,
               new SkillLaunchEvent(this.skillName, false, this.promptId),
             );
-            return {
-              llmContent: commandResult.error,
-              returnDisplay: commandResult.error,
-            };
+            return skillFailure(commandResult.error);
           }
           if (typeof commandResult === 'string') {
             logSkillLaunch(
@@ -1347,6 +1349,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
             return {
               llmContent: [{ text: commandResult }],
               returnDisplay: `Executed command: ${this.skillName}`,
+              skillActivation: { kind: 'command' },
             };
           }
         }
@@ -1378,10 +1381,9 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
             ? `\nErrors:\n${errorMessages.join('\n')}`
             : '';
 
-        return {
-          llmContent: `Skill "${this.skillName}" not found.${errorDetail}`,
-          returnDisplay: `Skill "${this.skillName}" not found.${errorDetail}`,
-        };
+        return skillFailure(
+          `Skill "${this.skillName}" not found.${errorDetail}`,
+        );
       }
 
       // Log successful skill launch
@@ -1395,19 +1397,22 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       // live), and a project skill first invoked while untrusted must not
       // stay side-effect-less for the rest of the session. Both grants
       // dedup, so re-applying is idempotent.
+      const summaries: string[] = [];
       let activationWarning = '';
       try {
-        await this.applySideEffects(skill);
+        await this.applySideEffects(skill, summaries);
       } catch (error) {
         if (
           error instanceof ReviewWorkflowActivationError &&
           this.isSkillLoaded(this.skillName)
         ) {
+          summaries.push('Review workflow unavailable.');
           activationWarning = ` Warning: review workflow activation failed (${error.message}); workflow dispatch may be unavailable.`;
         } else if (
           error instanceof AutofixPrActivationError &&
           this.isSkillLoaded(this.skillName)
         ) {
+          summaries.push('Autofix tool unavailable.');
           activationWarning = ` Warning: autofix_pr tool activation failed (${error.message}); autofix_pr tool may be unavailable.`;
         } else {
           throw error;
@@ -1422,6 +1427,13 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       // stays a user action. Shared with the user-invoked paths (#17323 F3).
       const mcpWarning = buildMcpDependencyWarning(this.config, skill);
       const warnings = activationWarning + mcpWarning;
+      if (mcpWarning) summaries.push('MCP dependencies unavailable.');
+      const activation = {
+        ...(['bundled', 'project', 'user', 'extension'].includes(
+          skill.level,
+        ) && { source: skill.level }),
+        ...(summaries.length && { warnings: summaries }),
+      };
 
       // Prevent re-invoking an already-loaded skill from appending
       // duplicate instructions to context. The first invocation
@@ -1438,6 +1450,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           // activation.
           llmContent: mcpWarning ? `${msg}\n${mcpWarning.trim()}` : msg,
           returnDisplay: msg,
+          skillActivation: { kind: 'reused', ...activation },
           skillRestoreEffects: isTextOnlySkill(skill)
             ? false
             : skillRestoreEffectsDigest(skill),
@@ -1466,6 +1479,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           },
         ],
         returnDisplay: skill.description,
+        skillActivation: { kind: 'loaded', ...activation },
         modelOverride: skill.model,
         ...(this.textSkill && { skillRestoreEffects: false as const }),
       };
@@ -1487,10 +1501,9 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         });
       }
 
-      return {
-        llmContent: `Failed to load skill "${this.skillName}": ${errorMessage}`,
-        returnDisplay: `Failed to load skill "${this.skillName}": ${errorMessage}`,
-      };
+      return skillFailure(
+        `Failed to load skill "${this.skillName}": ${errorMessage}`,
+      );
     }
   }
 }

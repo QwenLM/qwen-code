@@ -796,6 +796,7 @@ export function applySkillAllowedTools(
 export function applySkillHooks(
   config: Pick<Config, 'getHookSystem' | 'getSessionId'>,
   skill: SkillConfig,
+  warnings?: string[],
 ): void {
   // `{}` is truthy, and `parseSkillContent` assigns an empty object for an
   // explicit `hooks: {}` as well as for a block whose event names are all
@@ -808,6 +809,7 @@ export function applySkillHooks(
   const hookSystem = config.getHookSystem();
   const sessionId = config.getSessionId();
   if (!hookSystem || !sessionId) {
+    warnings?.push('Skill hooks unavailable.');
     // Sessions that disable hooks (`disableAllHooks`, safe mode, bare mode,
     // the ACP agent's `skipHooks`) never build a hook system. The skill body
     // and its allowedTools still land, so without this line a skill whose
@@ -880,6 +882,7 @@ export async function applySkillSideEffects(
     | null
     | undefined,
   skill: SkillConfig,
+  warnings?: string[],
 ): Promise<void> {
   if (!config) {
     return;
@@ -889,7 +892,8 @@ export async function applySkillSideEffects(
   // fires before the invocation guard), and its grants and tool registrations
   // have no place there.
   if (config.isWorkspaceAgentSession?.()) {
-    if (skill.allowedTools?.length || skill.hooks) {
+    if (!isTextOnlySkill(skill)) {
+      warnings?.push('Skill effects disabled in workspace agent sessions.');
       debugLogger.warn(
         `Skill "${skill.name}" loaded in a workspace-agent session; ignoring its allowedTools and hooks.`,
       );
@@ -897,17 +901,22 @@ export async function applySkillSideEffects(
     return;
   }
   if (!canApplySkillSideEffects(skill, config)) {
-    if (skill.allowedTools?.length || skill.hooks) {
+    if (!isTextOnlySkill(skill)) {
+      warnings?.push('Skill effects require folder trust.');
       debugLogger.warn(
         `Skill "${skill.name}" requires explicit folder trust; ignoring its allowedTools and hooks. Enable security.folderTrust.enabled in user settings and trust this folder, or grant IDE workspace trust.`,
       );
     }
     return;
   }
-  applySkillAllowedTools(config.getPermissionManager(), skill.allowedTools, {
+  const permissions = config.getPermissionManager();
+  if (!permissions && skill.allowedTools?.length) {
+    warnings?.push('Skill permissions unavailable.');
+  }
+  applySkillAllowedTools(permissions, skill.allowedTools, {
     trustGated: skill.level === 'project',
   });
-  applySkillHooks(config, skill);
+  applySkillHooks(config, skill, warnings);
   if (skill.level === 'bundled' && skill.name === 'review') {
     try {
       await config.enableReviewWorkflow();

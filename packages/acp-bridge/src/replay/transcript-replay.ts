@@ -5,6 +5,10 @@
  */
 
 import {
+  recordedSkillActivation,
+  toolSkillActivation,
+} from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
+import {
   parseHookLifecycle,
   type HookLifecycleEvent,
 } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -199,6 +203,7 @@ export interface TranscriptToolCallResultOptions extends UpdateMetaOptions {
   readonly success: boolean;
   readonly message?: readonly unknown[];
   readonly resultDisplay?: unknown;
+  readonly skillActivation?: unknown;
   readonly errorMessage?: string;
   readonly artifacts?: readonly unknown[];
   readonly contentPrefix?: readonly ToolCallContent[];
@@ -1183,6 +1188,7 @@ export function createTranscriptToolCallStartUpdate(
       ...options,
       extra: {
         toolName: options.toolName,
+        ...toolSkillActivation(options.toolName, options.args),
         provenance: provenance.provenance,
         ...(provenance.serverId ? { serverId: provenance.serverId } : {}),
         ...(options.extra ?? {}),
@@ -1209,6 +1215,33 @@ export function createTranscriptToolCallResultUpdate(
     options.resultDisplay as ToolResultDisplay | undefined,
   );
   const content = buildToolResultContent({ ...options, resultDisplay });
+  const activation =
+    options.toolName === 'skill' &&
+    options.success &&
+    isObjectRecord(options.skillActivation)
+      ? options.skillActivation
+      : undefined;
+  const kind = activation?.['kind'];
+  const source = activation?.['source'];
+  const warnings = activation?.['warnings'];
+  const skillActivation =
+    kind === 'query' || kind === 'command'
+      ? { kind }
+      : kind === 'loaded' || kind === 'reused'
+        ? {
+            kind,
+            ...((source === 'project' ||
+              source === 'user' ||
+              source === 'extension' ||
+              source === 'bundled') && { source }),
+            ...(Array.isArray(warnings) &&
+              warnings.length && {
+                warning: warnings.includes('MCP dependencies unavailable.')
+                  ? 'mcp'
+                  : 'activation',
+              }),
+          }
+        : undefined;
   const update: Record<string, unknown> = {
     sessionUpdate: 'tool_call_update',
     toolCallId: options.callId,
@@ -1221,6 +1254,7 @@ export function createTranscriptToolCallResultUpdate(
         toolName: options.toolName,
         provenance: provenance.provenance,
         ...(provenance.serverId ? { serverId: provenance.serverId } : {}),
+        ...(skillActivation && { skillActivation }),
         ...(options.artifacts && options.artifacts.length > 0
           ? { artifacts: options.artifacts }
           : {}),
@@ -1584,10 +1618,15 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
             : [];
         })
       : [];
+    const activation = record.subtype ? {} : recordedSkillActivation(payload);
     const userMeta: UpdateMetaOptions = {
       ...meta,
       extra: {
         ...meta.extra,
+        ...activation,
+        ...('skillActivation' in activation && record.promptId
+          ? { promptId: record.promptId }
+          : {}),
         ...(sessionArtifacts.length ? { sessionArtifacts } : {}),
         ...(typeof record.daemonPromptId === 'string' &&
         record.daemonPromptId.trim().length > 0
@@ -1941,6 +1980,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           result?.['status'] === undefined
             ? !result?.['error']
             : result['status'] === 'success' && !result['error'],
+        skillActivation: result?.['skillActivation'],
         errorMessage: extractErrorMessage(result?.['error']),
         message: record.message?.parts,
         resultDisplay,

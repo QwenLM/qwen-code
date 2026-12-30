@@ -267,6 +267,30 @@ it.each([false, true])(
   },
 );
 
+it('labels the same user row only after receiving manual skill metadata', () => {
+  const message: Message = {
+    id: 'u',
+    role: 'user',
+    content: '/demo',
+    timestamp: 0,
+  };
+  const { root, container } = renderWithRoot(
+    <I18nProvider language="en">{item(message)}</I18nProvider>,
+  );
+  expect(container.textContent).not.toContain('Manual skill');
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        {item({
+          ...message,
+          skillActivation: { trigger: 'manual', source: 'project' },
+        })}
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toContain('Manual skill · Project');
+});
+
 describe('MessageItem error isolation', () => {
   it('renders a healthy message normally (no fallback)', () => {
     const container = render(

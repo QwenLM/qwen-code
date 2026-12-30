@@ -27,6 +27,7 @@ export const DAEMON_PLAN_TOOL_CALL_ID = 'daemon-plan';
 export type DaemonUiEventType =
   // Chat-stream events (Stage 1)
   | 'user.text.delta'
+  | 'user.skill'
   | 'user.image.delta'
   | 'user.file.delta'
   | 'user.resource_link.delta'
@@ -290,7 +291,15 @@ export interface DaemonUiAssistantUsageEvent extends DaemonUiEventBase {
  */
 export type DaemonUiToolProvenance = 'builtin' | 'mcp' | 'subagent' | 'unknown';
 
+interface SkillActivation {
+  trigger?: 'manual' | 'auto';
+  source?: 'project' | 'extension' | 'user' | 'bundled';
+  kind?: 'loaded' | 'reused' | 'command' | 'query';
+  warning?: 'mcp' | 'activation';
+}
+
 export interface DaemonUiToolUpdateEvent extends DaemonUiEventBase {
+  skillActivation?: SkillActivation;
   type: 'tool.update';
   subagentSessionReady?: boolean;
   toolCallId: string;
@@ -873,6 +882,11 @@ export type DaemonUiAuthDeviceFlowEvent =
 export type DaemonUiEvent =
   // Chat-stream events
   | DaemonUiTextEvent
+  | (DaemonUiEventBase & {
+      type: 'user.skill';
+      promptId: string;
+      skillActivation: SkillActivation;
+    })
   | DaemonUiUserImageEvent
   | DaemonUiUserFileEvent
   | DaemonUiUserResourceLinkEvent
@@ -1191,6 +1205,7 @@ export interface DaemonTextTranscriptBlock extends DaemonTranscriptBlockBase {
 }
 
 export interface DaemonToolTranscriptBlock extends DaemonTranscriptBlockBase {
+  skillActivation?: SkillActivation;
   subagentSessionReady?: boolean;
   kind: 'tool';
   toolCallId: string;

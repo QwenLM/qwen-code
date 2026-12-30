@@ -1098,6 +1098,17 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'tool.viewCurrentFile': 'عرض الملف الحالي',
   'tool.collapseHint': 'طي',
   'tool.status.failed': 'فشل',
+  'tool.skill.query': 'استعلام عن المهارات',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'tool.skill.loaded': 'تم التحميل',
+        'tool.skill.reused': 'أعيد الاستخدام',
+        'tool.skill.command': 'فُوّض إلى أمر',
+        'tool.skill.auto': 'تلقائي',
+        'tool.skill.manual': 'استدعاء يدوي للمهارة',
+        'tool.skill.mcp': 'تبعيات MCP غير متاحة',
+      }),
   'toolGroup.summary': (v) => {
     const c = v?.count ?? 0;
     return `تم تشغيل ${arPlural(c, '0 أدوات', 'أداة واحدة', 'أداتين', `${c} أدوات`, `${c} أداة`, `${c} أداة`)}`;

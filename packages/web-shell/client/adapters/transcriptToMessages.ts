@@ -921,7 +921,21 @@ export function transcriptBlocksToDaemonMessages(
         // An @-mention renders as an ordinary user message; one an agent
         // posted into the session carries that agent as its author.
         const agentMessage = agentMessageOfBlock(textBlock, meta);
+        const activation =
+          import.meta.env.MODE === 'transcript'
+            ? undefined
+            : getRecord(meta?.['skillActivation']);
+        const level = activation?.['source'];
         const msg: DaemonUserMessage = {
+          ...(activation?.['trigger'] === 'manual' && {
+            skillActivation: {
+              trigger: 'manual',
+              ...((level === 'user' ||
+                level === 'project' ||
+                level === 'extension' ||
+                level === 'bundled') && { source: level }),
+            },
+          }),
           id: block.id,
           role: 'user',
           content: displayUserText(textBlock.text),
@@ -1985,6 +1999,8 @@ function mergeToolCall(
   target.endTime = source.endTime ?? target.endTime;
   target.answerTimestamp = source.answerTimestamp ?? target.answerTimestamp;
   target.wasCancelled = source.wasCancelled ?? target.wasCancelled;
+  if (import.meta.env.MODE !== 'transcript' && source.skillActivation)
+    target.skillActivation = source.skillActivation;
   if (options.replaceRawOutput !== false) {
     target.rawOutput = source.rawOutput ?? target.rawOutput;
   }
@@ -2098,6 +2114,8 @@ export function daemonToolBlockToToolCall(
     executionMode: isTaskExecutionMode(executionMode)
       ? executionMode
       : undefined,
+    ...(import.meta.env.MODE !== 'transcript' &&
+      block.skillActivation && { skillActivation: block.skillActivation }),
     subagentSessionReady: block.subagentSessionReady,
     parentToolCallId: block.parentToolCallId,
     // Replay rebuilds the AgentTool block's identity from its persisted
