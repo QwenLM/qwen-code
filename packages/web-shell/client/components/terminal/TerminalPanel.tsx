@@ -163,7 +163,6 @@ export function TerminalPanel({
 
   useEffect(() => {
     if (!runtime || runtime === 'failed' || unavailableSeenRef.current) {
-      if (runtime === 'failed') unavailableRef.current?.(terminalId, true);
       const release = () =>
         releaseDetachedWebTerminal(baseUrl, terminalId, cwd);
       releaseCallbacks.set(terminalId, release);

@@ -491,6 +491,9 @@ describe('TerminalPanel', () => {
       );
     });
     expect(FakeWebSocket.instances).toHaveLength(1);
+    const pane = container.querySelector('[data-web-terminal] > div')!;
+    expect(pane.children).toHaveLength(1);
+    expect(pane.firstElementChild?.getAttribute('role')).toBe('status');
     expect(container.textContent).toContain(
       'This terminal is no longer available.',
     );

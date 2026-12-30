@@ -383,6 +383,7 @@ export class TerminalSurface {
     this.input.dispose();
     this.restoring?.term.dispose();
     this.term?.dispose();
+    this.container.replaceChildren();
     this.term = null;
     this.fitAddon = null;
   }
