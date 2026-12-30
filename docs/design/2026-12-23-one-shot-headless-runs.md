@@ -177,7 +177,7 @@ After the model's answer, a one-shot run already waits for background agents, wo
 
 Rules:
 
-- The 10 minutes are counted per task, from the moment the run has nothing left to do but wait. A reply by the model does not restart them. Time a task spent running before that does not count, and neither does time in which a background agent or workflow still works, because it may need the task.
+- The 10 minutes are counted per task, from the moment the run has nothing left to do but wait. A reply by the model does not restart them. Time a task spent running before that does not count, and neither does time in which a background agent or workflow still works or a scheduled task is still to come, because it may need the task. The model gets the notice of a finished command without waiting for the next scheduled task.
 - At the limit the task is cancelled and sends exactly one final notice. The notice goes to the model, which gets one more turn, and that reply becomes the result. The stop tool cancels a Monitor without a notice, because the model asked for it, so the limit must use the cancellation that reports. The run also prints one line on stderr that names the stopped task, because its exit code does not show that work was cut short.
 - When the model itself stops a background Shell command, the JSON output reports the end, but the model gets no turn about it. Otherwise its reply to that notice would take the place of the answer as the result.
 - A task started during such a turn has its own 10 minutes, so a run can take longer in total. `--max-wall-time` and `--max-session-turns` still apply, and these extra turns count towards the second.

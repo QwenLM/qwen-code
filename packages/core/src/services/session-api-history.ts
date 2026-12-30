@@ -50,7 +50,6 @@ import {
   clearInheritedSideTaskPrompt,
   getApiHistoryPromptId,
   getRejectedShellNotificationIds,
-  getShellNotificationId,
   isApiHistoryDirectoryContext,
   markApiHistoryDeliveredNotificationTurn,
   markApiHistoryPrompt,
@@ -516,20 +515,6 @@ function isSystemNotificationRecord(record: ChatRecord): boolean {
   );
 }
 
-function isLegacyShellNotification(record: ChatRecord): boolean {
-  const payload = record.systemPayload as NotificationRecordPayload | undefined;
-  const parts = record.message?.parts;
-  // Earlier one-shot runs could write inline Shell notices without a prompt ID or task metadata.
-  return (
-    !payload?.backgroundTask &&
-    parts?.length === 1 &&
-    getShellNotificationId(parts[0]) === undefined &&
-    /^<task-notification>\n<task-id>bg_[\da-f]{8}<\/task-id>\n<kind>shell<\/kind>\n/.test(
-      parts[0]?.text ?? '',
-    )
-  );
-}
-
 export function getBackgroundNotificationReplayTaskId(
   record: ChatRecord,
 ): string | undefined {
@@ -596,16 +581,16 @@ export class SessionApiHistoryAccumulator {
   private history: Content[] = [];
   readonly rejectedPromptIds = new Set<string>();
   /**
-   * Per-entry companion to {@link history}: `true` for a cold notification,
-   * or `legacyShell` for a cold Shell notice written before prompt ownership
-   * was recorded (see {@link isSystemNotificationRecord}).
+   * Per-entry companion to {@link history}: `true` when the entry was appended
+   * from a record the recorder stamped as a cold system-injected notification
+   * (see {@link isSystemNotificationRecord}).
    *
    * Kept as a parallel array because the authoritative stamp lives on the
    * `ChatRecord` and cannot ride along on `Content` (that type comes from
    * `@google/genai`). Every mutation of `history` is mirrored here so the two
    * can never drift out of alignment.
    */
-  private systemNotificationFlags: Array<boolean | 'legacyShell'> = [];
+  private systemNotificationFlags: boolean[] = [];
   private notificationIndexByTaskId = new Map<string, number>();
   private pendingBackgroundNotifications = new Map<string, ChatRecord>();
   private compressionCandidate: unknown;
@@ -767,17 +752,6 @@ export class SessionApiHistoryAccumulator {
           getApiHistoryPromptId(prompt) === record.promptId
         ) {
           this.rejectedPromptIds.add(record.promptId);
-          // A legacy Shell notice has no owner to attach to on normal replay.
-          // Only the rejection of the immediately preceding input removes it.
-          for (
-            let index = this.history.length - 1;
-            index > rejectedIndex;
-            index--
-          ) {
-            if (this.systemNotificationFlags[index] === 'legacyShell') {
-              this.removeHistoryEntry(index);
-            }
-          }
           this.removeHistoryEntry(rejectedIndex);
           this.lastMaterialRecord = undefined;
         }
@@ -953,11 +927,7 @@ export class SessionApiHistoryAccumulator {
       ) {
         markInheritedSideTaskPrompt(this.history[lengthBeforeAppend]!);
       }
-      this.systemNotificationFlags.push(
-        isColdNotification && isLegacyShellNotification(record)
-          ? 'legacyShell'
-          : isColdNotification,
-      );
+      this.systemNotificationFlags.push(isColdNotification);
       if (isColdNotification) {
         const taskId = (
           record.systemPayload as NotificationRecordPayload | undefined
@@ -1039,7 +1009,7 @@ export class SessionApiHistoryAccumulator {
         const stripped = stripThoughtsFromContent(apiHistory[i]!);
         if (stripped === null) continue;
         keptHistory.push(stripped);
-        keptFlags.push(Boolean(flags[i]));
+        keptFlags.push(flags[i] === true);
       }
       apiHistory = keptHistory;
       flags = keptFlags;

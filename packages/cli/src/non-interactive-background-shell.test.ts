@@ -18,12 +18,14 @@ import { join } from 'node:path';
 import {
   BaseDeclarativeTool,
   BaseToolInvocation,
+  CronScheduler,
   Kind,
   LlmEventType,
   OutputFormat,
   ToolNames,
   type ToolResult,
 } from '@qwen-code/qwen-code-core';
+import { MAX_RETAINED_TERMINAL_SHELLS } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
 import { SHELL_NOTIFICATION_ID_METADATA } from '@qwen-code/qwen-code-core/utils/api-history-metadata.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runWithSessionStartMessage } from './nonInteractive/session-start-message.js';
@@ -184,6 +186,49 @@ describe('background shells of a one-shot run', () => {
     expect(stderr()).toBe(
       'Stopped background command "run bg_2" after waiting 10 minutes for it.\n',
     );
+  });
+
+  it('gives the model a notice while a scheduled task is still to come', async () => {
+    const { mockConfig, backgroundShellRegistry: shells } = fixture;
+    const scheduler = new CronScheduler();
+    const job = scheduler.create('* * * * *', 'Later.', true);
+    job.lastFiredAt = Date.now() + 60 * MINUTE;
+    vi.mocked(mockConfig.isCronEnabled).mockReturnValue(true);
+    vi.mocked(mockConfig.getCronScheduler).mockReturnValue(scheduler);
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+      OutputFormat.STREAM_JSON,
+    );
+    onAnswer = () => {
+      startShell('bg_1');
+      startShell('bg_2');
+    };
+    const exitCode = run();
+    await until(() => stdout().includes('The answer.'));
+    await pass(MINUTE);
+    shells.complete('bg_1', 0, Date.now());
+    await pass(100);
+    await until(() => stdout().includes('A remark.'));
+    // The task may still need the other command.
+    await pass(20 * MINUTE);
+    expect(shells.get('bg_2')?.status).toBe('running');
+
+    scheduler.delete(job.id);
+    await pass(10 * MINUTE - 1000);
+    expect(shells.get('bg_2')?.status).toBe('running');
+    await pass(2000);
+    await until(() => exitCode() !== undefined, 100);
+    expect(exitCode()).toBe(0);
+    expect(notices()).toEqual([
+      expect.stringContaining('<status>completed</status>'),
+      expect.stringContaining('after waiting 10 minutes for it.'),
+    ]);
+    expect(taskFrames()).toEqual([
+      ['task_started', undefined],
+      ['task_started', undefined],
+      ['task_notification', 'completed'],
+      ['task_notification', 'cancelled'],
+      ['result', 'Another remark.'],
+    ]);
   });
 
   it('gives the model a notice with the results of its tools', async () => {
@@ -680,7 +725,10 @@ describe('background shells of a one-shot run', () => {
         responseParts: [{ text: 'OK' }],
       });
       // More completed shells than the registry retains for inspection.
-      const gapShells = Array.from({ length: 33 }, (_, id) => `bg_gap_${id}`);
+      const gapShells = Array.from(
+        { length: MAX_RETAINED_TERMINAL_SHELLS + 1 },
+        (_, id) => `bg_gap_${id}`,
+      );
       let statusAtPrompt: string | undefined;
       let modelNotices: unknown;
       mockLlmClient.sendMessageStream.mockImplementation(

@@ -1368,21 +1368,29 @@ export async function runNonInteractive(
       return notices;
     };
     const prepareTerminalOutput = async (isError: boolean) => {
+      let waitedForShells = false;
       bindShellOutput();
       beginShellShutdown(isError);
       await settleBeforeTerminalOutput();
       if (isStartupTurn && !isError) {
         await drainPendingMemoryTasks(true);
-        if (!shellRegistry?.isClosed) return;
+        if (!shellRegistry?.isClosed) return waitedForShells;
       }
-      if (shellRegistry?.isClosed) await shellRegistry.waitForClosingExits();
+      if (shellRegistry?.isClosed) {
+        waitedForShells = await shellRegistry.waitForClosingExits();
+      }
       for (const item of takePendingShellNotices()) emitNotificationToSdk(item);
       shellOutput = 'closed';
+      return waitedForShells;
     };
     const prepareTerminalResult = async (isError: boolean) => {
-      await prepareTerminalOutput(isError);
+      const waitedForShells = await prepareTerminalOutput(isError);
       // A signal or wall budget can arrive while the last Shell output drains.
-      if (isOneShot) abortController.signal.throwIfAborted();
+      // One that arrives while a finished run only saves its session leaves
+      // the result as it is.
+      if (isStartupTurn || waitedForShells) {
+        abortController.signal.throwIfAborted();
+      }
       if (isStartupTurn && !isError) budgetEnforcer.stop();
     };
     const queueShellNotice: BackgroundShellNotificationCallback = (
@@ -3689,7 +3697,9 @@ export async function runNonInteractive(
                 );
               });
             await new Promise<void>((resolve, reject) => {
+              let queuePoll: ReturnType<typeof setInterval> | undefined;
               const stopScheduler = () => {
+                clearInterval(queuePoll);
                 scheduler.setJobCancelledListener?.(null);
                 scheduler.stop();
               };
@@ -3763,6 +3773,13 @@ export async function runNonInteractive(
                 }
                 checkCronDone();
               });
+              // Background work can end long before the next job fires.
+              // Monitor events alone still wait for it.
+              queuePoll = setInterval(() => {
+                if (!drainPromise && localQueue.some((i) => !i.monitorId)) {
+                  drainLocalQueue().then(checkCronDone, onDrainError);
+                }
+              }, 100);
               scheduler.start((job: CronJob) => {
                 // A bare loop sentinel can't expand in a headless run, so the
                 // tick is skipped. skipHeadlessLoopSentinel also deletes a

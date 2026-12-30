@@ -1134,10 +1134,13 @@ export class BackgroundShellRegistry {
     void settlement.then(remove, remove);
   }
 
-  async waitForClosingExits(): Promise<void> {
+  /** Returns whether an exit was still pending. */
+  async waitForClosingExits(): Promise<boolean> {
+    const waits = this.closingExits.size > 0;
     while (this.closingExits.size > 0) {
       await Promise.allSettled(this.closingExits);
     }
+    return waits;
   }
 
   /**

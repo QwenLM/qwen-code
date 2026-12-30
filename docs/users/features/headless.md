@@ -287,13 +287,13 @@ input message.
 A one-shot run does not end while work that it started is still going on. When such work ends after the model has answered, the model gets a notice and one more turn. In text output its reply is printed after the earlier ones; in JSON and stream-JSON output the last reply is the `result`.
 
 - **Background agents and workflows** are waited for until they are done.
-- **Background shell commands** are waited for until they exit, for at most 10 minutes each. The time starts when the run has nothing else left to do. A command that is still running then is stopped, stderr names it, and the exit code does not change. The model is told to stop servers and watchers before it answers.
+- **Background shell commands** are waited for until they exit, for at most 10 minutes each. The time starts when the run has nothing else left to do: no background agent or workflow still works, and no scheduled task is still to come. A command that is still running when it is over is stopped, stderr names it, and the exit code does not change. The model is told to stop servers and watchers before it answers.
 
 Commands that a SessionStart message starts can continue into the user prompt that follows it. Container workers manage their own commands and stop them when the worker exits.
 
 In JSON and stream-JSON output, each background agent and command has a `task_started` and a `task_notification` system message. A command that the model stops itself starts no further turn.
 
-To limit the whole run, use `--max-wall-time`. When the run is cancelled, reaches a limit or ends with a `structured_output` call, it stops its background work at once.
+To limit the run, use `--max-wall-time`. If a SessionStart hook supplies a message that runs before the prompt, the limit applies to each of the two separately. When the run is cancelled, reaches a limit or ends with a `structured_output` call, it stops its background work at once.
 
 ### Managed Memory Completion
 

@@ -701,6 +701,11 @@ describe('The end of a one-shot run', () => {
           .map(({ type, subtype }) => (type === 'result' ? type : subtype)),
       ).toEqual(['task_started', 'task_notification', 'result']);
       expect(run.stdout).not.toContain('A remark.');
+      if (ending === 'structured_output') {
+        expect(run.results[0]).toMatchObject({
+          structured_result: { ok: true },
+        });
+      }
       const pid = Number(readFileSync(join(rig.testDir!, 'pid'), 'utf8'));
       await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
       expect(existsSync(join(rig.testDir!, 'late.txt'))).toBe(false);

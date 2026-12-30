@@ -61,7 +61,7 @@ function notification(
 }
 
 describe('Shell notifications in session API history', () => {
-  it.each(['legacy', 'current', 'compacted'])(
+  it.each(['current', 'compacted'])(
     'removes rejected input and its Shell notice while preserving independent notices (%s)',
     (source) => {
       const prompt = {
@@ -103,25 +103,17 @@ describe('Shell notifications in session API history', () => {
         },
         {
           ...notification('attached', 'independent', shellText),
-          ...(source === 'legacy' ? {} : { promptId: 'prompt-1' }),
+          promptId: 'prompt-1',
         },
       );
 
       const accepted = buildSessionHistoryFromConversation({
         messages: records,
       });
-      expect(accepted.apiHistory.map(({ parts }) => parts)).toEqual(
-        source === 'legacy'
-          ? [
-              [{ text: 'Question' }],
-              [{ text: otherText }],
-              [{ text: shellText }],
-            ]
-          : [
-              [{ text: 'Question' }, { text: shellText }],
-              [{ text: otherText }],
-            ],
-      );
+      expect(accepted.apiHistory.map(({ parts }) => parts)).toEqual([
+        [{ text: 'Question' }, { text: shellText }],
+        [{ text: otherText }],
+      ]);
 
       const rejected: ChatRecord = {
         ...base,
@@ -149,37 +141,6 @@ describe('Shell notifications in session API history', () => {
       ).toBe(true);
     },
   );
-
-  it('keeps an unowned legacy Shell notice separate after deleting another turn', () => {
-    const records: ChatRecord[] = [
-      { ...user('first', null, 'Interrupted question'), promptId: 'prompt-1' },
-      { ...user('second', 'first', 'Deleted question'), promptId: 'prompt-2' },
-      notification('shell', 'second', shellText),
-      {
-        ...base,
-        uuid: 'reply',
-        parentUuid: 'shell',
-        type: 'assistant',
-        message: { role: 'model', parts: [{ text: 'Deleted reply' }] },
-      },
-    ];
-    const { records: kept } = deleteTranscriptMessageGroups(
-      records,
-      ['second'],
-      {
-        ...base,
-        uuid: 'deletion',
-        parentUuid: null,
-        type: 'system',
-      },
-    );
-    const restored = buildSessionHistoryFromConversation({ messages: kept });
-    expect(restored.apiHistory.map(({ parts }) => parts)).toEqual([
-      [{ text: 'Interrupted question' }],
-      [{ text: shellText }],
-    ]);
-    expect(restored.trailingSystemNotifications).toBe(1);
-  });
 
   it('keeps the tool result and unrelated notices when replaying a rejected continuation', () => {
     const call = { id: 'call', name: 'read_file' };
