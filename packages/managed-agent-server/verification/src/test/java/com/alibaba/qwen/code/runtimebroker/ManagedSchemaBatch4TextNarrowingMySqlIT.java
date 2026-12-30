@@ -61,7 +61,7 @@ class ManagedSchemaBatch4TextNarrowingMySqlIT {
             var flyway = Flyway.configure().dataSource(fresh.source()).locations(ManagedSchema.FLYWAY_LOCATION).load();
             new ManagedSchemaConfiguration().freshManagedSchema(fresh.source()).migrate(flyway);
             ManagedSchema.validate(fresh.source());
-            assertThat(ManagedSchema.schemaVersion(fresh.source())).isEqualTo(23);
+            assertThat(ManagedSchema.schemaVersion(fresh.source())).isEqualTo(25);
             var freshJdbc = new ManagedSchemaJdbcTemplate(fresh.source());
             assertAllBatch4ColumnsNarrowed(freshJdbc);
         }
@@ -80,7 +80,7 @@ class ManagedSchemaBatch4TextNarrowingMySqlIT {
             new ManagedSchemaConfiguration().freshManagedSchema(upgraded.source()).migrate(flyway);
 
             ManagedSchema.validate(upgraded.source());
-            assertThat(ManagedSchema.schemaVersion(upgraded.source())).isEqualTo(23);
+            assertThat(ManagedSchema.schemaVersion(upgraded.source())).isEqualTo(25);
             assertAllBatch4ColumnsNarrowed(jdbc);
             assertThat(jdbc.queryForObject(
                     "SELECT output_ranges_json FROM ma_event_stream WHERE session_id = 's-b4'", String.class))
@@ -292,7 +292,7 @@ class ManagedSchemaBatch4TextNarrowingMySqlIT {
             var source = database.source();
             var v22Flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
             new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(v22Flyway);
-            assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(23);
+            assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(25);
 
             List<ManagedSchema.MigrationScript> v21Chain = scriptsUpTo("21");
             Path v21Dir = Files.createDirectories(tempDir.resolve("v21-mysql"));

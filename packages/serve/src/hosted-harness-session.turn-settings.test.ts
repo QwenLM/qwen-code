@@ -52,6 +52,7 @@ describe('Hosted Harness Turn settings', () => {
       payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
       shellEnvironment: { PROJECT_ID: 'alpha', REGION: null },
       hostInstructionsRef: await published('ALPHA_RULES'),
+      disabledSkills: ['data-tools:export', 'loop'],
     };
     const send = (body: object) =>
       headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
@@ -76,10 +77,12 @@ describe('Hosted Harness Turn settings', () => {
       ...request,
       shellEnvironment: { PROJECT_ID: 'beta' },
       hostInstructionsRef: await published('BETA_RULES'),
+      disabledSkills: ['loop'],
     };
     const {
       shellEnvironment: _environment,
       hostInstructionsRef: _instructions,
+      disabledSkills: _skills,
       ...without
     } = request;
     const conflicts = [
@@ -87,6 +90,8 @@ describe('Hosted Harness Turn settings', () => {
       { ...request, hostInstructionsRef: beta.hostInstructionsRef },
       { ...request, hostInstructionsRef: undefined },
       { ...request, shellEnvironment: undefined },
+      { ...request, disabledSkills: beta.disabledSkills },
+      { ...request, disabledSkills: undefined },
     ];
 
     for (const change of [
@@ -98,6 +103,10 @@ describe('Hosted Harness Turn settings', () => {
         },
       },
       { hostInstructionsRef: 'ALPHA_RULES' },
+      { disabledSkills: 'loop' },
+      { disabledSkills: ['two words'] },
+      { disabledSkills: ['x'.repeat(129)] },
+      { disabledSkills: Array(129).fill('loop') },
     ]) {
       const refused = await send({ ...request, ...change });
       expect(refused.status).toBe(400);
@@ -127,7 +136,11 @@ describe('Hosted Harness Turn settings', () => {
     await send(request).expect(202);
     await send({ ...beta, promptId: randomUUID() }).expect(202);
     await idle();
-    await send({ ...without, promptId: randomUUID() }).expect(202);
+    // An empty list is the same as none.
+    const none = { ...without, promptId: randomUUID() };
+    await send({ ...none, disabledSkills: [] }).expect(202);
+    await idle();
+    await send(none).expect(202);
     await idle();
     const transcript = await readFile(
       path.join(state.root, `${SESSION_ID}.jsonl`),
@@ -151,6 +164,7 @@ describe('Hosted Harness Turn settings', () => {
               : 'BETA_RULES'),
         shellEnvironment: sent?.shellEnvironment,
         hostInstructionsRef: sent?.hostInstructionsRef,
+        disabledSkills: sent?.disabledSkills,
       })),
     );
   });

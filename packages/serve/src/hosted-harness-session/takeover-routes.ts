@@ -520,6 +520,7 @@ export function registerHostedTakeoverRoutes({
             };
             const workspaceContext = { read: () => session.workspaceContext };
             const turnSettings = await hostedTurnSettings(session, promptId);
+            const skills = session.skills?.without(turnSettings.disabledSkills);
             toolTurn = new HostedWorkspaceToolTurn(
               brokerOptions,
               session.managed,
@@ -545,8 +546,8 @@ export function registerHostedTakeoverRoutes({
                 memoryOnly: !session.toolProfile,
                 mcp: session.mcp,
                 clientFiles: session.clientFiles,
-                skills: session.skills,
-                skillGrants: await refreshHostedSkillGrants(session),
+                skills,
+                skillGrants: await refreshHostedSkillGrants(session, skills),
                 restorePackages: async () =>
                   session.extensions?.restoreRuntime(),
                 extensionConfig: session.extensionBundle
@@ -587,6 +588,7 @@ export function registerHostedTakeoverRoutes({
                 publicPlanMode: approvalSelection?.planMode === true,
                 shellEnvironment: turnSettings.shellEnvironment,
                 hostInstructionsRef: turnSettings.hostInstructionsRef,
+                disabledSkills: turnSettings.disabledSkills,
               },
             );
             if (session.skills)
@@ -654,7 +656,7 @@ export function registerHostedTakeoverRoutes({
                   gapText: HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
                   children: session.childAgents,
                   messages: session.messages,
-                  skills: session.skills,
+                  skills,
                   hooks: session.hooks,
                   signal: abort.signal,
                   consume: (childRunId) =>
@@ -749,7 +751,7 @@ export function registerHostedTakeoverRoutes({
                 sessionId,
                 cwd: session.cwd,
                 promptId,
-                skills: session.skills,
+                skills,
                 hooks: session.hooks,
                 children: session.childAgents,
                 teams: session.teams,
@@ -909,7 +911,7 @@ export function registerHostedTakeoverRoutes({
                   session,
                   turnSettings.hostInstructionsRef,
                 ),
-                skills: session.skills,
+                skills,
                 toolTurn,
                 stepBoundary: () =>
                   waitAtStepBoundary(session, promptId, abort.signal),
