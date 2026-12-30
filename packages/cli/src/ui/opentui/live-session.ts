@@ -193,7 +193,8 @@ export interface LivePromptOptions {
    * `settleDriven` marks a restore core's steer-carrier settle decided on
    * (delivery failed); the CLI-side restore cap counts only those, so
    * ordinary failures the CLI itself decides on — abort, an empty response
-   * batch, a failed memory refresh — do not spend the loop's budget.
+   * batch, a failed memory refresh, the round's finally safety net for a
+   * carrier core never settled — do not spend the loop's budget.
    */
   restoreSteering?: (
     submissions: readonly OpenTuiSteeringSubmission[],
@@ -1083,9 +1084,10 @@ async function* runLivePromptEvents(
   // streaming; a non-model-input first event (Retry) leaves the carrier
   // open for the retried attempt. `restore` carries a settle-driven marker
   // so the CLI-side restore cap counts core's settle loop but not the
-  // CLI's own restores below (abort, empty response batch, failed memory
-  // refresh).
-  type PendingSteer = SteerInput & {
+  // CLI's own restores (abort, empty response batch, failed memory
+  // refresh, the round's finally safety net for a carrier core never
+  // settled).
+  type PendingSteer = Omit<SteerInput, 'restore'> & {
     restore: (settleDriven?: boolean) => void;
   };
   let pendingSteer: PendingSteer | undefined;
@@ -1109,7 +1111,7 @@ async function* runLivePromptEvents(
       sessionReferenceIds: references.getAuthorizedIds(),
     };
     let steerAccepted = false;
-    const carrier: SteerInput | undefined = steerInput && {
+    const carrier: PendingSteer | undefined = steerInput && {
       parts: steerInput.parts,
       onAdmitted: steerInput.onAdmitted,
       accept: () => {
@@ -1117,12 +1119,13 @@ async function* runLivePromptEvents(
         steerInput.accept();
         prepared.sessionReferenceIds = references.getAuthorizedIds();
       },
-      // Every restore through the carrier is settle-driven: core's settle
-      // decides it, or the finally safety net below fires for a carrier
-      // core never settled (genuine non-delivery). Either way it counts
-      // toward the CLI-side restore cap.
-      restore: () => {
-        steerInput.restore(true);
+      // Core's settle calls this with no arguments: settle-driven by
+      // default. The CLI's own finally safety net below passes false —
+      // it only fires for a carrier core never settled, and the same user
+      // action (e.g. an abort) is exempt at the batch-level restore, so
+      // it must not spend the restore cap's budget here either.
+      restore: (settleDriven = true) => {
+        steerInput.restore(settleDriven);
         if (!steerAccepted && steerInput.parts.length > 0) {
           prepared.content = normalizeParts(nextPrompt).slice(
             0,
@@ -1282,7 +1285,8 @@ async function* runLivePromptEvents(
         if (!roundRead) void sharedRound?.close();
         // Covers a synchronous call failure or an unsettled early exit. A
         // carrier already accepted/restored by core makes this a no-op.
-        carrier?.restore();
+        // The CLI's own safety net, not core's settle: uncounted.
+        carrier?.restore(false);
         if (current()) {
           dualOutput?.finalizeAssistantMessage();
           if (round?.stop && round.calls.length > 0) {

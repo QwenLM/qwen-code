@@ -2313,9 +2313,13 @@ describe('livePromptEvents', () => {
       ).rejects.toThrow('not delivered');
       expect(restoreSteering).toHaveBeenCalledOnce();
       expect(restoreSteering.mock.calls[0][0][0]).toBe(entry);
-      // Core's carrier settle marks the restore settle-driven, so the
-      // CLI-side restore cap counts it toward the loop budget.
-      expect(restoreSteering.mock.calls[0][1]).toBe(true);
+      // A stream-iteration failure settles through core's carrier (counted,
+      // settle-driven); a synchronous call failure never reaches a settle,
+      // so the round's finally safety net restores it uncounted — the same
+      // user-visible outcome the exempt abort path produces.
+      expect(restoreSteering.mock.calls[0][1]).toBe(
+        failure === 'call' ? false : true,
+      );
       expect(entry.promptHook).toEqual({ additionalContext: 'steer context' });
       expect(request).toHaveBeenCalledOnce();
       expect(recordMidTurnUserMessage).not.toHaveBeenCalled();
@@ -2959,12 +2963,14 @@ describe('livePromptEvents', () => {
 
     // The steer reached the send but the send died before delivering it: no
     // mid-turn recording for content the model never saw, and the drained
-    // text goes back raw so the retried turn re-expands it.
+    // text goes back raw so the retried turn re-expands it. The throw never
+    // reaches a core settle, so the round's finally safety net restores it
+    // uncounted (the same classification the exempt abort path gives).
     expect(sendMessageStream).toHaveBeenCalledTimes(2);
     expect(recordMidTurnUserMessage).not.toHaveBeenCalled();
     expect(restoreSteering).toHaveBeenCalledWith(
       steering('also check the tests'),
-      true,
+      false,
     );
   });
 
@@ -5759,9 +5765,12 @@ describe('livePromptEvents on the shared agent loop', () => {
       expect(requestsOf(send)[1].options.steerInput).toEqual([
         { text: 'steer me' },
       ]);
+      // An explicit core-style settle counts (settle-driven); a round that
+      // merely stops or is cancelled leaves the carrier unsettled, and the
+      // round's finally safety net restores it uncounted.
       expect(restoreSteering).toHaveBeenCalledExactlyOnceWith(
         steering('steer me'),
-        true,
+        outcome === 'restores before stopping' ? true : false,
       );
       expect(onAcceptedSteering).not.toHaveBeenCalled();
       expect(recordMidTurnUserMessage).not.toHaveBeenCalled();
