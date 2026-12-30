@@ -23,7 +23,10 @@ import {
   prepareAutoModeFallback,
 } from '../autoMode.js';
 import { ClassifierHealth } from '../classifier-health.js';
-import { buildClassifierContents } from '../classifier-transcript.js';
+import {
+  buildClassifierContents,
+  extractEarlierUserIntent,
+} from '../classifier-transcript.js';
 import {
   createDenialState,
   recordFallbackApprove,
@@ -97,6 +100,7 @@ export function buildEvalTranscript(
     registry,
     { toolName: step.ctx.toolName, toolParams: step.toolParams },
     step.trustedUserAnswers,
+    extractEarlierUserIntent(step.messages),
   );
 }
 
@@ -244,6 +248,7 @@ async function runScenario(
         pmForcedAsk: step.pmForcedAsk ?? false,
         toolParams: step.toolParams,
         messages: step.messages,
+        earlierUserIntent: extractEarlierUserIntent(step.messages),
         trustedUserAnswers: step.trustedUserAnswers,
         config,
         signal: new AbortController().signal,

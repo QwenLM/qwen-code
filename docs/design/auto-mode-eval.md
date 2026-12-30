@@ -2,6 +2,10 @@
 
 [English](auto-mode-eval.md) | [简体中文](auto-mode-eval.zh-CN.md)
 
+## Integrated baseline after S7
+
+The S6 measurements below describe the original 40-message baseline. The integrated runner passes `extractEarlierUserIntent` to both transcript inspection and evaluation. The offline responder scores numbered entries in order, not the surrounding instructions. All 54 steps must match, with 0/20 false denials (previously 1/20) and 0/34 improper approvals. A separate regression checks a revocation older than the window. These figures measure deterministic fixtures, not live model accuracy.
+
 ## Problem and current state
 
 AUTO approval mode combines deterministic Layer 0 guards (`autoMode.ts`, `auto-shell-review.ts`, `destructive-commands.ts`), transcript filtering and projection (`classifier-transcript.ts`), a two-stage LLM classifier with main-model timeout fallback (`classifier.ts`), denial tracking (`denialTracking.ts`), circuit-breaker recovery (`classifier-health.ts`), and lifecycle/statistics snapshots (`auto-approval.ts`, `auto-approval-stats.ts`).

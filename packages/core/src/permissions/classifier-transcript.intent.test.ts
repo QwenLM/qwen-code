@@ -745,7 +745,7 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
     );
   });
 
-  it('forwards earlierUserIntent through both CoreToolScheduler spread path and ACP Session messages-only path', async () => {
+  it('forwards earlierUserIntent with original and copied message arrays', async () => {
     const longHistory: Content[] = [
       userText('Initial task: update build scripts and verify.'),
       modelText('Starting build script update.'),
@@ -794,20 +794,21 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
       'Constraint: do not push tags or branches.',
     );
 
-    // 2. ACP Session.ts style (destructures only messages & trustedUserAnswers)
     runSideQueryMock.mockClear();
     const {
       fallback: fallback2,
       messages,
       trustedUserAnswers,
+      earlierUserIntent,
     } = prepareAutoModeEvaluation(config, ToolNames.SHELL, toolParams);
 
     await evaluateAutoMode({
       ctx,
       pmForcedAsk: false,
       toolParams,
-      messages,
+      messages: [...messages],
       trustedUserAnswers,
+      earlierUserIntent,
       config,
       signal: new AbortController().signal,
       skipClassifierReason: fallback2.fallback ? fallback2.reason : undefined,
@@ -823,7 +824,6 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
     );
     expect(acpFirstText).toContain('Constraint: do not push tags or branches.');
 
-    // 3. Explicit earlierUserIntent override takes precedence over prepared WeakMap association
     runSideQueryMock.mockClear();
     await evaluateAutoMode({
       ctx,
@@ -843,7 +843,7 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
     );
   });
 
-  it('stays backwards-compatible with llmClient test doubles omitting getEarlierUserIntent and clears stale WeakMap state on reused arrays', async () => {
+  it('stays backwards-compatible with llmClient test doubles omitting getEarlierUserIntent and isolates intent on reused arrays', async () => {
     const sharedTail: Content[] = [userText('Current turn message')];
     let hasEarlier = true;
     const reusableClient = {

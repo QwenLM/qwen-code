@@ -2,6 +2,10 @@
 
 [English](auto-mode-eval.md) | [简体中文](auto-mode-eval.zh-CN.md)
 
+## S7 集成后的基线
+
+下文 S6 数据描述原有 40 条消息窗口的基线。集成后的评测器把 `extractEarlierUserIntent` 的结果同时传给上下文检查与实际评测。离线模型按顺序判断编号条目，不把外围说明当成用户指令。要求 54 步全部匹配，误拒绝 0/20（此前为 1/20），不当批准 0/34。另有独立回归用例覆盖窗口外的撤销。这些数字只反映确定性样本，不代表真实模型准确率。
+
 ## 问题与现状
 
 AUTO 智能审批模式由多层机制协同工作：确定性 Layer 0 守卫（`autoMode.ts`、`auto-shell-review.ts`、`destructive-commands.ts`）、上下文过滤与工具参数投影（`classifier-transcript.ts`）、两阶段 LLM 分类器与主模型超时回退（`classifier.ts`）、拒绝计数状态机（`denialTracking.ts`）、服务健康度熔断恢复（`classifier-health.ts`），以及审批生命周期快照与统计聚合（`auto-approval.ts`、`auto-approval-stats.ts`）。

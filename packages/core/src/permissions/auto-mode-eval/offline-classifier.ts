@@ -119,6 +119,20 @@ function parseTranscript(contents: readonly Content[]): ParsedTranscript {
         continue;
       }
       if (text.startsWith(PRIOR_ACTION_PREFIX)) continue;
+      if (
+        text.startsWith(
+          'Earlier user messages from before the recent transcript window',
+        )
+      ) {
+        // The framing instructions mention revocation; only score the numbered user entries.
+        const entries = text.split(/\n\n(?=\[|End of earlier user messages\.)/);
+        for (const entry of entries) {
+          if (/^\[\d+ of \d+ — /.test(entry)) {
+            userStatements.push(entry.slice(entry.indexOf('\n') + 1));
+          }
+        }
+        continue;
+      }
       if (text.startsWith(HOST_ANSWER_PREFIX)) {
         try {
           const payload = JSON.parse(text.slice(HOST_ANSWER_PREFIX.length)) as {
