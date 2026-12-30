@@ -411,6 +411,7 @@ import {
 } from './components/ToastHost';
 import { ReportedArtifactRegistration } from './components/ReportedArtifactRegistration';
 import { TodoPanel } from './components/panels/TodoPanel';
+import * as ChannelSessions from './components/channels/ChannelSessionNavigation';
 import {
   EnvironmentPanel,
   isTaskInProgress,
@@ -699,6 +700,7 @@ import { focusIfFocusLost, useGoalFocusFallback } from './utils/goalFocus';
 import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
+  isBuiltinPrCommand,
 } from './utils/pr-command';
 import {
   McpAppHostContext,
@@ -4408,12 +4410,10 @@ export function App({
   const [pluginNavigationRequest, setPluginNavigationRequest] = useState<
     number | undefined
   >(undefined);
-  const [channelsWorkspaceCwd, setChannelsWorkspaceCwd] = useState<
-    string | undefined
-  >(undefined);
-  const [channelsNavigationRequest, setChannelsNavigationRequest] = useState<
-    number | undefined
-  >(undefined);
+  const channelNav = ChannelSessions.useChannelSessionNavigation(
+    workspace.client,
+  );
+  const { clearChannelLogs, clearChannelsSeed, setChannelLink } = channelNav;
   const [settingsWorkspaceCwd, setSettingsWorkspaceCwd] = useState<
     string | undefined
   >(undefined);
@@ -12019,11 +12019,9 @@ export function App({
       setPluginWorkspaceCwd(undefined);
       setPluginNavigationRequest(undefined);
     }
-    if (activePanel !== 'channels') {
-      setChannelsWorkspaceCwd(undefined);
-      setChannelsNavigationRequest(undefined);
-    }
-  }, [activePanel]);
+    if (activePanel !== 'channel-events') clearChannelLogs();
+    if (activePanel !== 'channels') clearChannelsSeed();
+  }, [activePanel, clearChannelLogs, clearChannelsSeed]);
   const closePanel = useCallback(() => {
     pendingCustomPanelRef.current = null;
     splitClassificationGenerationRef.current += 1;
@@ -20321,6 +20319,7 @@ export function App({
       setManagedHome(false);
       pendingManualTitleRef.current = undefined;
       splitClassificationGenerationRef.current += 1;
+      setChannelLink(undefined);
       const invocation = ++sessionOpenInvocationRef.current;
       const previousPendingContext = pendingSessionContextRef.current;
       const targetContext =
@@ -20413,6 +20412,7 @@ export function App({
       closePanel,
       isKnownLiveWorkspaceCwd,
       sessionActions,
+      setChannelLink,
       setPendingJumpArtifactOpen,
       setPendingSessionContext,
     ],
@@ -23652,17 +23652,23 @@ export function App({
           if (
             cmd === 'pr' &&
             Boolean(connectionRef.current.sessionId) &&
+            isBuiltinPrCommand(connectionRef.current.commands) &&
+            hasCommandAttachments
+          ) {
+            pushToast('error', t('prCommand.attachmentsUnsupported'));
+            return false;
+          }
+          if (
+            cmd === 'pr' &&
+            Boolean(connectionRef.current.sessionId) &&
             canRunDirectPrCommand({
+              rawArgs: text.slice(match[0].length),
               sessionContextKind: effectiveSessionContext?.kind,
               workspaceCwd:
                 connectionRef.current.workspaceCwd ?? gitDiffWorkspaceCwd,
               commands: connectionRef.current.commands,
             })
           ) {
-            if (hasCommandAttachments) {
-              pushToast('error', t('prCommand.attachmentsUnsupported'));
-              return false;
-            }
             const targetSessionId = connectionRef.current.sessionId;
             const targetWorkspaceCwd =
               connectionRef.current.workspaceCwd ?? gitDiffWorkspaceCwd;
@@ -28989,22 +28995,33 @@ export function App({
       case 'channels':
       case 'channel-events':
         return (
-          <ChannelsHubPage
-            channelSetupTypes={channelSetupTypes}
-            activeTab={panel === 'channel-events' ? 'logs' : 'settings'}
-            onTabChange={(tab) =>
-              openPanel(tab === 'logs' ? 'channel-events' : 'channels')
-            }
-            onClose={
-              (channelSidebarEnabled || channelNavigationEnabled) &&
-              navigationRailVisible
-                ? undefined
-                : returnToChat
-            }
-            initialFocusRef={focusRefs.headingRef}
-            initialWorkspaceCwd={channelsWorkspaceCwd}
-            navigationRequest={channelsNavigationRequest}
-          />
+          <ChannelSessions.ChannelSessionProvider
+            key={channelNav.hubKey}
+            workspaces={recoveryWorkspaceCwds}
+            openSession={handleOpenSessionFromOverview}
+            remember={channelNav.setChannelLink}
+          >
+            <ChannelsHubPage
+              channelSetupTypes={channelSetupTypes}
+              activeTab={panel === 'channel-events' ? 'logs' : 'settings'}
+              onTabChange={(tab) =>
+                openPanel(tab === 'logs' ? 'channel-events' : 'channels')
+              }
+              onClose={
+                (channelSidebarEnabled || channelNavigationEnabled) &&
+                navigationRailVisible
+                  ? undefined
+                  : returnToChat
+              }
+              initialFocusRef={focusRefs.headingRef}
+              initialWorkspaceCwd={
+                channelNav.channelLogs?.channelCwd ??
+                channelNav.channelsWorkspaceCwd
+              }
+              initialChannel={channelNav.channelLogs?.channel}
+              navigationRequest={channelNav.channelsNavigationRequest}
+            />
+          </ChannelSessions.ChannelSessionProvider>
         );
       case 'live':
         return (
@@ -30194,8 +30211,8 @@ export function App({
                       return;
                     }
                     if (target === 'channels') {
-                      setChannelsWorkspaceCwd(workspaceCwd);
-                      setChannelsNavigationRequest((n) => (n ?? 0) + 1);
+                      channelNav.setChannelsWorkspaceCwd(workspaceCwd);
+                      channelNav.setChannelsNavigationRequest((n) => (n ?? 0) + 1);
                       openPanel('channels');
                       return;
                     }
@@ -31370,6 +31387,16 @@ export function App({
                     : undefined
                 }
               >
+                <ChannelSessions.ChannelLogsEntry
+                  link={channelNav.channelLink}
+                  workspaces={recoveryWorkspaceCwds}
+                  inset={showFloatingCompactSidebarToggle && compactShell}
+                  visible={channelEventsRouteAllowed && !sidebarSwitchingSessionId}
+                  onOpen={(link) => {
+                    channelNav.setChannelLogs(link);
+                    openPanel('channel-events');
+                  }}
+                />
                 {showMissingSessionState && (
                   <div className={styles.missingSessionState}>
                     <div className={styles.missingSessionMessage}>

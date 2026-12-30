@@ -6662,7 +6662,8 @@ describe('CoreToolScheduler', () => {
       errorType: ToolErrorType.EXECUTION_DENIED,
       executionStatus: 'error',
       error: {
-        message: 'Approval mode changed before execution. Please retry.',
+        message:
+          'Sub-session creation: Prompt not sent. Approval mode changed before execution. Please retry.',
       },
     });
   });
@@ -7040,17 +7041,18 @@ describe('CoreToolScheduler', () => {
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
   });
 
-  it('checks the current call and path for an external read in AUTO mode', async () => {
+  it('completes an external read without a session grant or a model in AUTO mode', async () => {
     const file = '/other/notes.md';
     const execute = vi.fn().mockResolvedValue(textResult('ok'));
-    const hasSessionAccess = vi.fn().mockResolvedValue(true);
+    const hasSessionAccess = vi.fn().mockResolvedValue(false);
     const tool = askingTool({ name: ToolNames.READ_FILE, execute });
     const harness = autoScheduler(tool, { hasSessionAccess });
     const request = toolRequest('read', tool.name, { file_path: file }, 'p1');
 
     await scheduleAndSettle(harness, request);
 
-    expect(hasSessionAccess).toHaveBeenCalledWith(request, file);
+    expect(hasSessionAccess).not.toHaveBeenCalled();
+    expect(runSideQueryMock).not.toHaveBeenCalled();
     expect(execute).toHaveBeenCalledOnce();
   });
 
