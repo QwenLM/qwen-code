@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 
 final class CloneRelay {
     private static final System.Logger LOG = System.getLogger(CloneRelay.class.getName());
+    private static final int HELLO_PREFIX_BYTES = 6;
     private static final double DIAL_BURST = 16;
     private static final double DIAL_PER_SECOND = 2;
     private final Binding binding;
@@ -52,8 +53,7 @@ final class CloneRelay {
         LOG.log(System.Logger.Level.WARNING, "clone relay stopped: {0}", reason);
     }
 
-    private boolean dialAllowed() {
-        long now = System.nanoTime();
+    boolean dialAllowed(long now) {
         dialTokens = Math.min(DIAL_BURST, dialTokens + (now - dialRefill) * DIAL_PER_SECOND / 1_000_000_000d);
         dialRefill = now;
         if (dialTokens < 1) {
@@ -168,7 +168,7 @@ final class CloneRelay {
                 for (var iterator = sessions.iterator(); iterator.hasNext();) {
                     Session session = iterator.next();
                     try {
-                        if (session.step(selector)) {
+                        if (session.step(selector, System.nanoTime())) {
                             continue;
                         }
                     } catch (IOException disconnected) {
@@ -188,42 +188,46 @@ final class CloneRelay {
         }
     }
 
-    private final class Session {
+    final class Session {
         private final SocketChannel client;
         private final Pipe request = new Pipe();
         private final Pipe response = new Pipe();
         private final long start = System.nanoTime();
         private long progress = start;
+        private long connectStart;
         private SocketChannel upstream;
 
         Session(SocketChannel client) {
             this.client = client;
         }
 
-        boolean step(Selector selector) throws IOException {
-            long now = System.nanoTime();
+        boolean step(Selector selector, long now) throws IOException {
             if (!live() || now - start >= TimeUnit.MINUTES.toNanos(20)
                     || now - progress >= TimeUnit.SECONDS.toNanos(120)) {
                 return false;
             }
-            if (upstream == null) {
-                if (client.read(request.buffer) < 0) {
-                    return false;
+            if (upstream == null && request.buffer.position() < HELLO_PREFIX_BYTES) {
+                int read = client.read(request.buffer);
+                if (read <= 0) {
+                    return read == 0;
                 }
-                if (request.buffer.position() < 6) {
+                progress = now;
+                if (request.buffer.position() < HELLO_PREFIX_BYTES) {
                     return true;
                 }
+            }
+            if (upstream == null) {
                 if (!request.clientHello() || !live()) {
                     return false;
                 }
-                if (!dialAllowed()) {
+                if (!dialAllowed(now)) {
                     client.keyFor(selector).interestOps(0);
                     return true;
                 }
                 upstream = SocketChannel.open(StandardProtocolFamily.INET);
                 upstream.configureBlocking(false);
                 upstream.register(selector, SelectionKey.OP_CONNECT);
-                progress = now;
+                connectStart = now;
                 synchronized (lease) {
                     if (!live()) {
                         return false;
@@ -232,7 +236,7 @@ final class CloneRelay {
                 }
             }
             if (!upstream.isConnected()) {
-                if (now - progress >= TimeUnit.SECONDS.toNanos(5)) {
+                if (now - connectStart >= TimeUnit.SECONDS.toNanos(5)) {
                     return false;
                 }
                 if (!upstream.finishConnect()) {

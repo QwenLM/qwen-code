@@ -10,7 +10,11 @@ import org.junit.jupiter.api.condition.OS;
 import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.StandardProtocolFamily;
 import java.nio.ByteBuffer;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Path;
@@ -19,7 +23,9 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -90,6 +96,87 @@ class CloneRelayTest {
         assertThat(pipe.clientHello()).isFalse();
         pipe.buffer.put(5, (byte) 1).put(3, (byte) 65);
         assertThat(pipe.clientHello()).isFalse();
+    }
+
+    @Test
+    void queuedHalfCloseDrainsAfterTokenRefillAndAllowsReply() throws IOException {
+        var relay = liveRelay();
+        var selector = mock(Selector.class);
+        var client = mock(SocketChannel.class);
+        var upstream = mock(SocketChannel.class);
+        var session = relay.new Session(client);
+        when(client.keyFor(selector)).thenReturn(mock(SelectionKey.class));
+        when(upstream.keyFor(selector)).thenReturn(mock(SelectionKey.class));
+        when(upstream.isConnected()).thenReturn(false, false, true);
+        when(upstream.finishConnect()).thenReturn(false, true);
+        byte[] hello = {22, 3, 1, 0, 3, 1, 2, 3};
+        when(client.read(any(ByteBuffer.class))).thenAnswer(call -> {
+            call.<ByteBuffer>getArgument(0).put(hello);
+            return hello.length;
+        }).thenReturn(-1);
+        when(upstream.write(any(ByteBuffer.class))).thenAnswer(call -> {
+            ByteBuffer bytes = call.getArgument(0);
+            assertThat(bytes).isEqualTo(ByteBuffer.wrap(hello));
+            bytes.position(bytes.limit());
+            return hello.length;
+        });
+        when(upstream.read(any(ByteBuffer.class))).thenReturn(0).thenAnswer(call -> {
+            call.<ByteBuffer>getArgument(0).put((byte) 9);
+            return 1;
+        }).thenReturn(-1);
+        when(client.write(any(ByteBuffer.class))).thenAnswer(call -> {
+            assertThat(call.<ByteBuffer>getArgument(0).get()).isEqualTo((byte) 9);
+            return 1;
+        });
+        try (var channels = mockStatic(SocketChannel.class)) {
+            channels.when(() -> SocketChannel.open(StandardProtocolFamily.INET)).thenReturn(upstream);
+            long now = System.nanoTime();
+            for (int i = 0; i < 16; i++) {
+                assertThat(relay.dialAllowed(now)).isTrue();
+            }
+            assertThat(session.step(selector, now)).isTrue();
+            assertThat(session.step(selector, now + TimeUnit.MILLISECONDS.toNanos(499))).isTrue();
+            channels.verifyNoInteractions();
+            verify(client).read(any(ByteBuffer.class));
+            assertThat(session.step(selector, now + TimeUnit.MILLISECONDS.toNanos(500))).isTrue();
+            verify(upstream).connect(new InetSocketAddress(address(140, 82), 443));
+            verify(upstream, never()).write(any(ByteBuffer.class));
+            assertThat(session.step(selector, now + TimeUnit.MILLISECONDS.toNanos(5499))).isTrue();
+            assertThat(session.step(selector, now + TimeUnit.MILLISECONDS.toNanos(5550))).isTrue();
+            assertThat(session.step(selector, now + TimeUnit.MILLISECONDS.toNanos(5600))).isFalse();
+            var order = inOrder(upstream, client);
+            order.verify(upstream).write(any(ByteBuffer.class));
+            order.verify(upstream).shutdownOutput();
+            order.verify(client).write(any(ByteBuffer.class));
+            order.verify(client).shutdownOutput();
+        }
+    }
+
+    @Test
+    void partialHelloResetsIdleTimeOnlyWhenBytesArrive() throws IOException {
+        var client = mock(SocketChannel.class);
+        var session = liveRelay().new Session(client);
+        var selector = mock(Selector.class);
+        when(client.read(any(ByteBuffer.class))).thenAnswer(call -> {
+            call.<ByteBuffer>getArgument(0).put(new byte[]{22, 3});
+            return 2;
+        }).thenAnswer(call -> {
+            call.<ByteBuffer>getArgument(0).put(new byte[]{1, 0, 3});
+            return 3;
+        }).thenReturn(0);
+        long now = System.nanoTime();
+        assertThat(session.step(selector, now + TimeUnit.SECONDS.toNanos(100))).isTrue();
+        assertThat(session.step(selector, now + TimeUnit.SECONDS.toNanos(200))).isTrue();
+        assertThat(session.step(selector, now + TimeUnit.SECONDS.toNanos(319))).isTrue();
+        assertThat(session.step(selector, now + TimeUnit.SECONDS.toNanos(320))).isFalse();
+    }
+
+    private static CloneRelay liveRelay() throws IOException {
+        var settings = new ManagedAgentProperties();
+        settings.getRuntimeBroker().setProviderOptions(Map.of("git-clone-sha256", BASE.workerSha256()));
+        var relay = new CloneRelay(BASE, settings, new UnixDomainPrincipal(() -> "worker", () -> "group"), address(140, 82));
+        relay.renew(new Proof(BASE, 1, System.nanoTime(), TimeUnit.SECONDS.toNanos(30)));
+        return relay;
     }
 
     @Test
