@@ -36,7 +36,7 @@ qwen managed-runtime-worker seed-extension-cache \
 
 - `--cache-dir <abs-path>`：必填，非空且不含 NUL 字节的绝对路径。
   - 省略绑定身份参数时，`--cache-dir` 直接表示 `ManagedExtensionCache` 的包缓存目录（例如预填充卷/基础目录或调用方已计算好的 `packages` 路径）。
-  - 提供 `--tenant-id`、`--workspace-id` 与 `--workspace-generation` 时，三者必须全部提供且均为非空、不含 NUL 字节的字符串（全有或全无）。此时 `--cache-dir` 被视为 `extensionConfiguration.cacheDirectory`，目标目录通过 `resolveManagedExtensionPackagesCacheDir(cacheRoot, scope)` 派生。
+  - 提供 `--tenant-id`、`--workspace-id` 与 `--workspace-generation` 时，三者必须全部提供（全有或全无），且不经裁剪直接满足 Worker 启动解析器规则：`--tenant-id` 与 `--workspace-id` 满足 `isManagedIdentifier`（`/^[A-Za-z0-9._:-]{1,128}$/`），`--workspace-generation` 满足 `isCanonicalDecimalText`（`1`..`9223372036854775807` 的规范十进制正整数文本）。此时 `--cache-dir` 被视为 `extensionConfiguration.cacheDirectory`，目标目录通过 `resolveManagedExtensionPackagesCacheDir(cacheRoot, scope)` 派生。
 - `--manifest <file>` 或 `--stdin`：必须且只能提供一种清单输入源。
 - `--help` / `-h`：必须单独传入；向 stdout 输出用法并退出 `0`。
 
@@ -98,7 +98,7 @@ qwen managed-runtime-worker seed-extension-cache \
 
 - **禁止跟随符号链接读取**：清单文件、源归档以及缓存归档校验均通过 `openNoFollowRegularFileForRead` 打开，跨平台拒绝符号链接、FIFO、目录及无法验证身份的文件（包括不支持 `O_NOFOLLOW` 的环境）。
 - **缓存目录安全校验**：`ensureSafeCacheDir` 要求绝对路径且不含 NUL 字节，并在写入前通过 `lstat` 确认目标目录（在绑定身份模式下包括从 `--cache-dir` 到 `<sha256>` 与 `packages` 的每一级目录）均为非符号链接目录。
-- **并发归档发布**：`ManagedExtensionCache.publishArchive` 优先通过 `fs.link(temporary, target)` 发布暂存文件并随即删除临时硬链接，避免在并发校验进行期间替换已有有效归档的 inode。在拒绝硬链接的文件系统（`EPERM`/`EXDEV`/`ENOTSUP`/`ENOSYS`）上，替换前仍会先校验已有目标。损坏或非普通文件条目通过单次原子 `fs.rename(temporary, target)` 替换（仅在目标为目录导致 `rename` 拒绝时走递归清理隔离路径），且 `statArchive` 遇到 `ENOENT` 时返回 `null`。
+- **并发归档发布**：`ManagedExtensionCache.publishArchive` 优先通过 `fs.link(temporary, target)` 发布暂存文件并随即删除临时硬链接，避免在并发校验进行期间替换已有有效归档的 inode。在拒绝硬链接的文件系统（`EPERM`/`EXDEV`/`ENOTSUP`/`ENOSYS`）上，替换前仍会先校验已有目标。损坏或非普通文件条目通过单次原子 `fs.rename(temporary, target)` 替换（仅在目标为目录导致 `rename` 拒绝时走独占锁串行化的递归清理隔离路径），且 `statArchive` 遇到 `ENOENT` 时返回 `null`。
 - **资源清理**：有界流读取在超限时立即调用 `stream.destroy()`，归档上传流始终在 `finally` 中销毁。
 - **跳过完整启动**：`worker-roles.ts` 以 `skipsStartup: true` 注册 `managed-runtime-worker seed-extension-cache`，避免启动守护进程或加载完整 CLI 运行时。
 

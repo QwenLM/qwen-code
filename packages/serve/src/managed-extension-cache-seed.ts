@@ -14,6 +14,10 @@ import {
   resolveManagedExtensionPackagesCacheDir,
   type ManagedExtensionCacheScope,
 } from './managed-extension-cache.js';
+import {
+  isCanonicalDecimalText,
+  isManagedIdentifier,
+} from './managed-workspace-binding.js';
 import { openNoFollowRegularFileForRead } from './no-follow-open.js';
 
 export const SEED_EXTENSION_CACHE_EXIT_MISSING = 2;
@@ -113,17 +117,22 @@ export function parseSeedExtensionCacheArgs(
     }
     let scope: ManagedExtensionCacheScope | undefined;
     if (scopeFlagsPresent === 3) {
-      const parseScopePart = (raw: string[] | undefined): string | undefined =>
-        raw &&
-        raw.length === 1 &&
-        raw[0] &&
-        raw[0].trim().length > 0 &&
-        !raw[0].includes('\0')
-          ? raw[0]
+      const tenantId =
+        tenantIds && tenantIds.length === 1 && isManagedIdentifier(tenantIds[0])
+          ? tenantIds[0]
           : undefined;
-      const tenantId = parseScopePart(tenantIds);
-      const workspaceId = parseScopePart(workspaceIds);
-      const workspaceGeneration = parseScopePart(workspaceGenerations);
+      const workspaceId =
+        workspaceIds &&
+        workspaceIds.length === 1 &&
+        isManagedIdentifier(workspaceIds[0])
+          ? workspaceIds[0]
+          : undefined;
+      const workspaceGeneration =
+        workspaceGenerations &&
+        workspaceGenerations.length === 1 &&
+        isCanonicalDecimalText(workspaceGenerations[0])
+          ? workspaceGenerations[0]
+          : undefined;
       if (!tenantId || !workspaceId || !workspaceGeneration) {
         return undefined;
       }
@@ -414,6 +423,7 @@ export async function seedManagedExtensionCache(
               continue;
             } catch {
               await cache.prematerialize(entry.digest);
+              await cache.verifyMaterialized(entry.digest, snapshot);
               seeded.push(entry.digest);
               continue;
             }
@@ -429,6 +439,10 @@ export async function seedManagedExtensionCache(
             stream.destroy();
           }
           await cache.prematerialize(entry.digest);
+          await cache.verifyMaterialized(
+            entry.digest,
+            cache.snapshotPath(entry.digest),
+          );
           seeded.push(entry.digest);
         } catch (error) {
           failed.push({ digest: entry.digest, error: formatError(error) });

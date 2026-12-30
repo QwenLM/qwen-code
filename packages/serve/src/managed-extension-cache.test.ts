@@ -338,42 +338,79 @@ describe('ManagedExtensionCache', () => {
     }
   });
 
-  it('does not quarantine or delete a freshly published archive when two uploads race over a directory target', async () => {
+  it('serializes directory quarantine so a stale lstat never moves a freshly published archive aside', async () => {
     const { bytes, digest } = await archive();
     const cachePath = path.join(temporary, 'cache');
     const target = path.join(cachePath, `${digest}.tar.gz`);
     await fs.mkdir(path.join(target, 'nested'), { recursive: true });
     await fs.writeFile(path.join(target, 'nested', 'junk'), 'x');
 
+    const origLstat = fs.lstat.bind(fs);
     const origRename = fs.rename.bind(fs);
     let releaseU2!: () => void;
-    let u2HitEisdir!: () => void;
+    let u2SawDir!: () => void;
     const u2Paused = new Promise<void>((resolve) => {
-      u2HitEisdir = resolve;
+      u2SawDir = resolve;
     });
-    const waitForU1 = new Promise<void>((resolve) => {
+    const waitToReleaseU2 = new Promise<void>((resolve) => {
       releaseU2 = resolve;
     });
-    let pausedOnce = false;
+    let seenEisdir = false;
+    let pausedAfterDirLstat = false;
     let quarantineMoves = 0;
+    let publishedOnce = false;
+    let readerSawUnavailableAfterPublish = false;
+    let renamedAwayAfterPublish = false;
+    let publishedIno: bigint | undefined;
+    const reader = new ManagedExtensionCache(cachePath);
+
+    const lstatSpy = vi
+      .spyOn(fs, 'lstat')
+      .mockImplementation(async (p, opts) => {
+        const stat = await origLstat(p, opts as never);
+        if (
+          seenEisdir &&
+          !pausedAfterDirLstat &&
+          String(p) === target &&
+          stat.isDirectory()
+        ) {
+          pausedAfterDirLstat = true;
+          u2SawDir();
+          await waitToReleaseU2;
+        }
+        return stat;
+      });
 
     const renameSpy = vi
       .spyOn(fs, 'rename')
       .mockImplementation(async (oldPath, newPath) => {
         if (String(newPath).includes('.replace-')) {
           quarantineMoves += 1;
+          if (publishedOnce && String(oldPath) === target) {
+            renamedAwayAfterPublish = true;
+          }
         }
         try {
-          return await origRename(oldPath, newPath);
+          const result = await origRename(oldPath, newPath);
+          if (publishedOnce && String(oldPath) === target) {
+            if (!(await reader.hasArchive(digest))) {
+              readerSawUnavailableAfterPublish = true;
+            }
+          }
+          if (String(newPath) === target && !publishedOnce) {
+            const st = await origLstat(target, { bigint: true });
+            if (st.isFile()) {
+              publishedOnce = true;
+              publishedIno = st.ino;
+            }
+          }
+          return result;
         } catch (error) {
           if (
-            !pausedOnce &&
             String(newPath) === target &&
             (error as NodeJS.ErrnoException).code === 'EISDIR'
           ) {
-            pausedOnce = true;
-            u2HitEisdir();
-            await waitForU1;
+            seenEisdir = true;
           }
           throw error;
         }
@@ -385,22 +422,27 @@ describe('ManagedExtensionCache', () => {
       const u2 = cacheB.upload(digest, Readable.from(bytes));
       await u2Paused;
 
-      // U1 quarantines the occupying directory and publishes a valid archive.
-      await cacheA.upload(digest, Readable.from(bytes));
-      const publishedBeforeU2 = await fs.lstat(target, { bigint: true });
-      expect(quarantineMoves).toBe(1);
-
-      // Release U2: it must detect target is now a valid file, skip quarantine,
-      // and keep U1's published inode intact.
+      // Start U1 concurrently while U2 is paused right after lstat observed the
+      // occupying directory. With exclusive lock serialization, U1 waits for U2
+      // instead of racing ahead and having its published archive moved aside.
+      const u1 = cacheA.upload(digest, Readable.from(bytes));
+      await Promise.race([
+        u1,
+        new Promise((resolve) => setTimeout(resolve, 60)),
+      ]);
       releaseU2();
-      await u2;
+      await Promise.all([u1, u2]);
 
-      const publishedAfterU2 = await fs.lstat(target, { bigint: true });
-      expect(publishedAfterU2.ino).toBe(publishedBeforeU2.ino);
+      const finalStat = await origLstat(target, { bigint: true });
+      expect(publishedOnce).toBe(true);
       expect(quarantineMoves).toBe(1);
-      expect(await cacheA.hasArchive(digest)).toBe(true);
+      expect(renamedAwayAfterPublish).toBe(false);
+      expect(readerSawUnavailableAfterPublish).toBe(false);
+      expect(finalStat.ino).toBe(publishedIno);
+      expect(await reader.hasArchive(digest)).toBe(true);
       expect(await fs.readdir(cachePath)).toEqual([`${digest}.tar.gz`]);
     } finally {
+      lstatSpy.mockRestore();
       renameSpy.mockRestore();
     }
   });

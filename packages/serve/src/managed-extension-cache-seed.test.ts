@@ -124,10 +124,10 @@ describe('parseSeedExtensionCacheArgs', () => {
     const scope = {
       tenantId: 'tenant-1',
       workspaceId: 'ws-1',
-      workspaceGeneration: 'gen-1',
+      workspaceGeneration: '1',
     };
     const expectedScopeHash = createHash('sha256')
-      .update('tenant-1\0ws-1\0gen-1')
+      .update(['tenant-1', 'ws-1', '1'].join('\0'))
       .digest('hex');
     const expectedScopedDir = path.join(
       path.resolve('/var/cache/root'),
@@ -171,6 +171,18 @@ describe('parseSeedExtensionCacheArgs', () => {
     });
   });
 
+  const scopedArgs = (t: string, w: string, g: string) => [
+    '--cache-dir',
+    '/var/cache/ext',
+    '--tenant-id',
+    t,
+    '--workspace-id',
+    w,
+    '--workspace-generation',
+    g,
+    '--stdin',
+  ];
+
   it.each([
     [[]],
     [['--cache-dir']],
@@ -211,47 +223,13 @@ describe('parseSeedExtensionCacheArgs', () => {
         '--stdin',
       ],
     ],
-    [
-      [
-        '--cache-dir',
-        '/var/cache/ext',
-        '--tenant-id',
-        't1',
-        '--tenant-id',
-        't2',
-        '--workspace-id',
-        'ws1',
-        '--workspace-generation',
-        'g1',
-        '--stdin',
-      ],
-    ],
-    [
-      [
-        '--cache-dir',
-        '/var/cache/ext',
-        '--tenant-id',
-        't1\0x',
-        '--workspace-id',
-        'ws1',
-        '--workspace-generation',
-        'g1',
-        '--stdin',
-      ],
-    ],
-    [
-      [
-        '--cache-dir',
-        '/var/cache/ext',
-        '--tenant-id',
-        ' ',
-        '--workspace-id',
-        'ws1',
-        '--workspace-generation',
-        'g1',
-        '--stdin',
-      ],
-    ],
+    [['--tenant-id', 't2', ...scopedArgs('t1', 'ws1', '1')]],
+    [scopedArgs('t1\0x', 'ws1', '1')],
+    [scopedArgs(' ', 'ws1', '1')],
+    [scopedArgs(' t1 ', 'ws1', '1')],
+    [scopedArgs('t1', 'ws/bad', '1')],
+    [scopedArgs('t1', 'ws1', 'gen-42')],
+    [scopedArgs('t1', 'ws1', '0')],
   ])('rejects invalid argument list %j', (args) => {
     expect(parseSeedExtensionCacheArgs(args)).toBeUndefined();
   });
@@ -511,11 +489,11 @@ describe('seedManagedExtensionCache & CLI', () => {
     const scope = {
       tenantId: 'tenant-alpha',
       workspaceId: 'workspace-beta',
-      workspaceGeneration: 'gen-42',
+      workspaceGeneration: '42',
     };
 
     const expectedScopeHash = createHash('sha256')
-      .update('tenant-alpha\0workspace-beta\0gen-42')
+      .update(['tenant-alpha', 'workspace-beta', '42'].join('\0'))
       .digest('hex');
     const expectedConfigDir = path.join(cacheRoot, expectedScopeHash);
     expect(
@@ -603,6 +581,40 @@ describe('seedManagedExtensionCache & CLI', () => {
     await expect(
       cache.verifyMaterialized(pkg.digest, cache.snapshotPath(pkg.digest)),
     ).resolves.toBeUndefined();
+    expect(
+      (await fs.readdir(path.join(cacheDir, 'materialized'))).sort(),
+    ).toEqual([pkg.digest, `${pkg.digest}.integrity`].sort());
+
+    // An unrepairable directory occupying materialized/<digest>.integrity must fail
+    // closed (exit 1, reported in failed, never seeded) in both repair and upload modes.
+    const integrityPath = `${cache.snapshotPath(pkg.digest)}.integrity`;
+    await fs.rm(integrityPath, { force: true });
+    await fs.mkdir(integrityPath);
+    const repairDirRun = await runCli(
+      ['--cache-dir', cacheDir, '--stdin'],
+      JSON.stringify({ packages: [{ digest: pkg.digest }] }),
+    );
+    expect(repairDirRun.exitCode).toBe(1);
+    const repairDirSummary = JSON.parse(repairDirRun.stdout);
+    expect(repairDirSummary.seeded).toEqual([]);
+    expect(repairDirSummary.reused).toEqual([]);
+    expect(repairDirSummary.failed).toHaveLength(1);
+    expect(repairDirSummary.failed[0].digest).toBe(pkg.digest);
+
+    const pkg2 = await makeArchive('ext-integrity-dir');
+    const integrityDir2 = `${cache.snapshotPath(pkg2.digest)}.integrity`;
+    await fs.mkdir(integrityDir2, { recursive: true });
+    const uploadDirRun = await runCli(
+      ['--cache-dir', cacheDir, '--stdin'],
+      JSON.stringify({
+        packages: [{ digest: pkg2.digest, archivePath: pkg2.archivePath }],
+      }),
+    );
+    expect(uploadDirRun.exitCode).toBe(1);
+    const uploadDirSummary = JSON.parse(uploadDirRun.stdout);
+    expect(uploadDirSummary.seeded).toEqual([]);
+    expect(uploadDirSummary.failed).toHaveLength(1);
+    expect(uploadDirSummary.failed[0].digest).toBe(pkg2.digest);
   });
 
   it('enforces digest, archive-safety, and symlink protections fail-closed', async () => {
@@ -754,7 +766,7 @@ describe('seedManagedExtensionCache & CLI', () => {
         '--workspace-id',
         'ws1',
         '--workspace-generation',
-        'g1',
+        '1',
         '--stdin',
       ],
       JSON.stringify({
@@ -768,7 +780,9 @@ describe('seedManagedExtensionCache & CLI', () => {
     // Intermediate symlink at <cacheRoot>/<scopeHash> is also refused fail-closed.
     const realScopeRoot = path.join(temporary, 'real-scope-root');
     await fs.mkdir(realScopeRoot);
-    const scopeHash = createHash('sha256').update('t1\0ws1\0g1').digest('hex');
+    const scopeHash = createHash('sha256')
+      .update(['t1', 'ws1', '1'].join('\0'))
+      .digest('hex');
     await fs.symlink(realTarget, path.join(realScopeRoot, scopeHash));
     const intermediateSymlinkRun = await runCli(
       [
@@ -779,7 +793,7 @@ describe('seedManagedExtensionCache & CLI', () => {
         '--workspace-id',
         'ws1',
         '--workspace-generation',
-        'g1',
+        '1',
         '--stdin',
       ],
       JSON.stringify({

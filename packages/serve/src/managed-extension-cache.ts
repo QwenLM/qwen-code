@@ -240,46 +240,86 @@ export class ManagedExtensionCache {
       }
     }
     // Target may be an occupying directory (POSIX rename refuses file-over-dir).
-    // Re-check with lstat so a racing uploader that already replaced the
-    // directory with a valid archive is never moved aside or deleted.
-    const currentStat = await fs.lstat(target).catch(() => null);
-    if (!currentStat?.isDirectory()) {
-      if (currentStat?.isFile()) {
-        try {
-          await this.hashAndValidateArchive(target, digest);
-          return;
-        } catch {
-          // Existing non-directory target is corrupt; replace atomically.
-        }
-      }
-      await fs.rename(temporary, target);
-      return;
-    }
-    const quarantine = path.join(this.directory, `.replace-${randomUUID()}`);
-    let quarantined = false;
-    let published = false;
+    // Serialize the directory-quarantine fallback with an exclusive lock file
+    // so a stale lstat decision can never move a freshly published archive
+    // aside or expose a transient ENOENT gap to concurrent readers.
+    const lockPath = path.join(this.directory, `.replace-lock-${digest}`);
+    const releaseLock = await this.acquireReplaceLock(lockPath);
     try {
+      const currentStat = await fs.lstat(target).catch(() => null);
+      if (!currentStat?.isDirectory()) {
+        if (currentStat?.isFile()) {
+          try {
+            await this.hashAndValidateArchive(target, digest);
+            return;
+          } catch {
+            // Existing non-directory target is corrupt; replace atomically.
+          }
+        }
+        await fs.rename(temporary, target);
+        return;
+      }
+      const quarantine = path.join(this.directory, `.replace-${randomUUID()}`);
+      let quarantined = false;
+      let published = false;
       try {
-        await fs.rename(target, quarantine);
-        quarantined = true;
-      } catch (renameError) {
-        if ((renameError as NodeJS.ErrnoException).code !== 'ENOENT') {
-          throw renameError;
+        try {
+          await fs.rename(target, quarantine);
+          quarantined = true;
+        } catch (renameError) {
+          if ((renameError as NodeJS.ErrnoException).code !== 'ENOENT') {
+            throw renameError;
+          }
+        }
+        await fs.rename(temporary, target);
+        published = true;
+      } finally {
+        if (quarantined) {
+          const qStat = await fs.lstat(quarantine).catch(() => null);
+          if (published || qStat?.isDirectory()) {
+            await fs
+              .rm(quarantine, { recursive: true, force: true })
+              .catch(() => undefined);
+          } else {
+            await fs.link(quarantine, target).catch(() => undefined);
+            await fs.rm(quarantine, { force: true }).catch(() => undefined);
+          }
         }
       }
-      await fs.rename(temporary, target);
-      published = true;
     } finally {
-      if (quarantined) {
-        const qStat = await fs.lstat(quarantine).catch(() => null);
-        if (published || qStat?.isDirectory()) {
-          await fs
-            .rm(quarantine, { recursive: true, force: true })
-            .catch(() => undefined);
-        } else {
-          await fs.link(quarantine, target).catch(() => undefined);
-          await fs.rm(quarantine, { force: true }).catch(() => undefined);
+      await releaseLock();
+    }
+  }
+
+  private async acquireReplaceLock(
+    lockPath: string,
+  ): Promise<() => Promise<void>> {
+    const deadline = Date.now() + 10_000;
+    const staleMs = 30_000;
+    while (true) {
+      try {
+        const handle = await fs.open(lockPath, 'wx', 0o600);
+        await handle.close();
+        return async () => {
+          await fs.rm(lockPath, { force: true }).catch(() => undefined);
+        };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+          throw error;
         }
+        const stat = await fs.lstat(lockPath).catch(() => null);
+        if (stat && (!stat.isFile() || Date.now() - stat.mtimeMs > staleMs)) {
+          await fs
+            .rm(lockPath, { recursive: true, force: true })
+            .catch(() => undefined);
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error(
+            'Timed out waiting for cache archive replacement lock.',
+          );
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
       }
     }
   }
@@ -470,6 +510,17 @@ export class ManagedExtensionCache {
           return false;
         }
       };
+      const hasValidIntegrity = async (): Promise<boolean> => {
+        try {
+          const stat = await fs.lstat(integrityPath);
+          return (
+            stat.isFile() &&
+            (await fs.readFile(integrityPath, 'utf8')).trim() === integrity
+          );
+        } catch {
+          return false;
+        }
+      };
       // Publish directly first so a concurrent process's live templateDir is
       // never moved or deleted; quarantine only if an existing entry is corrupt.
       try {
@@ -478,7 +529,10 @@ export class ManagedExtensionCache {
       } catch (renameError) {
         if (await matchesExistingTemplate()) {
           await fs.rename(stageIntegrity, integrityPath).catch(() => undefined);
-          return { dir: templateDir, integrity, archive: archiveFp };
+          if (await hasValidIntegrity()) {
+            return { dir: templateDir, integrity, archive: archiveFp };
+          }
+          throw renameError;
         }
         const stale = path.join(
           templateRoot,
@@ -496,7 +550,9 @@ export class ManagedExtensionCache {
             await fs
               .rename(stageIntegrity, integrityPath)
               .catch(() => undefined);
-            return { dir: templateDir, integrity, archive: archiveFp };
+            if (await hasValidIntegrity()) {
+              return { dir: templateDir, integrity, archive: archiveFp };
+            }
           }
           throw renameError;
         } finally {
@@ -504,7 +560,7 @@ export class ManagedExtensionCache {
             .rm(stale, { recursive: true, force: true })
             .catch(() => undefined);
           await fs
-            .rm(`${stale}.integrity`, { force: true })
+            .rm(`${stale}.integrity`, { recursive: true, force: true })
             .catch(() => undefined);
         }
       }
