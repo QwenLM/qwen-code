@@ -317,7 +317,13 @@ export async function runFleet(
             error?.message,
           );
         }
-        manager = newManager();
+        try {
+          manager = newManager();
+        } catch (createError) {
+          fatalError = createError;
+          wake.abort();
+          return;
+        }
       }
     } finally {
       signal.removeEventListener('abort', stopCleanup);
@@ -539,7 +545,14 @@ export async function runFleet(
               wake.abort();
               return;
             }
-            manager = newManager();
+            try {
+              manager = newManager();
+            } catch (error) {
+              console.error('fleet: manager creation failed', error.message);
+              fatalError = error;
+              wake.abort();
+              return;
+            }
             return reconcile();
           });
       }

@@ -30,7 +30,10 @@ const worker = {
   deviceToken: 'device_secret',
 };
 
-function fixture(cleanup = async () => {}) {
+function fixture(
+  cleanup = async () => {},
+  { failCreateAt, failCreateError } = {},
+) {
   const shutdown = new AbortController();
   const events = [];
   const requests = [];
@@ -41,6 +44,7 @@ function fixture(cleanup = async () => {}) {
       statfs: async () => ({ bavail: 3, bsize: 4096, blocks: 10 }),
       makeManager(localConfig, { fleetNodeId }) {
         stats.managerCreations++;
+        if (stats.managerCreations === failCreateAt) throw failCreateError;
         assert.equal(localConfig, config);
         assert.equal(fleetNodeId, worker.nodeId);
         const { promise, resolve, reject } = Promise.withResolvers();
@@ -239,6 +243,45 @@ test('slot replacement during completion reconciliation rejects without unhandle
   );
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(unhandled, []);
+  assert.equal(f.stats.managerCreations, 2);
+});
+
+test('manager creation failure during replacement rejects cleanly', async (t) => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+  t.mock.method(console, 'error', () => {});
+  const error = new Error('config validation failed');
+  const f = fixture(async () => {}, {
+    failCreateAt: 2,
+    failCreateError: error,
+  });
+  await assert.rejects(
+    f.run([true], async () => {
+      f.managers[0].resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+    }),
+    (caught) => caught === error,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(unhandled, []);
+  assert.equal(f.stats.managerCreations, 2);
+});
+
+test('manager creation failure during reconcile rejects cleanly', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const error = new Error('config validation failed');
+  let cleanups = 0;
+  const f = fixture(
+    async () => {
+      cleanups++;
+      throw new Error('cleanup failed');
+    },
+    { failCreateAt: 2, failCreateError: error },
+  );
+  await assert.rejects(f.run([]), (caught) => caught === error);
+  assert.equal(cleanups, 1);
   assert.equal(f.stats.managerCreations, 2);
 });
 

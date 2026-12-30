@@ -1657,7 +1657,7 @@ export function createManager(config, dependencies = {}) {
             runner.id !== successor?.runnerId &&
             runner.name !== successor?.runnerName,
         );
-        if (candidates.length === 1) {
+        if (candidates.length === 1 && candidates[0].status === 'offline') {
           const [runner] = candidates;
           markerState = {
             ...state,
@@ -1678,7 +1678,7 @@ export function createManager(config, dependencies = {}) {
         // Leave the name-only identity marker as the reconciliation anchor.
       }
     }
-    await markOwnershipLostRejected(slot, markerState);
+    await markOwnershipLostRejected(slot, markerState, state.deferred);
   }
 
   async function cleanup(
@@ -3237,9 +3237,64 @@ export function createManager(config, dependencies = {}) {
             ...Array.from({ length: config.slots }, (_, i) => i + 1),
             ...markerOnlySlots,
           ];
+      const cleanupOverflowSlot = async (slot) => {
+        let consecutiveFailures = 0;
+        while (!stopping) {
+          await assertStillOwner();
+          try {
+            await cleanup(slot, await load(slot), true);
+            for (;;) {
+              const markers = (await readdir(stateDir).catch(() => [])).filter(
+                (name) =>
+                  name.startsWith(`slot-${slot}.`) &&
+                  name.endsWith('.rejected.json'),
+              );
+              if (!markers.length) break;
+              const before = markers.length;
+              await cleanup(slot, null, true);
+              const after = (await readdir(stateDir).catch(() => [])).filter(
+                (name) =>
+                  name.startsWith(`slot-${slot}.`) &&
+                  name.endsWith('.rejected.json'),
+              ).length;
+              if (after >= before) break;
+            }
+            return;
+          } catch (error) {
+            if (error.ownershipLost || error.slotReplaced) {
+              if (error.slotReplaced) stop();
+              throw error;
+            }
+            if (error.shutdownInterrupted || stopping) return;
+            if (error.pending) {
+              await interruptibleWait(slot, error.retryAt - Date.now(), true);
+              continue;
+            }
+            consecutiveFailures++;
+            const retryAt = error.retryAt ?? error.cause?.retryAt;
+            const rateLimited = [error, error.cause].some(
+              (cause) =>
+                cause?.status === 429 ||
+                cause?.limitMessage === true ||
+                cause?.remaining === 0 ||
+                cause?.retry > 0 ||
+                (cause?.status === 403 && cause?.retry !== undefined),
+            );
+            const now = Date.now();
+            const rateLimitWait = retryAt > now && error.issue !== 'timeout';
+            const delay = rateLimitWait
+              ? retryAt - now + Math.round(Math.random() * 5000)
+              : backoffDelay(consecutiveFailures, rateLimited);
+            log(
+              `slot ${slot}: ${error.message}; retrying in ${Math.round(delay / 1000)}s without replenishing`,
+            );
+            await interruptibleWait(slot, delay);
+          }
+        }
+      };
       const results = await Promise.allSettled(
         targetSlots.map(async (slot) => {
-          if (cleanupOnly || slot > config.slots) {
+          if (cleanupOnly) {
             try {
               await assertStillOwner();
               await cleanup(slot, await load(slot), true);
@@ -3266,6 +3321,10 @@ export function createManager(config, dependencies = {}) {
               if (error?.slotReplaced) stop();
               throw error;
             }
+          }
+          if (slot > config.slots) {
+            await cleanupOverflowSlot(slot);
+            return;
           }
           let failures = 0;
           let lastMessage;
@@ -3364,6 +3423,8 @@ export function createManager(config, dependencies = {}) {
         !error?.ownershipLost &&
         !error?.slotReplaced &&
         !error?.shutdownInterrupted &&
+        error?.issue !== 'timeout' &&
+        error?.cause?.issue !== 'timeout' &&
         hasRetry(error);
       const quotaFailure = activeFailures.find(isQuotaFailure);
       const failure =
