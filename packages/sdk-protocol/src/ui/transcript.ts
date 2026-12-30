@@ -1240,7 +1240,7 @@ function pendingToolNameKeyForEvent(
   return undefined;
 }
 
-function matchesNameOnlyTargetBlock(
+function matchesScopedToolBlock(
   block: DaemonToolTranscriptBlock,
   event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
 ): boolean {
@@ -1255,9 +1255,10 @@ function matchesNameOnlyTargetBlock(
     return false;
   }
   if (
-    block.parentToolCallId !== undefined &&
-    event.parentToolCallId !== undefined &&
-    block.parentToolCallId !== event.parentToolCallId
+    block.parentToolCallId !== event.parentToolCallId &&
+    (!event.nameOnly ||
+      (block.parentToolCallId !== undefined &&
+        event.parentToolCallId !== undefined))
   ) {
     return false;
   }
@@ -1271,7 +1272,7 @@ function matchesNameOnlyTargetBlock(
   return true;
 }
 
-function resolveNameOnlyTargetBlockId(
+function resolveScopedToolBlockId(
   state: DaemonTranscriptState,
   event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
 ): string | undefined {
@@ -1284,7 +1285,7 @@ function resolveNameOnlyTargetBlockId(
     const mappedIndex = state.blockIndexById[mappedId];
     const mapped =
       mappedIndex !== undefined ? state.blocks[mappedIndex] : undefined;
-    if (mapped?.kind === 'tool' && matchesNameOnlyTargetBlock(mapped, event)) {
+    if (mapped?.kind === 'tool' && matchesScopedToolBlock(mapped, event)) {
       return mapped.id;
     }
   }
@@ -1293,7 +1294,7 @@ function resolveNameOnlyTargetBlockId(
     if (
       block?.kind === 'tool' &&
       block.toolCallId === event.toolCallId &&
-      matchesNameOnlyTargetBlock(block, event)
+      matchesScopedToolBlock(block, event)
     ) {
       return block.id;
     }
@@ -1307,7 +1308,7 @@ function upsertToolBlock(
 ): void {
   if (event.nameOnly) {
     const cappedName = capToolName(event.toolName);
-    const namedId = resolveNameOnlyTargetBlockId(state, event);
+    const namedId = resolveScopedToolBlockId(state, event);
     const index =
       namedId !== undefined ? state.blockIndexById[namedId] : undefined;
     const named = index !== undefined ? state.blocks[index] : undefined;
@@ -1366,11 +1367,12 @@ function upsertToolBlock(
     event.rawOutput,
     state.retainSubagentBlocks,
   );
-  const existingId = resolveToolBlockIdForEvent(
-    state,
-    event.toolCallId,
-    event.segmentId,
-  );
+  // Parallel Agents can receive the same provider-generated Skill call ID.
+  const mapped = state.toolBlockByCallId[event.toolCallId];
+  const existingId =
+    event.toolName === 'skill' && mapped && mapped !== TRIMMED_TOOL_BLOCK_ID
+      ? resolveScopedToolBlockId(state, event)
+      : resolveToolBlockIdForEvent(state, event.toolCallId, event.segmentId);
   if (existingId === TRIMMED_TOOL_BLOCK_ID) {
     if (shouldRecreateTrimmedToolBlock(event)) {
       delete state.toolBlockByCallId[event.toolCallId];
@@ -1770,6 +1772,7 @@ function compactTaskExecutionOutput(
     'tokenCount',
     'executionSummary',
     'skills',
+    'skillCalls',
   ]) {
     if (rawOutput[key] !== undefined) compact[key] = rawOutput[key];
   }

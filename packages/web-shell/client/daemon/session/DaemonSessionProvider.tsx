@@ -171,6 +171,7 @@ import {
   sessionContextKey,
 } from './session-context.js';
 import { useOptionalDaemonWorkspace } from '../workspace/DaemonWorkspaceProvider.js';
+import { agentSkillCalls } from '../../adapters/agentSkillCalls.js';
 import { loadReadyWorkspaceSkills } from '../workspace/load-ready-skills.js';
 import {
   applyConfigOptions,
@@ -783,6 +784,11 @@ function projectSubagentToolUpdate(
     taskStatus === 'cancelled';
   const executionMode = rawOutput?.['executionMode'];
   const terminateReason = boundedString(rawOutput?.['terminateReason'], 240);
+  const skillCalls = agentSkillCalls({
+    callId: event.toolCallId,
+    toolName: event.toolName ?? '',
+    rawOutput,
+  });
   const skills = Array.isArray(rawOutput?.['skills'])
     ? rawOutput['skills']
         .slice(0, 32)
@@ -823,6 +829,7 @@ function projectSubagentToolUpdate(
           : {}),
         ...(terminateReason ? { terminateReason } : {}),
         ...(skills.length > 0 ? { skills } : {}),
+        ...(skillCalls.length > 0 ? { skillCalls } : {}),
         ...(settled && typeof rawOutput['tokenCount'] === 'number'
           ? { tokenCount: rawOutput['tokenCount'] }
           : {}),

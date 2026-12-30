@@ -854,6 +854,8 @@ export interface AgentResultDisplay {
   result?: string;
   executionSummary?: AgentStatsSummary;
   skills?: string[];
+  /** Direct invocation requests, not proof of activation or task ownership. */
+  skillCalls?: Array<{ callId: string; skill: string }>;
   /** Real-time output-token count during execution, accumulated across subagent rounds. */
   tokenCount?: number;
 
