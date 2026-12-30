@@ -116,7 +116,11 @@ describe('worker gateway fleet reports', () => {
     };
     for (const runner of [
       { repo: '' },
+      { repo: '../x' },
+      { repo: 'org/.' },
+      { repo: 'org/..' },
       { repo: 'org/repo/extra' },
+      { repo: 'org/repo/..' },
       { poolId: 'bad/pool' },
       { labels: ['a b'] },
       { labels: ['a'.repeat(64)] },
@@ -142,6 +146,43 @@ describe('worker gateway fleet reports', () => {
           slots: 1,
         },
       },
+    });
+  });
+
+  it('drops disabled fleets whose remainingMs is invalid', async () => {
+    const report = {
+      runner: {
+        repo: 'team/code',
+        poolId: 'ci',
+        labels: ['x'],
+        state: 'running',
+      },
+      resources: { cpuCount: 1, memoryBytes: 1, freeDiskBytes: 0, slots: 1 },
+    };
+    const client = createWorkerGatewayClient({
+      request: async () =>
+        jsonResponse({
+          nodes: [0, -1, 30_001, 30_000].map((remainingMs) => ({
+            nodeId: `n${remainingMs}`,
+            fleet: {
+              enabled: false,
+              revision: 'r1',
+              remainingMs,
+              report,
+            },
+          })),
+        }),
+    });
+    const { nodes } = await client.listNodes();
+    expect(nodes.slice(0, 3).map((node) => node.fleet)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(nodes[3].fleet).toMatchObject({
+      enabled: false,
+      revision: 'r1',
+      remainingMs: 30_000,
     });
   });
 });

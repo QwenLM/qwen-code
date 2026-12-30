@@ -7,8 +7,10 @@ import type {
 import {
   deriveSessionStacks,
   sortSessionStackSiblings,
+  stackDeliveryUrl,
   type SessionStackInfo,
 } from './session-stack';
+import { deriveStackLifecycle } from './session-stack-lifecycle';
 import { sessionStackEntryLabel } from './SessionTreeControls';
 
 const REPO = 'https://github.com/o/r';
@@ -41,6 +43,22 @@ function session(
 
 const chainOf = (stacks: Map<string, SessionStackInfo>, id: string) =>
   stacks.get(id)?.stackChain;
+
+describe('stackDeliveryUrl', () => {
+  it.each([
+    ['PULL/42', 'pull/42'],
+    ['Pull/42/CHECKS/?tab=ci#summary', 'pull/42'],
+    ['pull/42/files?diff=split#file', 'pull/42/files?diff=split#file'],
+    ['pull/42/commits', 'pull/42/commits'],
+    ['pull/42/checks/123', 'pull/42/checks/123'],
+    ['pull/43/checks', 'pull/43/checks'],
+  ])('opens %s as %s', (path, expected) => {
+    const repo = 'http://ghe.example.org:8080/Org/Repo';
+    expect(stackDeliveryUrl({ url: `${repo}/${path}`, number: 42 })).toBe(
+      `${repo}/${expected}`,
+    );
+  });
+});
 
 describe('exact PR dependencies', () => {
   const upstream = { ...pr(3), source: 'worktree' as const };
@@ -149,6 +167,23 @@ describe('exact PR dependencies', () => {
 });
 
 describe('deriveSessionStacks — PR branch evidence', () => {
+  it.each(['review', 'verify'] as const)(
+    'ignores %s bindings at either end of a PR edge',
+    (role) => {
+      const head = pr(1, { head: 'feature' });
+      const base = pr(2, { base: 'feature' });
+      for (const [up, down] of [
+        [{ ...head, role }, base],
+        [head, { ...base, role }],
+      ] as const) {
+        const target = session('b', { prs: [down] });
+        const sessions = [session('a', { prs: [up] }), target];
+        expect(deriveSessionStacks(sessions).size).toBe(0);
+        expect(deriveStackLifecycle(sessions, target)).toBeUndefined();
+      }
+    },
+  );
+
   it('stacks a PR whose base is another session PR head', () => {
     const stacks = deriveSessionStacks([
       session('a', { prs: [pr(101, { head: 'feat/a', base: 'main' })] }),
@@ -762,21 +797,27 @@ describe('deriveSessionStacks — evidence scope and determinism', () => {
 });
 
 describe('sessionStackEntryLabel', () => {
-  it('names the latest delivered PR, skipping ones the session only reviewed', () => {
+  it('names the latest delivered PR, skipping reviewed and verified bindings', () => {
     const member = session('a', {
       prs: [
         pr(101, { head: 'feat/a' }),
         { ...pr(999, { head: 'feat/other' }), source: 'review' },
+        { ...pr(998, { head: 'feat/verify' }), role: 'verify' },
+        { ...pr(997, { head: 'feat/review' }), role: 'review' },
       ],
     });
 
     expect(sessionStackEntryLabel(member, 'Untitled')).toBe('#101');
   });
 
-  it('falls back to the name when every binding is a reviewed PR', () => {
+  it('falls back to the name when every binding is a reviewed or verified PR', () => {
     const member = session('a', {
       displayName: 'Payment retry',
-      prs: [{ ...pr(999, { head: 'feat/other' }), source: 'review' }],
+      prs: [
+        { ...pr(999, { head: 'feat/other' }), source: 'review' },
+        { ...pr(998, { head: 'feat/verify' }), role: 'verify' },
+        { ...pr(997, { head: 'feat/review' }), role: 'review' },
+      ],
     });
 
     expect(sessionStackEntryLabel(member, 'Untitled')).toBe('Payment retry');

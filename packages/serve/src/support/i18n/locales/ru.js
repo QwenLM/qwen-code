@@ -842,6 +842,9 @@ export default {
     'В этом рабочем пространстве нет активных расширений. Используйте --all, чтобы показать все установленные версии.',
   'Removes unreferenced versioned extensions.':
     'Удаляет неиспользуемые версионированные расширения без ссылок.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'Проверяет мод в локальном расширении и показывает, что работает в Qwen Code.',
+  'The directory of the extension.': 'Каталог расширения.',
   'Show what would be pruned without modifying disk or store state.':
     'Показать, что будет удалено, без изменения диска и состояния хранилища.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
