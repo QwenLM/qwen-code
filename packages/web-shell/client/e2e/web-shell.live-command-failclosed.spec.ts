@@ -90,7 +90,7 @@ test('collapsed live command rows never render terminal output or a line count',
   expect(text).toContain('npm run build');
   expect(text).not.toContain('sleep 30');
   expect(text).toContain('Wait briefly');
-  expect(text).not.toContain('Waiting');
+  await expect(summary).toHaveAccessibleName(/Waiting.*Wait briefly/);
   await expect(
     summary.locator('[data-waiting] [class*="track"]'),
   ).toBeVisible();
@@ -103,6 +103,9 @@ test('collapsed live command rows never render terminal output or a line count',
   await expect(liveChevron).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(
+    summary.locator('[data-waiting] [class*="track"]'),
+  ).toBeVisible();
   await expect
     .poll(() =>
       page.evaluate(
@@ -115,7 +118,7 @@ test('collapsed live command rows never render terminal output or a line count',
   // collapsed assertions above are not passing on a fixture that never
   // delivered any output.
   await page.setViewportSize({ width: 1280, height: 800 });
-  await summary.click();
+  await summary.press('Enter');
   await expect(summary).toHaveAttribute('aria-expanded', 'true');
   // Expanding the group reveals the per-tool rows; the card body lives one
   // level deeper.

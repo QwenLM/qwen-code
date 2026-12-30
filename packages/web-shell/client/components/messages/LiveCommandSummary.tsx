@@ -143,13 +143,17 @@ export function LiveCommandSummary({
             data-has-command={showSecondaryRow || undefined}
           >
             <span className={styles.label}>
-              {seconds === undefined ? (
-                <span className="sr-only">
-                  {t('runningCommands.live.running')}
-                </span>
-              ) : (
-                !formattedDescription && t('runningCommands.live.waiting')
-              )}
+              <span
+                className={
+                  seconds === undefined || formattedDescription
+                    ? 'sr-only'
+                    : undefined
+                }
+              >
+                {seconds === undefined
+                  ? t('runningCommands.live.running')
+                  : t('runningCommands.live.waiting')}
+              </span>
               {formattedDescription && (
                 <bdi className={styles.description}>{formattedDescription}</bdi>
               )}

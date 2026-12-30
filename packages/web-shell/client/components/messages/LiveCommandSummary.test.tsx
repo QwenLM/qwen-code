@@ -107,7 +107,9 @@ it('shares a clock, keeps the reason at zero and removes rows only on status upd
   expect(button.querySelector('[data-waiting] bdi')?.textContent).toBe(
     'Allow sync',
   );
-  expect(button.textContent).not.toContain('Waiting');
+  expect(button.querySelector('[data-waiting] .sr-only')?.textContent).toBe(
+    'Waiting',
+  );
   expect(button.textContent).not.toContain('sleep 6');
   expect(button.textContent).not.toContain('secret');
   expect(button.textContent).toContain('0:02 left');
@@ -119,7 +121,8 @@ it('shares a clock, keeps the reason at zero and removes rows only on status upd
   expect(button.textContent).toContain('Allow sync');
   expect(button.textContent).toContain('0:00 left');
   const done = { ...wait, status: 'completed' as const };
-  expect(render(shell, done).textContent).not.toContain('Waiting');
+  expect(render(shell, done).querySelector('[data-waiting]')).toBeNull();
+  expect(button.textContent).not.toContain('Allow sync');
   expect(times()).toEqual(['12s']);
   expect(
     render({ ...shell, status: 'failed' }, done).querySelector('time'),
