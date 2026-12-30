@@ -5672,7 +5672,6 @@ export class Config {
     );
     // Only assign to instance properties after successful initialization
     this.contentGeneratorConfig = newContentGeneratorConfig;
-    this.classifierHealth = undefined;
     this.contentGeneratorConfigSources = sources;
     this.modelPreferenceDefaults = preferenceDefaults;
     // Auth flows call refreshAuth directly — no model-change notification
@@ -6136,7 +6135,6 @@ export class Config {
       logSessionEnd(this);
     }
     this.sessionId = nextSessionId;
-    this.classifierHealth = undefined;
     if (isSessionTransition) this.videoTaskManager?.resume();
     // Only the Config that claimed the process-global slot outside any daemon
     // `sessionIdContext` may rotate `process.env.QWEN_CODE_SESSION_ID`; daemon
@@ -7072,8 +7070,6 @@ export class Config {
    * Pass undefined or an empty string to clear the fast model override.
    */
   setFastModel(model: string | undefined): void {
-    if (this.fastModel !== (model || undefined))
-      this.classifierHealth = undefined;
     this.fastModel = model || undefined;
   }
 
