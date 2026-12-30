@@ -109,6 +109,52 @@ const save = () =>
   screen.getByRole<HTMLButtonElement>('button', { name: 'Save settings' });
 
 describe('InboxSchedulerSettings review fixes', () => {
+  it('keeps an optional session override across modes without expanding advanced settings', () => {
+    const { onSave } = setup({
+      view: {
+        ...view,
+        settings: {
+          ...view.settings,
+          modelServiceId: 'model1',
+          session: { ...view.settings.session, allowCreate: true },
+        },
+      },
+    });
+    const advanced = screen.getByText('Advanced model settings', {
+      selector: 'summary',
+    });
+    const details = advanced.closest('details');
+    expect(details?.open).toBe(false);
+    fireEvent.click(advanced);
+    click('New session model');
+    fireEvent.click(screen.getByRole('option', { name: 'model2' }));
+    expect(
+      screen.getByText(
+        'To create restricted sessions, use the default session model.',
+      ),
+    ).toBeTruthy();
+    fireEvent.click(advanced);
+    for (const name of [
+      'Require confirmation',
+      'Simulate only',
+      'Automatic within grants',
+      'Off',
+    ]) {
+      fireEvent.click(screen.getByRole('radio', { name }));
+      expect(details?.open).toBe(false);
+      expect(advanced.textContent?.includes('model2')).toBe(
+        name === 'Require confirmation' || name === 'Automatic within grants',
+      );
+    }
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: 'off',
+        executionModelServiceId: 'model2',
+      }),
+    );
+  });
+
   it('keeps the active section when a new revision remounts the editor', () => {
     const { onSave, update } = setup();
     select('Project access and instructions');
@@ -138,12 +184,13 @@ describe('InboxSchedulerSettings review fixes', () => {
       },
     });
     select('Policies');
-    change('Event kinds', 'pr_attention\n');
+    fireEvent.click(screen.getByLabelText('PR attention'));
+    fireEvent.click(screen.getByLabelText('PR attention'));
     expect(save().disabled).toBe(true);
     expect(screen.queryByText(/Unsaved changes/)).toBeNull();
-    change('PR signals', 'failingCi');
+    fireEvent.click(screen.getByLabelText('Failing CI'));
     expect(save().disabled).toBe(false);
-    change('PR signals', '');
+    fireEvent.click(screen.getByLabelText('Failing CI'));
     expect(save().disabled).toBe(true);
     expect(screen.queryByText(/Unsaved changes/)).toBeNull();
   });
@@ -184,7 +231,9 @@ describe('InboxSchedulerSettings review fixes', () => {
   it('keeps Refresh models enabled when dirty or prefilled', () => {
     const onRefreshModels = vi.fn();
     setup({ onRefreshModels });
-    change('Mode', 'assist');
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'Require confirmation' }),
+    );
     fireEvent.click(screen.getByText('Can’t find a model?'));
     const refresh = screen.getByRole<HTMLButtonElement>('button', {
       name: 'Refresh models',
@@ -214,6 +263,47 @@ describe('InboxSchedulerSettings review fixes', () => {
     expect(prefilledRefresh.disabled).toBe(false);
     fireEvent.click(prefilledRefresh);
     expect(onRefreshModels).toHaveBeenCalledTimes(2);
+  });
+
+  it('guides setup without refreshing, granting or saving automatically', () => {
+    const onRefreshModels = vi.fn();
+    const { onSave, onEdit } = setup({
+      onRefreshModels,
+      view: {
+        ...view,
+        modelServiceIds: [],
+        settings: { ...view.settings, workspaceIds: [] },
+      },
+    });
+    expect(onRefreshModels).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole('button', { name: 'Refresh models' }).closest('details'),
+    ).toBeNull();
+    click('Refresh models');
+    expect(onRefreshModels).toHaveBeenCalledOnce();
+    click('Choose projects');
+    expect(document.activeElement).toBe(
+      screen.getByRole('checkbox', { name: 'alpha', checked: false }),
+    );
+    expect(onEdit).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('only describes valid drafts and keeps the saved mode separate', () => {
+    setup();
+    fireEvent.click(screen.getByRole('radio', { name: 'Simulate only' }));
+    expect(screen.queryByText(/After saving/)).toBeNull();
+    click('Decision model');
+    fireEvent.click(screen.getByRole('option', { name: 'model1' }));
+    expect(screen.getByText(/After saving/).textContent).toContain(
+      'Suggest actions without running them.',
+    );
+    expect(screen.getAllByRole('definition')[0].textContent).toBe('Off');
+    select('Project access and instructions');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'alpha' }));
+    expect(screen.getByText(/After saving/).textContent).toContain(
+      'No events will be processed',
+    );
   });
 
   it('shows the empty-project hint on knowledge and policies tabs', () => {
@@ -265,6 +355,96 @@ describe('InboxSchedulerSettings review fixes', () => {
     );
   });
 
+  it('disambiguates projects across grants, knowledge and policies but saves IDs', () => {
+    const alpha = 'App · /one/app';
+    const beta = 'App · /two/app · Current project';
+    const { onSave } = setup({
+      currentCwd: '/two/app',
+      workspaces: [
+        {
+          id: 'alpha',
+          displayName: 'App',
+          cwd: '/one/app',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'beta',
+          displayName: 'App',
+          cwd: '/two/app',
+          primary: false,
+          trusted: true,
+        },
+      ],
+      view: {
+        ...view,
+        workspaceIds: ['alpha', 'beta', 'unknown-id'],
+        settings: { ...view.settings, policies: [policy] },
+      },
+    });
+    select('Project access and instructions');
+    expect(
+      screen.getByRole('checkbox', { name: alpha, checked: true }),
+    ).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'unknown-id' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', { name: beta }));
+    select('Knowledge');
+    click('Add knowledge');
+    change('Project', 'beta');
+    expect(
+      screen.getByRole('option', { name: beta, selected: true }),
+    ).toBeTruthy();
+    change('Source', 'path');
+    change('Project-relative path', 'docs/guide.md');
+    select('Policies');
+    fireEvent.click(screen.getByRole('checkbox', { name: beta }));
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceIds: ['alpha', 'beta'],
+        knowledge: [{ workspaceId: 'beta', path: 'docs/guide.md' }],
+        policies: [
+          expect.objectContaining({ workspaceIds: ['alpha', 'beta'] }),
+        ],
+      }),
+    );
+  });
+
+  it('filters grants by trusted location or ID without changing the draft', () => {
+    const { onEdit } = setup({
+      workspaces: [
+        {
+          id: 'alpha',
+          cwd: '/one/app',
+          displayName: 'My App',
+          trusted: true,
+          primary: true,
+        },
+        { id: 'beta', cwd: '/private/hidden', trusted: false, primary: false },
+      ],
+    });
+    select('Project access and instructions');
+    for (const query of ['MY APP', '/one', 'alpha']) {
+      change('Search projects', query);
+      expect(
+        screen.getByRole('checkbox', { name: 'My App', checked: true }),
+      ).toBeTruthy();
+      expect(screen.queryByRole('checkbox', { name: 'beta' })).toBeNull();
+    }
+    change('Search projects', 'private');
+    expect(screen.getByText('No matching projects')).toBeTruthy();
+    const search = screen.getByRole<HTMLInputElement>('searchbox');
+    fireEvent.keyDown(search, { key: 'Escape', isComposing: true });
+    expect(search.value).toBe('private');
+    expect(fireEvent.keyDown(search, { key: 'Escape' })).toBe(false);
+    expect(search.value).toBe('');
+    expect(screen.getByRole('checkbox', { name: 'beta' })).toBeTruthy();
+    expect(fireEvent.keyDown(search, { key: 'Escape' })).toBe(true);
+    expect(screen.getByText('Selected: 1')).toBeTruthy();
+    expect(onEdit).not.toHaveBeenCalled();
+    expect(save().disabled).toBe(true);
+  });
+
   it('wires knowledge workspace and path errors to their controls', () => {
     setup({
       view: {
@@ -276,7 +456,11 @@ describe('InboxSchedulerSettings review fixes', () => {
     click('Add knowledge');
     change('Project', 'beta');
     select('Project access and instructions');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
     fireEvent.click(screen.getAllByLabelText('beta')[0]!);
+    expect(confirm).toHaveBeenCalledWith(
+      expect.stringContaining('Knowledge: 1'),
+    );
     select('Knowledge');
     const project = screen.getByLabelText('Project');
     expect(project.getAttribute('aria-invalid')).toBe('true');
@@ -314,18 +498,29 @@ describe('InboxSchedulerSettings review fixes', () => {
     expect(screen.getByRole('tab', { selected: true }).textContent).toBe(
       'Policies',
     );
-    expect(document.activeElement).toBe(screen.getByLabelText('Policy ID'));
-    change('Policy ID', 'p');
+    expect(document.activeElement).toBe(screen.getByLabelText('Policy name'));
     change('Policy name', 'PR');
     const policyGroup = within(screen.getByRole('group', { name: 'Policy 1' }));
     fireEvent.click(policyGroup.getByLabelText('alpha'));
-    change('Event kinds', 'pr_attention');
+    const conditions = policyGroup.getByText('Rule conditions and ID', {
+      selector: 'summary',
+    });
+    const details = conditions.closest('details');
+    expect(details?.open).toBe(true);
+    expect(conditions.textContent).toContain('Fields to fix (2)');
+    if (details) details.open = false;
+    click(/Go to first error/);
+    expect(details?.open).toBe(true);
+    expect(document.activeElement).toBe(screen.getByLabelText('Policy ID'));
+    change('Policy ID', 'p');
+    click(/Go to first error/);
+    expect(document.activeElement).toBe(
+      policyGroup.getByRole('group', { name: 'Event kinds' }),
+    );
+    fireEvent.click(policyGroup.getByLabelText('PR attention'));
     for (const [name, value] of [
       ['Policy ID', 'bad\u0007'],
       ['Policy name', 'bad\u0007'],
-      ['Event kinds', 'turn_error'],
-      ['PR signals', 'review'],
-      ['Allowed playbooks', 'nope'],
     ] as const) {
       change(name, value);
       const field = screen.getByLabelText(name);
@@ -335,6 +530,164 @@ describe('InboxSchedulerSettings review fixes', () => {
           field.getAttribute('aria-describedby')!.split(' ')[0]!,
         )?.textContent,
       ).toBe('Invalid value');
+    }
+  });
+
+  it('keeps unknown policy IDs visible and invalid until explicitly removed', () => {
+    const { onSave } = setup({
+      view: {
+        ...view,
+        settings: {
+          ...view.settings,
+          policies: [
+            {
+              ...policy,
+              eventKinds: ['pr_attention', 'turn_error'],
+              prSignals: ['review'],
+              allowedPlaybooks: ['nope'],
+            },
+          ],
+        },
+      },
+    });
+    select('Policies');
+    expect(
+      screen
+        .getByText('Rule conditions and ID', { selector: 'summary' })
+        .closest('details')?.open,
+    ).toBe(true);
+    fireEvent.click(screen.getByLabelText('Maintain PR'));
+    for (const [name, id] of [
+      ['Event kinds', 'turn_error'],
+      ['PR signals', 'review'],
+      ['Allowed playbooks', 'nope'],
+    ] as const) {
+      const group = screen.getByRole('group', { name });
+      expect(group.getAttribute('aria-invalid')).toBe('true');
+      expect(
+        document.getElementById(group.getAttribute('aria-describedby')!)
+          ?.textContent,
+      ).toBe('Invalid value');
+      expect(save().disabled).toBe(true);
+      fireEvent.click(
+        within(group).getByRole('checkbox', {
+          name: `${id} — Unavailable`,
+          checked: true,
+        }),
+      );
+    }
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        policies: [
+          expect.objectContaining({
+            eventKinds: ['pr_attention'],
+            allowedActions: [],
+            allowedPlaybooks: ['maintain_pr'],
+          }),
+        ],
+      }),
+    );
+  });
+
+  it('adds safe rule templates with folded conditions, project focus and live summaries', () => {
+    const { onSave } = setup({
+      workspaces: [
+        {
+          id: 'alpha',
+          cwd: '/work/qwen-code',
+          displayName: 'qwen-code',
+          trusted: true,
+          primary: true,
+        },
+      ],
+    });
+    select('Policies');
+    click('Investigate failing PR CI');
+    const first = within(screen.getByRole('group', { name: 'Policy 1' }));
+    const projectBox = first.getByRole('checkbox', {
+      name: 'qwen-code',
+      checked: false,
+    });
+    expect(document.activeElement).toBe(projectBox);
+    expect(
+      first
+        .getByText('Rule conditions and ID', { selector: 'summary' })
+        .closest('details')?.open,
+    ).toBe(false);
+    expect(
+      first.getByText(
+        'Disabled · No projects selected · PR attention (Failing CI) · Simulate only · Dispatch playbook (Investigate PR CI)',
+      ),
+    ).toBeTruthy();
+    expect(save().disabled).toBe(true);
+    fireEvent.click(projectBox);
+    expect(
+      first.getByText(
+        'Disabled · qwen-code · PR attention (Failing CI) · Simulate only · Dispatch playbook (Investigate PR CI)',
+      ),
+    ).toBeTruthy();
+    expect(save().disabled).toBe(false);
+    click('Investigate failing PR CI');
+    const second = within(screen.getByRole('group', { name: 'Policy 2' }));
+    fireEvent.click(second.getByRole('checkbox', { name: 'qwen-code' }));
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        policies: [
+          expect.objectContaining({
+            id: 'investigate-pr-ci',
+            name: 'Investigate failing PR CI',
+            enabled: false,
+            mode: 'observe',
+            workspaceIds: ['alpha'],
+            eventKinds: ['pr_attention'],
+            prSignals: ['failingCi'],
+            allowedActions: ['dispatch_playbook'],
+            allowedPlaybooks: ['investigate_pr_ci'],
+          }),
+          expect.objectContaining({
+            id: 'investigate-pr-ci-2',
+            enabled: false,
+            mode: 'observe',
+            workspaceIds: ['alpha'],
+          }),
+        ],
+      }),
+    );
+  });
+
+  it('folds conditions for valid saved rules and disables templates without project access', () => {
+    setup({
+      view: {
+        ...view,
+        settings: { ...view.settings, policies: [policy] },
+      },
+    });
+    select('Policies');
+    expect(
+      screen
+        .getByText('Rule conditions and ID', { selector: 'summary' })
+        .closest('details')?.open,
+    ).toBe(false);
+    cleanup();
+    setup({
+      view: {
+        ...view,
+        workspaceIds: [],
+        settings: { ...view.settings, workspaceIds: [] },
+      },
+    });
+    select('Policies');
+    for (const name of [
+      'Investigate failing PR CI',
+      'Address PR review feedback',
+      'Resolve PR merge conflicts',
+      'Maintain open PRs',
+    ]) {
+      expect(
+        screen.getByRole<HTMLButtonElement>('button', { name }).disabled,
+      ).toBe(true);
     }
   });
 
@@ -384,7 +737,9 @@ describe('InboxSchedulerSettings review fixes', () => {
     const clean = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(clean);
     expect(clean.defaultPrevented).toBe(false);
-    change('Mode', 'assist');
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'Require confirmation' }),
+    );
     const dirty = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(dirty);
     expect(dirty.defaultPrevented).toBe(true);
@@ -429,7 +784,9 @@ describe('InboxSchedulerSettings review fixes', () => {
       .mockReturnValueOnce(false)
       .mockReturnValueOnce(true);
     setup({ onDiscard });
-    change('Mode', 'assist');
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'Require confirmation' }),
+    );
     click('Discard changes');
     expect(screen.queryByText(/Unsaved changes/)).toBeTruthy();
     expect(onDiscard).not.toHaveBeenCalled();

@@ -94,11 +94,11 @@ test('rejects a runner list without total_count', async (t) => {
 });
 
 test('only a complete instance label identifies diagnostics after slot state is lost', async (t) => {
-  for (const [instance, expected] of [
-    [name, name],
-    [`ecs-${name}`, `ecs-${name}`],
-    [name.slice(0, -1), 'qwen-trial-1-orphan'],
-    [`${name}a`, 'qwen-trial-1-orphan'],
+  for (const [instance, expected, blocked] of [
+    [name, name, false],
+    [`ecs-${name}`, `ecs-${name}`, false],
+    [name.slice(0, -1), 'qwen-trial-1-orphan', true],
+    [`${name}a`, 'qwen-trial-1-orphan', true],
   ]) {
     const f = await fixture(t);
     const id = f.addOrphanContainer({
@@ -106,7 +106,15 @@ test('only a complete instance label identifies diagnostics after slot state is 
       'qwen.slot': '1',
       'qwen.instance': instance,
     });
-    await createManager(f.config, f).cleanup(1);
+    const cleanup = createManager(f.config, f).cleanup(1);
+    if (blocked) {
+      await assert.rejects(
+        cleanup,
+        /Orphaned resources carry no unambiguous slot identity/,
+      );
+    } else {
+      await cleanup;
+    }
     const file = join(f.config.logDir, `${expected}-${id.slice(0, 12)}.log`);
     assert.equal(await readFile(file, 'utf8'), 'runner log');
   }

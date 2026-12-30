@@ -21,16 +21,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Verifies V18 TEXT narrowing: V17->V18 upgrades, 65,535/65,536 byte preflight boundaries,
- * payload-safe abort messages, V17 older-binary refusal, and ciphertext expansion bounds.
+ * Verifies V18/V19 TEXT narrowing and V20 MEDIUMTEXT narrowing: upgrades across V17->V20, V18->V20,
+ * and V19->V20, generated-column and CHECK-constraint preservation, 65,535/65,536 and
+ * 16,777,215/16,777,216 byte preflight boundaries, payload-safe abort messages, older-binary
+ * refusal, and ciphertext expansion bounds.
  */
 class ManagedSchemaTextNarrowingTest {
     private static final String CANARY = "SECRET_PAYLOAD_CANARY_DO_NOT_LOG";
 
     @Test
-    void upgradesV17ToV18PreservingUtf8EscapedAndNullRemovalPayloads() {
+    void upgradesV17ToV20PreservingUtf8EscapedAndNullRemovalPayloads() {
         DataSource source = h2Source();
-        migrateToV17(source);
+        migrateTo(source, "17");
         var jdbc = new ManagedSchemaJdbcTemplate(source);
         String rulesJson = "{\"allow\":[\"Bash(echo \\\"中文😀\\\")\"],\"ask\":[],\"deny\":[]}";
         String sessionEnv = "{\"PROJECT_ID\":\"alpha\\\\\\\"日本語😀\"}";
@@ -40,7 +42,7 @@ class ManagedSchemaTextNarrowingTest {
         var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(18);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(20);
         assertThat(jdbc.queryForMap(
                 "SELECT permission_rules_json, shell_environment_json FROM ma_session WHERE session_id = 's-utf8'"))
                 .containsEntry("permission_rules_json", rulesJson)
@@ -55,7 +57,7 @@ class ManagedSchemaTextNarrowingTest {
     void allowsExact65535Utf8ByteBoundaryAndAbortsOn65536ByteRowWithoutLoggingPayload() {
         // 1. Exactly 65,535 UTF-8 bytes (16,383 4-byte emoji + 3 ASCII bytes) must pass preflight and upgrade.
         DataSource boundaryOk = h2Source();
-        migrateToV17(boundaryOk);
+        migrateTo(boundaryOk, "17");
         var okJdbc = new ManagedSchemaJdbcTemplate(boundaryOk);
         String exact65535 = "😀".repeat(16_383) + "abc";
         assertThat(exact65535.getBytes(StandardCharsets.UTF_8).length).isEqualTo(65_535);
@@ -64,7 +66,7 @@ class ManagedSchemaTextNarrowingTest {
         var okFlyway = Flyway.configure().dataSource(boundaryOk).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(boundaryOk).migrate(okFlyway);
 
-        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(18);
+        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(20);
         assertThat(okJdbc.queryForObject(
                 "SELECT shell_environment_json FROM ma_turn WHERE turn_id = 't-ok'", String.class))
                 .isEqualTo(exact65535);
@@ -72,7 +74,7 @@ class ManagedSchemaTextNarrowingTest {
         // 2. Exactly 65,536 UTF-8 bytes (multi-byte UTF-8 + canary string) must abort BEFORE V18 runs,
         // without truncating data or leaking the payload.
         DataSource boundaryOver = h2Source();
-        migrateToV17(boundaryOver);
+        migrateTo(boundaryOver, "17");
         var overJdbc = new ManagedSchemaJdbcTemplate(boundaryOver);
         String exact65536 = CANARY + "😀".repeat(16_376); // 32 + 16376*4 = 65536 UTF-8 bytes
         assertThat(exact65536.getBytes(StandardCharsets.UTF_8).length).isEqualTo(65_536);
@@ -93,7 +95,7 @@ class ManagedSchemaTextNarrowingTest {
         // Catalog stays cleanly at V17 with zero failed Flyway rows and untouched data.
         assertThat(overJdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("18");
+                String.class)).doesNotContain("18", "19", "20");
         assertThat(overJdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
                 .isZero();
@@ -105,7 +107,7 @@ class ManagedSchemaTextNarrowingTest {
     @Test
     void abortsMultiTableNarrowingBeforeAnyDdlAndReportsAllViolatingColumns() {
         DataSource source = h2Source();
-        migrateToV17(source);
+        migrateTo(source, "17");
         var jdbc = new ManagedSchemaJdbcTemplate(source);
         // Drop CHECK constraints as an operator deployment might have (#21306) and seed oversized rows in both tables.
         jdbc.execute("ALTER TABLE ma_session DROP CONSTRAINT ck_ma_session_permission_rules");
@@ -127,43 +129,207 @@ class ManagedSchemaTextNarrowingTest {
 
         assertThat(jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("18");
+                String.class)).doesNotContain("18", "19", "20");
     }
 
     @Test
-    void v17OlderDistributionRefusesV18CatalogOnFlywayAndBrokerPaths(@TempDir Path tempDir) throws Exception {
+    void upgradesV18ToV20PreservingGeneratedColumnsCheckConstraintsAndBoundedPayloads() {
         DataSource source = h2Source();
-        var v18Flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
-        new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(v18Flyway);
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(18);
+        migrateTo(source, "18");
+        var jdbc = new ManagedSchemaJdbcTemplate(source);
+        String exact65535 = "😀".repeat(16_383) + "abc";
+        seedBatch2Rows(jdbc, "s-b2", "installActivation", exact65535, "cred-cipher-v18", "{\"k\":\"v\"}",
+                "{\"ok\":true}");
 
-        List<ManagedSchema.MigrationScript> v17Chain = ManagedSchema.migrations().stream()
-                .filter(script -> ManagedSchema.compareVersionStrings(script.normalizedVersion(), "17") <= 0)
-                .toList();
-        Path v17Dir = Files.createDirectories(tempDir.resolve("v17-migrations"));
-        for (ManagedSchema.MigrationScript script : v17Chain) {
-            Files.writeString(v17Dir.resolve(script.fileName()), script.sql(), StandardCharsets.UTF_8);
+        var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
+        new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
+
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(20);
+        assertThat(jdbc.queryForObject(
+                "SELECT operation FROM ma_session_journal_tx WHERE transaction_id = 'tx-b2'", String.class))
+                .isEqualTo("installActivation");
+        assertThat(jdbc.queryForObject(
+                "SELECT is_activation_record FROM ma_session_journal_tx WHERE transaction_id = 'tx-b2'",
+                Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForMap(
+                "SELECT provision_seed_ciphertext, runtime_credential_ciphertext"
+                        + " FROM ma_runtime_binding WHERE binding_id = 'b-b2'"))
+                .containsEntry("provision_seed_ciphertext", exact65535)
+                .containsEntry("runtime_credential_ciphertext", "cred-cipher-v18");
+        assertThat(jdbc.queryForObject(
+                "SELECT is_provision_seeded FROM ma_runtime_binding WHERE binding_id = 'b-b2'",
+                Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT model_config_ciphertext FROM ma_session WHERE session_id = 's-b2'", String.class))
+                .isEqualTo("model-cipher-v18");
+
+        // Post-upgrade inserts continue computing generated columns accurately.
+        seedJournalTx(jdbc, "s-b2", 2L, "tx-b2-other", "appendEvents");
+        assertThat(jdbc.queryForObject(
+                "SELECT is_activation_record FROM ma_session_journal_tx WHERE transaction_id = 'tx-b2-other'",
+                Integer.class)).isZero();
+        seedRuntimeBinding(jdbc, "b-b2-null", 2L, null, null);
+        assertThat(jdbc.queryForObject(
+                "SELECT is_provision_seeded FROM ma_runtime_binding WHERE binding_id = 'b-b2-null'",
+                Integer.class)).isZero();
+    }
+
+    @Test
+    void v18ToV19AbortsOn65536ByteBatch2RowsBeforeAnyDdlWithoutLoggingPayload() {
+        DataSource source = h2Source();
+        migrateTo(source, "18");
+        var jdbc = new ManagedSchemaJdbcTemplate(source);
+        String overEncrypted = CANARY + "😀".repeat(16_376); // 65,536 UTF-8 bytes
+        String overDelivery = CANARY + "z".repeat(65_560 - CANARY.length());
+        seedBatch2Rows(jdbc, "s-over-b2", "installActivation", "seed-ok", "cred-ok", overEncrypted, overDelivery);
+
+        var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
+        assertThatThrownBy(() -> new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Managed schema narrowing preflight failed")
+                .rootCause()
+                .hasMessageContaining("ma_extension_settings.encrypted_values")
+                .hasMessageContaining("max_bytes=65536")
+                .hasMessageContaining("ma_delivery.payload_json")
+                .hasMessageContaining("max_bytes=65560")
+                .hasMessageContaining("oversized_rows=1")
+                .hasMessageNotContaining(CANARY);
+
+        assertThat(jdbc.queryForList(
+                "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
+                String.class)).doesNotContain("19", "20");
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
+                .isZero();
+        assertThat(jdbc.queryForObject(
+                "SELECT payload_json FROM ma_delivery WHERE delivery_id = 'del-b2'", String.class))
+                .isEqualTo(overDelivery);
+    }
+
+    @Test
+    void upgradesV19ToV20Preserving65536ByteInlinePayloadsAndCheckConstraints() {
+        DataSource source = h2Source();
+        migrateTo(source, "19");
+        var jdbc = new ManagedSchemaJdbcTemplate(source);
+        String exact65536Ascii = "p".repeat(65_536);
+        String exact65536Emoji = "😀".repeat(16_384);
+        assertThat(exact65536Emoji.getBytes(StandardCharsets.UTF_8).length).isEqualTo(65_536);
+        String large100k = "a".repeat(100_000);
+        seedBatch3Rows(jdbc, exact65536Ascii, exact65536Emoji, large100k);
+
+        var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
+        new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
+
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(20);
+        assertThat(jdbc.queryForObject(
+                "SELECT external_package_child_proof_json FROM ma_session WHERE session_id = 's-child-b3'",
+                String.class)).isEqualTo(exact65536Ascii);
+        assertThat(jdbc.queryForMap(
+                "SELECT parts_json, attributes_json FROM ma_message WHERE item_id = 'item-b3'"))
+                .containsEntry("parts_json", exact65536Ascii)
+                .containsEntry("attributes_json", large100k);
+        assertThat(jdbc.queryForObject(
+                "SELECT text FROM ma_public_event WHERE event_id = 'evt-b3'", String.class))
+                .isEqualTo(exact65536Emoji);
+        assertThat(jdbc.queryForObject(
+                "SELECT answer_text FROM ma_side_query WHERE query_id = 'sq-b3'", String.class))
+                .isEqualTo(large100k);
+        assertThat(jdbc.queryForObject(
+                "SELECT payload_json FROM ma_operation_work WHERE work_kind = 'SESSION'", String.class))
+                .isEqualTo(large100k);
+    }
+
+    @Test
+    void v19ToV20Allows16777215ByteBoundaryAndAborts16777216ByteRowWithoutLoggingPayload() {
+        // 1. Exactly 16,777,215 UTF-8 bytes (4,194,303 4-byte emoji + 3 ASCII bytes) passes MEDIUMTEXT preflight.
+        DataSource boundaryOk = h2Source();
+        migrateTo(boundaryOk, "19");
+        var okJdbc = new ManagedSchemaJdbcTemplate(boundaryOk);
+        seedOperationWorkSql(okJdbc, "CONCAT(REPEAT('😀', 4194303), 'abc')");
+        assertThat(okJdbc.queryForObject(
+                "SELECT OCTET_LENGTH(payload_json) FROM ma_operation_work WHERE work_kind = 'SESSION'",
+                Long.class)).isEqualTo(16_777_215L);
+
+        var okFlyway = Flyway.configure().dataSource(boundaryOk).locations(ManagedSchema.FLYWAY_LOCATION).load();
+        new ManagedSchemaConfiguration().freshManagedSchema(boundaryOk).migrate(okFlyway);
+
+        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(20);
+        assertThat(okJdbc.queryForObject(
+                "SELECT OCTET_LENGTH(payload_json) FROM ma_operation_work WHERE work_kind = 'SESSION'",
+                Long.class)).isEqualTo(16_777_215L);
+
+        // 2. Exactly 16,777,216 UTF-8 bytes (32-byte CANARY + 4,194,296 4-byte emoji) aborts BEFORE V20 runs.
+        DataSource boundaryOver = h2Source();
+        migrateTo(boundaryOver, "19");
+        var overJdbc = new ManagedSchemaJdbcTemplate(boundaryOver);
+        seedOperationWorkSql(overJdbc, "CONCAT(?, REPEAT('😀', 4194296))", CANARY);
+        assertThat(overJdbc.queryForObject(
+                "SELECT OCTET_LENGTH(payload_json) FROM ma_operation_work WHERE work_kind = 'SESSION'",
+                Long.class)).isEqualTo(16_777_216L);
+
+        var overFlyway = Flyway.configure().dataSource(boundaryOver).locations(ManagedSchema.FLYWAY_LOCATION).load();
+        assertThatThrownBy(() -> new ManagedSchemaConfiguration().freshManagedSchema(boundaryOver).migrate(overFlyway))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Managed schema narrowing preflight failed")
+                .rootCause()
+                .hasMessageContaining("ma_operation_work.payload_json")
+                .hasMessageContaining("LONGTEXT->MEDIUMTEXT")
+                .hasMessageContaining("limit=16777215")
+                .hasMessageContaining("max_bytes=16777216")
+                .hasMessageContaining("oversized_rows=1")
+                .hasMessageNotContaining(CANARY);
+
+        assertThat(overJdbc.queryForList(
+                "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
+                String.class)).doesNotContain("20");
+        assertThat(overJdbc.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
+                .isZero();
+        assertThat(overJdbc.queryForObject(
+                "SELECT OCTET_LENGTH(payload_json) FROM ma_operation_work WHERE work_kind = 'SESSION'",
+                Long.class)).isEqualTo(16_777_216L);
+    }
+
+    @Test
+    void olderV17V18AndV19DistributionsRefuseV20CatalogOnFlywayAndBrokerPaths(@TempDir Path tempDir)
+            throws Exception {
+        DataSource source = h2Source();
+        var v20Flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
+        new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(v20Flyway);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(20);
+
+        for (String[] pair : new String[][] {{"17", "18"}, {"18", "19"}, {"19", "20"}}) {
+            String olderVersion = pair[0];
+            String firstUnsupported = pair[1];
+            List<ManagedSchema.MigrationScript> olderChain = scriptsUpTo(olderVersion);
+            Path olderDir = Files.createDirectories(tempDir.resolve("v" + olderVersion + "-migrations"));
+            for (ManagedSchema.MigrationScript script : olderChain) {
+                Files.writeString(olderDir.resolve(script.fileName()), script.sql(), StandardCharsets.UTF_8);
+            }
+            var olderFlyway = Flyway.configure()
+                    .dataSource(source)
+                    .locations("filesystem:" + olderDir.toAbsolutePath())
+                    .load();
+
+            assertThatThrownBy(() -> new ManagedSchemaConfiguration()
+                    .freshManagedSchema(source, olderChain)
+                    .migrate(olderFlyway))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining(
+                            "Database schema version " + firstUnsupported + " is newer than or unsupported");
+            assertThatThrownBy(() -> ManagedSchema.initialize(
+                    source, olderChain, ManagedSchema.canonicalTargetTables(olderChain)))
+                    .isInstanceOf(IllegalStateException.class)
+                    .rootCause()
+                    .hasMessageContaining(
+                            "Database schema version " + firstUnsupported + " is newer than or unsupported");
+            assertThatThrownBy(() -> ManagedSchema.validate(
+                    source, olderChain, ManagedSchema.canonicalTargetTables(olderChain)))
+                    .isInstanceOf(IllegalStateException.class)
+                    .rootCause()
+                    .hasMessageContaining(
+                            "Database schema version " + firstUnsupported + " is newer than or unsupported");
         }
-        var v17Flyway = Flyway.configure()
-                .dataSource(source)
-                .locations("filesystem:" + v17Dir.toAbsolutePath())
-                .load();
-
-        assertThatThrownBy(() -> new ManagedSchemaConfiguration()
-                .freshManagedSchema(source, v17Chain)
-                .migrate(v17Flyway))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Database schema version 18 is newer than or unsupported");
-        assertThatThrownBy(() -> ManagedSchema.initialize(
-                source, v17Chain, ManagedSchema.canonicalTargetTables(v17Chain)))
-                .isInstanceOf(IllegalStateException.class)
-                .rootCause()
-                .hasMessageContaining("Database schema version 18 is newer than or unsupported");
-        assertThatThrownBy(() -> ManagedSchema.validate(
-                source, v17Chain, ManagedSchema.canonicalTargetTables(v17Chain)))
-                .isInstanceOf(IllegalStateException.class)
-                .rootCause()
-                .hasMessageContaining("Database schema version 18 is newer than or unsupported");
     }
 
     @Test
@@ -183,16 +349,150 @@ class ManagedSchemaTextNarrowingTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
-    private static void migrateToV17(DataSource source) {
-        List<ManagedSchema.MigrationScript> v17Chain = ManagedSchema.migrations().stream()
-                .filter(script -> ManagedSchema.compareVersionStrings(script.normalizedVersion(), "17") <= 0)
-                .toList();
+    private static void migrateTo(DataSource source, String version) {
+        List<ManagedSchema.MigrationScript> chain = scriptsUpTo(version);
         var flyway = Flyway.configure()
                 .dataSource(source)
                 .locations(ManagedSchema.FLYWAY_LOCATION)
-                .target("17")
+                .target(version)
                 .load();
-        new ManagedSchemaConfiguration().freshManagedSchema(source, v17Chain).migrate(flyway);
+        new ManagedSchemaConfiguration().freshManagedSchema(source, chain).migrate(flyway);
+    }
+
+    private static List<ManagedSchema.MigrationScript> scriptsUpTo(String version) {
+        return ManagedSchema.migrations().stream()
+                .filter(script -> ManagedSchema.compareVersionStrings(script.normalizedVersion(), version) <= 0)
+                .toList();
+    }
+
+    private static void seedBatch2Rows(
+            ManagedSchemaJdbcTemplate jdbc,
+            String sessionId,
+            String journalOperation,
+            String provisionSeed,
+            String runtimeCredential,
+            String encryptedSettings,
+            String deliveryPayload) {
+        jdbc.update(
+                "INSERT INTO ma_session (tenant_id, session_id, agent_id, model_config_digest,"
+                        + " model_config_key_id, model_config_ciphertext, gmt_create, gmt_modified)"
+                        + " VALUES ('tenant', ?, 'qwen-code', ?, 'k1', 'model-cipher-v18', 1, 1)",
+                sessionId,
+                "sha256:" + "a".repeat(64));
+        seedJournalTx(jdbc, sessionId, 1L, "tx-b2", journalOperation);
+        seedRuntimeBinding(jdbc, "b-b2", 1L, provisionSeed, runtimeCredential);
+        jdbc.update(
+                "INSERT INTO ma_extension_settings (tenant_id, workspace_id, extension_id,"
+                        + " settings_revision, encryption_key_id, encrypted_values, configured_keys_json, gmt_create)"
+                        + " VALUES ('tenant', 'ws-1', 'ext-1', 1, ?, ?, '[\"API_KEY\"]', 1)",
+                "k1".getBytes(StandardCharsets.UTF_8),
+                encryptedSettings);
+        jdbc.update(
+                "INSERT INTO ma_delivery (delivery_kind, tenant_id, delivery_id, source_scope_id,"
+                        + " provider_receipt_json, payload_json, transport_state, reception_state,"
+                        + " consumption_state, gmt_create, gmt_modified)"
+                        + " VALUES ('CHANNEL', 'tenant', 'del-b2', 'scope-1', '\"rcpt-1\"', ?,"
+                        + " 'PENDING', 'PENDING', 'PENDING', 1, 1)",
+                deliveryPayload);
+    }
+
+    private static void seedJournalTx(
+            ManagedSchemaJdbcTemplate jdbc, String sessionId, long revision, String txId, String operation) {
+        jdbc.update(
+                "INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id, journal_revision,"
+                        + " command_ref, transaction_id, operation, command_id, content_digest,"
+                        + " first_sequence, last_sequence, event_count, commit_digest, writer_generation,"
+                        + " writer_id, writer_token_hash, activation_epoch, record_encoding, byte_length,"
+                        + " record_digest, gmt_create)"
+                        + " VALUES ('tenant', 'ws-1', ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, ?, 1, 'writer-1', ?, 1,"
+                        + " 'json', 10, ?, 1)",
+                sessionId,
+                revision,
+                ("ref-" + txId).getBytes(StandardCharsets.UTF_8),
+                txId,
+                operation,
+                "cmd-" + txId,
+                "a".repeat(64),
+                "b".repeat(64),
+                "c".repeat(64),
+                "d".repeat(64));
+    }
+
+    private static void seedRuntimeBinding(
+            ManagedSchemaJdbcTemplate jdbc,
+            String bindingId,
+            long generation,
+            String provisionSeed,
+            String runtimeCredential) {
+        jdbc.update(
+                "INSERT INTO ma_runtime_binding (binding_id, request_id, scope_id, tenant_id, workspace_id,"
+                        + " workspace_generation, canonical_cwd, capability_digest, isolation_class,"
+                        + " provisioner_kind, runtime_generation, binding_state, provision_seed_ciphertext,"
+                        + " runtime_credential_ciphertext, attestation_generation, is_drain_requested,"
+                        + " operation_generation, observation_generation, record_version, last_active_at)"
+                        + " VALUES (?, ?, ?, 'tenant', 'ws-1', ?, '/tmp/ws', ?, 'SESSION', 'local-process',"
+                        + " ?, 'PROVISIONING', ?, ?, 1, 0, 1, 0, 1, 1)",
+                bindingId,
+                ("req-" + bindingId).getBytes(StandardCharsets.UTF_8),
+                "scope-1".getBytes(StandardCharsets.UTF_8),
+                "gen-1".getBytes(StandardCharsets.UTF_8),
+                "cap-1".getBytes(StandardCharsets.UTF_8),
+                generation,
+                provisionSeed,
+                runtimeCredential);
+    }
+
+    private static void seedBatch3Rows(
+            ManagedSchemaJdbcTemplate jdbc,
+            String exact65536Ascii,
+            String exact65536Emoji,
+            String large100k) {
+        jdbc.update(
+                "INSERT INTO ma_session (tenant_id, session_id, agent_id, parent_session_id, child_depth,"
+                        + " external_package_child_proof_json, gmt_create, gmt_modified)"
+                        + " VALUES ('tenant', 's-child-b3', 'qwen-code', 's-parent', 1, ?, 1, 1)",
+                exact65536Ascii);
+        jdbc.update(
+                "INSERT INTO ma_message (tenant_id, session_id, item_id, turn_id, item_type, item_status,"
+                        + " attributes_json, first_sequence, last_sequence, gmt_create, gmt_modified, parts_json)"
+                        + " VALUES ('tenant', 's-child-b3', 'item-b3', 't-b3', 'message', 'completed',"
+                        + " ?, 1, 1, 1, 1, ?)",
+                large100k,
+                exact65536Ascii);
+        jdbc.update(
+                "INSERT INTO ma_public_event (tenant_id, session_id, sequence_id, event_id, event_type,"
+                        + " stream_kind, stream_id, text, gmt_create)"
+                        + " VALUES ('tenant', 's-child-b3', 1, 'evt-b3', 'task.output', 'TASK', 'stream-1', ?, 1)",
+                exact65536Emoji);
+        jdbc.update(
+                "INSERT INTO ma_side_query (query_id, tenant_id, session_id, actor_id, actor_scope_ref,"
+                        + " kind, trigger_kind, state, source_json, private_history_json, model_config_digest,"
+                        + " processing_version, answer_text, read_deadline_at, deadline_at, gmt_create, gmt_modified)"
+                        + " VALUES ('sq-b3', 'tenant', 's-child-b3', 'actor-1', ?, 'btw', 'manual', 'completed',"
+                        + " '{}', '[]', ?, 'v1', ?, 10, 20, 1, 1)",
+                "scope-b3".getBytes(StandardCharsets.UTF_8),
+                "sha256:" + "a".repeat(64),
+                large100k);
+        jdbc.update(
+                "INSERT INTO ma_operation_work (operation_ref, work_kind, target_id, tenant_id, state,"
+                        + " payload_json, gmt_create, gmt_modified)"
+                        + " VALUES (?, 'SESSION', ?, 'tenant', 'PENDING', ?, 1, 1)",
+                "op-b3".getBytes(StandardCharsets.UTF_8),
+                "target-b3".getBytes(StandardCharsets.UTF_8),
+                large100k);
+    }
+
+    private static void seedOperationWorkSql(
+            ManagedSchemaJdbcTemplate jdbc, String payloadExpression, Object... args) {
+        Object[] params = new Object[args.length + 2];
+        params[0] = "op-bound".getBytes(StandardCharsets.UTF_8);
+        params[1] = "target-bound".getBytes(StandardCharsets.UTF_8);
+        System.arraycopy(args, 0, params, 2, args.length);
+        jdbc.update(
+                "INSERT INTO ma_operation_work (operation_ref, work_kind, target_id, tenant_id, state,"
+                        + " payload_json, gmt_create, gmt_modified)"
+                        + " VALUES (?, 'SESSION', ?, 'tenant', 'PENDING', " + payloadExpression + ", 1, 1)",
+                params);
     }
 
     private static void seedSessionAndTurn(
