@@ -77,11 +77,28 @@ test('emitted stop ring CSS keeps the -webkit-mask fallback @smoke', async ({
     cssText.matchAll(/\._?stopIcon[^,{}]*:{1,2}after\s*\{([^}]*)\}/g),
     (match) => match[1],
   );
+  const declarations = (text: string) => {
+    const map = new Map<string, string>();
+    for (const part of text.split(';')) {
+      const separator = part.indexOf(':');
+      if (separator < 0) continue;
+      map.set(
+        part.slice(0, separator).trim(),
+        part.slice(separator + 1).trim(),
+      );
+    }
+    return map;
+  };
   expect(
-    stopRingRules.some(
-      (declarations) =>
-        /;\s*-webkit-mask\s*:/.test(declarations) &&
-        /;\s*mask\s*:/.test(declarations),
-    ),
+    stopRingRules.some((rule) => {
+      const map = declarations(rule);
+      const webkitMask = map.get('-webkit-mask');
+      const standardMask = map.get('mask');
+      return (
+        webkitMask !== undefined &&
+        standardMask !== undefined &&
+        webkitMask === standardMask
+      );
+    }),
   ).toBe(true);
 });
