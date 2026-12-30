@@ -35,6 +35,7 @@ import {
 import { SubAgentPanel } from './tools/SubAgentPanel';
 import { ParallelAgentsGroup } from './tools/ParallelAgentsGroup';
 import { DiffView } from './tools/DiffView';
+import { isSkillQuery, PROJECTED_SKILL_QUERY } from '../../constants/toolNames';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
 import { Spinner } from '../ui/spinner';
 import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
@@ -1098,11 +1099,7 @@ function toolCallLabel(tool: ACPToolCall, t: ReturnType<typeof useI18n>['t']) {
   if (!isSkillToolName(tool.toolName)) return name;
   if (tool.wasCancelled) return `${name} · ${t('shell.result.cancelled')}`;
   if (tool.status === 'failed') return `${name} · ${t('tool.status.failed')}`;
-  const { query, skill, args } = tool.args ?? {};
-  return typeof query === 'string' &&
-    query.trim() &&
-    skill === undefined &&
-    (args === undefined || args === '')
+  return tool.args === PROJECTED_SKILL_QUERY || isSkillQuery(tool.args)
     ? t('tool.skill.query')
     : name;
 }

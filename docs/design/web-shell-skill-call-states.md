@@ -8,7 +8,7 @@ A completed Skill call is not evidence of task completion. The message has argum
 
 ## Decision
 
-Use the same localized label in ToolGroup rows and single summaries. Prefer cancellation and failure, then accept nonempty query with no skill and no nonempty arguments. Otherwise keep Skill neutral. Preserve the compact card and document fallback. No protocol changes, extra prompts or requests.
+Use the same localized label in ToolGroup rows and single summaries. Prefer cancellation and failure, then accept nonempty query with no skill and no nonempty arguments. Otherwise keep Skill neutral. Preserve the compact card. In document mode, retain only a local query marker when structured input confirms query mode and matches the sole Query preview row. Preview rows alone are ambiguous (pattern and search use the same label). Minimized shares without this evidence stay neutral. Never copy query text into the projected arguments. No protocol changes, extra prompts or requests.
 
 ## Acceptance and follow-up
 

@@ -14,7 +14,9 @@ import {
 } from '@qwen-code/qwen-code-core/utils/insight-segments.js';
 import {
   isAskUserQuestionToolName,
+  isSkillQuery,
   isSkillToolName,
+  PROJECTED_SKILL_QUERY,
 } from '../constants/toolNames.js';
 import {
   isTaskExecutionMode,
@@ -2104,7 +2106,7 @@ export function daemonToolBlockToToolCall(
     rawOutput,
     args:
       safeToolProjection && isSkillToolName(toolName)
-        ? skillPreviewArgs(block.preview)
+        ? skillPreviewArgs(block)
         : getToolArgs(block, safeToolProjection),
     executionMode: isTaskExecutionMode(executionMode)
       ? executionMode
@@ -2125,8 +2127,16 @@ export function daemonToolBlockToToolCall(
   };
 }
 
-function skillPreviewArgs(preview: DaemonToolTranscriptBlock['preview']) {
+function skillPreviewArgs({ preview, rawInput }: DaemonToolTranscriptBlock) {
   if (preview?.kind !== 'key_value') return undefined;
+  const input = getRecord(rawInput);
+  if (
+    preview.rows.length === 1 &&
+    preview.rows[0].label === 'Query' &&
+    preview.rows[0].value === input?.['query'] &&
+    isSkillQuery(input)
+  )
+    return PROJECTED_SKILL_QUERY;
   const skill = preview.rows.find((row) => row.label === 'skill')?.value;
   return skill ? { skill } : undefined;
 }

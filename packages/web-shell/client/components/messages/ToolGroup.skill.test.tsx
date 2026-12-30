@@ -16,7 +16,6 @@ import {
 } from '@qwen-code/sdk-protocol/ui/transcript';
 import { daemonToolBlockToToolCall } from '../../adapters/transcriptToMessages';
 import { getTranslator, I18nProvider, loadLanguage } from '../../i18n';
-import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 
 vi.mock('../../WebShellContexts', async () => {
   const { createContext } = await import('react');
@@ -26,9 +25,7 @@ vi.mock('../../WebShellContexts', async () => {
   };
 });
 
-const { ToolLine, ToolGroup, formatSingleToolSummary } = await import(
-  './ToolGroup'
-);
+const { ToolLine, formatSingleToolSummary } = await import('./ToolGroup');
 function renderMarkup(node: ReactNode) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const container = document.createElement('div');
@@ -53,6 +50,7 @@ const query: ACPToolCall = {
 it.each([
   { query: '   ' },
   { query: 1 },
+  { skillQuery: true },
   { query: 'review', skill: 'review' },
   { query: 'review', args: 'private' },
   {},
@@ -115,7 +113,7 @@ it.each([true, false])(
   },
 );
 
-it('labels explicit queries in summaries, rows and documents', () => {
+it('labels explicit queries in summaries and rows', () => {
   expect(
     formatSingleToolSummary(
       { ...query, args: { query: 'review', args: '' } },
@@ -130,15 +128,6 @@ it('labels explicit queries in summaries, rows and documents', () => {
       </I18nProvider>,
     ),
   ).toContain('查询技能');
-  expect(
-    renderMarkup(
-      <I18nProvider language="en">
-        <TranscriptRenderModeProvider value="document">
-          <ToolGroup tools={[query]} />
-        </TranscriptRenderModeProvider>
-      </I18nProvider>,
-    ),
-  ).toContain('Skill query');
 });
 
 it('prefers cancellation and failure over query without printing errors', () => {

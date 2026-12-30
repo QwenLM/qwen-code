@@ -10,6 +10,7 @@ import type {
   DaemonSessionArtifact,
   DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
+import { daemonToolBlockToToolCall } from '../adapters/transcriptToMessages';
 import type { ArtifactActionsRenderInfo } from '../customization';
 import { WebShellTranscript } from './WebShellTranscript';
 import { formatTimestamp } from './MessageTimestamp';
@@ -458,6 +459,65 @@ describe('WebShellTranscript DOM integration', () => {
     expect(container.textContent).not.toContain('Production');
     expect(container.querySelector('button[type="submit"]')).toBeNull();
   });
+
+  it.each([
+    [{ query: 'private' }, true],
+    [{ query: 'private', args: '' }, true],
+    [{ query: 'private', args: '/private/path' }, false],
+    [{ query: 'private', skill: 'private' }, false],
+    [{ pattern: 'private' }, false],
+    [{ skillQuery: true }, false],
+    [undefined, false],
+  ] as const)(
+    'projects only proven Skill query mode from %j',
+    (rawInput, query) => {
+      const { blocks } = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState(),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call',
+            toolName: 'skill',
+            status: 'completed',
+            rawInput,
+            title: 'Skill',
+            rawOutput: 'private instructions',
+          },
+        ],
+      );
+      const [tool] = blocks;
+      if (tool?.kind !== 'tool') throw new Error('Expected a tool block');
+      const { container } = render(
+        <WebShellTranscript
+          blocks={[tool]}
+          language="en"
+          renderMode="document"
+          documentExpanded
+        />,
+      );
+      expect(container.innerHTML).not.toMatch(/private|skillQuery/);
+      expect(container.textContent?.includes('Skill query')).toBe(query);
+      if (!query) return;
+      expect(daemonToolBlockToToolCall(tool, true).args).toEqual({
+        skillQuery: true,
+      });
+      for (const reduced of [
+        { ...tool, rawInput: undefined },
+        { ...tool, rawInput: { query: 'other' } },
+        { ...tool, preview: { kind: 'generic' as const } },
+      ]) {
+        const view = render(
+          <WebShellTranscript
+            blocks={[reduced]}
+            language="en"
+            renderMode="document"
+          />,
+        );
+        expect(view.container.textContent).toContain('Skill');
+        expect(view.container.innerHTML).not.toMatch(/Skill query|private/);
+      }
+    },
+  );
 
   it('keeps Skill instructions out of document summaries and details', () => {
     const { blocks } = reduceDaemonTranscriptEvents(
