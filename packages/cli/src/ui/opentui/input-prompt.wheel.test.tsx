@@ -9,6 +9,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { render, waitFor } from '@testing-library/react';
+import { getCachedStringWidth } from '../utils/textUtils.js';
 import { OpenTuiInputPrompt } from './input-prompt.js';
 
 type ScrollEvent = {
@@ -145,6 +146,18 @@ const mocks = vi.hoisted(() => {
   return { state, renderer, buildJsxRuntime };
 });
 
+vi.mock('@opentui/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@opentui/core')>();
+  return {
+    ...actual,
+    resolveRenderLib: () => ({
+      encodeUnicode: (text: string) => ({
+        data: [{ width: getCachedStringWidth(text) }],
+      }),
+      freeUnicode: vi.fn(),
+    }),
+  };
+});
 vi.mock('@opentui/react', () => ({
   useRenderer: () => mocks.renderer,
   useKeyboard: (handler: (key: Record<string, unknown>) => void) => {
@@ -154,6 +167,9 @@ vi.mock('@opentui/react', () => ({
 }));
 vi.mock('@opentui/react/jsx-runtime', () => mocks.buildJsxRuntime());
 vi.mock('@opentui/react/jsx-dev-runtime', () => mocks.buildJsxRuntime());
+vi.mock('./theme.js', () => ({
+  C: new Proxy({}, { get: () => '#ffffff' }),
+}));
 vi.mock('./slash-dispatch.js', () => ({
   loadInteractiveCommands: async () => mocks.state.slashCommands,
 }));
