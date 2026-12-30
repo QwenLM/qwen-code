@@ -18,6 +18,15 @@ export type TeamUser = {
   enabled: boolean;
 };
 
+class TeamRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 async function request(
   action: 'status' | 'login' | 'setup' | 'password' | 'logout',
   signal: AbortSignal,
@@ -39,7 +48,7 @@ async function request(
   });
   if (!response.ok) {
     const { error } = await response.json();
-    throw new Error(error);
+    throw new TeamRequestError(error, response.status);
   }
   return response;
 }
@@ -282,7 +291,15 @@ export function TeamAccount({
         disabled={busy}
         onClick={() =>
           void run(async (signal) => {
-            await request('logout', signal, undefined, token);
+            try {
+              await request('logout', signal, undefined, token);
+            } catch (error) {
+              if (error instanceof TeamRequestError && error.status === 401) {
+                if (!signal.aborted) onLogout();
+                return;
+              }
+              throw error;
+            }
             if (!signal.aborted) onLogout();
           })
         }
@@ -302,13 +319,21 @@ export function TeamAccount({
             const password = readTeamPassword(event.currentTarget);
             void run(async (signal) => {
               if (!currentPassword || !password) throw new Error();
-              const response = await request(
-                'password',
-                signal,
-                { currentPassword, password },
-                token,
-              );
-              if (response.status !== 204) throw new Error();
+              try {
+                const response = await request(
+                  'password',
+                  signal,
+                  { currentPassword, password },
+                  token,
+                );
+                if (response.status !== 204) throw new Error();
+              } catch (error) {
+                if (error instanceof TeamRequestError && error.status === 401) {
+                  if (!signal.aborted) onLogout();
+                  return;
+                }
+                throw error;
+              }
               if (!signal.aborted) onLogout();
             });
           }}

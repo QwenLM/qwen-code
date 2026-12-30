@@ -189,6 +189,32 @@ it('shows the account and management entry and signs out with the session token'
   );
 });
 
+it.each(['logout', 'password'] as const)(
+  'clears the local session when %s receives 401',
+  async (action) => {
+    const onLogout = vi.fn();
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ error: 'invalid_credentials' }, { status: 401 }),
+    );
+    render(
+      <I18nProvider language="en">
+        <TeamAccount user={user} token={token} onLogout={onLogout} />
+      </I18nProvider>,
+    );
+    if (action === 'logout') {
+      click('Sign out');
+    } else {
+      click('Change password');
+      fill('Current password', password);
+      fill(/^New password/, 'b'.repeat(12));
+      click('Save and sign out');
+    }
+    await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  },
+);
+
 it('blocks duplicate sign-out and ignores completion after unmount', async () => {
   const onLogout = vi.fn();
   fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
