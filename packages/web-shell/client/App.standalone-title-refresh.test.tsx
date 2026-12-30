@@ -68,6 +68,7 @@ describe('App standalone turn-complete title refresh', () => {
     expect(onSessionInfoChange).toHaveBeenLastCalledWith({
       sessionId,
       sessionName: 'Generated standalone title',
+      showStatusInTitle: true,
     });
   });
 
@@ -145,6 +146,7 @@ describe('App standalone turn-complete title refresh', () => {
     expect(onSessionInfoChange).toHaveBeenLastCalledWith({
       sessionId,
       sessionName: 'Deferred standalone title',
+      showStatusInTitle: true,
     });
   });
 
@@ -188,6 +190,7 @@ describe('App standalone turn-complete title refresh', () => {
     expect(onSessionInfoChange).toHaveBeenLastCalledWith({
       sessionId,
       sessionName: 'Trailing standalone title',
+      showStatusInTitle: true,
     });
   });
 
@@ -260,5 +263,39 @@ describe('App standalone turn-complete title refresh', () => {
     });
 
     expect(mockWorkspace.client.getStandaloneSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports ui.showStatusInTitle and keeps the callback in step when it toggles', async () => {
+    const sessionId = 'standalone-status-in-title';
+    setupStandaloneSession(sessionId, 'Named session');
+    const statusInTitleSetting = (effective: boolean) => ({
+      key: 'ui.showStatusInTitle',
+      type: 'boolean' as const,
+      label: 'Show Status in Title',
+      category: 'UI',
+      requiresRestart: false,
+      default: true,
+      values: { effective },
+    });
+    testState.settings = [statusInTitleSetting(false)];
+    const onSessionInfoChange = vi.fn();
+    const { rerender } = renderApp({ onSessionInfoChange });
+    await flush();
+
+    expect(onSessionInfoChange).toHaveBeenLastCalledWith({
+      sessionId,
+      sessionName: 'Named session',
+      showStatusInTitle: false,
+    });
+
+    testState.settings = [statusInTitleSetting(true)];
+    rerender({ onSessionInfoChange });
+    await flush();
+
+    expect(onSessionInfoChange).toHaveBeenLastCalledWith({
+      sessionId,
+      sessionName: 'Named session',
+      showStatusInTitle: true,
+    });
   });
 });

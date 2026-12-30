@@ -754,3 +754,112 @@ describe('StandaloneApp brand', () => {
     expect(testState.props?.webShellProps.managedAgentProvider).toBeUndefined();
   });
 });
+
+describe('StandaloneApp session title', () => {
+  const BRAND_STORAGE_KEY = 'qwen-code-web-shell-brand';
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    testState.props = undefined;
+    window.history.replaceState(null, '', '/');
+    window.localStorage.clear();
+    document.title = 'Qwen Code Web chat';
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    window.localStorage.clear();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function renderShell(): void {
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+  }
+
+  function resolveBrand(brand: WebShellResolvedBrand): void {
+    act(() => {
+      testState.props?.webShellProps.onBrandResolved?.(brand);
+    });
+  }
+
+  function resolveSession(session: {
+    sessionId?: string;
+    sessionName?: string;
+    showStatusInTitle?: boolean;
+  }): void {
+    act(() => {
+      testState.props?.webShellProps.onSessionInfoChange?.(session);
+    });
+  }
+
+  it('leads the tab title with the active session name', () => {
+    renderShell();
+    resolveBrand({ name: 'QiuQiu Code' });
+    resolveSession({ sessionId: 's1', sessionName: 'Fix flaky tests' });
+
+    expect(document.title).toBe('Fix flaky tests — QiuQiu Code Web chat');
+  });
+
+  it('converges when the session arrives before the brand', () => {
+    renderShell();
+    resolveSession({ sessionId: 's1', sessionName: 'Plan the release' });
+    expect(document.title).toBe('Plan the release — Qwen Code Web chat');
+
+    resolveBrand({});
+    expect(document.title).toBe('Plan the release — Qwen Code Web chat');
+  });
+
+  it('updates the title on rename and restores the brand title for an untitled session', () => {
+    renderShell();
+    resolveBrand({});
+    resolveSession({ sessionId: 's1', sessionName: 'Draft title' });
+    expect(document.title).toBe('Draft title — Qwen Code Web chat');
+
+    resolveSession({ sessionId: 's1', sessionName: 'Renamed session' });
+    expect(document.title).toBe('Renamed session — Qwen Code Web chat');
+
+    resolveSession({ sessionId: 's1', sessionName: undefined });
+    expect(document.title).toBe('Qwen Code Web chat');
+  });
+
+  it('collapses whitespace in the session name', () => {
+    renderShell();
+    resolveSession({ sessionName: '  first\n second  ' });
+
+    expect(document.title).toBe('first second — Qwen Code Web chat');
+  });
+
+  it('hides the session name while ui.showStatusInTitle is false', () => {
+    renderShell();
+    resolveBrand({ name: 'QiuQiu Code' });
+    resolveSession({
+      sessionId: 's1',
+      sessionName: 'Hidden session',
+      showStatusInTitle: false,
+    });
+    expect(document.title).toBe('QiuQiu Code Web chat');
+
+    resolveSession({
+      sessionId: 's1',
+      sessionName: 'Hidden session',
+      showStatusInTitle: true,
+    });
+    expect(document.title).toBe('Hidden session — QiuQiu Code Web chat');
+  });
+
+  it('keeps the pre-paint brand cache free of the session name', () => {
+    renderShell();
+    resolveBrand({ name: 'QiuQiu Code' });
+    resolveSession({ sessionId: 's1', sessionName: 'Cached session' });
+
+    expect(JSON.parse(window.localStorage.getItem(BRAND_STORAGE_KEY)!)).toEqual(
+      { title: 'QiuQiu Code Web chat' },
+    );
+  });
+});
