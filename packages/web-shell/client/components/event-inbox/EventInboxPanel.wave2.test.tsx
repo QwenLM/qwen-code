@@ -289,10 +289,10 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
     await waitFor(() => expect(decision.matches(':disabled')).toBe(false));
     expect(screen.getByTestId('event-inbox-back')).toBeTruthy();
     expect(mockClient.listInboxCases).not.toHaveBeenCalled();
-    fireEvent.change(decision, { target: { value: 'flash(anthropic)' } });
-    fireEvent.change(screen.getByLabelText('New session model'), {
-      target: { value: 'local' },
-    });
+    fireEvent.click(decision);
+    fireEvent.click(screen.getByRole('option', { name: /flash\(anthropic\)/ }));
+    fireEvent.click(screen.getByLabelText('New session model'));
+    fireEvent.click(screen.getByRole('option', { name: /local/i }));
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
     });
@@ -306,8 +306,8 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
     expect(await screen.findByText('Settings saved')).toBeTruthy();
     expect(screen.getByTestId('inbox-scheduler-settings-panel')).toBeTruthy();
     expect(
-      (screen.getByLabelText('Decision model') as HTMLSelectElement).value,
-    ).toBe('flash(anthropic)');
+      screen.getByRole('button', { name: 'Decision model' }).textContent,
+    ).toContain('flash(anthropic)');
     expect(mockClient.analyzeInbox).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('event-inbox-back'));
     await waitFor(() =>
