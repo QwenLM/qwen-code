@@ -1566,6 +1566,18 @@ export function WebShellSidebar({
     sessionContent === undefined &&
     selectedSessionSource === 'channel' &&
     channelManagementEnabled;
+  // useChannels targets the provider cwd, independent of the selected session.
+  // App normalizes an omitted legacy registry to [] in the sidebar props.
+  const registry = workspace.capabilities?.workspaces;
+  const channelCatalogTrusted =
+    Boolean(workspace.workspaceCwd) &&
+    [registry, providedWorkspaces].every((entries) =>
+      entries === undefined || (registry === undefined && !entries.length)
+        ? true
+        : entries.find((entry) => entry.cwd === workspace.workspaceCwd)
+            ?.trusted === true,
+    );
+  const channelCatalogEnabled = channelGroupingEnabled && channelCatalogTrusted;
   const {
     data: channelCatalogData,
     catalog: channelTypeCatalog,
@@ -1573,9 +1585,15 @@ export function WebShellSidebar({
     reload: reloadChannelCatalog,
     error: channelCatalogError,
   } = useChannels({
-    autoLoad: channelGroupingEnabled,
-    enabled: channelGroupingEnabled,
+    autoLoad: channelCatalogEnabled,
+    enabled: channelCatalogEnabled,
   });
+  // Disabling the resource retains its snapshot, including late completions.
+  const snapshot = channelCatalogData?.snapshot;
+  const [revokedSnapshot, setRevokedSnapshot] = useState<typeof snapshot>();
+  if (!channelCatalogTrusted && snapshot && revokedSnapshot !== snapshot) {
+    setRevokedSnapshot(snapshot);
+  }
   const sessionArchiveEnabled = Boolean(
     connection.capabilities?.features?.includes('session_archive'),
   );
@@ -3947,7 +3965,7 @@ export function WebShellSidebar({
   // without a source switch.
   const channelCatalogPollInFlightRef = useRef(false);
   useEffect(() => {
-    if (!daemonAvailable || !channelGroupingEnabled) return;
+    if (!daemonAvailable || !channelCatalogEnabled) return;
     // Back off on the channels hook's OWN failures too — a persistently
     // failing channels endpoint must not be re-requested every 2s.
     const pollInterval =
@@ -3965,7 +3983,7 @@ export function WebShellSidebar({
   }, [
     daemonAvailable,
     channelCatalogError,
-    channelGroupingEnabled,
+    channelCatalogEnabled,
     error,
     reloadChannelCatalog,
   ]);
@@ -6232,7 +6250,10 @@ export function WebShellSidebar({
     isTouchActions,
     isSessionUnread,
   });
-  const channelCatalogLoaded = channelCatalogData !== undefined;
+  const channelCatalogLoaded =
+    channelCatalogEnabled &&
+    snapshot !== undefined &&
+    snapshot !== revokedSnapshot;
   const channelSessionSections = useMemo(
     () =>
       selectedSessionSource === 'channel' && channelCatalogLoaded

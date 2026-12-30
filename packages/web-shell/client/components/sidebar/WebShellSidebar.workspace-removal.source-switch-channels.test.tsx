@@ -56,6 +56,107 @@ const {
 );
 
 describe('WebShellSidebar session source switch', () => {
+  it('checks the provider cwd, not a trusted primary or sibling', async () => {
+    enableChannelOrganization();
+    const [primary, sibling, denied] = capabilities.workspaces;
+    workspace.capabilities = {
+      ...workspace.capabilities!,
+      workspaceCwd: denied.cwd,
+    };
+    renderSidebar();
+    await switchSessionSource('Channels');
+    expect(useChannels).toHaveBeenLastCalledWith({
+      autoLoad: false,
+      enabled: false,
+    });
+    renderSidebar({ workspaces: [primary, sibling] });
+    expect(useChannels).toHaveBeenLastCalledWith({
+      autoLoad: false,
+      enabled: false,
+    });
+  });
+
+  it('stops polling and hides retained data until a fresh trusted load', async () => {
+    enableChannelOrganization();
+    setChannelCatalog();
+    active.sessions.push({
+      sessionId: 'ding-one-session',
+      displayName: 'DingTalk one',
+      workspaceCwd: '/tmp/project',
+      sourceType: 'channel',
+      sourceId: 'ding-one',
+    });
+    const [primary, sibling] = capabilities.workspaces;
+    const section = () =>
+      container.querySelector('section[aria-label="DingTalk"]');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      renderSidebar();
+      await ensureWorkspaceExpanded('project');
+      await switchSessionSource('Channels');
+      expect(section()).not.toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(2100));
+      expect(channelState.reload).toHaveBeenCalledOnce();
+      for (const workspaces of [
+        [{ ...primary, trusted: false }, sibling],
+        [sibling],
+        [],
+      ]) {
+        renderSidebar({ workspaces });
+        expect(useChannels).toHaveBeenLastCalledWith({
+          autoLoad: false,
+          enabled: false,
+        });
+        expect(section()).toBeNull();
+        await act(() => vi.advanceTimersByTimeAsync(6100));
+        expect(channelState.reload).toHaveBeenCalledOnce();
+      }
+      setChannelCatalog();
+      renderSidebar({ workspaces: [] });
+      const retained = channelState.data;
+      const original = workspace.capabilities!;
+      workspace.capabilities = { ...original, workspaceCwd: sibling.cwd };
+      channelState.data = undefined;
+      renderSidebar({ workspaces: [] });
+      workspace.capabilities = original;
+      channelState.data = retained;
+      renderSidebar({ workspaces: [primary] });
+      expect(useChannels).toHaveBeenLastCalledWith({
+        autoLoad: true,
+        enabled: true,
+      });
+      expect(section()).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(2100));
+      expect(channelState.reload).toHaveBeenCalledTimes(2);
+      setChannelCatalog();
+      renderSidebar({ workspaces: [primary] });
+      expect(section()).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('distinguishes omitted legacy capabilities from an explicitly empty registry', async () => {
+    enableChannelOrganization();
+    const legacy = { ...workspace.capabilities!, workspaces: undefined };
+    workspace.capabilities = connection.capabilities = legacy;
+    renderSidebar({ workspaces: [] });
+    await switchSessionSource('Channels');
+    expect(useChannels).toHaveBeenLastCalledWith({
+      autoLoad: true,
+      enabled: true,
+    });
+    workspace.capabilities = connection.capabilities = {
+      ...legacy,
+      workspaces: [],
+    };
+    renderSidebar({ workspaces: [] });
+    expect(useChannels).toHaveBeenLastCalledWith({
+      autoLoad: false,
+      enabled: false,
+    });
+  });
+
   it('groups channel sessions by platform type and toggles each group', async () => {
     const channelCapabilities = {
       ...capabilities,
