@@ -48,6 +48,7 @@ import type * as Logs from './logs-types.js';
 import * as Inbox from './inbox-agent.js';
 import { makeInboxLearning } from './inbox-learning-requests.js';
 import { makeSessionSwarmRequests } from './session-swarm-requests.js';
+import { encodeWorkflowAction } from './workflow-action.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
 import * as ConflictPreflight from './git-conflict-preflight.js';
@@ -5253,55 +5254,11 @@ export class DaemonClient {
     preview?: { script: string; digest: string };
     exists?: true;
   }> {
-    if (action === 'run-saved-with-budget') {
-      if (!input?.budget) throw new Error('A workflow budget is required');
-    } else if (input?.budget !== undefined && action !== 'run-saved') {
-      throw new Error('Only run-saved supports a workflow budget');
-    }
-    if (action === 'save-copy') {
-      return this.sessionTaskMutation(
-        sessionId,
-        taskId,
-        'workflow-action',
-        { action, script: input?.script },
-        clientId,
-      );
-    }
-    if (action === 'preview-run' || action === 'save-run') {
-      const capture = input?.capture;
-      return this.sessionTaskMutation(
-        sessionId,
-        taskId,
-        'workflow-action',
-        action === 'save-run' && capture
-          ? { action, capture: { name: capture.name, digest: capture.digest } }
-          : { action },
-        clientId,
-      );
-    }
-    return await this.sessionTaskMutation<{
-      changed: boolean;
-      status?: DaemonSessionWorkflowTaskStatus['status'];
-      taskId?: string;
-    }>(
+    return this.sessionTaskMutation(
       sessionId,
       taskId,
       'workflow-action',
-      {
-        // An old daemon must reject this start, not silently drop its limits.
-        action:
-          input?.budget !== undefined && action === 'run-saved'
-            ? 'run-saved-with-budget'
-            : action,
-        ...(input?.budget !== undefined ? { budget: input.budget } : {}),
-        // Sent only when supplied, so a control action's body is what it was
-        // before start input existed.
-        ...(input?.args !== undefined ? { args: input.args } : {}),
-        ...(input?.sourceRef !== undefined
-          ? { sourceRef: input.sourceRef }
-          : {}),
-        ...(input?.script !== undefined ? { script: input.script } : {}),
-      },
+      encodeWorkflowAction(action, input),
       clientId,
     );
   }
