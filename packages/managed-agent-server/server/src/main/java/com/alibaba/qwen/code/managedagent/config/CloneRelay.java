@@ -1,0 +1,256 @@
+package com.alibaba.qwen.code.managedagent.config;
+
+import com.alibaba.qwen.code.managedagent.config.CloneEgressLease.Binding;
+import com.alibaba.qwen.code.managedagent.config.CloneEgressLease.Proof;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import jdk.net.ExtendedSocketOptions;
+import jdk.net.UnixDomainPrincipal;
+
+import java.io.IOException;
+import java.net.Inet4Address;
+import java.net.InetSocketAddress;
+import java.net.StandardProtocolFamily;
+import java.net.UnixDomainSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+final class CloneRelay {
+    private final Binding binding;
+    private final CloneEgressLease lease;
+    private final UnixDomainPrincipal worker;
+    private final Inet4Address github;
+
+    CloneRelay(Binding binding, ManagedAgentSettings settings, UnixDomainPrincipal worker, Inet4Address github) {
+        this.binding = binding;
+        this.lease = new CloneEgressLease(binding, settings);
+        this.worker = worker;
+        this.github = github;
+    }
+
+    void renew(Proof proof) {
+        lease.renew(proof);
+    }
+
+    void revoke() {
+        lease.revoke();
+    }
+
+    private boolean live() {
+        return binding != null && lease.githubOnly(binding.tenant(), binding.actor(), binding.version(),
+                binding.socket(), binding.identity());
+    }
+
+    static boolean publicAddress(Inet4Address address) {
+        if (address == null || address.isLoopbackAddress() || address.isLinkLocalAddress() || address.isSiteLocalAddress()) {
+            return false;
+        }
+        byte[] bytes = address.getAddress();
+        int first = Byte.toUnsignedInt(bytes[0]);
+        int second = Byte.toUnsignedInt(bytes[1]);
+        return first > 0 && first < 224 && !(first == 100 && second >= 64 && second <= 127)
+                && !(first == 192 && (second == 0 || second == 88))
+                && !(first == 198 && (second == 18 || second == 19 || second == 51))
+                && !(first == 203 && second == 0);
+    }
+
+    private boolean protectedListener(ServerSocketChannel listener) throws IOException {
+        Path socket = binding.socket();
+        if (!UnixDomainSocketAddress.of(socket).equals(listener.getLocalAddress()) || !socket.equals(socket.toRealPath())) {
+            return false;
+        }
+        for (Path path = socket; path != null; path = path.getParent()) {
+            var attributes = Files.readAttributes(path, "unix:uid,mode,dev,ino");
+            int mode = (int) attributes.get("mode");
+            if ((int) attributes.get("uid") != 0 || (path.equals(socket) ? mode != 0140660 : (mode & 0022) != 0)) {
+                return false;
+            }
+            if (path.equals(socket) && !binding.identity().equals(Long.toUnsignedString((long) attributes.get("dev"))
+                    + ":" + Long.toUnsignedString((long) attributes.get("ino")))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    synchronized void run(ServerSocketChannel listener) throws IOException {
+        List<Session> sessions = new ArrayList<>();
+        try (listener; Selector selector = Selector.open()) {
+            if (!live() || !"Linux".equals(System.getProperty("os.name")) || worker == null
+                    || !publicAddress(github) || !"github.com".equals(new InetSocketAddress(github, 443).getHostString())
+                    || !protectedListener(listener)) {
+                return;
+            }
+            listener.configureBlocking(false);
+            listener.register(selector, SelectionKey.OP_ACCEPT);
+            long checked = System.nanoTime();
+            while (!Thread.currentThread().isInterrupted() && listener.isOpen() && live()) {
+                selector.select(50);
+                selector.selectedKeys().clear();
+                if (!live()) {
+                    return;
+                }
+                long now = System.nanoTime();
+                if (now - checked >= TimeUnit.MILLISECONDS.toNanos(50)) {
+                    if (!protectedListener(listener)) {
+                        return;
+                    }
+                    checked = now;
+                }
+                SocketChannel client = listener.accept();
+                if (client != null) {
+                    try {
+                        if (!protectedListener(listener)) {
+                            return;
+                        }
+                        if (sessions.size() < 8 && worker.equals(client.getOption(ExtendedSocketOptions.SO_PEERCRED))
+                                && live()) {
+                            client.configureBlocking(false);
+                            client.register(selector, SelectionKey.OP_READ);
+                            sessions.add(new Session(client));
+                            client = null;
+                        }
+                    } finally {
+                        if (client != null) {
+                            client.close();
+                        }
+                    }
+                }
+                for (var iterator = sessions.iterator(); iterator.hasNext();) {
+                    Session session = iterator.next();
+                    try {
+                        if (session.step(selector)) {
+                            continue;
+                        }
+                    } catch (IOException disconnected) {
+                        // A broken stream must not tear down unrelated clones.
+                    }
+                    session.close();
+                    iterator.remove();
+                }
+            }
+        } finally {
+            revoke();
+            sessions.forEach(Session::close);
+        }
+    }
+
+    private final class Session {
+        private final SocketChannel client;
+        private final Pipe request = new Pipe();
+        private final Pipe response = new Pipe();
+        private final long start = System.nanoTime();
+        private long progress = start;
+        private SocketChannel upstream;
+
+        Session(SocketChannel client) {
+            this.client = client;
+        }
+
+        boolean step(Selector selector) throws IOException {
+            long now = System.nanoTime();
+            if (!live() || now - start >= TimeUnit.MINUTES.toNanos(10)
+                    || now - progress >= TimeUnit.SECONDS.toNanos(30)) {
+                return false;
+            }
+            if (upstream == null) {
+                if (client.read(request.buffer) < 0) {
+                    return false;
+                }
+                if (request.buffer.position() < 6) {
+                    return true;
+                }
+                if (!request.clientHello() || !live()) {
+                    return false;
+                }
+                upstream = SocketChannel.open(StandardProtocolFamily.INET);
+                upstream.configureBlocking(false);
+                upstream.register(selector, SelectionKey.OP_CONNECT);
+                progress = now;
+                synchronized (lease) {
+                    if (!live()) {
+                        return false;
+                    }
+                    upstream.connect(new InetSocketAddress(github, 443));
+                }
+            }
+            if (!upstream.isConnected()) {
+                if (now - progress >= TimeUnit.SECONDS.toNanos(5)) {
+                    return false;
+                }
+                if (!upstream.finishConnect()) {
+                    client.keyFor(selector).interestOps(0);
+                    return true;
+                }
+            }
+            synchronized (lease) {
+                if (!live()) {
+                    return false;
+                }
+                boolean sent = request.transfer(client, upstream);
+                if (!live()) {
+                    return false;
+                }
+                if (response.transfer(upstream, client) || sent) {
+                    progress = now;
+                }
+            }
+            client.keyFor(selector).interestOps(request.readOps() | response.writeOps());
+            upstream.keyFor(selector).interestOps(response.readOps() | request.writeOps());
+            return !request.done() || !response.done();
+        }
+
+        void close() {
+            try (client; SocketChannel target = upstream) {
+                // Close both channels even if one close fails.
+            } catch (IOException failure) {
+                revoke();
+            }
+        }
+    }
+
+    static final class Pipe {
+        final ByteBuffer buffer = ByteBuffer.allocate(16384);
+        private boolean eof;
+
+        boolean clientHello() {
+            int size = Short.toUnsignedInt(buffer.getShort(3));
+            return buffer.get(0) == 22 && buffer.get(1) == 3 && (buffer.get(2) == 1 || buffer.get(2) == 3)
+                    && size > 0 && size <= buffer.capacity() && buffer.get(5) == 1;
+        }
+
+        boolean transfer(SocketChannel source, SocketChannel target) throws IOException {
+            if (done()) {
+                return false;
+            }
+            int read = readOps() == 0 ? 0 : source.read(buffer);
+            eof |= read < 0;
+            buffer.flip();
+            int written = buffer.hasRemaining() ? target.write(buffer) : 0;
+            buffer.compact();
+            if (done()) {
+                target.shutdownOutput();
+            }
+            return read > 0 || written > 0;
+        }
+
+        int readOps() {
+            return !eof && buffer.hasRemaining() ? SelectionKey.OP_READ : 0;
+        }
+
+        int writeOps() {
+            return buffer.position() > 0 ? SelectionKey.OP_WRITE : 0;
+        }
+
+        boolean done() {
+            return eof && buffer.position() == 0;
+        }
+    }
+}
