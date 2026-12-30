@@ -104,6 +104,22 @@ it('intersects active session visibility with exact workspace and only locates r
   expect(onClose).not.toHaveBeenCalled();
   expect(onSelect).not.toHaveBeenCalled();
 });
+it('shortens untitled labels but locates the full session id', async () => {
+  const sessionId = '12345678-1111-2222-3333-444444444444';
+  vi.mocked(loadSessionCatalogOnce).mockResolvedValueOnce({
+    sessions: [{ workspaceCwd: cwd, sessionId, displayName: '  ' }],
+  });
+  const dialog = await render();
+  expect(dialog.textContent).not.toContain(sessionId);
+  act(() =>
+    dialog
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Open: Untitled session · 12345678 · Tests"]',
+      )!
+      .click(),
+  );
+  expect(catalog.locate).toHaveBeenCalledWith(sessionId, 'terminal:two');
+});
 it('keeps current tab actions available when the catalog fails', async () => {
   vi.mocked(loadSessionCatalogOnce).mockRejectedValueOnce(new Error('offline'));
   const dialog = await render();

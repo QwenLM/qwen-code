@@ -185,7 +185,9 @@ export function TerminalResources({
         if (matches(tab))
           rows.push({
             tab,
-            owner: session.displayName || session.sessionId,
+            owner:
+              session.displayName?.trim() ||
+              `${t('sidebar.untitledSession')} · ${session.sessionId.slice(0, 8)}`,
             target: session.sessionId,
           });
       }
