@@ -167,6 +167,8 @@ it('identifies disabled schedules by position and reason without logging input',
       { ...job, id: '/secret' },
       { ...job, name: 'bad!' },
       { ...job, intervalMinutes: 0.5 },
+      { ...job, type: 'unknown' } as never,
+      job,
       job,
       job,
     ],
@@ -177,7 +179,24 @@ it('identifies disabled schedules by position and reason without logging input',
     ['#1', 'Invalid id'],
     ['#2', 'Invalid name'],
     ['#3', 'Invalid intervalMinutes'],
+    ['#4', 'Invalid type'],
     ['#5', 'Duplicate id (all matching schedules disabled)'],
+    ['#6', 'Duplicate id (all matching schedules disabled)'],
+    ['#7', 'Duplicate id (all matching schedules disabled)'],
+  ]);
+});
+
+it('reports each position disabled by a non-adjacent duplicate exactly once', async () => {
+  const warn = vi.fn();
+  const scheduler = new BackupScheduler(
+    [job, { ...job, id: 'other' }, job],
+    warn,
+  );
+  await Promise.resolve();
+  expect(scheduler.list().map(({ id }) => id)).toEqual(['other']);
+  expect(warn.mock.calls).toEqual([
+    ['#1', 'Duplicate id (all matching schedules disabled)'],
+    ['#3', 'Duplicate id (all matching schedules disabled)'],
   ]);
 });
 

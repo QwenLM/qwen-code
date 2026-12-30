@@ -44,7 +44,8 @@ export class BackupScheduler {
     onWarning?: (id: string, category: BackupWarning) => void,
   ) {
     this.#onWarning = onWarning;
-    const seen = new Set<string>();
+    const seen = new Map<string, number>();
+    const duplicateReported = new Set<string>();
     for (const [index, job] of jobs.entries()) {
       const { id, name, intervalMinutes } = job;
       const position = `#${index + 1}`;
@@ -72,12 +73,20 @@ export class BackupScheduler {
         this.#warn(position, 'Invalid intervalMinutes');
         continue;
       }
-      if (seen.has(id)) {
+      const first = seen.get(id);
+      if (first !== undefined) {
+        if (!duplicateReported.has(id)) {
+          duplicateReported.add(id);
+          this.#warn(
+            `#${first}`,
+            'Duplicate id (all matching schedules disabled)',
+          );
+        }
         this.#warn(position, 'Duplicate id (all matching schedules disabled)');
         this.#states.delete(id);
         continue;
       }
-      seen.add(id);
+      seen.set(id, index + 1);
       this.#states.set(id, { job, status: 'idle' });
     }
   }

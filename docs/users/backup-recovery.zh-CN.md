@@ -156,6 +156,6 @@ qwen serve --hostname 127.0.0.1 --backup-config /srv/private/schedule.json
 
 ### 处理告警
 
-- 无效的私有 `--backup-config` 文件或含不支持文件名的全局 `context.fileName` 会阻止守护进程启动（`Invalid or inaccessible private --backup-config file` 或 `Unsupported context.fileName for --backup-config`）。出现 `Invalid or duplicate backup schedules disabled` 时检查 ID、名称和周期。出现 `Backup failed` 时检查挂载、空间、权限、密钥、ID 和源文件稳定性。出现 `Backup cancelled` 或 `Backup shutdown timeout` 时核对最后发布的快照，不要假定成功。
+- 无效的私有 `--backup-config` 文件或含不支持文件名的全局 `context.fileName` 会阻止守护进程启动（`Invalid or inaccessible private --backup-config file` 并附固定类别（如 `Unsafe private directory` 或 `Invalid configuration format`） 或 `Unsupported context.fileName for --backup-config`）。出现 `Invalid or duplicate backup schedules disabled` 时检查 ID、名称和周期。出现 `Backup failed` 时检查挂载、空间、权限、密钥、ID 和源文件稳定性。出现 `Backup cancelled` 或 `Backup shutdown timeout` 时核对最后发布的快照，不要假定成功。
 - `Backup target disk: Possible backup source loss` 会阻止发布。相较最近一次普通快照，非会话来源消失、要求包含会话但原有会话全部消失、文件数减少**超过 50%** 或总字节数减少**超过 70%** 都可能触发。统计时排除会话；若两份快照都有会话，还会比较包含会话的总量。
 - 暂停调度，检查挂载、根目录、环境和误删情况后再重试。手动 `create` **不执行**该检查，可能改变比较基准。保留完好的快照。失败的任务可能留下没有已发布清单的加密块，请监测容量，不要仅凭对象存在就判断备份成功。`publicationResidue.orphanCandidates` 计数的是快照 ID 从未出现在列举中、且只含单链接块的 `objects/<snapshotId>` 目录——它只是中断任务可能留下的东西的子集，是下限而非空间可回收的证明——见[只校验仓库而不恢复](#只校验仓库而不恢复)。

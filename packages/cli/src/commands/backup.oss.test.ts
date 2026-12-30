@@ -81,9 +81,32 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     await expect(
       run('list', '--from', uri, ...flags(), '--key-file', key),
     ).rejects.toThrow(/^Backup failed to validate --key-file\.$/);
+    await expect(
+      run(
+        'restore',
+        '0'.repeat(32),
+        '--from',
+        uri,
+        '--to',
+        path.join(root, 'missing-parent', 'restore'),
+        ...flags(),
+        '--key-file',
+        key,
+      ),
+    ).rejects.toThrow(/^Backup failed to validate --key-file\.$/);
     await fs.writeFile(key, Buffer.alloc(31));
     await expect(run('list', '--from', uri, ...flags())).rejects.toThrow(
       /^Backup failed to validate recovery key length \(expected 32 bytes\)\.$/,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects blank STS credentials before transport', async () => {
+    await fs.writeFile(file, JSON.stringify({ ...sts, securityToken: '   ' }), {
+      mode: 0o600,
+    });
+    await expect(run('list', '--from', uri, ...flags())).rejects.toThrow(
+      /^Backup failed to validate OSS location, --oss-region and private --oss-credentials-file\.$/,
     );
     expect(fetch).not.toHaveBeenCalled();
   });

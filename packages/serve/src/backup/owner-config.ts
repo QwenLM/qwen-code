@@ -9,7 +9,12 @@ import path from 'node:path';
 import { z } from 'zod';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { openNoFollowRegularFileForRead } from '../no-follow-open.js';
-import { MAX_OSS_PREFIX_BYTES } from './oss.js';
+import {
+  isValidOssBucket,
+  isValidOssPrefix,
+  isValidOssRegion,
+  ossCredentialsSchema,
+} from './oss.js';
 import type { BackupTarget } from './targets.js';
 
 const absolute = z
@@ -40,28 +45,16 @@ const config = z.strictObject({
         z.strictObject({
           ...common,
           type: z.literal('oss'),
-          bucket: z.string(),
-          region: z.string(),
-          // ASCII only; reserve 117 bytes for the longest CLI block suffix.
+          bucket: z.string().refine(isValidOssBucket),
+          region: z.string().refine(isValidOssRegion),
           prefix: z
             .string()
-            .max(MAX_OSS_PREFIX_BYTES)
-            .refine((prefix) =>
-              prefix
-                .split('/')
-                .every((part) => /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part)),
-            ),
+            .refine((prefix) => prefix.length > 0 && isValidOssPrefix(prefix)),
           credentialsFile: absolute,
         }),
       ]),
     )
     .min(1),
-});
-
-const sts = z.object({
-  accessKeyId: z.string().min(1),
-  accessKeySecret: z.string().min(1),
-  securityToken: z.string().min(1),
 });
 
 class PrivateFileError extends Error {}
@@ -75,7 +68,7 @@ function privateFailure(message: string, error: unknown) {
             ? 'Invalid configuration format'
             : 'Private file access failed',
         );
-  return new Error(message, { cause });
+  return new Error(`${message}: ${cause.message}`, { cause });
 }
 
 async function readPrivate(file: string, excluded: readonly string[]) {
@@ -213,7 +206,7 @@ export async function loadOwnerBackupTargets(
             )
               throw new Error();
             const bytes = await readPrivate(credentialsFile, excluded);
-            return sts.parse(JSON.parse(bytes.toString()));
+            return ossCredentialsSchema.parse(JSON.parse(bytes.toString()));
           } catch (error) {
             throw privateFailure(
               'Cannot read private backup STS credentials',

@@ -8,10 +8,10 @@ import { randomBytes } from 'node:crypto';
 import { lstat, open, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { Argv, CommandModule } from 'yargs';
-import { z } from 'zod';
 import {
   MAX_OSS_PREFIX_BYTES,
   OssBackupStorage,
+  ossCredentialsSchema,
 } from '@qwen-code/serve/backup/oss.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
@@ -116,12 +116,37 @@ async function outsideRoots(file: string, roots: string[]) {
   }
 }
 
+async function checkPrivateAncestors(file: string, uid: number) {
+  const parent = path.dirname(file);
+  for (let dir = parent; ; dir = path.dirname(dir)) {
+    const info = await lstat(dir);
+    if (
+      !info.isDirectory() ||
+      (info.uid !== uid && info.uid !== 0) ||
+      ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0)
+    )
+      throw new Error('Private file has an unsafe ancestor directory');
+    if (dir === path.dirname(dir)) break;
+  }
+}
+
 async function privateFile(
   file: string,
   roots: string[],
   requireOwnership = false,
 ) {
   await outsideRoots(file, roots);
+  const uid = requireOwnership
+    ? process.geteuid
+      ? process.geteuid()
+      : undefined
+    : undefined;
+  if (requireOwnership) {
+    if (uid === undefined)
+      throw new Error('Private file checks require a POSIX environment');
+    await checkPrivateAncestors(file, uid);
+  }
+  const leafBefore = requireOwnership ? await lstat(file) : undefined;
   const opened = await openNoFollowRegularFileForRead(file);
   if (!opened.ok)
     throw new Error(
@@ -131,6 +156,16 @@ async function privateFile(
   let bytes: Buffer | undefined;
   let closed = false;
   try {
+    if (
+      leafBefore &&
+      (leafBefore.dev !== stat.dev || leafBefore.ino !== stat.ino)
+    )
+      throw new Error('Private file identity changed before open');
+    if (requireOwnership) {
+      const leafAfter = await lstat(file);
+      if (leafAfter.dev !== stat.dev || leafAfter.ino !== stat.ino)
+        throw new Error('Private file identity changed during open');
+    }
     if (stat.nlink !== 1)
       throw new Error(
         `Private file must have exactly one link (nlink=${stat.nlink}): ${file}`,
@@ -143,10 +178,7 @@ async function privateFile(
       throw new Error(
         `Private file must not grant group or other permissions (mode ${(stat.mode & 0o777).toString(8)}): ${file}`,
       );
-    if (
-      requireOwnership &&
-      (!process.geteuid || stat.uid !== process.geteuid())
-    )
+    if (uid !== undefined && (!process.geteuid || stat.uid !== uid))
       throw new Error();
     bytes = Buffer.alloc(stat.size + 1);
     let offset = 0;
@@ -292,6 +324,11 @@ async function run(options: Options) {
   }
   let step = 'validate repository ID and target';
   try {
+    step = 'validate --key-file';
+    if (typeof keyFile !== 'string' || !keyFile) {
+      throw new Error('Pass --key-file once with a path');
+    }
+    step = 'validate repository ID and target';
     if (
       typeof repositoryId !== 'string' ||
       !/^[0-9a-f]{32}$/.test(repositoryId)
@@ -413,10 +450,6 @@ async function run(options: Options) {
       protectedRoots.push(managed);
       excluded.push(managed);
     }
-    if (typeof keyFile !== 'string' || !keyFile) {
-      step = 'validate --key-file';
-      throw new Error('Pass --key-file once with a path');
-    }
     let remote: OssBackupStorage | undefined;
     if (oss) {
       if (typeof ossRegion !== 'string' || !ossRegion.trim()) {
@@ -442,13 +475,9 @@ async function run(options: Options) {
         'validate OSS location, --oss-region and private --oss-credentials-file';
       const bytes = await privateFile(ossCredentialsFile, excluded, true);
       try {
-        const credentials = z
-          .object({
-            accessKeyId: z.string(),
-            accessKeySecret: z.string(),
-            securityToken: z.string(),
-          })
-          .parse(JSON.parse(bytes.toString()));
+        const credentials = ossCredentialsSchema.parse(
+          JSON.parse(bytes.toString()),
+        );
         remote = new OssBackupStorage({
           bucket: oss[1],
           prefix: oss[2],
