@@ -104,11 +104,11 @@ function configTabLabel(tab: ConfigTab): string {
 
 function ConfigTabBar({
   activeTab,
-  focused,
+  focusZone,
   onSelectTab,
 }: {
   activeTab: ConfigTab;
-  focused: boolean;
+  focusZone: 'tabs' | 'search' | 'list';
   onSelectTab: (tab: ConfigTab) => void;
 }): React.JSX.Element {
   const activeTheme = themeManager.getActiveTheme();
@@ -118,6 +118,19 @@ function ConfigTabBar({
       : activeTheme.type === 'light'
         ? '#ECEAF8'
         : '#252236';
+  const hoverBg =
+    theme.background.surface ??
+    (activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#EFEFF2'
+        : '#242428');
+  const focused = focusZone === 'tabs';
+  const hintText = focused
+    ? t('(←/→ to switch, ↓ to return)')
+    : focusZone === 'search'
+      ? t('(↑ for tabs, ↓ for list)')
+      : t('(↑ for search/tabs)');
   return (
     <Box>
       {CONFIG_TAB_ORDER.map((tab) => {
@@ -133,14 +146,12 @@ function ConfigTabBar({
                     color={theme.text.primary}
                   >
                     <Text color={theme.text.accent}>{'▏'}</Text>
-                    {`${configTabLabel(tab)} `}
+                    {` ${configTabLabel(tab)} `}
                   </Text>
                 ) : (
                   <Text
                     color={hovered ? theme.text.primary : theme.text.secondary}
-                    backgroundColor={
-                      hovered ? theme.background.surface : undefined
-                    }
+                    backgroundColor={hovered ? hoverBg : undefined}
                   >
                     {` ${configTabLabel(tab)} `}
                   </Text>
@@ -151,7 +162,7 @@ function ConfigTabBar({
         );
       })}
       <Text color={theme.text.secondary} dimColor={!focused}>
-        {focused ? t('(←/→ to switch, ↓ to return)') : t('(↑ to switch tabs)')}
+        {hintText}
       </Text>
     </Box>
   );
@@ -1279,7 +1290,7 @@ export function SettingsDialog({
     >
       <ConfigTabBar
         activeTab={activeTab}
-        focused={focusZone === 'tabs'}
+        focusZone={focusZone}
         onSelectTab={(tab) => {
           setActiveTab(tab);
           setFocusZone(tab === 'settings' ? 'list' : 'tabs');
@@ -1292,7 +1303,11 @@ export function SettingsDialog({
             systemInfo ? (
               // Outer Box: border (2) + padding (2) = 4 columns of chrome,
               // matching the embedded StatsDialog width below.
-              <AboutBox {...systemInfo} width={width ? width - 4 : undefined} />
+              <AboutBox
+                {...systemInfo}
+                embedded
+                width={width ? width - 4 : undefined}
+              />
             ) : statusError ? (
               <Text color={theme.status.error}>
                 {t('Failed to load status. Press r to retry.')}
@@ -1305,24 +1320,14 @@ export function SettingsDialog({
             // Activity / Efficiency sub-tabs). It only consumes keyboard input
             // while this tab's content is focused.
             <StatsDialog
-              // StatsDialog fires onClose only on Escape. Embedded, we want the
-              // Stats tab to mirror the other tabs: the first Escape defocuses
-              // back to the tab bar (both this parent and StatsDialog have live
-              // keypress handlers, so intercepting Escape here alone wouldn't
-              // stop StatsDialog from closing — redirecting its onClose does).
-              // A second Escape from the tab bar then closes the dialog.
+              embedded
               onClose={() => setFocusZone('tabs')}
               isFocused={focusZone === 'list'}
               // Outer Box: border (2) + padding (2) = 4 columns of chrome.
               width={width ? width - 4 : undefined}
               availableHeight={
                 availableTerminalHeight != null
-                  ? // Outer Box: border (2) + padding (2) = 4 rows, plus the
-                    // ConfigTabBar (1) and the height-1 spacer (1) above the
-                    // embedded dashboard = 6 rows of chrome in total. Clamp at
-                    // the source so a very short terminal can't pass a negative
-                    // height down through StatsDialog.
-                    Math.max(3, availableTerminalHeight - 6)
+                  ? Math.max(3, availableTerminalHeight - 6)
                   : undefined
               }
             />
@@ -1331,33 +1336,52 @@ export function SettingsDialog({
       ) : mode === 'settings' ? (
         <Box flexDirection="column" flexGrow={1}>
           <MouseTarget onClick={() => setFocusZone('search')}>
-            {({ hovered }) => (
-              <Box
-                backgroundColor={
-                  focusZone === 'search' || hovered
-                    ? theme.background.surface
-                    : undefined
-                }
-                width="100%"
-              >
-                <Text
-                  color={
-                    focusZone === 'search'
-                      ? theme.text.accent
-                      : theme.ui.comment
-                  }
-                >
-                  {'/ '}
-                </Text>
-                {searchQuery ? (
-                  <Text color={theme.text.primary} wrap="truncate">
-                    {searchQuery}
+            {({ hovered }) => {
+              const activeTheme = themeManager.getActiveTheme();
+              const searchSurfaceBg =
+                theme.background.surface ??
+                (activeTheme.name === 'NoColor'
+                  ? undefined
+                  : activeTheme.type === 'light'
+                    ? '#EFEFF2'
+                    : '#242428');
+              const isSearchFocused = focusZone === 'search';
+              const rowBg =
+                isSearchFocused || hovered ? searchSurfaceBg : undefined;
+              return (
+                <Box backgroundColor={rowBg} width="100%">
+                  <Text
+                    color={
+                      isSearchFocused ? theme.text.accent : theme.ui.comment
+                    }
+                    backgroundColor={rowBg}
+                  >
+                    {'/ '}
                   </Text>
-                ) : (
-                  <Text color={theme.ui.comment}>{t('Search settings…')}</Text>
-                )}
-              </Box>
-            )}
+                  {searchQuery ? (
+                    <Text
+                      color={theme.text.primary}
+                      backgroundColor={rowBg}
+                      wrap="truncate"
+                    >
+                      {searchQuery}
+                      {isSearchFocused && (
+                        <Text color={theme.text.accent}>▌</Text>
+                      )}
+                    </Text>
+                  ) : isSearchFocused ? (
+                    <Text color={theme.ui.comment} backgroundColor={rowBg}>
+                      <Text color={theme.text.accent}>▌</Text>
+                      {` ${t('Search settings…')}`}
+                    </Text>
+                  ) : (
+                    <Text color={theme.ui.comment} backgroundColor={rowBg}>
+                      {t('Search settings…')}
+                    </Text>
+                  )}
+                </Box>
+              );
+            }}
           </MouseTarget>
           <Box height={1} />
           {showScrollUp && <Text color={theme.text.secondary}>▲</Text>}

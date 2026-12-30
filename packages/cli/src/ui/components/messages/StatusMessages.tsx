@@ -405,6 +405,40 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
     return null;
   }
 
+  // Multi-line command reports (e.g. `/extensions list`) render at the standard
+  // 2-col content baseline instead of being squeezed into the 8-col tag gutter.
+  const isMultiLineReport = text.trim().includes('\n');
+  if (isMultiLineReport) {
+    const reportLines = text.split('\n');
+    const firstNonEmpty = reportLines.findIndex((line) => line.trim() !== '');
+    const hasHeading =
+      firstNonEmpty >= 0 &&
+      !reportLines[firstNonEmpty]!.startsWith(' ') &&
+      reportLines[firstNonEmpty]!.trim().length <= 80;
+    return (
+      <Box flexDirection="column">
+        {reportLines.map((line, index) =>
+          index === firstNonEmpty && hasHeading ? (
+            <Text key={index} bold color={theme.text.primary} wrap="wrap">
+              <RenderInline text={line} />
+            </Text>
+          ) : (
+            <Text key={index} color={theme.text.secondary} wrap="wrap">
+              <RenderInline text={line} />
+            </Text>
+          ),
+        )}
+        {linkUrl && (
+          <Link url={linkUrl}>
+            <Text color={theme.text.link} underline>
+              {linkText ?? linkUrl}
+            </Text>
+          </Link>
+        )}
+      </Box>
+    );
+  }
+
   return (
     <Box flexDirection="row">
       <Box width={8} flexShrink={0}>

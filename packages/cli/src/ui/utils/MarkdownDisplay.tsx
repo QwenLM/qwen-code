@@ -587,23 +587,43 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
           />,
         );
         break;
-      case 'heading':
+      case 'heading': {
+        const headingColor =
+          textColor ??
+          (activeTheme.name === 'NoColor'
+            ? undefined
+            : activeTheme.type === 'light'
+              ? block.level === 1
+                ? '#3B4FC4'
+                : block.level === 2
+                  ? '#1D4ED8'
+                  : block.level === 3
+                    ? '#5B21B6'
+                    : theme.text.secondary
+              : block.level === 1
+                ? '#A5B4FC'
+                : block.level === 2
+                  ? '#82AAFF'
+                  : block.level === 3
+                    ? '#C4B5FD'
+                    : theme.text.secondary);
         addContentBlock(
           <Box key={key}>
             <Text
               bold={block.level <= 3}
               italic={block.level >= 4}
-              color={textColor}
+              color={headingColor}
             >
               <RenderInline
                 text={block.text}
-                textColor={textColor}
+                textColor={headingColor}
                 enableInlineMath={renderVisualBlocks}
               />
             </Text>
           </Box>,
         );
         break;
+      }
       case 'list':
         addContentBlock(
           <RenderListItem
@@ -719,7 +739,15 @@ const RenderCodeBlockInternal: React.FC<RenderCodeBlockProps> = ({
   const settings = useSettings();
   const { renderMode } = useRenderMode();
   const screenReader = useIsScreenReaderEnabled();
-  const backgroundColor = screenReader ? undefined : theme.background.code;
+  const activeTheme = themeManager.getActiveTheme();
+  const backgroundColor = screenReader
+    ? undefined
+    : (theme.background.code ??
+      (activeTheme.name === 'NoColor'
+        ? undefined
+        : activeTheme.type === 'light'
+          ? '#F4F4F6'
+          : '#18181C'));
   const highlightCache = React.useRef<CodeHighlightCache>({ lines: new Map() });
   // Below this many usable rows there is no room for a meaningful code
   // preview, so we fall back to the "... code is being written ..." notice.
@@ -935,11 +963,11 @@ interface RenderBlockquoteProps {
 
 const RenderBlockquoteInternal: React.FC<RenderBlockquoteProps> = ({
   quoteText,
-  textColor = theme.text.primary,
+  textColor = theme.text.secondary,
   enableInlineMath = true,
 }) => (
   <Box paddingLeft={BLOCKQUOTE_PREFIX_PADDING} flexDirection="row">
-    <Text color={theme.text.secondary}>│ </Text>
+    <Text color={theme.ui.comment}>│ </Text>
     <Box flexGrow={LIST_ITEM_TEXT_FLEX_GROW}>
       <Text wrap="wrap" color={textColor} italic>
         <RenderInline

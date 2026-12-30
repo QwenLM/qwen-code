@@ -13,10 +13,10 @@ const qwenLightColors: ColorsTheme = {
   type: 'light',
   Background: '#FAFAFA',
   Foreground: '#18181B',
-  LightBlue: '#18181B',
+  LightBlue: '#1D4ED8',
   AccentBlue: '#6351D4',
   AccentPurple: '#6351D4',
-  AccentCyan: '#71717A',
+  AccentCyan: '#0E7490',
   AccentGreen: '#2F7D4A',
   AccentYellow: '#9A6B16',
   AccentRed: '#B83B46',
@@ -55,16 +55,16 @@ export const QwenLight: Theme = new Theme(
       color: qwenLightColors.AccentCyan,
     },
     'hljs-number': {
-      color: qwenLightColors.AccentPurple,
+      color: '#B45309',
     },
     'hljs-keyword': {
-      color: qwenLightColors.AccentYellow,
+      color: qwenLightColors.AccentPurple,
     },
     'hljs-selector-tag': {
-      color: qwenLightColors.AccentYellow,
+      color: qwenLightColors.AccentPurple,
     },
     'hljs-attribute': {
-      color: qwenLightColors.AccentYellow,
+      color: '#B45309',
     },
     'hljs-variable': {
       color: qwenLightColors.Foreground,
@@ -74,14 +74,14 @@ export const QwenLight: Theme = new Theme(
       fontStyle: 'italic',
     },
     'hljs-title': {
-      color: qwenLightColors.AccentBlue,
+      color: qwenLightColors.LightBlue,
     },
     'hljs-section': {
       color: qwenLightColors.AccentGreen,
       fontWeight: 'bold',
     },
     'hljs-type': {
-      color: qwenLightColors.LightBlue,
+      color: qwenLightColors.AccentCyan,
     },
     'hljs-class .hljs-title': {
       color: qwenLightColors.AccentBlue,
@@ -147,13 +147,13 @@ export const QwenLight: Theme = new Theme(
       secondary: qwenLightColors.Gray,
       link: qwenLightColors.AccentBlue,
       accent: qwenLightColors.AccentPurple,
-      code: qwenLightColors.Foreground,
+      code: '#0E7490',
     },
     background: {
       ...lightSemanticColors.background,
       primary: qwenLightColors.Background,
       surface: '#EFEFF2',
-      code: undefined,
+      code: '#F4F4F6',
       diff: {
         added: qwenLightColors.DiffAdded,
         removed: qwenLightColors.DiffRemoved,

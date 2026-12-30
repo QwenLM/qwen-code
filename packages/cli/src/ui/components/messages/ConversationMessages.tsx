@@ -12,6 +12,7 @@ import {
   type MarkdownSourceCopyIndexOffsets,
 } from '../../utils/MarkdownDisplay.js';
 import { theme } from '../../semantic-colors.js';
+import { themeManager } from '../../themes/theme-manager.js';
 import {
   SCREEN_READER_MODEL_PREFIX,
   SCREEN_READER_USER_PREFIX,
@@ -94,6 +95,7 @@ interface PrefixedTextMessageProps {
   ariaLabel?: string;
   marginTop?: number;
   alignSelf?: 'auto' | 'flex-start' | 'center' | 'flex-end';
+  backgroundColor?: string;
 }
 
 interface PrefixedMarkdownMessageProps {
@@ -137,6 +139,7 @@ const PrefixedTextMessage: React.FC<PrefixedTextMessageProps> = ({
   ariaLabel,
   marginTop = 0,
   alignSelf,
+  backgroundColor,
 }) => {
   const prefixWidth = getPrefixWidth(prefix);
 
@@ -146,14 +149,19 @@ const PrefixedTextMessage: React.FC<PrefixedTextMessageProps> = ({
       paddingY={0}
       marginTop={marginTop}
       alignSelf={alignSelf}
+      backgroundColor={backgroundColor}
     >
       <Box width={prefixWidth} flexShrink={0}>
-        <Text color={prefixColor} aria-label={ariaLabel}>
+        <Text
+          color={prefixColor}
+          backgroundColor={backgroundColor}
+          aria-label={ariaLabel}
+        >
           {prefix}
         </Text>
       </Box>
       <Box flexGrow={1}>
-        <Text wrap="wrap" color={textColor}>
+        <Text wrap="wrap" color={textColor} backgroundColor={backgroundColor}>
           {text}
         </Text>
       </Box>
@@ -281,17 +289,33 @@ const ContinuationMarkdownMessage: React.FC<
   );
 };
 
-export const UserMessage: React.FC<UserMessageProps> = ({ text }) => (
-  <Box marginTop={1}>
-    <PrefixedTextMessage
-      text={text}
-      prefix=">"
-      prefixColor={theme.text.accent}
-      textColor={theme.text.primary}
-      ariaLabel={SCREEN_READER_USER_PREFIX}
-    />
-  </Box>
-);
+export const UserMessage: React.FC<UserMessageProps> = ({ text }) => {
+  const activeTheme = themeManager.getActiveTheme();
+  const userBarBg =
+    activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#F1F1F4'
+        : '#222226';
+  return (
+    <Box
+      marginTop={1}
+      marginBottom={1}
+      paddingX={1}
+      width="100%"
+      backgroundColor={userBarBg}
+    >
+      <PrefixedTextMessage
+        text={text}
+        prefix=">"
+        prefixColor={theme.text.accent}
+        textColor={theme.text.primary}
+        ariaLabel={SCREEN_READER_USER_PREFIX}
+        backgroundColor={userBarBg}
+      />
+    </Box>
+  );
+};
 
 export const UserShellMessage: React.FC<UserShellMessageProps> = ({ text }) => {
   const commandToDisplay = text.startsWith('!') ? text.substring(1) : text;

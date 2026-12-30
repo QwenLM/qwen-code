@@ -869,7 +869,7 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
                 <box flexDirection="row">
                   <text fg={C.accent}>{'▏'}</text>
                   <text fg={C.text} attributes={1}>
-                    {`${settingsTabLabel(tab)} `}
+                    {` ${settingsTabLabel(tab)} `}
                   </text>
                 </box>
               ) : (
@@ -885,7 +885,9 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
           {truncateToWidth(
             focusZone === 'tabs'
               ? t('(←/→ to switch, ↓ to return)')
-              : t('(↑ to switch tabs)'),
+              : focusZone === 'search'
+                ? t('(↑ for tabs, ↓ for list)')
+                : t('(↑ for search/tabs)'),
             Math.max(0, contentWidth - settingsTabsWidth - 1),
           )}
         </text>
@@ -895,15 +897,14 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
       {activeTab === 'status' ? (
         systemInfo ? (
           <box flexDirection="column">
-            <text fg={C.accent} attributes={1}>
-              {t('Status')}
-            </text>
             {getSystemInfoFields(systemInfo).map((field) => (
-              <box key={field.label} flexDirection="row">
+              <box
+                key={field.label}
+                flexDirection="row"
+                marginTop={field.label === t('Auth') ? 1 : 0}
+              >
                 <box width="35%" flexShrink={0}>
-                  <text fg={C.accent} attributes={1}>
-                    {field.label}
-                  </text>
+                  <text fg={C.dim}>{field.label}</text>
                 </box>
                 <text fg={C.text}>{field.value}</text>
               </box>
@@ -919,6 +920,10 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
       ) : activeTab === 'stats' ? (
         <OpenTuiStatsDialog
           config={config}
+          embedded
+          availableHeight={
+            regionHeight != null ? Math.max(3, regionHeight - 6) : undefined
+          }
           isFocused={focusZone === 'list'}
           onClose={() => setFocusZone('tabs')}
         />
@@ -977,7 +982,15 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
             <text fg={focusZone === 'search' ? C.accent : C.dim}>{'/ '}</text>
             {searchQuery ? (
               <text fg={C.text}>
-                {truncateToWidth(searchQuery, contentWidth - 4)}
+                {truncateToWidth(searchQuery, contentWidth - 5)}
+                {focusZone === 'search' ? (
+                  <span fg={C.accent}>{'▌'}</span>
+                ) : null}
+              </text>
+            ) : focusZone === 'search' ? (
+              <text fg={C.dim}>
+                <span fg={C.accent}>{'▌'}</span>
+                {` ${t('Search settings…')}`}
               </text>
             ) : (
               <text fg={C.dim}>{t('Search settings…')}</text>

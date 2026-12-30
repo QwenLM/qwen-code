@@ -13,10 +13,10 @@ const qwenDarkColors: ColorsTheme = {
   type: 'dark',
   Background: '#121214',
   Foreground: '#ECECEF',
-  LightBlue: '#ECECEF',
+  LightBlue: '#82AAFF',
   AccentBlue: '#8B7CF6',
   AccentPurple: '#8B7CF6',
-  AccentCyan: '#71717A',
+  AccentCyan: '#67C5D2',
   AccentGreen: '#5FA870',
   AccentYellow: '#C9A24B',
   AccentRed: '#CF6670',
@@ -41,13 +41,13 @@ export const QwenDark: Theme = new Theme(
       color: qwenDarkColors.Foreground,
     },
     'hljs-keyword': {
-      color: qwenDarkColors.AccentYellow,
+      color: '#B49DF8',
     },
     'hljs-literal': {
-      color: qwenDarkColors.AccentPurple,
+      color: '#E5B887',
     },
     'hljs-number': {
-      color: qwenDarkColors.AccentPurple,
+      color: '#E5B887',
     },
     'hljs-symbol': {
       color: qwenDarkColors.AccentCyan,
@@ -59,7 +59,7 @@ export const QwenDark: Theme = new Theme(
       color: qwenDarkColors.AccentBlue,
     },
     'hljs-function .hljs-keyword': {
-      color: qwenDarkColors.AccentYellow,
+      color: '#B49DF8',
     },
     'hljs-subst': {
       color: qwenDarkColors.Foreground,
@@ -68,13 +68,16 @@ export const QwenDark: Theme = new Theme(
       color: qwenDarkColors.AccentGreen,
     },
     'hljs-title': {
-      color: qwenDarkColors.AccentYellow,
+      color: qwenDarkColors.LightBlue,
     },
     'hljs-type': {
-      color: qwenDarkColors.AccentBlue,
+      color: qwenDarkColors.AccentCyan,
+    },
+    'hljs-built_in': {
+      color: qwenDarkColors.AccentCyan,
     },
     'hljs-attribute': {
-      color: qwenDarkColors.AccentYellow,
+      color: '#E5B887',
     },
     'hljs-bullet': {
       color: qwenDarkColors.AccentYellow,
@@ -124,13 +127,13 @@ export const QwenDark: Theme = new Theme(
       secondary: qwenDarkColors.Gray,
       link: qwenDarkColors.AccentBlue,
       accent: qwenDarkColors.AccentPurple,
-      code: qwenDarkColors.Foreground,
+      code: '#7CC4FA',
     },
     background: {
       ...darkSemanticColors.background,
       primary: qwenDarkColors.Background,
       surface: '#242428',
-      code: undefined,
+      code: '#18181C',
       diff: {
         added: qwenDarkColors.DiffAdded,
         removed: qwenDarkColors.DiffRemoved,

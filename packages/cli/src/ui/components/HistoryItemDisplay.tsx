@@ -99,6 +99,7 @@ import { getSystemNoticeGroup } from '../utils/system-notice.js';
 interface HistoryItemDisplayProps {
   item: HistoryItem;
   previousItem?: HistoryItem;
+  followsBanner?: boolean;
   availableTerminalHeight?: number;
   terminalWidth: number;
   mainAreaWidth?: number;
@@ -545,15 +546,23 @@ export const CollapsibleToolGroupMessage: React.FC<
 function getHistoryItemMarginTop(
   item: HistoryItem,
   previousItem?: HistoryItem,
+  followsBanner = false,
 ): number {
-  if (item.type === 'info' && previousItem) {
-    if (previousItem.type === 'info') {
-      return getSystemNoticeGroup(previousItem.text) !==
-        getSystemNoticeGroup(item.text)
-        ? 1
-        : 0;
+  if (item.type === 'info') {
+    const group = getSystemNoticeGroup(item.text);
+    if (previousItem) {
+      if (previousItem.type === 'info') {
+        return getSystemNoticeGroup(previousItem.text) !== group ? 1 : 0;
+      }
+      if (previousItem.type === 'warning') {
+        return group === 'update' ? 0 : 1;
+      }
+      if (previousItem.type === 'user') {
+        return 0;
+      }
+      return 1;
     }
-    if (previousItem.type !== 'warning') {
+    if (followsBanner && group !== 'update' && group !== 'context') {
       return 1;
     }
     return 0;
@@ -564,7 +573,6 @@ function getHistoryItemMarginTop(
       return 1;
     case 'gemini_content':
     case 'gemini_thought_content':
-    case 'info':
     case 'success':
     case 'warning':
     case 'error':
@@ -595,6 +603,7 @@ function getHistoryItemMarginTop(
 const HistoryItemDisplayComponent: React.FC<HistoryItemDisplayProps> = ({
   item,
   previousItem,
+  followsBanner = false,
   availableTerminalHeight,
   terminalWidth,
   mainAreaWidth,
@@ -613,7 +622,7 @@ const HistoryItemDisplayComponent: React.FC<HistoryItemDisplayProps> = ({
   isInViewport = false,
 }) => {
   const compactProcessMember = isProcessMember && !fullDetail;
-  const marginTop = getHistoryItemMarginTop(item, previousItem);
+  const marginTop = getHistoryItemMarginTop(item, previousItem, followsBanner);
   const {
     allExpanded,
     expandedHeadIds,

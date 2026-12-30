@@ -276,6 +276,31 @@ export function parseSystemNotice(
   return { kind: 'plain', text };
 }
 
+export function summarizeStartupWarning(warning: string): {
+  summary: string;
+  hasMore: boolean;
+} {
+  const alwaysOnMatch = warning.match(
+    /Loaded always-on context[^]*?uses about ([\d,]+)\s+tokens,\s+more than ([\d,]+)\s+tokens/i,
+  );
+  if (alwaysOnMatch) {
+    return {
+      summary: `Always-on context is ${alwaysOnMatch[1]} tokens (>${alwaysOnMatch[2]} limit)`,
+      hasMore: true,
+    };
+  }
+  const firstLine = warning
+    .replace(/^warning:\s*/i, '')
+    .split('\n')[0]
+    ?.trim();
+  const text = firstLine || warning.trim();
+  const hasMore = warning.includes('\n') || text.length > 92;
+  return {
+    summary: text.length > 92 ? `${text.slice(0, 89)}…` : text,
+    hasMore,
+  };
+}
+
 export function getSystemNoticeGroup(text: string): string {
   const parsed = parseSystemNotice(text);
   switch (parsed.kind) {

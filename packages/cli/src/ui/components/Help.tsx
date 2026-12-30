@@ -8,6 +8,7 @@ import type React from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Box, Text } from 'ink';
 import { theme } from '../semantic-colors.js';
+import { themeManager } from '../themes/theme-manager.js';
 import { type SlashCommand } from '../commands/types.js';
 import { t } from '../../i18n/index.js';
 import {
@@ -21,6 +22,7 @@ import { useKeypress } from '../hooks/useKeypress.js';
 import type { HelpTab } from '../contexts/UIActionsContext.js';
 import { useDialogSize } from '../contexts/DialogSizeContext.js';
 import { ScrollableList } from './shared/ScrollableList.js';
+import { MouseTarget } from './shared/MouseTarget.js';
 
 export type { HelpTab };
 
@@ -41,7 +43,7 @@ type CommandGroup = {
 };
 
 const DEFAULT_WIDTH = 100;
-const KEY_COL_WIDTH = 20;
+const KEY_COL_WIDTH = 12;
 const COMMAND_LIST_VISIBLE_LINES = 18;
 const TAB_DEFS: Array<{ tab: HelpTab; labelKey: string }> = [
   { tab: 'general', labelKey: 'general' },
@@ -90,7 +92,7 @@ export const Help: React.FC<HelpProps> = ({
     <Box flexDirection="column" width={safeWidth}>
       <Box
         borderColor={theme.border.default}
-        borderStyle="single"
+        borderStyle="round"
         width={safeWidth}
       >
         <Box
@@ -99,7 +101,7 @@ export const Help: React.FC<HelpProps> = ({
           paddingY={1}
           width={safeWidth - 2}
         >
-          <HelpTabs activeTab={activeTab} />
+          <HelpTabs activeTab={activeTab} onTabChange={onTabChange} />
           <Box marginTop={1}>
             {activeTab === 'general' &&
               (bounds.isDialog ? (
@@ -148,27 +150,64 @@ export const Help: React.FC<HelpProps> = ({
   );
 };
 
-const HelpTabs: React.FC<{ activeTab: HelpTab }> = ({ activeTab }) => (
-  <Box flexDirection="row">
-    <Text bold color={theme.text.accent}>
-      Qwen Code
-    </Text>
-    <Text color={theme.text.secondary}> </Text>
-    {TAB_DEFS.map(({ tab, labelKey }) => {
-      const active = tab === activeTab;
-      return (
-        <Box key={tab} marginLeft={1}>
-          <Text
-            color={active ? theme.background.primary : theme.text.primary}
-            backgroundColor={active ? theme.text.accent : undefined}
-          >
-            {` ${t(labelKey)} `}
-          </Text>
-        </Box>
-      );
-    })}
-  </Box>
-);
+const HelpTabs: React.FC<{
+  activeTab: HelpTab;
+  onTabChange?: (tab: HelpTab) => void;
+}> = ({ activeTab, onTabChange }) => {
+  const activeTheme = themeManager.getActiveTheme();
+  const activeTabBg =
+    activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#ECEAF8'
+        : '#252236';
+  const hoverBg =
+    theme.background.surface ??
+    (activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#EFEFF2'
+        : '#242428');
+  return (
+    <Box flexDirection="row">
+      <Text bold color={theme.text.primary}>
+        Qwen Code
+      </Text>
+      <Text color={theme.text.secondary}> </Text>
+      {TAB_DEFS.map(({ tab, labelKey }) => {
+        const active = tab === activeTab;
+        return (
+          <Box key={tab} marginLeft={1}>
+            <MouseTarget
+              isActive={Boolean(onTabChange)}
+              onClick={() => onTabChange?.(tab)}
+            >
+              {({ hovered }) =>
+                active ? (
+                  <Text
+                    bold
+                    color={theme.text.primary}
+                    backgroundColor={activeTabBg}
+                  >
+                    <Text color={theme.text.accent}>{'▏'}</Text>
+                    {` ${t(labelKey)} `}
+                  </Text>
+                ) : (
+                  <Text
+                    color={hovered ? theme.text.primary : theme.text.secondary}
+                    backgroundColor={hovered ? hoverBg : undefined}
+                  >
+                    {` ${t(labelKey)} `}
+                  </Text>
+                )
+              }
+            </MouseTarget>
+          </Box>
+        );
+      })}
+    </Box>
+  );
+};
 
 const GeneralHelp: React.FC<{ width: number }> = ({ width }) => {
   const shortcuts: Array<[string, string]> = [

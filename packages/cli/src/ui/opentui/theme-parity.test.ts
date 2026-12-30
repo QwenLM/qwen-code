@@ -184,11 +184,11 @@ describe('syntax style parity (hljs map → opentui tokens)', () => {
   it('uses each theme’s own resolved hljs colors', () => {
     // Ink resolves hljs colors through `resolveColor`, which lowercases hex.
     const qwen = getOpenTuiTheme('Qwen Dark')!.syntaxStyles;
-    expect(qwen['keyword']).toEqual({ fg: '#c9a24b' });
+    expect(qwen['keyword']).toEqual({ fg: '#b49df8' });
     expect(qwen['string']).toEqual({ fg: '#5fa870' });
     expect(qwen['comment']).toEqual({ fg: '#71717a' });
     expect(qwen['variable']).toEqual({ fg: '#ececef' });
-    expect(qwen['type']).toEqual({ fg: '#8b7cf6' });
+    expect(qwen['type']).toEqual({ fg: '#67c5d2' });
 
     const dracula = getOpenTuiTheme('Dracula')!.syntaxStyles;
     expect(dracula['keyword']).toEqual({ fg: '#8be9fd' });

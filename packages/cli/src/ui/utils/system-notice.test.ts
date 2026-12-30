@@ -10,6 +10,7 @@ import {
   getSystemNoticeGroup,
   isSameContextFileSet,
   parseSystemNotice,
+  summarizeStartupWarning,
 } from './system-notice.js';
 
 describe('system-notice', () => {
@@ -134,5 +135,15 @@ describe('system-notice', () => {
         ['/home/.qwen/output-language.md', '/repo/AGENTS.md'],
       ),
     ).toBe(true);
+  });
+
+  it('summarizes long always-on context warnings with the exact token count and threshold', () => {
+    const result = summarizeStartupWarning(
+      "Warning: Loaded always-on context (QWEN.md context files + auto-memory) uses about 14,299 tokens, more than 10,000 tokens — the smaller of that and 15% of this model's 1,000,000 token context window.",
+    );
+    expect(result).toEqual({
+      summary: 'Always-on context is 14,299 tokens (>10,000 limit)',
+      hasMore: true,
+    });
   });
 });

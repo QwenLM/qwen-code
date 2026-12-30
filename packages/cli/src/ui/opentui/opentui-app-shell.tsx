@@ -75,6 +75,7 @@ import {
   consumesContextAnnouncementLatch,
   isContextFilesAnnouncement,
 } from '../utils/commandUtils.js';
+import { parseSystemNotice } from '../utils/system-notice.js';
 import type { OpenTuiRuntime } from './opentui-runtime.js';
 import type { OpenTuiDialogRequest } from './commands-registry.js';
 import type { OpenTuiStreamEvent } from './event-adapter.js';
@@ -320,9 +321,20 @@ function OpenTuiUpdateBar({
 
   if (dismissed) return null;
 
-  const firstLine = message.split('\n')[0]?.trim() || message.trim();
-  const isGitClone = /git pull/i.test(message);
-  const showUpdateCommand = !isGitClone && /update available/i.test(firstLine);
+  const parsed = parseSystemNotice(message);
+  let summaryText: string;
+  let showUpdateCommand: boolean;
+  if (parsed.kind === 'app-update') {
+    summaryText = parsed.actionHint
+      ? `${parsed.summary} (${parsed.actionHint})`
+      : parsed.summary;
+    showUpdateCommand = Boolean(parsed.command);
+  } else {
+    const firstLine = message.split('\n')[0]?.trim() || message.trim();
+    const isGitClone = /git pull|local git clone/i.test(message);
+    summaryText = isGitClone ? `${firstLine} (git pull)` : firstLine;
+    showUpdateCommand = !isGitClone && /update available/i.test(firstLine);
+  }
 
   return (
     <box flexDirection="row" paddingLeft={2} paddingRight={2} flexShrink={0}>
@@ -331,7 +343,7 @@ function OpenTuiUpdateBar({
       </box>
       <box flexShrink={1}>
         <text fg={C.secondary ?? C.dim} wrapMode="none">
-          {`${firstLine}${isGitClone ? ' · local clone (git pull)' : ''}`}
+          {summaryText}
         </text>
       </box>
       {showUpdateCommand ? (

@@ -464,6 +464,10 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
           scroll={helpScroll}
           bodyRows={helpBodyRows}
           width={dialogWidth}
+          onTabChange={(nextTab) => {
+            setHelpTab(nextTab);
+            setHelpScroll(0);
+          }}
         />
       );
     }

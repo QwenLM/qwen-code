@@ -107,32 +107,32 @@ function buildSyntax(
           keyword: { fg: '#6351D4', bold: true },
           string: { fg: '#2F7D4A' },
           comment: { fg: '#71717A', italic: true },
-          function: { fg: '#18181B', bold: true },
-          type: { fg: '#9A6B16' },
-          number: { fg: '#6351D4' },
-          operator: { fg: '#71717A' },
+          function: { fg: '#1D4ED8', bold: true },
+          type: { fg: '#0E7490' },
+          number: { fg: '#B45309' },
+          operator: { fg: '#52525B' },
           variable: { fg: '#18181B' },
-          heading: { fg: '#18181B', bold: true },
+          heading: { fg: '#3B4FC4', bold: true },
           emphasis: { italic: true },
           strong: { bold: true },
           link: { fg: '#6351D4' },
-          code: { fg: '#18181B' },
+          code: { fg: '#0E7490' },
         }
       : {
           default: { fg: '#ECECEF' },
-          keyword: { fg: '#8B7CF6', bold: true },
+          keyword: { fg: '#B49DF8', bold: true },
           string: { fg: '#5FA870' },
           comment: { fg: '#71717A', italic: true },
-          function: { fg: '#ECECEF', bold: true },
-          type: { fg: '#C9A24B' },
-          number: { fg: '#8B7CF6' },
-          operator: { fg: '#71717A' },
+          function: { fg: '#82AAFF', bold: true },
+          type: { fg: '#67C5D2' },
+          number: { fg: '#E5B887' },
+          operator: { fg: '#A0A0A6' },
           variable: { fg: '#ECECEF' },
-          heading: { fg: '#ECECEF', bold: true },
+          heading: { fg: '#A5B4FC', bold: true },
           emphasis: { italic: true },
           strong: { bold: true },
           link: { fg: '#8B7CF6' },
-          code: { fg: '#ECECEF' },
+          code: { fg: '#7CC4FA' },
         };
   return {
     ...styles,
@@ -158,17 +158,19 @@ export function markdownMarkupTokens(
 > {
   const text = textFg || (mode === 'light' ? '#18181B' : '#ECECEF');
   const link = mode === 'light' ? '#6351D4' : '#8B7CF6';
-  // Headings distinguish hierarchy via weight and spacing, not rainbow colors.
-  const headingStyle = { fg: text, bold: true };
+  const inlineCode = mode === 'light' ? '#0E7490' : '#7CC4FA';
+  const h1 = mode === 'light' ? '#3B4FC4' : '#A5B4FC';
+  const h2 = mode === 'light' ? '#1D4ED8' : '#82AAFF';
+  const h3 = mode === 'light' ? '#5B21B6' : '#C4B5FD';
   return {
-    'markup.heading': headingStyle,
-    'markup.heading.1': headingStyle,
-    'markup.heading.2': headingStyle,
-    'markup.heading.3': headingStyle,
+    'markup.heading': { fg: h1, bold: true },
+    'markup.heading.1': { fg: h1, bold: true },
+    'markup.heading.2': { fg: h2, bold: true },
+    'markup.heading.3': { fg: h3, bold: true },
     'markup.heading.4': { fg: text, italic: true },
     'markup.heading.5': { fg: text, italic: true },
     'markup.heading.6': { fg: text, italic: true },
-    'markup.raw': { fg: text },
+    'markup.raw': { fg: inlineCode },
     'markup.italic': { fg: text, italic: true },
     'markup.strong': { fg: text, bold: true },
     'markup.link': { fg: link },

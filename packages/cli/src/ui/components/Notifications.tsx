@@ -11,29 +11,14 @@ import { useUIState } from '../contexts/UIStateContext.js';
 import { theme } from '../semantic-colors.js';
 import { StreamingState } from '../types.js';
 import { MouseTarget } from './shared/MouseTarget.js';
-
-function summarizeWarning(warning: string): {
-  summary: string;
-  hasMore: boolean;
-} {
-  const firstLine = warning
-    .replace(/^warning:\s*/i, '')
-    .split('\n')[0]
-    ?.trim();
-  const text = firstLine || warning.trim();
-  const hasMore = warning.includes('\n') || text.length > 92;
-  return {
-    summary: text.length > 92 ? `${text.slice(0, 89)}…` : text,
-    hasMore,
-  };
-}
+import { summarizeStartupWarning } from '../utils/system-notice.js';
 
 function WarningNoticeRow({ warning }: { warning: string }) {
   const [dismissed, setDismissed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   if (dismissed) return null;
 
-  const { summary, hasMore } = summarizeWarning(warning);
+  const { summary, hasMore } = summarizeStartupWarning(warning);
 
   return (
     <Box flexDirection="column" paddingLeft={2} paddingRight={2}>

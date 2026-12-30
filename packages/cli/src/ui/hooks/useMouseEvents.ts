@@ -155,7 +155,7 @@ export function useMouseEvents(
 ): void {
   const { isRawModeSupported } = useStdin();
   const { stdout } = useStdout();
-  const keypressContext = useOptionalKeypressContext();
+  const keypressContext = useOptionalKeypressContext?.();
   const subscribeMouse = keypressContext?.subscribeMouse;
   const unsubscribeMouse = keypressContext?.unsubscribeMouse;
 

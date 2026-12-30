@@ -1042,25 +1042,39 @@ export function OpenTuiPermissionsDialog(props: OpenTuiPermissionsDialogProps) {
   return (
     <box flexDirection="column">
       <box flexDirection="row">
-        <text fg={C.accent} attributes={1}>
+        <text fg={C.text} attributes={1}>
           {t('Permissions:')}{' '}
         </text>
-        {tabs.map((tab, i) => (
-          <box key={tab.id} marginRight={2}>
-            <text
-              id={
-                i === activeTabIndex
-                  ? 'screen-reader-selected-tab'
-                  : 'screen-reader-unselected-tab'
-              }
-              fg={i === activeTabIndex ? C.hover : C.dim}
-              bg={i === activeTabIndex ? C.accent : undefined}
-              attributes={i === activeTabIndex ? 1 : undefined}
+        {tabs.map((tab, i) => {
+          const isActive = i === activeTabIndex;
+          const activeTabBg =
+            C.text === '' ? undefined : C.bg ? '#ECEAF8' : '#252236';
+          return (
+            <box
+              key={tab.id}
+              marginRight={2}
+              backgroundColor={isActive ? activeTabBg : undefined}
+              onMouseUp={() => setActiveTabIndex(i)}
             >
-              {` ${tab.label} `}
-            </text>
-          </box>
-        ))}
+              {isActive ? (
+                <box flexDirection="row">
+                  <text fg={C.accent}>{'▏'}</text>
+                  <text
+                    id="screen-reader-selected-tab"
+                    fg={C.text}
+                    attributes={1}
+                  >
+                    {` ${tab.label} `}
+                  </text>
+                </box>
+              ) : (
+                <text id="screen-reader-unselected-tab" fg={C.dim}>
+                  {` ${tab.label} `}
+                </text>
+              )}
+            </box>
+          );
+        })}
         <text fg={C.dim}>
           {truncateToWidth(
             t('(←/→ or tab to cycle)'),

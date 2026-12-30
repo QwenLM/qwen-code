@@ -149,4 +149,19 @@ describe('InfoMessage', () => {
     expect(frame).not.toContain('Running from a local git clone');
     unmount();
   });
+
+  it('renders multi-line command reports at the normal baseline without an info tag gutter', () => {
+    const { lastFrame, unmount } = render(
+      <InfoMessage
+        text={
+          'Installed Extensions (1 total, 1 active)\n  ✓ demo-ext (v1.0.0)\n    Enabled'
+        }
+      />,
+    );
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('Installed Extensions (1 total, 1 active)');
+    expect(frame).toContain('demo-ext (v1.0.0)');
+    expect(frame).not.toMatch(/^\s*info\s+Installed Extensions/m);
+    unmount();
+  });
 });

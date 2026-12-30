@@ -26,7 +26,7 @@ import {
 } from '../../services/commandMetadata.js';
 
 export const HELP_DEFAULT_WIDTH = 100;
-export const HELP_KEY_COL_WIDTH = 20;
+export const HELP_KEY_COL_WIDTH = 12;
 export const HELP_COMMAND_LIST_VISIBLE_LINES = 18;
 export const HELP_DOCS_URL = 'https://qwenlm.github.io/qwen-code-docs/';
 

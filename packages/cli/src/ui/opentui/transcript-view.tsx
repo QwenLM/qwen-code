@@ -90,6 +90,7 @@ import {
   getSystemNoticeGroup,
   isSameContextFileSet,
   parseSystemNotice,
+  summarizeStartupWarning,
 } from '../utils/system-notice.js';
 import { getCompressionStatusText } from '../utils/compression-text.js';
 import { ICON } from '../constants.js';
@@ -182,16 +183,17 @@ function itemMarginTop(
   previousItem?: LiveHistoryItem,
 ): number {
   if (item.kind === 'info' && previousItem) {
+    const group = getSystemNoticeGroup(item.text);
     if (previousItem.kind === 'info') {
-      return getSystemNoticeGroup(previousItem.text) !==
-        getSystemNoticeGroup(item.text)
-        ? 1
-        : 0;
+      return getSystemNoticeGroup(previousItem.text) !== group ? 1 : 0;
     }
-    if (previousItem.kind !== 'warning') {
-      return 1;
+    if (previousItem.kind === 'warning') {
+      return group === 'update' ? 0 : 1;
     }
-    return 0;
+    if (previousItem.kind === 'user') {
+      return 0;
+    }
+    return 1;
   }
   switch (item.kind) {
     case 'user':
@@ -957,14 +959,7 @@ function TranscriptItem({
         />
       );
     case 'warning':
-      return (
-        <box flexDirection="row">
-          <text fg={C.yellow} flexShrink={0}>{`${ICON.TRIANGLE} `}</text>
-          <text fg={C.yellow} {...selectionProps()}>
-            {sanitizeTerminalText(item.text)}
-          </text>
-        </box>
-      );
+      return <WarningRow text={item.text} screenReader={screenReader} />;
     case 'retry':
       return (
         <RetryRows
@@ -998,16 +993,26 @@ function TranscriptItem({
 
 function UserRow({ text }: { text: string }) {
   const meta = userMessageMeta();
+  const userBarBg = C.text === '' ? undefined : C.bg ? '#F1F1F4' : '#222226';
   return (
-    <box flexDirection="row">
-      {/* A trailing space in the glyph's own text node is squeezed out as soon
-          as the sibling needs the full width, so the gap is structural. */}
-      <box width={STATUS_INDICATOR_WIDTH}>
-        <text fg={meta.color}>{meta.glyph}</text>
+    <box flexDirection="column" marginBottom={1}>
+      <box
+        flexDirection="row"
+        paddingLeft={1}
+        paddingRight={1}
+        backgroundColor={userBarBg}
+      >
+        {/* A trailing space in the glyph's own text node is squeezed out as soon
+            as the sibling needs the full width, so the gap is structural. */}
+        <box width={STATUS_INDICATOR_WIDTH} flexShrink={0}>
+          <text fg={meta.color}>{meta.glyph}</text>
+        </box>
+        <box flexGrow={1} flexShrink={1}>
+          <text fg={C.text} {...selectionProps()}>
+            {sanitizeTerminalText(text)}
+          </text>
+        </box>
       </box>
-      <text fg={C.text} {...selectionProps()}>
-        {sanitizeTerminalText(text)}
-      </text>
     </box>
   );
 }
@@ -1360,6 +1365,32 @@ function InfoRow({
     );
   }
 
+  // Multi-line command reports render naturally at the standard 2-col baseline
+  // without squeezing the body into the 8-col status tag gutter.
+  if (text.trim().includes('\n')) {
+    const reportLines = text.split('\n');
+    const firstNonEmpty = reportLines.findIndex((line) => line.trim() !== '');
+    const hasHeading =
+      firstNonEmpty >= 0 &&
+      !reportLines[firstNonEmpty]!.startsWith(' ') &&
+      reportLines[firstNonEmpty]!.trim().length <= 80;
+    return (
+      <box flexDirection="column">
+        {reportLines.map((line, idx) =>
+          idx === firstNonEmpty && hasHeading ? (
+            <text key={idx} fg={C.text} attributes={1} {...selectionProps()}>
+              {sanitizeTerminalText(line)}
+            </text>
+          ) : (
+            <text key={idx} fg={C.secondary ?? C.dim} {...selectionProps()}>
+              {sanitizeTerminalText(line)}
+            </text>
+          ),
+        )}
+      </box>
+    );
+  }
+
   return (
     <box flexDirection="row">
       <box width={8} flexShrink={0}>
@@ -1370,6 +1401,87 @@ function InfoRow({
           {sanitizeTerminalText(text)}
         </text>
       </box>
+    </box>
+  );
+}
+
+function WarningRow({
+  text,
+  screenReader,
+}: {
+  text: string;
+  screenReader?: boolean;
+}) {
+  const [dismissed, setDismissed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [rowHovered, setRowHovered] = useState(false);
+  const [dismissHovered, setDismissHovered] = useState(false);
+
+  if (dismissed) return null;
+
+  if (screenReader) {
+    return (
+      <box>
+        <text fg={C.yellow} {...selectionProps()}>
+          {sanitizeTerminalText(text)}
+        </text>
+      </box>
+    );
+  }
+
+  const { summary, hasMore } = summarizeStartupWarning(text);
+  return (
+    <box flexDirection="column">
+      <box flexDirection="row">
+        <box
+          flexDirection="row"
+          flexGrow={1}
+          flexShrink={1}
+          backgroundColor={rowHovered && hasMore ? C.hover : undefined}
+          onMouseOver={() => {
+            if (hasMore) setRowHovered(true);
+          }}
+          onMouseOut={() => setRowHovered(false)}
+          onMouseUp={() => {
+            if (hasMore) setExpanded((v) => !v);
+          }}
+        >
+          <box width={8} flexShrink={0}>
+            <text fg={C.yellow}>warn</text>
+          </box>
+          <box flexShrink={1}>
+            <text
+              fg={rowHovered && hasMore ? C.text : (C.secondary ?? C.dim)}
+              wrapMode="none"
+              {...selectionProps()}
+            >
+              {sanitizeTerminalText(summary)}
+            </text>
+          </box>
+          {hasMore ? (
+            <text fg={rowHovered ? C.accent : C.dim} flexShrink={0}>
+              {expanded ? '  ▾' : '  ▸'}
+            </text>
+          ) : null}
+        </box>
+        <text flexShrink={0}>{'   '}</text>
+        <box
+          flexShrink={0}
+          backgroundColor={dismissHovered ? C.hover : undefined}
+          onMouseOver={() => setDismissHovered(true)}
+          onMouseOut={() => setDismissHovered(false)}
+          onMouseUp={() => setDismissed(true)}
+        >
+          <text fg={dismissHovered ? C.text : C.dim}>×</text>
+        </box>
+      </box>
+      {expanded && hasMore ? (
+        <box paddingLeft={8}>
+          <text fg={C.dim} {...selectionProps()}>
+            {sanitizeTerminalText(text)}
+          </text>
+        </box>
+      ) : null}
     </box>
   );
 }

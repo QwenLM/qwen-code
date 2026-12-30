@@ -405,7 +405,7 @@ function formatPresetItem(
       return undefined;
     case 'git-branch':
       if (data.branch) {
-        return `git:(${data.branch})`;
+        return `⎇ ${data.branch}`;
       }
       return undefined;
     case 'project-name':

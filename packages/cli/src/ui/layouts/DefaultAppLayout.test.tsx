@@ -481,8 +481,11 @@ describe('DefaultAppLayout', () => {
     const top = lines.findIndex((line) => line.includes('DialogManager 1'));
     const bottom = lines.findIndex((line) => line.includes('DialogManager 3'));
     expect(bottom - top).toBe(2);
-    expect(Math.abs(top - (lines.length - bottom - 1))).toBeLessThanOrEqual(1);
+    // Centered within the canvas above the 5-row anchored inactive composer.
+    const overlayHeight = lines.length - 5;
+    expect(Math.abs(top - (overlayHeight - bottom - 1))).toBeLessThanOrEqual(1);
     expect(lines.slice(20).join('\n')).not.toContain('>');
+    expect(lines.slice(20).join('\n')).toContain('›');
     expect(lastFrame()).not.toContain('Composer');
   });
 

@@ -656,6 +656,7 @@ export const MainContent = ({
     }) => {
       const prevVpItem =
         index > 0 ? allVirtualItemsRef.current[index - 1] : undefined;
+      const followsBanner = prevVpItem?.type === 'vp-banner';
       const previousHistoryItem =
         prevVpItem &&
         prevVpItem.type !== 'vp-banner' &&
@@ -730,6 +731,7 @@ export const MainContent = ({
             }
             item={{ ...item, id: 0 }}
             previousItem={previousHistoryItem}
+            followsBanner={followsBanner}
             isPending={true}
             isFocused={!ps.isEditorDialogOpen && !uiState.dialogsVisible}
             activeShellPtyId={ps.activePtyId}
@@ -752,6 +754,7 @@ export const MainContent = ({
           }
           item={item}
           previousItem={previousHistoryItem}
+          followsBanner={followsBanner}
           isPending={false}
           isFocused={!uiState.dialogsVisible}
           commands={uiState.slashCommands}
@@ -892,6 +895,7 @@ export const MainContent = ({
                 previousItem={
                   idx > 0 ? staticHistoryItems[idx - 1]?.item : undefined
                 }
+                followsBanner={idx === 0 && effectiveStaticEviction.epoch === 0}
                 isPending={false}
                 commands={uiState.slashCommands}
                 sourceCopyIndexOffsets={sourceCopyIndexOffsets}

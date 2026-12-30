@@ -6,7 +6,8 @@
 
 import type React from 'react';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { Box, measureElement, type DOMElement } from 'ink';
+import { Box, Text, measureElement, type DOMElement } from 'ink';
+import { theme } from '../semantic-colors.js';
 import { MainContent } from '../components/MainContent.js';
 import {
   ScrollContext,
@@ -90,7 +91,6 @@ export const DefaultAppLayout: React.FC = () => {
     constrainDialogHeight &&
     uiState.useTerminalBuffer &&
     uiState.dialogsVisible &&
-    !showStatusLinePreview &&
     !uiState.auth.isAuthDialogOpen &&
     !uiState.auth.authError &&
     !uiState.auth.isAuthenticating;
@@ -105,6 +105,26 @@ export const DefaultAppLayout: React.FC = () => {
     Math.min(uiState.mainAreaWidth, terminalWidth - 4),
   );
   const controlsHeightBeforeDialog = useRef(5);
+  const inactiveComposerHeight = Math.min(
+    controlsHeightBeforeDialog.current,
+    Math.max(1, uiState.terminalHeight - 2),
+  );
+  const bottomDockRows = showStatusLinePreview
+    ? previewHeight.reservedRows
+    : inactiveComposerHeight;
+  const floatingOverlayHeight = Math.max(
+    1,
+    uiState.terminalHeight - bottomDockRows,
+  );
+  const effectiveFloatingDialogMaxHeight = showStatusLinePreview
+    ? Math.max(
+        1,
+        Math.min(
+          dialogHeight ?? floatingDialogMaxHeight,
+          floatingOverlayHeight,
+        ),
+      )
+    : Math.max(1, Math.min(floatingDialogMaxHeight, floatingOverlayHeight));
   useLayoutEffect(() => {
     if (!uiState.dialogsVisible && uiState.mainControlsRef.current) {
       controlsHeightBeforeDialog.current = measureElement(
@@ -139,12 +159,22 @@ export const DefaultAppLayout: React.FC = () => {
 
   const inactiveComposer = (
     <Box
-      height={Math.min(
-        controlsHeightBeforeDialog.current,
-        Math.max(1, uiState.terminalHeight - 2),
-      )}
+      height={inactiveComposerHeight}
       flexDirection="column"
-    />
+      justifyContent="flex-end"
+      paddingX={2}
+    >
+      <Box
+        borderStyle="single"
+        borderLeft={false}
+        borderRight={false}
+        borderColor={theme.border.default}
+      >
+        <Text color={theme.ui.comment} dimColor wrap="truncate-end">
+          › {!isAgentTab && (uiState.buffer?.lines.at(-1) ?? '')}
+        </Text>
+      </Box>
+    </Box>
   );
 
   return (
@@ -207,7 +237,9 @@ export const DefaultAppLayout: React.FC = () => {
             ref={uiState.mainControlsRef}
           >
             {floatingDialog ? (
-              inactiveComposer
+              showStatusLinePreview ? null : (
+                inactiveComposer
+              )
             ) : uiState.dialogsVisible ? (
               <Box
                 marginX={2}
@@ -296,16 +328,18 @@ export const DefaultAppLayout: React.FC = () => {
           top={0}
           left={0}
           width={terminalWidth}
-          height={uiState.terminalHeight}
+          height={floatingOverlayHeight}
           flexDirection="column"
-          justifyContent="center"
         >
+          <Box flexGrow={1} />
           <Box
             width={terminalWidth}
             flexDirection="column"
             alignItems="center"
             paddingY={
-              floatingDialogMaxHeight + 2 <= uiState.terminalHeight ? 1 : 0
+              effectiveFloatingDialogMaxHeight + 2 <= floatingOverlayHeight
+                ? 1
+                : 0
             }
             // Clear the full horizontal band behind the floating modal so
             // underlying homepage text never bleeds against the modal border.
@@ -314,21 +348,27 @@ export const DefaultAppLayout: React.FC = () => {
             <Box
               flexDirection="column"
               width={dialogWidth}
-              maxHeight={floatingDialogMaxHeight}
+              maxHeight={effectiveFloatingDialogMaxHeight}
               overflow="hidden"
             >
               <DialogSizeProvider
-                value={{ columns: dialogWidth, rows: floatingDialogMaxHeight }}
+                value={{
+                  columns: dialogWidth,
+                  rows: effectiveFloatingDialogMaxHeight,
+                }}
               >
                 <DialogManager
                   terminalWidth={dialogWidth}
-                  availableTerminalHeight={floatingDialogMaxHeight}
+                  availableTerminalHeight={effectiveFloatingDialogMaxHeight}
                   statusLineReservedRows={0}
                   addItem={uiState.historyManager.addItem}
                 />
               </DialogSizeProvider>
             </Box>
           </Box>
+          {/* Clear the lower band down to the anchored bottom composer/preview
+              so stale transcript lines never leak beneath the floating modal. */}
+          <Box flexGrow={1} width={terminalWidth} backgroundColor="default" />
         </Box>
       )}
 

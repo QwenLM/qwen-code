@@ -9,6 +9,7 @@ import { Box, Text } from 'ink';
 import { theme } from '../semantic-colors.js';
 import { UIActionsContext } from '../contexts/UIActionsContext.js';
 import { MouseTarget } from './shared/MouseTarget.js';
+import { parseSystemNotice } from '../utils/system-notice.js';
 
 interface UpdateNotificationProps {
   message: string;
@@ -20,13 +21,23 @@ export const UpdateNotification = ({ message }: UpdateNotificationProps) => {
 
   if (dismissed) return null;
 
-  const lines = message
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const firstLine = lines[0] ?? message.trim();
-  const isGitClone = /git pull/i.test(message);
-  const showUpdateCommand = !isGitClone && /update available/i.test(firstLine);
+  const parsed = parseSystemNotice(message);
+  let summaryText: string;
+  let updateCommand: string | undefined;
+  if (parsed.kind === 'app-update') {
+    summaryText = parsed.actionHint
+      ? `${parsed.summary} (${parsed.actionHint})`
+      : parsed.summary;
+    updateCommand = parsed.command;
+  } else {
+    const firstLine = message.split('\n')[0]?.trim() ?? message.trim();
+    const isGitClone = /git pull|local git clone/i.test(message);
+    summaryText = isGitClone ? `${firstLine} (git pull)` : firstLine;
+    updateCommand =
+      !isGitClone && /update available/i.test(firstLine)
+        ? '/update'
+        : undefined;
+  }
 
   return (
     <Box flexDirection="row" paddingLeft={2} paddingRight={2}>
@@ -35,17 +46,17 @@ export const UpdateNotification = ({ message }: UpdateNotificationProps) => {
       </Box>
       <Box flexShrink={1}>
         <Text color={theme.text.secondary} wrap="truncate-end">
-          {`${firstLine}${isGitClone ? ' · local clone (git pull)' : ''}`}
+          {summaryText}
         </Text>
       </Box>
-      {showUpdateCommand && (
+      {updateCommand && (
         <>
           <Box flexShrink={0}>
             <Text>{'   '}</Text>
           </Box>
           <MouseTarget
             isActive={Boolean(uiActions?.handleFinalSubmit)}
-            onClick={() => uiActions?.handleFinalSubmit('/update')}
+            onClick={() => uiActions?.handleFinalSubmit(updateCommand)}
             flexShrink={0}
           >
             {({ hovered }) => (
@@ -54,7 +65,7 @@ export const UpdateNotification = ({ message }: UpdateNotificationProps) => {
                 underline={hovered}
                 backgroundColor={hovered ? theme.background.surface : undefined}
               >
-                /update
+                {updateCommand}
               </Text>
             )}
           </MouseTarget>

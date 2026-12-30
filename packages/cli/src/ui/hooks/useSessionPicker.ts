@@ -121,6 +121,12 @@ export interface UseSessionPickerResult {
    * on "the user is currently typing a query".
    */
   isSearchActive: boolean;
+  /** Move selection to a specific filtered index (used by mouse hover/wheel). */
+  setSelectedIndex: React.Dispatch<React.SetStateAction<number>>;
+  /** Activate (select or toggle) the session at a filtered index on click. */
+  activateIndex: (index: number) => void;
+  /** Focus the search box (used by mouse click). */
+  enterSearch: () => void;
 }
 
 export function useSessionPicker({
@@ -561,6 +567,31 @@ export function useSessionPicker({
     { isActive: isActive && viewMode !== 'preview' },
   );
 
+  const activateIndex = useCallback(
+    (index: number) => {
+      const session = filteredSessions[index];
+      if (!session || disabledIdSet.has(session.sessionId)) return;
+      setSelectedIndex(index);
+      setViewMode('list');
+      if (enableMultiSelect) {
+        toggleChecked(session.sessionId);
+      } else {
+        onSelect(session.sessionId);
+      }
+    },
+    [
+      disabledIdSet,
+      enableMultiSelect,
+      filteredSessions,
+      onSelect,
+      toggleChecked,
+    ],
+  );
+
+  const enterSearch = useCallback(() => {
+    setViewMode('search');
+  }, []);
+
   return {
     selectedIndex,
     sessionState,
@@ -580,5 +611,8 @@ export function useSessionPicker({
     disabledIdSet,
     searchQuery,
     isSearchActive: viewMode === 'search',
+    setSelectedIndex,
+    activateIndex,
+    enterSearch,
   };
 }
