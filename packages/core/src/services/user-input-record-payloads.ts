@@ -7,6 +7,7 @@
 import type { ContentBlock } from '@agentclientprotocol/sdk';
 
 import { ToolNames } from '../tools/tool-names.js';
+import { hasManualSkillActivation } from '../utils/transcript-records.js';
 
 export interface SkillActivation {
   trigger: 'manual' | 'auto';
@@ -28,26 +29,23 @@ export function manualSkillActivation(source: unknown): SkillActivation {
 }
 
 export function recordedSkillActivation(payload: unknown) {
-  if (
-    !payload ||
-    typeof payload !== 'object' ||
-    !('skillActivation' in payload)
-  )
-    return {};
-  const value = payload.skillActivation;
-  return value &&
-    typeof value === 'object' &&
-    'trigger' in value &&
-    value.trigger === 'manual'
-    ? {
-        skillActivation: manualSkillActivation(
-          'source' in value ? value.source : undefined,
-        ),
-      }
+  return hasManualSkillActivation(payload)
+    ? { skillActivation: manualSkillActivation(payload.skillActivation.source) }
     : {};
 }
 
 export function toolSkillActivation(toolName: string, args: unknown) {
+  if (
+    toolName === ToolNames.TOOL_CALL &&
+    args &&
+    typeof args === 'object' &&
+    'name' in args &&
+    args.name === ToolNames.SKILL &&
+    'arguments' in args
+  ) {
+    toolName = args.name;
+    args = args.arguments;
+  }
   return toolName === ToolNames.SKILL &&
     args &&
     typeof args === 'object' &&

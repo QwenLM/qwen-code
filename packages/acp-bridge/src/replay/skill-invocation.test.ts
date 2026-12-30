@@ -91,3 +91,37 @@ it('matches live and replay call identity without labelling skill discovery', ()
   expect(query.update._meta).not.toHaveProperty('skillActivation');
   expect(mixed.update._meta).not.toHaveProperty('skillActivation');
 });
+
+it('recognizes one deferred skill call without rewriting the recorded input', () => {
+  const args = { name: 'skill', arguments: { skill: 'probe', args: 'sample' } };
+  const inputs = [
+    args,
+    { name: 'skill', arguments: { query: 'probe' } },
+    { name: 'skill', arguments: { skill: 'probe', query: 'probe' } },
+    { name: 'skill', arguments: { skill: ' ' } },
+    { name: 'skill', arguments: null },
+    { name: 'tool_call', arguments: args },
+    { name: 'other', arguments: args.arguments },
+  ];
+  const [invocation, ...others] = createTranscriptReplayMachine().project({
+    uuid: 'assistant',
+    parentUuid: null,
+    sessionId: 's',
+    type: 'assistant',
+    message: {
+      role: 'model',
+      parts: inputs.map((input, i) => ({
+        functionCall: { name: 'tool_call', id: `c${i}`, args: input },
+      })),
+    },
+  });
+  expect(invocation.update).toMatchObject({
+    toolCallId: 'c0',
+    rawInput: args,
+    _meta: { toolName: 'tool_call', skillActivation: { trigger: 'auto' } },
+  });
+  expect(others).toHaveLength(inputs.length - 1);
+  for (const { update } of others) {
+    expect(update._meta).not.toHaveProperty('skillActivation');
+  }
+});
