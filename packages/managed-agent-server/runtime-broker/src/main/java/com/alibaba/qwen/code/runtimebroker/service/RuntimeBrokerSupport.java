@@ -477,10 +477,8 @@ final class RuntimeBrokerSupport {
         ToolExecutionRecord result = current == null ? record : current;
         if (RuntimeExecutionExternalShell.unusedChannel(current)
                 && channel instanceof String && shell != null) {
-            return safeStage(() -> shell.discard(
-                    context.lease(), context.binding(), record, grant))
-                    .whenComplete((ignored, error) -> RuntimeExecutionExternalShell.logDiscardFailure(record, error))
-                    .handle((ignored, error) -> result);
+            return RuntimeExecutionExternalShell.discardRecord(
+                    shell, context, record, result, grant);
         }
         return CompletableFuture.completedFuture(result);
     }
@@ -488,17 +486,14 @@ final class RuntimeBrokerSupport {
     static ToolExecutionRecord settleClosedPrepared(ToolExecutionRepository executionRepository,
             Clock clock, RuntimeExecutionState executionState, String executionId) {
         ToolExecutionRecord latest = executionRepository.findByExecutionCallId(executionId);
-        if (latest == null) {
-            return null;
-        }
-        if (latest.getState() == ToolExecutionRecord.State.PREPARED) {
+        if (latest != null && latest.getState() == ToolExecutionRecord.State.PREPARED) {
             ToolExecutionRecord settled = executionRepository.settlePrepared(
                     latest, skippedDispatch(latest), clock.instant());
-            if (settled != null) {
-                executionState.settleUnstartedBackgroundSiblings(executionId, skippedDispatch(latest));
-                return settled;
-            }
-            latest = executionRepository.findByExecutionCallId(executionId);
+            latest = settled != null ? settled
+                    : executionRepository.findByExecutionCallId(executionId);
+        }
+        if (latest != null) {
+            executionState.settleUnstartedBackgroundSiblings(executionId, latest.getResult());
         }
         return latest;
     }

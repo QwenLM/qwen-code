@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -14,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -150,6 +152,19 @@ final class RuntimeExecutionExternalShell {
                 .whenComplete((ignored, error) -> logDiscardFailure(executing, error));
     }
 
+    static CompletionStage<ToolExecutionRecord> discardRecord(ExternalShellPublication shell,
+            SessionContext context, ToolExecutionRecord record, ToolExecutionRecord result,
+            RuntimePublicationGrant grant) {
+        return safeStage(() -> shell.discard(context.lease(), context.binding(), record, grant))
+                .whenComplete((ignored, error) -> logDiscardFailure(record, error))
+                .handle((ignored, error) -> {
+                    if (RuntimeBrokerSupport.unwrap(error) instanceof Error fatal) {
+                        throw new CompletionException(fatal);
+                    }
+                    return result;
+                });
+    }
+
     static void logDiscardFailure(ToolExecutionRecord execution, Throwable error) {
         if (error != null) {
             LOG.warn("Failed to discard unused external Shell channel for {}",
@@ -178,13 +193,15 @@ final class RuntimeExecutionExternalShell {
                 && current.sameAuthorization(executing);
     }
 
-    CompletionStage<Void> discardUnstartedAfterCancel(SessionContext context,
-            ToolExecutionRecord claimed, ToolExecutionRecord executing,
+    CompletionStage<Void> discardUnstartedAfterCancel(RuntimeExecutionState executionState,
+            SessionContext context, ToolExecutionRecord claimed, ToolExecutionRecord executing,
             RuntimePublicationGrant grant) {
         if (executing == null || !executing.isTerminal()
                 || !ownsDispatch(executing, claimed)) {
             return CompletableFuture.completedFuture(null);
         }
+        executionState.settleUnstartedBackgroundSiblings(executing.getExecutionCallId(),
+                executing.getResult());
         return discard(context, executing, grant);
     }
 

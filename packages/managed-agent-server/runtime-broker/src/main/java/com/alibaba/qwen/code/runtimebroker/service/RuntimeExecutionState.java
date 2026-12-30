@@ -11,6 +11,8 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -28,6 +30,7 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.n
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unwrap;
 
 final class RuntimeExecutionState {
+    private static final Logger LOG = LoggerFactory.getLogger(RuntimeExecutionState.class);
     private final RuntimeBindingRepository bindingRepository;
     private final RuntimeSessionRepository sessionRepository;
     private final ToolExecutionRepository executionRepository;
@@ -331,15 +334,20 @@ final class RuntimeExecutionState {
      */
     void settleUnstartedBackgroundSiblings(String executionCallId,
             Map<String, Object> result) {
-        if (!"not_started".equals(result.get("executionStatus"))) {
+        if (result == null || !"not_started".equals(result.get("executionStatus"))) {
             return;
         }
-        ToolExecutionRecord process = executionRepository
-                .findByExecutionCallId(executionCallId + ":process");
-        if (process == null || process.isTerminal()) {
-            return;
+        try {
+            ToolExecutionRecord process = executionRepository
+                    .findByExecutionCallId(executionCallId + ":process");
+            if (process == null || process.isTerminal()) {
+                return;
+            }
+            settleUnstartedBackgroundProcess(process, result);
+        } catch (RuntimeException failure) {
+            LOG.warn("Failed to settle unstarted background sibling for {}",
+                    executionCallId, failure);
         }
-        settleUnstartedBackgroundProcess(process, result);
     }
 
     void settleUnstartedBackgroundProcess(ToolExecutionRecord process,

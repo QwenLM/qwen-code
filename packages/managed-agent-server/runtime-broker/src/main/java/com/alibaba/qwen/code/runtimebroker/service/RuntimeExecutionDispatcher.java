@@ -305,8 +305,8 @@ final class RuntimeExecutionDispatcher {
                 || executing.getState()
                         != ToolExecutionRecord.State.EXECUTING
                 || !ownsDispatch(executing, claimed)) {
-            return externalShellLane.discardUnstartedAfterCancel(context, claimed,
-                    executing, grant);
+            return externalShellLane.discardUnstartedAfterCancel(executionState, context,
+                    claimed, executing, grant);
         }
         return drive(context, executing, payload, grant, externalChannelId, false);
     }

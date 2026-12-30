@@ -356,13 +356,14 @@ class ExternalShellDispatchLaneTest {
         when(latest.getState()).thenReturn(ToolExecutionRecord.State.PREPARED);
         when(records.findByExecutionCallId("execution")).thenReturn(latest);
         var settled = mock(ToolExecutionRecord.class);
+        var settledResult = Map.<String, Object>of("executionStatus", "not_started");
+        when(settled.getResult()).thenReturn(settledResult);
         when(records.settlePrepared(eq(latest), any(), any())).thenReturn(settled);
         var result = RuntimeBrokerSupport.settleClosedPrepared(records,
                 Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
                 state, "execution");
         assertSame(settled, result);
-        verify(state).settleUnstartedBackgroundSiblings(eq("execution"),
-                argThat(value -> "not_started".equals(value.get("executionStatus"))));
+        verify(state).settleUnstartedBackgroundSiblings("execution", settledResult);
     }
 
     @Test
@@ -434,6 +435,8 @@ class ExternalShellDispatchLaneTest {
         when(terminal.getDispatchGeneration()).thenReturn(7L);
         when(terminal.getExecutionCallId()).thenReturn("execution");
         when(terminal.getReference()).thenReturn(Fixture.REFERENCE);
+        var cancelledResult = Map.<String, Object>of("executionStatus", "not_started");
+        when(terminal.getResult()).thenReturn(cancelledResult);
         when(cancelled.withResult(any(), anyLong(), any())).thenReturn(terminal);
         when(fixture.executions.compareAndSet(eq(cancelled), eq(terminal), eq("broker"), eq(7L)))
                 .thenReturn(terminal);
@@ -441,6 +444,7 @@ class ExternalShellDispatchLaneTest {
                 fixture.grant, null, "channel");
         assertEquals(List.of("discard"), fixture.events);
         verify(fixture.state, never()).settleExecution(any(), any());
+        verify(fixture.state).settleUnstartedBackgroundSiblings("execution", cancelledResult);
         verify(fixture.transport, never()).executeV3(any(), any(), any(), any(), any());
     }
 

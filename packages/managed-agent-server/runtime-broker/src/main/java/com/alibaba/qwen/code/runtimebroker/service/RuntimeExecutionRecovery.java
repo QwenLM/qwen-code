@@ -420,6 +420,21 @@ final class RuntimeExecutionRecovery {
             } catch (RuntimeException notOurs) {
                 continue;
             }
+            if (invocation.isTerminal()) {
+                executionState.settleUnstartedBackgroundSiblings(
+                        invocation.getExecutionCallId(), invocation.getResult());
+                ToolExecutionRecord repaired = executionRepository
+                        .findByExecutionCallId(processId);
+                if (repaired == null || repaired.isTerminal()) {
+                    context.lock();
+                    try {
+                        context.backgroundProcesses().remove(processId);
+                    } finally {
+                        context.unlock();
+                    }
+                    continue;
+                }
+            }
             // Status first. A drain gives a row the owner still counts
             // running one stop it must prove — an unproven stop keeps the
             // hold, and the busy answer behind it stays accurate. A routine

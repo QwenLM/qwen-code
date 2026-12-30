@@ -157,6 +157,8 @@ final class RuntimeExecutionCancellation {
                                 }
                                 context.unlock();
                                 locked = false;
+                                executionState.settleUnstartedBackgroundSiblings(
+                                        executionId, requested.getResult());
                                 safeStage(() -> RuntimeExecutionExternalShell.discardUnused(
                                         publicationVerifier, executionRepository,
                                         context, requested, null))
