@@ -283,7 +283,7 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
       </I18nProvider>,
     );
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Model settings' }),
+      await screen.findByRole('button', { name: 'Smart processing settings' }),
     );
     const decision = await screen.findByLabelText('Decision model');
     await waitFor(() => expect(decision.matches(':disabled')).toBe(false));

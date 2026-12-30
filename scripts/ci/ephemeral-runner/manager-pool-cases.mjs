@@ -94,37 +94,28 @@ test('rejects a runner list without total_count', async (t) => {
 });
 
 test('only a complete instance label identifies diagnostics after slot state is lost', async (t) => {
-  for (const instance of [name, `ecs-${name}`]) {
+  for (const [instance, expected, blocked] of [
+    [name, name, false],
+    [`ecs-${name}`, `ecs-${name}`, false],
+    [name.slice(0, -1), 'qwen-trial-1-orphan', true],
+    [`${name}a`, 'qwen-trial-1-orphan', true],
+  ]) {
     const f = await fixture(t);
     const id = f.addOrphanContainer({
       'qwen.pool': f.config.poolId,
       'qwen.slot': '1',
       'qwen.instance': instance,
     });
-    await createManager(f.config, f).cleanup(1);
-    const file = join(f.config.logDir, `${instance}-${id.slice(0, 12)}.log`);
-    assert.equal(await readFile(file, 'utf8'), 'runner log');
-  }
-});
-
-test('an incomplete instance label blocks the orphan sweep instead of guessing', async (t) => {
-  for (const instance of [name.slice(0, -1), `${name}a`]) {
-    const f = await fixture(t);
-    const id = f.addOrphanContainer({
-      'qwen.pool': f.config.poolId,
-      'qwen.slot': '1',
-      'qwen.instance': instance,
-    });
-    await assert.rejects(
-      createManager(f.config, f).cleanup(1),
-      /Orphaned resources carry no unambiguous slot identity/,
-    );
-    // The diagnostics still land under the generic orphan name; only the
-    // registration sweep stays blocked because the label cannot name it.
-    const file = join(
-      f.config.logDir,
-      `qwen-trial-1-orphan-${id.slice(0, 12)}.log`,
-    );
+    const cleanup = createManager(f.config, f).cleanup(1);
+    if (blocked) {
+      await assert.rejects(
+        cleanup,
+        /Orphaned resources carry no unambiguous slot identity/,
+      );
+    } else {
+      await cleanup;
+    }
+    const file = join(f.config.logDir, `${expected}-${id.slice(0, 12)}.log`);
     assert.equal(await readFile(file, 'utf8'), 'runner log');
   }
 });
