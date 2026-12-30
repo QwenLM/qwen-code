@@ -337,4 +337,71 @@ describe('ManagedExtensionCache', () => {
       linkSpy.mockRestore();
     }
   });
+
+  it('does not quarantine or delete a freshly published archive when two uploads race over a directory target', async () => {
+    const { bytes, digest } = await archive();
+    const cachePath = path.join(temporary, 'cache');
+    const target = path.join(cachePath, `${digest}.tar.gz`);
+    await fs.mkdir(path.join(target, 'nested'), { recursive: true });
+    await fs.writeFile(path.join(target, 'nested', 'junk'), 'x');
+
+    const origRename = fs.rename.bind(fs);
+    let releaseU2!: () => void;
+    let u2HitEisdir!: () => void;
+    const u2Paused = new Promise<void>((resolve) => {
+      u2HitEisdir = resolve;
+    });
+    const waitForU1 = new Promise<void>((resolve) => {
+      releaseU2 = resolve;
+    });
+    let pausedOnce = false;
+    let quarantineMoves = 0;
+
+    const renameSpy = vi
+      .spyOn(fs, 'rename')
+      .mockImplementation(async (oldPath, newPath) => {
+        if (String(newPath).includes('.replace-')) {
+          quarantineMoves += 1;
+        }
+        try {
+          return await origRename(oldPath, newPath);
+        } catch (error) {
+          if (
+            !pausedOnce &&
+            String(newPath) === target &&
+            (error as NodeJS.ErrnoException).code === 'EISDIR'
+          ) {
+            pausedOnce = true;
+            u2HitEisdir();
+            await waitForU1;
+          }
+          throw error;
+        }
+      });
+
+    try {
+      const cacheA = new ManagedExtensionCache(cachePath);
+      const cacheB = new ManagedExtensionCache(cachePath);
+      const u2 = cacheB.upload(digest, Readable.from(bytes));
+      await u2Paused;
+
+      // U1 quarantines the occupying directory and publishes a valid archive.
+      await cacheA.upload(digest, Readable.from(bytes));
+      const publishedBeforeU2 = await fs.lstat(target, { bigint: true });
+      expect(quarantineMoves).toBe(1);
+
+      // Release U2: it must detect target is now a valid file, skip quarantine,
+      // and keep U1's published inode intact.
+      releaseU2();
+      await u2;
+
+      const publishedAfterU2 = await fs.lstat(target, { bigint: true });
+      expect(publishedAfterU2.ino).toBe(publishedBeforeU2.ino);
+      expect(quarantineMoves).toBe(1);
+      expect(await cacheA.hasArchive(digest)).toBe(true);
+      expect(await fs.readdir(cachePath)).toEqual([`${digest}.tar.gz`]);
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
 });

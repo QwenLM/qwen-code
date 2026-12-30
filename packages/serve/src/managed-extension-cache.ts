@@ -239,16 +239,48 @@ export class ManagedExtensionCache {
         throw error;
       }
     }
-    // Target is an occupying directory (POSIX rename refuses file-over-dir);
-    // quarantine it before moving the verified archive into place.
-    const quarantine = path.join(this.directory, `.replace-${randomUUID()}`);
-    try {
-      await fs.rename(target, quarantine).catch(() => undefined);
+    // Target may be an occupying directory (POSIX rename refuses file-over-dir).
+    // Re-check with lstat so a racing uploader that already replaced the
+    // directory with a valid archive is never moved aside or deleted.
+    const currentStat = await fs.lstat(target).catch(() => null);
+    if (!currentStat?.isDirectory()) {
+      if (currentStat?.isFile()) {
+        try {
+          await this.hashAndValidateArchive(target, digest);
+          return;
+        } catch {
+          // Existing non-directory target is corrupt; replace atomically.
+        }
+      }
       await fs.rename(temporary, target);
+      return;
+    }
+    const quarantine = path.join(this.directory, `.replace-${randomUUID()}`);
+    let quarantined = false;
+    let published = false;
+    try {
+      try {
+        await fs.rename(target, quarantine);
+        quarantined = true;
+      } catch (renameError) {
+        if ((renameError as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw renameError;
+        }
+      }
+      await fs.rename(temporary, target);
+      published = true;
     } finally {
-      await fs
-        .rm(quarantine, { recursive: true, force: true })
-        .catch(() => undefined);
+      if (quarantined) {
+        const qStat = await fs.lstat(quarantine).catch(() => null);
+        if (published || qStat?.isDirectory()) {
+          await fs
+            .rm(quarantine, { recursive: true, force: true })
+            .catch(() => undefined);
+        } else {
+          await fs.link(quarantine, target).catch(() => undefined);
+          await fs.rm(quarantine, { force: true }).catch(() => undefined);
+        }
+      }
     }
   }
 
