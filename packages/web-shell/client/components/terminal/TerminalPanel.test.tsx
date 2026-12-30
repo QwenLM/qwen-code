@@ -364,6 +364,32 @@ describe('TerminalPanel', () => {
     expect(FakeWebSocket.instances).toHaveLength(2);
   });
 
+  it('does not claim touch keyboard focus at mount, restore or tab activation', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(hover: none) and (pointer: coarse)',
+    }));
+    const ws = await render();
+    expect(terminal.focus).not.toHaveBeenCalled();
+    act(() => ws.open());
+    const interrupt = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Ctrl+C"]',
+    )!;
+    expect(interrupt.disabled).toBe(true);
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    expect(interrupt.disabled).toBe(false);
+    await render(false);
+    expect(interrupt.disabled).toBe(true);
+    await render();
+    expect(interrupt.disabled).toBe(false);
+    expect(terminalInstances[1]!.focus).not.toHaveBeenCalled();
+  });
+
   it('keeps binary PTY output distinct from text control frames', async () => {
     const ws = await render();
     act(() => ws.open());

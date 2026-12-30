@@ -35,6 +35,7 @@ export interface TerminalSurfaceOptions {
   sendInput(data: string): void;
   /** Gates input and post-restore focus; omitted means always active. */
   isActive?(): boolean;
+  autoFocus?: boolean;
   /**
    * The Managed worker's normal post-replay close (snapshot → replay → exit →
    * 4000) nulls the socket before the deferred write callback swaps the
@@ -386,7 +387,8 @@ export class TerminalSurface {
       this.sendResize();
       if (this.opts.onReady) this.noticeWritten = false;
       this.opts.onReady?.(next.term);
-      if (this.opts.isActive?.() ?? true) next.term.focus();
+      if (this.opts.autoFocus !== false && (this.opts.isActive?.() ?? true))
+        next.term.focus();
     });
   }
 

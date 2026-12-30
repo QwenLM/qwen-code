@@ -9,6 +9,8 @@ import type { TerminalLinkActions } from './TerminalLinks';
 import type { Terminal } from '@xterm/xterm';
 import { Button } from '../ui/button';
 import { TerminalToolbar } from './TerminalToolbar';
+import { isCoarsePointerDevice } from '../../hooks/useIsTouchComposer';
+import { useVisualViewportInset } from '../../hooks/useVisualViewportInset';
 import {
   TerminalSelection,
   TerminalPreview,
@@ -173,6 +175,9 @@ export function TerminalPanel({
   const { t } = useI18n();
   const availability = useDaemonAvailabilityController();
   const runtime = useTerminalRuntime(enabled, runtimeAttempt);
+  const [touch] = useState(isCoarsePointerDevice);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useVisualViewportInset(panelRef, touch && active);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<TerminalSurface | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -232,6 +237,7 @@ export function TerminalPanel({
         }
       },
       isActive: () => activeRef.current,
+      autoFocus: !touch,
       onReady: (next) => {
         reconnectDelay = RECONNECT_INITIAL_MS;
         setTerm(next);
@@ -405,7 +411,7 @@ export function TerminalPanel({
     };
     releaseCallbacks.set(terminalId, release);
 
-    if (activeRef.current) surface.focus();
+    if (activeRef.current && !touch) surface.focus();
 
     return () => {
       disposed = true;
@@ -444,16 +450,20 @@ export function TerminalPanel({
       } catch {
         // The panel may be changing visibility while it unmounts.
       }
-      surface?.focus();
+      if (!touch) surface?.focus();
     } else {
       surface?.blur();
     }
-  }, [active]);
+  }, [active, touch]);
 
   return (
     <div
+      ref={panelRef}
       data-web-terminal
       style={{
+        paddingBottom: touch
+          ? 'var(--web-shell-visual-viewport-inset-bottom, 0px)'
+          : undefined,
         position: 'relative',
         display: 'flex',
         flexDirection: 'column',
@@ -465,6 +475,7 @@ export function TerminalPanel({
       {runtime && runtime !== 'failed' && term && (
         <TerminalToolbar
           term={term}
+          touch={touch}
           SearchAddon={runtime.SearchAddon}
           cwd={cwd}
           active={active}

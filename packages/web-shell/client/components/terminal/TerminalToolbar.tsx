@@ -30,12 +30,14 @@ import {
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { TerminalMobileKeys } from './TerminalMobileKeys';
 
 interface Props {
   term: Terminal;
   SearchAddon: typeof Search;
   cwd?: string;
   active: boolean;
+  touch: boolean;
   status: string;
   children: ReactNode;
 }
@@ -45,6 +47,7 @@ export function TerminalToolbar({
   SearchAddon,
   cwd,
   active,
+  touch,
   status,
   children,
 }: Props) {
@@ -56,7 +59,27 @@ export function TerminalToolbar({
   const input = useRef<HTMLInputElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const generation = useRef(0);
-  const writable = active && status === 'connected';
+  const [composing, setComposing] = useState(false);
+  const writable = active && status === 'connected' && !composing;
+
+  useLayoutEffect(() => {
+    const element = term.element;
+    if (!touch || !element) return;
+    const start = () => {
+      invalidatePaste();
+      setComposing(true);
+    };
+    const end = () => setComposing(false);
+    element.addEventListener('compositionstart', start, true);
+    element.addEventListener('compositionend', end, true);
+    element.addEventListener('blur', end, true);
+    return () => {
+      element.removeEventListener('compositionstart', start, true);
+      element.removeEventListener('compositionend', end, true);
+      element.removeEventListener('blur', end, true);
+      end();
+    };
+  }, [term, touch]);
 
   useLayoutEffect(() => {
     setSelected(false);
@@ -115,6 +138,7 @@ export function TerminalToolbar({
 
   function openSearch() {
     setSearching(true);
+    if (touch) input.current?.focus();
     input.current?.select();
   }
 
@@ -160,8 +184,12 @@ export function TerminalToolbar({
 
   useLayoutEffect(() => {
     if (preview) cancel.current?.focus();
-    else if (searching && active) input.current?.focus();
-  }, [preview, searching, active, term]);
+    else if (!touch && searching && active) input.current?.focus();
+  }, [preview, searching, active, term, touch]);
+
+  useLayoutEffect(() => {
+    if (touch && searching) input.current?.focus();
+  }, [touch, searching]);
 
   function close() {
     if (preview) setPreview('');
@@ -222,6 +250,7 @@ export function TerminalToolbar({
           <Button
             size="icon-sm"
             variant="ghost"
+            className={touch ? 'size-11' : undefined}
             title={t('terminal.surface.paste')}
             aria-label={t('terminal.surface.paste')}
             disabled={!writable || !!preview}
@@ -244,6 +273,12 @@ export function TerminalToolbar({
           </Button>
         </div>
       </div>
+      {touch && (
+        <TerminalMobileKeys
+          term={term}
+          disabled={!writable || searching || !!preview}
+        />
+      )}
       {feedback && <div role="status">{t(feedback)}</div>}
       {searching && (
         <TerminalSearch
