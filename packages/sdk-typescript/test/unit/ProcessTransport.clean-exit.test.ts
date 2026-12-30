@@ -101,6 +101,46 @@ describe('ProcessTransport clean child exit', () => {
     },
   );
 
+  it.each([
+    { code: null, signal: 'SIGTERM' as const },
+    { code: 143, signal: null },
+    { code: 130, signal: null },
+  ])(
+    'clears a provisional pipe error on requested shutdown ($code, $signal)',
+    async ({ code, signal }) => {
+      const { child, transport } = setup();
+      const waiting = transport.waitForExit();
+      child.stdin.emit('error', new Error('write EPIPE'));
+      await transport.close();
+      expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+      child.exitCode = code;
+      child.signalCode = signal;
+      child.emit('close', code, signal);
+      await expect(waiting).resolves.toBeUndefined();
+      await expect(transport.waitForExit()).resolves.toBeUndefined();
+      expect(transport.exitError).toBeNull();
+    },
+  );
+
+  it('retains a failed pipe when its timeout initiated termination', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { child, transport } = setup();
+      const failure = new Error('write EPIPE');
+      child.stdin.emit('error', failure);
+      vi.advanceTimersByTime(1000);
+      expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+      await transport.close();
+      child.signalCode = 'SIGTERM';
+      child.emit('close', null, 'SIGTERM');
+      await expect(transport.waitForExit()).rejects.toMatchObject({
+        cause: failure,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not log a benign stdin failure as an error at the default log level', async () => {
     const { child, transport, stderr } = setup({});
     child.stdin.emit(

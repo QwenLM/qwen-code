@@ -26,6 +26,7 @@ export class ProcessTransport implements Transport {
   private ready = false;
   private _exitError: Error | null = null;
   private recoverableStdinError: Error | null = null;
+  private closedDuringStdinGrace = false;
   private closed = false;
   private inputClosed = false;
   private abortController: AbortController;
@@ -364,6 +365,15 @@ export class ProcessTransport implements Transport {
       return;
     }
 
+    if (
+      this.closedDuringStdinGrace &&
+      (code !== null || signal !== null) &&
+      this.isRequestedShutdown(code, signal)
+    ) {
+      this._exitError = null;
+      return;
+    }
+
     if (code === 0 && signal === null) {
       // A successful child may close its pipe before buffered input drains.
       this._exitError = null;
@@ -383,13 +393,13 @@ export class ProcessTransport implements Transport {
     }
   }
 
-  private getProcessExitError(
+  private isRequestedShutdown(
     code: number | null,
     signal: NodeJS.Signals | null,
-  ): Error | undefined {
+  ): boolean {
     // The CLI can handle SIGTERM by exiting with a cancellation code, and
     // Windows TerminateProcess reports code 1 instead of a signal.
-    const requestedShutdown =
+    return (
       this.closed &&
       (signal
         ? this.sentSignals.has(signal)
@@ -397,8 +407,15 @@ export class ProcessTransport implements Transport {
           (process.platform === 'win32' &&
             code === 1 &&
             (this.sentSignals.has('SIGTERM') ||
-              this.sentSignals.has('SIGKILL'))));
-    if (requestedShutdown) return undefined;
+              this.sentSignals.has('SIGKILL'))))
+    );
+  }
+
+  private getProcessExitError(
+    code: number | null,
+    signal: NodeJS.Signals | null,
+  ): Error | undefined {
+    if (this.isRequestedShutdown(code, signal)) return undefined;
 
     if (code !== 0 && code !== null) {
       return new Error(`CLI process exited with code ${code}`);
@@ -553,6 +570,10 @@ export class ProcessTransport implements Transport {
           ? new AbortError('Operation aborted')
           : (this.getProcessExitError(exitCode, signalCode) ?? null);
       }
+    }
+    // A later close must not claim a termination initiated by the pipe timeout.
+    if (!this.closed) {
+      this.closedDuringStdinGrace = this.stdinExitTimer !== null;
     }
     this.closed = true;
 
