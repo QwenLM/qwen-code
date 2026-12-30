@@ -88,7 +88,11 @@ test('collapsed live command rows never render terminal output or a line count',
   // Positive controls: the derived facts are still rendered.
   expect(text).toContain('Build project');
   expect(text).toContain('npm run build');
-  expect(text).toContain('sleep 30');
+  expect(text).not.toContain('sleep 30');
+  expect(text).toContain('Wait briefly');
+  await expect(
+    summary.locator('[data-waiting] [class*="track"]'),
+  ).toBeVisible();
   expect(await summary.locator('time').count()).toBeGreaterThan(0);
   // The running-shell chevron carries the live hint and non-zero geometry
   // while collapsed (Playwright visibility requires a non-empty box, catching
