@@ -3925,6 +3925,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'plan.toggle.off': (v) =>
     `جارٍ التخطيط؛ التنفيذ بوضع ${v?.['mode'] ?? ''} بعد الموافقة. انقر للخروج من التخطيط.`,
   'toolName.exit_plan_mode': 'تأكيد تنفيذ الخطة',
+  'plan.result.started': (v) =>
+    `بدأ التنفيذ في [الجلسة الفرعية ${v?.id}](${v?.href}). لا تزال هذه الجلسة في وضع التخطيط.`,
+  'plan.result.unconfirmed': (v) =>
+    `تعذّر تأكيد بدء الجلسة الفرعية (${v?.reason}). لا تزال هذه الجلسة في وضع التخطيط. تحقّق من وجود جلسة فرعية قيد التشغيل قبل طلب الموافقة مجددًا.`,
   'approval.option.executePlan': (v) =>
     `الموافقة والتنفيذ · ${v?.['mode'] ?? ''}`,
   'approval.option.executeHere': (v) =>

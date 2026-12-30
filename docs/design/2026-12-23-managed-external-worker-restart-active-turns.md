@@ -84,12 +84,11 @@ An older worker does not know the request, and the record stays `UNKNOWN` as tod
 
 The check runs when a call of another Session finds the shared slot blocked, and when the affected Turn is cancelled.
 
-**B4. A cancel ends the Turn.** The Harness that ran the call has blocked its Session, because the outcome was unknown. Until now it refused to cancel such a Turn even after the Broker had given the call up. The load that precedes the cancel already reads the state of every call. When all of them are known, the cancel may now settle the Turn. The stop is still checked against the Broker first.
+**B4. A cancel ends the Turn.** The Harness that ran the call has blocked its Session, because the outcome was unknown. Until now it refused to cancel such a Turn even after the Broker had given the call up. The load that precedes the cancel already reads the state of every call. When all of them are known, the cancel may now settle the Turn. The stop is still checked against the Broker first. The Session can then be used again or closed: the close accepts [a call that was given up](workspace-profile-lifecycle.md#calls-that-were-given-up) on this proof.
 
-Six limits remain:
+Five limits remain:
 
 - In a Session with Hooks, the cancel ends the Turn only once none of its Hooks is pending, as described in [the recovery of Turns with Hooks](2026-12-24-hosted-hook-turn-recovery.md). Until then the Turn stays `CANCELLING`. Other Sessions are not affected.
-- A Session with an `ABANDONED` call cannot be closed. The close requires a settled result for every call and a receipt for the output of every Shell call, as for a call that was lost with its Runtime. A Session whose Turn was cancelled can still be used.
 - A command that moved itself into a new session (`setsid`) is not in the recorded group, so it is not stopped, as in a normal shutdown today.
 - A worker that is killed in the short time between the start of a command and its record leaves its calls `UNKNOWN`, as today. Later restarts of the same binding generation then offer no proof either.
 - A worker with `QWEN_MANAGED_HOOK_CGROUP_ROOT` offers no proof. It can run background commands, and these run in cgroup units that the ledger does not name.
@@ -114,7 +113,7 @@ Extend the existing External worker restart integration test on MySQL:
 - File write waiting for an approval: after the restart and the approval, the file is written exactly once and the Turn completes.
 - Shell command waiting for an approval: after the restart and the approval, the command runs exactly once.
 - MCP call waiting for an approval: the call ends as `not_started`, the tool effect does not run for it, the same Turn can call the tool again, and the next message is accepted.
-- Shell command running (Part B): the command is stopped, the record is `ABANDONED`, a cancel ends the Turn, with and without Hooks, that Session runs its next Turn, and another Session can write.
+- Shell command running (Part B): the command is stopped, the record is `ABANDONED`, a cancel ends the Turn, with and without Hooks, that Session runs its next Turn, and another Session can write. The Session then closes while a command of the other Session is running, and the record stays `ABANDONED`.
 - The proof is missing (Part B): with an unreadable ledger, a ledger from another namespace, or a process group that cannot be confirmed as gone, the record stays `UNKNOWN`.
 
 Unit tests cover a worker that is down during a dispatch, that a timeout and a reset connection stay `UNKNOWN`, and that other providers are unchanged. For Part B they also cover that a fenced call ID is refused later, and that a reused process ID is not killed.

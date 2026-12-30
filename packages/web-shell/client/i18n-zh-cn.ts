@@ -946,6 +946,10 @@ export const ZH: Messages = {
   'toolName.skill': '查看技能',
   'toolName.enter_plan_mode': '进入计划模式',
   'toolName.exit_plan_mode': '确认执行计划',
+  'plan.result.started': (v) =>
+    `已在[子会话 ${v?.id}](${v?.href}) 中开始执行。当前会话仍处于计划模式。`,
+  'plan.result.unconfirmed': (v) =>
+    `未能确认子会话是否启动（${v?.reason}）。当前会话仍处于计划模式。再次请求批准前，请先检查是否已有子会话在运行。`,
   'toolName.web_fetch': '网络搜索',
   'toolName.webfetch': '网络搜索',
   'toolName.fetch': '网络搜索',

@@ -213,6 +213,7 @@ import {
   mergeSkillToggles,
   sessionSkillsReflectToggle,
   skillMutationsForWorkspace,
+  visibleComposerSkills,
 } from './utils/appSkills';
 import { useDaemonPromptSettled } from './daemon/session/DaemonSessionProvider';
 import {
@@ -287,6 +288,7 @@ import {
   useOpenSubSessionInPanel,
 } from './hooks/use-open-remote-session';
 import { usePrWatchesNavigation } from './hooks/use-pr-watches-navigation';
+import { useInboxLeaveGuard } from './hooks/useInboxLeaveGuard';
 import {
   getScheduledTaskActivityKey,
   getTaskActivityKey,
@@ -530,7 +532,10 @@ import { AuthMessage } from './components/messages/AuthMessage';
 import { ToolsDialog } from './components/dialogs/ToolsDialog';
 import { GitDialog, type GitDialogView } from './components/dialogs/GitDialog';
 import { resolveDaemonStatusWorktreesWorkspaceCwd } from './components/dialogs/GitWorktreesWorkspaceSwitcher';
-import { buildWorktreeCreateRequest } from './components/dialogs/worktree-create-request';
+import {
+  automaticWorktreeIntent,
+  buildWorktreeCreateRequest,
+} from './components/dialogs/worktree-create-request';
 import {
   BranchSessionDialog,
   type BranchSessionIsolation,
@@ -1115,6 +1120,7 @@ import {
 import { useAssistantTurnSettlementProjection } from './assistant-turn-settlement';
 import {
   getCommandDisplayCategory,
+  normalizeHiddenCommand,
   type CommandDisplayCategoryOrder,
 } from './utils/commandDisplay';
 import { WebShellPortalRootContext } from './portalRoot';
@@ -1174,10 +1180,6 @@ const BOUND_RUN_SWITCH_TIMEOUT_MS = 30_000;
 
 const HIDE_TIPS_SETTING_KEY = 'ui.hideTips';
 const NOOP = () => {};
-
-function normalizeHiddenCommand(command: string): string {
-  return command.trim().replace(/^\/+/, '').toLowerCase();
-}
 
 interface OptimisticUserMessage {
   sessionId: string;
@@ -1735,8 +1737,17 @@ export interface WebShellProps extends ThemePresetOptions {
   onError?: (error: Error) => void;
   /** Called when `/bug` is invoked. Receives system info. If omitted, web-shell opens the report URL itself. */
   onBugReport?: (info: BugReportInfo) => void;
-  /** Slash command names to hide from completion/help, for example `['approval-mode']`. */
+  /**
+   * Names to hide from command and skill suggestions in the main chat, split
+   * panes and side sessions, and from the main chat's local `/help` list.
+   * Managed sessions use a separate command list.
+   */
   hiddenSlashCommands?: string[];
+  /**
+   * Set to 'builtins' to keep same-named skills and custom commands in
+   * suggestions and local help. Defaults to 'all'. Does not change submission.
+   */
+  hiddenSlashCommandScope?: WebShellCustomization['hiddenSlashCommandScope'];
   /** Slash command category order. Defaults to custom, skill, system. */
   slashCommandCategoryOrder?: CommandDisplayCategoryOrder;
   /**
@@ -3766,7 +3777,8 @@ export function App({
   onStreamingStateChange,
   onError,
   onBugReport,
-  hiddenSlashCommands,
+  hiddenSlashCommands: hiddenSlashCommandsProp,
+  hiddenSlashCommandScope,
   slashCommandCategoryOrder,
   onSlashCommand,
   builtinAtProviders,
@@ -4176,6 +4188,14 @@ export function App({
   );
 
   const allowedApprovalModes = useShallowMemo(allowedApprovalModesProp);
+  const hiddenSlashCommands = useShallowMemo(hiddenSlashCommandsProp);
+  const hiddenCommands = useMemo(
+    () =>
+      new Set(
+        (hiddenSlashCommands ?? []).map(normalizeHiddenCommand).filter(Boolean),
+      ),
+    [hiddenSlashCommands],
+  );
   const artifact = useShallowMemo(artifactProp);
   const hostOwnsArtifactPreview = Boolean(onRightPanelOpen);
   const connection = useConnection();
@@ -4220,6 +4240,8 @@ export function App({
       onRefreshModels,
       modelPicker,
       allowedApprovalModes,
+      hiddenCommands,
+      hiddenSlashCommandScope,
       artifact,
       backendCapabilities,
       artifactsProvider,
@@ -4268,6 +4290,8 @@ export function App({
       onRefreshModels,
       modelPicker,
       allowedApprovalModes,
+      hiddenCommands,
+      hiddenSlashCommandScope,
       artifact,
       backendCapabilities,
       artifactsProvider,
@@ -12169,12 +12193,19 @@ export function App({
   // one closes the other. Without this, opening Scheduled Tasks then Daemon
   // Status left the panel rendered behind the Scheduled Tasks overlay, looking
   // like the button did nothing.
+  const { blockRouteLeave, canLeaveEventInbox, onSettingsDirtyChange } =
+    useInboxLeaveGuard(
+      activePanel,
+      t('eventInbox.schedulerSettings.confirmDiscard'),
+    );
+  const canLeaveRef = useRef(canLeaveEventInbox);
   const openPanel = useCallback(
     (
       panel: BuiltinActivePanel,
       settingsOptions?: WebShellSettingsRouteOptions,
     ) => {
       const open = () => {
+        if (panel !== activePanelRef.current && !canLeaveRef.current()) return;
         pendingCustomPanelRef.current = null;
         splitClassificationGenerationRef.current += 1;
         const currentNavigation = navigationRef.current;
@@ -12245,6 +12276,7 @@ export function App({
   );
   const openFullPage = useCallback(
     (view: MainView, page: WebShellPage) => {
+      if (!canLeaveRef.current()) return;
       guardLeave(() => {
         splitClassificationGenerationRef.current += 1;
         setActivePanel(null);
@@ -12265,6 +12297,7 @@ export function App({
   );
   const openWorkflows = useCallback(() => {
     if (!projectFeaturesAvailable || !workflowsEnabled) return;
+    if (!canLeaveRef.current()) return;
     guardLeave(() => {
       splitClassificationGenerationRef.current += 1;
       setActivePanel(null);
@@ -12301,6 +12334,7 @@ export function App({
   }, [mainView, prWatchesAvailable, projectFeaturesAvailable, showChat]);
   const openArtifacts = useCallback(() => {
     if (!projectFeaturesAvailable || !workspaceArtifactLibraryAvailable) return;
+    if (!canLeaveRef.current()) return;
     guardLeave(() => {
       splitClassificationGenerationRef.current += 1;
       setActivePanel(null);
@@ -12574,10 +12608,14 @@ export function App({
             visibleNavigationPage === page));
     const revision = navigation.revision;
     if (navigationAppliedRef.current === revision && allowed) return;
-    navigationAppliedRef.current = revision;
-    navigationSettledRef.current = false;
     const nextPage = allowed && page !== 'chat' ? page : undefined;
     const targetPanel = nextPage ? getPagePanelByUrlPage(nextPage) : undefined;
+    if (blockRouteLeave(targetPanel, navigationRef)) {
+      if (page === 'event-inbox') navigationAppliedRef.current = revision;
+      return;
+    }
+    navigationAppliedRef.current = revision;
+    navigationSettledRef.current = false;
     const nextPanel = targetPanel?.mount === 'inline' ? targetPanel.id : null;
     navigationExpectedPageRef.current = nextPage;
     splitClassificationGenerationRef.current += 1;
@@ -12609,6 +12647,7 @@ export function App({
       navigationRef.current?.openPage('settings', lastSettingsRouteRef.current);
     });
   }, [
+    blockRouteLeave,
     runPanelChange,
     navigation,
     lastSettingsRouteRef,
@@ -12640,6 +12679,7 @@ export function App({
   }, [navigation, visibleNavigationPage, workspaceCapabilitiesReady]);
   const openSessionDrawer = useCallback(() => {
     if (!sidebarOptions.enabled) return;
+    if (!canLeaveRef.current()) return;
     guardLeave(() => {
       splitClassificationGenerationRef.current += 1;
       setActivePanel(null);
@@ -12783,6 +12823,7 @@ export function App({
         setSplitViewSettled(true);
         return;
       }
+      if (!canLeaveRef.current()) return;
       if (explicitReturnTarget !== undefined) {
         splitReturnTargetRef.current = explicitReturnTarget;
       } else if (
@@ -14286,6 +14327,7 @@ export function App({
         const worktreeRequest = buildWorktreeCreateRequest(
           requestsWorktree,
           gitModeIntentRef.current,
+          !managedModeRef.current,
         );
         let sidebarCreation:
           | ReturnType<typeof beginSidebarCreation>
@@ -17348,8 +17390,8 @@ export function App({
       !gitModeIntentTouchedRef.current &&
       gitModeIntentRef.current.mode === 'current'
     ) {
-      gitModeIntentRef.current = { mode: 'worktree' };
-      setGitModeIntent({ mode: 'worktree' });
+      gitModeIntentRef.current = automaticWorktreeIntent;
+      setGitModeIntent(automaticWorktreeIntent);
     }
     gitModeDefaultConditionRef.current = condition;
   }, [gitModeEligible, defaultWorktreeForNewSessions, gitDraftGeneration]);
@@ -19411,6 +19453,8 @@ export function App({
     (...args: Parameters<typeof createNewSessionDirect>) => {
       const [intent, opts] = args;
       if (newSessionBlocked(intent, opts)) return Promise.resolve(false);
+      if (!opts?.keepPanel && !canLeaveRef.current())
+        return Promise.resolve(false);
       const start = () =>
         newSessionBlocked(intent, opts)
           ? Promise.resolve(false)
@@ -20637,6 +20681,7 @@ export function App({
       guardCancelError?: unknown,
     ) => {
       const load = async () => {
+        if (!canLeaveRef.current()) return false;
         // Suppress the generation bump for the jump's own load so a rejection
         // from `loadSidebarSession` stays current in `runArtifactLibrarySessionJump`'s
         // catch block and still clears pending state and surfaces the error.
@@ -20762,13 +20807,15 @@ export function App({
   );
 
   const selectCurrentSidebarSession = useCallback(() => {
+    if (!canLeaveRef.current()) return;
     guardLeave(() => {
       setManagedHome(false);
       closeMobileDrawer();
+      closePanel();
       splitFoldedByShrinkRef.current = false;
       returnToChat();
     });
-  }, [closeMobileDrawer, guardLeave, returnToChat]);
+  }, [closeMobileDrawer, closePanel, guardLeave, returnToChat]);
 
   const handleSidebarBranchSession = useCallback(
     async (sessionId: string, workspaceCwd: string) => {
@@ -22592,6 +22639,7 @@ export function App({
   const openCockpit = useCallback(
     (onOpened?: () => void) => {
       if (!workflowSurfaceEnabled || approvalOverlayActive) return;
+      if (!canLeaveRef.current()) return;
       if (!requireActiveSessionForLocalCommand()) return;
       guardLeave(() => {
         if (!cockpitViewRequested()) updateCockpitLocation(true);
@@ -23588,6 +23636,14 @@ export function App({
     loadedSkills,
     useWorkspaceSkillSnapshot,
   });
+  const visibleSkills = useMemo(
+    () =>
+      visibleComposerSkills(composerSkills, {
+        hiddenCommands,
+        hiddenSlashCommandScope,
+      }),
+    [composerSkills, hiddenCommands, hiddenSlashCommandScope],
+  );
   const commandShadowed = (name: string) =>
     additionalSlashCommands.some((command) => command.name === name) ||
     retainedCommands.some(
@@ -23600,14 +23656,6 @@ export function App({
     projectFeaturesAvailable &&
     workspaceArtifactLibraryAvailable &&
     !artifactsCommandShadowed;
-
-  const hiddenCommands = useMemo(
-    () =>
-      new Set(
-        (hiddenSlashCommands ?? []).map(normalizeHiddenCommand).filter(Boolean),
-      ),
-    [hiddenSlashCommands],
-  );
 
   const slashPolicy = slashQuotePolicy.useSlashQuotePolicy({
     t,
@@ -26157,6 +26205,7 @@ export function App({
   const handleSelectCustomSidebarItem = useCallback(
     (item: WebShellSidebarCustomItem) => {
       if (item.disabled) return;
+      if (item.renderContent && !canLeaveRef.current()) return;
       if (item.renderContent) {
         guardLeave(() => {
           closeMobileDrawer();
@@ -27236,6 +27285,7 @@ export function App({
       : [];
     return localizeBuiltinDescriptions(
       mergeCommands(
+        { hiddenCommands, hiddenSlashCommandScope },
         retainedCommands,
         refreshedSkillCommands,
         getLocalCommands(t, {
@@ -27268,14 +27318,9 @@ export function App({
       )
       .filter(
         (command) =>
-          !hiddenCommands.has(normalizeHiddenCommand(command.name)) &&
-          (modelManagementPolicy.allowAdd ||
-            !(
-              command.name === 'auth' && command.source === 'builtin-command'
-            ) ||
-            additionalSlashCommands.some(
-              (entry) => entry.name === command.name,
-            )),
+          modelManagementPolicy.allowAdd ||
+          !(command.name === 'auth' && command.source === 'builtin-command') ||
+          additionalSlashCommands.some((entry) => entry.name === command.name),
       )
       .map((command) => {
         if (getCommandDisplayCategory(command) !== 'skill') return command;
@@ -27294,6 +27339,7 @@ export function App({
     resolvedBackendCaps,
     modelManagementPolicy.allowAdd,
     hiddenCommands,
+    hiddenSlashCommandScope,
     loadedSkills,
     retainedCommands,
     sendCommandAvailable,
@@ -29524,6 +29570,7 @@ export function App({
               mcpAppsVisible: !artifactPanelFullscreen,
             }}
             initialFocusRef={focusRefs.headingRef}
+            onSettingsDirtyChange={onSettingsDirtyChange}
           />
         );
       case 'sessions':
@@ -30256,6 +30303,7 @@ export function App({
                   containerWidth={sidebarLayoutWidth}
                   activePage={sidebarPage}
                   onOpenHome={() => {
+                    if (!canLeaveRef.current()) return;
                     // No handleSidebarCollapsedChange here in the general
                     // case: the rail's openNavigation already restores the
                     // column when it is actually collapsed, and writing from
@@ -30267,6 +30315,7 @@ export function App({
                     // must restore the user's column themselves.
                     guardLeave(() => {
                       closeMobileDrawer();
+                      closePanel();
                       setSidebarSection('home');
                       splitFoldedByShrinkRef.current = false;
                       returnToChat();
@@ -30356,8 +30405,10 @@ export function App({
                   onOpenManagedSessions={
                     managedAgentProvider
                       ? () => {
+                          if (!canLeaveRef.current()) return;
                           guardLeave(() => {
                             closeMobileDrawer();
+                            closePanel();
                             setManagedHome(true);
                             returnToChat();
                           });
@@ -32834,7 +32885,7 @@ export function App({
                             isPreparingPrompt || isStartingNewSessionSuggestion,
                           cancelArmed,
                           disabled: composerDisabled,
-                          skills: composerSkills,
+                          skills: visibleSkills,
                           onSkillsOpenChange: workspaceContextActive
                             ? setComposerSkillsOpen
                             : undefined,
@@ -33045,7 +33096,7 @@ export function App({
                                   label: getModelDisplayName(m.label || m.id),
                                   contextWindow: m.contextWindow,
                                 }))}
-                              skills={composerSkills}
+                              skills={visibleSkills}
                               onSelectMode={handleSetMode}
                               onSelectModel={handleModelSelect}
                             />
@@ -33073,7 +33124,7 @@ export function App({
                                 label: getModelDisplayName(m.label || m.id),
                                 contextWindow: m.contextWindow,
                               }))}
-                            skills={composerSkills}
+                            skills={visibleSkills}
                             onSelectMode={handleSetMode}
                             onSelectModel={handleModelSelect}
                           />
