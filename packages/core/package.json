@@ -170,7 +170,7 @@
     "shell-quote": "^1.11.0",
     "simple-git": "^4.1.0",
     "strip-ansi": "^7.1.0",
-    "tar": "^8.0.2",
+    "tar": "^8.1.5",
     "turndown": "^7.2.4",
     "typescript": "^5.3.3",
     "undici": "^7.30.2",
