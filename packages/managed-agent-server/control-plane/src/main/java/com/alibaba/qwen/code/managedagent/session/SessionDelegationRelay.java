@@ -44,7 +44,7 @@ public class SessionDelegationRelay {
     private static final Logger LOG = LoggerFactory.getLogger(SessionDelegationRelay.class);
     private static final int SCAN_LIMIT = 50;
     private static final int MAX_RESULT_BYTES = ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES;
-    /** Bounded retries before the outcome is recorded as unknown. */
+    /** Bounded retries before the outcome of an ended target Turn is recorded as unknown. */
     private static final int MAX_ATTEMPTS = 64;
     private static final long LEASE_MS = 30_000;
     /** The gap between two looks at a Turn that still runs. */
@@ -172,6 +172,9 @@ public class SessionDelegationRelay {
             } else {
                 delegations.park(row, worker, HEARTBEAT_MS);
             }
+        } else if (record == null) {
+            // A record that could not be read has not ended: the step is retried.
+            throw new IllegalStateException("The delegation record is unreadable");
         } else if ("settled".equals(state)) {
             deliver(row, record);
         } else if (ended) {
@@ -280,7 +283,7 @@ public class SessionDelegationRelay {
         }
         LOG.warn("delegation relay step failed tenant={} session={} run={} attempts={}", row.tenantId(),
                 row.sessionId(), row.childRunId(), row.attempts() + 1, error);
-        if (row.hasTarget() && row.attempts() + 1 >= MAX_ATTEMPTS) {
+        if (row.hasTarget() && row.attempts() + 1 >= MAX_ATTEMPTS && targetEnded(row)) {
             try {
                 fail(row, "target_failed", null);
                 delegations.finish(row, worker, "unknown");
@@ -291,5 +294,15 @@ public class SessionDelegationRelay {
             }
         }
         delegations.defer(row, worker, Math.min(300_000L, 1_000L << Math.min(row.attempts(), 9)));
+    }
+
+    /** A target Turn that may still run keeps its row, so that its cancel is still owed. */
+    private boolean targetEnded(Row row) {
+        try {
+            TargetTurn turn = delegations.targetTurn(row.tenantId(), row.targetSessionId(), row.targetTurnId());
+            return turn == null || turn.ended();
+        } catch (RuntimeException unreadable) {
+            return false;
+        }
     }
 }
