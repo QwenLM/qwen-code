@@ -3475,7 +3475,10 @@ describe('Recent sessions shared rows', () => {
         onStandaloneNotice: vi.fn(),
       });
       await flushSidebar();
-      const row = recent.querySelector('[aria-current="page"]');
+      const refreshedRecent = container.querySelector(
+        '[data-testid="recent-sessions"]',
+      )!;
+      const row = refreshedRecent.querySelector('[aria-current="page"]');
       expect(row?.textContent).toContain('Created chat');
     },
   );
@@ -3535,8 +3538,11 @@ describe('Recent sessions shared rows', () => {
       });
       renderSidebar(false, { onNewSession });
       await flushSidebar();
-      expect(recent.textContent).toContain('Restored chat');
-      expect(recent.querySelector('[aria-current="page"]')).toBeNull();
+      const refreshedRecent = container.querySelector(
+        '[data-testid="recent-sessions"]',
+      )!;
+      expect(refreshedRecent.textContent).toContain('Restored chat');
+      expect(refreshedRecent.querySelector('[aria-current="page"]')).toBeNull();
     },
   );
 
@@ -3569,8 +3575,11 @@ describe('Recent sessions shared rows', () => {
         renderSidebar();
       }
       await flushSidebar();
+      const refreshedRecent = container.querySelector(
+        '[data-testid="recent-sessions"]',
+      )!;
       expect(
-        recent.querySelector(`div.${sidebarStyles.sessionRow}`),
+        refreshedRecent.querySelector(`div.${sidebarStyles.sessionRow}`),
       ).toBeNull();
       const originals = [
         ...container.querySelectorAll<HTMLElement>(
@@ -3578,7 +3587,8 @@ describe('Recent sessions shared rows', () => {
         ),
       ].filter(
         (row) =>
-          !recent.contains(row) && row.textContent?.includes('API review'),
+          !refreshedRecent.contains(row) &&
+          row.textContent?.includes('API review'),
       );
       expect(originals.length).toBeGreaterThan(0);
       expect(

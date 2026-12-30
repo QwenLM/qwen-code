@@ -272,6 +272,15 @@ export function useActivityCatalog({
           entry.session.sessionId,
           { isArchived: !undo },
         );
+        store.invalidateWorkspace(entry.session.workspaceCwd);
+        if (
+          !undo &&
+          latest.current.owner === owner &&
+          entry.key === attachedKey &&
+          (latest.current.currentKey === attachedKey ||
+            latest.current.currentKey === undefined)
+        )
+          latest.current.onArchivedCurrent(entry);
         if (undo) {
           store.unmarkSessionsArchived(
             [entry.session.sessionId],
@@ -283,15 +292,6 @@ export function useActivityCatalog({
             entry.session.workspaceCwd,
           );
         }
-        store.invalidateWorkspace(entry.session.workspaceCwd);
-        if (
-          !undo &&
-          latest.current.owner === owner &&
-          entry.key === attachedKey &&
-          (latest.current.currentKey === attachedKey ||
-            latest.current.currentKey === undefined)
-        )
-          latest.current.onArchivedCurrent(entry);
         return entry;
       });
       return {
