@@ -477,9 +477,11 @@ plus `shutdownGraceSeconds` window, followed by cleanup. Reports continue
 while draining; re-enabling requires a current grant revision and the manager
 starts only after cleanup completes. An expired report needs a fresh grant.
 SIGTERM or
-SIGINT drains and exits without changing the saved enablement. If cleanup
-verification fails during shutdown, fleet retries once and exits nonzero if
-resources still cannot be verified clean. Restart after changing either
+SIGINT drains and exits without changing the saved enablement. If a runner
+settlement is still pending during shutdown, fleet logs that cleanup is
+deferred, retains the slot record, sends one bounded final `draining` report
+with the pending cleanup count, and exits zero; non-deferred cleanup failures
+are retried once and exit nonzero if resources still cannot be verified clean. Restart after changing either
 configuration or rotating the device token. After changing the label set or
 slot count or rotating the token, refresh **Local service status** and enable
 the host again. Label order and repository or pool ID casing do not affect approval.
@@ -538,15 +540,21 @@ remove unrelated runners or run a global Docker prune.
 
 A container or network whose slot state was lost is reconciled from its
 `qwen.instance` label, so an interrupted `docker create` no longer wedges the
-slot permanently. With no slot state, every leftover in the slot's namespace
-is an orphan: when the labels disagree about the identity, the whole pile is
-swept without a GitHub identity and the slot replenishes. Registrations are
-then swept by the slot's naming scheme, but only when every leftover carried
-this slot's identity prefix and GitHub reports the registration offline —
-this relies on each host having a unique `poolId`, so the prefix cannot name
-another host's runners. A foreign or missing identity label still blocks
-registration sweeping for manual reconciliation (the foreign resource itself
-is removed from the slot namespace). The label carries the instance name, not
+slot permanently. If a Docker inspection fails, the manager retries before
+removing any orphan containers or networks. A single surviving network
+may carry only one of several identities needed to finish cleanup.
+With no slot state, every leftover in the slot's namespace
+is an orphan. Registrations are swept by the slot's naming scheme only when
+every leftover `qwen.instance` label is this slot's full 36-character UUID
+identity and GitHub reports each match offline; this relies on each host
+having a unique `poolId`, so the prefix cannot name another host's runners.
+When labels disagree but are all identifiable, the whole pile is removed;
+online or unknown-status matches keep one labelled network anchor per
+identity until the registrations settle offline, without deleting them early.
+A foreign, missing, or legacy eight-character identity label is not accepted
+for identity-less sweeping. The manager skips registration cleanup, reports
+that manual reconciliation is required, removes the orphan containers and
+keeps any existing networks. The label carries the instance name, not
 the registration's display name, so
 recovery matches registrations under both the bare display name written by
 older versions and the current suffixed one; an ambiguous match still blocks
