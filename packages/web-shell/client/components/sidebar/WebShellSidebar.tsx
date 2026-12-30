@@ -1588,6 +1588,14 @@ export function WebShellSidebar({
             ?.trusted === true,
     );
   const channelCatalogEnabled = channelGroupingEnabled && channelCatalogTrusted;
+  const channelCatalogScope = useMemo(
+    () => ({
+      client: workspace.client,
+      cwd: workspace.workspaceCwd,
+      trusted: channelCatalogTrusted,
+    }),
+    [workspace.client, workspace.workspaceCwd, channelCatalogTrusted],
+  );
   const {
     data: channelCatalogData,
     catalog: channelTypeCatalog,
@@ -1597,18 +1605,8 @@ export function WebShellSidebar({
   } = useChannels({
     autoLoad: channelCatalogEnabled,
     enabled: channelCatalogEnabled,
+    catalogScope: channelCatalogScope,
   });
-  // The disabled hook can still receive late results. Quarantine its snapshot
-  // when loading resumes, even if trust returned while viewing Tasks.
-  const snapshot = channelCatalogData?.snapshot;
-  const [catalogCwd, setCatalogCwd] = useState(workspace.workspaceCwd);
-  const [revokedSnapshot, setRevokedSnapshot] = useState<typeof snapshot>();
-  if (!channelCatalogTrusted && catalogCwd !== undefined) {
-    setCatalogCwd(undefined);
-  } else if (channelCatalogEnabled && catalogCwd !== workspace.workspaceCwd) {
-    setCatalogCwd(workspace.workspaceCwd);
-    setRevokedSnapshot(snapshot);
-  }
   const sessionArchiveEnabled = Boolean(
     connection.capabilities?.features?.includes('session_archive'),
   );
@@ -3985,8 +3983,9 @@ export function WebShellSidebar({
   // Channel grouping rides the session poll cadence: instances added or
   // removed while the channel source is active must reach the grouping logic
   // without a source switch.
-  const channelCatalogPollInFlightRef = useRef(false);
-  useEffect(() => {
+  const channelCatalogPollInFlightRef = useRef<object | undefined>(undefined);
+  // Stop the old interval at commit when its workspace or trust changes.
+  useLayoutEffect(() => {
     if (!daemonAvailable || !channelCatalogEnabled) return;
     // Back off on the channels hook's OWN failures too — a persistently
     // failing channels endpoint must not be re-requested every 2s.
@@ -3995,10 +3994,16 @@ export function WebShellSidebar({
         ? ACTIVE_SESSION_POLL_INTERVAL_MS
         : IDLE_SESSION_POLL_INTERVAL_MS;
     const intervalId = window.setInterval(() => {
-      if (document.hidden || channelCatalogPollInFlightRef.current) return;
-      channelCatalogPollInFlightRef.current = true;
+      if (
+        document.hidden ||
+        channelCatalogPollInFlightRef.current === channelCatalogScope
+      )
+        return;
+      channelCatalogPollInFlightRef.current = channelCatalogScope;
       void reloadChannelCatalog().finally(() => {
-        channelCatalogPollInFlightRef.current = false;
+        if (channelCatalogPollInFlightRef.current === channelCatalogScope) {
+          channelCatalogPollInFlightRef.current = undefined;
+        }
       });
     }, pollInterval);
     return () => window.clearInterval(intervalId);
@@ -4006,6 +4011,7 @@ export function WebShellSidebar({
     daemonAvailable,
     channelCatalogError,
     channelCatalogEnabled,
+    channelCatalogScope,
     error,
     reloadChannelCatalog,
   ]);
@@ -6273,10 +6279,7 @@ export function WebShellSidebar({
     isSessionUnread,
   });
   const channelCatalogLoaded =
-    channelCatalogEnabled &&
-    catalogCwd === workspace.workspaceCwd &&
-    snapshot !== undefined &&
-    snapshot !== revokedSnapshot;
+    channelCatalogEnabled && channelCatalogData !== undefined;
   const channelSessionSections = useMemo(
     () =>
       selectedSessionSource === 'channel' && channelCatalogLoaded

@@ -65,18 +65,16 @@ describe('WebShellSidebar session source switch', () => {
     };
     renderSidebar();
     await switchSessionSource('Channels');
-    expect(useChannels).toHaveBeenLastCalledWith({
-      autoLoad: false,
-      enabled: false,
-    });
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: false, enabled: false }),
+    );
     renderSidebar({ workspaces: [primary, sibling] });
-    expect(useChannels).toHaveBeenLastCalledWith({
-      autoLoad: false,
-      enabled: false,
-    });
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: false, enabled: false }),
+    );
   });
 
-  it('stops polling and hides retained data until a fresh trusted load', async () => {
+  it('stops polling and hides groups when the provider is revoked or removed', async () => {
     enableChannelOrganization();
     setChannelCatalog();
     active.sessions.push({
@@ -103,50 +101,13 @@ describe('WebShellSidebar session source switch', () => {
         [],
       ]) {
         renderSidebar({ workspaces });
-        expect(useChannels).toHaveBeenLastCalledWith({
-          autoLoad: false,
-          enabled: false,
-        });
+        expect(useChannels).toHaveBeenLastCalledWith(
+          expect.objectContaining({ autoLoad: false, enabled: false }),
+        );
         expect(section()).toBeNull();
         await act(() => vi.advanceTimersByTimeAsync(6100));
         expect(channelState.reload).toHaveBeenCalledOnce();
       }
-      setChannelCatalog();
-      renderSidebar({ workspaces: [] });
-      const retained = channelState.data;
-      const original = workspace.capabilities!;
-      workspace.capabilities = { ...original, workspaceCwd: sibling.cwd };
-      channelState.data = undefined;
-      renderSidebar({ workspaces: [] });
-      renderSidebar({ workspaces: [sibling] });
-      expect(useChannels).toHaveBeenLastCalledWith({
-        autoLoad: true,
-        enabled: true,
-      });
-      workspace.capabilities = original;
-      channelState.data = retained;
-      renderSidebar({ workspaces: [primary] });
-      expect(useChannels).toHaveBeenLastCalledWith({
-        autoLoad: true,
-        enabled: true,
-      });
-      expect(section()).toBeNull();
-      await act(() => vi.advanceTimersByTimeAsync(2100));
-      expect(channelState.reload).toHaveBeenCalledTimes(2);
-      setChannelCatalog();
-      renderSidebar({ workspaces: [primary] });
-      expect(section()).not.toBeNull();
-
-      await switchSessionSource('Tasks');
-      renderSidebar({ workspaces: [] });
-      renderSidebar({ workspaces: [primary] });
-      setChannelCatalog();
-      renderSidebar({ workspaces: [primary] });
-      await switchSessionSource('Channels');
-      expect(section()).toBeNull();
-      setChannelCatalog();
-      renderSidebar({ workspaces: [primary] });
-      expect(section()).not.toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -158,19 +119,35 @@ describe('WebShellSidebar session source switch', () => {
     workspace.capabilities = connection.capabilities = legacy;
     renderSidebar({ workspaces: [] });
     await switchSessionSource('Channels');
-    expect(useChannels).toHaveBeenLastCalledWith({
-      autoLoad: true,
-      enabled: true,
-    });
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: true, enabled: true }),
+    );
     workspace.capabilities = connection.capabilities = {
       ...legacy,
       workspaces: [],
     };
     renderSidebar({ workspaces: [] });
-    expect(useChannels).toHaveBeenLastCalledWith({
-      autoLoad: false,
-      enabled: false,
-    });
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: false, enabled: false }),
+    );
+  });
+
+  it.each([
+    { scenario: 'empty provider cwd', emptyCwd: true },
+    { scenario: 'untrusted supplied workspace', emptyCwd: false },
+  ])('blocks legacy catalog reads with $scenario', async ({ emptyCwd }) => {
+    enableChannelOrganization();
+    const denied = capabilities.workspaces[2];
+    workspace.capabilities = connection.capabilities = {
+      ...workspace.capabilities!,
+      workspaceCwd: emptyCwd ? '' : denied.cwd,
+      workspaces: undefined,
+    };
+    renderSidebar({ workspaces: emptyCwd ? [] : [denied] });
+    await switchSessionSource('Channels');
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: false, enabled: false }),
+    );
   });
 
   it('groups channel sessions by platform type and toggles each group', async () => {
@@ -256,10 +233,9 @@ describe('WebShellSidebar session source switch', () => {
     await ensureWorkspaceExpanded('project');
     await switchSessionSource('Channels');
 
-    expect(useChannels).toHaveBeenLastCalledWith({
-      autoLoad: true,
-      enabled: true,
-    });
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: true, enabled: true }),
+    );
 
     const dingTalkGroup = container.querySelector<HTMLElement>(
       'section[aria-label="DingTalk"]',

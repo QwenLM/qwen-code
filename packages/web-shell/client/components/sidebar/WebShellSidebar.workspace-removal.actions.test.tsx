@@ -285,17 +285,15 @@ describe('WebShellSidebar workspace removal', () => {
     enableChannelOrganization();
     renderSidebar();
     await switchSessionSource('Channels');
-    expect(useChannels).toHaveBeenLastCalledWith({
-      autoLoad: true,
-      enabled: true,
-    });
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: true, enabled: true }),
+    );
 
     renderSidebar({ projectFeaturesEnabled: false });
 
-    expect(useChannels).toHaveBeenLastCalledWith({
-      autoLoad: true,
-      enabled: true,
-    });
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: true, enabled: true }),
+    );
   });
 
   it('clears project search state while project features are hidden', async () => {

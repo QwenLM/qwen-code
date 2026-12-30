@@ -19,12 +19,19 @@ import type {
 } from '../types.js';
 import { useDaemonResource } from './useDaemonResource.js';
 
-interface WorkspaceChannelsResource extends DaemonChannelsResource {
+interface ChannelCatalogScope {
   workspaceCwd: string;
+  catalogScope?: object;
+}
+
+interface WorkspaceChannelsResource extends DaemonChannelsResource {
+  scope: ChannelCatalogScope;
 }
 
 interface DaemonChannelsOptions extends DaemonResourceOptions {
   workspaceCwd?: string;
+  /** Identity of the current authorization for catalog reads. */
+  catalogScope?: object;
   /**
    * This tab's daemon-registered client id. QR-login routes use it to attribute
    * a login to the tab that created it, so a peer tab neither reattaches nor
@@ -43,6 +50,7 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
   const {
     workspaceCwd: requestedWorkspaceCwd,
     clientId,
+    catalogScope,
     ...resourceOptions
   } = options;
   const workspaceCwd = requestedWorkspaceCwd ?? providerWorkspaceCwd;
@@ -56,12 +64,15 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
   );
   const enabled =
     resourceOptions.enabled !== false && workspaceCwd !== undefined;
-  const [errorWorkspaces] = useState(() => new WeakMap<Error, string>());
+  const [errorScopes] = useState(
+    () => new WeakMap<Error, ChannelCatalogScope>(),
+  );
   const loadSeqRef = useRef(0);
   const load = useCallback(async (): Promise<WorkspaceChannelsResource> => {
     if (!workspaceCwd) {
       throw new Error('Channel management requires a workspace.');
     }
+    const scope = { workspaceCwd, catalogScope };
     const seq = ++loadSeqRef.current;
     try {
       const data = workspaceClient
@@ -70,19 +81,16 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
             workspaceClient.workspaceChannels(),
           ]).then(([catalog, snapshot]) => ({ catalog, snapshot }))
         : await actions.loadChannels();
-      return {
-        ...data,
-        workspaceCwd,
-      };
+      return { ...data, scope };
     } catch (error) {
       const normalized =
         error instanceof Error ? error : new Error(String(error));
       if (seq === loadSeqRef.current) {
-        errorWorkspaces.set(normalized, workspaceCwd);
+        errorScopes.set(normalized, scope);
       }
       throw normalized;
     }
-  }, [actions, errorWorkspaces, workspaceClient, workspaceCwd]);
+  }, [actions, catalogScope, errorScopes, workspaceClient, workspaceCwd]);
   const resource = useDaemonResource(load, {
     ...resourceOptions,
     autoLoad: false,
@@ -173,8 +181,13 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
       ),
     [actions, mutate, workspaceClient],
   );
+  const dataScope = resource.data?.scope;
   const current =
-    resource.data?.workspaceCwd === workspaceCwd ? resource.data : undefined;
+    dataScope?.workspaceCwd === workspaceCwd &&
+    dataScope?.catalogScope === catalogScope
+      ? resource.data
+      : undefined;
+  const errorScope = resource.error && errorScopes.get(resource.error);
   const pairing = useMemo<DaemonChannelPairingActions>(
     () =>
       workspaceClient
@@ -224,7 +237,8 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
       : undefined,
     loading: resource.loading,
     error:
-      resource.error && errorWorkspaces.get(resource.error) === workspaceCwd
+      errorScope?.workspaceCwd === workspaceCwd &&
+      errorScope?.catalogScope === catalogScope
         ? resource.error
         : undefined,
     reload,
