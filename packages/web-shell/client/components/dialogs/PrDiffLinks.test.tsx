@@ -642,16 +642,18 @@ describe('PR layer diff', () => {
   });
   it('checks listed upstream changes without trusting a foreign same-number PR', () => {
     const listed = { ...pr, ...lower, headSha: 'd'.repeat(40) };
-    expect(detail([up, down], pr, false, [listed])?.textContent).toContain(
+    expect(detail([up, down], pr, false, [pr, listed])?.textContent).toContain(
       'may be stale',
     );
     expect(
       detail([up, down], pr, false, [
+        pr,
         { ...listed, url: 'https://github.com/o/r/pull/1' },
       ])?.textContent,
     ).not.toContain('stale');
     expect(
       detail([up, down], pr, false, [
+        pr,
         { ...listed, state: 'closed' },
       ])?.querySelectorAll('a'),
     ).toHaveLength(1);
@@ -703,6 +705,28 @@ describe('PR layer diff', () => {
       </I18nProvider>,
     );
     expect(root.textContent).toContain('may be stale');
+  });
+
+  it('suppresses comparison when a complete listed catalog omits the selected PR', () => {
+    const root = document.createElement('div');
+    root.innerHTML = renderToStaticMarkup(
+      <I18nProvider language="en">
+        <PrDiffLinks
+          pr={pr}
+          workspaceCwd="/repo"
+          sessions={[up, down]}
+          listedPrs={[
+            {
+              ...pr,
+              number: 9,
+              url: `${repo}/pull/9`,
+            },
+          ]}
+          listedPrsComplete
+        />
+      </I18nProvider>,
+    );
+    expect(root.querySelectorAll('a')).toHaveLength(1);
   });
 
   it('suppresses comparison when the listed PR catalog is incomplete', () => {

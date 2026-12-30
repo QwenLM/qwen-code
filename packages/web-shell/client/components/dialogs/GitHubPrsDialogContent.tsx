@@ -1187,6 +1187,7 @@ export function GitHubPrsContentInner({
             list?.workspaceCwd === workspaceCwd ? list.pullRequests : undefined
           }
           listedPrsComplete={
+            !loading &&
             list?.workspaceCwd === workspaceCwd &&
             list.available === true &&
             list.truncated !== true &&

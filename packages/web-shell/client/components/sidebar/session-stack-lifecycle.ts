@@ -190,6 +190,7 @@ function matchingUpstreamPr(
 interface UpstreamEdge {
   upstream: StackSession;
   matchedPr?: StackPrInfo;
+  targetPr?: StackPrInfo;
   dependencyOnly?: boolean;
   dependencyAmbiguous?: boolean;
 }
@@ -272,36 +273,46 @@ function baseNamingPr(session: StackSession): StackPrInfo | undefined {
 function explicitPrDependency(
   candidates: readonly StackSession[],
   target: StackSession,
-): UpstreamEdge | undefined {
-  const targetRefs = deliveryPrs(target).flatMap((pr) =>
-    Array.isArray(pr.dependsOnPrs) && pr.dependsOnPrs.length === 1
-      ? pr.dependsOnPrs
-      : [],
+): UpstreamEdge | null | undefined {
+  const declaring = deliveryPrs(target).filter(
+    (pr) => pr.dependsOnPrs !== undefined,
   );
-  if (targetRefs.length === 0) return undefined;
+  if (declaring.length === 0) return undefined;
+  if (declaring.length !== 1) {
+    if (candidates.length === 0) return null;
+    return {
+      upstream: lowestId(candidates),
+      targetPr: pickDeliveryPr(target),
+      dependencyOnly: true,
+      dependencyAmbiguous: true,
+    };
+  }
+  const targetPr = declaring[0]!;
+  const refs = targetPr.dependsOnPrs;
+  if (!Array.isArray(refs) || refs.length !== 1) return null;
+  const ref = refs[0];
+  if (!ref || typeof ref !== 'object') return null;
+  const refIdentity = prBindingIdentity(ref);
+  if (!refIdentity) return null;
   const matches: Array<{ upstream: StackSession; matchedPr: StackPrInfo }> = [];
   for (const upstream of candidates) {
     for (const pr of deliveryPrs(upstream)) {
-      const identity = prBindingIdentity(pr);
-      if (
-        identity &&
-        targetRefs.some((ref) => prBindingIdentity(ref)?.url === identity.url)
-      ) {
+      if (prBindingIdentity(pr)?.url === refIdentity.url) {
         matches.push({ upstream, matchedPr: pr });
       }
     }
   }
-  if (matches.length === 1) return matches[0];
-  if (matches.length === 0) return undefined;
-  const unique = new Map(
-    matches.map(({ upstream, matchedPr }) => [
-      `${upstream.sessionId}\u0000${prBindingIdentity(matchedPr)?.url ?? ''}`,
-      { upstream, matchedPr },
-    ]),
-  );
-  if (unique.size === 1) return [...unique.values()][0];
+  if (matches.length === 0) return null;
+  if (matches.length === 1) {
+    return {
+      ...matches[0],
+      targetPr,
+      dependencyOnly: true,
+    };
+  }
   return {
-    upstream: lowestId([...new Set(matches.map((m) => m.upstream))]),
+    upstream: lowestId(matches.map((match) => match.upstream)),
+    targetPr,
     dependencyOnly: true,
     dependencyAmbiguous: true,
   };
@@ -339,9 +350,6 @@ function resolveUpstreamEdge(
       session.workspaceCwd === target.workspaceCwd,
   );
 
-  const explicitPr = explicitPrDependency(candidates, target);
-  if (explicitPr) return explicitPr;
-
   if (targetBase && !isTrunkBranch(shortBranchName(targetBase)) && targetRepo) {
     const shortBase = shortBranchName(targetBase);
     const byRef = candidates
@@ -374,6 +382,10 @@ function resolveUpstreamEdge(
         : undefined,
     };
   }
+
+  const explicitPr = explicitPrDependency(candidates, target);
+  if (explicitPr === null) return undefined;
+  if (explicitPr) return explicitPr;
 
   const dependsOn = declaredDependencyIds(target);
   if (dependsOn.length) {
@@ -448,9 +460,9 @@ export function deriveStackLifecycle(
   // newest open PR would drive the verdict, the blockers and the rebase prompt
   // from a branch that has nothing to do with this chain.
   const upstreamPr = edge.matchedPr;
-  const targetPr = edge.dependencyOnly
-    ? pickDeliveryPr(target)
-    : stackPr(target);
+  const targetPr =
+    edge.targetPr ??
+    (edge.dependencyOnly ? pickDeliveryPr(target) : stackPr(target));
   const upstreamHeadSha = normalizeSha(upstreamPr?.activity?.headSha);
   const targetBaseCommit = normalizeSha(baseCommit(target));
   const reasons = edge.dependencyAmbiguous

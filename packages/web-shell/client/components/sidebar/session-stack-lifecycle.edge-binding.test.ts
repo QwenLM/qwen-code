@@ -1011,6 +1011,9 @@ describe('explicit PR dependency', () => {
     const lifecycle = deriveStackLifecycle([upstream, target], target);
     expect(lifecycle?.upstream.sessionId).toBe('up');
     expect(lifecycle?.upstreamPr).toBe(upstreamPr);
+    expect(lifecycle?.dependencyOnly).toBe(true);
+    expect(lifecycle?.state).toBe('unknown');
+    expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
     expect(deriveSessionStacks([upstream, target]).get('down')).toBeDefined();
   });
 });

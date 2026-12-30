@@ -52,17 +52,39 @@ export function useWorkspacePrSessionLinks(
     workspaceCwd: string;
     entries: Array<{ key: string; sessionId: string; fresh: boolean }>;
   }>({ workspaceCwd, entries: [] });
+  const scopeRef = useRef<{ client: typeof client; workspaceCwd: string }>({
+    client,
+    workspaceCwd,
+  });
 
   useEffect(() => {
     let cancelled = false;
-    if (optimisticBoundSessionsRef.current.workspaceCwd !== workspaceCwd) {
+    if (
+      scopeRef.current.client !== client ||
+      scopeRef.current.workspaceCwd !== workspaceCwd
+    ) {
+      scopeRef.current = { client, workspaceCwd };
       optimisticBoundSessionsRef.current = { workspaceCwd, entries: [] };
+      sessionTitlesRef.current = new Map();
+      setLinksByPrUrl(new Map());
+      setActivityByPrUrl(new Map());
+      setSnapshot(undefined);
     }
     const ws = client.workspaceByCwd(workspaceCwd);
     const prLinksPromise =
       typeof listPrLinks === 'function'
         ? Promise.resolve(listPrLinks(workspaceCwd))
-            .then((value) => ({ ok: true, value }))
+            .then((value) => {
+              if (
+                value &&
+                ((value as { partial?: boolean }).partial === true ||
+                  (value as { bindingsPartial?: boolean }).bindingsPartial ===
+                    true)
+              ) {
+                return { ok: false, value: null };
+              }
+              return { ok: true, value: value ?? null };
+            })
             .catch(() => ({ ok: false, value: null }))
         : Promise.resolve({ ok: false, value: null });
     const sessionsPromise: Promise<
@@ -110,7 +132,6 @@ export function useWorkspacePrSessionLinks(
         if (cancelled) return;
         if (!prLinksResult.ok || !sessionResult.ok) return;
         const prLinksRes = prLinksResult.value;
-        if (!prLinksRes) return;
         const sessions = sessionResult.value.sessions;
         const complete = sessionResult.value.complete;
         const titles = new Map<string, string>();
@@ -126,7 +147,9 @@ export function useWorkspacePrSessionLinks(
           complete,
         });
         sessionTitlesRef.current = titles;
-        const fromLinks = indexPrSessionLinks(prLinksRes.links, titles);
+        const fromLinks = prLinksRes?.links
+          ? indexPrSessionLinks(prLinksRes.links, titles)
+          : new Map<string, LinkedPrSession[]>();
         const fromSessions = indexPrLinksFromSessions(sessions);
         const mergedLinks = mergePrSessionLinkMaps(fromLinks, fromSessions);
         const retainedOptimistic: typeof optimisticBoundSessionsRef.current.entries =
@@ -150,9 +173,9 @@ export function useWorkspacePrSessionLinks(
         optimisticBoundSessionsRef.current.entries = retainedOptimistic;
         setLinksByPrUrl(mergedLinks);
 
-        const activitiesFromLinks = indexPrActivitiesFromLinks(
-          prLinksRes.links,
-        );
+        const activitiesFromLinks = prLinksRes?.links
+          ? indexPrActivitiesFromLinks(prLinksRes.links)
+          : new Map<string, DaemonSessionPrActivity>();
         const activitiesFromSessions = indexPrActivitiesFromSessions(sessions);
         setActivityByPrUrl(
           mergePrActivityMaps(activitiesFromLinks, activitiesFromSessions),

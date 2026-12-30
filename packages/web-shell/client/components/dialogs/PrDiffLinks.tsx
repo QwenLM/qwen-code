@@ -260,6 +260,12 @@ function resolveLayer(
   )
     return null;
   const listed = listedPrs.filter((p) => bindingIdentity(p)?.repoSlug === slug);
+  if (
+    listedComplete &&
+    listedPrs.length > 0 &&
+    !listed.some((p) => p.number === down.number)
+  )
+    return null;
   const downstream = listed.find((p) => p.number === down.number);
   if (
     downstream &&

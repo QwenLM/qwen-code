@@ -491,6 +491,129 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     });
   });
 
+  it('clears previous workspace links and activity when a switched workspace refresh fails', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/77';
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({
+          listWorkspaceSessionsPage: vi
+            .fn()
+            .mockResolvedValueOnce({
+              sessions: [
+                {
+                  sessionId: 'old-sess',
+                  workspaceCwd: '/old',
+                  displayName: 'Old task',
+                  prs: [
+                    {
+                      number: 77,
+                      url: prUrl,
+                      state: 'open',
+                      activity: {
+                        observedAt: '2026-12-29T00:00:00.000Z',
+                        mergeable: 'conflicting',
+                      },
+                    },
+                  ],
+                },
+              ],
+            })
+            .mockRejectedValueOnce(new Error('offline')),
+        }),
+      },
+      actions: {
+        listPrLinks: vi
+          .fn()
+          .mockResolvedValueOnce({
+            links: [{ url: prUrl, sessionId: 'old-sess' }],
+          })
+          .mockRejectedValueOnce(new Error('offline')),
+      },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ workspaceCwd }) => useWorkspacePrSessionLinks(workspaceCwd),
+      { initialProps: { workspaceCwd: '/old' } },
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toBeDefined();
+    expect(result.current.activityByPrUrl.get(prUrl)).toBeDefined();
+
+    rerender({ workspaceCwd: '/new' });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.linksByPrUrl.size).toBe(0);
+    expect(result.current.activityByPrUrl.size).toBe(0);
+    expect(result.current.stackSessions).toBeUndefined();
+  });
+
+  it('preserves previous state when listPrLinks reports a partial scan', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/77';
+    const listPrLinks = vi
+      .fn()
+      .mockResolvedValueOnce({
+        links: [{ url: prUrl, sessionId: 'sess-1' }],
+        partial: false,
+      })
+      .mockResolvedValueOnce({ links: [], partial: true });
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({
+          listWorkspaceSessionsPage: vi.fn().mockResolvedValue({
+            sessions: [
+              {
+                sessionId: 'sess-1',
+                workspaceCwd: '/repo',
+                displayName: 'Primary task',
+                prs: [
+                  {
+                    number: 77,
+                    url: prUrl,
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-29T00:00:00.000Z',
+                      mergeable: 'conflicting',
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        }),
+      },
+      actions: { listPrLinks },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ refreshNonce }) => useWorkspacePrSessionLinks('/repo', refreshNonce),
+      { initialProps: { refreshNonce: 0 } },
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'sess-1', label: 'Primary task' },
+    ]);
+
+    rerender({ refreshNonce: 1 });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'sess-1', label: 'Primary task' },
+    ]);
+    expect(result.current.activityByPrUrl.get(prUrl)).toMatchObject({
+      mergeable: 'conflicting',
+    });
+  });
+
   it('useWorkspacePrSessionLinks optimistically records and deduplicates bound sessions', async () => {
     daemonMocks.useWorkspace.mockReturnValue({
       client: {
