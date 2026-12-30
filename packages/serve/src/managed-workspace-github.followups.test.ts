@@ -43,6 +43,13 @@ import { executeSshBootstrap } from './managed-runtime-bootstrap.js';
 import { pinHostMachineId } from './managed-runtime-bootstrap.test-helper.js';
 import { isValidSessionPrUnresolvedReviewThreadAuthors } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 
+vi.mock('./routes/workspace-github-prs.js', () => {
+  throw new Error('Managed PR operations must not load HTTP routes');
+});
+vi.mock('./server/pr-watch-observation.js', () => {
+  throw new Error('Managed PR operations must not load PR watch observation');
+});
+
 async function writeGitRepo(
   dir: string,
   remotes: Record<string, { url?: string; ghResolved?: string }>,

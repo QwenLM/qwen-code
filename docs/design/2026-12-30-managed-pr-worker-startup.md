@@ -12,7 +12,7 @@ Instead, the pure error-message sanitizer moves to `server/github-pr-error-messa
 
 ## Constraints and validation
 
-Keep the same host checks and error redaction, including list, files and batch refresh errors. Regression tests fail if HTTP routes or `pr-watch-observation` load during verified preview/list checks; redaction tests cover list, files and batch errors. Do not change authorization, identity probes, queries, pagination, CI, deadlines or caching. Run focused suites at the default 15s ceiling and compare cold reads and manual refreshes against the base bundle with identical synthetic gh latency. Accept only if median latency falls for both endpoints with unchanged results and process counts.
+Keep the same host checks and error redaction, including list, files and batch refresh errors. Regression tests across the preview, list, files, refresh and resolve suites fail if HTTP routes or `pr-watch-observation` are loaded statically or dynamically; redaction tests cover token, workspace, binary and absolute-path scrubbing on list, files and batch errors. Do not change authorization, identity probes, queries, pagination, CI, deadlines or caching. Run focused suites at the default 15s ceiling and compare cold reads and manual refreshes against the base bundle with identical synthetic gh latency. Accept only if median latency falls for both endpoints with unchanged results and process counts.
 
 ## Verification status
 
