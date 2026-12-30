@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -11,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChildProcess } from 'node:child_process';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import {
@@ -329,6 +331,54 @@ describe('managed v3 Monitor watch', () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(ctx.sink.writes).toEqual([['stdout', 'size 1\nsize 2\ntail']]);
   });
+
+  it.each([
+    ['Monitor watch', MONITOR_INPUT, 'qwen-mon-call-1'],
+    ['background Shell', INPUT, 'qwen-bg-call-1'],
+  ] as const)(
+    'lets a later Turn use file history beside a live %s, and refuses only an undo',
+    async (_kind, input, unitName) => {
+      vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(
+        join(directory, 'storage'),
+      );
+      const ctx = rig();
+      const child = fakeProcess(unitName);
+      ctx.supervisor.start.mockReturnValueOnce(child);
+      await execute(ctx, input);
+      const owner = randomUUID();
+      const control = (
+        operation: Parameters<typeof ctx.executor.controlFileHistory>[2],
+      ) => ctx.executor.controlFileHistory(owner, 'rs-1', operation);
+      const kind = 'raw-file-history';
+      await control({ kind, action: 'bind', state: null });
+      await control({
+        kind,
+        action: 'prepare',
+        promptId: 'later-prompt',
+        paths: ['new'],
+      });
+      await control({ kind, action: 'snapshot' });
+      const undo = {
+        kind,
+        action: 'rewind',
+        promptId: 'later-prompt',
+      } as const;
+      await expect(control(undo)).rejects.toMatchObject({
+        code: 'managed_runtime_owner_hold_pending',
+      });
+
+      (child.child as unknown as ReturnType<typeof fakeChild>).emitExit(
+        0,
+        null,
+      );
+      await vi.waitFor(async () =>
+        expect(await control(undo)).toMatchObject({
+          conflict: false,
+          filesFailed: [],
+        }),
+      );
+    },
+  );
 
   it('refuses a fifth live watch of one Session', async () => {
     const ctx = rig();
