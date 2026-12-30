@@ -85,9 +85,7 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
         if (!missing.equals("supervisor")) {
             beans.registerSingleton("supervisor", supervisor);
         }
-        var discovery = mock(WorkspaceDiscoveryService.class);
-        when(discovery.get("tenant", "actor", workspace)).thenReturn(new WorkspaceSummary(workspace, "Files", "ACTIVE", true, "src", true));
-        beans.registerSingleton("discovery", discovery);
+        beans.registerSingleton("discovery", new WorkspaceDiscoveryService(registry, json));
         beans.registerSingleton("creation", mock(WorkspaceCreationStore.class));
         beans.registerSingleton("settings", properties);
         beans.registerSingleton("artifacts", mock(ManagedArtifactReader.class));
@@ -108,7 +106,7 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
 
     private JsonNode inspect(AnnotationConfigApplicationContext context, String operation) throws Exception {
         var input = new MockHttpServletRequest();
-        input.setContent(json.writeValueAsBytes(Map.of("workspaceId", workspace, "cwdRelative", "src", "operation", operation)));
+        input.setContent(json.writeValueAsBytes(Map.of("workspaceId", workspace, "cwdRelative", ".", "operation", operation)));
         return json.readTree(context.getBean(ManagedWorkspaceGitController.class)
                 .inspect(tenant, input, new MockHttpServletResponse()).getBody());
     }
@@ -128,10 +126,10 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
 
     @Test
     void scopesHintsAndRechecksDirectRequests() throws Exception {
-        var root = guard.verifiedRoot(files.scope("tenant", "actor", workspace, "src").binding()).resolve("src");
+        var root = guard.verifiedRoot(files.scope("tenant", "actor", workspace, ".").binding());
         git(root, "init", "-b", "main");
         git(root, "commit", "--allow-empty", "-m", "base");
-        var locator = new Locator(null, workspace, "src");
+        var locator = new Locator(null, workspace, ".");
         when(supervisor.exclusive(any(), anyString())).thenReturn(true);
         when(supervisor.authorizedIndexVersion(any(), anyString(), eq("actor"), eq(locator), eq("preview"))).thenReturn(1);
         when(supervisor.authorizedIndexVersion(any(), anyString(), eq("actor"), eq(locator), eq("stage"))).thenReturn(1);
@@ -139,9 +137,11 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
         try (var context = context("none")) {
             var capabilities = context.getBean(WorkspaceGitCapabilities.class);
             assertThat(capabilities).isSameAs(context.getBean(WorkspaceGitCommands.class));
-            assertThat(summary(context).gitOperations()).containsExactly("preview", "stage");
-            assertThat(capabilities.workspace("tenant", "other", workspace, "src")).isEmpty();
-            assertThat(capabilities.workspace("tenant", "actor", workspace, ".")).isEmpty();
+            var item = summary(context);
+            assertThat(item.defaultCwdRelative()).isEqualTo(".");
+            assertThat(item.gitOperations()).containsExactly("preview", "stage");
+            assertThat(capabilities.workspace("tenant", "other", workspace, ".")).isEmpty();
+            assertThat(capabilities.workspace("tenant", "actor", workspace, "src")).isEmpty();
             assertThatThrownBy(() -> inspect(context, "refs")).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                 assertThat(error.getStatus()).isEqualTo(409);
                 assertThat(error.getCode()).isEqualTo("workspace_git_unsupported");
@@ -155,7 +155,7 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
                         assertThat(error.getCode()).isEqualTo("workspace_git_unsupported");
                     });
             var commit = new MockHttpServletRequest();
-            commit.setContent(json.writeValueAsBytes(Map.of("workspaceId", workspace, "cwdRelative", "src",
+            commit.setContent(json.writeValueAsBytes(Map.of("workspaceId", workspace, "cwdRelative", ".",
                     "operation", "commit", "target", "a".repeat(64), "requestId", "commit-1", "message", "example",
                     "identity", Map.of("name", "Example", "email", "me@example.org"),
                     "expectedHead", "b".repeat(40), "previewId", "c".repeat(64))));
@@ -221,7 +221,7 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
-    void grantedWritePassesAdmissionAndReachesRunnerBegin() throws Exception {
+    void subdirectoryGrantAllowsDirectCommandsWithoutRootHints() throws Exception {
         try (var context = context("none")) {
             var root = guard.verifiedRoot(files.scope("tenant", "actor", workspace, "src").binding()).resolve("src");
             git(root, "init", "-b", "main");
@@ -230,9 +230,10 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
                     eq(Map.of("operation", "preview")))).thenReturn(Map.of("operation", "preview", "data",
                     Map.of("v", 1, "head", "a".repeat(40), "previewId", "b".repeat(64), "files", List.of(), "stagedPatch", "")));
             var locator = new Locator(null, workspace, "src");
-            when(supervisor.exclusive(any(), anyString())).thenReturn(true);
+            when(supervisor.exclusive(argThat(binding -> "src".equals(binding.getCwdRelative())), anyString())).thenReturn(true);
             when(supervisor.authorizedIndexVersion(any(), anyString(), eq("actor"), eq(locator), eq("preview"))).thenReturn(1);
             when(supervisor.authorizedIndexVersion(any(), anyString(), eq("actor"), eq(locator), eq("stage"))).thenReturn(1);
+            assertThat(summary(context).gitOperations()).isEmpty();
             var commands = context.getBean(WorkspaceGitCommands.class);
             var preview = (Map<?, ?>) commands.handle("tenant", "actor",
                     Map.of("workspaceId", workspace, "cwdRelative", "src", "operation", "preview")).get("data");
@@ -251,10 +252,10 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
 
     @Test
     void busyFenceOmitsHintsButPreservesRetryableCommandRefusal() throws Exception {
-        var root = guard.verifiedRoot(files.scope("tenant", "actor", workspace, "src").binding()).resolve("src");
+        var root = guard.verifiedRoot(files.scope("tenant", "actor", workspace, ".").binding());
         git(root, "init", "-b", "main");
         git(root, "commit", "--allow-empty", "-m", "base");
-        var locator = new Locator(null, workspace, "src");
+        var locator = new Locator(null, workspace, ".");
         when(supervisor.exclusive(any(), anyString())).thenReturn(true);
         when(supervisor.authorizedIndexVersion(any(), anyString(), eq("actor"), eq(locator), eq("preview"))).thenReturn(1);
         var manager = new DataSourceTransactionManager(jdbc.getDataSource());

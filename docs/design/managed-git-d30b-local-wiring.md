@@ -24,7 +24,11 @@ journal entries. `ManagedLocalGitConfiguration` binds the selected
 
 Checkout commands require:
 
-- Linux `local-process` with exclusive `cgroup-root`, whole-filesystem read-only
+- Linux `local-process` with a Broker `cgroup-root` and a separate
+  `git-cgroup-root` delegated exclusively to Git supervision. Both paths must
+  be canonical, absolute and disjoint. Missing Git delegation or overlapping
+  roots disable checkout commands and hints. The Broker keeps its own root.
+- A whole-filesystem read-only
   `private-rootfs` (containing a non-symlink `/checkout` mountpoint), verified
   workspace recovery, `session` isolation, an exclusive creation root separate
   from the image, and no physical worker pool, companion, local import, extra
@@ -41,6 +45,9 @@ Configuration, hints and checkout commands use the intersection of runner
 operations and `WorkspaceGitCapabilities.ALLOWED_OPERATIONS`. Each workspace
 gets an immutable hint snapshot, never an authorization token. The actor,
 directory, binding digest and physical identity must still match at execution.
+Discovery uses the default directory (`.` for eligible created workspaces).
+A grant for a subdirectory such as `src` applies to direct requests there
+and contributes no hints to the root summary.
 
 The server reuses `WorkspaceGitLocalRunner.REF_WRITES` and `requireCapabilities`
 so admission and execution share the same rules. The runner checks current and
@@ -61,8 +68,8 @@ journal wiring, D30b-1 exposes three stable extension points consumed by the
 follow-up **D30b-2** Clone assembly slice (branch `feat/managed-git-d30b-2`):
 
 - `LocalRuntimeProviderFactory.requireGitIsolation(ManagedAgentSettings)`:
-  package-private local-runtime isolation guard shared by local factories
-  (D30b-2's local Git factories call it before constructing a supervisor).
+  package-private local-runtime isolation guard that returns the dedicated Git
+  cgroup root for local factories to pass to the supervisor.
 - `ManagedWorkspaceGitConfiguration.JobStopVerifier`: optional `@FunctionalInterface`
   wired into `WorkspaceGitJournal` exclusively for `entry.cloneJob()` rows
   (absent returns `false`; never falls back to checkout `StopVerifier`).
@@ -79,4 +86,6 @@ Verify `ManagedLocalGitConfigurationTest`, `ManagedWorkspaceGitConfigurationTest
 `ModuleArchitectureTest`, `SurfaceRegistryGateTest`, `ClassSizeRatchetTest`,
 `StarterHostTest`, both Checkstyle gates, SpotBugs, configuration reference
 generation after Java compilation, and Linux real-isolation end-to-end
-acceptance in the D36 window.
+acceptance in the D36 window. On Linux, run a Git probe alongside a managed
+Runtime for another workspace and verify their units reside under the two
+configured roots. Check that Git cleanup leaves the Runtime running.

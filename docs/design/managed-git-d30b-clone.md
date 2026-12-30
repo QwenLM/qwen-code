@@ -8,7 +8,7 @@ Connect [D31](managed-git-d31.md) through the [local wiring](managed-git-d30b-lo
 
 ## Admission and execution
 
-Require exclusive Linux `local-process`, `cgroup-root`, read-only `private-rootfs` and a dedicated creation root. Under `provider-options`, set exact `git-clone-tenant`, `git-clone-actor`, `git-clone-version` (bundled worker), `git-clone-relay` (absolute Unix socket), `git-clone-relay-id` (decimal device:inode), `git-clone-sha256` (64 lowercase hex digits) and `git-clone-max-bytes` (positive, 1–18 decimal digits, no leading zero).
+Require exclusive Linux `local-process`, a Broker `cgroup-root`, a separate `git-cgroup-root` for Git supervision, read-only `private-rootfs` and a dedicated creation root. Under `provider-options`, set exact `git-clone-tenant`, `git-clone-actor`, `git-clone-version` (bundled worker), `git-clone-relay` (absolute Unix socket), `git-clone-relay-id` (decimal device:inode), `git-clone-sha256` (64 lowercase hex digits) and `git-clone-max-bytes` (positive, 1–18 decimal digits, no leading zero).
 
 Trusted deployment beans must independently confirm live caller authorization on that relay restricted to `github.com:443` and an enforced hard limit on that physical root. No defaults. Socket identity and free space alone are insufficient. Checks must be bounded and local even inside publication transactions. If trusted checks fail during startup wiring, Clone stays off for that process and requires a restart to enable. Enforce continuously between polls; withdraw old grants before changing deployment. Recheck on admission, queue scan, claim, cancellation polling and publication. Revocation requests cancellation, never proves exit.
 
