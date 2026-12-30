@@ -2631,6 +2631,22 @@ export const ZH_TW: Record<string, MessageValue> = {
   'webPreview.currentAddress': '目前網址 · 上一頁或下一頁會重新載入預覽。',
   'webPreview.open': '開啟',
   'webPreview.refresh': '重新整理預覽',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'previewCapture.title': '預覽截圖',
+        'previewCapture.tab': '分享目前分頁擷取一幀',
+        'previewCapture.file': '選擇截圖',
+        'previewCapture.crop':
+          '拖曳框選或輸入 X、Y、W、H（像素）裁剪，排除隱私內容。',
+        'previewCapture.apply': '裁剪',
+        'previewCapture.mark':
+          '拖曳或輸入 X、Y、W、H 新增紅框。請確認後儲存至本機，不會傳送。',
+        'previewCapture.box': '新增紅框',
+        'previewCapture.reset': '重設',
+        'previewCapture.save': '儲存至本機草稿',
+        'previewCapture.failed': '無法擷取此區域。請選擇截圖或嘗試更小的選區。',
+      }),
   'webPreview.desktop': '桌面寬度',
   'webPreview.mobile': '手機寬度（390 px）',
   'webPreview.external': '外部開啟',

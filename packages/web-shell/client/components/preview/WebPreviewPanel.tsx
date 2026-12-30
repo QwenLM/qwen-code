@@ -21,6 +21,7 @@ import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
 import { Button } from '../ui/button';
 import { WebPreviewServices } from './WebPreviewServices';
+import { WebPreviewCapture } from './WebPreviewCapture';
 import type { PreviewSources } from './web-preview-services';
 import { PreviewAddress, PreviewHistory } from './PreviewAddress';
 import { PreviewStatus } from './PreviewStatus';
@@ -88,12 +89,14 @@ function recordRoute(history: typeof emptyHistory, href: string) {
 }
 
 export function WebPreviewPanel({
+  active = true,
   state,
   previewSources,
   onChange,
   onInsertContext,
   onAddSelection,
 }: {
+  active?: boolean;
   onAddSelection?: AddPreviewSelection;
   state: WebPreviewState;
   previewSources?: PreviewSources;
@@ -495,6 +498,13 @@ export function WebPreviewPanel({
                 {t('webPreview.stopCapture')}
               </Button>
             )}
+            {iframeReady && (!bridgeEnabled || bridgeSession) && (
+              <WebPreviewCapture
+                active={active}
+                key={`${targetKey}:${revision}:${bridgeEnabled}`}
+                frame={iframeRef}
+              />
+            )}
             <Button asChild variant="ghost" size="sm" className="ms-auto">
               <a
                 href={activeDisplayUrl}
@@ -552,13 +562,13 @@ export function WebPreviewPanel({
                     ? `bridge:${bridgeSession?.bridgeId}:${revision}`
                     : `${url.href}:${revision}`
                 }
+                ref={iframeRef}
                 title={t('webPreview.frame')}
                 className="block h-full origin-top-left border-0 bg-white"
                 style={layout.style}
                 referrerPolicy="no-referrer"
                 {...(bridgeEnabled && bridgeSession
                   ? {
-                      ref: iframeRef,
                       inert: !bridgeReady,
                       onLoad: () => {
                         // A new document can reuse the frame without the injected script.

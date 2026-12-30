@@ -1,0 +1,81 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+export const comparisonMessages = {
+  en: {
+    before: 'Before',
+    after: 'After',
+    setBefore: 'Set as before',
+    setAfter: 'Set as after',
+    replaceBefore: 'Replace before',
+    replaceAfter: 'Replace after',
+    clear: 'Clear',
+    slider: 'Comparison slider',
+    mismatch:
+      'Different dimensions. Only side-by-side comparison is available.',
+    scope: 'Comparison images stay in this preview only.',
+  },
+  'zh-CN': {
+    before: '修改前',
+    after: '修改后',
+    setBefore: '设为修改前',
+    setAfter: '设为修改后',
+    replaceBefore: '替换修改前',
+    replaceAfter: '替换修改后',
+    clear: '清除',
+    slider: '对比滑块',
+    mismatch: '尺寸不同，仅支持左右对比。',
+    scope: '对比图片仅保留在当前预览中。',
+  },
+  'zh-TW': {
+    before: '修改前',
+    after: '修改後',
+    setBefore: '設為修改前',
+    setAfter: '設為修改後',
+    replaceBefore: '替換修改前',
+    replaceAfter: '替換修改後',
+    clear: '清除',
+    slider: '對比滑桿',
+    mismatch: '尺寸不同，僅支援左右對比。',
+    scope: '對比圖片僅保留在目前的預覽中。',
+  },
+  ja: {
+    before: '変更前',
+    after: '変更後',
+    setBefore: '変更前に設定',
+    setAfter: '変更後に設定',
+    replaceBefore: '変更前を置換',
+    replaceAfter: '変更後を置換',
+    clear: 'クリア',
+    slider: '比較スライダー',
+    mismatch: 'サイズが異なるため、並べて比較することのみ可能です。',
+    scope: '比較画像はこのプレビュー内でのみ保持されます。',
+  },
+  ru: {
+    before: 'До',
+    after: 'После',
+    setBefore: 'Задать «До»',
+    setAfter: 'Задать «После»',
+    replaceBefore: 'Заменить «До»',
+    replaceAfter: 'Заменить «После»',
+    clear: 'Удалить',
+    slider: 'Ползунок сравнения',
+    mismatch: 'Разные размеры. Доступно только сравнение рядом.',
+    scope: 'Снимки для сравнения остаются только в этом предпросмотре.',
+  },
+  ar: {
+    before: 'قبل',
+    after: 'بعد',
+    setBefore: 'تعيين كصورة قبل',
+    setAfter: 'تعيين كصورة بعد',
+    replaceBefore: 'استبدال صورة قبل',
+    replaceAfter: 'استبدال صورة بعد',
+    clear: 'مسح',
+    slider: 'شريط تمرير المقارنة',
+    mismatch: 'الأبعاد مختلفة. المقارنة متاحة جنبًا إلى جنب فقط.',
+    scope: 'تبقى صور المقارنة في هذه المعاينة فقط.',
+  },
+};
