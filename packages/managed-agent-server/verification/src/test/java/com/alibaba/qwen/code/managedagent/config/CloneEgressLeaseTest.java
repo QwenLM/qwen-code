@@ -151,6 +151,10 @@ class CloneEgressLeaseTest {
 
     @Test
     void malformedBaselineCannotArm() {
+        var missing = new CloneEgressLease(null, settings, () -> now);
+        missing.renew(new Proof(BASE, 1, now, 10));
+        assertThat(allowed(missing)).isFalse();
+
         for (var binding : List.of(
                 new Binding("", "a", "v", WORKER, SOCKET, "1:2", "h", "b", "i", POLICY, 3),
                 new Binding("t", " ", "v", WORKER, SOCKET, "1:2", "h", "b", "i", POLICY, 3),
