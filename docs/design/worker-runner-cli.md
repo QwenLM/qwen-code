@@ -26,9 +26,9 @@ qwen worker runner disable
 
 After enabling locally, approve the reported configuration in Local service status. A previous Gateway grant can resume immediately. To retire a machine, first drain in Web Shell, confirm cleanup, then disable the local unit before disconnecting. Stop foreground managers yourself. For diagnostics use `journalctl --user -u qwen-worker-runner.service`.
 
-When adding workspace roots, the CLI checks the installed runner's private paths again. Keep the same `HOME` and `XDG_CONFIG_HOME` for service commands. If systemd loads another unit, the CLI reports its location. Status remains available during a drain.
+The CLI checks installed runner paths before pairing and again before saving, when adding workspace roots, and when overriding roots with `worker start --root`. Keep the same `HOME` and `XDG_CONFIG_HOME` for service commands. If systemd loads another unit, the CLI reports its location. Status remains available during a drain.
 
-The CLI requires an explicit absolute pairing path. Dynamic arguments, an implicit pairing, opaque wrappers or systemd overrides can block `worker disconnect` and `worker roots add` even for other pairings. Stop the runner and remove the override or the manually edited unit before retrying.
+The CLI requires an explicit absolute pairing path. Dynamic arguments, an implicit pairing, opaque wrappers or systemd overrides can block `worker connect`, `worker disconnect` and `worker roots add` even for other pairings. Stop the runner and remove the override or the manually edited unit before retrying.
 
 ## Acceptance and limits
 

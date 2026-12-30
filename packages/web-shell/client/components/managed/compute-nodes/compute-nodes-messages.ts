@@ -5,11 +5,15 @@
  */
 
 import { useI18n, type WebShellLanguage } from '../../../i18n';
-import { isWorkerGatewayClientError } from './worker-gateway-client';
+import {
+  type FleetStorage,
+  isWorkerGatewayClientError,
+} from './worker-gateway-client';
 
 export interface ComputeNodesMessages {
   title: string;
   subtitle: string;
+  fleetTitle: string;
   refresh: string;
   refreshing: string;
   pairDevice: string;
@@ -32,6 +36,36 @@ export interface ComputeNodesMessages {
   drainingAction: string;
   runnerDesired: (enabled: boolean) => string;
   runnerReported: Record<'running' | 'stopped' | 'draining' | 'stale', string>;
+  fleetSummary: (current: number, total: number) => string;
+  fleetUsage: (
+    cpu: string,
+    used: string,
+    available: string,
+    disk: string,
+  ) => string;
+  slotCounts: (
+    busy: number | string,
+    idle: number | string,
+    failed: number | string,
+    unknown: number,
+    draining: number | string,
+  ) => string;
+  idleHint: string;
+  storageMode: Record<FleetStorage['mode'], string>;
+  storageQuota: Record<FleetStorage['quota'], string>;
+  storageRisk: Record<FleetStorage['risk'], string>;
+  dockerFree: (bytes: string, inodes: number | string) => string;
+  layerPeak: (bytes: string, inodes: number | string) => string;
+  softInodes: (inodes: number) => string;
+  busyRunner: (slot: number, id: number) => string;
+  jobUnknown: string;
+  jobElapsed: (time: string) => string;
+  jobLogs: string;
+  apiBudget: (remaining: number | string, reset: string) => string;
+  cooldown: (time: string) => string;
+  reserve: (time: string) => string;
+  cleanupFailed: string;
+  slotRetry: string;
   runnerCapacity: (
     cpu: number,
     ram: string,
@@ -176,11 +210,14 @@ export interface ComputeNodesMessages {
   errManagementUnauthorized: string;
   errActorRequired: string;
   errNetwork: string;
+  errGatewayRequestFailed: string;
+  errTimeout: string;
 }
 
 export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   title: 'Remote compute nodes',
   subtitle: 'Paired worker devices, live capacity, and placement preview',
+  fleetTitle: 'GitHub Actions',
   refresh: 'Refresh nodes',
   refreshing: 'Refreshing…',
   pairDevice: 'Pair device',
@@ -214,6 +251,48 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   },
   runnerCapacity: (cpu, ram, disk, slots) =>
     `${cpu} CPU · ${ram} RAM · ${disk} free disk · Slots: ${slots}`,
+  fleetSummary: (current, total) =>
+    `Fleet totals · Current reports: ${current}/${total}`,
+  fleetUsage: (cpu, used, available, disk) =>
+    `CPU usage: ${cpu} · RAM used: ${used} · Available: ${available} · Disk total: ${disk}`,
+  slotCounts: (busy, idle, failed, unknown, draining) =>
+    `Busy: ${busy} · Idle: ${idle} · Failed: ${failed} · Unknown: ${unknown} · Draining (overlapping): ${draining}`,
+  idleHint: 'Idle slots may not be schedulable. — means unknown.',
+  storageMode: {
+    observe: 'Observe only',
+    soft: 'Soft budget',
+    hard: 'Hard quota requested',
+  },
+  storageQuota: {
+    unknown: 'Quota unknown',
+    unsupported: 'Quota unsupported',
+    configured: 'Docker quota configured (enforcement untested)',
+  },
+  storageRisk: {
+    none: 'No storage risk reported',
+    reserve: 'Low host reserve',
+    budget: 'Budget exceeded',
+    quota: 'Quota error',
+    cleanup: 'Cleanup failed',
+    sampling: 'Storage sampling failed · Replenishment stopped',
+    unknown: 'Storage risk unknown',
+  },
+  dockerFree: (bytes, inodes) =>
+    `Docker host free: ${bytes} · ${inodes} inodes`,
+  layerPeak: (bytes, inodes) =>
+    `Writable layer peak: ${bytes} · ${inodes} inodes`,
+  softInodes: (inodes) => `Soft budget: ${inodes} inodes`,
+  busyRunner: (slot, id) => `Slot ${slot} · Runner #${id} busy`,
+  jobUnknown: 'Job name, PR/branch, elapsed time and logs: unknown',
+  jobElapsed: (time) => `Elapsed: ${time}`,
+  jobLogs: 'GitHub logs',
+  apiBudget: (remaining, reset) =>
+    `GitHub API · Estimated remaining: ${remaining} · Reset in: ${reset}`,
+  cooldown: (time) =>
+    `Rate limit: replenishment and cleanup API calls paused · Retry in ${time}`,
+  reserve: (time) => `Cleanup reserve: replenishment paused · Retry in ${time}`,
+  cleanupFailed: 'Cleanup incomplete · Retrying',
+  slotRetry: 'Last report: slot replenishment in backoff',
   enableRunner: 'Enable runner',
   drainRunner: 'Drain runner',
   enable: 'Enable',
@@ -400,18 +479,22 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   errRunnerChanged:
     'The runner report expired or changed. Refresh nodes and review the settings before enabling.',
   errRunnerPoolUnavailable:
-    'This node or pool is already paired elsewhere. Restore the original repository and pool ID, or pair a new node with a new pool ID.',
+    'This node or pool is already paired elsewhere. Disable the node, restore the original repository and pool ID if needed, and wait for it to report stopped; or pair a new node with a new pool ID.',
   errWorkerRevoked: 'This worker has been revoked. Refresh nodes.',
   errLocalPolicyDenied: 'The worker host policy rejected this directory path.',
   errManagementUnauthorized:
     'Management authentication is required for this worker gateway.',
   errActorRequired: 'Tenant or actor identity headers are missing.',
   errNetwork: 'Could not reach the worker gateway.',
+  errGatewayRequestFailed:
+    'The worker gateway could not complete the request. Please try again.',
+  errTimeout: 'The worker gateway request timed out. Please try again.',
 };
 
 export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   title: '远端计算节点',
   subtitle: '已配对的 Worker 设备、实时容量与选机预览',
+  fleetTitle: 'GitHub Actions',
   refresh: '刷新节点',
   refreshing: '刷新中…',
   pairDevice: '配对设备',
@@ -444,6 +527,41 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   },
   runnerCapacity: (cpu, ram, disk, slots) =>
     `${cpu} 核 CPU · ${ram} 内存 · ${disk} 可用磁盘 · ${slots} 个槽位`,
+  fleetSummary: (current, total) => `资源汇总 · 有效报告：${current}/${total}`,
+  fleetUsage: (cpu, used, available, disk) =>
+    `CPU 使用率：${cpu} · 已用内存：${used} · 可用内存：${available} · 磁盘总量：${disk}`,
+  slotCounts: (busy, idle, failed, unknown, draining) =>
+    `占用 ${busy} · 空闲 ${idle} · 异常 ${failed} · 未知 ${unknown} · 排空中（含前述槽位）：${draining}`,
+  idleHint: '空闲不代表可调度。— 表示未知。',
+  storageMode: { observe: '仅观测', soft: '软预算', hard: '请求硬配额' },
+  storageQuota: {
+    unknown: '配额未知',
+    unsupported: '不支持配额',
+    configured: 'Docker 配额已配置（未实测强制执行）',
+  },
+  storageRisk: {
+    none: '未报告存储风险',
+    reserve: '主机预留不足',
+    budget: '超出预算',
+    quota: '配额异常',
+    cleanup: '清理失败',
+    sampling: '存储采样失败，已停止补位',
+    unknown: '存储风险未知',
+  },
+  dockerFree: (bytes, inodes) =>
+    `Docker 主机可用：${bytes} · ${inodes} 个 inode`,
+  layerPeak: (bytes, inodes) => `可写层峰值：${bytes} · ${inodes} 个 inode`,
+  softInodes: (inodes) => `软预算：${inodes} 个 inode`,
+  busyRunner: (slot, id) => `槽位 ${slot} · Runner #${id} 占用中`,
+  jobUnknown: '作业名称、PR/分支、执行时长和日志：未知',
+  jobElapsed: (time) => `已执行：${time}`,
+  jobLogs: 'GitHub 日志',
+  apiBudget: (remaining, reset) =>
+    `GitHub API · 预计剩余：${remaining} · 距重置：${reset}`,
+  cooldown: (time) => `限流：补位与清理 API 已暂停 · ${time} 后可重试`,
+  reserve: (time) => `为清理预留配额，暂停补位 · ${time} 后可重试`,
+  cleanupFailed: '清理未完成，将重试',
+  slotRetry: '上次报告：槽位补位处于退避等待中',
   enableRunner: '启用 Runner',
   drainRunner: '排空 Runner',
   enable: '启用',
@@ -622,12 +740,14 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   errWorkerOffline: '目标 Worker 设备当前离线。',
   errRunnerChanged: 'Runner 报告已过期或已变更。请刷新节点并核对配置后再启用。',
   errRunnerPoolUnavailable:
-    '节点或资源池已有其他绑定。请恢复原仓库和池 ID，或使用新池 ID 配对新节点。',
+    '节点或资源池已有其他绑定。请停用节点，必要时恢复原仓库和池 ID，并等待它上报已停止；或使用新池 ID 配对新节点。',
   errWorkerRevoked: '该 Worker 已被撤销，请刷新节点。',
   errLocalPolicyDenied: '远端设备本地安全策略拒绝访问该目录。',
   errManagementUnauthorized: '访问 Worker 网关管理接口需要有效的管理凭据。',
   errActorRequired: '缺少租户或操作者身份请求头。',
   errNetwork: '无法连接到 Worker 网关。',
+  errGatewayRequestFailed: 'Worker 网关未能完成请求，请重试。',
+  errTimeout: 'Worker 网关请求超时，请重试。',
 };
 
 export function getComputeNodesMessages(
@@ -679,6 +799,10 @@ export function formatWorkerGatewayError(
         return copy.errActorRequired;
       case 'network_error':
         return `${copy.errNetwork} (${error.message})`;
+      case 'worker_gateway_timeout':
+        return copy.errTimeout;
+      case 'worker_gateway_request_failed':
+        return copy.errGatewayRequestFailed;
       default:
         return error.message || fallback || copy.loadFailed;
     }

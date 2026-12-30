@@ -406,7 +406,13 @@ export async function manageRunnerService(
   if (action === 'status') {
     const text = await readOwned(file);
     const status = await state(file);
-    if ((await readOwned(file)) !== text) throw new Error(`${file} changed`);
+    const current = await readOwned(file).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return undefined;
+      },
+    );
+    if (current !== text) throw new Error(`${file} changed`);
     return `${unit}: ${status['ActiveState']}, ${status['UnitFileState']}`;
   }
 

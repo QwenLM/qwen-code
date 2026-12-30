@@ -458,16 +458,17 @@ export const workerCommand: CommandModule = {
               `No personal worker configuration found at ${configPath}. Run "qwen worker connect --server <url>" first.`,
             );
           }
-          const allowedRoots =
-            Array.isArray(argv.root) && argv.root.length > 0
-              ? await canonicalizeAllowedRoots(
-                  argv.root.map((entry) => String(entry)),
-                  {
-                    allowUnsafeRoot: argv.allowUnsafeRoot === true,
-                    configPath: rawConfigPath,
-                  },
-                )
-              : loaded.allowedRoots;
+          let allowedRoots = loaded.allowedRoots;
+          if (Array.isArray(argv.root) && argv.root.length > 0) {
+            allowedRoots = await canonicalizeAllowedRoots(
+              argv.root.map((entry) => String(entry)),
+              {
+                allowUnsafeRoot: argv.allowUnsafeRoot === true,
+                configPath: rawConfigPath,
+              },
+            );
+            await checkRunnerPairing(configPath, allowedRoots);
+          }
           const allowShell =
             typeof argv.shell === 'boolean' ? argv.shell : loaded.allowShell;
           const effectiveConfig: PersonalWorkerConfig = {

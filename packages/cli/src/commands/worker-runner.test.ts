@@ -110,6 +110,14 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       7230,
     );
   });
+  it('validates Fleet storage settings without starting a standalone manager', async () => {
+    await writeManager({ storage: { mode: 'soft', bytes: 1024 } });
+    await parse('enable', ...args);
+    expect(service).toHaveBeenCalledOnce();
+    await writeManager({ storage: { mode: 'soft', bytes: 0 } });
+    await expect(parse('enable', ...args)).rejects.toThrow(/storage policy/);
+    expect(service).toHaveBeenCalledOnce();
+  });
   it('does not install after losing the pairing lock', async () => {
     const { getLockedFile, lockSpy } = mockCompromisedLock();
     try {
@@ -121,7 +129,7 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     }
   });
   it('passes the manager, pairing and shutdown signal to the foreground fleet', async () => {
-    const before = process.listenerCount('SIGTERM');
+    const before = process.listenerCount('SIGINT');
     runFleet.mockImplementationOnce(async () => {
       process.emit('SIGTERM', 'SIGTERM');
     });
@@ -132,7 +140,7 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       expect.objectContaining({ aborted: true }),
     );
     expect(process.exitCode).toBe(143);
-    expect(process.listenerCount('SIGTERM')).toBe(before);
+    expect(process.listenerCount('SIGINT')).toBe(before);
   });
   it('installs with explicit paths and overrides, not the paired token', async () => {
     await parse(

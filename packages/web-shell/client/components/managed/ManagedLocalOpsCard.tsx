@@ -192,7 +192,8 @@ function ManagedLocalOpsCardBody({
   const [logsCopied, flashLogsCopied] = useCopiedFlash();
   const [diagnosticsCopied, flashDiagnosticsCopied] = useCopiedFlash();
 
-  const shouldAutoPoll = standalone && !externalController && !paused;
+  const shouldAutoPoll =
+    standalone && !externalController && !paused && !unavailable;
 
   useEffect(() => {
     if (!shouldAutoPoll) return undefined;
@@ -317,54 +318,16 @@ function ManagedLocalOpsCardBody({
     return () => window.clearInterval(timer);
   }, [liveTakeoverActive]);
 
-  const fleet = standalone ? (
-    <RemoteComputeNodesCard
-      request={requester}
-      fleetOnly
-      refreshKey={fleetRefreshKey}
-      pollKey={standalonePollKey}
-    />
-  ) : null;
-  const refreshControls = (
-    <>
-      {standalone && !externalController && (
-        <button
-          type="button"
-          className={`${styles.button} ${paused ? styles.buttonActive : ''}`}
-          data-managed-local-pause-toggle="true"
-          aria-pressed={paused}
-          onClick={handleTogglePause}
-        >
-          {paused
-            ? t('managedLocalOps.resumeRefresh')
-            : t('managedLocalOps.pauseRefresh')}
-        </button>
-      )}
-      <button
-        type="button"
-        className={styles.button}
-        data-managed-local-ops-refresh="true"
-        disabled={loading}
-        onClick={() => {
-          if (standalone) setFleetRefreshKey((key) => key + 1);
-          void loadStatus();
-        }}
-      >
-        {loading
-          ? t('managedLocalOps.refreshing')
-          : t('managedLocalOps.refresh')}
-      </button>
-    </>
-  );
-  if (unavailable) {
-    if (!standalone || externalController) return fleet;
-    return (
-      <>
-        <div className={styles.headerActions}>{refreshControls}</div>
-        {fleet}
-      </>
-    );
-  }
+  const fleet =
+    standalone && (status !== null || unavailable || error !== null) ? (
+      <RemoteComputeNodesCard
+        request={requester}
+        fleetOnly
+        refreshKey={fleetRefreshKey}
+        pollingPaused={!unavailable && paused}
+      />
+    ) : null;
+  if (unavailable) return fleet;
 
   const formatProcess = (
     pid: number | null,
@@ -477,19 +440,47 @@ function ManagedLocalOpsCardBody({
         </div>
         <div className={styles.headerActions}>
           {standalone && (
-            <button
-              type="button"
-              className={styles.button}
-              data-managed-local-copy-diagnostics="true"
-              disabled={!status && !error}
-              onClick={handleCopyDiagnostics}
-            >
-              {diagnosticsCopied
-                ? t('managedLocalOps.copiedDiagnostics')
-                : t('managedLocalOps.copyDiagnostics')}
-            </button>
+            <>
+              <button
+                type="button"
+                className={styles.button}
+                data-managed-local-copy-diagnostics="true"
+                disabled={!status && !error}
+                onClick={handleCopyDiagnostics}
+              >
+                {diagnosticsCopied
+                  ? t('managedLocalOps.copiedDiagnostics')
+                  : t('managedLocalOps.copyDiagnostics')}
+              </button>
+              {!externalController && (
+                <button
+                  type="button"
+                  className={`${styles.button} ${paused ? styles.buttonActive : ''}`}
+                  data-managed-local-pause-toggle="true"
+                  aria-pressed={paused}
+                  onClick={handleTogglePause}
+                >
+                  {paused
+                    ? t('managedLocalOps.resumeRefresh')
+                    : t('managedLocalOps.pauseRefresh')}
+                </button>
+              )}
+            </>
           )}
-          {refreshControls}
+          <button
+            type="button"
+            className={styles.button}
+            data-managed-local-ops-refresh="true"
+            disabled={loading}
+            onClick={() => {
+              if (standalone) setFleetRefreshKey((key) => key + 1);
+              void loadStatus();
+            }}
+          >
+            {loading
+              ? t('managedLocalOps.refreshing')
+              : t('managedLocalOps.refresh')}
+          </button>
         </div>
       </div>
 

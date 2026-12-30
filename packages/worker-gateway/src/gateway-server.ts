@@ -373,7 +373,11 @@ export async function createWorkerGateway(
   );
   streamRegistryRef = streamRegistry;
 
-  const fleet = new RunnerFleet(store, now);
+  const fleet = new RunnerFleet(
+    store,
+    now,
+    config.monotonic ?? (config.now ? now : undefined),
+  );
   const publicNode = (node: WorkerNodeRecord) => ({
     ...toPublicWorkerNode(
       node,
@@ -612,10 +616,22 @@ export async function createWorkerGateway(
     }
 
     if (method === 'POST' && pathname === '/v1/worker/v1/runner-report') {
-      requireWorkerAuth(req);
+      const worker = requireWorkerAuth(req);
       const body = await readJsonObjectBody(req, 8192);
-      // The pairing can be revoked or rotated while the report is in flight.
-      writeJson(res, 200, fleet.report(requireWorkerAuth(req), body));
+      if (
+        !workerService.isActiveTokenGeneration(
+          worker.tenantId,
+          worker.nodeId,
+          worker.tokenGeneration,
+        )
+      ) {
+        throw new GatewayError(
+          401,
+          'worker_token_revoked',
+          'Worker credential is no longer active.',
+        );
+      }
+      writeJson(res, 200, fleet.report(worker, body));
       return;
     }
 

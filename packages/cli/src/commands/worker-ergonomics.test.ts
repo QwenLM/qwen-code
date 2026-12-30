@@ -223,6 +223,9 @@ describe('worker roots subcommands', () => {
         runWorkerCli(['roots', 'add', dir, '--config', configPath]);
       for (const dir of [stateDir, logDir, socketDir]) {
         await expect(add(dir)).rejects.toThrow(/outside worker roots/);
+        await expect(
+          runWorkerCli(['start', '--root', dir, '--config', configPath]),
+        ).rejects.toThrow(/outside worker roots/);
       }
       expect(
         (await loadPersonalWorkerConfig(configPath))?.allowedRoots,

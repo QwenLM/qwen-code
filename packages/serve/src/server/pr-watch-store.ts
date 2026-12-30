@@ -14,6 +14,8 @@ import {
 } from '@qwen-code/channel-github/pr-ci-failure';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
+  isPrAttention,
+  type PrAttention,
   isValidSessionPrCommentActivity,
   isValidSessionPrMergeStateStatus,
   isValidSessionPrUnresolvedReviewThreadAuthors,
@@ -108,9 +110,12 @@ export interface AutofixWatchOwner {
 
 export interface PrWatchState {
   pr: PrWatchIdentity;
+  inboxAttention?: PrAttention;
   autofix?: AutofixWatchOwner;
   lastBoundAt?: string;
   observedAt?: string;
+  /** First observation of the current headSha; orders re-review requests against a head update. */
+  headObservedAt?: string;
   detailObservedAt?: string;
   commentsObservedAt?: string;
   commentsChangedAt?: string;
@@ -805,6 +810,12 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.headObservedAt !== undefined &&
+    !isTimestamp(state.headObservedAt)
+  ) {
+    return null;
+  }
+  if (
     state.detailObservedAt !== undefined &&
     !isTimestamp(state.detailObservedAt)
   ) {
@@ -1105,6 +1116,13 @@ export function parsePrWatchState(
     if (!parsedAudit) return null;
     audit = parsedAudit;
   }
+  if (
+    state.inboxAttention !== undefined &&
+    (!isPrAttention(state.inboxAttention) ||
+      state.inboxAttention.headSha !== state.headSha)
+  ) {
+    return null;
+  }
   return {
     pr: {
       host: state.pr.host,
@@ -1112,10 +1130,16 @@ export function parsePrWatchState(
       number: state.pr.number,
     },
     ...(owner ? { autofix: owner } : {}),
+    ...(state.inboxAttention !== undefined
+      ? { inboxAttention: state.inboxAttention }
+      : {}),
     ...(state.lastBoundAt !== undefined
       ? { lastBoundAt: state.lastBoundAt }
       : {}),
     ...(state.observedAt !== undefined ? { observedAt: state.observedAt } : {}),
+    ...(state.headObservedAt !== undefined
+      ? { headObservedAt: state.headObservedAt }
+      : {}),
     ...(state.detailObservedAt !== undefined
       ? { detailObservedAt: state.detailObservedAt }
       : {}),

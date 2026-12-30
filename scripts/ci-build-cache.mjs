@@ -92,6 +92,8 @@ export const GLOBAL_BUILD_SCRIPTS = new Set([
   'scripts/esbuild-shims.js',
   'scripts/generate-git-commit-info.js',
   'scripts/generate-settings-schema.ts',
+  'scripts/managed-build.js',
+  'scripts/managed-maven.js',
   'scripts/prepare.js',
   'scripts/sdk-node-exporter-stub.js',
 ]);

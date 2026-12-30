@@ -125,13 +125,13 @@ async function prepare(options: Options) {
 
   const runtime = runnerRuntimeDir(import.meta.url);
   const {
-    createManager,
-  }: { createManager: (config: Record<string, unknown>) => unknown } =
+    validateManagerConfig,
+  }: { validateManagerConfig: (config: Record<string, unknown>) => void } =
     await import(pathToFileURL(path.join(runtime, 'manager.mjs')).href);
   const { runFleet }: { runFleet: Start } = await import(
     pathToFileURL(path.join(runtime, 'fleet.mjs')).href
   );
-  createManager(config);
+  validateManagerConfig(config);
   assertRunnerPaths(configPath, managerPath, config, worker.allowedRoots);
   return { args, runFleet, config, worker };
 }

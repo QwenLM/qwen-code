@@ -26,9 +26,9 @@ qwen worker runner disable
 
 本机启用后，在本地服务状态中批准上报的配置。已有 Gateway 授权可能立即恢复执行。下线设备时先在 Web Shell 排空并确认清理，再卸载本地服务，最后断开配对。前台管理器需自行停止。使用 `journalctl --user -u qwen-worker-runner.service` 排查问题。
 
-添加工作区根目录时，CLI 会再次检查已安装 Runner 的私有路径。执行服务命令时请保持 `HOME` 和 `XDG_CONFIG_HOME` 一致。若 systemd 加载了其他服务文件，CLI 会提示其位置。排空期间仍可查询状态。
+CLI 在配对前、保存配对前、添加工作区根目录及通过 `worker start --root` 临时覆盖根目录时，都会检查已安装 Runner 的私有路径。执行服务命令时请保持 `HOME` 和 `XDG_CONFIG_HOME` 一致。若 systemd 加载了其他服务文件，CLI 会提示其位置。排空期间仍可查询状态。
 
-CLI 需要显式指定配对文件的绝对路径。动态参数、隐式配对、无法解析的包装命令或 systemd 覆盖配置可能导致 `worker disconnect` 和 `worker roots add` 也被禁止操作其他配对。请先停止 Runner，移除覆盖文件或手工修改的服务单元后重试。
+CLI 需要显式指定配对文件的绝对路径。动态参数、隐式配对、无法解析的包装命令或 systemd 覆盖配置可能导致 `worker connect`、`worker disconnect` 和 `worker roots add` 也被禁止操作其他配对。请先停止 Runner，移除覆盖文件或手工修改的服务单元后重试。
 
 ## 验收与限制
 

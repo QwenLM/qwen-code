@@ -183,7 +183,7 @@ const { StandaloneContext } = await import('../../config/standalone');
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function mount(): void {
+function mount(managedLocalOpsEnabled = false): void {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -191,7 +191,7 @@ function mount(): void {
     root!.render(
       <StandaloneContext.Provider value>
         <I18nProvider language="en">
-          <DaemonStatusDialog />
+          <DaemonStatusDialog managedLocalOpsEnabled={managedLocalOpsEnabled} />
         </I18nProvider>
       </StandaloneContext.Provider>,
     );
@@ -211,6 +211,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   if (root) {
     act(() => root!.unmount());
@@ -223,7 +224,17 @@ afterEach(() => {
 describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
   it('pauses and resumes 5s auto-refresh while keeping manual refresh working', async () => {
     vi.useFakeTimers();
-    mount();
+    let nodes = 0;
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/v1/personal-workers/nodes')) {
+        nodes++;
+        return Response.json({ nodes: [] });
+      }
+      return new Response(null, { status: 404 });
+    });
+    mount(true);
+    await act(async () => {});
+    expect(nodes).toBe(1);
     const pauseBtn = container!.querySelector<HTMLButtonElement>(
       '[data-daemon-toggle-auto-refresh]',
     );
@@ -251,14 +262,16 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
     });
     expect(summaryReload).not.toHaveBeenCalled();
     expect(fullReload).not.toHaveBeenCalled();
+    expect(nodes).toBe(1);
 
     // Manual Refresh still reloads both summary and full while paused.
     const refreshButton = Array.from(
       container!.querySelectorAll('button'),
     ).find((el) => el.textContent === 'Refresh');
-    act(() => {
+    await act(async () => {
       refreshButton!.click();
     });
+    expect(nodes).toBe(2);
     expect(summaryReload).toHaveBeenCalledTimes(1);
     expect(fullReload).toHaveBeenCalledTimes(1);
     summaryReload.mockClear();
@@ -272,6 +285,7 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
     });
     expect(pauseBtn!.textContent).toBe('Pause refresh');
     expect(pauseBtn!.getAttribute('aria-pressed')).toBe('false');
+    expect(nodes).toBe(3);
     expect(
       container!.querySelector('[data-daemon-auto-refresh-paused]'),
     ).toBeNull();
@@ -284,6 +298,58 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
     });
     expect(summaryReload).toHaveBeenCalledTimes(2);
     expect(fullReload).not.toHaveBeenCalled();
+  });
+
+  it('refreshes remote compute nodes when resuming auto-refresh', async () => {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        calls.push(url);
+        if (url.endsWith('/v1/personal-workers/nodes')) {
+          return new Response(JSON.stringify({ nodes: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(null, { status: 404 });
+      });
+    try {
+      mount(true);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const nodeCalls = () =>
+        calls.filter((url) => url.endsWith('/v1/personal-workers/nodes'))
+          .length;
+      expect(nodeCalls()).toBe(1);
+      const pauseBtn = container!.querySelector<HTMLButtonElement>(
+        '[data-daemon-toggle-auto-refresh]',
+      )!;
+      await act(async () => {
+        pauseBtn.click();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(nodeCalls()).toBe(1);
+      await act(async () => {
+        pauseBtn.click();
+        await Promise.resolve();
+      });
+      expect(nodeCalls()).toBe(2);
+    } finally {
+      fetchSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it('copies a redacted full diagnostics summary from the persistent toolbar button even when not overloaded', async () => {
@@ -435,6 +501,7 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
             loadAdmission: {
               enabled: true,
               overloaded: false,
+              reason: null,
               loadRatio: 0.4,
               eventLoopLagP99Ms: 8,
               sampledAtMs: 3_000,

@@ -32,12 +32,67 @@ export interface WorkerGatewayNodeCapacity {
   readonly reportedAt?: number | null;
 }
 
+export interface FleetStorage {
+  mode: 'observe' | 'soft' | 'hard';
+  quota: 'unknown' | 'unsupported' | 'configured';
+  risk:
+    | 'none'
+    | 'reserve'
+    | 'budget'
+    | 'quota'
+    | 'cleanup'
+    | 'sampling'
+    | 'unknown';
+  driver?: string;
+  filesystem?: string;
+  freeBytes?: number;
+  freeInodes?: number;
+  peakBytes?: number;
+  peakInodes?: number;
+  bytes?: number;
+  inodes?: number;
+}
+
 export interface WorkerGatewayNode {
   readonly fleet?: {
     enabled: boolean;
     revision?: string;
+    remainingMs?: number;
     report?: {
       resources: {
+        storage?: FleetStorage;
+        cpuUsagePercent?: number;
+        availableMemoryBytes?: number;
+        usedMemoryBytes?: number;
+        diskBytes?: number;
+        busyRunners?: Array<{
+          slot: number;
+          runnerId: number;
+          validMs: number;
+          job?: {
+            id: number;
+            runId: number;
+            name: string;
+            pr?: number;
+            branch?: string;
+            elapsedMs?: number;
+            validMs: number;
+          };
+        }>;
+        budget?: {
+          remaining?: number;
+          windowMs?: number;
+          reset?: boolean;
+          cooldownMs?: number;
+          cleanupFailed?: boolean;
+        };
+        slotUsage?: {
+          busy: number;
+          idle: number;
+          failed: number;
+          unknown: number;
+          draining: number;
+        };
         cpuCount: number;
         memoryBytes: number;
         freeDiskBytes: number;
@@ -418,6 +473,64 @@ function optionalNumber(value: unknown): number | null | undefined {
   return undefined;
 }
 
+function validStorage(storage: FleetStorage): boolean {
+  const {
+    mode,
+    quota,
+    risk,
+    driver,
+    filesystem,
+    freeBytes,
+    freeInodes,
+    peakBytes,
+    peakInodes,
+    bytes,
+    inodes,
+  } = storage;
+  const positive = (n?: number) =>
+    n !== undefined && Number.isSafeInteger(n) && n > 0;
+  return (
+    ['observe', 'soft', 'hard'].includes(mode) &&
+    ['unknown', 'unsupported', 'configured'].includes(quota) &&
+    (quota !== 'configured' || mode === 'hard') &&
+    [
+      'none',
+      'reserve',
+      'budget',
+      'quota',
+      'cleanup',
+      'sampling',
+      'unknown',
+    ].includes(risk) &&
+    [driver, filesystem].every(
+      (s) =>
+        s === undefined || (typeof s === 'string' && /^[\w.-]{1,32}$/.test(s)),
+    ) &&
+    [freeBytes, freeInodes, peakBytes, peakInodes].every(
+      (n) => n === undefined || (Number.isSafeInteger(n) && n >= 0),
+    ) &&
+    (mode === 'observe'
+      ? bytes === undefined && inodes === undefined
+      : positive(bytes) && (inodes === undefined || positive(inodes)))
+  );
+}
+
+export function isSafeJobText(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= 160 &&
+    !!value.trim() &&
+    !/[\p{Cc}\p{Bidi_Control}]/u.test(value)
+  );
+}
+
+export function isSafeRunnerRepo(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^(?!\.{1,2}\/)[\w.-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/.test(value)
+  );
+}
+
 function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
   const fleet = value as WorkerGatewayNode['fleet'];
   if (typeof fleet?.enabled !== 'boolean') return undefined;
@@ -426,21 +539,136 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
     typeof fleet.revision !== 'string' ||
     !fleet.revision ||
     !runner ||
-    typeof runner.repo !== 'string' ||
+    !isSafeRunnerRepo(runner.repo) ||
     typeof runner.poolId !== 'string' ||
+    !/^[a-zA-Z0-9][\w.-]{0,39}$/.test(runner.poolId) ||
     !Array.isArray(runner.labels) ||
     !runner.labels.length ||
-    !runner.labels.every((label) => typeof label === 'string') ||
+    runner.labels.length > 100 ||
+    !runner.labels.every(
+      (label) => typeof label === 'string' && /^[\w-]{1,63}$/.test(label),
+    ) ||
     !['running', 'draining', 'stopped'].includes(runner.state) ||
     !resources ||
-    !Number.isFinite(resources.cpuCount) ||
-    !Number.isFinite(resources.memoryBytes) ||
-    !Number.isFinite(resources.freeDiskBytes) ||
-    !Number.isFinite(resources.slots)
+    !Number.isSafeInteger(resources.cpuCount) ||
+    resources.cpuCount < 1 ||
+    !Number.isSafeInteger(resources.memoryBytes) ||
+    resources.memoryBytes < 1 ||
+    !Number.isSafeInteger(resources.freeDiskBytes) ||
+    resources.freeDiskBytes < 0 ||
+    !Number.isSafeInteger(resources.slots) ||
+    resources.slots < 1 ||
+    resources.slots > 64
   ) {
     return fleet.enabled ? { enabled: true } : undefined;
   }
-  return fleet;
+  const { remainingMs } = fleet;
+  if (
+    remainingMs !== undefined &&
+    (!Number.isSafeInteger(remainingMs) ||
+      remainingMs <= 0 ||
+      remainingMs > 30_000)
+  )
+    return fleet.enabled ? { enabled: true } : undefined;
+  if (
+    resources.storage !== undefined &&
+    (!resources.storage || !validStorage(resources.storage))
+  )
+    delete resources.storage;
+  const {
+    slotUsage: usage,
+    slots,
+    cpuUsagePercent,
+    usedMemoryBytes,
+    availableMemoryBytes,
+    diskBytes,
+  } = resources;
+  if (
+    usage !== undefined &&
+    (!usage ||
+      ![usage.busy, usage.idle, usage.failed, usage.unknown].every(
+        (n) => Number.isSafeInteger(n) && n >= 0,
+      ) ||
+      usage.busy + usage.idle + usage.failed + usage.unknown !== slots ||
+      usage.draining !== (runner.state === 'draining' ? slots : 0) ||
+      (runner.state === 'stopped' && usage.idle !== slots))
+  )
+    delete resources.slotUsage;
+  if (
+    cpuUsagePercent !== undefined &&
+    (!Number.isFinite(cpuUsagePercent) ||
+      cpuUsagePercent < 0 ||
+      cpuUsagePercent > 100)
+  )
+    delete resources.cpuUsagePercent;
+  if (
+    diskBytes !== undefined &&
+    (!Number.isSafeInteger(diskBytes) ||
+      diskBytes < resources.freeDiskBytes ||
+      diskBytes <= 0)
+  )
+    delete resources.diskBytes;
+  if (
+    [usedMemoryBytes, availableMemoryBytes].some(
+      (n) =>
+        n !== undefined &&
+        (!Number.isSafeInteger(n) || n < 0 || n > resources.memoryBytes),
+    ) ||
+    (usedMemoryBytes !== undefined &&
+      availableMemoryBytes !== undefined &&
+      usedMemoryBytes + availableMemoryBytes !== resources.memoryBytes)
+  ) {
+    delete resources.usedMemoryBytes;
+    delete resources.availableMemoryBytes;
+  }
+  if (
+    resources.busyRunners !== undefined &&
+    (!Array.isArray(resources.busyRunners) ||
+      resources.busyRunners.length > slots)
+  ) {
+    delete resources.busyRunners;
+  }
+  return {
+    enabled: fleet.enabled,
+    revision: fleet.revision,
+    ...(remainingMs !== undefined ? { remainingMs } : {}),
+    report: {
+      runner: {
+        repo: runner.repo,
+        poolId: runner.poolId,
+        labels: [...runner.labels],
+        state: runner.state,
+      },
+      resources: {
+        cpuCount: resources.cpuCount,
+        memoryBytes: resources.memoryBytes,
+        freeDiskBytes: resources.freeDiskBytes,
+        slots,
+        ...(resources.cpuUsagePercent !== undefined
+          ? { cpuUsagePercent: resources.cpuUsagePercent }
+          : {}),
+        ...(resources.usedMemoryBytes !== undefined
+          ? { usedMemoryBytes: resources.usedMemoryBytes }
+          : {}),
+        ...(resources.availableMemoryBytes !== undefined
+          ? { availableMemoryBytes: resources.availableMemoryBytes }
+          : {}),
+        ...(resources.diskBytes !== undefined
+          ? { diskBytes: resources.diskBytes }
+          : {}),
+        ...(resources.slotUsage !== undefined
+          ? { slotUsage: resources.slotUsage }
+          : {}),
+        ...(resources.storage !== undefined
+          ? { storage: resources.storage }
+          : {}),
+        ...(resources.busyRunners !== undefined
+          ? { busyRunners: resources.busyRunners }
+          : {}),
+        ...(resources.budget !== undefined ? { budget: resources.budget } : {}),
+      },
+    },
+  };
 }
 
 function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {
@@ -989,12 +1217,20 @@ export function createWorkerGatewayClient(
       if (!isRecord(parsed) || !Array.isArray(parsed['nodes'])) {
         return { supported: false, nodes: [] };
       }
+      if (
+        !parsed['nodes'].every(
+          (item) => isRecord(item) && typeof item['nodeId'] === 'string',
+        )
+      ) {
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid node list.',
+        );
+      }
       return {
         supported: true,
-        nodes: parsed['nodes']
-          .filter(isRecord)
-          .filter((item) => typeof item['nodeId'] === 'string')
-          .map(normalizeWorkerNode),
+        nodes: parsed['nodes'].map(normalizeWorkerNode),
       };
     },
 
@@ -1046,7 +1282,7 @@ export function createWorkerGatewayClient(
     },
 
     async setRunnerEnabled(nodeId, body, signal) {
-      return requestJson<{ enabled: boolean }>(
+      const parsed = await requestJson<unknown>(
         encodeNodePath(nodeId, '/runner'),
         {
           method: 'POST',
@@ -1054,6 +1290,14 @@ export function createWorkerGatewayClient(
           signal,
         },
       );
+      if (!isRecord(parsed) || typeof parsed['enabled'] !== 'boolean') {
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid runner payload.',
+        );
+      }
+      return { enabled: parsed['enabled'] };
     },
 
     async drainNode(nodeId, signal) {

@@ -618,6 +618,7 @@ function copyLocales(rootDir, distDir) {
   const localesDestDir = path.join(distDir, 'locales');
 
   if (fs.existsSync(localesSourceDir)) {
+    fs.rmSync(localesDestDir, { recursive: true, force: true });
     copyRecursiveSync(localesSourceDir, localesDestDir);
     console.log('Copied locales folder');
   } else {
@@ -639,6 +640,7 @@ function copyExtensionExamples(rootDir, distDir) {
   const extensionExamplesDestDir = path.join(distDir, 'examples');
 
   if (fs.existsSync(extensionExamplesDir)) {
+    fs.rmSync(extensionExamplesDestDir, { recursive: true, force: true });
     copyRecursiveSync(extensionExamplesDir, extensionExamplesDestDir);
     console.log('Copied extension examples folder');
   } else {

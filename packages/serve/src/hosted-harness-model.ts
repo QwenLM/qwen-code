@@ -55,11 +55,7 @@ import {
   addAgentOutputMessageAttributes,
 } from '@qwen-code/qwen-code-core/telemetry/detailed-span-attributes.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
-import {
-  setGeneratorReasoningEffort,
-  type ReasoningEffort,
-} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
-import { clearReasoningRequestOverrides } from './support/acp-integration/model-configuration.js';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import type {
   ChatRecord,
@@ -1168,10 +1164,23 @@ async function runPreparedHostedHarnessTextTurn(
       ? undefined
       : input.modelSelection;
     const origin = input.publicChildModelRoute?.origin;
+    if (requestedReasoningEffort !== undefined) {
+      applyHostedReasoningEffort(
+        config,
+        requestedReasoningEffort,
+        // The effort belongs to the origin model, whose pin is checked below.
+        origin
+          ? { reasoningEfforts: [requestedReasoningEffort] }
+          : catalogSelection,
+      );
+    }
     if (origin) {
+      const base = config.getContentGeneratorConfig();
       if (
-        llmPreparedProviderPin(config.getContentGeneratorConfig()) !==
-        origin.providerPin
+        llmPreparedProviderPin(base) !== origin.providerPin &&
+        // The parent leaves out a window that came from the host catalog.
+        llmPreparedProviderPin({ ...base, contextWindowSize: undefined }) !==
+          origin.providerPin
       )
         throw new HostedModelUnavailableError();
       const route = input.publicChildModelRoute!;
@@ -1196,38 +1205,11 @@ async function runPreparedHostedHarnessTextTurn(
         route.providerPin
       )
         throw new HostedModelUnavailableError();
-      if (requestedReasoningEffort !== undefined) {
-        if (
-          !isHostedReasoningEffortSupported(
-            config,
-            resolved.contentGeneratorConfig,
-            requestedReasoningEffort,
-            catalogSelection,
-          )
-        ) {
-          throw new HostedReasoningEffortUnsupportedError();
-        }
-        clearReasoningRequestOverrides(resolved.contentGeneratorConfig, config);
-        if (
-          !setGeneratorReasoningEffort(
-            resolved.contentGeneratorConfig,
-            requestedReasoningEffort,
-          )
-        ) {
-          throw new HostedReasoningEffortUnsupportedError();
-        }
-      }
       Object.assign(runtimeView!, {
         contentGenerator: resolved.contentGenerator,
         contentGeneratorConfig: resolved.contentGeneratorConfig,
       });
       await config.getLlmClient().initialize(undefined, input.signal);
-    } else if (requestedReasoningEffort !== undefined) {
-      applyHostedReasoningEffort(
-        config,
-        requestedReasoningEffort,
-        catalogSelection,
-      );
     }
     if (
       input.publicChildModelRoute &&
@@ -1285,6 +1267,20 @@ async function runPreparedHostedHarnessTextTurn(
         prepared.providerPin !== llmPreparedProviderPin(routed)
       )
         throw new HostedModelUnavailableError();
+      const origin = {
+        modelId: config.getModel(),
+        authType: active.authType!,
+        endpointDigest: createHash('sha256')
+          .update(active.baseUrl ?? '')
+          .digest('hex'),
+        // A child on another model neither receives nor uses the window that
+        // the host catalog set for this one.
+        providerPin: llmPreparedProviderPin(
+          effectiveCatalogWindow === undefined
+            ? active
+            : { ...active, contextWindowSize: undefined },
+        ),
+      };
       input.toolTurn.setChildModelRoute?.(prepared.request.model, {
         authType: routed.authType,
         endpointDigest: createHash('sha256')
@@ -1292,16 +1288,7 @@ async function runPreparedHostedHarnessTextTurn(
           .digest('hex'),
         providerPin: prepared.providerPin,
         ...(prepared.providerPin !== llmPreparedProviderPin(active)
-          ? {
-              origin: {
-                modelId: config.getModel(),
-                authType: active.authType!,
-                endpointDigest: createHash('sha256')
-                  .update(active.baseUrl ?? '')
-                  .digest('hex'),
-                providerPin: llmPreparedProviderPin(active),
-              },
-            }
+          ? { origin }
           : {}),
       });
       input.toolTurn.setChildModelResolver?.(async (selector) => {
@@ -1318,18 +1305,9 @@ async function runPreparedHostedHarnessTextTurn(
               .update(selected.baseUrl ?? '')
               .digest('hex'),
             providerPin: llmPreparedProviderPin(selected),
-            ...(!input.modelConfig ||
-            llmPreparedProviderPin(selected) !== llmPreparedProviderPin(active)
-              ? {
-                  origin: {
-                    modelId: config.getModel(),
-                    authType: active.authType!,
-                    endpointDigest: createHash('sha256')
-                      .update(active.baseUrl ?? '')
-                      .digest('hex'),
-                    providerPin: llmPreparedProviderPin(active),
-                  },
-                }
+            ...(llmPreparedProviderPin(selected) !==
+            llmPreparedProviderPin(active)
+              ? { origin }
               : {}),
           },
         };

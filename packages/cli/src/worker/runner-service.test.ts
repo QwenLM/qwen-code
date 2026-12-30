@@ -442,7 +442,9 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
       if (command[2] === 'show') await fs.unlink(file);
       return output;
     });
-    await expect(manageRunnerService('status')).rejects.toThrow();
+    await expect(manageRunnerService('status')).rejects.toThrow(
+      `${file} changed`,
+    );
   });
 
   it.each([

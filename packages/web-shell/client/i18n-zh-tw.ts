@@ -59,6 +59,7 @@ import { NEW_SESSION_POLICY_MESSAGES_ZH_TW } from './components/new-session-poli
 import { PORTABLE_SESSION_MESSAGES_ZH_TW } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_ZH_TW } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_ZH_TW } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_ZH_TW } from './components/swarm/swarm-messages.js';
 
 type MessageValue =
   | string
@@ -699,7 +700,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'gitWorktrees.unavailable': '此工作區不可用 Git',
   'gitWorktrees.empty': '沒有 worktree',
   'gitWorktrees.noMatches': '沒有匹配的 worktree',
-  'gitWorktrees.filter': '按路徑或分支過濾',
   'gitWorktrees.newSession': '新建 worktree 會話…',
   'gitWorktrees.main': '主工作樹',
   'gitWorktrees.current': '當前工作區',
@@ -3758,11 +3758,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localCommand.logNoWorkspace': '當前還沒有可用於檢視歷史的工作區。',
   'localCommand.prsNoWorkspace': '當前還沒有可用於檢視拉取請求的工作區。',
   'localCommand.prsUnsupported': '當前 daemon 不支援檢視拉取請求。',
-  'prCommand.usage': '用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
+  'prCommand.usage':
+    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': '本會話尚未綁定 PR。',
   'prCommand.boundList': (v) => `已綁定 PR：${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
+    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `無法透過 gh 解析 PR #${v?.number ?? ''}。請改用完整 PR URL。`,
   'prCommand.ghUnavailable':
@@ -5042,6 +5043,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channelEvents.emptyDescription':
     '頻道輪詢、收到訊息或發表回覆後，事件會出現在這裡。',
   'channelEvents.errorTitle': '無法載入頻道事件',
+  'channelEvents.channelsErrorTitle': '無法載入頻道列表',
   'channelEvents.unavailable': '當前工作區未啟用頻道管理，無法檢視頻道事件。',
   'channelEvents.truncated': '更早的事件未顯示。',
   'channelEvents.loading': '正在載入事件…',
@@ -5904,6 +5906,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.editor.section.access': '訪問控制',
   'channels.editor.section.access.description':
     '分別設定誰可以私聊，以及哪些群聊可以使用此頻道。',
+  'channels.editor.draftPreview': '草稿預覽',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks': '與命名任務衝突',
   'channels.editor.section.advanced': '高階設定',
   'channels.editor.section.advanced.description':
     '連線、路由與會話行為的少改調優項。',
@@ -6505,6 +6509,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.editor.validation.invalidGroupEntry': (v) =>
     `該頻道把以下群組條目存成了非物件：${v?.repositories ?? ''}。只要它還在，daemon 就會拒絕每次儲存，而表單裡沒有對應的行。請在 settings.json 裡修正或刪除該條目，然後重新載入頻道。`,
   'channels.editor.validation.invalidOption': '請移除不在允許列表中的值。',
+  'channels.editor.validation.requiresUserScope':
+    '請選擇「按使用者隔離」或關閉「命名任務」。',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    '請開啟「投遞到 PR 繫結會話」或移除動作範本。',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     '需開啟「投遞到 PR 繫結會話」才能要求活躍監視。',
   'channels.editor.validation.repoFilterRequired':
@@ -7602,6 +7610,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.experimental.goalStages': 'Goal 階段化工作流',
   'settings.description.experimental.goalStages':
     '為長週期 Goal 啟用持久化的會話級階段追蹤（task_create / task_update / task_list），並在 Web Shell 工作流面板展示階段進度、階段結論、交付物與繼續執行控制。預設關閉；可與 experimental.sessionWorkflow 共存。對新的 Web Shell 會話立即生效；執行中的會話與 CLI 需要重新啟動。',
+  'settings.label.experimental.swarm': '啟用 Swarm 蜂群協作',
+  'settings.description.experimental.swarm':
+    '啟用由 Daemon 託管的 Swarm 多會話協同編排（/swarm）及 Web Shell Swarm 面板。預設關閉；修改後立即生效，無須重新啟動。',
   'settings.label.experimental.emitToolUseSummaries': '工具使用摘要',
   'settings.description.experimental.emitToolUseSummaries':
     '每個工具批次完成後生成一個簡短的 LLM 標籤。已完成工具組的標籤會替代通用的 Tool × N 標題；強制展開的工具組下方顯示弱化的 ● <label> 行。需要配置快速模型。',
@@ -7704,6 +7715,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.tasks.kind.monitor': '監視',
   'managed.tasks.kind.automation_run': '自動化執行',
   'managed.tasks.kind.channel_delivery': 'channel 投遞',
+  'managed.tasks.kind.session_delegation': '跨工作區委派',
   'managed.tasks.kind.other': '任務',
   'managed.tasks.close': '關閉任務面板',
   'managed.tasks.back': '返回任務列表',
@@ -7768,6 +7780,61 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.gitChanges.binary': '包含二進位變更，無法下載補丁。',
   'managed.gitChanges.error': '無法取得會話變更，請重新整理重試。',
   'managed.gitChanges.exportError': '無法下載補丁，請重新整理重試。',
+  'managed.gitIndex': '暫存與提交',
+  'managed.gitRefs': '分支與遠端',
+  'managed.gitIndex.commitAria': '暫存與提交面板',
+  'managed.gitIndex.changes': '變更',
+  'managed.gitIndex.updating': '正在更新變更…',
+  'managed.gitIndex.verifyFailed': '無法核對變更，請重新整理後查看目前狀態。',
+  'managed.gitRetry': '重試請求',
+  'managed.gitIndex.empty': '沒有變更。',
+  'managed.gitIndex.stage': '暫存',
+  'managed.gitIndex.unstage': '取消暫存',
+  'managed.gitIndex.allStaged': '全部暫存變更',
+  'managed.gitIndex.previewRequired': '需要完整的文字預覽才能提交。',
+  'managed.gitIndex.authorName': '作者與提交者姓名',
+  'managed.gitIndex.email': '本次提交電子郵件',
+  'managed.gitIndex.message': '提交說明',
+  'managed.gitIndex.confirm': '我確認全部暫存變更和這次使用的身分。',
+  'managed.gitIndex.commitButton': '提交暫存變更',
+  'managed.gitRefs.branches': '分支',
+  'managed.gitRefs.updating': '正在更新…',
+  'managed.gitRefs.verifyFailed': '無法核對倉庫狀態，請先重新整理再繼續。',
+  'managed.gitRefs.noAttachedHead': '沒有關聯的 HEAD，無法修改分支。',
+  'managed.gitRefs.ahead': '領先',
+  'managed.gitRefs.behind': '落後',
+  'managed.gitRefs.noUpstream': '無上游分支',
+  'managed.gitRefs.current': '目前分支',
+  'managed.gitRefs.inUse': '使用中',
+  'managed.gitRefs.switch': '切換',
+  'managed.gitRefs.switchTo': '切換到',
+  'managed.gitRefs.createBranch': '建立分支',
+  'managed.gitRefs.newBranchAria': '新分支',
+  'managed.gitRefs.branchNamePlaceholder': '分支名稱',
+  'managed.gitRefs.remotes': '遠端',
+  'managed.gitRefs.noRemotes': '沒有遠端',
+  'managed.gitRefs.removeRemote': '移除遠端',
+  'managed.gitRefs.urlHidden': '地址已隱藏',
+  'managed.gitRefs.remoteName': '遠端名稱',
+  'managed.gitRefs.remoteNamePlaceholder': '新增或現有遠端名稱',
+  'managed.gitRefs.githubUrl': 'GitHub 地址',
+  'managed.gitRefs.updateRemote': '更新遠端',
+  'managed.gitRefs.addRemote': '新增遠端',
+  'managed.gitCancel': '取消',
+  'managed.gitConfirm': '確認',
+  'managed.gitIndex.nameHelp':
+    '1–128 字元；首尾不含空格、點、引號、逗號、冒號、分號或反斜線，且不含尖括號、控制或雙向字元。',
+  'managed.gitIndex.emailHelp':
+    '有效的電子郵件格式，最長 254 字元，不含顯示名稱或空白。',
+  'managed.gitIndex.messageConfirmHelp':
+    '請輸入非空白提交說明（最長 8192 字元），並勾選確認框後再提交。',
+  'managed.gitRefs.nameUnsupported':
+    '此名稱超出受管 Git API 的格式規則，無法透過此面板變更。',
+  'managed.gitRevoked':
+    '伺服器拒絕了部分寫入控制項權限。未獲允許的控制項已隱藏，草稿與重試狀態仍保留。',
+  'managed.gitRecheck': '重新檢查權限',
+  'managed.gitRefs.urlHelp':
+    '使用類似 https://github.com/owner/repo 的 GitHub HTTPS 地址（不含憑證、查詢串或片段）。',
   'managed.historyFilter': '會話歷史篩選',
   'managed.history.unarchived': '會話',
   'managed.history.archived': '已歸檔',
@@ -8224,6 +8291,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...PORTABLE_SESSION_MESSAGES_ZH_TW,
   ...GOAL_STAGES_MESSAGES_ZH_TW,
   ...TEAM_PANEL_MESSAGES_ZH_TW,
+  ...SWARM_PANEL_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,

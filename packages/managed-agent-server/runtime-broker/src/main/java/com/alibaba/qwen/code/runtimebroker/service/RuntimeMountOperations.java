@@ -72,10 +72,11 @@ final class RuntimeMountOperations {
      */
     CompletionStage<RuntimeSessionRecord> reclaim(SessionContext context, RuntimeSessionRecord record,
             RuntimeLifecycleAuthority authority, String claim,
-            BiFunction<RuntimeLease, RuntimeSession, CompletionStage<Void>> hook) {
-        return run(context, Mode.ACQUIRE, claim, op -> hook.apply(
-                context.lease(), mountSession(context, authority).withMountOperation(op.id()))
-                .thenApply(ignored -> record));
+            BiFunction<RuntimeLease, RuntimeSession, CompletionStage<Void>> hook,
+            RuntimeBindingRegistry registry) {
+        return run(context, Mode.ACQUIRE, claim, op -> registry.handoffDeployment(
+                () -> hook.apply(context.lease(), mountSession(context, authority).withMountOperation(op.id()))
+                        .thenApply(ignored -> record)));
     }
 
     private static RuntimeSession mountSession(SessionContext context, RuntimeLifecycleAuthority authority) {
