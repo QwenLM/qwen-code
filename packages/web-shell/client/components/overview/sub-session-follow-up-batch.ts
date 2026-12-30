@@ -43,6 +43,7 @@ export async function sendFollowUpBatch(
     publish(items.slice());
   };
   signal.addEventListener('abort', stop, { once: true });
+  if (signal.aborted) stop();
   async function worker() {
     while (next < targets.length) {
       const index = next++;
@@ -64,10 +65,13 @@ export async function sendFollowUpBatch(
         };
       } catch (error) {
         // 409 sub_session_send_refused also covers timeouts after dispatch.
+        // Linked sends preflight GET /capabilities, so HTTP errors may precede
+        // dispatch and cannot be distinguished from post-dispatch failures.
         const refused =
           error instanceof DaemonCapabilityMissingError ||
           isDaemonUnavailableError(error) ||
-          (error instanceof DaemonHttpError &&
+          (request.daemon === undefined &&
+            error instanceof DaemonHttpError &&
             [400, 401, 403, 404, 413, 422, 429, 501].includes(error.status));
         items[index] = {
           ...item,

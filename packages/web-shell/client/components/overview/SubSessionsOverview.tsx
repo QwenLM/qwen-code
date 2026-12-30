@@ -153,6 +153,7 @@ function formatBatchAnnouncement(
   items: readonly BatchResultItem[],
   itemText: (item: BatchResultItem) => string,
   moreText: (count: number) => string,
+  unsentText: (count: number) => string,
 ): string {
   const notable = items.filter(
     (item) => item.status === 'failure' || item.status === 'unknown',
@@ -166,6 +167,10 @@ function formatBatchAnnouncement(
   });
   if (notable.length > shown.length) {
     parts.push(moreText(notable.length - shown.length));
+  }
+  const unsent = items.filter((item) => item.status === 'unsent').length;
+  if (unsent > 0) {
+    parts.push(unsentText(unsent));
   }
   return parts.join('; ');
 }
@@ -299,19 +304,22 @@ export function SubSessionsOverview({
   >(null);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchResult, setBatchResult] = useState<BatchResult | null>(null);
-  const [dismissedAnnouncement, setDismissedAnnouncement] = useState<
-    string | null
-  >(null);
+  const [dismissedResult, setDismissedResult] = useState<BatchResult | null>(
+    null,
+  );
   const batchBusyRef = useRef(false);
   batchBusyRef.current = batchBusy;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
   const followUpPromptId = useId();
+  const selectionCountId = useId();
   const activeFollowUp = useRef<{
     controller: AbortController;
     dismissed: boolean;
   } | null>(null);
   const activeStopRef = useRef<object | null>(null);
   const lastKnownRowWorkspacesRef = useRef(new Map<string, string>());
-  const deferredSelectionResetRef = useRef(false);
+  const deferredSelectionResetRef = useRef<Set<string> | null>(null);
   const hadStopButtonRef = useRef(false);
   const pendingResultsFocusRef = useRef(false);
   const batchBarRef = useRef<HTMLDivElement>(null);
@@ -337,14 +345,9 @@ export function SubSessionsOverview({
       ),
     [discoveryCards, excludedWorkspaceCwds, workspaceCwd],
   );
+  const connectionFeatures = connection.capabilities?.features;
+  const workspaceFeatures = workspace.capabilities?.features;
   const client = workspace.client;
-  const hasFollowUpProvider =
-    (
-      connection.capabilities?.features ??
-      workspace.capabilities?.features ??
-      []
-    ).includes(SESSION_SUB_SESSION_SEND_FEATURE) &&
-    typeof client?.sendToSubSession === 'function';
   const {
     snapshots: discovered,
     unsupported,
@@ -433,10 +436,14 @@ export function SubSessionsOverview({
     .join('\u0000')}`;
   useEffect(() => {
     if (activeFollowUp.current || batchBusyRef.current) {
-      deferredSelectionResetRef.current = true;
+      const pending = deferredSelectionResetRef.current ?? new Set<string>();
+      for (const [key, kind] of selectionRef.current) {
+        if (kind === 'manual') pending.add(key);
+      }
+      deferredSelectionResetRef.current = pending;
       return;
     }
-    deferredSelectionResetRef.current = false;
+    deferredSelectionResetRef.current = null;
     setSelection((previous) => {
       if (previous.size === 0) return previous;
       const next = new Map(
@@ -448,11 +455,14 @@ export function SubSessionsOverview({
     setPendingStopRows(null);
   }, [searchQuery, filter, workspaceScopeKey]);
   useEffect(() => {
+    const parentTasksUnavailable =
+      Boolean(parentKey) &&
+      !(connectionFeatures ?? []).includes(SESSION_SUB_SESSION_SEND_FEATURE);
     if (
       activeFollowUp.current ||
       batchBusy ||
       connection.status !== 'connected' ||
-      !hasFollowUpProvider
+      parentTasksUnavailable
     ) {
       return;
     }
@@ -466,20 +476,26 @@ export function SubSessionsOverview({
       );
       return next.size === previous.size ? previous : next;
     });
-  }, [batchBusy, connection.status, hasFollowUpProvider, knownRowKeys, rows]);
+  }, [
+    batchBusy,
+    connection.status,
+    connectionFeatures,
+    knownRowKeys,
+    parentKey,
+    rows,
+  ]);
   useLayoutEffect(() => {
-    if (
-      batchBusy ||
-      activeFollowUp.current ||
-      !deferredSelectionResetRef.current
-    ) {
+    const pendingSelectionReset = deferredSelectionResetRef.current;
+    if (batchBusy || activeFollowUp.current || !pendingSelectionReset) {
       return;
     }
-    deferredSelectionResetRef.current = false;
+    deferredSelectionResetRef.current = null;
     setSelection((previous) => {
       if (previous.size === 0) return previous;
       const next = new Map(
-        [...previous].filter(([, kind]) => kind === 'retry'),
+        [...previous].filter(
+          ([key, kind]) => kind === 'retry' || !pendingSelectionReset.has(key),
+        ),
       );
       return next.size === previous.size ? previous : next;
     });
@@ -487,8 +503,6 @@ export function SubSessionsOverview({
     setPendingStopRows(null);
   }, [batchBusy]);
 
-  const connectionFeatures = connection.capabilities?.features;
-  const workspaceFeatures = workspace.capabilities?.features;
   const followUpPolicy = useMemo<SubSessionFollowUpPolicy>(() => {
     const featureList = connectionFeatures ?? workspaceFeatures ?? [];
     const sendSupported =
@@ -526,13 +540,13 @@ export function SubSessionsOverview({
   };
   useLayoutEffect(() => {
     setBatchResult(null);
-    setDismissedAnnouncement(null);
+    setDismissedResult(null);
     setSelection(new Map());
     setFollowUpOpen(false);
     setFollowUpPrompt('');
     setPendingStopRows(null);
     pendingResultsFocusRef.current = false;
-    deferredSelectionResetRef.current = false;
+    deferredSelectionResetRef.current = null;
     return () => {
       const batch = activeFollowUp.current;
       const hadStop = activeStopRef.current !== null;
@@ -673,10 +687,16 @@ export function SubSessionsOverview({
       else next.delete(rowKey);
       return next;
     });
+    if (checked) deferredSelectionResetRef.current?.delete(rowKey);
   }, []);
 
   const toggleAll = useCallback(
     (checked: boolean) => {
+      if (checked) {
+        for (const row of visibleRows) {
+          deferredSelectionResetRef.current?.delete(row.key);
+        }
+      }
       setSelection((previous) => {
         if (!checked) return new Map();
         const next = new Map(previous);
@@ -709,6 +729,18 @@ export function SubSessionsOverview({
     },
     [t],
   );
+  const formatAnnouncement = useCallback(
+    (items: readonly BatchResultItem[], action: BatchResult['action']) =>
+      formatBatchAnnouncement(
+        items,
+        (item) => `${item.label}: ${batchItemText(action, item)}`,
+        (count) =>
+          t('sessionsOverview.subSessions.batchResultsMore', { count }),
+        (count) =>
+          t('sessionsOverview.subSessions.batchResultsUnsent', { count }),
+      ),
+    [batchItemText, t],
+  );
 
   const confirmFollowUp = useCallback(() => {
     const prompt = followUpPrompt.trim();
@@ -737,7 +769,7 @@ export function SubSessionsOverview({
     }
     if (targets.length === 0) return;
     pendingResultsFocusRef.current = true;
-    setDismissedAnnouncement(null);
+    setDismissedResult(null);
     setFollowUpOpen(false);
     setFollowUpPrompt('');
     setBatchBusy(true);
@@ -758,21 +790,7 @@ export function SubSessionsOverview({
         );
         if (activeFollowUp.current !== batch) return;
         if (batch.dismissed) {
-          const summary = t(
-            'sessionsOverview.subSessions.batchResultsSummary',
-            {
-              succeeded: items.filter((item) => item.status === 'success')
-                .length,
-              total: items.length,
-            },
-          );
-          const details = formatBatchAnnouncement(
-            items,
-            (item) => `${item.label}: ${batchItemText('followUp', item)}`,
-            (count) =>
-              t('sessionsOverview.subSessions.batchResultsMore', { count }),
-          );
-          setDismissedAnnouncement(details ? `${summary} ${details}` : summary);
+          setDismissedResult({ action: 'followUp', items });
         }
         setSelection((previous) => {
           const next = new Map(previous);
@@ -790,7 +808,9 @@ export function SubSessionsOverview({
         });
         for (const cwd of workspaces) onRefreshWorkspace?.(cwd);
         await Promise.resolve()
-          .then(() => onRefreshCatalog?.())
+          .then(() => {
+            if (activeFollowUp.current === batch) return onRefreshCatalog?.();
+          })
           .catch(() => undefined);
         if (activeFollowUp.current === batch) refreshParentTasks();
       } finally {
@@ -802,7 +822,6 @@ export function SubSessionsOverview({
     })();
   }, [
     batchBusy,
-    batchItemText,
     client,
     connection.clientId,
     followUpPolicy,
@@ -811,7 +830,6 @@ export function SubSessionsOverview({
     onRefreshWorkspace,
     refreshParentTasks,
     selectedRows,
-    t,
   ]);
 
   const confirmStop = useCallback(() => {
@@ -831,7 +849,7 @@ export function SubSessionsOverview({
     setPendingStopRows(null);
     if (stoppableRows.length === 0) return;
     pendingResultsFocusRef.current = true;
-    setDismissedAnnouncement(null);
+    setDismissedResult(null);
     setBatchResult(null);
     setBatchBusy(true);
     const stopBatch = {};
@@ -907,7 +925,9 @@ export function SubSessionsOverview({
           });
         }
         await Promise.resolve()
-          .then(() => onRefreshCatalog?.())
+          .then(() => {
+            if (isActiveStop()) return onRefreshCatalog?.();
+          })
           .catch(() => undefined);
         if (isActiveStop()) refreshParentTasks();
       } catch (error) {
@@ -1008,6 +1028,20 @@ export function SubSessionsOverview({
           hidden: hiddenSelected,
         })
       : undefined;
+  const selectionSummary =
+    clearAllLabel ??
+    hiddenSelectedCount ??
+    t('sessionsOverview.subSessions.selectedCount', {
+      count: selectedRows.length,
+    });
+  const selectAllChecked = allVisibleSelected || hiddenOnlySelected;
+  const selectAllName = selectAllChecked
+    ? (clearAllLabel ?? t('sessionsOverview.subSessions.clearAllAction'))
+    : t('sessionsOverview.subSessions.selectAll');
+  const selectAllDescriptionId =
+    !clearAllLabel && (selectedRows.length > 0 || hiddenSelected > 0)
+      ? selectionCountId
+      : undefined;
 
   const emptyMessage: string | undefined = (() => {
     if (!parentScope && catalogLoading && cards.length === 0) {
@@ -1036,12 +1070,22 @@ export function SubSessionsOverview({
       }
     : undefined;
   const completionAnnouncement = batchResult
-    ? formatBatchAnnouncement(
-        batchResult.items,
-        (item) => `${item.label}: ${batchItemText(batchResult.action, item)}`,
-        (count) =>
-          t('sessionsOverview.subSessions.batchResultsMore', { count }),
-      )
+    ? formatAnnouncement(batchResult.items, batchResult.action)
+    : '';
+  const dismissedAnnouncement = dismissedResult
+    ? (() => {
+        const summary = t('sessionsOverview.subSessions.batchResultsSummary', {
+          succeeded: dismissedResult.items.filter(
+            (item) => item.status === 'success',
+          ).length,
+          total: dismissedResult.items.length,
+        });
+        const details = formatAnnouncement(
+          dismissedResult.items,
+          dismissedResult.action,
+        );
+        return details ? `${summary} ${details}` : summary;
+      })()
     : '';
   const hasStopControl = Boolean(
     batchResult?.action === 'followUp' &&
@@ -1071,7 +1115,7 @@ export function SubSessionsOverview({
         role="status"
         data-web-shell-subsession-dismissed-announcement
       >
-        {dismissedAnnouncement ?? ''}
+        {dismissedAnnouncement}
       </div>
       <div className={styles.controlsBar}>
         <div
@@ -1162,20 +1206,11 @@ export function SubSessionsOverview({
             }
             disabled={visibleRows.length === 0 && hiddenSelected === 0}
             onCheckedChange={(checked) => toggleAll(checked === true)}
-            aria-label={
-              clearAllLabel ??
-              hiddenSelectedCount ??
-              t('sessionsOverview.subSessions.selectAll')
-            }
+            aria-label={selectAllName}
+            aria-describedby={selectAllDescriptionId}
             data-web-shell-subsession-select-all
           />
-          <span>
-            {clearAllLabel ??
-              hiddenSelectedCount ??
-              t('sessionsOverview.subSessions.selectedCount', {
-                count: selectedRows.length,
-              })}
-          </span>
+          <span id={selectionCountId}>{selectionSummary}</span>
         </label>
         <div className={styles.batchActions}>
           <Button

@@ -173,3 +173,61 @@ it('keeps preflight and explicit HTTP rejections retryable', async () => {
     expect(item?.status, `HTTP ${status}`).toBe(expected);
   }
 });
+
+it('treats linked capability preflight HTTP failures as unknown', async () => {
+  const target = {
+    row: { key: 'linked', label: 'Linked' },
+    request: {
+      prompt: 'check',
+      daemon: 'devbox',
+      workspace: '/ws/remote',
+      targetSessionId: 'remote-child',
+    },
+  };
+  const signal = new AbortController().signal;
+  for (const status of [400, 401, 403, 404, 429, 501]) {
+    const [item] = await sendFollowUpBatch(
+      [target],
+      async () => {
+        throw new DaemonHttpError(status, {}, 'preflight failed');
+      },
+      signal,
+      () => {},
+    );
+    expect(item?.status, `linked HTTP ${status}`).toBe('unknown');
+  }
+  const [missing] = await sendFollowUpBatch(
+    [target],
+    async () => {
+      throw new DaemonCapabilityMissingError(
+        'session_sub_session_send_daemon',
+        'missing',
+      );
+    },
+    signal,
+    () => {},
+  );
+  expect(missing?.status).toBe('failure');
+});
+
+it('marks queued targets unsent when the signal is already aborted', async () => {
+  const targets = Array.from({ length: 3 }, (_, i) => ({
+    row: { key: String(i), label: String(i) },
+    request: { prompt: 'check', targetSessionId: String(i) },
+  }));
+  const send = vi.fn(async () => ({ sessionId: 'unused' }));
+  const controller = new AbortController();
+  controller.abort();
+  const done = await sendFollowUpBatch(
+    targets,
+    send,
+    controller.signal,
+    () => {},
+  );
+  expect(send).not.toHaveBeenCalled();
+  expect(done.map((item) => item.status)).toEqual([
+    'unsent',
+    'unsent',
+    'unsent',
+  ]);
+});

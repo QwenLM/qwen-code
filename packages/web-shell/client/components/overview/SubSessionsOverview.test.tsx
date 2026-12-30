@@ -1230,7 +1230,14 @@ describe('SubSessionsOverview', () => {
     expect(selectAll.closest('label')?.textContent).toContain(
       '0 selected (1 hidden)',
     );
-    expect(selectAll.getAttribute('aria-label')).toBe('0 selected (1 hidden)');
+    expect(selectAll.getAttribute('aria-label')).toBe(
+      'Select all visible sub-sessions',
+    );
+    const describedBy = selectAll.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toBe(
+      '0 selected (1 hidden)',
+    );
     act(() => click(selectCheckbox('child-1')));
     act(() => click(selectAll));
     searchQueryState = '';
@@ -1246,6 +1253,33 @@ describe('SubSessionsOverview', () => {
     renderOverview();
     expect(selectCheckbox('child-1').getAttribute('data-state')).toBe(
       'unchecked',
+    );
+  });
+
+  it('names and describes select-all actions for visible selections', async () => {
+    renderOverview();
+    await flushAsync();
+    act(() => click(selectCheckbox('child-a1')));
+    let selectAll = container!.querySelector(
+      '[data-web-shell-subsession-select-all]',
+    )!;
+    expect(selectAll.getAttribute('aria-label')).toBe(
+      'Select all visible sub-sessions',
+    );
+    let describedBy = selectAll.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toBe(
+      '1 selected',
+    );
+    act(() => click(selectAll));
+    selectAll = container!.querySelector(
+      '[data-web-shell-subsession-select-all]',
+    )!;
+    expect(selectAll.getAttribute('aria-label')).toBe('Clear all selections');
+    describedBy = selectAll.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toBe(
+      '3 selected',
     );
   });
 
@@ -1791,6 +1825,34 @@ describe('SubSessionsOverview', () => {
     expect(label.textContent).not.toContain('hidden');
   });
 
+  it('prunes manual selections without follow-up capability', async () => {
+    cardsState = [
+      makeCard({ sessionId: 'parent-1', workspaceCwd: '/ws/a' }),
+      makeCard({
+        sessionId: 'child-1',
+        workspaceCwd: '/ws/a',
+        parentSessionId: 'parent-1',
+      }),
+    ];
+    connectionState.capabilities = { features: [], workspaceCwd: '/ws/a' };
+    renderOverview();
+    await flushAsync();
+    act(() => click(selectCheckbox('child-1')));
+    expect(
+      container!
+        .querySelector('[data-web-shell-subsession-select-all]')!
+        .closest('label')?.textContent,
+    ).toContain('1 selected');
+    cardsState = [makeCard({ sessionId: 'parent-1', workspaceCwd: '/ws/a' })];
+    renderOverview();
+    await flushAsync();
+    const label = container!
+      .querySelector('[data-web-shell-subsession-select-all]')!
+      .closest('label')!;
+    expect(label.textContent).toContain('0 selected');
+    expect(label.textContent).not.toContain('hidden');
+  });
+
   it('invalidates the active batch when parentScope changes', async () => {
     cardsState = [
       makeCard({
@@ -1882,10 +1944,23 @@ describe('SubSessionsOverview', () => {
         status: 'running',
         hasActivePrompt: true,
       }),
+      makeCard({
+        sessionId: 'child-2',
+        workspaceCwd: '/ws/a',
+        parentSessionId: 'parent-1',
+        sourceType: 'standalone',
+        status: 'running',
+        hasActivePrompt: true,
+      }),
     ];
     tasksByParent.set('parent-1', [
       makeTask({
         sessionId: 'child-1',
+        workspaceCwd: '/ws/a',
+        status: 'running',
+      }),
+      makeTask({
+        sessionId: 'child-2',
         workspaceCwd: '/ws/a',
         status: 'running',
       }),
@@ -1896,7 +1971,11 @@ describe('SubSessionsOverview', () => {
     });
     renderOverview();
     await flushAsync();
-    act(() => click(selectCheckbox('child-1')));
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-subsession-select-all]')!,
+      ),
+    );
     act(() =>
       click(
         container!.querySelector('[data-web-shell-subsession-batch-stop]')!,
@@ -1908,12 +1987,13 @@ describe('SubSessionsOverview', () => {
       ),
     );
     await flushAsync();
-    expect(workspaceClient.cancel).toHaveBeenCalledTimes(1);
+    expect(workspaceClient.cancel).toHaveBeenCalledTimes(2);
     connectionState = { ...connectionState, sessionId: 'other' };
     renderOverview();
     resolve();
     await flushAsync();
     expect(onRefreshCatalog).not.toHaveBeenCalled();
+    expect(onRefreshWorkspace).not.toHaveBeenCalled();
     expect(
       container!.querySelector('[data-web-shell-subsession-batch-results]'),
     ).toBeNull();
@@ -1922,6 +2002,56 @@ describe('SubSessionsOverview', () => {
       '[data-web-shell-subsession-batch-stop]',
     ) as HTMLButtonElement;
     expect(stopButton.disabled).toBe(false);
+  });
+
+  it('keeps selections made after a filter change during an active batch', async () => {
+    cardsState = [
+      makeCard({ sessionId: 'parent-1', workspaceCwd: '/ws/a' }),
+      makeCard({
+        sessionId: 'child-1',
+        workspaceCwd: '/ws/a',
+        parentSessionId: 'parent-1',
+      }),
+      makeCard({
+        sessionId: 'child-2',
+        workspaceCwd: '/ws/a',
+        parentSessionId: 'parent-1',
+      }),
+      makeCard({
+        sessionId: 'child-3',
+        workspaceCwd: '/ws/a',
+        parentSessionId: 'parent-1',
+      }),
+    ];
+    const { promise, resolve } = Promise.withResolvers<void>();
+    workspaceClient.sendToSubSession!.mockImplementation(
+      async (_caller, request) => {
+        await promise;
+        return { sessionId: request.targetSessionId };
+      },
+    );
+    renderOverview();
+    await flushAsync();
+    act(() => click(selectCheckbox('child-1')));
+    submitFollowUp('First');
+    expect(workspaceClient.sendToSubSession).toHaveBeenCalledTimes(1);
+    act(() => click(selectCheckbox('child-2')));
+    searchQueryState = 'child-';
+    renderOverview();
+    act(() => click(selectCheckbox('child-3')));
+    resolve();
+    await flushAsync();
+    expect(selectCheckbox('child-2').getAttribute('data-state')).toBe(
+      'unchecked',
+    );
+    expect(selectCheckbox('child-3').getAttribute('data-state')).toBe(
+      'checked',
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-subsession-select-all]')!
+        .closest('label')?.textContent,
+    ).toContain('1 selected');
   });
 
   it('ignores duplicate stop confirmation before React commits', async () => {
@@ -1990,6 +2120,56 @@ describe('SubSessionsOverview', () => {
       container!.querySelector('[data-web-shell-subsession-row]'),
     ).toBeNull();
     connectionState = { ...connectionState, status: 'connected' };
+    renderOverview('en', scope);
+    expect(selectCheckbox('child-1').getAttribute('data-state')).toBe(
+      'checked',
+    );
+  });
+
+  it('preserves parent-scope retry selection while capability refreshes', async () => {
+    cardsState = [
+      makeCard({ sessionId: 'parent-1', workspaceCwd: '/ws/a' }),
+      makeCard({
+        sessionId: 'child-1',
+        workspaceCwd: '/ws/a',
+        parentSessionId: 'parent-1',
+      }),
+    ];
+    const scope = {
+      workspaceCwd: '/ws/a',
+      sessionId: 'parent-1',
+      tasks: [makeTask({ sessionId: 'child-1', workspaceCwd: '/ws/a' })],
+      refresh: vi.fn(),
+    };
+    workspaceClient.sendToSubSession!.mockRejectedValue(
+      new DaemonHttpError(400, {}, 'Invalid target'),
+    );
+    renderOverview('en', scope);
+    await flushAsync();
+    act(() => click(selectCheckbox('child-1')));
+    submitFollowUp('Check');
+    await flushAsync();
+    expect(selectCheckbox('child-1').getAttribute('data-state')).toBe(
+      'checked',
+    );
+    const originalCapabilities = connectionState.capabilities!;
+    connectionState = {
+      ...connectionState,
+      capabilities: { ...originalCapabilities, features: [] },
+    };
+    renderOverview('en', { ...scope, tasks: [] });
+    expect(
+      container!.querySelector('[data-web-shell-subsession-row]'),
+    ).toBeNull();
+    expect(
+      container!
+        .querySelector('[data-web-shell-subsession-select-all]')!
+        .closest('label')?.textContent,
+    ).toContain('1 hidden');
+    connectionState = {
+      ...connectionState,
+      capabilities: originalCapabilities,
+    };
     renderOverview('en', scope);
     expect(selectCheckbox('child-1').getAttribute('data-state')).toBe(
       'checked',
@@ -2068,6 +2248,39 @@ describe('SubSessionsOverview', () => {
     expect(selectCheckbox('child-1').getAttribute('data-state')).toBe(
       'unchecked',
     );
+  });
+
+  it('announces how many queued sends were stopped', async () => {
+    const { send, resolve } = holdFollowUps(7);
+    submitFollowUp('Stop queue');
+    expect(send).toHaveBeenCalledTimes(4);
+    const results = container!.querySelector(
+      '[data-web-shell-subsession-batch-results="followUp"]',
+    )!;
+    expect(results.textContent).toContain('4 sending · 3 queued');
+    act(() => click(results.querySelector('button')!));
+    resolve();
+    await flushAsync();
+    const status = results.querySelector('[role="status"]')?.textContent ?? '';
+    expect(status).toContain('4 of 7 succeeded');
+    expect(status).toContain('3 not sent');
+  });
+
+  it('localizes dismissed announcements after a language change', async () => {
+    const { resolve } = holdFollowUps(2);
+    submitFollowUp('In flight');
+    const results = container!.querySelector(
+      '[data-web-shell-subsession-batch-results="followUp"]',
+    )!;
+    act(() => click(results.querySelector('button')!));
+    renderOverview('zh-CN');
+    resolve();
+    await flushAsync();
+    expect(
+      container!.querySelector(
+        '[data-web-shell-subsession-dismissed-announcement]',
+      )?.textContent,
+    ).toContain('2/2 个成功');
   });
 
   it('caps the completion announcement to attention targets', async () => {
