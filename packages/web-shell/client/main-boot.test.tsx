@@ -85,10 +85,28 @@ describe('web shell boot', () => {
       'data-web-shell-unsupported-browser',
     );
     document.querySelector('meta[name="qwen-managed-app"]')?.remove();
+    document.querySelector('meta[name="qwen-local-team"]')?.remove();
     window.localStorage.removeItem('qwen-code-web-shell-language');
     window.history.replaceState(null, '', '/');
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('passes only the fragment to team setup without waiting for daemon credentials', async () => {
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      '<meta name="qwen-managed-app" content="true"><meta name="qwen-local-team" content="true">',
+    );
+    window.history.replaceState(null, '', '/?daemon=invalid#token=setup-only');
+    document.body.innerHTML = '<div id="root"></div>';
+    testState.storedToken = 'personal';
+    await import('./main');
+    await vi.dynamicImportSettled();
+    expect(testState.rendered[0]).toMatchObject({
+      props: { bootstrapToken: 'setup-only' },
+    });
+    expect(testState.removeToken).toHaveBeenCalledOnce();
+    expect(testState.resolveToken).toBeUndefined();
   });
 
   it('keeps the native HTML update message on unsupported browsers', async () => {

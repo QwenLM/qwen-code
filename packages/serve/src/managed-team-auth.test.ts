@@ -1,0 +1,268 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import express from 'express';
+import request from 'supertest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createTeamAuth } from './managed-team-auth.js';
+import type { TeamUser, TeamUsers } from './managed-team-users.js';
+
+const admin: TeamUser = {
+  actorId: 'a',
+  username: 'admin',
+  role: 'ADMIN',
+  enabled: true,
+};
+const member: TeamUser = {
+  actorId: 'b',
+  username: 'alice',
+  role: 'MEMBER',
+  enabled: true,
+};
+const password = 'example-password';
+const credentials = { username: member.username, password };
+
+function fixture(needsSetup = false) {
+  const accounts = new Map([
+    ['a', admin],
+    ['b', member],
+  ]);
+  const users = {
+    needsSetup: () => needsSetup,
+    setup: vi.fn(async () => {
+      needsSetup = false;
+      return admin;
+    }),
+    get: (id: string) => accounts.get(id),
+    list: () => [...accounts.values()],
+    authenticate: vi.fn(async (name: string, secret: string) =>
+      secret === password
+        ? [...accounts.values()].find((u) => u.username === name)
+        : undefined,
+    ),
+    create: vi.fn(async () => member),
+    changePassword: vi.fn(async () => {}),
+    resetPassword: vi.fn(async () => {}),
+    setEnabled: vi.fn(async (id: string, enabled: boolean) => {
+      const user = accounts.get(id);
+      if (!user) throw new Error('not_found');
+      accounts.set(id, { ...user, enabled });
+    }),
+  };
+  const { router, resolve } = createTeamAuth(users as TeamUsers, 'initial');
+  const api = request(express().use('/team', router));
+  async function login(user = member): Promise<string> {
+    const res = await api
+      .post('/team/auth/login')
+      .send({ username: user.username, password })
+      .expect(200);
+    expect(res.body).toEqual({ user, token: expect.any(String) });
+    return res.body.token;
+  }
+  return { api, users, resolve, login, accounts };
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+it('requires the bootstrap bearer, serializes setup and never accepts it as a session', async () => {
+  const { api, users, resolve } = fixture(true);
+  await api.get('/team/auth/status').expect(200, { needsSetup: true });
+  await api.post('/team/auth/login').send(credentials).expect(401);
+  expect(users.authenticate).not.toHaveBeenCalled();
+  const setup = () => api.post('/team/auth/setup').send({ password });
+  await setup().expect(401, { error: 'invalid_credentials' });
+  await setup().auth('invalid', { type: 'bearer' }).expect(401);
+  expect(users.setup).not.toHaveBeenCalled();
+  const results = await Promise.all(
+    [setup(), setup()].map((r) => r.auth('initial', { type: 'bearer' })),
+  );
+  expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+  expect(users.setup).toHaveBeenCalledExactlyOnceWith(password);
+  const body = results.find((r) => r.status === 200)!.body;
+  expect(body.user).toEqual(admin);
+  expect(resolve(body.token)).toEqual(admin);
+  expect(resolve('initial')).toBeUndefined();
+  await api.get('/team/auth/status').expect(200, { needsSetup: false });
+});
+
+it('checks origin, JSON types, parsing and size before authenticating', async () => {
+  const { api, users } = fixture();
+  const post = () => api.post('/team/auth/login').set('Host', 'local:1234');
+  await post()
+    .set('Origin', 'https://local:1234')
+    .send(credentials)
+    .expect(403);
+  await post()
+    .set('Sec-Fetch-Site', 'cross-site')
+    .send(credentials)
+    .expect(403);
+  await post().type('form').send(credentials).expect(400);
+  await post().type('json').send('{').expect(400, { error: 'invalid_input' });
+  await post()
+    .send({ ...credentials, password: ['x'] })
+    .expect(400);
+  await post()
+    .send({ ...credentials, password: 'x'.repeat(9000) })
+    .expect(400);
+  expect(users.authenticate).not.toHaveBeenCalled();
+  await post()
+    .set('Origin', 'http://local:1234')
+    .send(credentials)
+    .expect('Cache-Control', 'no-store')
+    .expect(200);
+});
+
+it('requires a bearer, logs out one session, rechecks enabled and expires sessions', async () => {
+  const { api, resolve, login, accounts } = fixture();
+  const first = await login();
+  const second = await login();
+  expect(first).not.toBe(second);
+  await api.get('/team/auth/me').query({ token: first }).expect(401);
+  await api
+    .get('/team/auth/me')
+    .auth(first, { type: 'bearer' })
+    .expect(200, { user: member });
+  await api
+    .post('/team/auth/logout')
+    .auth(first, { type: 'bearer' })
+    .expect(204);
+  expect(resolve(first)).toBeUndefined();
+  expect(resolve(second)).toEqual(member);
+  accounts.set('b', { ...member, enabled: false });
+  expect(resolve(second)).toBeUndefined();
+  await api.post('/team/auth/login').send(credentials).expect(401);
+  const token = await login(admin);
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 12 * 3600_000);
+  expect(resolve(token)).toBeUndefined();
+});
+
+it('restricts every management route and returns only public user fields', async () => {
+  const { api, login, users } = fixture();
+  const token = await login();
+  for (const route of [
+    api.get('/team/users'),
+    api.post('/team/users').send(credentials),
+    api.patch('/team/users/b').send({ enabled: false }),
+    api.post('/team/users/b/reset-password').send({ password }),
+  ]) {
+    await route
+      .auth(token, { type: 'bearer' })
+      .expect(403, { error: 'forbidden' });
+  }
+  const root = await login(admin);
+  await api
+    .get('/team/users')
+    .auth(root, { type: 'bearer' })
+    .expect(200, { users: [admin, member] });
+  users.create.mockResolvedValueOnce({
+    ...member,
+    privateField: 'hidden',
+  } as TeamUser);
+  await api
+    .post('/team/users')
+    .auth(root, { type: 'bearer' })
+    .send(credentials)
+    .expect(200, { user: member });
+  expect(users.create).toHaveBeenCalledExactlyOnceWith('alice', password);
+  await api
+    .patch('/team/users/b')
+    .auth(root, { type: 'bearer' })
+    .send({ enabled: 'false' })
+    .expect(400);
+  await api
+    .patch('/team/users/unknown')
+    .auth(root, { type: 'bearer' })
+    .send({ enabled: false })
+    .expect(404, { error: 'not_found' });
+});
+
+it.each(['change', 'reset', 'disable'])(
+  'revokes all and only the target sessions on %s',
+  async (action) => {
+    const { api, login, users, resolve } = fixture();
+    const root = await login(admin);
+    const one = await login();
+    const two = await login();
+    if (action === 'change') {
+      const change = () =>
+        api
+          .put('/team/auth/password')
+          .auth(one, { type: 'bearer' })
+          .send({ currentPassword: password, password: 'replacement' });
+      users.changePassword.mockRejectedValueOnce(
+        new Error('invalid_credentials'),
+      );
+      await change().expect(401);
+      expect(resolve(two)).toEqual(member);
+      await change().expect(204);
+      expect(users.changePassword).toHaveBeenCalledWith(
+        'b',
+        password,
+        'replacement',
+      );
+    } else if (action === 'reset') {
+      await api
+        .post('/team/users/b/reset-password')
+        .auth(root, { type: 'bearer' })
+        .send({ password })
+        .expect(204);
+      expect(users.resetPassword).toHaveBeenCalledWith('b', password);
+    } else {
+      for (const enabled of [false, true]) {
+        await api
+          .patch('/team/users/b')
+          .auth(root, { type: 'bearer' })
+          .send({ enabled })
+          .expect(204);
+      }
+    }
+    expect(resolve(one)).toBeUndefined();
+    expect(resolve(two)).toBeUndefined();
+    expect(resolve(root)).toEqual(admin);
+  },
+);
+
+it('rechecks queued authorization after a concurrent password change', async () => {
+  const { api, login, users } = fixture();
+  const token = await login();
+  const change = () =>
+    api
+      .put('/team/auth/password')
+      .auth(token, { type: 'bearer' })
+      .send({ currentPassword: password, password: 'replacement' });
+  users.changePassword.mockImplementationOnce(
+    () => new Promise((resolve) => setTimeout(resolve, 30)),
+  );
+  const results = await Promise.all([change(), change()]);
+  expect(results.map((r) => r.status).sort()).toEqual([204, 401]);
+  expect(users.changePassword).toHaveBeenCalledTimes(1);
+});
+
+it('limits failed logins across usernames and recovers after the window', async () => {
+  const { api, login, users } = fixture();
+  for (let i = 0; i < 10; i++) {
+    await api
+      .post('/team/auth/login')
+      .send({ username: String(i), password })
+      .expect(401);
+  }
+  await api
+    .post('/team/auth/login')
+    .send(credentials)
+    .expect(429, { error: 'rate_limited' });
+  expect(users.authenticate).toHaveBeenCalledTimes(10);
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+  await login();
+});
+
+it('does not expose unexpected error messages', async () => {
+  const { api, users } = fixture();
+  users.authenticate.mockRejectedValueOnce(new Error(password));
+  await api
+    .post('/team/auth/login')
+    .send(credentials)
+    .expect(500, { error: 'internal_error' });
+});
