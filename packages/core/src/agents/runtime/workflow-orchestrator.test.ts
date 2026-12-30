@@ -2191,6 +2191,24 @@ describe('createProductionDispatch', () => {
     );
   });
 
+  it('reports the late answer of a timed-out workflow agent while settling it to null', async () => {
+    nextTerminateMode.value = 'TIMEOUT';
+    nextFinalText.value = 'Done.';
+    const agentCompleted = vi.fn();
+    const outcome = await runWf({
+      dispatch: createProductionDispatch(fakeConfig()),
+      script: "return await agent('read');",
+      emitter: { agentCompleted },
+    });
+    expect(outcome.result).toBeNull();
+    expect(agentCompleted).toHaveBeenCalledWith(
+      undefined,
+      expect.stringMatching(
+        /did not complete \(terminate mode: TIMEOUT\)\. Done\.$/,
+      ),
+    );
+  });
+
   // ── R1 (#1 + #3): token reporting across all terminate modes ──────────
 
   beforeEach(() => {

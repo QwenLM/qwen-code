@@ -889,8 +889,16 @@ function terminalDispatchError(
   switch (mode) {
     case AgentTerminateMode.MAX_TURNS:
       return new WorkflowAgentFailedError(message, 'max_turns', mode);
-    case AgentTerminateMode.TIMEOUT:
-      return new WorkflowAgentFailedError(message, 'timeout', mode);
+    case AgentTerminateMode.TIMEOUT: {
+      // The run keeps the answer of a round that landed past the limit, and
+      // the script sees it beside the mode, as it sees a hook's stop reason.
+      const answer = sanitizeForErrorMessage(subagent.getFinalText());
+      return new WorkflowAgentFailedError(
+        answer ? `${message} ${answer}` : message,
+        'timeout',
+        mode,
+      );
+    }
     case AgentTerminateMode.ERROR:
       return new WorkflowAgentFailedError(message, 'error', mode);
     case AgentTerminateMode.HOOK_STOPPED:
