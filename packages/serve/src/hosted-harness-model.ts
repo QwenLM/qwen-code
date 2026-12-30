@@ -55,11 +55,7 @@ import {
   addAgentOutputMessageAttributes,
 } from '@qwen-code/qwen-code-core/telemetry/detailed-span-attributes.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
-import {
-  setGeneratorReasoningEffort,
-  type ReasoningEffort,
-} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
-import { clearReasoningRequestOverrides } from './support/acp-integration/model-configuration.js';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import type {
   ChatRecord,
@@ -1168,6 +1164,16 @@ async function runPreparedHostedHarnessTextTurn(
       ? undefined
       : input.modelSelection;
     const origin = input.publicChildModelRoute?.origin;
+    if (requestedReasoningEffort !== undefined) {
+      applyHostedReasoningEffort(
+        config,
+        requestedReasoningEffort,
+        // The effort belongs to the origin model, whose pin is checked below.
+        origin
+          ? { reasoningEfforts: [requestedReasoningEffort] }
+          : catalogSelection,
+      );
+    }
     if (origin) {
       if (
         llmPreparedProviderPin(config.getContentGeneratorConfig()) !==
@@ -1196,38 +1202,11 @@ async function runPreparedHostedHarnessTextTurn(
         route.providerPin
       )
         throw new HostedModelUnavailableError();
-      if (requestedReasoningEffort !== undefined) {
-        if (
-          !isHostedReasoningEffortSupported(
-            config,
-            resolved.contentGeneratorConfig,
-            requestedReasoningEffort,
-            catalogSelection,
-          )
-        ) {
-          throw new HostedReasoningEffortUnsupportedError();
-        }
-        clearReasoningRequestOverrides(resolved.contentGeneratorConfig, config);
-        if (
-          !setGeneratorReasoningEffort(
-            resolved.contentGeneratorConfig,
-            requestedReasoningEffort,
-          )
-        ) {
-          throw new HostedReasoningEffortUnsupportedError();
-        }
-      }
       Object.assign(runtimeView!, {
         contentGenerator: resolved.contentGenerator,
         contentGeneratorConfig: resolved.contentGeneratorConfig,
       });
       await config.getLlmClient().initialize(undefined, input.signal);
-    } else if (requestedReasoningEffort !== undefined) {
-      applyHostedReasoningEffort(
-        config,
-        requestedReasoningEffort,
-        catalogSelection,
-      );
     }
     if (
       input.publicChildModelRoute &&

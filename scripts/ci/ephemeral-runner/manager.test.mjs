@@ -18,6 +18,9 @@ import {
   createManager,
 } from './manager.mjs';
 
+import './manager-quota-cases.mjs';
+import './manager-job-cases.mjs';
+import './manager-drain-cases.mjs';
 import './manager.quota.test.mjs';
 
 test('creates a new runner and container per job and keeps GitHub token out of Docker', async (t) => {
@@ -2308,8 +2311,8 @@ test('drain keeps draining when GitHub refuses the registration retirement', asy
   for (const status of [422, 404]) {
     f.setRejectFirstDelete(status);
     const callStart = f.calls.length;
-    const jobStartsAt = clock.now + 10_000;
-    const jobEndsAt = clock.now + 20_000;
+    const jobStartsAt = clock.now + (status === 404 ? 20_000 : 10_000);
+    const jobEndsAt = clock.now + (status === 404 ? 60_000 : 20_000);
     let workerSeen = false;
     let removedBeforeWorker = 0;
     let releaseWait;
@@ -2419,7 +2422,7 @@ test('drain retires the registration before removing the container', async (t) =
 });
 
 for (const [status, retry, expectedGap] of [
-  [403, undefined, 10_000],
+  [403, undefined, 20_000],
   [429, 60, 65_000],
   [429, undefined, 20_000],
 ])
