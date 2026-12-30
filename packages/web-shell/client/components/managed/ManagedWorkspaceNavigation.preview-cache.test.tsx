@@ -451,7 +451,9 @@ describe('ManagedWorkspaceNavigation preview cache negotiation', () => {
     );
 
     await openWorkspaceMenu('Alpha');
-    expect(screen.queryByRole('menuitem', { name: 'PR quick preview' })).toBeNull();
+    expect(
+      screen.queryByRole('menuitem', { name: 'PR quick preview' }),
+    ).toBeNull();
     clickWorkspaceMenuItem('Pull requests');
     expect(open.mock.lastCall).toEqual(['ws-a', 'Alpha', 'src']);
 

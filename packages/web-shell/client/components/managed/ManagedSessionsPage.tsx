@@ -4033,7 +4033,9 @@ function ManagedSessionsContent({
                 creationSkills={creationSkills}
                 modelHealthById={healthByModelId}
                 onRefreshModelHealth={refreshModelHealth}
-                onWorkspaceRestored={() => setListRevision((value) => value + 1)}
+                onWorkspaceRestored={() =>
+                  setListRevision((value) => value + 1)
+                }
                 onWorkspaceCreated={(id) => {
                   setWorkspaceRevision((current) => current + 1);
                   onWorkspaceCreated?.(id);
