@@ -22,6 +22,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Config, ShellOutputEvent } from '@qwen-code/qwen-code-core';
 import { isSignalTermination } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
+import { resolveActiveExecutionPolicy } from '@qwen-code/qwen-code-core/services/shell-execution-policy.js';
 import { isBinary } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import { compactToolResultDisplayForHistory } from '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js';
 import { addShellCommandToLlmHistory } from '../hooks/shellCommandProcessor.js';
@@ -50,7 +51,16 @@ export async function executeUserShell(
   let commandToExecute = rawQuery;
   let pwdFilePath: string | undefined;
 
-  if (os.platform() !== 'win32' && !config.getShellExecutionSandbox?.()) {
+  const hasExecutionPolicy = Boolean(
+    resolveActiveExecutionPolicy(
+      config.getShellExecutionConfig?.()?.executionPolicy,
+    ),
+  );
+  if (
+    os.platform() !== 'win32' &&
+    !config.getShellExecutionSandbox?.() &&
+    !hasExecutionPolicy
+  ) {
     // Capture the child's final working directory so a `cd` can be warned
     // about (shell mode is stateless) — lifted from ink's processor.
     let command = rawQuery.trim();

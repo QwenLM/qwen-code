@@ -1021,7 +1021,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // third-party top inputs unchanged. This merged tree, also carrying the PR's
 // settings parity keys and main's Event Inbox/running-task follow-ups,
 // measures 2,198,730 injected JS bytes on Node 26.12.1 (component CSS
-// 2,076,541, third-party inputs unchanged, forbidden-input guard passing).
+// 2,077,408, third-party inputs unchanged, forbidden-input guard passing).
 // Re-track with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_730;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;

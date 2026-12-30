@@ -874,6 +874,8 @@ interface SessionEntry extends AdvertisedSessionState {
   mcpAppCalls?: Map<string, { clientId: string; cancel: () => void }>;
   sessionId: string;
   workspaceCwd: string;
+  /** Immutable session root anchored at session creation/restore (distinct from workspaceCwd and mutable effectiveCwd). */
+  readonly sessionRoot: string;
   effectiveCwd: string;
   createdAt: string;
   displayName?: string;
@@ -7888,10 +7890,12 @@ export function createSessionControlPlane(
         lifecycleReason: options.lifecycleReason,
       },
     );
+    const initialSessionRoot = options.effectiveCwd ?? workspaceCwd;
     const rawEntry: SessionEntry = {
       sessionId,
       workspaceCwd,
-      effectiveCwd: options.effectiveCwd ?? workspaceCwd,
+      sessionRoot: initialSessionRoot,
+      effectiveCwd: initialSessionRoot,
       createdAt,
       ...(options.lastUserPromptAt !== undefined
         ? { lastUserPromptAt: options.lastUserPromptAt }
@@ -17739,6 +17743,7 @@ export function createSessionControlPlane(
               }
             },
             abort.signal,
+            { sessionRoot: entry.sessionRoot },
           );
 
           const timeoutId = setTimeout(() => {
