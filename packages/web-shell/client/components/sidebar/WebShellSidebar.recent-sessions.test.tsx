@@ -260,6 +260,12 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     await flushSidebar();
 
     const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    expect(recent.textContent).toContain('Continue working');
+    expect(recent.textContent).not.toContain('Second workspace chat');
+    const activity = [...recent.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Recent activity',
+    );
+    await act(async () => click(activity!));
     const secondaryRow = [
       ...recent.querySelectorAll<HTMLElement>(
         `div.${sidebarStyles.sessionRow}`,

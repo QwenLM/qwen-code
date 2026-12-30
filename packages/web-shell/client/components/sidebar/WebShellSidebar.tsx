@@ -402,6 +402,7 @@ import {
 } from '../../session-catalog/session-live-work';
 import { StandaloneRecents } from './StandaloneRecents';
 import { RecentSessions } from './RecentSessions';
+import { useSessionVisits } from './session-visits';
 import { ActivityDateSessions } from './ActivityDateSessions';
 import { useSidebarWorkingFold } from './WebShellSidebarWorkingFold';
 import {
@@ -8205,6 +8206,12 @@ export function WebShellSidebar({
   const handleStandaloneMutation = useCallback(() => {
     setStandaloneRefreshKey((value) => value + 1);
   }, []);
+  const visits = useSessionVisits(workspace.client, connection, {
+    active: daemonAvailable && currentSessionActive && !sessionTransitioning,
+    workspaces: projectWorkspaces,
+    primaryWorkspaceCwd,
+    includeStandalone: standaloneSessionsVisible,
+  });
   const renderRecent = (
     adapter?: (session: DaemonSessionSummary) => StandaloneSessionRowAdapter,
   ) =>
@@ -8212,6 +8219,7 @@ export function WebShellSidebar({
     !hideProjectHeader &&
     workspaceQualifiedRestCoreEnabled && (
       <RecentSessions
+        visits={visits}
         sortBy={requestSort}
         groupByParent={groupByParent}
         client={workspace.client}

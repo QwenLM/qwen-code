@@ -2903,6 +2903,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.filterAll': '全部',
   'sidebar.restoreDefaults': '恢復預設',
   'sidebar.recentSessions': '最近',
+  'sidebar.continueWork': '繼續工作',
+  'sidebar.recentActivity': '最近活動',
   'sidebar.standalonePinUnavailable': '暫不支援置頂無工作區會話。',
   'sidebar.workspaceSelectLabel': '工作區',
   'sidebar.noWorkspace': '無工作區',

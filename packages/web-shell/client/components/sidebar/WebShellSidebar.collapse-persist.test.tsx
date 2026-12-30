@@ -3200,6 +3200,8 @@ describe('WebShellSidebar rail navigation', () => {
 
 describe('Recent sessions shared rows', () => {
   function enableRecentSessions() {
+    // Catalog deletion markers are scoped to the client, not the React root.
+    workspace.client = { ...workspace.client };
     const capabilities = {
       qwenCodeVersion: '1.2.3',
       features: [
@@ -3837,6 +3839,10 @@ describe('Recent sessions shared rows', () => {
     renderSidebar();
     await flushSidebar();
     const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    const activity = [...recent.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Recent activity',
+    );
+    await act(async () => click(activity!));
     const archiveButtons = [
       ...recent.querySelectorAll<HTMLButtonElement>('[aria-label="Archive"]'),
     ];

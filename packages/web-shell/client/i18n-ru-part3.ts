@@ -922,6 +922,8 @@ export const RU_PART3: Record<
   'sidebar.filterAll': 'Все',
   'sidebar.restoreDefaults': 'Сбросить настройки',
   'sidebar.recentSessions': 'Недавние',
+  'sidebar.continueWork': 'Продолжить работу',
+  'sidebar.recentActivity': 'Недавняя активность',
   'sidebar.standalonePinUnavailable':
     'Закрепление сессий без рабочей области пока не поддерживается.',
   'sidebar.workspaceSelectLabel': 'Рабочая область',

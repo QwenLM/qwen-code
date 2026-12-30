@@ -3174,6 +3174,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.filterAll': 'All',
   'sidebar.restoreDefaults': 'Restore defaults',
   'sidebar.recentSessions': 'Recent',
+  'sidebar.continueWork': 'Continue working',
+  'sidebar.recentActivity': 'Recent activity',
   'sidebar.standalonePinUnavailable':
     'Pinning no-workspace sessions is not supported yet.',
   'sidebar.workspaceSelectLabel': 'Workspace',
