@@ -115,6 +115,28 @@ it.each(['Shell', 'ask_user_question_async'])(
   },
 );
 
+it('distinguishes a queued action alongside a running one', () => {
+  const button = render([
+    read,
+    { ...read, status: 'pending', callId: 'b', args: { file_path: 'b.ts' } },
+  ]);
+  expect(button.textContent).toContain('Running ReadFile sample.ts');
+  expect(button.textContent).toContain('Waiting ReadFile b.ts');
+  expect(button.querySelector('time')).toBeNull();
+});
+
+it('preserves a custom title for pending MCP actions', () => {
+  const button = render([
+    {
+      ...read,
+      toolName: 'mcp__jira__search',
+      title: 'Find open issues',
+      status: 'pending',
+    },
+  ]);
+  expect(button.textContent).toContain('Waiting Find open issues');
+});
+
 it('labels an all-pending group without timing it', () => {
   const pending = { ...read, status: 'pending' as const };
   const button = render([

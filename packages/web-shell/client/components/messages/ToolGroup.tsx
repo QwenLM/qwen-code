@@ -2617,8 +2617,7 @@ export const ToolGroup = memo(function ToolGroup({
   const commands = liveSummary ? liveCommands(foreground) : undefined;
   const waiting =
     liveSummary &&
-    foreground.length > 0 &&
-    foreground.every(
+    foreground.some(
       (tool) =>
         tool.status === 'pending' &&
         !isSubAgentToolCall(tool) &&
@@ -2887,23 +2886,25 @@ export const ToolGroup = memo(function ToolGroup({
             {streamingThought ? (
               t('thinking.running')
             ) : import.meta.env.MODE !== 'transcript' && waiting ? (
-              <>
-                <span>{t('toolGroup.live.waiting')} </span>
-                <span className={liveStyles.actions} dir="auto">
-                  {foreground
-                    .map(
-                      (tool) =>
-                        pendingMcpAction(tool) ??
-                        formatSingleToolSummary(
-                          tool,
-                          t,
-                          workspaceCwd,
-                          language,
-                        ),
-                    )
-                    .join(' · ')}
-                </span>
-              </>
+              <span className={liveStyles.actions} dir="auto">
+                {foreground
+                  .map((tool) => {
+                    const action = formatSingleToolSummary(
+                      tool,
+                      t,
+                      workspaceCwd,
+                      language,
+                    );
+                    if (isAskUserQuestionToolName(tool.toolName)) return action;
+                    if (tool.status === 'pending')
+                      return `${t('toolGroup.live.waiting')} ${pendingMcpAction(tool) ?? action}`;
+                    return (
+                      formatMcpToolSummary(tool, t)?.text ??
+                      `${t('toolGroup.live.running')} ${action}`
+                    );
+                  })
+                  .join(' · ')}
+              </span>
             ) : commands ? (
               <LiveCommandSummary commands={commands} />
             ) : summaryTool ? (
