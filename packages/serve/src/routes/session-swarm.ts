@@ -37,6 +37,7 @@ import {
   getSwarmOrchestrator,
   isValidSwarmId,
   isValidSwarmSessionId,
+  validateBudgetTokens,
   type SwarmSnapshotResponse,
 } from '../swarm/index.js';
 
@@ -340,6 +341,18 @@ export function registerSessionSwarmRoutes(
         });
         return;
       }
+      let budgetTokens: number | null | undefined;
+      if (body['budgetTokens'] !== undefined) {
+        try {
+          budgetTokens = validateBudgetTokens(body['budgetTokens']);
+        } catch (error) {
+          res.status(400).json({
+            error: error instanceof Error ? error.message : String(error),
+            code: 'invalid_budget_tokens',
+          });
+          return;
+        }
+      }
 
       try {
         const orchestrator = getSwarmOrchestrator(resolved.runtime);
@@ -347,6 +360,7 @@ export function registerSessionSwarmRoutes(
           ...(title ? { title } : {}),
           ...(goal ? { goal } : {}),
           ...(swarmId ? { swarmId } : {}),
+          ...(budgetTokens !== undefined ? { budgetTokens } : {}),
         });
         res.status(200).json(snapshot);
       } catch (error) {

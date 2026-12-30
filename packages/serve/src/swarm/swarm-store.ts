@@ -20,6 +20,7 @@ import {
   type SwarmPlanDocument,
   type SwarmPlanPatch,
   type SwarmSnapshotResponse,
+  type SwarmUsageLedger,
   type SwarmWorkItem,
 } from './types.js';
 
@@ -190,11 +191,25 @@ export interface SwarmReadSnapshotOptions {
   state?: 'live' | 'persisted';
 }
 
+export function defaultSwarmUsageLedger(now = 0): SwarmUsageLedger {
+  return {
+    schemaVersion: 1,
+    budgetTokens: null,
+    totalOutputTokens: 0,
+    workflowOutputTokens: 0,
+    memberOutputTokens: 0,
+    memberTokensByName: {},
+    workflowRuns: [],
+    updatedAt: now,
+  };
+}
+
 export class SwarmStore {
   private readonly metaPath: string;
   private readonly rosterPath: string;
   private readonly boardPath: string;
   private readonly planPath: string;
+  private readonly usagePath: string;
   private writeChain: Promise<void> = Promise.resolve();
 
   constructor(
@@ -207,6 +222,7 @@ export class SwarmStore {
     this.rosterPath = path.join(dir, 'roster.json');
     this.boardPath = path.join(dir, 'board.jsonl');
     this.planPath = path.join(dir, 'plan.json');
+    this.usagePath = path.join(dir, 'usage.json');
   }
 
   get dir(): string {
@@ -544,15 +560,52 @@ export class SwarmStore {
     });
   }
 
+  async readUsage(): Promise<SwarmUsageLedger> {
+    const raw = await readJsonOrNull<SwarmUsageLedger>(this.usagePath);
+    if (!raw) return defaultSwarmUsageLedger(0);
+    return {
+      schemaVersion: 1,
+      budgetTokens: raw.budgetTokens ?? null,
+      totalOutputTokens: raw.totalOutputTokens ?? 0,
+      workflowOutputTokens: raw.workflowOutputTokens ?? 0,
+      memberOutputTokens: raw.memberOutputTokens ?? 0,
+      memberTokensByName: raw.memberTokensByName
+        ? { ...raw.memberTokensByName }
+        : {},
+      workflowRuns: Array.isArray(raw.workflowRuns)
+        ? raw.workflowRuns.map((run) => ({ ...run }))
+        : [],
+      updatedAt: raw.updatedAt ?? 0,
+    };
+  }
+
+  async updateUsage(
+    mutator: (ledger: SwarmUsageLedger) => void,
+  ): Promise<SwarmUsageLedger> {
+    return this.runSerialized(async () => {
+      const current = await this.readUsage();
+      mutator(current);
+      current.memberOutputTokens = Object.values(
+        current.memberTokensByName,
+      ).reduce((sum, n) => sum + (Number.isFinite(n) && n > 0 ? n : 0), 0);
+      current.totalOutputTokens =
+        current.workflowOutputTokens + current.memberOutputTokens;
+      current.updatedAt = Date.now();
+      await atomicWriteJson(this.usagePath, current);
+      return current;
+    });
+  }
+
   async buildSnapshot(
     options: SwarmReadSnapshotOptions = {},
     liveSessions?: Pick<ReadonlyMap<string, string>, 'has'>,
   ): Promise<SwarmSnapshotResponse> {
-    const [meta, members, allPosts, plan] = await Promise.all([
+    const [meta, members, allPosts, plan, usage] = await Promise.all([
       this.readMeta(),
       this.readRoster(),
       this.readBoard(),
       options.includePlan === false ? Promise.resolve(null) : this.readPlan(),
+      this.readUsage(),
     ]);
     if (!meta) {
       return {
@@ -577,7 +630,7 @@ export class SwarmStore {
     const rosterKey = computeRosterKey(members);
     const stateDigest = computeMemberStateDigest(members);
     const state = options.state ?? 'live';
-    const etag = `${meta.swarmId}:${state}:${head}:${revision}:${rosterKey}:${stateDigest}:${meta.updatedAt}`;
+    const etag = `${meta.swarmId}:${state}:${head}:${revision}:${rosterKey}:${stateDigest}:${meta.updatedAt}:${usage.updatedAt}`;
 
     if (
       options.etag &&
@@ -626,6 +679,7 @@ export class SwarmStore {
       },
       members,
       plan: options.includePlan === false ? null : plan,
+      usage,
       head,
       posts,
       incremental,
