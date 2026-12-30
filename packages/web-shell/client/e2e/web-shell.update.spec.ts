@@ -14,11 +14,11 @@ async function expectUpdateInMore(page: Page) {
     .poll(async () => (await update.boundingBox())?.width ?? 0)
     .toBeGreaterThan(48);
   const settings = { name: '设置', exact: true };
+  const rail = page.locator('[data-web-shell-navigation-rail]');
+  await expect(rail.getByRole('button', settings)).toHaveCount(1);
   await expect(
-    page
-      .locator('[data-web-shell-navigation-rail]')
-      .getByRole('button', settings),
-  ).toHaveCount(0);
+    rail.locator('[data-web-shell-settings-shortcut]'),
+  ).toBeVisible();
   await expect(more.getByRole('button', settings)).toBeVisible();
 }
 
