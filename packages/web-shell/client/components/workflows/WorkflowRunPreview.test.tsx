@@ -219,7 +219,7 @@ describe('saved workflow preview', () => {
     ]);
     expect(run).not.toHaveBeenCalled();
     await act(async () => confirm().click());
-    expect(run).toHaveBeenCalledExactlyOnceWith({
+    expect(run).toHaveBeenCalledExactlyOnceWith('s', {
       title: 'initial',
       dry: false,
     });
