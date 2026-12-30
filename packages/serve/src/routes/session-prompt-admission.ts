@@ -535,15 +535,17 @@ export function admitSessionPrompt(
     // slip past the check above (the whole check-admit-remember
     // sequence is synchronous). A deferred pre-admission rejection
     // forgets it again in the failure handler below.
+    // Internal callers may also mint an ID. Only explicit HTTP IDs with a
+    // request fingerprint opt into replaying the original admission cursor.
+    const callerAssigned =
+      input.promptId !== undefined && input.promptHash !== undefined;
     rememberPromptIdempotencyKey(receiptScope, idempotencyKey, {
       promptId,
       extensionGeneration: input.extensionGeneration,
       promptHash: input.promptHash,
-      callerAssigned:
-        input.promptId !== undefined && input.promptHash !== undefined,
+      callerAssigned,
       modelRouting: input.modelRouting,
-      ...(input.extensionGeneration !== undefined ||
-      input.promptId !== undefined
+      ...(input.extensionGeneration !== undefined || callerAssigned
         ? { replayCursor: { lastEventId, eventEpoch } }
         : {}),
     });
