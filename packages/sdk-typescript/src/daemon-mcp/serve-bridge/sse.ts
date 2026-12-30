@@ -47,10 +47,11 @@ export function createPromptCollector(
 /** Preserve the first terminal outcome of a prompt collector. */
 export function interruptPromptCollector(
   collector: PromptCollector | null | undefined,
+  cause: 'cancel' | null = null,
 ): void {
   if (!collector || collector.completed || collector.interrupted) return;
   if (collector.pendingEvents) {
-    collector.pendingEvents.push(null);
+    collector.pendingEvents.push(cause);
     return;
   }
   collector.interrupted = true;
@@ -65,46 +66,25 @@ export function bindPromptCollector(
   const pending = collector.pendingEvents ?? [];
   collector.pendingEvents = undefined;
   collector.promptId = promptId;
-  const legacyTerminalIndex =
-    !promptId && collector.legacyBlockingResponse
-      ? pending.reduce(
-          (last, event, index) =>
-            event !== null && isLegacyCompletionMetadata(event) ? index : last,
-          -1,
-        )
-      : -1;
-  for (const [index, event] of pending.entries()) {
-    if (event !== null) {
-      collectPromptEvent(collector, event, index === legacyTerminalIndex);
-    } else if (!promptId && collector.resolved) {
-      // The blocking POST succeeded and we drained the reply before EOF.
+  for (const event of pending) {
+    if (
+      event === null &&
+      !promptId &&
+      collector.resolved &&
+      !collector.interrupted
+    ) {
       completePromptCollector(collector);
-    } else {
+    } else if (event === 'cancel' || event === null) {
       interruptPromptCollector(collector);
+    } else {
+      collectPromptEvent(collector, event);
     }
   }
-  // Metadata alone can be intermediate. Latch only after replaying all
-  // available text with a successful blocking response in hand.
-  if (!promptId && collector.resolved) completePromptCollector(collector);
-}
-
-function isLegacyCompletionMetadata(event: DaemonEvent): boolean {
-  const data = event.data as Record<string, unknown> | undefined;
-  const update = data?.['update'] as Record<string, unknown> | undefined;
-  const meta = update?.['_meta'];
-  if (update?.['sessionUpdate'] !== 'agent_message_chunk') return false;
-  return (
-    typeof meta === 'object' &&
-    meta !== null &&
-    !Object.hasOwn(meta, 'executionLifecycle') &&
-    !Object.hasOwn(meta, 'hookLifecycle')
-  );
 }
 
 function collectPromptEvent(
   collector: PromptCollector | null,
   event: DaemonEvent,
-  completeLegacy = true,
 ): void {
   if (!collector || collector.completed || collector.interrupted) return;
   const data = event.data as Record<string, unknown> | undefined;
@@ -170,8 +150,11 @@ function collectPromptEvent(
   // Nonblocking replies need the matching terminal on this same stream.
   if (!collector.promptId && '_meta' in update && !lifecycle) {
     collector.resolve();
-    if (collector.legacyBlockingResponse && completeLegacy)
+    // Empty usage, goal and hook frames can occur between rounds. Only
+    // an answer carrying its own metadata closes the blocking reply here.
+    if (collector.legacyBlockingResponse && typeof text === 'string' && text) {
       completePromptCollector(collector);
+    }
   }
 }
 
@@ -223,8 +206,7 @@ export function startEventStream(state: BridgeState, sessionId: string): void {
         const update = data?.['update'] as Record<string, unknown> | undefined;
         if (update?.['sessionUpdate'] === 'agent_message_chunk') {
           const content = update['content'] as
-            | Record<string, unknown>
-            | undefined;
+            Record<string, unknown> | undefined;
           if (!content) continue;
           stream.lastActivityMs = Date.now();
         } else if (
@@ -239,7 +221,17 @@ export function startEventStream(state: BridgeState, sessionId: string): void {
         }
         collectPromptEvent(stream.activeCollector, event);
       }
+      const collector = stream.activeCollector;
+      if (
+        collector?.legacyBlockingResponse &&
+        collector.resolved &&
+        !abortCtrl.signal.aborted
+      ) {
+        completePromptCollector(collector);
+      }
     } catch (err) {
+      // A failed connection is not a clean EOF during pending replay.
+      interruptPromptCollector(stream.activeCollector, 'cancel');
       // Log unexpected SSE disconnections (skip AbortError from intentional close)
       if (!(err instanceof Error && err.name === 'AbortError')) {
         const detail = err instanceof Error ? err.message : String(err);
@@ -250,7 +242,10 @@ export function startEventStream(state: BridgeState, sessionId: string): void {
     } finally {
       markReady();
       // Resolve any pending collector so prompt doesn't hang on disconnect
-      interruptPromptCollector(stream.activeCollector);
+      interruptPromptCollector(
+        stream.activeCollector,
+        abortCtrl.signal.aborted ? 'cancel' : null,
+      );
       // Only delete if this is still our stream (not replaced by startEventStream)
       if (state.eventStreams.get(sessionId) === stream) {
         state.eventStreams.delete(sessionId);
@@ -271,7 +266,7 @@ export function stopEventStream(state: BridgeState, sessionId: string): void {
   if (stream) {
     stream.abortCtrl.abort();
     // Resolve any pending collector so prompt doesn't hang
-    interruptPromptCollector(stream.activeCollector);
+    interruptPromptCollector(stream.activeCollector, 'cancel');
     state.eventStreams.delete(sessionId);
   }
 }

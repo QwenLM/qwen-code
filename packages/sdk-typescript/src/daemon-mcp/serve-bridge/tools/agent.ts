@@ -51,10 +51,12 @@ export function agentTools(state: BridgeState): any[] {
           stream.cancelWaitingPrompt = () => resolve(true);
         });
         try {
-          if (await Promise.race([
-            stream.ready?.then(() => false) ?? Promise.resolve(false),
-            cancelled,
-          ])) {
+          if (
+            await Promise.race([
+              stream.ready?.then(() => false) ?? Promise.resolve(false),
+              cancelled,
+            ])
+          ) {
             return {
               ...formatJsonResult({
                 session_id: sessionId,
@@ -88,7 +90,7 @@ export function agentTools(state: BridgeState): any[] {
           const nonblocking =
             typeof response.promptId === 'string' &&
             typeof response.lastEventId === 'number';
-          if (!nonblocking) collector.legacyBlockingResponse = response;
+          collector.legacyBlockingResponse = !nonblocking;
           bindPromptCollector(
             collector,
             nonblocking ? (response.promptId as string) : undefined,
@@ -113,17 +115,17 @@ export function agentTools(state: BridgeState): any[] {
               }),
             ]);
             clearTimeout(timeoutId!);
+            // A metadata-only frame can precede more chunks already queued on SSE.
+            if (
+              collector.resolved &&
+              !collector.completed &&
+              !collector.interrupted
+            ) {
+              await new Promise<void>((resolve) => setImmediate(resolve));
+            }
           }
 
           if (collector.error) throw collector.error;
-
-          // A successful legacy blocking response is authoritative even when
-          // the SSE stream reaches EOF immediately afterward. Latch completion
-          // before interpreting stream cleanup as an interruption.
-          if (!nonblocking) {
-            collector.interrupted = false;
-            completePromptCollector(collector);
-          }
 
           // Guard against Promise.race microtask race: only treat as timeout
           // if the collector was not already resolved.
@@ -215,14 +217,14 @@ export function agentTools(state: BridgeState): any[] {
           return formatJsonResult({ ok: true, sessionId });
         }
         const collector = stream?.activeCollector;
+        // Record cancellation in stream order before awaiting the daemon.
+        interruptPromptCollector(collector, 'cancel');
         // Best-effort cancel — must not prevent collector resolution
         try {
           await state.client.cancel(sessionId);
         } catch {
           /* best-effort */
         }
-        // Resolve active collector so the prompt handler returns immediately
-        interruptPromptCollector(collector);
         return formatJsonResult({ ok: true, sessionId });
       }),
     ),

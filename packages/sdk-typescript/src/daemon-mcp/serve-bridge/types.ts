@@ -43,13 +43,13 @@ export interface PromptCollector {
   promise: Promise<void>;
   resolved: boolean;
   /** Events received before the prompt response identifies its turn. */
-  pendingEvents?: Array<DaemonEvent | null>;
+  pendingEvents?: Array<DaemonEvent | null | 'cancel'>;
   /** Present for a nonblocking daemon response; terminals must match it. */
   promptId?: string;
   result?: PromptResult;
   error?: Error;
   /** Successful legacy blocking reply, used to latch the final metadata frame. */
-  legacyBlockingResponse?: PromptResult;
+  legacyBlockingResponse?: boolean;
   /** Set only by a terminal event or a successful, fully collected prompt reply. */
   completed?: boolean;
   /** Set when collection ends before the prompt completes. */

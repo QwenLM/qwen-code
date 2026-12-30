@@ -52,6 +52,7 @@ function terminal(promptId = 'own-prompt'): DaemonEvent {
 function start(
   options: {
     blocking?: boolean;
+    legacyMode?: 'rounds' | 'silent' | 'cancel' | 'late';
     foreignTerminal?: boolean;
     acceptAfterTerminal?: boolean;
     endAfterTerminal?: boolean;
@@ -102,7 +103,24 @@ function start(
         await new Promise<void>((resolve) => setImmediate(resolve));
       }
       if (options.blocking) {
-        yield textFrame('completed answer', { usage: { output: 2 } });
+        if (options.legacyMode === 'silent') {
+          middle.resolve();
+          await tail.promise;
+          return;
+        }
+        if (
+          options.legacyMode === 'rounds' ||
+          options.legacyMode === 'cancel'
+        ) {
+          yield textFrame('round one');
+          yield textFrame('', { usage: { output: 2 } });
+          middle.resolve();
+          if (options.legacyMode === 'cancel') await tail.promise;
+          yield textFrame('final answer');
+        } else {
+          yield textFrame('completed answer', { usage: { output: 2 } });
+          if (options.legacyMode === 'late') yield textFrame('next turn');
+        }
         terminalEmitted.resolve();
         return;
       }
@@ -279,6 +297,88 @@ it('keeps a blocking reply when EOF follows its answer before HTTP returns', asy
       stop_reason: 'end_turn',
     });
   } finally {
+    stopEventStream(run.state, 'session');
+  }
+});
+
+it.each([false, true])(
+  'keeps legacy text across usage (buffered: %s)',
+  async (acceptAfterTerminal) => {
+    const run = start({
+      blocking: true,
+      legacyMode: 'rounds',
+      acceptAfterTerminal,
+    });
+    try {
+      const result = await run.result;
+      expect(result.isError).not.toBe(true);
+      expect(JSON.parse(result.content[0]!.text).response).toBe(
+        'round onefinal answer',
+      );
+    } finally {
+      stopEventStream(run.state, 'session');
+    }
+  },
+);
+
+it('drops text after the metadata-bearing blocking answer', async () => {
+  const run = start({
+    blocking: true,
+    legacyMode: 'late',
+    acceptAfterTerminal: true,
+  });
+  try {
+    expect(JSON.parse((await run.result).content[0]!.text).response).toBe(
+      'completed answer',
+    );
+  } finally {
+    stopEventStream(run.state, 'session');
+  }
+});
+
+it.each(['silent', 'cancel'] as const)(
+  'keeps a legacy cancellation during %s collection',
+  async (legacyMode) => {
+    const run = start({
+      blocking: true,
+      legacyMode,
+      acceptAfterTerminal: legacyMode === 'cancel',
+    });
+    try {
+      vi.spyOn(run.state.client, 'cancel').mockResolvedValue(undefined);
+      await run.middle.promise;
+      await agentTools(run.state)
+        .find((entry) => entry.name === 'prompt_cancel')!
+        .handler({}, undefined);
+      run.tail.resolve();
+      const result = await run.result;
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0]!.text).stop_reason).toBe(
+        'interrupted',
+      );
+    } finally {
+      run.tail.resolve();
+      stopEventStream(run.state, 'session');
+    }
+  },
+);
+
+it('times out when a legacy response receives no collection signal', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const run = start({ blocking: true, legacyMode: 'silent' });
+  try {
+    const cancel = vi
+      .spyOn(run.state.client, 'cancel')
+      .mockResolvedValue(undefined);
+    await run.middle.promise;
+    await vi.advanceTimersByTimeAsync(30000);
+    const result = await run.result;
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0]!.text).stop_reason).toBe('timeout');
+    expect(cancel).toHaveBeenCalledWith('session');
+  } finally {
+    vi.useRealTimers();
+    run.tail.resolve();
     stopEventStream(run.state, 'session');
   }
 });
