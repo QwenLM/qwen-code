@@ -1402,6 +1402,8 @@ const EN: Messages = {
           'Auto mode could not classify consecutive actions. Review this action manually.',
         'approval.autoMode.classifier_unavailable': (vars) =>
           `Auto Mode couldn't classify this action${vars?.['detail'] ?? ''}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.`,
+        'approval.autoMode.plan_classifier_unavailable': (vars) =>
+          `Auto Mode couldn't classify this action${vars?.['detail'] ?? ''}. Review it manually.`,
       }),
   'approval.option.allowOnce': 'Yes, allow once',
   'approval.option.approvalScopes': 'Approval options',
@@ -1750,7 +1752,7 @@ const EN: Messages = {
 
 The main session is waiting for me to answer the questions above. I want to understand the details before answering. Read the relevant code and context first. Base every claim on what you verify, and mark anything unverified.
 
-Write the explanation as a self-contained single-file HTML (inline CSS, no external resources). Language requirement: write the entire page in English — every heading, body sentence, list item, and label must be in English; do not mix in another language. Borrow the ASD-STE100 controlled-language sentence rules: one idea per sentence, active voice, short sentences (about 20 words max), one term per concept, conditions before actions, lists for three or more items, no metaphors or exclamations. Keep code, commands, paths, and config keys verbatim. Cover the background of each question, every option's meaning, differences, impact and risks, and a recommendation with reasons. Do not answer the questions for me and do not change the main session. Save the file under .qwen/tmp/ (for example .qwen/tmp/ask-details.html), then reply with its path and a one-sentence summary.`,
+Write the explanation as a self-contained single-file HTML (inline CSS, no external resources). Language requirement: write the entire page in English — every heading, body sentence, list item, and label must be in English; do not mix in another language. Borrow the ASD-STE100 controlled-language sentence rules: one idea per sentence, active voice, short sentences (about 20 words max), one term per concept, conditions before actions, lists for three or more items, no metaphors or exclamations. Keep code, commands, paths, and config keys verbatim. Cover the background of each question, every option's meaning, differences, impact and risks, and a recommendation with reasons. Do not answer the questions for me and do not change the main session. Save the file under .qwen/tmp/ (for example .qwen/tmp/ask-details.html). Files under .qwen/tmp/ are not registered as session artifacts automatically, so after saving, call the record_artifact tool with a short title, kind html, and workspacePath set to the saved file; the page then appears as a turn-output card with a Preview action. Finally reply with the file path and a one-sentence summary.`,
   'askUser.multiHint': 'multiple choice',
   'askUser.recommended': 'Recommended',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} questions`,
@@ -4686,6 +4688,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'plan.toggle.off': (v) =>
     `Planning; execute with ${v?.mode} after approval. Click to exit planning.`,
   'toolName.exit_plan_mode': 'Confirm plan execution',
+  'plan.result.started': (v) =>
+    `Implementation started in [sub-session ${v?.id}](${v?.href}). This session remains in plan mode.`,
+  'plan.result.unconfirmed': (v) =>
+    `Could not confirm the sub-session launch: ${v?.reason} Remaining in plan mode. Check for a running sub-session before requesting approval again.`,
   'approval.option.executePlan': (v) => `Approve and execute · ${v?.mode}`,
   ...(import.meta.env.MODE === 'transcript'
     ? {}

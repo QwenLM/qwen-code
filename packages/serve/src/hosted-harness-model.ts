@@ -24,6 +24,7 @@ import {
   HostedReasoningEffortUnsupportedError,
   isHostedReasoningEffortSupported,
   type HostedModelSelection,
+  type HostedReasoningSelection,
 } from './hosted-model-selection.js';
 export {
   applyHostedReasoningEffort,
@@ -56,7 +57,7 @@ import {
   addAgentOutputMessageAttributes,
 } from '@qwen-code/qwen-code-core/telemetry/detailed-span-attributes.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
-import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import type {
   ChatRecord,
@@ -963,7 +964,7 @@ async function runPreparedHostedHarnessTextTurn(
   config: Awaited<ReturnType<typeof loadCliConfig>>,
   model: HostedAgentDefinition['model'] | undefined,
   stopHookBlockingCap: number,
-  requestedReasoningEffort?: ReasoningEffort,
+  requestedReasoningEffort?: HostedReasoningSelection,
   effectiveCatalogWindow?: number,
   runtimeView?: RuntimeContentGeneratorView,
 ): Promise<HostedHarnessModelResult> {
@@ -1165,16 +1166,14 @@ async function runPreparedHostedHarnessTextTurn(
       ? undefined
       : input.modelSelection;
     const origin = input.publicChildModelRoute?.origin;
-    if (requestedReasoningEffort !== undefined) {
-      applyHostedReasoningEffort(
-        config,
-        requestedReasoningEffort,
-        // The effort belongs to the origin model, whose pin is checked below.
-        origin
-          ? { reasoningEfforts: [requestedReasoningEffort] }
-          : catalogSelection,
-      );
-    }
+    applyHostedReasoningEffort(
+      config,
+      requestedReasoningEffort,
+      // The effort belongs to the origin model, whose pin is checked below.
+      origin
+        ? { ...catalogSelection, reasoningEfforts: [...REASONING_EFFORT_TIERS] }
+        : catalogSelection,
+    );
     if (origin) {
       const base = config.getContentGeneratorConfig();
       if (

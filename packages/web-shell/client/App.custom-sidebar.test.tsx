@@ -12,6 +12,7 @@ import {
   staticSidebarSessionCatalogQuery,
 } from './test/sidebarHarness';
 import { WebShellNavigationBoundary } from './navigation';
+import type { EventInboxPanelProps } from './components/event-inbox/EventInboxPanel';
 
 const testState = vi.hoisted(() => ({
   streamingState: 'idle' as const,
@@ -354,6 +355,16 @@ vi.mock('./components/SessionOverviewPanel', () => ({
   SessionOverviewPanel: renderSessionsOverview,
 }));
 
+vi.mock('./components/event-inbox/EventInboxPanel', () => ({
+  EventInboxPanel: ({ onSettingsDirtyChange }: EventInboxPanelProps) => {
+    useEffect(() => {
+      onSettingsDirtyChange?.(true);
+      return () => onSettingsDirtyChange?.(false);
+    }, [onSettingsDirtyChange]);
+    return <div data-testid="dirty-inbox" />;
+  },
+}));
+
 const { App } = await import('./App');
 
 installSidebarDomShims();
@@ -522,6 +533,49 @@ describe('App embedded footer normalization', () => {
 });
 
 describe('App custom left-sidebar entries and main-area views', () => {
+  it('keeps dirty Inbox settings when cancelling a custom panel switch', async () => {
+    window.history.replaceState(null, '', '/event-inbox');
+    const onClick = vi.fn();
+    renderRoutedApp({
+      primaryNav: {
+        items: ['eventInbox'],
+        customItems: [
+          {
+            id: 'reports',
+            label: 'Reports',
+            icon: <span>R</span>,
+            renderContent: () => <div>Reports</div>,
+            onClick,
+          },
+        ],
+      },
+    });
+    await flushSidebar();
+    const inbox = () => container.querySelector('[data-testid="dirty-inbox"]');
+    expect(inbox()).not.toBeNull();
+    const reports = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-custom-item="reports"]',
+    )!;
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    try {
+      act(() => clickSidebarElement(reports));
+      await flushSidebar();
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(inbox()).not.toBeNull();
+      expect(onClick).not.toHaveBeenCalled();
+      act(() => clickSidebarElement(reports));
+      await flushSidebar();
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(inbox()).toBeNull();
+      expect(onClick).toHaveBeenCalledOnce();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
   it('auto-enables rail layout for primaryNav.customItems, mounts renderContent in main area, and closes via context.close(), Escape, and Home', async () => {
     const onSelect = vi.fn();
     const sidebarConfig = {

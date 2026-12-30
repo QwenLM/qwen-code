@@ -113,13 +113,13 @@ it('does not clean through a linked draft directory', async () => {
   expect(fs.existsSync(file(source))).toBe(true);
 });
 
-it('reports a draft cleanup failure rather than claiming deletion succeeded', async () => {
+it('reports a draft cleanup failure without removing the transcript', async () => {
   fs.rmSync(file(source));
   fs.mkdirSync(file(source));
   await expect(source.removeSession(id)).rejects.toThrow(
     'Could not remove report draft',
   );
-  expect(await source.getSessionLocation(id)).toBeUndefined();
+  await expect(source.getSessionLocation(id)).resolves.toBe('active');
   expect(fs.statSync(file(source)).isDirectory()).toBe(true);
 });
 
