@@ -4,7 +4,7 @@
 
 ## Decision
 
-The gear and More currently invoke the same handler. Let the rail own Settings in both widths, including the expanded host dock and the phone navigation sheet. This removes the More entry retained by [sidebar-resource-dock](sidebar-resource-dock.md). Keep the footer entry in non-rail layouts and respect host overrides and exclusions. An update contributes to More only while its control is actually visible. When More is hidden, trigger-only host slots render as static content rather than a bare element or an empty menu. The Settings gear carries the disconnected status ring and accessible description whenever it is shown; otherwise static footer content carries them, except that a custom primary slot still replaces visible status content as documented. No configuration or routing changes.
+The gear and More currently invoke the same handler. Let the rail own Settings in both widths, including the expanded host dock and the phone navigation sheet. This removes the More entry retained by [sidebar-resource-dock](sidebar-resource-dock.md). Keep the footer entry in non-rail layouts and respect host overrides and exclusions. An update contributes to More only while its control is actually visible. When More is hidden, trigger-only host slots render as static content rather than a bare element or an empty menu. The Settings gear then carries the disconnected status ring and accessible description when shown; otherwise static footer content carries them. A custom primary slot still replaces visible status content as documented, while the More trigger exposes the disconnected description. No configuration or routing changes.
 
 ## Acceptance
 

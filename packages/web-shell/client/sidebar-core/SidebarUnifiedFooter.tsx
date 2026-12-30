@@ -91,10 +91,7 @@ export function SidebarUnifiedFooter({
   const useEllipsis = !expanded && !mobileOpen && !hasRailFooterSlot;
   const gearCarriesDisconnect = !moreVisible && Boolean(settings);
   const showDisconnect = !expanded && disconnected;
-  const moreDescription =
-    disconnected && (!expanded || !hasPrimary)
-      ? t('status.disconnected')
-      : undefined;
+  const moreDescription = disconnected ? t('status.disconnected') : undefined;
   const staticDisconnect = expanded
     ? disconnected && !gearCarriesDisconnect
     : showDisconnect && !gearCarriesDisconnect;
