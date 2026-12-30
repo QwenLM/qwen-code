@@ -6,6 +6,7 @@
 
 import { useI18n, type WebShellLanguage } from '../../../i18n';
 import {
+  type CleanupIssue,
   type FleetStorage,
   isWorkerGatewayClientError,
 } from './worker-gateway-client';
@@ -65,6 +66,8 @@ export interface ComputeNodesMessages {
   cooldown: (time: string) => string;
   reserve: (time: string) => string;
   cleanupFailed: string;
+  pendingCleanup: (count: string, issue?: string) => string;
+  cleanupIssue: Record<CleanupIssue, string>;
   slotRetry: string;
   runnerCapacity: (
     cpu: number,
@@ -292,6 +295,15 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
     `Rate limit: replenishment and cleanup API calls paused · Retry in ${time}`,
   reserve: (time) => `Cleanup reserve: replenishment paused · Retry in ${time}`,
   cleanupFailed: 'Cleanup incomplete · Retrying',
+  pendingCleanup: (count, issue) =>
+    `Pending cleanup: ${count}${issue ? ` · ${issue}` : ''}`,
+  cleanupIssue: {
+    identity: 'Unverified owner',
+    access: 'Access or visibility error',
+    timeout: 'Timed out',
+    local: 'Local error',
+    remote: 'Remote error',
+  },
   slotRetry: 'Last report: slot replenishment in backoff',
   enableRunner: 'Enable runner',
   drainRunner: 'Drain runner',
@@ -561,6 +573,15 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   cooldown: (time) => `限流：补位与清理 API 已暂停 · ${time} 后可重试`,
   reserve: (time) => `为清理预留配额，暂停补位 · ${time} 后可重试`,
   cleanupFailed: '清理未完成，将重试',
+  pendingCleanup: (count, issue) =>
+    `待清理：${count}${issue ? ` · ${issue}` : ''}`,
+  cleanupIssue: {
+    identity: '归属未确认',
+    access: '访问或可见性异常',
+    timeout: '超时',
+    local: '本地错误',
+    remote: '远端错误',
+  },
   slotRetry: '上次报告：槽位补位处于退避等待中',
   enableRunner: '启用 Runner',
   drainRunner: '排空 Runner',
@@ -753,6 +774,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
 export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
   title: '遠端計算節點',
   subtitle: '已配對的 Worker 裝置、即時容量與選機預覽',
+  fleetTitle: 'GitHub Actions',
   refresh: '重新整理節點',
   refreshing: '重新整理中…',
   pairDevice: '配對裝置',
@@ -819,6 +841,15 @@ export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
   cooldown: (time) => `限流：補位與清理 API 已暫停 · ${time} 後可重試`,
   reserve: (time) => `為清理預留配額，暫停補位 · ${time} 後可重試`,
   cleanupFailed: '清理未完成，將重試',
+  pendingCleanup: (count, issue) =>
+    `待清理：${count}${issue ? ` · ${issue}` : ''}`,
+  cleanupIssue: {
+    identity: '歸屬未確認',
+    access: '存取或可見性異常',
+    timeout: '逾時',
+    local: '本機錯誤',
+    remote: '遠端錯誤',
+  },
   slotRetry: '上次報告：槽位補位處於退避等待中',
   enableRunner: '啟用 Runner',
   drainRunner: '排空 Runner',

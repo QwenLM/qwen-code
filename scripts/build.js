@@ -117,8 +117,8 @@ if (process.argv.includes('--preflight')) {
 
 if (managedBuildModule) {
   try {
-    generateSettingsSchema();
     managedBuildModule.runManagedBuild(cliArgs, { root });
+    generateSettingsSchema();
   } catch (error) {
     console.error(
       `[managed-build] ${error instanceof Error ? error.message : String(error)}`,
