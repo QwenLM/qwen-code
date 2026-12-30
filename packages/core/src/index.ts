@@ -1054,6 +1054,7 @@ export {
   EXECUTION_POLICY_OPERATOR_ENV_KEYS,
   resolveActiveExecutionPolicy,
   resolveCommandExecutionPolicyFromEnv,
+  resolveSessionExecutionPolicy,
   wrapCommandWithExecutionPolicy,
   type CommandExecutionPolicy,
   type CommandLaunchSpec,

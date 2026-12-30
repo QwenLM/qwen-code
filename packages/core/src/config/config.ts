@@ -95,6 +95,7 @@ import {
 import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import type { MCPOAuthConfig } from '../mcp/oauth-provider.js';
 import type { ShellExecutionConfig } from '../services/shellExecutionService.js';
+import { resolveSessionExecutionPolicy } from '../services/shell-execution-policy.js';
 import type { VisionBridgeModelSelection } from '../services/visionBridge/vision-bridge-service.js';
 import {
   getQualifiedVisionModelId,
@@ -3440,7 +3441,10 @@ export class Config {
       pager: params.shellExecutionConfig?.pager,
       maxBufferedOutputBytes:
         params.shellExecutionConfig?.maxBufferedOutputBytes,
-      executionPolicy: params.shellExecutionConfig?.executionPolicy,
+      executionPolicy: resolveSessionExecutionPolicy(
+        params.shellExecutionConfig?.executionPolicy,
+        this.targetDir,
+      ),
     };
     this.truncateToolOutputThreshold =
       params.truncateToolOutputThreshold ??

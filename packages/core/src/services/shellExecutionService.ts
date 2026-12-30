@@ -36,6 +36,7 @@ import { noteConPtyHostReleased, releaseConPtyHost } from './conpty-host.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getShellPagerEnv } from '../utils/shell-pager-env.js';
 import {
+  resolveSessionExecutionPolicy,
   wrapCommandWithExecutionPolicy,
   type CommandExecutionPolicy,
 } from './shell-execution-policy.js';
@@ -330,6 +331,12 @@ export interface ShellExecutionConfig {
   defaultBg?: string;
   /** Optional session-scoped command execution policy (e.g. read-only bwrap). */
   executionPolicy?: CommandExecutionPolicy;
+  /**
+   * Optional trusted session root directory used to anchor relative writable
+   * subdirectories in `executionPolicy` (or operator env policy) even when a
+   * command executes in a subdirectory.
+   */
+  sessionRoot?: string;
   /**
    * Upper bound for foreground output retained in memory for the final
    * ShellExecutionResult. The process stream is still drained after this
@@ -997,7 +1004,10 @@ export class ShellExecutionService {
       shellExecutionConfig.streamBufferedOutput,
       options.rawCapture,
       shellExecutionConfig.observeShell,
-      shellExecutionConfig.executionPolicy,
+      resolveSessionExecutionPolicy(
+        shellExecutionConfig.executionPolicy,
+        shellExecutionConfig.sessionRoot,
+      ),
     );
   }
 
@@ -2127,7 +2137,10 @@ export class ShellExecutionService {
           cwd,
           env: ptyEnv,
         },
-        shellExecutionConfig.executionPolicy,
+        resolveSessionExecutionPolicy(
+          shellExecutionConfig.executionPolicy,
+          shellExecutionConfig.sessionRoot,
+        ),
       );
       const args: string[] | string =
         !wrappedPty.isolated && os.platform() === 'win32' && shell === 'cmd'

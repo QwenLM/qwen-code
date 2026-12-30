@@ -39,6 +39,7 @@ import {
 } from './hook-circuit-breaker.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
 import {
+  resolveSessionExecutionPolicy,
   wrapCommandWithExecutionPolicy,
   type CommandExecutionPolicy,
 } from '../services/shell-execution-policy.js';
@@ -989,6 +990,7 @@ export class HookRunner {
           eventName,
           input,
           signal,
+          options?.executionPolicy,
         );
       }
 
@@ -1224,6 +1226,7 @@ export class HookRunner {
     eventName: HookEventName,
     input: HookInput,
     signal?: AbortSignal,
+    executionPolicy?: CommandExecutionPolicy,
   ): Promise<HookExecutionResult> {
     const hookId = generateHookId();
     const hookName = hookConfig.name || hookConfig.command || 'async-hook';
@@ -1287,6 +1290,7 @@ export class HookRunner {
         input,
         hookId,
         signal,
+        executionPolicy,
       ),
     ).catch((error) => {
       // This catch handles any unexpected errors that escape the try-catch in executeCommandHookInBackground
@@ -1331,6 +1335,7 @@ export class HookRunner {
     input: HookInput,
     hookId: string,
     signal?: AbortSignal,
+    executionPolicy?: CommandExecutionPolicy,
   ): Promise<void> {
     const hookName = hookConfig.name || hookConfig.command || 'async-hook';
 
@@ -1346,6 +1351,7 @@ export class HookRunner {
         signal,
         {
           asyncMode: true,
+          ...(executionPolicy ? { executionPolicy } : {}),
           onSuppressedMissingCommand: () => {
             suppressedDuplicateMissingCommand = true;
           },
@@ -1658,6 +1664,12 @@ export class HookRunner {
       const survivesParentExit =
         !options?.waitForProcessTree && canOutliveParent(eventName);
 
+      const effectiveExecutionPolicy = resolveSessionExecutionPolicy(
+        options?.executionPolicy ??
+          this.config?.getShellExecutionConfig?.()?.executionPolicy,
+        this.config?.getTargetDir?.(),
+      );
+
       // Evaluate and apply executionPolicy BEFORE allocating a cgroup so a
       // fail-closed policy error (e.g. missing bwrap or invalid config) never
       // leaks a cgroup or leaves `processTreeDrained` indeterminate.
@@ -1670,7 +1682,7 @@ export class HookRunner {
             cwd: survivesParentExit ? input.cwd : cwd,
             env,
           },
-          options?.executionPolicy,
+          effectiveExecutionPolicy,
         );
       } catch (error) {
         resolveSupervisorStarted();

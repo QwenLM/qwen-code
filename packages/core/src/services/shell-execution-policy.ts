@@ -313,6 +313,34 @@ export function resolveActiveExecutionPolicy(
   return policy?.enabled ? policy : undefined;
 }
 
+/**
+ * Resolve the effective execution policy anchored to a trusted `sessionRoot`.
+ *
+ * When a policy is active (either explicitly provided or configured via
+ * operator environment variables) and does not already specify a `sessionRoot`,
+ * binds `sessionRoot` so subsequent command `cwd` changes (e.g. into a
+ * subdirectory) never shift writable output directories. Returns `undefined`
+ * when no execution policy is enabled.
+ */
+export function resolveSessionExecutionPolicy(
+  explicitPolicy: CommandExecutionPolicy | undefined,
+  sessionRoot: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): CommandExecutionPolicy | undefined {
+  const active = resolveActiveExecutionPolicy(explicitPolicy, env);
+  if (!active) {
+    return undefined;
+  }
+  const trimmedRoot = sessionRoot?.trim();
+  if (!trimmedRoot || active.sessionRoot) {
+    return active;
+  }
+  return Object.freeze({
+    ...active,
+    sessionRoot: trimmedRoot,
+  });
+}
+
 function scrubChildEnv(
   env: Record<string, string | undefined>,
 ): Record<string, string | undefined> {

@@ -17,6 +17,7 @@ import {
   EXECUTION_POLICY_WRITABLE_PATHS_ENV,
   EXECUTION_POLICY_WRITABLE_ROOTS_ENV,
   resolveCommandExecutionPolicyFromEnv,
+  resolveSessionExecutionPolicy,
   wrapCommandWithExecutionPolicy,
   type CommandExecutionPolicy,
   type ExecutionPolicyRuntimeDeps,
@@ -490,6 +491,46 @@ describe('shell-execution-policy', () => {
       ).toThrow(/strict subdirectory/);
 
       expect(mkdirSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('resolveSessionExecutionPolicy', () => {
+    it('returns undefined when disabled, anchors env policy to sessionRoot, and preserves explicit sessionRoot', () => {
+      expect(
+        resolveSessionExecutionPolicy(undefined, '/mnt/workspace/sA', {}),
+      ).toBeUndefined();
+
+      const env: NodeJS.ProcessEnv = {
+        [EXECUTION_POLICY_ENABLED_ENV]: '1',
+        [EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV]: 'artifacts',
+      };
+      const anchoredA = resolveSessionExecutionPolicy(
+        undefined,
+        '/mnt/workspace/sA',
+        env,
+      );
+      const anchoredB = resolveSessionExecutionPolicy(
+        undefined,
+        '/mnt/workspace/sB',
+        env,
+      );
+      expect(anchoredA?.sessionRoot).toBe('/mnt/workspace/sA');
+      expect(anchoredB?.sessionRoot).toBe('/mnt/workspace/sB');
+
+      const explicitWithRoot: CommandExecutionPolicy = {
+        enabled: true,
+        filesystem: 'read-only',
+        sessionRoot: '/mnt/workspace/fixed',
+        writablePaths: [],
+        failClosed: true,
+      };
+      expect(
+        resolveSessionExecutionPolicy(
+          explicitWithRoot,
+          '/mnt/workspace/other',
+          {},
+        )?.sessionRoot,
+      ).toBe('/mnt/workspace/fixed');
     });
   });
 });

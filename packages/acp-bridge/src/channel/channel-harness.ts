@@ -739,9 +739,12 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
       cwd: string,
       onOutput: (event: ShellOutputEvent) => void,
       signal: AbortSignal,
-      executionPolicy?: Parameters<
-        typeof ShellExecutionService.execute
-      >[5]['executionPolicy'],
+      shellOptions?: {
+        sessionRoot?: string;
+        executionPolicy?: Parameters<
+          typeof ShellExecutionService.execute
+        >[5]['executionPolicy'];
+      },
     ) {
       return ShellExecutionService.execute(
         command,
@@ -752,7 +755,12 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
         {
           terminalWidth: 120,
           terminalHeight: 40,
-          ...(executionPolicy ? { executionPolicy } : {}),
+          ...(shellOptions?.sessionRoot
+            ? { sessionRoot: shellOptions.sessionRoot }
+            : {}),
+          ...(shellOptions?.executionPolicy
+            ? { executionPolicy: shellOptions.executionPolicy }
+            : {}),
         },
         { streamStdout: true },
       );

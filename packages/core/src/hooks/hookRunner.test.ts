@@ -2414,4 +2414,35 @@ describe('HookRunner', () => {
       expect(result.success).toBe(true);
     });
   });
+
+  describe('executionPolicy inheritance from Config', () => {
+    it('inherits executionPolicy from Config.getShellExecutionConfig() and fails closed without spawning', async () => {
+      const mockConfig = {
+        getAllowPrivateNetworkHooks: () => false,
+        getTargetDir: () => '/mnt/workspace/sessions/sA',
+        getShellExecutionConfig: () => ({
+          executionPolicy: {
+            enabled: true,
+            filesystem: 'read-only' as const,
+            writablePaths: [],
+            bwrapPath: '/nonexistent/bwrap',
+            failClosed: true,
+          },
+        }),
+      } as unknown as Config;
+
+      const runner = new HookRunner([], mockConfig);
+      mockSpawn.mockClear();
+
+      const result = await runner.executeHook(
+        cmd('echo should-not-run'),
+        HookEventName.PreToolUse,
+        createMockInput({ cwd: '/mnt/workspace/sessions/sA' }),
+      );
+
+      expect(result.success).toBe(false);
+      expect(result.processTreeDrained).toBe(true);
+      expect(mockSpawn).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -32,6 +32,7 @@ import {
   releaseConPtyHost,
 } from './conpty-host.js';
 import {
+  resolveSessionExecutionPolicy,
   wrapCommandWithExecutionPolicy,
   type CommandExecutionPolicy,
 } from './shell-execution-policy.js';
@@ -75,6 +76,8 @@ export interface WebTerminalSnapshot {
 export interface CreateWebTerminalOptions {
   terminalId?: string;
   workspaceCwd: string;
+  /** Trusted session/workspace root used to anchor executionPolicy subdirs. */
+  sessionRoot?: string;
   env?: Readonly<NodeJS.ProcessEnv>;
   command?: { file: string; args: string[] };
   executionPolicy?: CommandExecutionPolicy;
@@ -482,6 +485,10 @@ export class WebTerminalRegistry {
         CLICOLOR: '1',
         PROMPT_EOL_MARK: '',
       };
+      const effectivePolicy = resolveSessionExecutionPolicy(
+        options.executionPolicy,
+        options.sessionRoot ?? options.workspaceCwd,
+      );
       const wrapped = wrapCommandWithExecutionPolicy(
         {
           executable: file,
@@ -489,7 +496,7 @@ export class WebTerminalRegistry {
           cwd: options.workspaceCwd,
           env: terminalEnv,
         },
-        options.executionPolicy,
+        effectivePolicy,
       );
       return ptyImpl.module.spawn(wrapped.executable, wrapped.args, {
         name: 'xterm-256color',
