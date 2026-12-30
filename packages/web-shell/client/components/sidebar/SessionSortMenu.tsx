@@ -239,8 +239,8 @@ export function SessionSortMenu({
           ...orderWorkspaces(projectRows, workspaceOrder),
           ...managedWorkspaces,
         ]),
-    // The live entry sorts by its daemon name, so pin it to the end where the
-    // displayed "Live sessions" label always was.
+    // The live entry would sort by its daemon name rather than the label the
+    // menu shows, so keep it outside the merged order.
     ...liveRows,
   ];
   const workspaceOptions = rows.map<WorkspaceFilterOption>((row) => {

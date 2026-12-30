@@ -14,6 +14,8 @@ A relative move steps through the local sequence. A managed group between two lo
 
 Desktop and touch filters share the sidebar ordering and label each source independently of execution location. A filtered managed row retains its source even outside a mixed-list slot, and the sidebar decides what counts as a mixed list so the badge and the menu agree.
 
+A managed row is pinned to its label position, not to a local neighbour, so renaming or adding a local workspace can move it. A saved local order overrides label order for local rows. Both are accepted for one merged list rather than a second ordering model.
+
 ## Acceptance
 
 Check interleaving, duplicate labels, saved ordering, filter changes, collapse and reopen, and independent selection. Check narrow and wide layouts. No open API decisions.
