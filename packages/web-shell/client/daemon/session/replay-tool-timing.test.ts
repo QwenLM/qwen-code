@@ -56,6 +56,24 @@ function replay(...updates: Record<string, unknown>[]) {
   return transcriptBlocksToDaemonMessages(store.getSnapshot().blocks);
 }
 
+it('does not replace an answer timestamp with a replay timing chunk', () => {
+  const name = 'ask_user_question';
+  const question = {
+    ...start,
+    _meta: { toolName: name, serverTimestamp: 1000 },
+  };
+  const result = { ...done, _meta: { toolName: name } };
+  const expected = [{ tools: [{ answerTimestamp: 1000 }] }];
+  expect(replay(question, result)).toMatchObject(expected);
+  expect(
+    replay(
+      question,
+      chunk({ ...timing, toolName: name, startedAt: 2000, durationMs: 5000 }),
+      result,
+    ),
+  ).toMatchObject(expected);
+});
+
 it('joins recorded timing once by call ID without creating extra messages', () => {
   expect(
     replay(
