@@ -1550,7 +1550,9 @@ test('Recent touch rows keep actions reachable and preserve pointer focus', asyn
       ),
       contentType: 'application/json',
     });
-    await page.mouse.click(outsideMenu.x, outsideMenu.y);
+    await page
+      .locator('[data-slot="drawer-overlay"]')
+      .click({ position: outsideMenu });
     await expect(sheet).toHaveCount(0);
     await expect(expandedSidebar).toBeVisible();
     await expect(expandedMore).not.toBeFocused();
