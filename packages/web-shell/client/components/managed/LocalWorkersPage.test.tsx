@@ -231,3 +231,33 @@ it('closes when the bound session changes', async () => {
     host.remove();
   }
 });
+
+it('does not merge a reused PID from a previous boot into the live group', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const request = vi.fn(async () =>
+    Response.json(
+      workers([
+        { id: 'cur', pid: 11, state: 'READY', alive: true, sameBoot: true },
+        { id: 'prev', pid: 11, state: 'READY', alive: true, sameBoot: false },
+      ]),
+    ),
+  );
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <LocalWorkersContext.Provider value={request}>
+            <LocalWorkersPage close={vi.fn()} />
+          </LocalWorkersContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    expect(host.querySelectorAll('article')).toHaveLength(2);
+    expect([...host.querySelectorAll('dd')][0].textContent).toBe('1');
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
