@@ -145,7 +145,7 @@ of the new kind `managed-host-instructions`. Its identity contains the SHA-256 o
 the text, like the resources of the user and Workspace layers. Everything else
 stores or sends a reference (resource ID, kind, length and digest), not the text.
 
-Migration `V20__managed_host_instructions.sql` adds:
+Migration `V21__managed_host_instructions.sql` adds:
 
 - `ma_session.host_instructions_resource_id` (null: no text) and
   `ma_session.host_instructions_revision` (zero: never used);
@@ -311,7 +311,7 @@ A Harness that supports the feature advertises `host-instructions/1`.
   state the current facts completely.
 - **Conflicting layers.** The order does not force the model to prefer the last
   layer. The host must avoid contradicting the agent's instructions.
-- **Rollback.** A server without V20 is refused by the schema check; turn the
+- **Rollback.** A server without V21 is refused by the schema check; turn the
   switch off instead. A v0.35.0 Harness cannot read the launch record of a child
   that got a text, so Harnesses must not be rolled back while such Sessions are
   in use.
