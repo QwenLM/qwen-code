@@ -234,6 +234,63 @@ describe('session-swarm routes', () => {
     expect(await stopRes.json()).toEqual({ stopped: true });
   });
 
+  it('validates and forwards optional budget on POST /session/:id/swarm/activate', async () => {
+    const badRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Bad Budget',
+          budget: { maxTokens: -10 },
+        }),
+      },
+    );
+    expect(badRes.status).toBe(400);
+    expect(await badRes.json()).toMatchObject({
+      code: 'invalid_swarm_budget',
+    });
+
+    const unknownKeyRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Unknown Budget Key',
+          budget: { max_tokens: 50_000 },
+        }),
+      },
+    );
+    expect(unknownKeyRes.status).toBe(400);
+    expect(await unknownKeyRes.json()).toMatchObject({
+      code: 'invalid_swarm_budget',
+    });
+
+    const okRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Budgeted Swarm',
+          budget: { maxTokens: 50_000, maxCostUsd: 2.5 },
+        }),
+      },
+    );
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toMatchObject({
+      state: 'live',
+      swarm: { title: 'Budgeted Swarm' },
+    });
+
+    await fetch(`${baseUrl}/session/sess-secondary/swarm/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+  });
+
   it('rejects stale panel mutations after the coordinator switches Swarms', async () => {
     const url = `${baseUrl}/session/sess-secondary/swarm`;
     const send = (op: string, swarmId: string) =>
@@ -554,6 +611,42 @@ describe('session-swarm routes', () => {
     } finally {
       await new Promise<void>((r) => gatedServer.close(() => r()));
     }
+  });
+
+  it('validates and persists budgetTokens on POST /session/:id/swarm/activate', async () => {
+    const invalidRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Bad Budget', budgetTokens: 0 }),
+      },
+    );
+    expect(invalidRes.status).toBe(400);
+    expect(await invalidRes.json()).toMatchObject({
+      code: 'invalid_budget_tokens',
+    });
+
+    const okRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Budgeted Swarm', budgetTokens: 25_000 }),
+      },
+    );
+    expect(okRes.status).toBe(200);
+    const activated = (await okRes.json()) as {
+      usage?: { budgetTokens: number | null; totalOutputTokens: number };
+    };
+    expect(activated.usage?.budgetTokens).toBe(25_000);
+    expect(activated.usage?.totalOutputTokens).toBe(0);
+
+    await fetch(`${baseUrl}/session/sess-secondary/swarm/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
   });
 });
 

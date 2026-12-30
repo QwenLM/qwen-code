@@ -72,6 +72,23 @@ describe.skipIf(process.platform === 'win32')(
       return run;
     }
 
+    it('runs a command that is not a shell', async () => {
+      const run = await new ManagedProcessGroupSupervisor(ledger).start({
+        unitName: 'qwen-bg-call-1',
+        executable: '/usr/bin/env',
+        args: ['bash', '-c', 'echo "$0 $1"; exit 7', 'isolated', 'two words'],
+        env: { PATH: process.env['PATH'] },
+        cwd: directory,
+        onOutput: (_stream, chunk) => {
+          output += chunk.toString();
+        },
+      });
+      runs.push(run);
+
+      expect(await exit(run)).toMatchObject({ exitCode: 7 });
+      expect(output).toBe('isolated two words\n');
+    });
+
     const exit = (run: ManagedChildRunProcess) =>
       vi.waitFor(() => expect(run.exited).toBe(true), { timeout: 10_000 });
 

@@ -13,6 +13,7 @@ import {
   type ChildRunStarter,
   type ChildRunUnit,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
+import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import {
   processGroupLiveness,
   signalProcessGroup,
@@ -147,7 +148,7 @@ export class ManagedProcessGroupSupervisor implements ChildRunStarter {
 
   async start(spec: ChildRunSpawnSpec): Promise<ManagedChildRunProcess> {
     const child = spawn(
-      spec.executable,
+      getShellConfiguration().executable,
       ['-p', '-c', GATE, spec.executable, ...spec.args],
       {
         cwd: spec.cwd,

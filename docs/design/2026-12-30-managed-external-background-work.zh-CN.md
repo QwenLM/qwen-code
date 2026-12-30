@@ -64,7 +64,7 @@ ledger 记录该进程组                  进程行                           �
 
 在 cgroup 监管器旁边增加第二个监管器，操作相同：启动、停止、等待结束。登记表、输出捕获和 Monitor watcher 保持不变。
 
-- **启动。** Worker 先启动一个小的 launcher，作为新进程组的组长。launcher 就是执行该命令的 shell，它先在文件描述符 3 上等待一行输入。Worker 把该进程组写入 ledger，然后才让 launcher 用命令替换自己（`exec`），因此退出码和信号都是命令本身的。如果进程组无法写入，或者 Worker 先行消失，launcher 会退出，命令从未运行。该 profile 的扩展进程已经采用这种等待方式。它们的 launcher 不传递退出信号，因此不能原样使用。
+- **启动。** Worker 先启动一个小的 launcher，作为新进程组的组长。launcher 是一个 shell，它先在文件描述符 3 上等待一行输入。Worker 把该进程组写入 ledger，然后才让 launcher 用命令替换自己（`exec`），因此退出码和信号都是命令本身的。如果进程组无法写入，或者 Worker 先行消失，launcher 会退出，命令从未运行。该 profile 的扩展进程已经采用这种等待方式。它们的 launcher 不传递退出信号，因此不能原样使用。
 - **结束。** 当第一个进程已退出，**并且**进程组为空时，运行才结束。留在组内的子进程会让运行继续存活，与 cgroup 相同。
 - **停止。** Worker 向进程组发送 `SIGTERM`，最多等待 5 秒，再发送 `SIGKILL`，并确认进程组为空。它沿用 ledger 的身份检查，因此不会误杀复用了进程号的其他进程。
 

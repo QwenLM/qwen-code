@@ -1279,6 +1279,12 @@ public class HarnessCoordinator {
         if (session.workspace() == null) {
             return true;
         }
+        if (session.harnessBootId() != null
+                && !turn.submissionAttempted()
+                && runtimeWarmer.isEnabled()
+                && runtimeWarmer.isWarm(session.sessionId())) {
+            return true;
+        }
         long started = System.nanoTime();
         CompletableFuture<Void> warming = warmRuntime(session, turn);
         if (warming == null || turn.submissionAttempted()) {
