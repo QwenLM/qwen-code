@@ -968,6 +968,41 @@ test('multi-identity online anchors do not wedge after registrations become offl
   );
 });
 
+test('an unreadable container label keeps the network retry anchor', async (t) => {
+  const f = await fixture(t);
+  const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
+  f.addOrphanContainer({
+    ...pool,
+    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+  });
+  f.addForeignNetwork({
+    ...pool,
+    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+  });
+  f.setRunner({ id: 77, name: 'ecs-qwen-trial-01-deadbeef' });
+  const command = (program, args, options) => {
+    if (
+      program === 'docker' &&
+      args[0] === 'inspect' &&
+      args.includes('container-orphan-0')
+    )
+      throw new Error('label inspection failed');
+    return f.command(program, args, options);
+  };
+  const manager = createManager(f.config, { command });
+  await assert.rejects(
+    manager.cycle(1),
+    /Orphaned resources carry no unambiguous/,
+  );
+  assert.equal(
+    f.calls.filter((c) => c.program === 'docker' && c.args[0] === 'rm').length,
+    1,
+  );
+  assert.equal(f.networkIds().length, 1);
+  await manager.cycle(1);
+  assert.ok(!f.runnerList().some((entry) => entry.id === 77));
+});
+
 test('the identity-less sweep only deletes registrations under the slot naming scheme', async (t) => {
   const f = await fixture(t);
   const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };

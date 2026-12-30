@@ -1713,18 +1713,18 @@ export function createManager(config, dependencies = {}) {
     }
     if ((await listContainers(slot)).length)
       throw new Error('Container cleanup failed');
-    for (const id of networks) {
-      await assertStillOwner();
-      await run('docker', ['network', 'rm', id]);
-    }
-    if ((await listNetworks(slot)).length)
-      throw new Error('Network cleanup failed');
     if (orphanSweepBlocked) {
       progress.phase = 'identity';
       throw new Error(
         'Orphaned resources carry no unambiguous slot identity; manual reconciliation required',
       );
     }
+    for (const id of networks) {
+      await assertStillOwner();
+      await run('docker', ['network', 'rm', id]);
+    }
+    if ((await listNetworks(slot)).length)
+      throw new Error('Network cleanup failed');
     if (state?.name && !resourceAnchoredIdentity) await reconcileRegistration();
     await assertStillOwner();
     await rm(slotPath(slot), { force: true });
