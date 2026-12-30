@@ -380,6 +380,57 @@ class HarnessCoordinatorProvisioningTest {
         }
     }
 
+    @Test
+    void warmAttachedWorkspaceSessionSkipsBlockingPreparationAndDuplicateEvents() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+            fixture.session = workspaceSession("boot");
+            when(fixture.warmer.isWarm("session")).thenReturn(true);
+            fixture.start();
+            fixture.join();
+
+            verify(fixture.warmer, never()).warm(anyString());
+            verify(fixture.store, never()).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
+                    eq("environment.provisioning"), any(), anyBoolean(), anyString());
+            verify(fixture.store, never()).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
+                    eq("environment.ready"), any(), anyBoolean(), anyString());
+            verify(fixture.harness).recoverManagedRuntime("tenant", "session", false);
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString(), eq("turn"), any());
+            assertThat(fixture.failureCode).isNull();
+        }
+    }
+
+    @Test
+    void submittedTurnOnWarmAttachedSessionStillPreparesSynchronously() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+            fixture.current = turn(0, true, "RUNNING", "epoch");
+            fixture.session = workspaceSession("boot");
+            when(fixture.warmer.isWarm("session")).thenReturn(true);
+            fixture.start();
+            fixture.join();
+
+            verify(fixture.warmer).warm("session");
+            verify(fixture.store).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
+                    eq("environment.provisioning"), any(), anyBoolean(), anyString());
+            assertThat(fixture.failureCode).isNull();
+        }
+    }
+
+    @Test
+    void coldWorkspaceSessionStillPreparesEvenIfWarmerReportsWarm() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+            when(fixture.warmer.isWarm("session")).thenReturn(true);
+            fixture.start();
+            fixture.awaitPreparation();
+            fixture.verifyNoLoadOrRetry();
+            fixture.warming.complete(null);
+            fixture.join();
+
+            verify(fixture.warmer).warm("session");
+            verify(fixture.harness).createOrLoad("tenant", "session", false);
+            assertThat(fixture.failureCode).isNull();
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"workspace_unavailable", "workspace_runtime_unavailable", "managed_session_open_failed"})
     void exhaustedPreparedLoadWindowPreservesTheLoadRefusalCode(String code) throws Exception {

@@ -14,6 +14,27 @@ import { ManagedExtensionProcessOwners } from './managed-extension-process.js';
 import { runManagedExtensionShell } from './managed-extension-shell.js';
 import { ManagedExtensionExecutionUnknownError } from './managed-extension-error.js';
 
+it('refuses invalid worker policy before starting an extension shell even if its child environment disables policy', async () => {
+  vi.stubEnv('QWEN_CODE_EXECUTION_POLICY_ENABLED', '1');
+  vi.stubEnv('QWEN_CODE_EXECUTION_POLICY_FILESYSTEM', 'invalid');
+  const owners = { start: vi.fn() } as unknown as ManagedExtensionProcessOwners;
+  try {
+    await expect(
+      runManagedExtensionShell(owners, {
+        sessionId: 'root',
+        configRevision: 1,
+        command: 'echo hello',
+        cwd: process.cwd(),
+        environment: { QWEN_CODE_EXECUTION_POLICY_ENABLED: '0' },
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow('QWEN_CODE_EXECUTION_POLICY_FILESYSTEM');
+    expect(owners.start).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it('does not wait for a close emitted before the owner start returns', async () => {
   const child = spawn(process.execPath, ['--eval', ''], {
     stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
