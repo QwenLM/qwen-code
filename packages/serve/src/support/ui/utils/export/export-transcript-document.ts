@@ -23,6 +23,7 @@ import {
   projectChatRecordsToDaemonTranscriptAsync,
 } from '@qwen-code/sdk/daemon/transcript';
 import type { ExportSessionData } from './types.js';
+import { minimizeSkillBlock, skillCallIds } from './skill-share.js';
 import exportTranscriptDocumentV1Schema from './export-transcript-document-v1.schema.json' with { type: 'json' };
 import { escapeJsonForHtmlScriptData } from './html-script-data.js';
 import {
@@ -557,16 +558,13 @@ function* sanitizeBlockSteps(
   schemaVersion: 1 | 2,
   blocks: ExportTranscriptBlockV2[],
 ): Generator<ExportStep> {
+  const skills = skillCallIds(visibleBlocks);
   for (const block of visibleBlocks) {
     yield () => {
       const checkpoint = budget.checkpoint();
-      const safe = sanitizeBlock(
-        block,
-        budget,
-        ids,
-        diagnostics,
-        schemaVersion,
-      );
+      const view = minimizeSkillBlock(block, skills);
+      if (view !== block) budget.markContentLoss();
+      const safe = sanitizeBlock(view, budget, ids, diagnostics, schemaVersion);
       if (budget.cumulativeTextBudgetExceeded) {
         budget.restore(checkpoint);
         return;
