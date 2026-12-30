@@ -7963,7 +7963,9 @@ export function createSessionControlPlane(
       sideRequestCount: 0,
       checkoutSideRequestCount: 0,
       branchSourceCapacityHoldCount: 0,
-      ...(opts.promptLedger ? { promptLedger: opts.promptLedger } : {}),
+      ...(hostFs && opts.promptLedger
+        ? { promptLedger: opts.promptLedger }
+        : {}),
       pendingPromptList: [],
       terminalTurnStatuses: new Map(),
       enrichedTerminalPromptIds: new Set(),

@@ -454,6 +454,74 @@ describe('live session timeline authority', () => {
     expect(
       resolvePlainSessionStartCommit(repo, null, false, false),
     ).toBeUndefined();
+
+    const privateHandle = makeChannel();
+    const privateBridge = makeBridge({
+      boundWorkspace: repo,
+      privateTranscript: true,
+      channelFactory: async () => privateHandle.channel,
+    });
+    try {
+      const session = await privateBridge.spawnOrAttach({
+        workspaceCwd: repo,
+      });
+      expect(
+        privateBridge.getSessionSummary(session.sessionId).baseCommit,
+      ).toBeUndefined();
+    } finally {
+      await privateBridge.shutdown();
+    }
+
+    const explicitHandle = makeChannel();
+    const explicitBridge = makeBridge({
+      boundWorkspace: repo,
+      privateTranscript: true,
+      channelFactory: async () => explicitHandle.channel,
+    });
+    try {
+      const session = await explicitBridge.spawnOrAttach({
+        workspaceCwd: repo,
+        baseCommit: 'explicit-base',
+      });
+      expect(
+        explicitBridge.getSessionSummary(session.sessionId).baseCommit,
+      ).toBe('explicit-base');
+    } finally {
+      await explicitBridge.shutdown();
+    }
+  });
+
+  it('keeps private prompt-ledger host reads and writes disabled', async () => {
+    const handle = makeChannel();
+    const transcriptTailUuid = vi.fn(() => 'host-tail');
+    const appendSync = vi.fn();
+    const appendEntrySync = vi.fn();
+    const bridge = makeBridge({
+      boundWorkspace: workspaceCwd,
+      privateTranscript: true,
+      channelFactory: async () => handle.channel,
+      promptLedger: { transcriptTailUuid, appendSync, appendEntrySync },
+    });
+    try {
+      const session = await bridge.spawnOrAttach({
+        workspaceCwd,
+      });
+      const result = await bridge.sendPrompt(
+        session.sessionId,
+        {
+          sessionId: session.sessionId,
+          prompt: [{ type: 'text', text: 'private ledger probe' }],
+        },
+        undefined,
+        { promptId: 'private-ledger-prompt' },
+      );
+      expect(result.stopReason).toBe('end_turn');
+      expect(transcriptTailUuid).not.toHaveBeenCalled();
+      expect(appendSync).not.toHaveBeenCalled();
+      expect(appendEntrySync).not.toHaveBeenCalled();
+    } finally {
+      await bridge.shutdown();
+    }
   });
 
   it('keeps private rewind prompt-time clears in memory without a host write', async () => {
