@@ -104,6 +104,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsHostInstructions() {
+        return call(delegate::supportsHostInstructions);
+    }
+
+    @Override
     public boolean supportsReasoningEffort() {
         return call(delegate::supportsReasoningEffort);
     }

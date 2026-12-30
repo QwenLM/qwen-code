@@ -1535,6 +1535,9 @@ export async function runNonInteractive(
         options.userMessage,
       );
       const userMessageContent = options.userMessage?.message.content;
+      let skillActivation:
+        | import('@qwen-code/qwen-code-core/services/user-input-record-payloads.js').SkillActivation
+        | undefined;
       let submittedPrompt =
         typeof userMessageContent === 'string'
           ? userMessageContent
@@ -1653,6 +1656,7 @@ export async function runNonInteractive(
             case 'submit_prompt':
               // A slash command can replace the prompt entirely; fall back to @-command processing otherwise.
               initialPartList = slashCommandResult.content;
+              skillActivation = slashCommandResult.skillActivation;
               // Stacked-skill overflow is a warning: the prompt still runs, so
               // the run keeps its exit code and stderr carries the notice.
               if (slashCommandResult.stackedSkillOverflow) {
@@ -2964,6 +2968,14 @@ export async function runNonInteractive(
             sendType === SendMessageType.UserQuery &&
             !options.continueInterrupted &&
             submittedPrompt.trim().length > 0 && { submittedPrompt }),
+          ...(isFirstTurn &&
+            sendType === SendMessageType.UserQuery &&
+            skillActivation && {
+              skillInvocation: {
+                displayText: submittedPrompt,
+                skillActivation,
+              },
+            }),
           ...(isFirstTurn && promptAdmission && { promptAdmission }),
           ...(isFirstTurn &&
             options.notificationDisplayText && {

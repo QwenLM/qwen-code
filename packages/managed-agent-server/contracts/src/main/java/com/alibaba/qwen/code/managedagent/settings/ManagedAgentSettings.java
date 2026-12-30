@@ -84,6 +84,8 @@ public interface ManagedAgentSettings {
     public default List<String> getModelConfigBaseUrls() { return List.of(); }
     /** The environment variable names a host may set for Shell children; empty turns the feature off. */
     public default List<String> getShellEnvironmentKeys() { return List.of(); }
+    /** Whether a host may set additional instructions for a Session or one Turn. */
+    public default boolean isHostInstructionsEnabled() { return false; }
     public default boolean isMemoryEnabled() { return false; }
     public default boolean isSideQueriesEnabled() { return false; }
     public interface ModelOption {
