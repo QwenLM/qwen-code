@@ -4857,6 +4857,10 @@ button.livePendingSession:hover {
   );
 }
 
+.railSettingsButton {
+  position: relative;
+}
+
 .dockStatusDot {
   flex: 0 0 auto;
   width: 7px;

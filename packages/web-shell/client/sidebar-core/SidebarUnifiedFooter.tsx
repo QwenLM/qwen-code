@@ -84,14 +84,15 @@ export function SidebarUnifiedFooter({
   if (!waterline && !above && !hasRow) return null;
 
   const useEllipsis = !expanded && !mobileOpen && railFooterSlot == null;
-  const showDisconnect = useEllipsis && disconnected;
+  const showDisconnect =
+    !expanded && disconnected && (useEllipsis || !moreVisible);
   const label = expanded ? (
     (primary ?? (
       <>
         {showStatusRing && (
           <span
             className={styles.dockStatusDot}
-            data-level={statusLevel}
+            data-level={!moreVisible && disconnected ? 'critical' : statusLevel}
             aria-hidden="true"
           />
         )}
@@ -110,7 +111,8 @@ export function SidebarUnifiedFooter({
           <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
         ))
       )}
-      {(useEllipsis ? disconnected : showStatusRing) && (
+      {((useEllipsis ? disconnected : showStatusRing) ||
+        (!expanded && showDisconnect && !settings)) && (
         <span
           className={styles.railStatusRing}
           data-web-shell-status-ring

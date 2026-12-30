@@ -363,19 +363,6 @@ export function SidebarRail({
   const primaryRef = useRef<HTMLDivElement>(null);
   const hasRailControls =
     Boolean(collapsedHeadroom) || (!expandedFooter && settingsVisible);
-  const settings = settingsVisible && (
-    <button
-      type="button"
-      className={styles.collapseButton}
-      data-web-shell-settings-shortcut
-      title={expandedFooter ? t('sidebar.settings') : undefined}
-      aria-label={t('sidebar.settings')}
-      aria-current={settingsActive ? 'page' : undefined}
-      onClick={onSettingsClick}
-    >
-      <SettingsIcon size={17} strokeWidth={1.8} aria-hidden="true" />
-    </button>
-  );
   const hasHealthStrips = railStripCount > 0 && Boolean(healthStrips);
   const [railNavVisibleCount, setRailNavVisibleCount] = useState(
     entries.length,
@@ -450,8 +437,72 @@ export function SidebarRail({
   );
   const finalMoreVisible =
     hasBaseMoreContent || overflowRailNavEntries.length > 0;
+  const showGearDisconnect =
+    disconnected &&
+    !finalMoreVisible &&
+    settingsVisible &&
+    !railFooterSlot &&
+    !expandedFooter;
+  const settings = settingsVisible && (
+    <button
+      type="button"
+      className={`${styles.collapseButton} ${styles.railSettingsButton}`}
+      data-web-shell-settings-shortcut
+      title={expandedFooter ? t('sidebar.settings') : undefined}
+      aria-label={t('sidebar.settings')}
+      aria-description={
+        showGearDisconnect ? t('status.disconnected') : undefined
+      }
+      aria-current={settingsActive ? 'page' : undefined}
+      onClick={onSettingsClick}
+    >
+      <SettingsIcon size={17} strokeWidth={1.8} aria-hidden="true" />
+      {showGearDisconnect && (
+        <span
+          className={styles.railStatusRing}
+          data-web-shell-status-ring
+          data-level="critical"
+          aria-hidden="true"
+        />
+      )}
+    </button>
+  );
+  const focusInMoreRef = useRef(false);
   useEffect(() => {
-    if (!finalMoreVisible) onMoreOpenChange(false);
+    const handleFocusIn = (event: FocusEvent) => {
+      const target = event.target;
+      focusInMoreRef.current =
+        target instanceof Element &&
+        Boolean(
+          target.closest(
+            '[data-web-shell-rail-more-trigger], [data-web-shell-sidebar-more]',
+          ),
+        );
+    };
+    document.addEventListener('focusin', handleFocusIn);
+    return () => document.removeEventListener('focusin', handleFocusIn);
+  }, []);
+  useEffect(() => {
+    if (!finalMoreVisible) {
+      onMoreOpenChange(false);
+      if (focusInMoreRef.current) {
+        focusInMoreRef.current = false;
+        const railRoot =
+          primaryRef.current?.closest('[data-web-shell-navigation-rail]')
+            ?.parentElement ?? primaryRef.current?.parentElement;
+        const fallback =
+          railRoot?.querySelector<HTMLElement>(
+            '[data-web-shell-settings-shortcut]',
+          ) ??
+          primaryRef.current?.querySelector<HTMLElement>(
+            '[data-web-shell-home-trigger]',
+          ) ??
+          railRoot?.querySelector<HTMLElement>(
+            '[data-web-shell-rail-overflow-pill]',
+          );
+        fallback?.focus({ preventScroll: true });
+      }
+    }
   }, [finalMoreVisible, onMoreOpenChange]);
 
   return (

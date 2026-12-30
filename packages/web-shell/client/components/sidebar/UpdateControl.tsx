@@ -214,6 +214,13 @@ export function UpdateControl({
             callbacks.current.onDaemonVersionChanged?.(next.currentVersion);
           }
           setStatus(next);
+          if (
+            next.state !== 'restarting' &&
+            next.state !== 'installing' &&
+            next.state !== 'error'
+          ) {
+            setGaveUp(false);
+          }
           if (next.state === 'installing' || restarting !== null) delay = 2000;
         } catch (error) {
           failure = error;
@@ -292,7 +299,9 @@ export function UpdateControl({
     } catch (error) {
       if (generation !== clientGeneration.current) return;
       restartRequested.current = false;
+      restartAcknowledged.current = false;
       setRestarting(null);
+      setGaveUp(true);
       onError(error, t('update.failed'));
     }
   };
@@ -312,6 +321,12 @@ export function UpdateControl({
   useEffect(() => {
     onVisibilityChangeRef.current?.(visible);
   }, [visible]);
+  useEffect(
+    () => () => {
+      onVisibilityChangeRef.current?.(false);
+    },
+    [],
+  );
   if (!visible) return null;
   const label = t(restarting !== null ? 'update.restarting' : 'update.button');
   const Icon = restarting !== null ? LoaderCircleIcon : ArrowUpCircleIcon;

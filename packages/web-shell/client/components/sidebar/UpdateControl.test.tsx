@@ -506,6 +506,42 @@ describe('UpdateControl', () => {
     ).toBe(false);
   });
 
+  it('keeps a retryable entry when retrying after giving up fails', async () => {
+    client.daemonUpdateStatus.mockResolvedValue(ready);
+    const container = render();
+    await flushReact();
+    client.daemonUpdateStatus.mockResolvedValue(restarting);
+    await act(async () =>
+      getByRole(container, 'button', { name: 'Update' }).click(),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(20 * 60_000));
+    expect(
+      getByRole(container, 'button', { name: 'Update' }).hasAttribute(
+        'disabled',
+      ),
+    ).toBe(false);
+    client.restartDaemonForUpdate.mockRejectedValueOnce(new Error('offline'));
+    await act(async () =>
+      getByRole(container, 'button', { name: 'Update' }).click(),
+    );
+    expect(onError).toHaveBeenCalled();
+    expect(
+      getByRole(container, 'button', { name: 'Update' }).hasAttribute(
+        'disabled',
+      ),
+    ).toBe(false);
+  });
+
+  it('clears its visibility signal when unmounted', async () => {
+    const onVisibilityChange = vi.fn();
+    client.daemonUpdateStatus.mockResolvedValue(ready);
+    render(false, 'en', onVisibilityChange);
+    await flushReact();
+    expect(onVisibilityChange).toHaveBeenLastCalledWith(true);
+    cleanupReact();
+    expect(onVisibilityChange).toHaveBeenLastCalledWith(false);
+  });
+
   it('keeps a retryable entry when the daemon itself reports an error', async () => {
     client.daemonUpdateStatus.mockResolvedValue(ready);
     const container = render();

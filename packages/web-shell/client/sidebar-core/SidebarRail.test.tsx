@@ -161,6 +161,21 @@ describe('SidebarRail', () => {
     },
   );
 
+  it('shows disconnected status on the Settings gear when More is hidden', () => {
+    mount({
+      settingsVisible: true,
+      hasBaseMoreContent: false,
+      disconnected: true,
+    });
+    const gear = host!.querySelector('[data-web-shell-settings-shortcut]')!;
+    expect(gear.getAttribute('aria-description')).toBe('Disconnected');
+    const ring = gear.querySelector('[data-web-shell-status-ring]')!;
+    expect(ring.getAttribute('data-level')).toBe('critical');
+    expect(
+      host!.querySelector('[data-web-shell-rail-more-trigger]'),
+    ).toBeNull();
+  });
+
   it.each([true, false])(
     'does not create a More trigger for Settings alone (expanded: %s)',
     (expanded) => {

@@ -133,13 +133,19 @@ describe('WebShellSidebar update-only More content', () => {
     ).toBeNull();
 
     act(() => updateControl.onVisibilityChange?.(true));
-    expect(
-      container.querySelector('[data-web-shell-rail-more-trigger]'),
-    ).not.toBeNull();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    expect(trigger).not.toBeNull();
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
 
     act(() => updateControl.onVisibilityChange?.(false));
     expect(
       container.querySelector('[data-web-shell-rail-more-trigger]'),
     ).toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-web-shell-settings-shortcut]'),
+    );
   });
 });

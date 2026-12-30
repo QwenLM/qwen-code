@@ -127,6 +127,20 @@ describe('SidebarUnifiedFooter', () => {
     expect(slot.closest(`.${styles.railBrandButton}`)).not.toBeNull();
   });
 
+  it('shows a critical ring on a static collapsed footer while disconnected', () => {
+    mount({
+      moreVisible: false,
+      disconnected: true,
+      statusLevel: 'normal',
+      railFooterSlot: <span data-testid="rail-footer-slot">AC</span>,
+    });
+    const ring = host!.querySelector('[data-web-shell-status-ring]')!;
+    expect(ring.getAttribute('data-level')).toBe('critical');
+    expect(
+      host!.querySelector('[data-web-shell-rail-more-trigger]'),
+    ).toBeNull();
+  });
+
   it('keeps the status indicator and More hint with a custom collapsed mark', () => {
     const trigger = mount({
       railFooterSlot: <span>AC</span>,
