@@ -967,6 +967,62 @@ describe('useHeaderParentSession memo stability, invalidation, and error handlin
 });
 
 describe('SessionTreeToggleButton collapsed status indicator', () => {
+  it('updates known progress without treating idle or missing goals as completion', () => {
+    const goal = {
+      status: 'complete',
+      objective: 'test',
+      updatedAt: '2026-01-01',
+    } as const;
+    function Progress({ patch }: { patch: Partial<DaemonSessionSummary> }) {
+      const sessions = [
+        makeSession('p'),
+        makeSession('done', { parentSessionId: 'p', goal }),
+        makeSession('other', { parentSessionId: 'p', ...patch }),
+      ];
+      const tree = useSessionTree('ws', sessions, false);
+      return (
+        <SessionTreeToggleButton
+          tree={tree.renderOptions(tree.buildRows(sessions)[0])}
+          className="toggle"
+          dotClassName="dot"
+        />
+      );
+    }
+    const toggle = mount(
+      <Progress patch={{ activeWorkState: 'idle' }} />,
+    ).querySelector('button')!;
+    const update = (patch: Partial<DaemonSessionSummary>) =>
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <Progress patch={patch} />
+          </I18nProvider>,
+        );
+      });
+    expect(toggle.textContent).toBe('2');
+    update({
+      hasActivePrompt: true,
+      pendingInteractions: [
+        { kind: 'approval', requestId: 'req', toolName: 'run_shell_command' },
+      ],
+    });
+    expect(toggle.dataset.childStatus).toBe('approval');
+    update({ hasActivePrompt: true, pendingInteractionCount: 2 });
+    expect(toggle.dataset.childStatus).toBe('input');
+    expect(toggle.textContent).toBe('1·2');
+    update({ hasActivePrompt: true, goal });
+    expect(toggle.dataset.childStatus).toBe('running');
+    expect(toggle.textContent).toBe('1·2');
+    update({ goal: { ...goal, status: 'paused' } });
+    expect(toggle.textContent).toBe('1/2');
+    expect(toggle.getAttribute('aria-label')).toBe(
+      '2 sub-sessions · Goals · Complete: 1',
+    );
+    act(() => toggle.click());
+    expect(toggle.textContent).toBe('2');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  });
+
   it('renders the dual-track running ring svg for collapsed running children and a plain dot for other statuses', () => {
     mount(
       <>

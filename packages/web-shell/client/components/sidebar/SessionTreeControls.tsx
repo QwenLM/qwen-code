@@ -19,7 +19,13 @@ import {
   type DaemonSessionSummary,
   type DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
-import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ShieldQuestionIcon,
+  MessageCircleQuestionIcon,
+  TargetIcon,
+} from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement } from '../../utils/dom';
 import { findScrollContainer } from './use-sidebar-order-freeze';
@@ -155,9 +161,12 @@ export function SessionTreeToggleButton({
     collapsedStatus && tree.childCount > 1 ? tree.childStatusCount : undefined;
   const statusText = sessionTreeChildStatusLabel(collapsedStatus, t);
   const countLabel = t('sidebar.subSessions', { count: tree.childCount });
+  const completed = tree.completedChildGoals;
   const accessibleLabel = statusText
     ? `${countLabel} · ${statusText}${statusCount ? `: ${statusCount}` : ''}`
-    : countLabel;
+    : completed !== undefined
+      ? `${countLabel} · ${t('sidebar.goals')} · ${t('goal.status.complete')}: ${completed}`
+      : countLabel;
   return (
     <button
       type="button"
@@ -181,13 +190,20 @@ export function SessionTreeToggleButton({
         }
       }}
     >
-      {collapsedStatus ? (
+      {collapsedStatus === 'approval' ? (
+        <ShieldQuestionIcon size={12} aria-hidden="true" />
+      ) : collapsedStatus === 'input' ? (
+        <MessageCircleQuestionIcon size={12} aria-hidden="true" />
+      ) : collapsedStatus ? (
         <span className={dotClassName} aria-hidden="true">
           {collapsedStatus === 'running' ? <RunningRingIcon /> : null}
         </span>
+      ) : completed !== undefined ? (
+        <TargetIcon size={12} aria-hidden="true" />
       ) : null}
-      <span aria-hidden="true">
-        {statusCount ? `${statusCount}/` : ''}
+      <span aria-hidden="true" dir="ltr">
+        {statusCount ? `${statusCount}·` : ''}
+        {completed !== undefined ? `${completed}/` : ''}
         {tree.childCount}
       </span>
       <span className={styles.sessionTreeChevron} aria-hidden="true">
