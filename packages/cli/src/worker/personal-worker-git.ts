@@ -144,7 +144,7 @@ async function checkedPersonalGitDir(
       ),
     )
     .trimEnd();
-  if (resolved !== dir) throw new Error();
+  if ((await realpath(resolved)) !== dir) throw new Error();
   return {
     dir,
     gitSig: `${dirInfo.dev}:${dirInfo.ino}:${dirInfo.birthtimeNs}`,
@@ -155,8 +155,6 @@ export async function workspaceIdentity(root: string) {
   const info = await lstat(root, { bigint: true });
   if (!info.isDirectory() || (await realpath(root)) !== root) throw new Error();
   return {
-    device: String(info.dev),
-    inode: String(info.ino),
     markerId: createHash('sha256')
       .update(
         JSON.stringify([root, `${info.dev}:${info.ino}:${info.birthtimeNs}`]),
