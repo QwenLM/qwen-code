@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Page, TestInfo } from '@playwright/test';
+import type { Locator, Page, TestInfo } from '@playwright/test';
 import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -182,6 +182,20 @@ async function openModelSettings(page: Page) {
   ).toBeVisible();
 }
 
+async function dirtySettings(page: Page) {
+  await page
+    .getByRole('tab', { name: 'Project access and instructions' })
+    .click();
+  await page
+    .getByRole('textbox', { name: 'Instructions', exact: true })
+    .fill('edited');
+}
+
+async function chooseModel(page: Page, label: string, option: string) {
+  await page.getByRole('button', { name: label, exact: true }).click();
+  await page.getByRole('option').filter({ hasText: option }).click();
+}
+
 test('Model settings keeps Add knowledge under the pointer through mouseup @smoke', async ({
   page,
 }, testInfo) => {
@@ -189,6 +203,7 @@ test('Model settings keeps Add knowledge under the pointer through mouseup @smok
   await openModelSettings(page);
   await expect(page.getByTestId('inbox-scheduler-tab-learning')).toBeVisible();
   const panel = page.getByTestId('inbox-scheduler-settings-panel');
+  await page.getByRole('tab', { name: 'Knowledge', exact: true }).click();
   const add = panel.getByRole('button', { name: 'Add knowledge' });
   const bar = panel.locator('[data-inbox-settings-actions]');
   const barTop = await bar.evaluate((el) => el.getBoundingClientRect().top);
@@ -218,84 +233,106 @@ for (const viewport of [
     const actions = scroll.locator('[data-inbox-settings-actions]');
     await expect(actions).toBeVisible();
 
-    await page.getByLabel('Mode', { exact: true }).focus();
     const advance = browserName === 'webkit' ? 'Alt+Tab' : 'Tab';
-    const focusedButtons: string[] = [];
-    let reachedActions = false;
-    for (let step = 0; step < 100; step += 1) {
-      await page.keyboard.press(advance);
-      const focus = await page.evaluate(() => {
-        const active = document.activeElement as HTMLElement | null;
-        if (!active) return null;
-        const actionsElement = document.querySelector(
-          '[data-inbox-settings-actions]',
-        );
-        const panel = document.querySelector(
-          '[data-testid="inbox-scheduler-settings-panel"]',
-        );
-        if (!actionsElement || !panel) return null;
-        const rect = active.getBoundingClientRect();
-        const actionsRect = actionsElement.getBoundingClientRect();
-        const hit = document.elementFromPoint(
-          rect.left + rect.width / 2,
-          rect.top + rect.height / 2,
-        );
-        return {
-          label:
-            active === document.body
-              ? 'BODY'
-              : active.getAttribute('aria-label') ||
-                active.textContent?.trim() ||
-                active.tagName,
-          tag: active.tagName,
-          inActions: actionsElement.contains(active),
-          inPanel: panel.contains(active),
-          rect: {
-            top: rect.top,
-            bottom: rect.bottom,
-            left: rect.left,
-            right: rect.right,
-          },
-          actionsRect: {
-            top: actionsRect.top,
-            bottom: actionsRect.bottom,
-            left: actionsRect.left,
-            right: actionsRect.right,
-          },
-          intersectsActions: !(
-            rect.right <= actionsRect.left ||
-            rect.left >= actionsRect.right ||
-            rect.bottom <= actionsRect.top ||
-            rect.top >= actionsRect.bottom
-          ),
-          hitSelf: hit === active || active.contains(hit),
-          visible:
-            rect.width > 0 &&
-            rect.height > 0 &&
-            rect.top >= -1 &&
-            rect.bottom <= window.innerHeight + 1,
-        };
-      });
-      expect(focus).not.toBeNull();
-      if (!focus) break;
-      if (focus.inActions) {
-        expect(focus.hitSelf).toBe(true);
-        expect(focus.visible).toBe(true);
-        reachedActions = true;
-        break;
+    await chooseModel(page, 'Decision model', 'Model 2');
+    async function checkTab(
+      tab: string,
+      start: Locator,
+      expectedButtons: string[],
+      expectScroll = false,
+    ) {
+      await page.getByRole('tab', { name: tab, exact: true }).click();
+      await start.focus();
+      const initial = await start.evaluate((element) => ({
+        tag: element.tagName,
+        label:
+          element.getAttribute('aria-label') ||
+          element.textContent?.trim() ||
+          element.tagName,
+      }));
+      const focusedButtons: string[] = [];
+      if (initial.tag === 'BUTTON') focusedButtons.push(initial.label);
+      let reachedActions = false;
+      for (let step = 0; step < 100; step += 1) {
+        await page.keyboard.press(advance);
+        const focus = await page.evaluate(() => {
+          const active = document.activeElement as HTMLElement | null;
+          if (!active) return null;
+          const actionsElement = document.querySelector(
+            '[data-inbox-settings-actions]',
+          );
+          const panel = document.querySelector(
+            '[data-testid="inbox-scheduler-settings-panel"]',
+          );
+          if (!actionsElement || !panel) return null;
+          const rect = active.getBoundingClientRect();
+          const actionsRect = actionsElement.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            rect.left + rect.width / 2,
+            rect.top + rect.height / 2,
+          );
+          return {
+            label:
+              active === document.body
+                ? 'BODY'
+                : active.getAttribute('aria-label') ||
+                  active.textContent?.trim() ||
+                  active.tagName,
+            tag: active.tagName,
+            inActions: actionsElement.contains(active),
+            inPanel: panel.contains(active),
+            intersectsActions: !(
+              rect.right <= actionsRect.left ||
+              rect.left >= actionsRect.right ||
+              rect.bottom <= actionsRect.top ||
+              rect.top >= actionsRect.bottom
+            ),
+            hitSelf: hit === active || active.contains(hit),
+            visible:
+              rect.width > 0 &&
+              rect.height > 0 &&
+              rect.top >= -1 &&
+              rect.bottom <= window.innerHeight + 1,
+          };
+        });
+        expect(focus).not.toBeNull();
+        if (!focus) break;
+        if (focus.inActions) {
+          expect(focus.hitSelf).toBe(true);
+          expect(focus.visible).toBe(true);
+          reachedActions = true;
+          break;
+        }
+        if (!focus.inPanel) break;
+        expect(focus.intersectsActions, JSON.stringify(focus)).toBe(false);
+        expect(focus.hitSelf, JSON.stringify(focus)).toBe(true);
+        expect(focus.visible, JSON.stringify(focus)).toBe(true);
+        if (focus.tag === 'BUTTON') focusedButtons.push(focus.label);
       }
-      if (!focus.inPanel) break;
-      expect(focus.intersectsActions, JSON.stringify(focus)).toBe(false);
-      expect(focus.hitSelf, JSON.stringify(focus)).toBe(true);
-      expect(focus.visible, JSON.stringify(focus)).toBe(true);
-      if (focus.tag === 'BUTTON') focusedButtons.push(focus.label);
+      expect(reachedActions).toBe(true);
+      for (const button of expectedButtons) {
+        expect(focusedButtons).toContain(button);
+      }
+      if (expectScroll) {
+        expect(
+          await scroll.evaluate((element) => element.scrollTop),
+        ).toBeGreaterThan(0);
+      }
     }
-    expect(reachedActions).toBe(true);
-    expect(focusedButtons).toContain('Add knowledge');
-    expect(focusedButtons).toContain('Add policy');
-    expect(
-      await scroll.evaluate((element) => element.scrollTop),
-    ).toBeGreaterThan(0);
+    await checkTab('Models', page.getByLabel('Mode', { exact: true }), []);
+    await checkTab(
+      'Knowledge',
+      page.getByRole('button', { name: 'Add knowledge' }),
+      ['Add knowledge'],
+    );
+    await page.getByRole('tab', { name: 'Policies', exact: true }).click();
+    await page.getByRole('button', { name: 'Add policy' }).click();
+    await checkTab(
+      'Policies',
+      page.getByRole('button', { name: 'Add policy' }),
+      ['Add policy'],
+      true,
+    );
   });
 }
 
@@ -308,6 +345,7 @@ for (const viewport of [
   }, testInfo) => {
     await setupInbox(page, testInfo, viewport);
     await openModelSettings(page);
+    await dirtySettings(page);
     const save = page.getByRole('button', {
       name: 'Save settings',
       exact: true,
@@ -360,6 +398,7 @@ test('Model settings does not move a label control when clicking its text @smoke
   await openModelSettings(page);
   const panel = page.getByTestId('inbox-scheduler-settings-panel');
   const bar = panel.locator('[data-inbox-settings-actions]');
+  await page.getByRole('tab', { name: 'Policies', exact: true }).click();
   await panel.getByRole('button', { name: 'Add policy' }).click();
   const policy = panel
     .locator('fieldset')
@@ -401,6 +440,7 @@ test('Model settings keeps focus and Escape inside the agent while a save is pen
     holdSave,
   });
   await openModelSettings(page);
+  await dirtySettings(page);
   const save = page.getByRole('button', {
     name: 'Save settings',
     exact: true,
@@ -422,6 +462,7 @@ test('Model settings keeps focus and Escape inside the agent while a save is pen
       undefined,
       { timeout: 500 },
     );
+    page.once('dialog', (dialog) => dialog.accept());
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('event-inbox-agent')).toHaveCount(0);
     await expect(page).toHaveURL(/\/event-inbox$/);
@@ -440,6 +481,7 @@ test('Model settings keeps its save confirmation when refresh fails and clears i
     failCasesAfterSave: true,
   });
   await openModelSettings(page);
+  await chooseModel(page, 'Decision model', 'Model 2');
   const scroll = page.getByTestId('inbox-scheduler-settings-panel');
   const refresh = page.waitForResponse(
     (response) =>
@@ -452,7 +494,7 @@ test('Model settings keeps its save confirmation when refresh fails and clears i
   });
   await save.click();
   await refresh;
-  await expect(save).toBeEnabled();
+  await expect(save).toBeDisabled();
   await expect(page.getByText('Settings saved', { exact: true })).toBeVisible();
   await expect(scroll).toBeFocused();
   expect(await scroll.evaluate((element) => element.scrollTop)).toBe(0);
@@ -465,9 +507,7 @@ test('Model settings keeps its save confirmation when refresh fails and clears i
   });
   const scrollTop = await scroll.evaluate((element) => element.scrollTop);
   expect(scrollTop).toBeGreaterThan(0);
-  await page
-    .getByLabel('Decision model', { exact: true })
-    .selectOption('model2');
+  await chooseModel(page, 'Decision model', 'Model 1');
   await expect(page.getByText('Settings saved', { exact: true })).toHaveCount(
     0,
   );
@@ -495,9 +535,7 @@ test('Model settings shows one decision list retry across an off to assist save 
     page.getByTestId('inbox-scheduler-settings-panel'),
   ).toBeVisible();
   await page.getByLabel('Mode', { exact: true }).selectOption('assist');
-  await page
-    .getByLabel('Decision model', { exact: true })
-    .selectOption('model1');
+  await chooseModel(page, 'Decision model', 'Model 1');
   const patched = page.waitForResponse(
     (response) =>
       response.url().endsWith('/daemon/inbox/agent/settings') &&
