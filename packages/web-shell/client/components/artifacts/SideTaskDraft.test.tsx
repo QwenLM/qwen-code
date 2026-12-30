@@ -9,6 +9,7 @@
 import { StrictMode, type ComponentProps } from 'react';
 import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { getComposerDraftStorageKey } from '../../hooks/composer-draft-storage';
 import type { ChatEditor } from '../ChatEditor';
 import { SideTaskDraft } from './SideTaskDraft';
 import {
@@ -25,13 +26,13 @@ vi.mock('../../customization', () => ({
   useWebShellCustomization: () => ({}),
   resolveWebShellBackendCapabilities: () => ({ approval: true, plan: true }),
 }));
-vi.mock('../../hooks/useComposerCore', () => ({
-  clearComposerDraftIfMatches: vi.fn(),
-}));
 vi.mock('../../hooks/useApprovalModes', () => ({
   useApprovalModes: () => ['default', 'auto'],
 }));
-vi.mock('../../i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock('../../i18n', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../i18n')>()),
+  useI18n: () => ({ t: (key: string) => key }),
+}));
 vi.mock('../composer/daemon-composer-integrations', () => ({
   DAEMON_COMPOSER_INTEGRATIONS: {},
 }));
@@ -62,12 +63,27 @@ function mount(draft: SideTaskDraftState, createSession = vi.fn()) {
 
 it('does not allocate on mount, empty submit, refused setup or close', () => {
   const { props, unmount } = mount({});
-  expect(editor.composerScopeKey).toBe('local');
+  expect(editor.draftScopeKey).toBe('local');
+  expect(editor.composerScopeKey).toBeUndefined();
   expect(editor.onSubmit('  ')).toBe(false);
   expect(editor.onSubmit('/auth')).toBe(false);
   expect(props.onImageIngestionNotice).toHaveBeenCalledOnce();
   unmount();
   expect(props.createSession).not.toHaveBeenCalled();
+});
+
+it('discard clears only the closed tab’s stored draft after unmount', () => {
+  const draft: SideTaskDraftState = {};
+  const { unmount } = mount(draft);
+  const key = getComposerDraftStorageKey(undefined, 'local')!;
+  const other = getComposerDraftStorageKey(undefined, 'sibling')!;
+  localStorage.setItem(key, 'unsent');
+  localStorage.setItem(other, 'keep');
+  unmount();
+  draft.discard?.();
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(localStorage.getItem(other)).toBe('keep');
+  localStorage.removeItem(other);
 });
 
 it('retains attachments on create failure and claims a single retry even after switching parents', async () => {
@@ -94,6 +110,20 @@ it('retains attachments on create failure and claims a single retry even after s
   act(() => {
     submit();
     submit();
+  });
+  expect(editor.modelControlsDisabled).toBe(true);
+  expect(editor.workflowModePending).toBe(true);
+  expect(editor.modeControlsDisabled).toBe(true);
+  act(() => {
+    editor.onSelectModel?.('late');
+    editor.onSelectReasoningEffort?.('high');
+    editor.onWorkflowModeChange?.(true);
+    editor.onTogglePlan?.();
+  });
+  expect(draft.choices).toEqual({
+    model: 'model',
+    mode: 'auto',
+    effort: undefined,
   });
   unmount();
   deferred.resolve({ sessionId: 'child' });
@@ -122,13 +152,18 @@ function handoff() {
   };
   const editor = {
     getText: () => 'question',
+    editShellCommand: vi.fn(),
     clearText: vi.fn(),
     setText: vi.fn(),
     restoreImages: vi.fn(),
     restoreFiles: vi.fn(),
     restoreInputAnnotations: vi.fn(),
   };
-  const actions = { setModel: vi.fn().mockResolvedValue(undefined) };
+  const actions = {
+    setModel: vi.fn().mockResolvedValue(undefined),
+    setReasoningEffort: vi.fn(),
+    setWorkflowMode: vi.fn(),
+  };
   const options = {
     draft,
     sessionId: 'child',
@@ -174,6 +209,84 @@ it('applies child settings once and never replays the handoff on remount', async
   view.unmount();
   run();
   expect(options.submit).toHaveBeenCalledOnce();
+});
+
+it('applies effort, workflow and plan in order before submitting once', async () => {
+  const { options, run } = handoff();
+  const { setModel, setReasoningEffort, setWorkflowMode } = options.actions;
+  Object.assign(options.draft.pending!.choices, {
+    effort: 'high',
+    workflow: false,
+    plan: true,
+  });
+  await act(async () => {
+    run();
+  });
+  expect(setReasoningEffort).toHaveBeenCalledExactlyOnceWith('high', {
+    persistModelPreference: false,
+  });
+  expect(setWorkflowMode).toHaveBeenCalledExactlyOnceWith(false);
+  expect(options.setMode).toHaveBeenCalledExactlyOnceWith('auto', true);
+  expect(setModel).toHaveBeenCalledBefore(setReasoningEffort);
+  expect(setReasoningEffort).toHaveBeenCalledBefore(setWorkflowMode);
+  expect(setWorkflowMode).toHaveBeenCalledBefore(options.setMode);
+  expect(options.setMode).toHaveBeenCalledBefore(options.submit);
+  expect(options.submit).toHaveBeenCalledOnce();
+});
+
+it('restores an explicitly edited multiline command as shell input without dispatch', () => {
+  const { options, run, editor } = handoff();
+  options.draft.pending = {
+    sessionId: 'child',
+    text: '!echo one\necho two',
+    metadata: { shellMode: true },
+    choices: {},
+    images: undefined,
+    files: undefined,
+    editOnly: true,
+  };
+  run();
+  expect(editor.editShellCommand).toHaveBeenCalledExactlyOnceWith(
+    'echo one\necho two',
+  );
+  expect(editor.setText).not.toHaveBeenCalled();
+  expect(options.submit).not.toHaveBeenCalled();
+});
+
+it('uses the child execution mode for a plan-only selection', async () => {
+  const { options, run } = handoff();
+  options.draft.pending!.choices = { plan: true };
+  options.executionMode = 'auto';
+  await act(async () => {
+    run();
+  });
+  expect(options.setMode).toHaveBeenCalledExactlyOnceWith('auto', true);
+  expect(options.submit).toHaveBeenCalledOnce();
+});
+
+it('rechecks blocked after an async choice without clearing or replaying the child editor', async () => {
+  const { options, run, editor } = handoff();
+  const setting = Promise.withResolvers<void>();
+  options.actions.setModel.mockReturnValue(setting.promise);
+  options.blocked = true;
+  const view = run();
+  expect(options.draft.pending).toBeDefined();
+  expect(options.actions.setModel).not.toHaveBeenCalled();
+  options.blocked = false;
+  view.rerender();
+  expect(options.draft.preparing).toBe(true);
+  options.blocked = true;
+  view.rerender();
+  await act(async () => {
+    setting.resolve();
+  });
+  options.blocked = false;
+  view.rerender();
+  expect(options.draft.preparing).toBe(false);
+  expect(options.actions.setModel).toHaveBeenCalledOnce();
+  expect(options.setMode).not.toHaveBeenCalled();
+  expect(options.submit).not.toHaveBeenCalled();
+  expect(editor.clearText).not.toHaveBeenCalled();
 });
 
 it('leaves the payload in the original child editor when switching during model setup', async () => {

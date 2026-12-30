@@ -28,7 +28,10 @@ import {
   type UseComposerCoreOptions,
   type UseComposerCoreReturn,
 } from './useComposerCore';
-import { getPromptHistoryStorageKey } from './useInputHistory';
+import {
+  getPromptHistoryStorageKey,
+  getShellHistoryStorageKey,
+} from './useInputHistory';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -170,6 +173,39 @@ describe('useComposerCore cross-device input history sync', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     window.history.replaceState({}, '', '/');
+  });
+
+  it('isolates tab drafts while keeping prompt and shell history in the workspace', async () => {
+    const cwd = '/repo/side-task';
+    const openTab = (draftScopeKey: string) =>
+      mount({
+        sessionId: undefined,
+        atWorkspaceCwd: cwd,
+        draftScopeKey,
+        shellModeEnabled: true,
+      });
+    await openTab('tab-a');
+    act(() => latest!.setText('explain changes'));
+    await act(async () => latest!.submitText());
+    act(() => latest!.setShellMode(true));
+    act(() => latest!.setText('git status'));
+    await act(async () => latest!.submitText());
+    for (const [key, text] of [
+      [getPromptHistoryStorageKey, 'explain changes'],
+      [getShellHistoryStorageKey, 'git status'],
+    ] as const) {
+      expect(localStorage.getItem(key('tab-a'))).toBeNull();
+      expect(JSON.parse(localStorage.getItem(key(cwd))!)).toContain(text);
+    }
+    act(() => latest!.setShellMode(false));
+    act(() => latest!.setText('draft A'));
+    await openTab('tab-b');
+    expect(latest!.getText()).toBe('');
+    act(() => latest!.setText('draft B'));
+    await openTab('tab-a');
+    expect(latest!.getText()).toBe('draft A');
+    await openTab('tab-b');
+    expect(latest!.getText()).toBe('draft B');
   });
 
   it('restores a saved welcome draft in the selected workspace without submitting', async () => {

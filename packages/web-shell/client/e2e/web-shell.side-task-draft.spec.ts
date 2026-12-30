@@ -65,8 +65,20 @@ test('manual side task creates on send and retries only on the allocated child',
     await expect(editor).toBeFocused();
     await expect(page.getByRole('tab', { name: /Side task/ })).toHaveCount(1);
   }
+  await editor.fill('discard this side task');
+  const storedDraft = () =>
+    page.evaluate(
+      () =>
+        Object.entries(localStorage).filter(
+          ([key, value]) =>
+            key.startsWith('qwen-web-shell-pending-task-draft:') &&
+            value.includes('discard this side task'),
+        ).length,
+    );
+  await expect.poll(storedDraft).toBe(1);
   await page.getByRole('button', { name: 'Close Side task' }).click();
   await expect(draft).toHaveCount(0);
+  expect(await storedDraft()).toBe(0);
   await add.click();
   await page.getByText('New side task', { exact: true }).click();
   await expect(editor).toBeFocused();

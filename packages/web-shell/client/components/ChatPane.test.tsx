@@ -3347,13 +3347,14 @@ describe('ChatPane', () => {
     );
   });
 
-  it('keeps the pane editable after a definite 413 rejection', async () => {
+  it('keeps the pane editable after a 413 and names only on admitted retry', async () => {
     const onError = vi.fn();
+    const onFirstPromptAdmitted = vi.fn();
     sendPrompt.mockImplementationOnce(async () => {
       blocksState = [{ id: 'u-413', kind: 'user', text: 'hi' }];
       throw new DaemonHttpError(413, undefined, 'Too large');
     });
-    render({ onError });
+    render({ onError, onFirstPromptAdmitted });
     const commit = vi.fn();
 
     await act(async () => {
@@ -3370,6 +3371,22 @@ describe('ChatPane', () => {
     const retry = testid('pane-failed-prompt-retry');
     expect(retry).not.toBeNull();
     expect(retry?.getAttribute('data-failed-status')).toBe('failed');
+    expect(onFirstPromptAdmitted).not.toHaveBeenCalled();
+
+    rerender({ onError });
+    sendPrompt.mockRejectedValueOnce(
+      new DaemonHttpError(413, undefined, 'Too large'),
+    );
+    await act(async () => testid('pane-failed-prompt-retry')!.click());
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect(onFirstPromptAdmitted).not.toHaveBeenCalled();
+    await act(async () => testid('pane-failed-prompt-retry')!.click());
+    expect(sendPrompt).toHaveBeenCalledTimes(3);
+    expect(onFirstPromptAdmitted).not.toHaveBeenCalled();
+    act(() => sendPromptAdmit!());
+    expect(onFirstPromptAdmitted).toHaveBeenCalledWith('hi');
+    act(() => sendPromptAdmit!());
+    expect(onFirstPromptAdmitted).toHaveBeenCalledOnce();
   });
 
   it('keeps the draft in the composer when rejection occurs without an appended block', async () => {

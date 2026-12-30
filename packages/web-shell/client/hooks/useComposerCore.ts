@@ -1014,6 +1014,7 @@ export interface UseComposerCoreOptions {
   assetSource?: AssetSource;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
+  draftScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
   oneShotShellMode?: boolean;
@@ -1341,6 +1342,7 @@ export function useComposerCore(
     atProviders,
     atWorkspaceCwd,
     composerScopeKey,
+    draftScopeKey,
     disableLegacyHistoryFallback = false,
     shellModeEnabled = true,
     oneShotShellMode = false,
@@ -1397,7 +1399,7 @@ export function useComposerCore(
   // A continuation must not consume or overwrite the workspace's ordinary draft.
   const composerDraftStorageKey = continuationDraft
     ? undefined
-    : getComposerDraftStorageKey(sessionId, storageScopeKey);
+    : getComposerDraftStorageKey(sessionId, draftScopeKey ?? storageScopeKey);
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   // Mobile textarea backend (#5958). When active, no EditorView is ever

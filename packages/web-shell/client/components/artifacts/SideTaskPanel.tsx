@@ -395,12 +395,51 @@ function SideTaskSession({
     tabId,
   ]);
 
+  const pending = draft?.pending;
+  const [editing, setEditing] = useState(Boolean(pending?.editOnly));
   if (!connection.sessionId) {
     return (
       <div className="flex h-full items-center justify-center">
         <Spinner />
       </div>
     );
+  }
+  if (pending && !editing) {
+    // Transcript replay can finish before the child's authoritative config read.
+    const { workflow, mode, plan } = pending.choices;
+    const workflowReady =
+      workflow === undefined ||
+      (connection.workflowModeStatus === 'ready' &&
+        connection.workflowMode &&
+        (!workflow || connection.workflowMode.available));
+    const modeReady =
+      (mode === undefined && plan === undefined) ||
+      (connection.currentMode &&
+        (connection.currentMode !== 'plan' || connection.planExecutionMode));
+    const syncing =
+      connection.workflowModeStatus === 'syncing' ||
+      connection.workflowModePending;
+    if (!restoredEmptySession || syncing || !workflowReady || !modeReady) {
+      const waiting = !transcriptSettled || (restoredEmptySession && syncing);
+      return (
+        <div
+          className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground"
+          role="status"
+        >
+          {waiting ? <Spinner /> : <span>{t('sideTask.promptFailed')}</span>}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              pending.editOnly = true;
+              setEditing(true);
+            }}
+          >
+            {t('userMessage.edit')}
+          </Button>
+        </div>
+      );
+    }
   }
   return (
     <ChatPane
@@ -409,7 +448,7 @@ function SideTaskSession({
       onError={onError}
       onImageIngestionNotice={onImageIngestionNotice}
       embedded
-      sideTaskDraft={restoredEmptySession ? draft : undefined}
+      sideTaskDraft={restoredEmptySession || editing ? draft : undefined}
       onFirstPromptAdmitted={
         canNameFromFirstPrompt ? nameFromFirstPrompt : undefined
       }

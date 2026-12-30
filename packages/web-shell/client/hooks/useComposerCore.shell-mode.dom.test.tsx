@@ -106,6 +106,20 @@ function changeTextarea(
 function getSessionDraftKey(sessionId: string): string {
   return `qwen-web-shell-session-draft:${encodeURIComponent(sessionId)}`;
 }
+it('setText preserves external focus only when requested on desktop', async () => {
+  const { harness, core } = await mount();
+  const input = document.body.appendChild(document.createElement('input'));
+  try {
+    act(() => input.focus());
+    act(() => core().setText('x', { focus: false }));
+    expect(core().getText()).toBe('x');
+    expect(document.activeElement).toBe(input);
+    act(() => core().setText('y'));
+    expect(document.activeElement).toBe(harness.getCodeMirrorContent());
+  } finally {
+    input.remove();
+  }
+});
 describe('useComposerCore shell mode input transitions', () => {
   it('enters shell mode for half-width and full-width bangs on an empty editor', async () => {
     const { harness, core } = await mount();

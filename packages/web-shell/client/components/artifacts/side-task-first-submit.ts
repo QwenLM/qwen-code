@@ -30,7 +30,9 @@ export interface SideTaskDraftState {
   discard?: () => void;
   choices?: Choices;
   creating?: Promise<void | { error: unknown }>;
+  preparing?: boolean;
   pending?: {
+    editOnly?: boolean;
     sessionId: string;
     choices: Choices;
     text: string;
@@ -71,13 +73,12 @@ export function useSideTaskFirstSubmit(options: {
       !draft ||
       !pending ||
       pending.sessionId !== sessionId ||
-      options.blocked ||
+      (options.blocked && !pending.editOnly) ||
       !editorRef.current
     )
       return;
     // Claim before any await. Tab remounts and connection updates cannot replay a failed send.
     draft.pending = undefined;
-    draft.creating = undefined;
     const { choices, text, images, files, metadata } = pending;
     const current = () =>
       mounted.current &&
@@ -85,11 +86,17 @@ export function useSideTaskFirstSubmit(options: {
       latest.current.sessionId === sessionId &&
       !latest.current.blocked;
     const editor = editorRef.current;
+    if (pending.editOnly && metadata?.shellMode) {
+      editor.editShellCommand(text.slice(1));
+      return;
+    }
     editor.setText(text, { focus: false });
     if (images) editor.restoreImages(images);
     if (files) editor.restoreFiles(files);
     if (metadata?.inputAnnotations)
       editor.restoreInputAnnotations?.(metadata.inputAnnotations);
+    if (pending.editOnly) return;
+    draft.preparing = true;
     const commit = () => {
       if (
         !mounted.current ||
@@ -130,7 +137,10 @@ export function useSideTaskFirstSubmit(options: {
         if (!current()) return;
         options.reportError(error, t('sideTask.promptFailed'));
       })
-      .finally(() => setPreparing(false));
+      .finally(() => {
+        draft.preparing = false;
+        setPreparing(false);
+      });
   }, [options, t]);
   return preparing;
 }

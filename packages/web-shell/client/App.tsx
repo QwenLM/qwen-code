@@ -8460,15 +8460,16 @@ export function App({
     }
 
     let savedState = artifactPanelStateBySessionRef.current.get(nextSessionId);
-    let savedRuntimeTabs =
+    const runtimeTabs = () =>
       savedState?.tabs.filter(
         (tab) =>
           savedState?.pendingRestore ||
-          (tab.kind === 'side_task' && !tab.sessionId),
+          (tab.kind === 'side_task' &&
+            (!tab.sessionId || tab.draft?.pending !== undefined)),
       ) ?? [];
     let persisted =
       artifactPanelPersistedStatesRef.current[nextSessionId] ?? undefined;
-    if (!persisted && savedRuntimeTabs.length === 0) {
+    if (!persisted && runtimeTabs().length === 0) {
       artifactPanelDeferredPersistedTabsRef.current.delete(nextSessionId);
       for (const tab of savedState?.tabs ?? []) {
         if (tab.kind === 'terminal') {
@@ -8530,12 +8531,6 @@ export function App({
         : undefined;
       if (cancelled) return;
       savedState = artifactPanelStateBySessionRef.current.get(nextSessionId);
-      savedRuntimeTabs =
-        savedState?.tabs.filter(
-          (tab) =>
-            savedState?.pendingRestore ||
-            (tab.kind === 'side_task' && !tab.sessionId),
-        ) ?? [];
       persisted =
         artifactPanelPersistedStatesRef.current[nextSessionId] ?? undefined;
       const restoreInputs = artifactPanelRestoreInputsRef.current;
@@ -8872,6 +8867,7 @@ export function App({
         restoredTabs,
         rawDesiredActiveTabId,
       );
+      const savedRuntimeTabs = runtimeTabs();
       const savedRuntimeTabIds = new Set(savedRuntimeTabs.map((tab) => tab.id));
       const mergedRestoredTabs = [
         ...dedupedRestored.tabs.filter(
@@ -9601,13 +9597,24 @@ export function App({
     };
   }, [artifactPanelOpen, artifactPanelFullscreen]);
   const closeArtifactPanelTabs = useCallback(
-    (tabIds: ReadonlySet<string>) => {
-      if (tabIds.size === 0) return;
+    (requestedIds: ReadonlySet<string>) => {
+      const tabIds = new Set(requestedIds);
       for (const tab of artifactPanelTabsRef.current) {
-        if (tabIds.has(tab.id) && tab.kind === 'side_task' && !tab.sessionId) {
-          tab.draft?.discard?.();
+        if (!tabIds.has(tab.id)) continue;
+        if (tab.kind === 'side_task' && tab.draft) {
+          const { creating, pending, preparing } = tab.draft;
+          const removed =
+            tab.sessionId &&
+            removedSideTaskSessionIdsRef.current.has(tab.sessionId);
+          if (!removed && (creating || pending || preparing)) {
+            tabIds.delete(tab.id);
+            const message = creating ? 'sideTask.creating' : 'queue.sendingNow';
+            pushToast('info', t(message));
+            continue;
+          }
+          if (!tab.sessionId) tab.draft.discard?.();
         }
-        if (tabIds.has(tab.id) && tab.kind === 'terminal') {
+        if (tab.kind === 'terminal') {
           releaseWebTerminal(tab.id);
         }
       }
@@ -9650,7 +9657,9 @@ export function App({
       hydratePendingArtifactPanelTab,
       hydrateRestoredAttachmentTab,
       hydrateReviewTurnHistoryTab,
+      pushToast,
       resetEmptyArtifactPanel,
+      t,
     ],
   );
   const closeArtifactPanelTab = useCallback(

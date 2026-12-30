@@ -179,6 +179,55 @@ it('creates a side task and reports the new session id', async () => {
   expect(onTitleChange).toHaveBeenCalledWith('side-task:draft:1', 'Side task');
 });
 
+it('creates immediately for an initial prompt even with a draft', async () => {
+  const createSession = vi
+    .fn()
+    .mockResolvedValue({ sessionId: 'side-session-1' });
+  const onCreated = vi.fn();
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  await act(async () => {
+    renderSideTask({
+      tabId: 'side-task:draft:1',
+      sessionId: undefined,
+      draft: {},
+      initialPrompt: 'Explain this change',
+      createSession,
+      onCreated,
+    });
+  });
+
+  expect(createSession).toHaveBeenCalledOnce();
+  expect(onCreated).toHaveBeenCalledWith('side-task:draft:1', 'side-session-1');
+});
+
+it.each([false, true])(
+  'hands off the draft only to a settled empty child (has user message: %s)',
+  async (hasUserMessage) => {
+    connection.sessionId = 'side-session-1';
+    connection.status = 'connected';
+    connection.loadingTranscript = true;
+    const draft = { choices: { plan: true } };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => renderSideTask({ draft }));
+    expect(latestChatPaneProps.current).toBeDefined();
+    expect(latestChatPaneProps.current?.['sideTaskDraft']).toBeUndefined();
+
+    connection.loadingTranscript = false;
+    if (hasUserMessage)
+      transcript.blocks = [{ kind: 'user', text: 'Already sent' }];
+    await act(async () => renderSideTask({ draft }));
+    expect(latestChatPaneProps.current?.['sideTaskDraft']).toBe(
+      hasUserMessage ? undefined : draft,
+    );
+  },
+);
+
 it('keeps the derived clientId within the daemon limit for a details tab', async () => {
   // The daemon rejects client ids over 128 chars (MAX_CLIENT_ID_LENGTH).
   // A details tab id carries a uuid request id; with a uuid parent session

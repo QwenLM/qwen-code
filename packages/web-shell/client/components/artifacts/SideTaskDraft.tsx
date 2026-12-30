@@ -60,6 +60,7 @@ export function SideTaskDraft({
   const [failed, setFailed] = useState(false);
   const [choices, setChoices] = useState(draft.choices ?? {});
   const choose = (patch: typeof choices) => {
+    if (draft.creating) return;
     draft.choices = { ...choices, ...patch };
     setChoices(draft.choices);
   };
@@ -123,7 +124,9 @@ export function SideTaskDraft({
       {busy && <span role="status">{t('sideTask.creating')}</span>}
       <ChatEditor
         ref={editor}
-        composerScopeKey={tabId}
+        draftScopeKey={tabId}
+        modelControlsDisabled={busy}
+        workflowModePending={busy}
         atWorkspaceCwd={workspaceCwd}
         workspaceFeaturesEnabled
         shellModeEnabled={parent.capabilities?.features.includes(
@@ -216,6 +219,7 @@ export function SideTaskDraft({
                 },
                 choices,
               };
+              draft.creating = undefined;
               onCreated(tabId, sessionId);
               commit?.();
             },
