@@ -52,16 +52,14 @@ import {
   type WebShellSettingsRouteOptions,
 } from './navigation';
 import {
+  hasUnsavedNavigationGuard,
+  runNavigationWithGuard,
+  runNavigationWithGuardAsync,
   useGuardedCallback,
   useGuardedCallbackAsync,
   useGuardedCreateSession,
   useNavigateToPlugins,
 } from './app-guarded-navigation';
-import {
-  hasUnsavedNavigationGuard,
-  runNavigationWithGuard,
-  runNavigationWithGuardAsync,
-} from './unsaved-navigation-guard';
 import {
   isCoarsePointerDevice,
   useIsTouchComposer,
@@ -12312,11 +12310,11 @@ export function App({
     workspaceArtifactLibraryAvailable,
   ]);
   const returnToChat = useGuardedCallback(() => {
-    closePanel();
-    const currentNavigation = navigationRef.current;
-    if (currentNavigation && currentNavigation.route.page !== 'chat') {
-      currentNavigation.returnToChat();
+    if (navigationRef.current && navigationRef.current.route.page !== 'chat') {
+      if (pendingCustomPanelRef.current) closePanel();
+      navigationRef.current.returnToChat();
     } else {
+      closePanel();
       showChat();
     }
   }, [closePanel, showChat]);
@@ -19204,9 +19202,7 @@ export function App({
       workspace.status,
     ],
   );
-  const createNewSession = useGuardedCreateSession(createNewSessionInner, [
-    createNewSessionInner,
-  ]);
+  const createNewSession = useGuardedCreateSession(createNewSessionInner);
   /**
    * Serializes workspace intent. An active session keeps its owner and is
    * replaced by a fresh chat; a draft only changes its next-session target.
@@ -20472,13 +20468,14 @@ export function App({
     ],
   );
 
-  const selectCurrentSidebarSession = useCallback(() => {
+  const selectCurrentSidebarSession = useGuardedCallback(() => {
     if (!canLeaveRef.current()) return;
     setManagedHome(false);
     closeMobileDrawer();
+    closePanel();
     splitFoldedByShrinkRef.current = false;
     returnToChat();
-  }, [closeMobileDrawer, returnToChat]);
+  }, [closeMobileDrawer, closePanel, returnToChat]);
 
   const handleSidebarBranchSession = useGuardedCallbackAsync(
     async (sessionId: string, workspaceCwd: string) => {
@@ -20522,9 +20519,11 @@ export function App({
             if (branch.sourceWarnings?.length) {
               pushToast('warning', branch.sourceWarnings.join(' '));
             }
-            showChat();
             try {
-              await loadSidebarSession(branch.sessionId, workspaceCwd);
+              await runNavigationWithGuardAsync(async () => {
+                showChat();
+                await loadSidebarSession(branch.sessionId, workspaceCwd);
+              });
             } catch (error) {
               if (!isAbortError(error))
                 pushToast('error', t('branch.openFailed'));
@@ -22216,6 +22215,7 @@ export function App({
       workflowsEnabled,
     ],
   );
+  const keepWorkflowDrawerClosedForCanvasRef = useRef(false);
   const openCockpit = useCallback((): boolean => {
     if (!workflowSurfaceEnabled || approvalOverlayActive) return false;
     if (!canLeaveRef.current()) return false;
@@ -22225,11 +22225,18 @@ export function App({
       setActivePanel(null);
       closeTasksPanel();
       setMainView('cockpit');
+      if (artifactPanelFullscreen) setArtifactPanelFullscreen(false);
+      if (useFloatingArtifactPanel) {
+        keepWorkflowDrawerClosedForCanvasRef.current = true;
+        setArtifactPanelOpen(false);
+      }
     });
   }, [
     approvalOverlayActive,
+    artifactPanelFullscreen,
     closeTasksPanel,
     requireActiveSessionForLocalCommand,
+    useFloatingArtifactPanel,
     workflowSurfaceEnabled,
   ]);
   const openWorkflowInspector = useCallback(() => {
@@ -22259,20 +22266,8 @@ export function App({
     workflowSurfaceEnabled,
     t,
   ]);
-  const keepWorkflowDrawerClosedForCanvasRef = useRef(false);
   const workflowCanvasEntryHandledRef = useRef(false);
-  const expandWorkflowGraph = useCallback(() => {
-    // Only close the floating inspector drawer when the cockpit actually
-    // opened: openCockpit() silently aborts on the approval-overlay and
-    // active-session guards, and closing the drawer anyway would drop the
-    // interactive workflow surface without delivering the expand action.
-    if (!openCockpit()) return;
-    if (artifactPanelFullscreen) setArtifactPanelFullscreen(false);
-    if (useFloatingArtifactPanel) {
-      keepWorkflowDrawerClosedForCanvasRef.current = true;
-      setArtifactPanelOpen(false);
-    }
-  }, [artifactPanelFullscreen, openCockpit, useFloatingArtifactPanel]);
+  const expandWorkflowGraph = openCockpit;
   useEffect(() => {
     if (mainView !== 'cockpit') {
       keepWorkflowDrawerClosedForCanvasRef.current = false;
@@ -25750,7 +25745,7 @@ export function App({
 
   // The sidebar footer buttons for Session Overview and Split View; the view
   // hotkeys below run these same callbacks.
-  const openCustomSidebarPanel = useCallback(
+  const openCustomSidebarPanel = useGuardedCallback(
     (id: string) => {
       const key = toCustomSidebarPageKey(id);
       const currentNavigation = navigationRef.current;
@@ -29861,24 +29856,27 @@ export function App({
                   activePage={sidebarPage}
                   onOpenHome={() => {
                     if (!canLeaveRef.current()) return;
-                    // No handleSidebarCollapsedChange here in the general
-                    // case: the rail's openNavigation already restores the
-                    // column when it is actually collapsed, and writing from
-                    // inside the forced-open mobile drawer would silently
-                    // clear the desktop preference. Leaving split view in the
-                    // fold band is the one exception — the rail's
-                    // restoresColumn call is clamped by design for taps that
-                    // stay in split view, so the exit-split entry points
-                    // must restore the user's column themselves.
-                    closeMobileDrawer();
-                    setSidebarSection('home');
-                    splitFoldedByShrinkRef.current = false;
-                    returnToChat();
-                    if (splitFoldedSidebarRef.current) {
-                      handleSidebarCollapsedChange(false, {
-                        exitFoldBand: true,
-                      });
-                    }
+                    runNavigationWithGuard(() => {
+                      // No handleSidebarCollapsedChange here in the general
+                      // case: the rail's openNavigation already restores the
+                      // column when it is actually collapsed, and writing from
+                      // inside the forced-open mobile drawer would silently
+                      // clear the desktop preference. Leaving split view in the
+                      // fold band is the one exception — the rail's
+                      // restoresColumn call is clamped by design for taps that
+                      // stay in split view, so the exit-split entry points
+                      // must restore the user's column themselves.
+                      closeMobileDrawer();
+                      closePanel();
+                      setSidebarSection('home');
+                      splitFoldedByShrinkRef.current = false;
+                      returnToChat();
+                      if (splitFoldedSidebarRef.current) {
+                        handleSidebarCollapsedChange(false, {
+                          exitFoldBand: true,
+                        });
+                      }
+                    });
                   }}
                   onCollapsedChange={handleSidebarCollapsedChange}
                   onOpenSettings={() => {
@@ -29944,9 +29942,12 @@ export function App({
                     managedAgentProvider
                       ? () => {
                           if (!canLeaveRef.current()) return;
-                          closeMobileDrawer();
-                          setManagedHome(true);
-                          returnToChat();
+                          runNavigationWithGuard(() => {
+                            closeMobileDrawer();
+                            closePanel();
+                            setManagedHome(true);
+                            returnToChat();
+                          });
                         }
                       : undefined
                   }

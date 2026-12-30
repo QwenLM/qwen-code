@@ -345,8 +345,11 @@ export function WebShellNavigationBoundary({
           externalTarget.workspaceCwd === current.current.target.workspaceCwd)
       )
         return;
-      pendingSession.current = { sessionId: externalTarget.sessionId };
-      commit(sessionRoute(externalTarget), externalTarget, 'replace');
+      const target = externalTarget;
+      runNavigationWithGuard(() => {
+        pendingSession.current = { sessionId: target.sessionId };
+        commit(sessionRoute(target), target, 'replace');
+      });
     }
   }, [commit, enabled, externalKey, externalTarget]);
 

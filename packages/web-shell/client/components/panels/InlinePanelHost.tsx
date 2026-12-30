@@ -101,6 +101,7 @@ export function InlinePanelHost({
   const activeInlinePanelMeta = getInlinePagePanel(activePanel);
   const panelBackRef = useRef<HTMLButtonElement | null>(null);
   const panelHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const panelHostRef = useRef<HTMLElement | null>(null);
   const pluginTabRef = useRef<HTMLButtonElement | null>(null);
   const customPanelRef = useRef<HTMLDivElement | null>(null);
 
@@ -116,15 +117,26 @@ export function InlinePanelHost({
 
   const prevActivePanelRef = useRef(activePanel);
   const prevApprovalOverlayRef = useRef(approvalOverlayActive);
+  const prevSuspendedRef = useRef(suspended);
   useEffect(() => {
     const prev = prevActivePanelRef.current;
     const wasApprovalActive = prevApprovalOverlayRef.current;
+    const wasSuspended = prevSuspendedRef.current;
     prevActivePanelRef.current = activePanel;
     prevApprovalOverlayRef.current = approvalOverlayActive;
+    prevSuspendedRef.current = suspended;
     if (suspended) return;
     if (activePanel) {
       if (isCustomSidebarPageKey(activePanel)) {
         customPanelRef.current?.focus();
+        return;
+      }
+      if (wasSuspended) {
+        (
+          panelInitialFocusRef?.current ??
+          panelBackRef.current ??
+          panelHostRef.current
+        )?.focus();
         return;
       }
       // Panels with their own header take focus when their content mounts.
@@ -214,6 +226,8 @@ export function InlinePanelHost({
 
   return (
     <section
+      ref={panelHostRef}
+      tabIndex={-1}
       className={[
         styles.panelHost,
         suspended ? styles.chatViewHidden : undefined,

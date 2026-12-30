@@ -6,10 +6,17 @@
 
 import { useCallback, type DependencyList } from 'react';
 import {
+  hasUnsavedNavigationGuard,
   runGuardedCreateSession,
   runNavigationWithGuard,
   runNavigationWithGuardAsync,
 } from './unsaved-navigation-guard';
+
+export {
+  hasUnsavedNavigationGuard,
+  runNavigationWithGuard,
+  runNavigationWithGuardAsync,
+};
 
 type PluginsTab = 'extensions' | 'mcp' | 'skills';
 
@@ -41,7 +48,7 @@ export function useGuardedCallbackAsync<Args extends unknown[]>(
 
 export function useGuardedCreateSession<Args extends unknown[], T>(
   callback: (...args: Args) => Promise<T>,
-  deps: DependencyList,
+  deps: DependencyList = [callback],
 ): (...args: Args) => Promise<T | false> {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const guarded = useCallback(callback, deps);
