@@ -5,7 +5,11 @@
  */
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ApprovalMode, Config } from '../config/config.js';
+import {
+  ApprovalMode,
+  Config,
+  deriveApprovalModeConfig,
+} from '../config/config.js';
 import { CoreToolScheduler } from '../core/coreToolScheduler.js';
 import { MockTool } from '../test-utils/mock-tool.js';
 import { Kind } from '../tools/tools.js';
@@ -279,4 +283,125 @@ it('isolates sessions, mode revisions and main and fast routes', async () => {
   await open();
   vi.spyOn(config, 'getSessionId').mockReturnValue('new-session');
   await open();
+});
+
+it('does not let a success started before a newer failure clear it', async () => {
+  let resolveOlder!: (value: typeof allow) => void;
+  query
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveOlder = resolve;
+      }),
+    )
+    .mockRejectedValueOnce(outage);
+  const older = review();
+  await review();
+  resolveOlder(allow);
+  await expect(older).resolves.toMatchObject({
+    via: 'classifier',
+    shouldBlock: false,
+  });
+  await review();
+  expect(await review()).toMatchObject(paused);
+});
+
+it('counts stage deadline aborts as service failures', async () => {
+  const deadlines: AbortController[] = [];
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+    const deadline = new AbortController();
+    deadlines.push(deadline);
+    return deadline.signal;
+  });
+  query.mockImplementation(
+    (_config: unknown, options: { abortSignal: AbortSignal }) => {
+      deadlines.at(-1)?.abort();
+      return Promise.reject(options.abortSignal.reason);
+    },
+  );
+  await open();
+  expect(query).toHaveBeenCalledTimes(2);
+  expect(await review()).toMatchObject(paused);
+  expect(query).toHaveBeenCalledTimes(2);
+});
+
+it('restarts the pause at 30 seconds after a healthy probe', async () => {
+  await open();
+  vi.setSystemTime(Date.now() + 30_000);
+  query.mockResolvedValueOnce(allow);
+  expect(await review()).toMatchObject({
+    via: 'classifier',
+    shouldBlock: false,
+  });
+  await review();
+  await review();
+  const calls = query.mock.calls.length;
+  vi.setSystemTime(Date.now() + 30_000 - 1);
+  expect(await review()).toMatchObject(paused);
+  expect(query).toHaveBeenCalledTimes(calls);
+  vi.setSystemTime(Date.now() + 1);
+  query.mockResolvedValueOnce(allow);
+  expect(await review()).toMatchObject({
+    via: 'classifier',
+    shouldBlock: false,
+  });
+  expect(query).toHaveBeenCalledTimes(calls + 1);
+});
+
+it('starts a derived approval-mode config with fresh health', async () => {
+  await open();
+  config.setApprovalMode(ApprovalMode.DEFAULT);
+  const { config: derived, cleanup } = deriveApprovalModeConfig(
+    config,
+    ApprovalMode.AUTO,
+  );
+  try {
+    expect(await review({ config: derived })).toMatchObject({
+      via: 'classifier',
+      unavailable: true,
+    });
+    expect(await review({ config: derived })).toMatchObject({
+      via: 'classifier',
+      unavailable: true,
+    });
+    expect(await review({ config: derived })).toMatchObject(paused);
+  } finally {
+    cleanup();
+  }
+});
+
+it('ignores in-flight results invalidated when the breaker opens', async () => {
+  let resolveOlder!: (value: typeof allow) => void;
+  let rejectOpener!: (error: Error) => void;
+  let resolveLate!: (value: typeof allow) => void;
+  await review();
+  query
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveOlder = resolve;
+      }),
+    )
+    .mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectOpener = reject;
+      }),
+    )
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveLate = resolve;
+      }),
+    );
+  const older = review();
+  const opener = review();
+  const late = review();
+  rejectOpener(outage);
+  await expect(opener).resolves.toMatchObject({
+    via: 'classifier',
+    unavailable: true,
+  });
+  resolveOlder(allow);
+  resolveLate(allow);
+  await older;
+  await late;
+  expect(await review()).toMatchObject(paused);
+  expect(query).toHaveBeenCalledTimes(4);
 });
