@@ -810,7 +810,7 @@ const SKILL_CREDENTIAL =
 declare const __QWEN_HTML_EXPORT__: true | undefined;
 
 function normalizeSkillText(text: string) {
-  return text.trim().replace(/\s+/g, ' ').toLowerCase();
+  return text.trim().replace(/\s+/g, ' ').toLowerCase().normalize('NFC');
 }
 
 // ACP rawOutput carries resultDisplay, not a guarantee of shareability.
