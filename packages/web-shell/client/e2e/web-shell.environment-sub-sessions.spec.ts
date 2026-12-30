@@ -18,6 +18,13 @@ import {
 
 test.use({ viewport: { width: 1280, height: 820 } });
 
+test.beforeEach(async ({ page }) => {
+  await page.route(
+    (url) => url.pathname === '/scheduled-tasks',
+    (route) => route.fulfill({ json: { tasks: [] } }),
+  );
+});
+
 const EVIDENCE_DIR = resolve(
   process.cwd(),
   '../../.qwen/e2e-tests/environment-sub-sessions',
@@ -42,7 +49,7 @@ function launch(
 }
 
 const launches = [
-  launch(),
+  launch({ trackingStatus: 'no-progress' }),
   launch({
     id: 'child-settled',
     sessionId: 'child-settled',
@@ -90,6 +97,13 @@ async function openPanel(
       ],
     },
     events,
+  });
+  scenario.sessions.push({
+    sessionId: 'child-waiting',
+    workspaceCwd: scenario.workspaceCwd,
+    parentSessionId: scenario.sessionId,
+    recencyAt: new Date(Date.now() - 5000).toISOString(),
+    isWaitingForPermission: true,
   });
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
@@ -142,7 +156,19 @@ test('the environment panel keeps settled launches and names foreign ones', asyn
   // The settled launch has no composer chip; the panel is where it stays.
   await expect(panel).toContainText('Summarize the release notes');
   await expect(panel).toContainText('Completed');
-  await expect(panel).toContainText('Needs your answer');
+  await expect(
+    panel
+      .getByTestId('sub-session-fleet-row')
+      .filter({ hasText: 'Summarize the release notes' }),
+  ).toContainText('Ended');
+  await expect(panel).toContainText('User input needed');
+  await expect(panel).toContainText(
+    'Waiting for approval · Latest turn started',
+  );
+  await expect(panel).toContainText('no progress yet');
+  await expect(
+    panel.getByTestId('sub-session-fleet-row').locator('time'),
+  ).toHaveCount(5);
   await expect(
     panel.getByTestId('environment-sub-session-location'),
   ).toHaveText(['qwen-other-repo', 'devbox']);
@@ -181,7 +207,8 @@ test('the section title is translated', async ({ page }, testInfo) => {
   const panel = page.getByTestId('environment-panel');
 
   await expect(panel).toContainText('子会话');
-  await expect(panel).toContainText('等你回答');
+  await expect(panel).toContainText('需要用户输入');
+  await expect(panel).toContainText('暂无进展');
   await expect(panel.getByTestId('environment-sub-session')).toHaveCount(5);
 
   mkdirSync(EVIDENCE_DIR, { recursive: true });
@@ -296,6 +323,7 @@ test('unifies active sub-session fleet into the bottom composer chips with popov
     '1',
   );
   await expect(list.getByTestId('composer-task-row')).toHaveCount(5);
+  await expect(list).toContainText('no progress yet');
   await expect(list.getByTestId('composer-fleet-stop')).toHaveCount(2);
 
   if (evidenceOut) {
@@ -468,7 +496,7 @@ test('keeps mobile top area clear and expands sub-session fleet popover cleanly 
   }
 });
 
-test('keeps task names visible and clear of status and acknowledge controls on narrow viewports', async ({
+test('keeps task names visible and clear of status and acknowledge controls on narrow viewports @smoke', async ({
   page,
 }, testInfo) => {
   const now = Date.now();
@@ -505,6 +533,18 @@ test('keeps task names visible and clear of status and acknowledge controls on n
   await chip.click();
   const list = page.getByTestId('composer-task-list');
   await expect(list).toBeVisible();
+  await expect(list).toContainText('Status unknown');
+  await expect(list).toContainText('Started');
+  await expect(list).not.toContainText('Ended');
+  for (const task of subSessions) {
+    const row = list
+      .getByTestId('composer-task-row')
+      .filter({ hasText: task.label });
+    await expect(row.locator('time')).toHaveAttribute(
+      'datetime',
+      new Date(task.startTime).toISOString(),
+    );
+  }
 
   for (const width of [390, 360]) {
     await page.setViewportSize({ width, height: 844 });

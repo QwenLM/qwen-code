@@ -12,16 +12,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  GLOBAL_BUILD_INPUT_PATHS,
   MANAGED_BUILD_STAMP_RELATIVE_PATH,
+  OPENAPI_SPEC_RELATIVE_PATH,
   readBuildStamps,
 } from './managed-build.js';
 import { copyManagedLocalRuntime } from './managed-local-package.js';
 import {
   expandHomePrefix,
+  readMavenProjectVersion,
   resolveMavenLocalRepository,
+  scrubManagedMavenEnv,
 } from './managed-maven.js';
 
-export { expandHomePrefix, resolveMavenLocalRepository };
+export {
+  expandHomePrefix,
+  readMavenProjectVersion,
+  resolveMavenLocalRepository,
+};
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -46,7 +54,7 @@ Launcher options (before \`--\`):
   --java-home <dir>    Use this Java 21 home (fail-fast if invalid or not Java 21)
   --runtime-dir <dir>  Override staged managed-runtime payload directory
   --skip-java-build    Skip Maven SDK/server builds (reuse existing -exec.jar)
-  --skip-js-build      Skip npm run build/bundle (reuse existing dist/cli.js)
+  --skip-js-build      Skip delegated Managed JS/Web Shell build (reuse existing dist/cli.js)
   --dry-run            Prepare Java 21, builds, and runtime payload, then exit
   --prepare-only       Alias for --dry-run
   -h, --help           Show this help message
@@ -631,35 +639,6 @@ export function resolveJava21Home({
   );
 }
 
-export function readMavenProjectVersion(pomPath) {
-  const xml = fs
-    .readFileSync(pomPath, 'utf8')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<parent>[\s\S]*?<\/parent>/g, '')
-    .replace(/<dependencies>[\s\S]*?<\/dependencies>/g, '')
-    .replace(/<dependencyManagement>[\s\S]*?<\/dependencyManagement>/g, '')
-    .replace(/<build>[\s\S]*?<\/build>/g, '')
-    .replace(/<profiles>[\s\S]*?<\/profiles>/g, '')
-    .replace(/<properties>[\s\S]*?<\/properties>/g, '')
-    .replace(/<reporting>[\s\S]*?<\/reporting>/g, '')
-    .replace(/<repositories>[\s\S]*?<\/repositories>/g, '')
-    .replace(/<pluginRepositories>[\s\S]*?<\/pluginRepositories>/g, '');
-  const match = xml.match(/<version>\s*([^<\s]+)\s*<\/version>/);
-  if (!match) {
-    throw new Error(`Could not determine project <version> from ${pomPath}.`);
-  }
-  const version = match[1];
-  if (
-    version.includes('${') ||
-    !/^[A-Za-z0-9][A-Za-z0-9._+-]*$/u.test(version)
-  ) {
-    throw new Error(
-      `Refusing unresolved or invalid Maven project <version> "${version}" in ${pomPath}.`,
-    );
-  }
-  return version;
-}
-
 export function newestMtimeMs(
   targetPaths,
   {
@@ -672,6 +651,7 @@ export function newestMtimeMs(
       '.qwen',
     ]),
     skipFile,
+    includeDirMtime,
   } = {},
 ) {
   let newest = 0;
@@ -688,6 +668,9 @@ export function newestMtimeMs(
       return;
     }
     if (!stats.isDirectory()) return;
+    if (includeDirMtime?.(currentPath)) {
+      newest = Math.max(newest, stats.mtimeMs);
+    }
     let entries;
     try {
       entries = fs.readdirSync(currentPath, { withFileTypes: true });
@@ -858,15 +841,12 @@ function collectWorkspacePackageDirs(repoRoot) {
 export function collectCliSourceWatchPaths(repoRoot) {
   const root = path.resolve(repoRoot);
   const basePaths = [
-    path.join(root, 'package.json'),
-    path.join(root, 'esbuild.config.js'),
-    path.join(root, 'scripts', 'build.js'),
-    path.join(root, 'scripts', 'managed-build.js'),
-    path.join(root, 'scripts', 'managed-maven.js'),
-    path.join(root, 'scripts', 'build_package.js'),
-    path.join(root, 'scripts', 'copy_files.js'),
+    ...GLOBAL_BUILD_INPUT_PATHS.map((rel) => path.join(root, rel)),
+    path.join(root, OPENAPI_SPEC_RELATIVE_PATH),
+    path.join(root, 'scripts', 'esbuild-shims.js'),
     path.join(root, 'scripts', 'copy_bundle_assets.js'),
-    path.join(root, 'patches'),
+    path.join(root, 'integrations', 'external-context', 'src'),
+    path.join(root, 'docs', 'users'),
   ];
   const cliDir = path.join(root, 'packages', 'cli');
   if (!fs.existsSync(path.join(cliDir, 'package.json'))) {
@@ -922,7 +902,11 @@ export function collectCliSourceWatchPaths(repoRoot) {
 }
 
 function newestCliSourceMtimeMs(repoRoot) {
+  const userDocs = path.resolve(repoRoot, 'docs', 'users');
   return newestMtimeMs(collectCliSourceWatchPaths(repoRoot), {
+    // Deleting a bundled doc changes only its parent directory's mtime.
+    includeDirMtime: (dir) =>
+      dir === userDocs || dir.startsWith(`${userDocs}${path.sep}`),
     skipDirs: new Set([
       'target',
       'node_modules',
@@ -936,7 +920,11 @@ function newestCliSourceMtimeMs(repoRoot) {
     ]),
     skipFile: (filePath) => {
       const baseName = path.basename(filePath);
-      return baseName === 'junit.xml' || JS_TEST_FILE_RE.test(baseName);
+      return (
+        baseName === 'junit.xml' ||
+        baseName.endsWith('.tsbuildinfo') ||
+        JS_TEST_FILE_RE.test(baseName)
+      );
     },
   });
 }
@@ -969,6 +957,14 @@ export function needsJsBuild({
   if (!hasWebShell) {
     return { rebuild: true, reason: 'missing Web Shell assets' };
   }
+  if (
+    !fs.existsSync(path.join(repoRoot, 'docs', 'users')) &&
+    newestMtimeMs([
+      path.join(repoRoot, 'dist', 'bundled', 'qc-helper', 'docs'),
+    ]) > 0
+  ) {
+    return { rebuild: true, reason: 'user docs directory removed' };
+  }
   const cliMtimeMs = fs.statSync(cliEntry).mtimeMs;
   const { managedBundle } = readBuildStamps(
     path.join(repoRoot, MANAGED_BUILD_STAMP_RELATIVE_PATH),
@@ -989,18 +985,31 @@ export function needsJsBuild({
           return {
             rebuild: true,
             reason: 'TypeScript/Web Shell sources changed',
+            sourceMtimeMs: newestSourceMtimeMs,
           };
         }
-        return { rebuild: false, reason: 'up to date' };
+        return {
+          rebuild: false,
+          reason: 'up to date',
+          sourceMtimeMs: newestSourceMtimeMs,
+        };
       }
     } catch {
       // Ignore unreadable stamps and fall back to cli.js mtime comparison.
     }
   }
   if (newestSourceMtimeMs > cliMtimeMs) {
-    return { rebuild: true, reason: 'TypeScript/Web Shell sources changed' };
+    return {
+      rebuild: true,
+      reason: 'TypeScript/Web Shell sources changed',
+      sourceMtimeMs: newestSourceMtimeMs,
+    };
   }
-  return { rebuild: false, reason: 'up to date' };
+  return {
+    rebuild: false,
+    reason: 'up to date',
+    sourceMtimeMs: newestSourceMtimeMs,
+  };
 }
 
 function writeJsonFileSafely(filePath, value, log, label) {
@@ -1386,21 +1395,7 @@ export async function runManagedLocalDev(
       log(
         `[dev:managed-local] Packaging Managed Agent server JAR (${serverCheck.reason})...`,
       );
-      const mavenServerEnv = Object.fromEntries(
-        Object.entries(buildEnv).filter(([key]) => {
-          const canonical = key.replace(/[._-]/g, '').toUpperCase();
-          return (
-            !canonical.startsWith('QWENMANAGEDAGENT') &&
-            !canonical.startsWith('SPRING') &&
-            !canonical.startsWith('MANAGEMENT') &&
-            !canonical.startsWith('SERVER') &&
-            !canonical.startsWith('OTEL') &&
-            canonical !== 'JAVATOOLOPTIONS' &&
-            canonical !== 'JDKJAVAOPTIONS' &&
-            canonical !== 'JAVAOPTIONS'
-          );
-        }),
-      );
+      const mavenServerEnv = scrubManagedMavenEnv(buildEnv);
       runCommand(
         'mvn',
         [
@@ -1440,7 +1435,7 @@ export async function runManagedLocalDev(
   if (parsed.skipJsBuild) {
     if (!fs.existsSync(cliEntry)) {
       throw new Error(
-        `--skip-js-build was passed, but ${cliEntry} does not exist. Re-run without --skip-js-build or run \`npm run build && npm run bundle\`.`,
+        `--skip-js-build was passed, but ${cliEntry} does not exist. Re-run without --skip-js-build or run \`npm run build:managed\` (or \`npm run build -- --managed --no-java\`).`,
       );
     }
     log(`[dev:managed-local] Skipping JS build; reusing ${cliEntry}`);
@@ -1453,7 +1448,7 @@ export async function runManagedLocalDev(
     if (jsCheck.rebuild) {
       const buildStartedAtMs = Date.now();
       const sourceMtimeMs = Math.min(
-        newestCliSourceMtimeMs(repoRoot),
+        jsCheck.sourceMtimeMs ?? newestCliSourceMtimeMs(repoRoot),
         buildStartedAtMs,
       );
       log(

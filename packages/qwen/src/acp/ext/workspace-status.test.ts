@@ -355,6 +355,7 @@ describe('workspace hooks status', () => {
       env: { PATH: '/custom/bin', SECRET: 'must-not-leak' },
       timeout: 30,
       shell: 'bash',
+      requiresCheckout: false,
     });
     expect(
       serializeKernelHookConfig({
@@ -369,6 +370,7 @@ describe('workspace hooks status', () => {
       hasCustomPath: true,
       timeout: 30,
       shell: 'bash',
+      requiresCheckout: false,
     });
     expect(commandConfig).not.toHaveProperty('env');
 
