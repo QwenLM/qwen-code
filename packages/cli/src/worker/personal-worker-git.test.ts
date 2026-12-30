@@ -6,6 +6,7 @@
 
 import { execFileSync } from 'node:child_process';
 import {
+  cp,
   lstat,
   mkdir,
   mkdtemp,
@@ -227,5 +228,58 @@ describe('personal worker workspace Git', () => {
     await writeFile(join(root, 'large'), 'x'.repeat(300000));
     expect((await read('diff')).status).toBe(409);
     expect((await read()).status).toBe(200);
+  });
+  it('counts huge untracked trees without the 256 KiB status cap and skips non-UTF-8 text in diff', async () => {
+    const huge = join(root, 'huge');
+    for (let d = 0; d < 8; d++) {
+      const dir = join(huge, `sub${d}`);
+      await mkdir(dir, { recursive: true });
+      await Promise.all(
+        Array.from({ length: 1000 }, (_, i) =>
+          writeFile(
+            join(
+              dir,
+              `file_${String(i).padStart(4, '0')}_${'x'.repeat(48)}.log`,
+            ),
+            'x\n',
+          ),
+        ),
+      );
+    }
+    await writeFile(
+      join(root, 'a-latin1.bin'),
+      Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]),
+    );
+    await writeFile(join(root, 'a-ok.txt'), 'plain\n');
+    const status = await read();
+    expect(status.status).toBe(200);
+    expect(JSON.parse(status.body!)).toEqual({
+      branch: 'main',
+      changed: 8_002,
+    });
+    const diff = await read('diff');
+    expect(diff.status).toBe(200);
+    const patch = JSON.parse(diff.body!).diff as string;
+    expect(patch).toContain('diff --git a/a-ok.txt b/a-ok.txt');
+    expect(patch).not.toContain('latin1');
+    expect(patch).toContain('untracked files omitted from diff preview');
+  }, 20000);
+  it('refuses a valid commondir layout that git itself would accept', async () => {
+    const mirror = join(temp, 'mirror.git');
+    git('init', '-q', '--bare', mirror);
+    await cp(join(root, '.git', 'objects'), join(mirror, 'objects'), {
+      recursive: true,
+    });
+    await cp(join(root, '.git', 'refs'), join(mirror, 'refs'), {
+      recursive: true,
+    });
+    await writeFile(
+      join(mirror, 'HEAD'),
+      await readFile(join(root, '.git', 'HEAD')),
+    );
+    await writeFile(join(root, '.git', 'commondir'), mirror + '\n');
+    expect(() => git('status')).not.toThrow();
+    expect((await read()).status).toBe(409);
+    expect((await read('diff')).status).toBe(409);
   });
 });

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
@@ -17,7 +18,113 @@ import type { RelayedWorkerRequest } from './personal-worker-agent.js';
 import { evaluateDirectoryAccess } from './personal-worker-policy.js';
 
 const MAX_BYTES = 256 * 1024;
+const MAX_UNTRACKED_STREAM_BYTES = 32 * 1024 * 1024;
+const MAX_UNTRACKED_DIFF_FILES = 128;
+const EXCLUDE_PATHSPECS = [
+  '.git',
+  '.qwen-managed-*',
+  '.qwen-child-workspaces',
+].flatMap((name) => [
+  `:(top,exclude,icase,glob)**/${name}`,
+  `:(top,exclude,icase,glob)**/${name}/**`,
+]);
 let active = 0;
+
+function listUntrackedPaths(
+  root: string,
+  index: string,
+  timeout: number,
+  signal: AbortSignal,
+) {
+  return new Promise<{ count: number; names: string[] }>((resolve, reject) => {
+    if (timeout <= 0 || signal.aborted) return reject(new Error());
+    const detached = process.platform !== 'win32';
+    const child = spawn(
+      'git',
+      [
+        '--git-dir=.git',
+        '--work-tree=.',
+        '--no-pager',
+        '--no-optional-locks',
+        ...NO_EXEC_CONFIG,
+        '-c',
+        `core.hooksPath=${devNull}`,
+        'ls-files',
+        '--others',
+        '--exclude-standard',
+        '-z',
+        '--',
+        '.',
+        ...EXCLUDE_PATHSPECS,
+      ],
+      {
+        cwd: root,
+        env: gitEnv({ GIT_INDEX_FILE: index }),
+        windowsHide: true,
+        detached,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    );
+    let bytes = 0;
+    let count = 0;
+    const chunks: Buffer[] = [];
+    let kept = 0;
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      if (ok) {
+        const prefix = Buffer.concat(chunks, kept);
+        const lastNul = prefix.lastIndexOf(0);
+        const names =
+          lastNul < 0
+            ? []
+            : prefix
+                .subarray(0, lastNul)
+                .toString('utf8')
+                .split('\0')
+                .filter(Boolean)
+                .slice(0, MAX_UNTRACKED_DIFF_FILES);
+        resolve({ count, names });
+        return;
+      }
+      if (detached && child.pid) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // Process group already exited.
+        }
+      }
+      child.stdout.destroy();
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill('SIGKILL');
+      reject(new Error());
+    };
+    const timer = setTimeout(() => finish(false), timeout);
+    const onAbort = () => finish(false);
+    signal.addEventListener('abort', onAbort, { once: true });
+    child.on('error', () => finish(false));
+    child.stdout.on('error', () => finish(false));
+    child.stdout.on('data', (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > MAX_UNTRACKED_STREAM_BYTES) return finish(false);
+      for (const byte of chunk) if (byte === 0) count++;
+      if (kept < MAX_BYTES) {
+        const slice = chunk.subarray(0, MAX_BYTES - kept);
+        chunks.push(slice);
+        kept += slice.length;
+      }
+    });
+    child.on('exit', (code) => {
+      if (code !== 0) finish(false);
+    });
+    child.on('close', (code) => {
+      if (!settled) finish(code === 0);
+    });
+  });
+}
 
 function gitEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return {
@@ -182,7 +289,13 @@ async function untrackedDiff(root: string, name: string, remaining: number) {
     const bytes = Buffer.alloc(info.size);
     if ((await handle.read(bytes)).bytesRead !== info.size) throw new Error();
     if (bytes.includes(0)) return `Binary file b/${name} added\n`;
-    const text = new TextDecoder('utf8', { fatal: true }).decode(bytes);
+    const decoded = new TextDecoder('utf8', { fatal: true });
+    let text: string;
+    try {
+      text = decoded.decode(bytes);
+    } catch {
+      return undefined;
+    }
     const lines = text ? text.replace(/\n$/, '').split('\n') : [];
     return (
       `diff --git a/${name} b/${name}\nnew file mode ${info.mode & 0o111 ? '100755' : '100644'}\n` +
@@ -227,12 +340,7 @@ async function inspect(
             'diff.autoRefreshIndex=false',
             ...args,
             '--',
-            ...['.git', '.qwen-managed-*', '.qwen-child-workspaces'].flatMap(
-              (name) => [
-                `:(top,exclude,icase,glob)**/${name}`,
-                `:(top,exclude,icase,glob)**/${name}/**`,
-              ],
-            ),
+            ...EXCLUDE_PATHSPECS,
           ],
           {
             cwd: root,
@@ -243,31 +351,31 @@ async function inspect(
           },
         ),
       );
-    const raw = await git(
-      'status',
-      '--porcelain=v1',
-      '--branch',
-      '-z',
-      '--untracked-files=all',
-      '--ignore-submodules=all',
-      '--renames',
-    );
+    const [raw, untrackedListing] = await Promise.all([
+      git(
+        'status',
+        '--porcelain=v1',
+        '--branch',
+        '-z',
+        '--untracked-files=no',
+        '--ignore-submodules=all',
+        '--renames',
+      ),
+      listUntrackedPaths(root, index, deadline - Date.now(), signal),
+    ]);
     if (!raw.endsWith('\0')) throw new Error();
     const [header, ...tokens] = raw.slice(0, -1).split('\0');
     const branch = parseStatusBranchLine(header);
     if (!branch.detached && !branch.branch) throw new Error();
     const paths = new Set<string>();
-    const untracked: string[] = [];
     for (let i = 0; i < tokens.length; i++) {
       const entry = tokens[i];
-      const name = entry.slice(3);
-      paths.add(name);
-      if (entry.startsWith('?? ')) untracked.push(name);
+      paths.add(entry.slice(3));
       if (/[RC]/.test(entry.slice(0, 2))) i++;
     }
     const payload: { branch: string | null; changed: number; diff?: string } = {
       branch: branch.branch,
-      changed: paths.size,
+      changed: paths.size + untrackedListing.count,
     };
     if (operation === 'diff') {
       const diff = [
@@ -282,14 +390,25 @@ async function inspect(
       const patches = [await git(...diff, '--cached'), await git(...diff)];
       let remaining =
         MAX_BYTES -
+        512 -
         Buffer.byteLength(patches[0]) -
         Buffer.byteLength(patches[1]);
-      for (const name of untracked) {
+      if (remaining < 0) throw new Error();
+      let shown = 0;
+      for (const name of untrackedListing.names) {
         signal.throwIfAborted();
         const addition = await untrackedDiff(root, name, remaining);
+        if (addition === undefined) continue;
         remaining -= Buffer.byteLength(addition);
         if (remaining < 0) throw new Error();
         patches.push(addition);
+        shown++;
+      }
+      const omitted = untrackedListing.count - shown;
+      if (omitted > 0) {
+        patches.push(
+          `\n... ${omitted} untracked files omitted from diff preview ...\n`,
+        );
       }
       payload.diff = patches.join('');
     }
