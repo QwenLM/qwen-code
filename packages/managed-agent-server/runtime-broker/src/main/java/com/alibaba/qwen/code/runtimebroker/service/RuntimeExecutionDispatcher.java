@@ -118,7 +118,8 @@ final class RuntimeExecutionDispatcher {
         this.provisioner = provisioner;
         this.transport = transport;
         this.publicationVerifier = publicationVerifier;
-        this.externalShellLane = new RuntimeExecutionExternalShell(publicationVerifier, executionRepository, tracing);
+        this.externalShellLane = new RuntimeExecutionExternalShell(publicationVerifier,
+                executionRepository, tracing);
         this.acknowledgements = new RuntimeToolAcknowledgements(sessionRepository, transport);
         this.brokerOwnerId = brokerOwnerId;
         this.dispatchLeaseDuration = dispatchLeaseDuration;
@@ -380,7 +381,7 @@ final class RuntimeExecutionDispatcher {
                     }
                     if (Boolean.FALSE.equals(gate)) {
                         activationSkipped.set(true);
-                        return externalShellLane.discardSkipped(context, executing, grant);
+                        return externalShellLane.skippedResult(executing);
                     }
                     CompletionStage<Map<String, Object>> raw = started
                             ? awaitV3Result(context, executing, clock.instant().plus(v3ResultWindow))
@@ -454,8 +455,10 @@ final class RuntimeExecutionDispatcher {
                     }
                     return null;
                 }).thenCompose(ignored -> {
-                    if (refused.get() || activationSkipped.get()) {
-                        return CompletableFuture.completedFuture(null);
+                    if (activationSkipped.get() || refused.get()) {
+                        return externalShellLane.discardSkippedAfterSettle(context,
+                                executing, grant,
+                                activationSkipped.get() && settledSuccessfully.get());
                     }
                     if (!RuntimeProviderKinds.SSH_PROCESS.equals(context.binding().getRequest().getProvisionerKind())
                             && !RuntimeProviderKinds.LOCAL_PROCESS.equals(

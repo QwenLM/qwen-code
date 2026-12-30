@@ -111,6 +111,16 @@ final class RuntimeExecutionState {
             if (updated != null) {
                 return true;
             }
+            ToolExecutionRecord adopted = executionRepository.adoptDispatch(
+                    executionCallId, brokerOwnerId, dispatchLeaseDuration);
+            if (adopted != null && !adopted.isTerminal()
+                    && adopted.getState() != ToolExecutionRecord.State.UNKNOWN
+                    && ownsDispatch(adopted, dispatchGeneration)
+                    && adopted.sameIdentity(original)
+                    && adopted.sameAuthorization(original)) {
+                current = adopted;
+                continue;
+            }
             current = executionRepository.findByExecutionCallId(
                     executionCallId);
         }

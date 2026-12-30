@@ -146,16 +146,22 @@ final class RuntimeExecutionExternalShell {
         return safeStage(() -> producer.discard(context.lease(), context.binding(), executing, grant));
     }
 
-    CompletionStage<Map<String, Object>> discardSkipped(SessionContext context,
-            ToolExecutionRecord executing, RuntimePublicationGrant grant) {
+    CompletionStage<Map<String, Object>> skippedResult(ToolExecutionRecord executing) {
         ToolExecutionRecord latest = executionRepository.findByExecutionCallId(
                 executing.getExecutionCallId());
         if (latest != null && (latest.getState() == ToolExecutionRecord.State.UNKNOWN
                 || latest.getDispatchOwner() != null && !ownsDispatch(latest, executing))) {
             return CompletableFuture.completedFuture(null);
         }
-        return discard(context, executing, grant)
-                .thenApply(ignored -> RuntimeBrokerSupport.skippedDispatch(executing));
+        return CompletableFuture.completedFuture(
+                RuntimeBrokerSupport.skippedDispatch(executing));
+    }
+
+    CompletionStage<Void> discardSkippedAfterSettle(SessionContext context,
+            ToolExecutionRecord executing, RuntimePublicationGrant grant, boolean discard) {
+        return discard
+                ? discard(context, executing, grant)
+                : CompletableFuture.completedFuture(null);
     }
 
     CompletionStage<Void> discardUnstartedAfterCancel(SessionContext context,

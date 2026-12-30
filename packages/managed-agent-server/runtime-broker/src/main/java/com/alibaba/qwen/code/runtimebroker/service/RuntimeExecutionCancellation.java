@@ -157,7 +157,7 @@ final class RuntimeExecutionCancellation {
                                 return RuntimeExecutionExternalShell.discardUnused(
                                         publicationVerifier, executionRepository,
                                         context, requested, null)
-                                        .thenApply(ignored -> requested);
+                                        .handle((ignored, error) -> requested);
                             }
                         } finally {
                             context.unlock();

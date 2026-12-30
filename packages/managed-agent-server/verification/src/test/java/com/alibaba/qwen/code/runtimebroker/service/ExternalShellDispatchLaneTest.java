@@ -37,6 +37,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -469,10 +470,52 @@ class ExternalShellDispatchLaneTest {
         fixture.channel.complete("channel");
 
         assertEquals(List.of("begin", "discard"), fixture.events);
-        verify(fixture.state, org.mockito.Mockito.after(200).never()).settleExecution(any(), any());
+        assertNotNull(fixture.settled.get());
+        assertEquals("not_started", fixture.settled.get().get("executionStatus"));
         verify(fixture.state, never()).markUnknown(any());
         verify(fixture.registry, never()).workerFailed(any());
         verifyNoInteractions(fixture.transport);
+    }
+
+    @Test
+    void settleExecutionAdoptsItsExpiredClaimBeforeSettling() {
+        var records = mock(ToolExecutionRepository.class);
+        var state = new RuntimeExecutionState(mock(RuntimeBindingRepository.class),
+                mock(RuntimeSessionRepository.class), records, mock(RuntimeTransport.class),
+                "broker", Duration.ofSeconds(60),
+                Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC), null);
+        var original = mock(ToolExecutionRecord.class);
+        when(original.getExecutionCallId()).thenReturn("execution");
+        when(original.getDispatchGeneration()).thenReturn(7L);
+        when(original.getDispatchOwner()).thenReturn("broker");
+        when(original.getState()).thenReturn(ToolExecutionRecord.State.EXECUTING);
+        when(original.isTerminal()).thenReturn(false);
+        when(original.sameIdentity(original)).thenReturn(true);
+        when(original.sameAuthorization(original)).thenReturn(true);
+        when(original.getLastSequence()).thenReturn(0L);
+        var replacement = mock(ToolExecutionRecord.class);
+        when(original.withResult(any(), anyLong(), any())).thenReturn(replacement);
+        when(records.findByExecutionCallId("execution")).thenReturn(original);
+        when(records.compareAndSet(eq(original), eq(replacement), eq("broker"), eq(7L)))
+                .thenReturn(null);
+        var adopted = mock(ToolExecutionRecord.class);
+        when(adopted.getState()).thenReturn(ToolExecutionRecord.State.EXECUTING);
+        when(adopted.getDispatchOwner()).thenReturn("broker");
+        when(adopted.getDispatchGeneration()).thenReturn(7L);
+        when(adopted.isTerminal()).thenReturn(false);
+        when(adopted.sameIdentity(original)).thenReturn(true);
+        when(adopted.sameAuthorization(original)).thenReturn(true);
+        when(records.adoptDispatch("execution", "broker", Duration.ofSeconds(60)))
+                .thenReturn(adopted);
+        var settled = mock(ToolExecutionRecord.class);
+        when(adopted.withResult(any(), anyLong(), any())).thenReturn(settled);
+        when(records.compareAndSet(eq(adopted), eq(settled), eq("broker"), eq(7L)))
+                .thenReturn(settled);
+
+        assertTrue(state.settleExecution(original, Map.of("executionStatus", "not_started")));
+        verify(records).adoptDispatch("execution", "broker", Duration.ofSeconds(60));
+        verify(records, org.mockito.Mockito.times(2))
+                .compareAndSet(any(), any(), eq("broker"), eq(7L));
     }
 
     @Test
