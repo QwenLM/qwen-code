@@ -7,6 +7,7 @@ import type {
 import {
   deriveSessionStacks,
   sortSessionStackSiblings,
+  stackDeliveryUrl,
   type SessionStackInfo,
 } from './session-stack';
 import { deriveStackLifecycle } from './session-stack-lifecycle';
@@ -42,6 +43,22 @@ function session(
 
 const chainOf = (stacks: Map<string, SessionStackInfo>, id: string) =>
   stacks.get(id)?.stackChain;
+
+describe('stackDeliveryUrl', () => {
+  it.each([
+    ['PULL/42', 'pull/42'],
+    ['Pull/42/CHECKS/?tab=ci#summary', 'pull/42'],
+    ['pull/42/files?diff=split#file', 'pull/42/files?diff=split#file'],
+    ['pull/42/commits', 'pull/42/commits'],
+    ['pull/42/checks/123', 'pull/42/checks/123'],
+    ['pull/43/checks', 'pull/43/checks'],
+  ])('opens %s as %s', (path, expected) => {
+    const repo = 'http://ghe.example.org:8080/Org/Repo';
+    expect(stackDeliveryUrl({ url: `${repo}/${path}`, number: 42 })).toBe(
+      `${repo}/${expected}`,
+    );
+  });
+});
 
 describe('exact PR dependencies', () => {
   const upstream = { ...pr(3), source: 'worktree' as const };

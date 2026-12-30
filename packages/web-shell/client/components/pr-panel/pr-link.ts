@@ -14,7 +14,7 @@ export interface ParsedGitHubPrLink {
   host: string;
   owner: string;
   repo: string;
-  /** 'owner/repo' for github.com, or 'host/owner/repo' for GHES hosts */
+  /** 'host/owner/repo', including github.com */
   repoSlug: string;
   number: number;
   section: PrPanelSection;

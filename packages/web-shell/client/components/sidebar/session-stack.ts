@@ -76,11 +76,14 @@ interface StackEdge {
 }
 
 export function stackDeliveryUrl({ url, number }: DaemonSessionPrInfo): string {
-  const checks =
-    /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d{0,9}))\/checks\/?(?:[?#].*)?$/i.exec(
+  const match =
+    /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,9})([/?#].*)?$/i.exec(
       url.trim(),
     );
-  return checks && Number(checks[2]) === number ? checks[1]! : url;
+  if (!match || Number(match[2]) !== number) return url;
+  const parent = `${match[1]}/pull/${number}`;
+  const suffix = match[3] ?? '';
+  return /^\/checks\/?(?:[?#]|$)/i.test(suffix) ? parent : parent + suffix;
 }
 
 /** `host/owner/repo` of a PR url, shared by stack derivation and lifecycle matching. */

@@ -686,7 +686,11 @@ describe('OverviewMobileList grouping touch targets and signal row contracts', (
     const leaf = makeCard('leaf', {
       workspaceCwd: '/other',
       prs: [
-        { url: `${url}/checks?tab=private`, number: 42, role: 'fix' },
+        {
+          url: 'https://example.invalid/org/repo/PULL/42/checks?tab=private#ci',
+          number: 42,
+          role: 'fix',
+        },
         { url, number: 55 },
         { url: 'javascript:void(0)', number: 1 },
       ],
