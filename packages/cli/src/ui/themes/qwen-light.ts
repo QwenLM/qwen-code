@@ -7,16 +7,16 @@
 import { type ColorsTheme, Theme } from './theme.js';
 import { lightSemanticColors } from './semantic-tokens.js';
 
-// Quiet-luxury light palette: 4-tier neutral text hierarchy, single warm accent,
-// subtle neutral hover surface, and semantic status/diff colors.
+// Quiet-luxury light palette: pure neutral grays, 4-tier text hierarchy,
+// single warm accent, subtle hover surface, and semantic status/diff colors.
 const qwenLightColors: ColorsTheme = {
   type: 'light',
   Background: '#FAFAFA',
-  Foreground: '#1F2328',
-  LightBlue: '#1F2328',
+  Foreground: '#18181B',
+  LightBlue: '#18181B',
   AccentBlue: '#9A5B2F',
   AccentPurple: '#9A5B2F',
-  AccentCyan: '#6E7781',
+  AccentCyan: '#71717A',
   AccentGreen: '#2F7D4A',
   AccentYellow: '#9A6B16',
   AccentRed: '#B83B46',
@@ -24,8 +24,8 @@ const qwenLightColors: ColorsTheme = {
   AccentRedDim: '#8C323B',
   DiffAdded: '#E6F4EA',
   DiffRemoved: '#FBE9EB',
-  Comment: '#6E7781',
-  Gray: '#57606A',
+  Comment: '#71717A',
+  Gray: '#52525B',
   GradientColors: undefined,
 };
 
@@ -152,14 +152,14 @@ export const QwenLight: Theme = new Theme(
     background: {
       ...lightSemanticColors.background,
       primary: qwenLightColors.Background,
-      surface: '#EEF1F5',
+      surface: '#EFEFF2',
       code: undefined,
       diff: {
         added: qwenLightColors.DiffAdded,
         removed: qwenLightColors.DiffRemoved,
       },
     },
-    border: { default: '#D0D7DE', focused: '#9A5B2F' },
+    border: { default: '#D4D4D8', focused: '#9A5B2F' },
     ui: {
       ...lightSemanticColors.ui,
       comment: qwenLightColors.Comment,

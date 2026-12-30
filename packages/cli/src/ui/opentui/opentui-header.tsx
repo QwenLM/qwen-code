@@ -38,16 +38,32 @@ import {
 import { formatShortContextFileLabel } from '../utils/system-notice.js';
 
 const META_LABEL_WIDTH = 9;
+const LOGO_SHADOW_GLYPHS = /^[╔╗╚╝═║╠╣╦╩╬─│┌┐└┘]+$/;
 
-function TwoToneLogo({ logo }: { logo: string }) {
+function splitLogoLineRuns(
+  line: string,
+): Array<{ text: string; isShadow: boolean }> {
+  const runs: Array<{ text: string; isShadow: boolean }> = [];
+  const regex = /([╔╗╚╝═║╠╣╦╩╬─│┌┐└┘]+|[^╔╗╚╝═║╠╣╦╩╬─│┌┐└┘]+)/g;
+  for (const match of line.matchAll(regex)) {
+    const text = match[0];
+    runs.push({ text, isShadow: LOGO_SHADOW_GLYPHS.test(text) });
+  }
+  return runs;
+}
+
+function StructuredLogo({ logo }: { logo: string }) {
   const lines = logo.replace(/^\n/, '').replace(/\n$/, '').split('\n');
-  const splitAt = Math.ceil(lines.length / 2);
   return (
     <box flexDirection="column" flexShrink={0}>
       {lines.map((line, li) => (
-        <text key={li} fg={li < splitAt ? C.text : (C.secondary ?? C.dim)}>
-          {line}
-        </text>
+        <box key={li} flexDirection="row">
+          {splitLogoLineRuns(line).map((run, ri) => (
+            <text key={ri} fg={run.isShadow ? C.dim : C.text}>
+              {run.text}
+            </text>
+          ))}
+        </box>
       ))}
     </box>
   );
@@ -311,9 +327,10 @@ export function OpenTuiBanner({
         alignItems="center"
         marginLeft={containerMarginX}
         marginRight={containerMarginX}
+        marginBottom={1}
         flexShrink={0}
       >
-        <TwoToneLogo logo={displayLogo} />
+        <StructuredLogo logo={displayLogo} />
         <box width={logoGap} flexShrink={0} />
         {infoBlock}
       </box>
@@ -325,11 +342,12 @@ export function OpenTuiBanner({
       flexDirection="column"
       marginLeft={containerMarginX}
       marginRight={containerMarginX}
+      marginBottom={1}
       flexShrink={0}
     >
       {showStackedLogo ? (
         <box marginBottom={1}>
-          <TwoToneLogo logo={displayLogo} />
+          <StructuredLogo logo={displayLogo} />
         </box>
       ) : null}
       {infoBlock}

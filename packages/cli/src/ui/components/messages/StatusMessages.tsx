@@ -124,28 +124,36 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
   if (parsed.kind === 'context-files') {
     const summary = parsed.shortLabels.join(' · ');
     return (
-      <Box flexDirection="column" paddingLeft={2}>
+      <Box flexDirection="column">
         <MouseTarget onClick={() => setExpanded((prev) => !prev)}>
           {({ hovered }) => (
             <Box flexDirection="row">
-              <Text
-                color={theme.ui.comment}
-                backgroundColor={hovered ? theme.background.surface : undefined}
-              >
-                {'context  '}
-              </Text>
+              <Box flexShrink={0}>
+                <Text
+                  color={theme.ui.comment}
+                  backgroundColor={
+                    hovered ? theme.background.surface : undefined
+                  }
+                >
+                  {'context  '}
+                </Text>
+              </Box>
               <Text
                 color={hovered ? theme.text.primary : theme.text.secondary}
                 backgroundColor={hovered ? theme.background.surface : undefined}
               >
                 {summary}
               </Text>
-              <Text
-                color={hovered ? theme.text.accent : theme.ui.comment}
-                backgroundColor={hovered ? theme.background.surface : undefined}
-              >
-                {expanded ? '  ▾' : '  ▸'}
-              </Text>
+              <Box flexShrink={0}>
+                <Text
+                  color={hovered ? theme.text.accent : theme.ui.comment}
+                  backgroundColor={
+                    hovered ? theme.background.surface : undefined
+                  }
+                >
+                  {expanded ? '  ▾' : '  ▸'}
+                </Text>
+              </Box>
             </Box>
           )}
         </MouseTarget>
@@ -168,12 +176,15 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
     const summary =
       parsed.kind === 'extension-update' ? parsed.summary : parsed.body;
     return (
-      <Box flexDirection="row" paddingLeft={2} flexWrap="wrap">
-        <Text color={tagColor}>{tag}</Text>
+      <Box flexDirection="row" flexWrap="wrap">
+        <Box flexShrink={0}>
+          <Text color={tagColor}>{tag}</Text>
+        </Box>
         <Text color={theme.text.secondary}>{`  ${summary}   `}</Text>
         <MouseTarget
           isActive={Boolean(runCommand)}
           onClick={() => runCommand?.(parsed.command)}
+          flexShrink={0}
         >
           {({ hovered }) => (
             <Text
@@ -186,7 +197,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
           )}
         </MouseTarget>
         <Text>{'   '}</Text>
-        <MouseTarget onClick={() => setDismissed(true)}>
+        <MouseTarget onClick={() => setDismissed(true)} flexShrink={0}>
           {({ hovered }) => (
             <Text
               color={hovered ? theme.text.primary : theme.ui.comment}
@@ -205,7 +216,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
   }
 
   return (
-    <Box flexDirection="column" paddingLeft={2}>
+    <Box flexDirection="column">
       {text && text.trim() !== '' && (
         <Text wrap="wrap" color={theme.text.secondary}>
           <RenderInline text={text} />

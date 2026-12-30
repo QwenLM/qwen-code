@@ -225,7 +225,7 @@ function promptChrome(approvalMode: ApprovalMode | undefined): {
     case ApprovalMode.AUTO:
       return { prefix: '>', color: C.purple };
     case ApprovalMode.YOLO:
-      return { prefix: '*', color: C.errorDim };
+      return { prefix: '>', color: C.errorDim };
     case ApprovalMode.PLAN:
     case ApprovalMode.DEFAULT:
       return { prefix: '>' };
@@ -2240,13 +2240,15 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
   // The half-width cap applies to ink's `contentWidth` — the row after the
   // 2-column active marker — not to the terminal width.
   const contentWidth = Math.max(columns - 2, 1);
+  const MAX_SLASH_LABEL_COLUMN_WIDTH = 32;
   const describedLabelWidths = suggestions
     .filter((s) => s.description)
     .map(fullLabelWidth);
   const labelColumnWidth = slashColumn
     ? Math.min(
         Math.max(...suggestions.map(fullLabelWidth), 0),
-        Math.floor(contentWidth * 0.5),
+        MAX_SLASH_LABEL_COLUMN_WIDTH,
+        Math.max(12, Math.floor(contentWidth * 0.4)),
       )
     : describedLabelWidths.length > 0
       ? Math.min(
@@ -2554,10 +2556,12 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
               </box>
             );
           })}
-          {hasMoreBelow && <text fg={C.text}>▼</text>}
-          {suggestions.length > MAX_SUGGESTIONS_TO_SHOW && (
+          {(hasMoreBelow || suggestions.length > MAX_SUGGESTIONS_TO_SHOW) && (
             <text fg={C.dim}>
-              ({activeIndex + 1}/{suggestions.length})
+              {hasMoreBelow ? '▼ ' : '  '}
+              {suggestions.length > MAX_SUGGESTIONS_TO_SHOW
+                ? `(${activeIndex + 1}/${suggestions.length})`
+                : ''}
             </text>
           )}
         </box>

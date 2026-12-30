@@ -310,12 +310,15 @@ export function OpenTuiFooter({
       ? 0
       : getCachedStringWidth(contextLabel) + 1;
   const statusWidth = Math.max(1, rowBudget - contextWidth);
-  const statusLines = wrapAnsi(statusLine.lines.join('\n'), statusWidth, {
-    trim: false,
-    hard: true,
-  })
-    .split('\n')
-    .slice(0, 2);
+  const statusLines =
+    statusLine.lines.length <= 1
+      ? statusLine.lines.map((line) => truncateToWidth(line, statusWidth))
+      : wrapAnsi(statusLine.lines.join('\n'), statusWidth, {
+          trim: false,
+          hard: true,
+        })
+          .split('\n')
+          .slice(0, 2);
   // One truncated line in ink; cut part by part against the remaining budget so
   // the coloured mode label survives narrowing instead of being dropped whole.
   const hintRow: HintPart[] = [];

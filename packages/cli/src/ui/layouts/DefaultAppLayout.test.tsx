@@ -482,7 +482,7 @@ describe('DefaultAppLayout', () => {
     const bottom = lines.findIndex((line) => line.includes('DialogManager 3'));
     expect(bottom - top).toBe(2);
     expect(Math.abs(top - (lines.length - bottom - 1))).toBeLessThanOrEqual(1);
-    expect(lines.slice(20).join('\n')).toContain('>');
+    expect(lines.slice(20).join('\n')).not.toContain('>');
     expect(lastFrame()).not.toContain('Composer');
   });
 

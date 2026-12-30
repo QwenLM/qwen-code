@@ -44,13 +44,13 @@ export interface Palette {
   selectionFg?: string;
 }
 
-// Quiet-luxury dark/light palettes — aligned with Qwen Dark / Qwen Light.
-// Main background stays transparent; subtle neutral `hover` / `surface` tints
-// support interactive focus and elevated panels without opaque fills.
+// Quiet-luxury dark/light palettes — pure neutral charcoal grays aligned with
+// Qwen Dark / Qwen Light. Main background stays transparent; subtle neutral
+// `hover` tints support interactive focus without cool blue-gray seams.
 const DARK: Palette = {
-  text: '#E6E9EF',
-  secondary: '#9CA3AF',
-  dim: '#6E7785',
+  text: '#E8E8EA',
+  secondary: '#A0A0A6',
+  dim: '#71717A',
   accent: '#C9956C',
   green: '#5FA870',
   red: '#CF6670',
@@ -58,20 +58,20 @@ const DARK: Palette = {
   warningDim: '#8A7238',
   errorDim: '#8A454C',
   purple: '#C9956C',
-  symbol: '#6E7785',
+  symbol: '#71717A',
   borderFocused: '#C9956C',
-  borderDefault: '#2F3542',
-  hover: '#1D2129',
-  surface: '#1D2129',
+  borderDefault: '#3A3A3F',
+  hover: '#242428',
+  surface: '#242428',
   // No bg on dark: keeps terminal background transparency.
-  selectionBg: '#374151',
+  selectionBg: '#3A3A40',
   selectionFg: '#FFFFFF',
 };
 
 const LIGHT: Palette = {
-  text: '#1F2328',
-  secondary: '#57606A',
-  dim: '#6E7781',
+  text: '#18181B',
+  secondary: '#52525B',
+  dim: '#71717A',
   accent: '#9A5B2F',
   green: '#2F7D4A',
   red: '#B83B46',
@@ -79,16 +79,16 @@ const LIGHT: Palette = {
   warningDim: '#7A5612',
   errorDim: '#8C323B',
   purple: '#9A5B2F',
-  symbol: '#6E7781',
+  symbol: '#71717A',
   borderFocused: '#9A5B2F',
-  borderDefault: '#D0D7DE',
-  hover: '#EEF1F5',
-  surface: '#EEF1F5',
+  borderDefault: '#D4D4D8',
+  hover: '#EFEFF2',
+  surface: '#EFEFF2',
   // Light: paint the markdown block with the light theme's Background so
   // opentui's invert-selection (fg→bg swap) stays readable.
   bg: '#FAFAFA',
-  selectionBg: '#D0D7DE',
-  selectionFg: '#1F2328',
+  selectionBg: '#D4D4D8',
+  selectionFg: '#18181B',
 };
 
 /** Mutable palette object — components read `C.x` at render time;
@@ -103,36 +103,36 @@ function buildSyntax(
   const styles =
     mode === 'light'
       ? {
-          default: { fg: '#1F2328' },
+          default: { fg: '#18181B' },
           keyword: { fg: '#9A5B2F', bold: true },
           string: { fg: '#2F7D4A' },
-          comment: { fg: '#6E7781', italic: true },
-          function: { fg: '#1F2328', bold: true },
+          comment: { fg: '#71717A', italic: true },
+          function: { fg: '#18181B', bold: true },
           type: { fg: '#9A6B16' },
           number: { fg: '#9A5B2F' },
-          operator: { fg: '#6E7781' },
-          variable: { fg: '#1F2328' },
-          heading: { fg: '#1F2328', bold: true },
+          operator: { fg: '#71717A' },
+          variable: { fg: '#18181B' },
+          heading: { fg: '#18181B', bold: true },
           emphasis: { italic: true },
           strong: { bold: true },
           link: { fg: '#9A5B2F' },
-          code: { fg: '#1F2328' },
+          code: { fg: '#18181B' },
         }
       : {
-          default: { fg: '#E6E9EF' },
+          default: { fg: '#E8E8EA' },
           keyword: { fg: '#C9956C', bold: true },
           string: { fg: '#5FA870' },
-          comment: { fg: '#6E7785', italic: true },
-          function: { fg: '#E6E9EF', bold: true },
+          comment: { fg: '#71717A', italic: true },
+          function: { fg: '#E8E8EA', bold: true },
           type: { fg: '#C9A24B' },
           number: { fg: '#C9956C' },
-          operator: { fg: '#6E7785' },
-          variable: { fg: '#E6E9EF' },
-          heading: { fg: '#E6E9EF', bold: true },
+          operator: { fg: '#71717A' },
+          variable: { fg: '#E8E8EA' },
+          heading: { fg: '#E8E8EA', bold: true },
           emphasis: { italic: true },
           strong: { bold: true },
           link: { fg: '#C9956C' },
-          code: { fg: '#E6E9EF' },
+          code: { fg: '#E8E8EA' },
         };
   return {
     ...styles,
@@ -156,7 +156,7 @@ export function markdownMarkupTokens(
   string,
   { fg?: string; bold?: boolean; italic?: boolean; underline?: boolean }
 > {
-  const text = textFg || (mode === 'light' ? '#1F2328' : '#E6E9EF');
+  const text = textFg || (mode === 'light' ? '#18181B' : '#E8E8EA');
   const link = mode === 'light' ? '#9A5B2F' : '#C9956C';
   // Headings distinguish hierarchy via weight and spacing, not rainbow colors.
   const headingStyle = { fg: text, bold: true };

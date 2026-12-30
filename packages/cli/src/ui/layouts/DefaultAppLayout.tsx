@@ -6,7 +6,7 @@
 
 import type React from 'react';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { Box, Text, measureElement, type DOMElement } from 'ink';
+import { Box, measureElement, type DOMElement } from 'ink';
 import { MainContent } from '../components/MainContent.js';
 import {
   ScrollContext,
@@ -36,7 +36,6 @@ import {
   getDialogMaxHeight,
   getBtwAnswerMaxRows,
 } from '../utils/layoutUtils.js';
-import { theme } from '../semantic-colors.js';
 import { DialogSizeProvider } from '../contexts/DialogSizeContext.js';
 
 export const DefaultAppLayout: React.FC = () => {
@@ -145,21 +144,7 @@ export const DefaultAppLayout: React.FC = () => {
         Math.max(1, uiState.terminalHeight - 2),
       )}
       flexDirection="column"
-      justifyContent="flex-end"
-      paddingX={2}
-    >
-      <Box
-        borderStyle="single"
-        borderLeft={false}
-        borderRight={false}
-        borderColor={theme.border.default}
-      >
-        <Text color={theme.text.secondary} wrap="truncate-end">
-          {'> '}
-          {!isAgentTab && (uiState.buffer?.lines.at(-1) ?? '')}
-        </Text>
-      </Box>
-    </Box>
+    />
   );
 
   return (
@@ -317,12 +302,13 @@ export const DefaultAppLayout: React.FC = () => {
         >
           <Box
             flexDirection="column"
-            width={dialogWidth}
+            width={Math.min(terminalWidth, dialogWidth + 2)}
             maxHeight={floatingDialogMaxHeight}
+            paddingX={1}
             overflow="hidden"
-            // Ink fills the box with unstyled spaces for the default color,
-            // keeping the overlay opaque in NO_COLOR and native themes too.
-            backgroundColor={theme.background.surface ?? 'default'}
+            // Erase underlying transcript behind the modal using the terminal's
+            // own default background so border/padding cells have zero seams.
+            backgroundColor="default"
           >
             <DialogSizeProvider
               value={{ columns: dialogWidth, rows: floatingDialogMaxHeight }}

@@ -300,7 +300,7 @@ describe('SettingsDialog', () => {
 
       const output = lastFrame();
       // Should show some default settings
-      expect(output).toContain('●'); // Active indicator
+      expect(output).toContain('›'); // Active indicator
     });
   });
 
@@ -325,7 +325,7 @@ describe('SettingsDialog', () => {
       const secondLabel = secondKey
         ? (getSettingDefinition(secondKey)?.label ?? secondKey)
         : '';
-      expect(lastFrame()).toContain(`●\uFE0E ${secondLabel}`);
+      expect(lastFrame()).toContain(`› ${secondLabel}`);
 
       // The active index should have changed (tested indirectly through behavior)
       unmount();
@@ -385,7 +385,7 @@ describe('SettingsDialog', () => {
         : '';
 
       // The first item is highlighted while the list is focused.
-      expect(lastFrame()).toContain(`●\uFE0E ${firstLabel}`);
+      expect(lastFrame()).toContain(`› ${firstLabel}`);
 
       // ↑ from the first item moves focus to the search box: the list highlight
       // disappears and the tab bar is not yet focused.
@@ -393,7 +393,7 @@ describe('SettingsDialog', () => {
         stdin.write(TerminalKeys.UP_ARROW);
       });
       await wait();
-      expect(lastFrame()).not.toContain(`●\uFE0E ${firstLabel}`);
+      expect(lastFrame()).not.toContain(`› ${firstLabel}`);
       expect(lastFrame()).not.toContain('↓ to return');
 
       // ↑ again moves up to the tab bar (which shows its focused hint).
@@ -426,7 +426,7 @@ describe('SettingsDialog', () => {
         await wait();
       }
       await waitFor(() => {
-        expect(lastFrame()).toContain('●\uFE0E Enable WebSearch');
+        expect(lastFrame()).toContain('› Enable WebSearch');
         expect(lastFrame()).toContain('(not set)');
       });
 
@@ -434,7 +434,7 @@ describe('SettingsDialog', () => {
       await waitFor(() => {
         const activeRow = lastFrame()
           ?.split('\n')
-          .find((line) => line.includes('●\uFE0E Enable WebSearch'));
+          .find((line) => line.includes('› Enable WebSearch'));
         expect(activeRow).toContain('false*');
       });
 
@@ -442,7 +442,7 @@ describe('SettingsDialog', () => {
       await waitFor(() => {
         const activeRow = lastFrame()
           ?.split('\n')
-          .find((line) => line.includes('●\uFE0E Enable WebSearch'));
+          .find((line) => line.includes('› Enable WebSearch'));
         expect(activeRow).toContain('(not set)');
         expect(activeRow).not.toContain('(not set)*');
       });
@@ -476,7 +476,7 @@ describe('SettingsDialog', () => {
       await waitFor(() => {
         const activeRow = lastFrame()
           ?.split('\n')
-          .find((line) => line.includes('●\uFE0E Enable WebSearch'));
+          .find((line) => line.includes('› Enable WebSearch'));
         expect(activeRow).toContain('(not set)*');
       });
 
@@ -515,7 +515,7 @@ describe('SettingsDialog', () => {
       await waitFor(() => {
         const activeRow = lastFrame()
           ?.split('\n')
-          .find((line) => line.includes('●\uFE0E Prevent System Sleep'));
+          .find((line) => line.includes('› Prevent System Sleep'));
         expect(activeRow).toContain('true*');
       });
 
@@ -544,7 +544,7 @@ describe('SettingsDialog', () => {
 
       // Wait for initial render and verify we're on Tool Approval Mode (first setting)
       await waitFor(() => {
-        expect(lastFrame()).toContain('●\uFE0E Tool Approval Mode');
+        expect(lastFrame()).toContain('› Tool Approval Mode');
       });
 
       const dialogKeys = getDialogSettingKeys();
@@ -559,7 +559,7 @@ describe('SettingsDialog', () => {
         await wait();
       }
       await waitFor(() => {
-        expect(lastFrame()).toContain('●\uFE0E Vim Mode');
+        expect(lastFrame()).toContain('› Vim Mode');
       });
 
       // Toggle the setting
@@ -713,7 +713,7 @@ describe('SettingsDialog', () => {
 
         // Verify we're on Tool Approval Mode (first setting, an enum)
         await waitFor(() => {
-          expect(lastFrame()).toContain('●\uFE0E Tool Approval Mode');
+          expect(lastFrame()).toContain('› Tool Approval Mode');
         });
 
         // Press Enter to cycle the enum value
@@ -759,7 +759,7 @@ describe('SettingsDialog', () => {
 
         // Verify we're on Tool Approval Mode (first setting)
         await waitFor(() => {
-          expect(lastFrame()).toContain('●\uFE0E Tool Approval Mode');
+          expect(lastFrame()).toContain('› Tool Approval Mode');
         });
 
         // Press Enter to cycle - should loop back to first value (Plan)
@@ -1287,7 +1287,7 @@ describe('SettingsDialog', () => {
       });
 
       // Verify initial state: settings mode active (scope is in separate view)
-      expect(lastFrame()).toContain('●\uFE0E Tool Approval Mode'); // Settings mode active
+      expect(lastFrame()).toContain('› Tool Approval Mode'); // Settings mode active
       expect(lastFrame()).not.toContain('Apply To'); // Scope is in a separate view
 
       // This test validates the rendered UI structure for tab navigation
@@ -1350,7 +1350,7 @@ describe('SettingsDialog', () => {
 
       // Verify the complete UI is rendered (scope is in separate view)
       expect(lastFrame()).toContain('Settings'); // Title
-      expect(lastFrame()).toContain('●\uFE0E Tool Approval Mode'); // Active setting
+      expect(lastFrame()).toContain('› Tool Approval Mode'); // Active setting
       expect(lastFrame()).not.toContain('Apply To'); // Scope is in a separate view (Tab to access)
       expect(lastFrame()).toContain(
         '(Use Enter to select, Tab to configure scope)',
@@ -1557,7 +1557,7 @@ describe('SettingsDialog', () => {
         expect(output).toContain(tab);
       }
       // The search box is shown with its magnifier glyph and placeholder.
-      expect(output).toContain('⌕');
+      expect(output).toContain('/ Search settings…');
       expect(output).toContain('Search settings…');
 
       unmount();
@@ -1588,7 +1588,7 @@ describe('SettingsDialog', () => {
 
       const output = lastFrame();
       // The query is reflected in the search box...
-      expect(output).toContain('⌕ vim');
+      expect(output).toContain('/ vim');
       // ...the matching setting stays visible...
       expect(output).toContain(vimLabel);
       // ...and a non-matching setting is filtered out.
@@ -1687,7 +1687,7 @@ describe('SettingsDialog', () => {
       }
 
       // The space is preserved in the query rather than being swallowed.
-      expect(lastFrame()).toContain('⌕ vim mode');
+      expect(lastFrame()).toContain('/ vim mode');
 
       unmount();
     });
@@ -1711,7 +1711,7 @@ describe('SettingsDialog', () => {
         await wait();
       }
 
-      expect(lastFrame()).toContain('⌕ 8080');
+      expect(lastFrame()).toContain('/ 8080');
 
       unmount();
     });
@@ -1732,7 +1732,7 @@ describe('SettingsDialog', () => {
         });
         await wait();
       }
-      expect(lastFrame()).toContain('⌕ vim');
+      expect(lastFrame()).toContain('/ vim');
 
       // First Escape clears the query without closing the dialog. A lone ESC
       // is delivered with a small disambiguation delay, so poll for the result.
@@ -1773,7 +1773,7 @@ describe('SettingsDialog', () => {
         });
         await wait();
       }
-      expect(lastFrame()).toContain('⌕ vim');
+      expect(lastFrame()).toContain('/ vim');
       act(() => {
         stdin.write(TerminalKeys.DOWN_ARROW);
       });

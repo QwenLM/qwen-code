@@ -72,18 +72,34 @@ interface HeaderProps {
 }
 
 const META_LABEL_WIDTH = 9;
+const LOGO_SHADOW_GLYPHS = /^[╔╗╚╝═║╠╣╦╩╬─│┌┐└┘]+$/;
 
-function TwoToneLogo({ logo }: { logo: string }) {
+function splitLogoLineRuns(
+  line: string,
+): Array<{ text: string; isShadow: boolean }> {
+  const runs: Array<{ text: string; isShadow: boolean }> = [];
+  const regex = /([╔╗╚╝═║╠╣╦╩╬─│┌┐└┘]+|[^╔╗╚╝═║╠╣╦╩╬─│┌┐└┘]+)/g;
+  for (const match of line.matchAll(regex)) {
+    const text = match[0];
+    runs.push({ text, isShadow: LOGO_SHADOW_GLYPHS.test(text) });
+  }
+  return runs;
+}
+
+function StructuredLogo({ logo }: { logo: string }) {
   const lines = logo.replace(/^\n/, '').replace(/\n$/, '').split('\n');
-  const splitAt = Math.ceil(lines.length / 2);
   return (
     <Box flexDirection="column" flexShrink={0}>
       {lines.map((line, idx) => (
-        <Text
-          key={idx}
-          color={idx < splitAt ? theme.text.primary : theme.text.secondary}
-        >
-          {line}
+        <Text key={idx}>
+          {splitLogoLineRuns(line).map((run, runIdx) => (
+            <Text
+              key={runIdx}
+              color={run.isShadow ? theme.ui.comment : theme.text.primary}
+            >
+              {run.text}
+            </Text>
+          ))}
         </Text>
       ))}
     </Box>
@@ -274,9 +290,10 @@ export const Header: React.FC<HeaderProps> = ({
         flexDirection="row"
         alignItems="center"
         marginX={containerMarginX}
+        marginBottom={1}
         width={availableTerminalWidth}
       >
-        <TwoToneLogo logo={displayLogo} />
+        <StructuredLogo logo={displayLogo} />
         <Box width={logoGap} flexShrink={0} />
         {infoPanel}
       </Box>
@@ -287,11 +304,12 @@ export const Header: React.FC<HeaderProps> = ({
     <Box
       flexDirection="column"
       marginX={containerMarginX}
+      marginBottom={1}
       width={availableTerminalWidth}
     >
       {showStackedLogo && (
         <Box marginBottom={1}>
-          <TwoToneLogo logo={displayLogo} />
+          <StructuredLogo logo={displayLogo} />
         </Box>
       )}
       {infoPanel}

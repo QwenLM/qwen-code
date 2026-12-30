@@ -307,6 +307,61 @@ export interface OpenTuiAppProps {
   onPromptSuggestionAbort?: () => void;
 }
 
+function OpenTuiUpdateBar({
+  message,
+  onRunUpdate,
+}: {
+  message: string;
+  onRunUpdate: () => void;
+}) {
+  const [dismissed, setDismissed] = useState(false);
+  const [actionHovered, setActionHovered] = useState(false);
+  const [dismissHovered, setDismissHovered] = useState(false);
+
+  if (dismissed) return null;
+
+  const firstLine = message.split('\n')[0]?.trim() || message.trim();
+  const showUpdateCommand = /update available/i.test(firstLine);
+
+  return (
+    <box flexDirection="row" paddingLeft={2} paddingRight={2} flexShrink={0}>
+      <text fg={C.yellow} flexShrink={0}>
+        update
+      </text>
+      <text fg={C.secondary ?? C.dim}>{`  ${firstLine}`}</text>
+      {showUpdateCommand ? (
+        <>
+          <text flexShrink={0}>{'   '}</text>
+          <box
+            flexShrink={0}
+            backgroundColor={actionHovered ? C.hover : undefined}
+            onMouseOver={() => setActionHovered(true)}
+            onMouseOut={() => setActionHovered(false)}
+            onMouseUp={onRunUpdate}
+          >
+            <text
+              fg={actionHovered ? C.text : C.accent}
+              attributes={actionHovered ? 8 : 0}
+            >
+              /update
+            </text>
+          </box>
+        </>
+      ) : null}
+      <text flexShrink={0}>{'   '}</text>
+      <box
+        flexShrink={0}
+        backgroundColor={dismissHovered ? C.hover : undefined}
+        onMouseOver={() => setDismissHovered(true)}
+        onMouseOut={() => setDismissHovered(false)}
+        onMouseUp={() => setDismissed(true)}
+      >
+        <text fg={dismissHovered ? C.text : C.dim}>×</text>
+      </box>
+    </box>
+  );
+}
+
 interface ShellModal {
   kind: 'shell';
   id: number;
@@ -1923,7 +1978,10 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
           !mcpApproval.isMcpApprovalDialogOpen &&
           !hooksApproval.isProjectHooksApprovalDialogOpen &&
           updateNotice ? (
-            <text>{updateNotice}</text>
+            <OpenTuiUpdateBar
+              message={updateNotice}
+              onRunUpdate={() => onSubmit('/update')}
+            />
           ) : null}
           {noticeText ? <text>{noticeText}</text> : null}
         </scrollbox>

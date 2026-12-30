@@ -5,11 +5,10 @@ exports[`SettingsDialog > Snapshot Tests > should render default state correctly
 │                                                                                                  │
 │  Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
-│ ╭──────────────────────────────────────────────────────────────────────────────────────────────╮ │
-│ │ ⌕ Search settings…                                                                           │ │
-│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
+│ / Search settings…                                                                               │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
-│ ●︎ Tool Approval Mode                                                                        Auto │
+│ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -20,7 +19,7 @@ exports[`SettingsDialog > Snapshot Tests > should render default state correctly
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
-│ (Use Enter to select, Tab to configure scope)                                                    │
+│ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -30,11 +29,10 @@ exports[`SettingsDialog > Snapshot Tests > should render focused on scope select
 │                                                                                                  │
 │  Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
-│ ╭──────────────────────────────────────────────────────────────────────────────────────────────╮ │
-│ │ ⌕ Search settings…                                                                           │ │
-│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
+│ / Search settings…                                                                               │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
-│ ●︎ Tool Approval Mode                                                                        Auto │
+│ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -45,7 +43,7 @@ exports[`SettingsDialog > Snapshot Tests > should render focused on scope select
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
-│ (Use Enter to select, Tab to configure scope)                                                    │
+│ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -55,11 +53,10 @@ exports[`SettingsDialog > Snapshot Tests > should render with accessibility sett
 │                                                                                                  │
 │  Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
-│ ╭──────────────────────────────────────────────────────────────────────────────────────────────╮ │
-│ │ ⌕ Search settings…                                                                           │ │
-│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
+│ / Search settings…                                                                               │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
-│ ●︎ Tool Approval Mode                                                                        Auto │
+│ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -70,7 +67,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with accessibility sett
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
-│ (Use Enter to select, Tab to configure scope)                                                    │
+│ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -80,11 +77,10 @@ exports[`SettingsDialog > Snapshot Tests > should render with all boolean settin
 │                                                                                                  │
 │  Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
-│ ╭──────────────────────────────────────────────────────────────────────────────────────────────╮ │
-│ │ ⌕ Search settings…                                                                           │ │
-│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
+│ / Search settings…                                                                               │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
-│ ●︎ Tool Approval Mode                                                                        Auto │
+│ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -95,7 +91,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with all boolean settin
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
-│ (Use Enter to select, Tab to configure scope)                                                    │
+│ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -105,11 +101,10 @@ exports[`SettingsDialog > Snapshot Tests > should render with different scope se
 │                                                                                                  │
 │  Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
-│ ╭──────────────────────────────────────────────────────────────────────────────────────────────╮ │
-│ │ ⌕ Search settings…                                                                           │ │
-│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
+│ / Search settings…                                                                               │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
-│ ●︎ Tool Approval Mode                                                                        Auto │
+│ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -120,7 +115,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with different scope se
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
-│ (Use Enter to select, Tab to configure scope)                                                    │
+│ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -130,11 +125,10 @@ exports[`SettingsDialog > Snapshot Tests > should render with different scope se
 │                                                                                                  │
 │  Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
-│ ╭──────────────────────────────────────────────────────────────────────────────────────────────╮ │
-│ │ ⌕ Search settings…                                                                           │ │
-│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
+│ / Search settings…                                                                               │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
-│ ●︎ Tool Approval Mode                                                                        Auto │
+│ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -145,7 +139,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with different scope se
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
-│ (Use Enter to select, Tab to configure scope)                                                    │
+│ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -155,11 +149,10 @@ exports[`SettingsDialog > Snapshot Tests > should render with file filtering set
 │                                                                                                  │
 │  Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
-│ ╭──────────────────────────────────────────────────────────────────────────────────────────────╮ │
-│ │ ⌕ Search settings…                                                                           │ │
-│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
+│ / Search settings…                                                                               │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
-│ ●︎ Tool Approval Mode                                                                        Auto │
+│ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -170,7 +163,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with file filtering set
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
-│ (Use Enter to select, Tab to configure scope)                                                    │
+│ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -180,11 +173,10 @@ exports[`SettingsDialog > Snapshot Tests > should render with mixed boolean and 
 │                                                                                                  │
 │  Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
-│ ╭──────────────────────────────────────────────────────────────────────────────────────────────╮ │
-│ │ ⌕ Search settings…                                                                           │ │
-│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
+│ / Search settings…                                                                               │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
-│ ●︎ Tool Approval Mode                                                                        Auto │
+│ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -195,7 +187,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with mixed boolean and 
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
-│ (Use Enter to select, Tab to configure scope)                                                    │
+│ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -205,11 +197,10 @@ exports[`SettingsDialog > Snapshot Tests > should render with tools and security
 │                                                                                                  │
 │  Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
-│ ╭──────────────────────────────────────────────────────────────────────────────────────────────╮ │
-│ │ ⌕ Search settings…                                                                           │ │
-│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
+│ / Search settings…                                                                               │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
-│ ●︎ Tool Approval Mode                                                                        Auto │
+│ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -220,7 +211,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with tools and security
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
-│ (Use Enter to select, Tab to configure scope)                                                    │
+│ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -230,11 +221,10 @@ exports[`SettingsDialog > Snapshot Tests > should render with various boolean se
 │                                                                                                  │
 │  Settings    Status    Stats   (↑ to switch tabs)                                                │
 │                                                                                                  │
-│ ╭──────────────────────────────────────────────────────────────────────────────────────────────╮ │
-│ │ ⌕ Search settings…                                                                           │ │
-│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
+│ / Search settings…                                                                               │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │                                                                                                  │
-│ ●︎ Tool Approval Mode                                                                        Auto │
+│ › Tool Approval Mode                                                                        Auto │
 │   Tool Mode                                                                               Direct │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -245,7 +235,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with various boolean se
 │ ▼                                                                                                │
 │                                                                                                  │
 │ Approval mode for tool usage. Controls how tools are approved before execution.                  │
-│ (Use Enter to select, Tab to configure scope)                                                    │
+│ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;

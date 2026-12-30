@@ -56,7 +56,6 @@ import {
   type ExtendedSystemInfo,
 } from '../systemInfo.js';
 import { getSystemInfoFields } from '../systemInfoFields.js';
-import { ICON } from '../constants.js';
 import { keyMatchers, Command } from '../keyMatchers.js';
 import { toOriginalKey } from './key-map.js';
 import { useBatchSafeCursor } from './batch-cursor.js';
@@ -64,7 +63,6 @@ import {
   DialogFrame,
   DialogSelect,
   dialogContentWidth,
-  FooterHint,
   useDialogSelect,
 } from './dialogs-shared.js';
 
@@ -824,16 +822,47 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
     0,
   );
 
+  const [hoveredTab, setHoveredTab] = useState<SettingsTab | null>(null);
+  const [searchHovered, setSearchHovered] = useState(false);
+  const [footerHovered, setFooterHovered] = useState(false);
+  const [closeHovered, setCloseHovered] = useState(false);
+
+  const activateItemAtIndex = (index: number, allowSubDialog = true) => {
+    const item = items[index];
+    if (!item) return;
+    if (isSubDialogSetting(item.key)) {
+      if (allowSubDialog) onSelect(item.key, selectedScope);
+      return;
+    }
+    if (isNumericSettingType(item.type) || item.type === 'string') {
+      startEditing(item.key);
+    } else {
+      toggleCurrent(item.key);
+    }
+  };
+
   return (
     <DialogFrame>
       <box flexDirection="row">
         {SETTINGS_TAB_ORDER.map((tab) => {
           const isActive = tab === activeTab;
+          const isHovered = hoveredTab === tab;
           return (
-            <box key={tab} marginRight={2}>
+            <box
+              key={tab}
+              marginRight={2}
+              onMouseOver={() => setHoveredTab(tab)}
+              onMouseOut={() =>
+                setHoveredTab((cur) => (cur === tab ? null : cur))
+              }
+              onMouseUp={() => {
+                setActiveTab(tab);
+                setFocusZone(tab === 'settings' ? 'list' : 'tabs');
+              }}
+            >
               <text
-                fg={isActive ? C.hover : C.dim}
-                bg={isActive ? C.accent : undefined}
+                fg={isActive ? (C.bg ?? '#121214') : isHovered ? C.text : C.dim}
+                bg={isActive ? C.accent : isHovered ? C.hover : undefined}
                 attributes={isActive ? 1 : undefined}
               >
                 {` ${settingsTabLabel(tab)} `}
@@ -911,21 +940,47 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
           />
         </box>
       ) : (
-        <box flexDirection="column">
+        <box
+          flexDirection="column"
+          onMouseScroll={(event: { scroll?: { direction?: string } }) => {
+            const dir = event?.scroll?.direction;
+            if (dir !== 'up' && dir !== 'down') return;
+            if (items.length === 0) return;
+            const delta = dir === 'down' ? 1 : -1;
+            const next = Math.max(
+              0,
+              Math.min(items.length - 1, activeSettingIndexRef.current + delta),
+            );
+            setFocusZone('list');
+            setActiveSettingIndex(next);
+          }}
+        >
           <box
-            borderStyle="rounded"
-            borderColor={focusZone === 'search' ? C.accent : C.dim}
-            paddingX={1}
-            flexDirection="row"
+            flexDirection="column"
+            backgroundColor={searchHovered ? C.hover : undefined}
+            onMouseOver={() => setSearchHovered(true)}
+            onMouseOut={() => setSearchHovered(false)}
+            onMouseUp={() => setFocusZone('search')}
           >
-            <text fg={C.dim}>⌕ </text>
-            {searchQuery ? (
-              <text fg={C.text}>
-                {truncateToWidth(searchQuery, contentWidth - 6)}
-              </text>
-            ) : (
-              <text fg={C.dim}>{t('Search settings…')}</text>
-            )}
+            <box flexDirection="row">
+              <text fg={focusZone === 'search' ? C.accent : C.dim}>{'/ '}</text>
+              {searchQuery ? (
+                <text fg={C.text}>
+                  {truncateToWidth(searchQuery, contentWidth - 4)}
+                </text>
+              ) : (
+                <text fg={C.dim}>{t('Search settings…')}</text>
+              )}
+            </box>
+            <text
+              fg={
+                focusZone === 'search' || searchHovered
+                  ? C.accent
+                  : C.borderDefault
+              }
+            >
+              {'─'.repeat(Math.max(1, contentWidth))}
+            </text>
           </box>
           <box height={1} />
           {showScrollUp && <text fg={C.dim}>▲</text>}
@@ -1019,19 +1074,28 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
               <box
                 key={item.key}
                 flexDirection="row"
-                onMouseUp={() => {
+                backgroundColor={isActive ? C.hover : undefined}
+                onMouseOver={() => {
                   setActiveSettingIndex(itemIndex);
                   setFocusZone('list');
                 }}
+                onMouseUp={() => {
+                  setActiveSettingIndex(itemIndex);
+                  setFocusZone('list');
+                  activateItemAtIndex(itemIndex, true);
+                }}
               >
                 <box width={2} flexShrink={0}>
-                  <text fg={isActive ? C.green : C.dim}>
-                    {isActive ? ICON.CIRCLE_FILLED : ''}
+                  <text fg={isActive ? C.accent : C.dim}>
+                    {isActive ? '›' : ' '}
                   </text>
                 </box>
                 <box flexGrow={1} flexShrink={1}>
                   <box flexDirection="row">
-                    <text fg={isActive ? C.green : C.text}>
+                    <text
+                      fg={isActive ? C.text : (C.secondary ?? C.dim)}
+                      attributes={isActive ? 1 : undefined}
+                    >
                       {truncateToWidth(item.label, labelBudget)}
                     </text>
                     {scopeMessageFits ? (
@@ -1043,7 +1107,7 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
                   <text
                     fg={
                       isActive
-                        ? C.green
+                        ? C.accent
                         : greyedOut && !isEditing
                           ? C.dim
                           : C.text
@@ -1068,14 +1132,40 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
       ) : null}
 
       {activeTab === 'settings' && (
-        <FooterHint
-          text={truncateToWidth(
-            mode === 'settings'
-              ? t('(Use Enter to select, Tab to configure scope)')
-              : t('(Use Enter to apply scope, Tab to go back)'),
-            contentWidth,
-          )}
-        />
+        <box marginTop={1} flexDirection="row">
+          <box
+            onMouseOver={() => setFooterHovered(true)}
+            onMouseOut={() => setFooterHovered(false)}
+            onMouseUp={() =>
+              setMode((prev) => (prev === 'settings' ? 'scope' : 'settings'))
+            }
+          >
+            <text
+              fg={footerHovered ? C.text : C.dim}
+              attributes={footerHovered ? 8 : undefined}
+            >
+              {truncateToWidth(
+                mode === 'settings'
+                  ? t('(Use Enter to select, Tab to configure scope)')
+                  : t('(Use Enter to apply scope, Tab to go back)'),
+                Math.max(0, contentWidth - 14),
+              )}
+            </text>
+          </box>
+          <text fg={C.dim}>{'  ·  '}</text>
+          <box
+            onMouseOver={() => setCloseHovered(true)}
+            onMouseOut={() => setCloseHovered(false)}
+            onMouseUp={() => onSelect(undefined, selectedScope)}
+          >
+            <text
+              fg={closeHovered ? C.text : C.dim}
+              attributes={closeHovered ? 8 : undefined}
+            >
+              Esc close
+            </text>
+          </box>
+        </box>
       )}
       {showRestartPrompt &&
         activeTab === 'settings' &&

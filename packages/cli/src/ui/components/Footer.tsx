@@ -295,7 +295,7 @@ export const Footer: React.FC<FooterProps> = ({ containerRef }) => {
                       : undefined
                 }
                 dimColor={respectUserColors ? false : !useThemeColors}
-                wrap="wrap"
+                wrap={statusLineLines.length === 1 ? 'truncate-end' : 'wrap'}
               >
                 {statusLineLines.join('\n')}
               </Text>

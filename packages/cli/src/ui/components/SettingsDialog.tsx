@@ -5,16 +5,20 @@
  */
 
 import type React from 'react';
-import { useState, useEffect } from 'react';
-import { Box, Text } from 'ink';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { Box, Text, type DOMElement } from 'ink';
 import { theme } from '../semantic-colors.js';
+import { MouseTarget } from './shared/MouseTarget.js';
+import { RowMouseController } from './shared/RowMouseController.js';
+import { useVirtualViewport } from '../contexts/VirtualViewportContext.js';
+import { useMouseTrackingEnabled } from '../hooks/use-mouse-tracking-enabled.js';
+import { useMouseEvents } from '../hooks/useMouseEvents.js';
 import type { LoadedSettings, Settings } from '../../config/settings.js';
 import { SettingScope } from '../../config/settings.js';
 import { getScopeMessageForSetting } from '../../config/dialogScopeUtils.js';
 import { formatSettingRowValue } from '../../utils/aux-model-selector.js';
 import { ScopeSelector } from './shared/ScopeSelector.js';
 import { t } from '../../i18n/index.js';
-import { ICON } from '../constants.js';
 import {
   getDialogSettingKeys,
   setPendingSettingValue,
@@ -100,9 +104,11 @@ function configTabLabel(tab: ConfigTab): string {
 function ConfigTabBar({
   activeTab,
   focused,
+  onSelectTab,
 }: {
   activeTab: ConfigTab;
   focused: boolean;
+  onSelectTab: (tab: ConfigTab) => void;
 }): React.JSX.Element {
   return (
     <Box>
@@ -110,19 +116,28 @@ function ConfigTabBar({
         const isActive = tab === activeTab;
         return (
           <Box key={tab} marginRight={2}>
-            {isActive ? (
-              <Text
-                bold
-                backgroundColor={theme.text.accent}
-                color={theme.background.primary}
-              >
-                {` ${configTabLabel(tab)} `}
-              </Text>
-            ) : (
-              <Text color={theme.text.secondary}>
-                {` ${configTabLabel(tab)} `}
-              </Text>
-            )}
+            <MouseTarget onClick={() => onSelectTab(tab)}>
+              {({ hovered }) =>
+                isActive ? (
+                  <Text
+                    bold
+                    backgroundColor={theme.text.accent}
+                    color={theme.background.primary}
+                  >
+                    {` ${configTabLabel(tab)} `}
+                  </Text>
+                ) : (
+                  <Text
+                    color={hovered ? theme.text.primary : theme.text.secondary}
+                    backgroundColor={
+                      hovered ? theme.background.surface : undefined
+                    }
+                  >
+                    {` ${configTabLabel(tab)} `}
+                  </Text>
+                )
+              }
+            </MouseTarget>
           </Box>
         );
       })}
@@ -1185,6 +1200,64 @@ export function SettingsDialog({
     { isActive: true },
   );
 
+  const listContainerRef = useRef<DOMElement | null>(null);
+  const itemRefs = useRef<Array<DOMElement | null>>([]);
+  const mouseTrackingEnabled = useMouseTrackingEnabled();
+  const mouseEnabled =
+    useVirtualViewport(settings.merged.ui?.useTerminalBuffer) &&
+    mouseTrackingEnabled;
+
+  const activateSettingAtIndex = (index: number, allowSubDialog = true) => {
+    const currentItem = items[index];
+    if (!currentItem) return;
+    if (
+      currentItem.value === 'ui.theme' ||
+      currentItem.value === 'general.preferredEditor' ||
+      currentItem.value === 'fastModel' ||
+      currentItem.value === 'visionModel'
+    ) {
+      if (allowSubDialog) {
+        onSelect(currentItem.value, selectedScope);
+      }
+      return;
+    }
+    if (
+      isNumericSettingType(currentItem.type) ||
+      currentItem.type === 'string'
+    ) {
+      startEditing(currentItem.value);
+    } else {
+      currentItem.toggle();
+    }
+  };
+
+  useMouseEvents(
+    useCallback(
+      (event) => {
+        if (event.name !== 'scroll-up' && event.name !== 'scroll-down') return;
+        if (items.length === 0) return;
+        const delta = event.name === 'scroll-down' ? 1 : -1;
+        setFocusZone('list');
+        setActiveSettingIndex((prev) => {
+          const next = Math.max(0, Math.min(items.length - 1, prev + delta));
+          setScrollOffset((prevOffset) => {
+            if (next < prevOffset) return next;
+            if (next >= prevOffset + effectiveMaxItemsToShow) {
+              return Math.max(0, next - effectiveMaxItemsToShow + 1);
+            }
+            return prevOffset;
+          });
+          return next;
+        });
+      },
+      [items.length, effectiveMaxItemsToShow],
+    ),
+    {
+      isActive: mouseEnabled && activeTab === 'settings' && mode === 'settings',
+      tracking: 'button',
+    },
+  );
+
   return (
     <Box
       borderStyle="round"
@@ -1193,7 +1266,14 @@ export function SettingsDialog({
       padding={1}
       width="100%"
     >
-      <ConfigTabBar activeTab={activeTab} focused={focusZone === 'tabs'} />
+      <ConfigTabBar
+        activeTab={activeTab}
+        focused={focusZone === 'tabs'}
+        onSelectTab={(tab) => {
+          setActiveTab(tab);
+          setFocusZone(tab === 'settings' ? 'list' : 'tabs');
+        }}
+      />
       <Box height={1} />
       {activeTab !== 'settings' ? (
         <Box flexDirection="column" flexGrow={1}>
@@ -1239,25 +1319,41 @@ export function SettingsDialog({
         </Box>
       ) : mode === 'settings' ? (
         <Box flexDirection="column" flexGrow={1}>
-          <Box
-            borderStyle="round"
-            borderColor={
-              focusZone === 'search'
-                ? theme.border.focused
-                : theme.border.default
-            }
-            paddingX={1}
-            width="100%"
-          >
-            <Text color={theme.text.secondary}>{'⌕ '}</Text>
-            {searchQuery ? (
-              <Text color={theme.text.primary} wrap="truncate">
-                {searchQuery}
-              </Text>
-            ) : (
-              <Text color={theme.text.secondary}>{t('Search settings…')}</Text>
+          <MouseTarget onClick={() => setFocusZone('search')}>
+            {({ hovered }) => (
+              <Box
+                borderStyle="single"
+                borderTop={false}
+                borderLeft={false}
+                borderRight={false}
+                borderBottom={true}
+                borderColor={
+                  focusZone === 'search' || hovered
+                    ? theme.border.focused
+                    : theme.border.default
+                }
+                backgroundColor={hovered ? theme.background.surface : undefined}
+                width="100%"
+              >
+                <Text
+                  color={
+                    focusZone === 'search'
+                      ? theme.text.accent
+                      : theme.ui.comment
+                  }
+                >
+                  {'/ '}
+                </Text>
+                {searchQuery ? (
+                  <Text color={theme.text.primary} wrap="truncate">
+                    {searchQuery}
+                  </Text>
+                ) : (
+                  <Text color={theme.ui.comment}>{t('Search settings…')}</Text>
+                )}
+              </Box>
             )}
-          </Box>
+          </MouseTarget>
           <Box height={1} />
           {showScrollUp && <Text color={theme.text.secondary}>▲</Text>}
           {items.length === 0 && (
@@ -1265,152 +1361,189 @@ export function SettingsDialog({
               {t('No settings match your search.')}
             </Text>
           )}
-          {visibleItems.map((item, idx) => {
-            const isActive =
-              mode === 'settings' &&
-              focusZone === 'list' &&
-              activeSettingIndex === idx + scrollOffset;
+          <Box ref={listContainerRef} flexDirection="column">
+            {mouseEnabled && items.length > 0 && (
+              <RowMouseController
+                containerRef={listContainerRef}
+                itemRefs={itemRefs}
+                scrollOffset={scrollOffset}
+                onHoverIndex={(index) => {
+                  setFocusZone('list');
+                  setActiveSettingIndex(index);
+                }}
+                onSelectIndex={(index) => {
+                  setFocusZone('list');
+                  setActiveSettingIndex(index);
+                  activateSettingAtIndex(index, true);
+                }}
+              />
+            )}
+            {visibleItems.map((item, idx) => {
+              const isActive =
+                mode === 'settings' &&
+                focusZone === 'list' &&
+                activeSettingIndex === idx + scrollOffset;
 
-            const scopeSettings = settings.forScope(selectedScope).settings;
-            const mergedSettings = settings.merged;
+              const scopeSettings = settings.forScope(selectedScope).settings;
+              const mergedSettings = settings.merged;
 
-            let displayValue: string;
-            if (editingKey === item.value) {
-              // Show edit buffer with advanced cursor highlighting
-              if (cursorVisible && editCursorPos < cpLen(editBuffer)) {
-                // Cursor is in the middle or at start of text
-                const beforeCursor = cpSlice(editBuffer, 0, editCursorPos);
-                const atCursor = cpSlice(
-                  editBuffer,
-                  editCursorPos,
-                  editCursorPos + 1,
-                );
-                const afterCursor = cpSlice(editBuffer, editCursorPos + 1);
-                displayValue =
-                  beforeCursor + renderSoftwareCursor(atCursor) + afterCursor;
-              } else if (cursorVisible && editCursorPos >= cpLen(editBuffer)) {
-                // Cursor is at the end - show software cursor space
-                displayValue = editBuffer + renderSoftwareCursor(' ');
-              } else {
-                // Cursor not visible
-                displayValue = editBuffer;
-              }
-            } else if (
-              isNumericSettingType(item.type) ||
-              item.type === 'string'
-            ) {
-              // Settings that open a sub-dialog on Enter
-              const isSubDialogSetting =
-                item.value === 'ui.theme' ||
-                item.value === 'general.preferredEditor' ||
-                item.value === 'fastModel' ||
-                item.value === 'visionModel';
-
-              // For numbers/strings, get the actual current value from pending settings
-              const path = item.value.split('.');
-              const currentValue = getNestedValue(pendingSettings, path);
-
-              const defaultValue = getDefaultValue(item.value);
-
-              const effectiveCurrentValue =
-                currentValue !== undefined && currentValue !== null
-                  ? currentValue
-                  : defaultValue;
-
-              if (
-                item.value === 'general.outputLanguage' &&
-                isAutoLanguage(
-                  effectiveCurrentValue as string | null | undefined,
-                )
-              ) {
-                displayValue = t('Auto (follow user input)');
+              let displayValue: string;
+              if (editingKey === item.value) {
+                // Show edit buffer with advanced cursor highlighting
+                if (cursorVisible && editCursorPos < cpLen(editBuffer)) {
+                  // Cursor is in the middle or at start of text
+                  const beforeCursor = cpSlice(editBuffer, 0, editCursorPos);
+                  const atCursor = cpSlice(
+                    editBuffer,
+                    editCursorPos,
+                    editCursorPos + 1,
+                  );
+                  const afterCursor = cpSlice(editBuffer, editCursorPos + 1);
+                  displayValue =
+                    beforeCursor + renderSoftwareCursor(atCursor) + afterCursor;
+                } else if (
+                  cursorVisible &&
+                  editCursorPos >= cpLen(editBuffer)
+                ) {
+                  // Cursor is at the end - show software cursor space
+                  displayValue = editBuffer + renderSoftwareCursor(' ');
+                } else {
+                  // Cursor not visible
+                  displayValue = editBuffer;
+                }
               } else if (
-                effectiveCurrentValue !== undefined &&
-                effectiveCurrentValue !== null
+                isNumericSettingType(item.type) ||
+                item.type === 'string'
               ) {
-                // Aux-model selectors persist as `authType:id\0baseUrl`; the
-                // suffix can embed userinfo credentials, so the row value goes
-                // through the shared scrub-aware formatter instead of a
-                // dialog-local copy of the rule.
-                displayValue = formatSettingRowValue(
-                  item.value,
-                  effectiveCurrentValue,
-                );
+                // Settings that open a sub-dialog on Enter
+                const isSubDialogSetting =
+                  item.value === 'ui.theme' ||
+                  item.value === 'general.preferredEditor' ||
+                  item.value === 'fastModel' ||
+                  item.value === 'visionModel';
+
+                // For numbers/strings, get the actual current value from pending settings
+                const path = item.value.split('.');
+                const currentValue = getNestedValue(pendingSettings, path);
+
+                const defaultValue = getDefaultValue(item.value);
+
+                const effectiveCurrentValue =
+                  currentValue !== undefined && currentValue !== null
+                    ? currentValue
+                    : defaultValue;
+
+                if (
+                  item.value === 'general.outputLanguage' &&
+                  isAutoLanguage(
+                    effectiveCurrentValue as string | null | undefined,
+                  )
+                ) {
+                  displayValue = t('Auto (follow user input)');
+                } else if (
+                  effectiveCurrentValue !== undefined &&
+                  effectiveCurrentValue !== null
+                ) {
+                  // Aux-model selectors persist as `authType:id\0baseUrl`; the
+                  // suffix can embed userinfo credentials, so the row value goes
+                  // through the shared scrub-aware formatter instead of a
+                  // dialog-local copy of the rule.
+                  displayValue = formatSettingRowValue(
+                    item.value,
+                    effectiveCurrentValue,
+                  );
+                } else {
+                  displayValue = '';
+                }
+
+                // Add * if value differs from default OR if currently being modified
+                const isModified = modifiedSettings.has(item.value);
+                const isDifferentFromDefault =
+                  effectiveCurrentValue !== defaultValue;
+
+                if (isDifferentFromDefault || isModified) {
+                  displayValue += '*';
+                }
+
+                // Append ▸ for sub-dialog settings to hint Enter opens a picker
+                if (isSubDialogSetting) {
+                  displayValue = displayValue ? displayValue + ' ▸' : '▸';
+                }
               } else {
-                displayValue = '';
+                // For booleans and other types, use existing logic
+                displayValue = getDisplayValue(
+                  item.value,
+                  scopeSettings,
+                  mergedSettings,
+                  modifiedSettings,
+                  pendingSettings,
+                );
               }
-
-              // Add * if value differs from default OR if currently being modified
-              const isModified = modifiedSettings.has(item.value);
-              const isDifferentFromDefault =
-                effectiveCurrentValue !== defaultValue;
-
-              if (isDifferentFromDefault || isModified) {
-                displayValue += '*';
-              }
-
-              // Append ▸ for sub-dialog settings to hint Enter opens a picker
-              if (isSubDialogSetting) {
-                displayValue = displayValue ? displayValue + ' ▸' : '▸';
-              }
-            } else {
-              // For booleans and other types, use existing logic
-              displayValue = getDisplayValue(
+              const shouldBeGreyedOut = isDefaultValue(
                 item.value,
                 scopeSettings,
-                mergedSettings,
-                modifiedSettings,
-                pendingSettings,
               );
-            }
-            const shouldBeGreyedOut = isDefaultValue(item.value, scopeSettings);
 
-            // Generate scope message for this setting
-            const scopeMessage = getScopeMessageForSetting(
-              item.value,
-              selectedScope,
-              settings,
-            );
+              // Generate scope message for this setting
+              const scopeMessage = getScopeMessageForSetting(
+                item.value,
+                selectedScope,
+                settings,
+              );
 
-            return (
-              <Box key={item.value} flexDirection="row" alignItems="center">
-                <Box minWidth={2} flexShrink={0}>
-                  <Text
-                    color={
-                      isActive ? theme.status.success : theme.text.secondary
-                    }
-                  >
-                    {isActive ? ICON.CIRCLE_FILLED : ''}
-                  </Text>
+              return (
+                <Box
+                  key={item.value}
+                  ref={(node) => {
+                    itemRefs.current[idx] = node;
+                  }}
+                  flexDirection="row"
+                  alignItems="center"
+                  backgroundColor={
+                    isActive ? theme.background.surface : undefined
+                  }
+                >
+                  <Box minWidth={2} flexShrink={0}>
+                    <Text
+                      color={
+                        isActive ? theme.text.accent : theme.text.secondary
+                      }
+                    >
+                      {isActive ? '›' : ' '}
+                    </Text>
+                  </Box>
+                  <Box flexGrow={1} flexShrink={1}>
+                    <Text
+                      color={
+                        isActive ? theme.text.primary : theme.text.secondary
+                      }
+                      bold={isActive}
+                      wrap="truncate"
+                    >
+                      {item.label}
+                      {scopeMessage && (
+                        <Text color={theme.ui.comment}> {scopeMessage}</Text>
+                      )}
+                    </Text>
+                  </Box>
+                  <Box marginLeft={1} flexShrink={0}>
+                    <Text
+                      color={
+                        isActive
+                          ? theme.text.accent
+                          : shouldBeGreyedOut
+                            ? theme.ui.comment
+                            : theme.text.primary
+                      }
+                      wrap="truncate"
+                    >
+                      {displayValue}
+                    </Text>
+                  </Box>
                 </Box>
-                <Box flexGrow={1} flexShrink={1}>
-                  <Text
-                    color={isActive ? theme.status.success : theme.text.primary}
-                    wrap="truncate"
-                  >
-                    {item.label}
-                    {scopeMessage && (
-                      <Text color={theme.text.secondary}> {scopeMessage}</Text>
-                    )}
-                  </Text>
-                </Box>
-                <Box marginLeft={1} flexShrink={0}>
-                  <Text
-                    color={
-                      isActive
-                        ? theme.status.success
-                        : shouldBeGreyedOut
-                          ? theme.text.secondary
-                          : theme.text.primary
-                    }
-                    wrap="truncate"
-                  >
-                    {displayValue}
-                  </Text>
-                </Box>
-              </Box>
-            );
-          })}
+              );
+            })}
+          </Box>
           {showScrollDown && <Text color={theme.text.secondary}>▼</Text>}
         </Box>
       ) : (
@@ -1431,12 +1564,38 @@ export function SettingsDialog({
       {/* Status / Stats tabs surface their own hints (and the tab bar shows
           "↑ to switch tabs"), so only the Settings tab needs this footer. */}
       {activeTab === 'settings' && (
-        <Box marginTop={activeDescription && mode === 'settings' ? 0 : 1}>
-          <Text color={theme.text.secondary} wrap="truncate">
-            {mode === 'settings'
-              ? t('(Use Enter to select, Tab to configure scope)')
-              : t('(Use Enter to apply scope, Tab to go back)')}
-          </Text>
+        <Box
+          marginTop={activeDescription && mode === 'settings' ? 0 : 1}
+          flexDirection="row"
+        >
+          <MouseTarget
+            onClick={() =>
+              setMode((prev) => (prev === 'settings' ? 'scope' : 'settings'))
+            }
+          >
+            {({ hovered }) => (
+              <Text
+                color={hovered ? theme.text.primary : theme.text.secondary}
+                underline={hovered}
+                wrap="truncate"
+              >
+                {mode === 'settings'
+                  ? t('(Use Enter to select, Tab to configure scope)')
+                  : t('(Use Enter to apply scope, Tab to go back)')}
+              </Text>
+            )}
+          </MouseTarget>
+          <Text color={theme.ui.comment}>{'  ·  '}</Text>
+          <MouseTarget onClick={() => onSelect(undefined, selectedScope)}>
+            {({ hovered }) => (
+              <Text
+                color={hovered ? theme.text.primary : theme.ui.comment}
+                underline={hovered}
+              >
+                Esc close
+              </Text>
+            )}
+          </MouseTarget>
         </Box>
       )}
       {activeTab === 'settings' &&

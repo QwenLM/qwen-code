@@ -93,7 +93,7 @@ describe('markdownMarkupTokens', () => {
         expect(tokens[key], `${mode}:${key}`).toBeDefined();
       }
       expect(tokens['markup.heading.1']).toMatchObject({ bold: true });
-      const expectedFg = mode === 'light' ? '#1F2328' : '#E6E9EF';
+      const expectedFg = mode === 'light' ? '#18181B' : '#E8E8EA';
       expect(tokens['markup.italic']).toMatchObject({
         fg: expectedFg,
         italic: true,
@@ -119,26 +119,26 @@ describe('applyThemeMode', () => {
   it('switches palette and syntax style by terminal mode', () => {
     applyThemeMode('light');
     expect(C.bg).toBe('#FAFAFA');
-    expect(syntaxTokens()['default']).toMatchObject({ fg: '#1F2328' });
+    expect(syntaxTokens()['default']).toMatchObject({ fg: '#18181B' });
     expect(syntaxTokens()['markup.strong']).toMatchObject({
-      fg: '#1F2328',
+      fg: '#18181B',
       bold: true,
     });
     expect(syntaxTokens()['markup.italic']).toMatchObject({
-      fg: '#1F2328',
+      fg: '#18181B',
       italic: true,
     });
     expect(syntaxTokens()['markup.heading.1']).toBeDefined();
 
     applyThemeMode('dark');
     expect(C.bg).toBeUndefined();
-    expect(syntaxTokens()['default']).toMatchObject({ fg: '#E6E9EF' });
+    expect(syntaxTokens()['default']).toMatchObject({ fg: '#E8E8EA' });
     expect(syntaxTokens()['markup.strong']).toMatchObject({
-      fg: '#E6E9EF',
+      fg: '#E8E8EA',
       bold: true,
     });
     expect(syntaxTokens()['markup.italic']).toMatchObject({
-      fg: '#E6E9EF',
+      fg: '#E8E8EA',
       italic: true,
     });
     expect(syntaxTokens()['markup.raw']).toBeDefined();
@@ -225,8 +225,8 @@ describe('applyOpenTuiTheme (settings ui.theme face)', () => {
       syntaxStyles: {},
       gradient: [],
     } satisfies OpenTuiThemeDefinition);
-    expect(C.text).toBe('#E6E9EF');
-    expect(C.hover).toBe('#1D2129');
+    expect(C.text).toBe('#E8E8EA');
+    expect(C.hover).toBe('#242428');
     expect(C.errorDim).toBe('#8A454C');
     expect(C.bg).toBeUndefined();
     expect(syntaxTokens()['default']).toBeUndefined();
@@ -258,7 +258,7 @@ describe('applyOpenTuiTheme (settings ui.theme face)', () => {
       syntaxStyles: { keyword: { fg: 'not-a-color' } },
       gradient: [],
     } satisfies OpenTuiThemeDefinition);
-    expect(C.text).toBe('#E6E9EF');
+    expect(C.text).toBe('#E8E8EA');
     // The unresolvable style registered without a fg color.
     expect(syntaxTokens()['keyword']).toMatchObject({});
     expect((syntaxTokens()['keyword'] as { fg?: string }).fg).toBeUndefined();
@@ -359,23 +359,23 @@ describe('SYNTAX_DIM (thought body)', () => {
 
   it('follows the palette across a mode switch', () => {
     applyThemeMode('light');
-    expect(dimSyntaxTokens()['default']).toMatchObject({ fg: '#6E7781' });
+    expect(dimSyntaxTokens()['default']).toMatchObject({ fg: '#71717A' });
     expect(dimSyntaxTokens()['markup.strong']).toMatchObject({
-      fg: '#6E7781',
+      fg: '#71717A',
       bold: true,
     });
     expect(dimSyntaxTokens()['markup.italic']).toMatchObject({
-      fg: '#6E7781',
+      fg: '#71717A',
       italic: true,
     });
     applyThemeMode('dark');
-    expect(dimSyntaxTokens()['default']).toMatchObject({ fg: '#6E7785' });
+    expect(dimSyntaxTokens()['default']).toMatchObject({ fg: '#71717A' });
     expect(dimSyntaxTokens()['markup.strong']).toMatchObject({
-      fg: '#6E7785',
+      fg: '#71717A',
       bold: true,
     });
     expect(dimSyntaxTokens()['markup.italic']).toMatchObject({
-      fg: '#6E7785',
+      fg: '#71717A',
       italic: true,
     });
   });

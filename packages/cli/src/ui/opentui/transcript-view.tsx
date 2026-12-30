@@ -1088,7 +1088,7 @@ function InfoRow({
 
   if (screenReader) {
     return (
-      <box paddingLeft={2}>
+      <box>
         <text fg={C.secondary ?? C.dim} {...selectionProps()}>
           {sanitizeTerminalText(text)}
         </text>
@@ -1101,7 +1101,7 @@ function InfoRow({
   if (parsed.kind === 'context-files') {
     const summary = parsed.shortLabels.join(' · ');
     return (
-      <box flexDirection="column" paddingLeft={2}>
+      <box flexDirection="column">
         <box
           flexDirection="row"
           backgroundColor={contextHovered ? C.hover : undefined}
@@ -1140,7 +1140,7 @@ function InfoRow({
     const summary =
       parsed.kind === 'extension-update' ? parsed.summary : parsed.body;
     return (
-      <box flexDirection="row" paddingLeft={2}>
+      <box flexDirection="row">
         <text fg={tagColor} flexShrink={0}>
           {tag}
         </text>
@@ -1177,7 +1177,7 @@ function InfoRow({
   }
 
   return (
-    <box paddingLeft={2}>
+    <box>
       <text fg={C.secondary ?? C.dim} {...selectionProps()}>
         {sanitizeTerminalText(text)}
       </text>
@@ -1392,7 +1392,7 @@ function ToolCard({
             </text>
             <text
               key="hint"
-              fg={C.dim}
+              fg={headerHovered && canToggle ? C.accent : C.dim}
             >{` · ${expandHint(mouseTracking)}`}</text>
           </>
         ) : (
@@ -1404,6 +1404,9 @@ function ToolCard({
             <span fg={C.text} attributes={status.strikethrough ? 129 : 1}>
               {name}
             </span>
+            {headerHovered && canToggle && mouseTracking ? (
+              <span fg={C.accent}>{' · click to collapse'}</span>
+            ) : null}
             {cap.description ? (
               <span fg={C.dim}>
                 {` ${sanitizeTerminalText(cap.description)}`}

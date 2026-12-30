@@ -393,7 +393,7 @@ describe('OpenTuiFooter', () => {
     );
   });
 
-  it('wraps the status row onto a second line instead of truncating it', () => {
+  it('keeps a single status row on one truncated line instead of wrapping', () => {
     mocks.state.dimensions = { width: 50, height: 40 };
     const { container } = render(
       <Footer
@@ -410,14 +410,12 @@ describe('OpenTuiFooter', () => {
     const rows = [...container.querySelectorAll('span')].map(
       (row) => row.textContent ?? '',
     );
-    expect(rows).toEqual([
-      '➜ qwen-code · my-session · git:(main) · ',
-      'qwen3-coder-plus',
-    ]);
-    expect(container.textContent).not.toContain('…');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain('➜ qwen-code');
+    expect(rows[0]).toContain('…');
   });
 
-  it('caps the status row at two lines like ink’s overflow-hidden box', () => {
+  it('truncates an over-wide single status row to one line without growing footer height', () => {
     mocks.state.dimensions = { width: 40, height: 40 };
     mocks.state.gitBranch = 'a-very-long-branch-name-that-cannot-fit';
     const { container } = render(
@@ -426,9 +424,7 @@ describe('OpenTuiFooter', () => {
     const rows = [...container.querySelectorAll('span')].map(
       (row) => row.textContent ?? '',
     );
-    // The wrap yields three lines here; ink hides the third rather than letting
-    // the footer grow, so the model segment is genuinely lost at this width.
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(1);
     expect(container.textContent).not.toContain('qwen3-coder-plus');
   });
 

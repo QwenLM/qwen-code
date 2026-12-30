@@ -688,7 +688,7 @@ describe('<Footer />', () => {
       expect(frame).toContain('████░░░░ 34% context');
     });
 
-    it('wraps long status line output without growing past two lines', () => {
+    it('keeps a single long status line on one line without wrapping', () => {
       const longLine = [
         'visible-start',
         ...Array.from({ length: 40 }, (_, index) => `chunk-${index}`),
@@ -703,7 +703,6 @@ describe('<Footer />', () => {
       const { lastFrame } = renderWithWidth(16, createMockUIState());
       const frame = lastFrame()!;
       expect(frame).toContain('visible-start');
-      expect(frame).toContain('chunk-10');
       expect(frame).not.toContain('hidden-tail');
       expect(frame).not.toContain('? for shortcuts');
     });

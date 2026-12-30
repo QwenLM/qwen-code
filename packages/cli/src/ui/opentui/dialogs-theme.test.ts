@@ -41,13 +41,13 @@ describe('buildThemeItems', () => {
     { name: 'DefaultLight', type: 'light' },
   ];
 
-  it('puts Auto first with the original labels', () => {
+  it('puts Auto first without duplicating its type suffix', () => {
     const items = buildThemeItems(builtIn, []);
     expect(items[0]).toEqual({
       label: 'Auto (detect terminal theme)',
       value: 'auto',
       themeNameDisplay: 'Auto',
-      themeTypeDisplay: 'Auto',
+      themeTypeDisplay: '',
       key: 'auto',
     });
   });

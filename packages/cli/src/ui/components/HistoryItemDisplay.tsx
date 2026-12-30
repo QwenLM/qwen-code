@@ -510,16 +510,11 @@ export const CollapsibleToolGroupMessage: React.FC<
     });
 
   return (
-    <Box
-      ref={!collapsed && isActive ? ref : undefined}
-      flexDirection="column"
-      backgroundColor={
-        hovered && clickable && collapsed ? theme.background.surface : undefined
-      }
-    >
+    <Box ref={!collapsed && isActive ? ref : undefined} flexDirection="column">
       <ToolGroupMessage
         {...props}
         hideDetails={collapsed || compact}
+        headerHovered={hovered && clickable}
         expandHint={
           collapsed
             ? clickable

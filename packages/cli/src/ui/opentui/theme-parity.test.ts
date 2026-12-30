@@ -86,8 +86,8 @@ describe('getBuiltInOpenTuiThemes', () => {
 
 describe('palette parity (semantic tokens → opentui palette)', () => {
   it.each([
-    ['Qwen Dark', '#6E7785'],
-    ['Qwen Light', '#6E7781'],
+    ['Qwen Dark', '#71717A'],
+    ['Qwen Light', '#71717A'],
   ])(
     'PR17541 R1-15 keeps %s symbols on its own readable dim palette',
     (name, color) => {
@@ -98,16 +98,16 @@ describe('palette parity (semantic tokens → opentui palette)', () => {
   it('maps Qwen Dark through its semantic tokens with the hljs default text', () => {
     const definition = getOpenTuiTheme('Qwen Dark');
     expect(definition).toBeDefined();
-    expect(definition!.palette.text).toBe('#E6E9EF');
-    expect(definition!.palette.secondary).toBe('#9CA3AF');
-    expect(definition!.palette.dim).toBe('#6E7785');
+    expect(definition!.palette.text).toBe('#E8E8EA');
+    expect(definition!.palette.secondary).toBe('#A0A0A6');
+    expect(definition!.palette.dim).toBe('#71717A');
     expect(definition!.palette.accent).toBe('#C9956C');
     expect(definition!.palette.green).toBe('#5FA870');
     expect(definition!.palette.red).toBe('#CF6670');
     expect(definition!.palette.yellow).toBe('#C9A24B');
     expect(definition!.palette.purple).toBe('#C9956C');
-    expect(definition!.palette.hover).toBe('#1D2129');
-    expect(definition!.palette.surface).toBe('#1D2129');
+    expect(definition!.palette.hover).toBe('#242428');
+    expect(definition!.palette.surface).toBe('#242428');
   });
 
   it('maps Dracula from its own color set', () => {
@@ -158,7 +158,7 @@ describe('gradient parity (ui.gradient → wordmark ramp)', () => {
 
   it('inherits the semantic ramp for themes that share a semantic set', () => {
     expect(getOpenTuiTheme('Qwen Dark')!.gradient).toEqual([
-      '#9CA3AF',
+      '#A0A0A6',
       '#C9956C',
       '#C9956C',
     ]);
@@ -187,8 +187,8 @@ describe('syntax style parity (hljs map → opentui tokens)', () => {
     const qwen = getOpenTuiTheme('Qwen Dark')!.syntaxStyles;
     expect(qwen['keyword']).toEqual({ fg: '#c9a24b' });
     expect(qwen['string']).toEqual({ fg: '#5fa870' });
-    expect(qwen['comment']).toEqual({ fg: '#6e7785' });
-    expect(qwen['variable']).toEqual({ fg: '#e6e9ef' });
+    expect(qwen['comment']).toEqual({ fg: '#71717a' });
+    expect(qwen['variable']).toEqual({ fg: '#e8e8ea' });
     expect(qwen['type']).toEqual({ fg: '#c9956c' });
 
     const dracula = getOpenTuiTheme('Dracula')!.syntaxStyles;
@@ -279,7 +279,7 @@ it('uses the same resolved surface, syntax and accent as Ink on a dark terminal'
     expect(active.syntaxStyles['keyword'].fg).toBe(
       QwenDark.getInkColor('hljs-keyword'),
     );
-    expect(getOpenTuiTheme('Qwen Light')?.palette.surface).toBe('#EEF1F5');
+    expect(getOpenTuiTheme('Qwen Light')?.palette.surface).toBe('#EFEFF2');
   } finally {
     probe.mockRestore();
     themeManager.setActiveTheme(initial);

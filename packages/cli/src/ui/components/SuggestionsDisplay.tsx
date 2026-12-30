@@ -145,9 +145,14 @@ export function SuggestionsDisplay({
     .filter((s) => s.description)
     .map((s) => getFullLabel(s).length);
   const contentWidth = Math.max(width - ACTIVE_MARKER_WIDTH, 1);
+  const MAX_SLASH_LABEL_COLUMN_WIDTH = 32;
   const labelColumnWidth =
     mode === 'slash'
-      ? Math.min(maxLabelLength, Math.floor(contentWidth * 0.5))
+      ? Math.min(
+          maxLabelLength,
+          MAX_SLASH_LABEL_COLUMN_WIDTH,
+          Math.max(12, Math.floor(contentWidth * 0.4)),
+        )
       : describedLabelLengths.length > 0
         ? Math.min(
             Math.max(...describedLabelLengths),
@@ -290,12 +295,13 @@ export function SuggestionsDisplay({
           </Box>
         );
       })}
-      {endIndex < filteredSuggestions.length && (
-        <Text color={theme.text.secondary}>▼</Text>
-      )}
-      {filteredSuggestions.length > MAX_SUGGESTIONS_TO_SHOW && (
-        <Text color={theme.text.secondary}>
-          ({activeIndex + 1}/{filteredSuggestions.length})
+      {(endIndex < filteredSuggestions.length ||
+        filteredSuggestions.length > MAX_SUGGESTIONS_TO_SHOW) && (
+        <Text color={theme.ui.comment}>
+          {endIndex < filteredSuggestions.length ? '▼ ' : '  '}
+          {filteredSuggestions.length > MAX_SUGGESTIONS_TO_SHOW
+            ? `(${activeIndex + 1}/${filteredSuggestions.length})`
+            : ''}
         </Text>
       )}
     </Box>

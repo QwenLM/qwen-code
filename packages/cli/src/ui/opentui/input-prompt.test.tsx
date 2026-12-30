@@ -2507,7 +2507,7 @@ describe('OpenTuiInputPrompt approval-mode indicator', () => {
     );
 
   it.each<[ApprovalMode, string]>([
-    [ApprovalMode.YOLO, '*'],
+    [ApprovalMode.YOLO, '>'],
     [ApprovalMode.AUTO_EDIT, '>'],
     [ApprovalMode.AUTO, '>'],
     [ApprovalMode.PLAN, '>'],
@@ -2825,35 +2825,28 @@ describe('OpenTuiInputPrompt completion dropdown (F-19)', () => {
     expect(text).toContain('Diagnose a hung session');
   });
 
-  it('truncates an over-long argument hint to the label column', async () => {
-    // Column is min(5 + 1 + 60, 39) = 39; the label keeps 5, so the hint gets
-    // 34 and truncateToWidth leaves the leading space plus 32 h's.
+  it('truncates an over-long argument hint to the capped 31-col label column', async () => {
+    // At 80 cols, contentWidth=78, slash column cap is min(32, floor(78*0.4)=31)=31;
+    // the label keeps 5, so the hint gets 26 and truncateToWidth leaves space + 24 h's + ….
     const text = await dropdownText({
       name: 'stuck',
       description: 'Diagnose a hung session',
       argumentHint: 'h'.repeat(60),
     });
-    expect(text).toContain(` ${'h'.repeat(32)}…`);
-    expect(text).not.toContain('h'.repeat(33));
+    expect(text).toContain(` ${'h'.repeat(24)}…`);
+    expect(text).not.toContain('h'.repeat(25));
   });
 
   it('shrinks the hint and the badge in proportion when both overflow', async () => {
-    // ink leaves both to Yoga, which measures each against the 39-column label
-    // column: the hint shrinks from a basis of 39 rather than its 61 columns and
-    // the badge from 8, so the 13-column overflow splits 10.79/2.21. Both widths
-    // stay fractional and ink's renderer floors the badge's start column, which
-    // puts the badge over the hint's ellipsis — the hint shows 28 plain columns
-    // and the badge the 6 that are left. Fitted against ink across 23
-    // hint/badge/column combinations.
     const text = await dropdownText({
       name: 'stuck',
       description: 'Diagnose a hung session',
       argumentHint: 'h'.repeat(60),
       source: 'bundled-skill',
     });
-    expect(text).toContain(` ${'h'.repeat(27)}`);
+    expect(text).toContain(` ${'h'.repeat(19)}`);
     expect(text).toContain(' [Ski…');
-    expect(text).not.toContain('h'.repeat(28));
+    expect(text).not.toContain('h'.repeat(20));
     expect(text).not.toContain('[Skil');
   });
 
@@ -2893,7 +2886,7 @@ describe('OpenTuiInputPrompt completion dropdown (F-19)', () => {
       description: `\u001b[31mDiagnose a hung session\u001b[0m`,
       argumentHint: `\u001b[31m${'h'.repeat(60)}\u001b[0m`,
     });
-    expect(text).toContain(` ${'h'.repeat(32)}…`);
+    expect(text).toContain(` ${'h'.repeat(24)}…`);
     expect(text).toContain('Diagnose a hung session');
     expect(text).not.toContain('\u001b');
   });
