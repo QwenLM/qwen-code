@@ -13,6 +13,7 @@ import {
 export interface ComputeNodesMessages {
   title: string;
   subtitle: string;
+  fleetTitle: string;
   refresh: string;
   refreshing: string;
   pairDevice: string;
@@ -216,6 +217,7 @@ export interface ComputeNodesMessages {
 export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   title: 'Remote compute nodes',
   subtitle: 'Paired worker devices, live capacity, and placement preview',
+  fleetTitle: 'GitHub Actions',
   refresh: 'Refresh nodes',
   refreshing: 'Refreshing…',
   pairDevice: 'Pair device',
@@ -492,6 +494,7 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
 export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   title: '远端计算节点',
   subtitle: '已配对的 Worker 设备、实时容量与选机预览',
+  fleetTitle: 'GitHub Actions',
   refresh: '刷新节点',
   refreshing: '刷新中…',
   pairDevice: '配对设备',
