@@ -50,6 +50,7 @@ function provider(
   id: string,
   props: {
     autoConnect?: boolean;
+    clientType?: 'web' | 'desktop' | 'vscode';
     token?: string;
     initialCapabilities?: DaemonInitialCapabilities;
   } = {},
@@ -87,6 +88,20 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
+
+it.each(['web', 'desktop', 'vscode', undefined] as const)(
+  'attributes workspace prompts to the initial host %s',
+  async (clientType) => {
+    await act(async () => root.render(provider('host', { clientType })));
+    await connections.get('host')!.client.promptNonBlocking('s', {
+      prompt: [{ type: 'text', text: 'hello' }],
+    });
+    const body = fetchMock.mock.lastCall?.[1]?.body;
+    expect(JSON.parse(String(body))._meta).toEqual({
+      'qwen.clientType': clientType ?? 'unknown',
+    });
+  },
+);
 
 it.each(['initial', 'refresh'] as const)(
   'recovers a failed %s capabilities request when diagnostics stay available',

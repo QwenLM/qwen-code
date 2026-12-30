@@ -17,16 +17,19 @@ export interface CreateCustomClientImplOptions {
 
 /** One custom provider's client: a fixed endpoint/credential binding plus its API facade. */
 export class CustomClientImpl implements CustomClient {
+  readonly endpointOrigin?: string;
   readonly api: CustomApi;
 
   constructor(options: CreateCustomClientImplOptions) {
-    const { firstPayloadTimeoutMs, streamIdleTimeoutMs } =
+    const { baseUrl, firstPayloadTimeoutMs, streamIdleTimeoutMs } =
       options.customProviderConfig;
+    if (URL.canParse(baseUrl)) this.endpointOrigin = new URL(baseUrl).origin;
     this.api = new CustomApiImpl(
       buildCustomOutboundPipeline({
         endpointResolver: options.customProviderConfig,
         bearerResolver: options.customProviderConfig,
         apiKeyResolver: options.customProviderConfig,
+        proxyInstance: options.customProviderConfig.proxyInstance,
         streamTimeouts: {
           firstPayloadTimeoutMs,
           ...(streamIdleTimeoutMs !== undefined && streamIdleTimeoutMs > 0

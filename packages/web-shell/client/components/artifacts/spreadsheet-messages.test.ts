@@ -13,7 +13,7 @@ import * as transcriptStub from './spreadsheet-messages.transcript-stub';
 describe('spreadsheet and CSV preview messages', () => {
   const enKeys = Object.keys(realMessages.SPREADSHEET_MESSAGES_EN).sort();
 
-  it('uses spreadsheet.* or csv.* prefixes and maintains exact 1-to-1 key parity across all 5 locales', () => {
+  it('uses spreadsheet.* or csv.* prefixes and maintains identical keys across all six locales', () => {
     expect(enKeys.length).toBeGreaterThan(0);
     for (const key of enKeys) {
       expect(
@@ -38,6 +38,7 @@ describe('spreadsheet and CSV preview messages', () => {
   it('resolves every key through the main i18n translator in all languages without simplified glyphs in zh-TW', () => {
     const vars = {
       address: 'B4',
+      range: 'A1:AY1960',
       column: 'Revenue',
       count: 42,
       matched: 5,
@@ -68,6 +69,21 @@ describe('spreadsheet and CSV preview messages', () => {
           expect(`${key}: ${localized}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
       }
+    }
+  });
+
+  it('keeps the preview dimensions, zero matches and sheet address in every locale', () => {
+    for (const language of WEB_SHELL_LANGUAGES) {
+      const t = getTranslator(language);
+      const dimensions = { count: 999, columns: 100 };
+      const preview = t('csv.previewCount', dimensions);
+      expect(preview.match(/\d+/g)).toEqual(['999', '100']);
+      expect(
+        t('csv.previewCount', { ...dimensions, matched: 0 }).match(/\d+/g),
+      ).toEqual(['0', '999', '100']);
+      expect(t('spreadsheet.previewRange', { range: 'A1:AY1960' })).toContain(
+        'A1:AY1960',
+      );
     }
   });
 

@@ -57,9 +57,6 @@ args}`; `validateToolParams` is **name-membership only** — no review gate.
 - **tool_search is not reusable.** Its contract is tool-schema review bound to
   `ToolRegistry` (reviewed-declaration gate, fingerprint check, CodeMode
   bindings); it has no extension point and never indexes skills.
-- **Turn-skill snapshot** (`skills/turn-skill-snapshot.ts`) stages skill _files_
-  per turn for managed/daemon isolation. It is orthogonal to listing rendering:
-  a query returns metadata, not file reads.
 
 ### Recorded counter-evidence
 

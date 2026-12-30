@@ -78,7 +78,9 @@ describe('DELETE /workspace/settings', () => {
     expect(byKey.get('tools.workflowsEnabled')?.writableScopes).toEqual([
       'user',
     ]);
-    expect(byKey.get('general.outputLanguage')?.writableScopes).toEqual([]);
+    expect(byKey.get('general.outputLanguage')?.writableScopes).toEqual([
+      'workspace',
+    ]);
     expect(byKey.get('experimental.liveVoice.enabled')?.writableScopes).toEqual(
       [],
     );
@@ -614,7 +616,29 @@ describe('DELETE /workspaces/:workspace/settings', () => {
     );
   });
 
-  it('rejects user scope, untrusted workspace, workspace-restricted, read-only, and unknown keys', async () => {
+  it('refreshes only the selected runtime after resetting project output language', async () => {
+    const { app, setUserLanguage, persistSetting } = makeQualifiedApp();
+    const response = await request(app).delete(
+      '/workspaces/secondary/settings?scope=workspace&key=general.outputLanguage',
+    );
+    expect(response.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/selected-workspace',
+      SettingScope.Workspace,
+      'general.outputLanguage',
+      undefined,
+      expect.any(Function),
+    );
+    expect(setUserLanguage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: 'workspace',
+        syncOutputLanguage: true,
+        outputOnly: true,
+      }),
+    );
+  });
+
+  it('rejects user scope, untrusted workspace, workspace-restricted, and unknown keys', async () => {
     const { app, persistSetting, invalidateServeFeaturesCache } =
       makeQualifiedApp();
 
@@ -635,13 +659,6 @@ describe('DELETE /workspaces/:workspace/settings', () => {
         )
       ).body.code,
     ).toBe('workspace_restricted_setting');
-    expect(
-      (
-        await request(app).delete(
-          '/workspaces/secondary/settings?scope=workspace&key=general.outputLanguage',
-        )
-      ).body.code,
-    ).toBe('disallowed_key');
     expect(
       (
         await request(app).delete(

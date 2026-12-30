@@ -52,6 +52,7 @@ export type OpenTuiDialogRequest =
   | { dialog: 'hooks' }
   | { dialog: 'mcp' }
   | { dialog: 'rewind' }
+  | { dialog: 'artifacts' }
   | { dialog: 'diff' }
   | { dialog: 'stats' }
   | { dialog: 'arena'; mode: 'start' | 'select' | 'stop' | 'status' }
@@ -124,6 +125,8 @@ export function routeDialogToOpenTui(
       return { dialog: 'mcp' };
     case 'rewind':
       return { dialog: 'rewind' };
+    case 'artifacts':
+      return { dialog: 'artifacts' };
     case 'diff':
       return { dialog: 'diff' };
     case 'stats':
@@ -239,6 +242,7 @@ export const OPEN_TUI_COMMAND_ROUTES: readonly CommandRouteSpec[] = [
     results: ['dialog'],
     dialogs: ['subagent_create', 'subagent_list'],
   },
+  { name: 'artifacts', results: ['dialog'], dialogs: ['artifacts'] },
   { name: 'tasks', results: ['message'] },
   { name: 'workflows', results: ['message'], gatedBy: 'workflows-or-mode' },
   {

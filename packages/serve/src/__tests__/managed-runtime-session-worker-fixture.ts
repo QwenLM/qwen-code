@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import {
   mkdir,
@@ -53,6 +54,7 @@ type ModelTurn =
     };
 
 interface ModelRequest {
+  readonly stream?: boolean;
   readonly tools?: Array<{ function?: { name?: string } }>;
   readonly messages?: Array<{ role?: string; content?: unknown }>;
 }
@@ -64,6 +66,32 @@ export function isAlive(pid: number): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
+}
+
+/** The command lines of every process below `root`. */
+export function descendantArgs(root: number): string[] {
+  const children = new Map<number, Array<{ pid: number; args: string }>>();
+  for (const line of execFileSync('ps', ['-eo', 'pid=,ppid=,args='], {
+    encoding: 'utf8',
+    // A loaded CI shard's process table exceeds execFileSync's 1 MiB default.
+    maxBuffer: 16 * 1024 * 1024,
+  }).split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(line);
+    if (!match) continue;
+    const parent = Number(match[2]);
+    const siblings = children.get(parent) ?? [];
+    siblings.push({ pid: Number(match[1]), args: match[3]! });
+    children.set(parent, siblings);
+  }
+  const found: string[] = [];
+  const pending = [root];
+  while (pending.length > 0) {
+    for (const child of children.get(pending.pop()!) ?? []) {
+      found.push(child.args);
+      pending.push(child.pid);
+    }
+  }
+  return found;
 }
 
 export async function waitFor<T>(
@@ -112,9 +140,8 @@ export function useManagedRuntimeWorker() {
         return;
       }
       const body = JSON.parse(Buffer.concat(chunks).toString()) as ModelRequest;
-      // Side queries, such as the session title, declare no tools and do not
-      // take the conversation's scripted turns.
-      const conversation = body.tools !== undefined;
+      // 非流式的后台提取也会声明结构化输出工具，不能消耗主会话预设的回复。
+      const conversation = body.stream === true && body.tools !== undefined;
       if (conversation) modelRequests.push(body);
       const turn = (conversation ? turns.shift() : undefined) ?? {
         text: 'DONE',

@@ -8,6 +8,7 @@ import { arPlural, plural, ruPlural } from '../../utils/plural.js';
 import {
   OVERVIEW_PR_BATCH_MESSAGES_AR,
   OVERVIEW_PR_BATCH_MESSAGES_EN,
+  OVERVIEW_PR_BATCH_MESSAGES_JA,
   OVERVIEW_PR_BATCH_MESSAGES_RU,
   OVERVIEW_PR_BATCH_MESSAGES_ZH,
   OVERVIEW_PR_BATCH_MESSAGES_ZH_TW,
@@ -157,6 +158,8 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     'No sub-sessions match the current filter.',
   'sessionsOverview.subSessions.resetFilter': 'Reset filter',
   'sessionsOverview.subSessions.openInPanel': 'Open in side panel',
+  'sessionsOverview.subSessions.restoreAndSwitch':
+    'Restore snapshot and switch to this session',
   'sessionsOverview.subSessions.openUnavailable':
     'This session cannot be opened from here.',
   'sessionsOverview.subSessions.selectRow': (v) =>
@@ -225,6 +228,8 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} merged`,
   'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} ready`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} blocked`,
+  'sessionsOverview.stackUpstream': 'Upstream',
+  'sessionsOverview.stackDownstream': 'Downstream',
   'sessionsOverview.waitingUpstream': 'Waiting upstream',
   'sessionsOverview.downstreamImpactCount': (v) =>
     `${v?.['count'] ?? 0} downstream`,
@@ -234,6 +239,7 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     `Stack ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `Open stacked session: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `Open PR ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': 'current',
   'sessionsOverview.expandGroup': (v) =>
     `Expand sub-sessions for ${v?.['name'] ?? ''}`,
@@ -342,6 +348,16 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.providerBadge.managed': 'Managed',
   'sessionsOverview.fleet.pendingQueueTitle': (v) =>
     `Managed approvals & questions (${v?.['count'] ?? 0})`,
+  'sessionsOverview.fleet.inbox': 'Approvals & questions',
+  'sessionsOverview.fleet.inboxUnavailable':
+    'The request you opened is unavailable.',
+  'sessionsOverview.fleet.inboxScope': (v) =>
+    `Across workspaces, checks up to ${v?.['count'] ?? 0} of the most recently created unarchived sessions you can access.`,
+  'sessionsOverview.fleet.inboxMore': 'Older sessions are not included.',
+  'sessionsOverview.fleet.inboxPartial':
+    'Results may be incomplete. Some data could not be loaded or access is restricted.',
+  'sessionsOverview.fleet.inboxEmpty':
+    'No pending requests found in the sessions checked.',
   'sessionsOverview.fleet.pendingApprovalBadge': 'Approval needed',
   'sessionsOverview.fleet.pendingQuestionBadge': 'Question',
   'sessionsOverview.fleet.childSessionBadge': 'Sub-task',
@@ -446,6 +462,7 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     `Showing ${v?.['count'] ?? 0} of ${v?.['total'] ?? 0}`,
 };
 export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
+  ...OVERVIEW_PR_BATCH_MESSAGES_JA,
   'sessionsOverview.modelColumn': 'モデル',
   'sessionsOverview.selectGroup': 'グループを選択',
   'sessionsOverview.model.all': 'すべてのモデル',
@@ -589,6 +606,8 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
     '現在のフィルターに一致するサブセッションはありません。',
   'sessionsOverview.subSessions.resetFilter': 'フィルターをリセット',
   'sessionsOverview.subSessions.openInPanel': 'サイドパネルで開く',
+  'sessionsOverview.subSessions.restoreAndSwitch':
+    'スナップショットを復元してこのセッションに切り替える',
   'sessionsOverview.subSessions.openUnavailable':
     'このセッションはここから開くことができません。',
   'sessionsOverview.subSessions.selectRow': (v) => `選択 ${v?.['name'] ?? ''}`,
@@ -662,6 +681,8 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} 準備完了`,
   'sessionsOverview.groupBlockedCount': (v) =>
     `${v?.['count'] ?? 0} ブロック中`,
+  'sessionsOverview.stackUpstream': '上流',
+  'sessionsOverview.stackDownstream': '下流',
   'sessionsOverview.waitingUpstream': 'アップストリーム待機中',
   'sessionsOverview.downstreamImpactCount': (v) =>
     `${v?.['count'] ?? 0} ダウンストリーム`,
@@ -671,6 +692,7 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
     `スタック ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `スタックされたセッションを開く: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `PR ${v?.['name'] ?? ''} を開く`,
   'sessionsOverview.stackCurrent': '現在',
   'sessionsOverview.expandGroup': (v) =>
     `サブセッションを展開 ${v?.['name'] ?? ''}`,
@@ -780,6 +802,16 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.providerBadge.managed': '管理対象',
   'sessionsOverview.fleet.pendingQueueTitle': (v) =>
     `マネージドの承認と質問 (${v?.['count'] ?? 0})`,
+  'sessionsOverview.fleet.inbox': '承認と質問',
+  'sessionsOverview.fleet.inboxUnavailable':
+    '開いたリクエストは利用できません。',
+  'sessionsOverview.fleet.inboxScope': (v) =>
+    `ワークスペースを横断し、閲覧可能な未アーカイブのセッションを作成日時の新しい順に最大 ${v?.['count'] ?? 0} 件確認します。`,
+  'sessionsOverview.fleet.inboxMore': 'これより古いセッションは含まれません。',
+  'sessionsOverview.fleet.inboxPartial':
+    '読み込みエラーまたは権限不足のため、一部の結果が表示されていない可能性があります。',
+  'sessionsOverview.fleet.inboxEmpty':
+    '確認したセッションに承認待ちや質問はありません。',
   'sessionsOverview.fleet.pendingApprovalBadge': '承認が必要です',
   'sessionsOverview.fleet.pendingQuestionBadge': '質問',
   'sessionsOverview.fleet.childSessionBadge': 'サブタスク',
@@ -962,7 +994,7 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'supervisor.followUp.sent': '已发送',
   'supervisor.followUp.stale': '已过期',
   'supervisor.followUp.busy': '忙碌中',
-  'supervisor.followUp.watched': '已看守',
+  'supervisor.followUp.watched': '已监视',
   'supervisor.followUp.unavailable': '无法复核',
   'supervisor.followUp.failed': '失败',
   'supervisor.followUp.unknown': '投递结果未知',
@@ -1013,6 +1045,7 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.noMatches': '没有符合当前筛选条件的子会话。',
   'sessionsOverview.subSessions.resetFilter': '重置筛选',
   'sessionsOverview.subSessions.openInPanel': '在右侧打开',
+  'sessionsOverview.subSessions.restoreAndSwitch': '恢复快照并切换到此会话',
   'sessionsOverview.subSessions.openUnavailable': '无法从这里打开该会话。',
   'sessionsOverview.subSessions.selectRow': (v) => `选择 ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll': '全选当前可见子会话',
@@ -1076,6 +1109,8 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
     `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} 已合并`,
   'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} 可合并`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} 阻塞`,
+  'sessionsOverview.stackUpstream': '上游',
+  'sessionsOverview.stackDownstream': '下游',
   'sessionsOverview.waitingUpstream': '等待上游',
   'sessionsOverview.downstreamImpactCount': (v) =>
     `影响 ${v?.['count'] ?? 0} 下游`,
@@ -1084,6 +1119,7 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.stackPosition': (v) =>
     `堆叠 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) => `打开堆叠会话：${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `打开 PR ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': '当前',
   'sessionsOverview.expandGroup': (v) => `展开「${v?.['name'] ?? ''}」的子会话`,
   'sessionsOverview.collapseGroup': (v) =>
@@ -1187,6 +1223,15 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.providerBadge.managed': '托管',
   'sessionsOverview.fleet.pendingQueueTitle': (v) =>
     `托管待审批与待回答 (${v?.['count'] ?? 0})`,
+  'sessionsOverview.fleet.inbox': '人工待办',
+  'sessionsOverview.fleet.inboxUnavailable': '你打开的待办已不可用。',
+  'sessionsOverview.fleet.inboxScope': (v) =>
+    `跨工作区查看你有权访问的未归档会话，按创建时间取最新的最多 ${v?.['count'] ?? 0} 个。`,
+  'sessionsOverview.fleet.inboxMore': '还有更早创建的会话未纳入。',
+  'sessionsOverview.fleet.inboxPartial':
+    '部分数据加载失败或无权访问，结果可能不完整。',
+  'sessionsOverview.fleet.inboxEmpty':
+    '已检查的会话中未发现待审批或待回答事项。',
   'sessionsOverview.fleet.pendingApprovalBadge': '需审批',
   'sessionsOverview.fleet.pendingQuestionBadge': '需回答',
   'sessionsOverview.fleet.childSessionBadge': '子任务',
@@ -1363,7 +1408,7 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'supervisor.followUp.sent': '已傳送',
   'supervisor.followUp.stale': '已過期',
   'supervisor.followUp.busy': '忙碌中',
-  'supervisor.followUp.watched': '已看守',
+  'supervisor.followUp.watched': '已監視',
   'supervisor.followUp.unavailable': '無法複核',
   'supervisor.followUp.failed': '失敗',
   'supervisor.followUp.unknown': '投遞結果未知',
@@ -1416,6 +1461,7 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     '沒有符合目前篩選條件的子工作階段。',
   'sessionsOverview.subSessions.resetFilter': '重設篩選',
   'sessionsOverview.subSessions.openInPanel': '在右側開啟',
+  'sessionsOverview.subSessions.restoreAndSwitch': '還原快照並切換至此工作階段',
   'sessionsOverview.subSessions.openUnavailable': '無法從這裡開啟該工作階段。',
   'sessionsOverview.subSessions.selectRow': (v) => `選擇 ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll': '全選目前可見子工作階段',
@@ -1479,6 +1525,8 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} 已合併`,
   'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} 可合併`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} 阻塞`,
+  'sessionsOverview.stackUpstream': '上游',
+  'sessionsOverview.stackDownstream': '下游',
   'sessionsOverview.waitingUpstream': '等待上游',
   'sessionsOverview.downstreamImpactCount': (v) =>
     `影響 ${v?.['count'] ?? 0} 下游`,
@@ -1488,6 +1536,7 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `堆疊 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `開啟堆疊工作階段：${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `開啟 PR ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': '目前',
   'sessionsOverview.expandGroup': (v) =>
     `展開「${v?.['name'] ?? ''}」的子工作階段`,
@@ -1593,6 +1642,15 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.providerBadge.managed': '託管',
   'sessionsOverview.fleet.pendingQueueTitle': (v) =>
     `託管待審批與待回答 (${v?.['count'] ?? 0})`,
+  'sessionsOverview.fleet.inbox': '人工待辦',
+  'sessionsOverview.fleet.inboxUnavailable': '你開啟的待辦已無法使用。',
+  'sessionsOverview.fleet.inboxScope': (v) =>
+    `跨工作區查看你有權存取的未封存工作階段，依建立時間取最新的最多 ${v?.['count'] ?? 0} 個。`,
+  'sessionsOverview.fleet.inboxMore': '還有更早建立的工作階段未納入。',
+  'sessionsOverview.fleet.inboxPartial':
+    '部分資料載入失敗或無權存取，結果可能不完整。',
+  'sessionsOverview.fleet.inboxEmpty':
+    '已檢查的工作階段中未發現待審批或待回答事項。',
   'sessionsOverview.fleet.pendingApprovalBadge': '待審批',
   'sessionsOverview.fleet.pendingQuestionBadge': '待回答',
   'sessionsOverview.fleet.childSessionBadge': '子任務',
@@ -1832,6 +1890,8 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
     'Нет подсессий, подходящих под текущий фильтр.',
   'sessionsOverview.subSessions.resetFilter': 'Сбросить фильтр',
   'sessionsOverview.subSessions.openInPanel': 'Открыть на боковой панели',
+  'sessionsOverview.subSessions.restoreAndSwitch':
+    'Восстановить снимок и перейти в этот сеанс',
   'sessionsOverview.subSessions.openUnavailable':
     'Этот сеанс нельзя открыть отсюда.',
   'sessionsOverview.subSessions.selectRow': (v) =>
@@ -1904,6 +1964,8 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} готово к слиянию`,
   'sessionsOverview.groupBlockedCount': (v) =>
     `${v?.['count'] ?? 0} заблокировано`,
+  'sessionsOverview.stackUpstream': 'Зависит от',
+  'sessionsOverview.stackDownstream': 'Зависимые сессии',
   'sessionsOverview.waitingUpstream': 'Ждёт вышестоящую',
   'sessionsOverview.downstreamImpactCount': (v) => `${v?.['count'] ?? 0} ниже`,
   'sessionsOverview.stackOnly': 'Только стек',
@@ -1912,6 +1974,7 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
     `Стек ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `Открыть сессию стека: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `Открыть PR ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': 'текущая',
   'sessionsOverview.expandGroup': (v) =>
     `Развернуть подсессии для ${v?.['name'] ?? ''}`,
@@ -2018,6 +2081,15 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.providerBadge.managed': 'Управляемо',
   'sessionsOverview.fleet.pendingQueueTitle': (v) =>
     `Управляемые одобрения и вопросы (${v?.['count'] ?? 0})`,
+  'sessionsOverview.fleet.inbox': 'Одобрения и вопросы',
+  'sessionsOverview.fleet.inboxUnavailable': 'Открытый запрос недоступен.',
+  'sessionsOverview.fleet.inboxScope': (v) =>
+    `Проверяется до ${v?.['count'] ?? 0} доступных вам неархивных сессий во всех рабочих пространствах, начиная с последних созданных.`,
+  'sessionsOverview.fleet.inboxMore': 'Более ранние сессии не включены.',
+  'sessionsOverview.fleet.inboxPartial':
+    'Результаты могут быть неполными из-за ошибки загрузки или ограничения доступа.',
+  'sessionsOverview.fleet.inboxEmpty':
+    'В проверенных сессиях нет ожидающих запросов.',
   'sessionsOverview.fleet.pendingApprovalBadge': 'Нужно одобрение',
   'sessionsOverview.fleet.pendingQuestionBadge': 'Вопрос',
   'sessionsOverview.fleet.childSessionBadge': 'Подзадача',
@@ -2264,6 +2336,8 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
     'لا توجد جلسات فرعية تطابق التصفية الحالية.',
   'sessionsOverview.subSessions.resetFilter': 'إعادة تعيين التصفية',
   'sessionsOverview.subSessions.openInPanel': 'فتح في اللوحة الجانبية',
+  'sessionsOverview.subSessions.restoreAndSwitch':
+    'استعادة اللقطة والانتقال إلى هذه الجلسة',
   'sessionsOverview.subSessions.openUnavailable':
     'لا يمكن فتح هذه الجلسة من هنا.',
   'sessionsOverview.subSessions.selectRow': (v) => `تحديد ${v?.['name'] ?? ''}`,
@@ -2334,6 +2408,8 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.groupMergeReadyCount': (v) =>
     `${v?.['count'] ?? 0} جاهز للدمج`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} محظور`,
+  'sessionsOverview.stackUpstream': 'يعتمد على',
+  'sessionsOverview.stackDownstream': 'الجلسات التابعة',
   'sessionsOverview.waitingUpstream': 'بانتظار الأعلى',
   'sessionsOverview.downstreamImpactCount': (v) => `${v?.['count'] ?? 0} لاحق`,
   'sessionsOverview.stackOnly': 'المكدس فقط',
@@ -2342,6 +2418,7 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
     `المكدس ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `فتح جلسة المكدس: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `فتح طلب السحب ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': 'الحالية',
   'sessionsOverview.expandGroup': (v) =>
     `توسيع الجلسات الفرعية لـ ${v?.['name'] ?? ''}`,
@@ -2476,6 +2553,15 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.providerBadge.managed': 'مُدار',
   'sessionsOverview.fleet.pendingQueueTitle': (v) =>
     `موافقات وأسئلة الجلسات المُدارة (${v?.['count'] ?? 0})`,
+  'sessionsOverview.fleet.inbox': 'الموافقات والأسئلة',
+  'sessionsOverview.fleet.inboxUnavailable': 'الطلب الذي فتحته غير متاح.',
+  'sessionsOverview.fleet.inboxScope': (v) =>
+    `يتم فحص أحدث ${v?.['count'] ?? 0} جلسة غير مؤرشفة كحد أقصى حسب وقت الإنشاء عبر مساحات العمل المتاحة لك.`,
+  'sessionsOverview.fleet.inboxMore': 'لم يتم تضمين الجلسات الأقدم.',
+  'sessionsOverview.fleet.inboxPartial':
+    'قد تكون النتائج غير مكتملة بسبب خطأ في التحميل أو قيود الوصول.',
+  'sessionsOverview.fleet.inboxEmpty':
+    'لا توجد طلبات معلقة في الجلسات التي تم فحصها.',
   'sessionsOverview.fleet.pendingApprovalBadge': 'موافقة مطلوبة',
   'sessionsOverview.fleet.pendingQuestionBadge': 'سؤال',
   'sessionsOverview.fleet.childSessionBadge': 'مهمة فرعية',

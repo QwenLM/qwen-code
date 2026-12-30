@@ -406,20 +406,30 @@ input. The session ID in the path is the worktree owner to replace (`S_old`).
 
 The response on success is the same session payload shape as create/load,
 carrying `S_new`, the worktree metadata, and `worktreeState: "persisted-v1"`.
-The route never reads `X-Qwen-Client-Id`, so `S_new` spawns unattached — but
-the body is not registration-free: the fresh-transfer body's `clientId` is an
-owner-style registration the bridge mints for that spawn (the replacement's
-`attachCount` stays 0), and the idempotent-resume body omits it. A non-empty
-client registration is what holds the daemon's idle cleanup off, so a caller
-that does not keep using the minted id has to detach it or `S_new` never
-becomes reap-eligible. Callers treat the response as the replacement's
-identity and attach it through their normal flow; the Channel adopts the
-returned client and calls `activateManagedSession`. SDK and bridge types
-reuse the existing `DaemonSession` surface; no new response type is
+The route accepts an optional `X-Qwen-Client-Id` client-id hint; the header
+value is not registered itself. A fresh transfer always mints an owner-style
+`clientId` for `S_new`, registers that minted id on the replacement, and
+returns it in the body; the idempotent-resume body omits it. A
+`qwen-channel-worker:<pid>` hint marks the minted registration with the
+channel-worker role, and the replacement must also carry `sourceType:
+"channel"` in the request body (nothing is inherited from `S_old`) to be
+treated as a channel session and qualify for worker-only capacity eviction and
+idle-TTL reaping — the Channel worker sends both. `S_new`
+spawns unattached (the replacement's `attachCount` stays 0), but a non-empty
+client registration holds immediate idle cleanup off, so a caller that does
+not keep using the minted id has to detach the id returned in the response
+(detaching the hint is a no-op); the idle TTL reaper can still reclaim a
+channel replacement even with its pump attached. Callers treat the response as
+the replacement's identity — using the returned `clientId` for detach or
+reuse, not the hint — and attach it through their normal flow; the Channel
+adopts the returned client and calls `activateManagedSession`. SDK and bridge
+types reuse the existing `DaemonSession` surface; no new response type is
 introduced.
 
 Typed failures (4xx, bounded, no paths or stack traces):
 
+- `invalid_client_id` — the `X-Qwen-Client-Id` header is present but malformed.
+  Rejected before any reset work.
 - `worktree_reset_unsupported` — target session has no Part 4A sidecar or is
   not worktree-isolated.
 - `worktree_reset_active` — the session has an active prompt, a pending

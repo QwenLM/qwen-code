@@ -64,7 +64,6 @@ import { KeyboardContextProvider } from './ui/contexts/KeyboardContextRegistry.j
 import { ActionHandlerRegistryProvider } from './ui/contexts/ActionHandlerRegistry.js';
 import { AppFocusProvider } from './ui/state/AppFocusContext.js';
 import { AlternateScreen } from './ink/components/AlternateScreen.js';
-import { profiler } from './ui/components/profiler-state.js';
 import {
   createPermissionQueueStore,
   createContinuationPresenter,
@@ -216,7 +215,9 @@ export async function startInteractiveUI(
     );
     useInput(
       (input, key) => {
-        if (key.ctrl && input === 'c') void gracefulExit(1);
+        if (key.ctrl && input === 'c') {
+          void gracefulExit(1, { exitReason: 'user_quit' });
+        }
       },
       { isActive: !runtime },
     );
@@ -357,7 +358,6 @@ export async function startInteractiveUI(
             alternate_buffer: useAlternateBuffer,
           });
         }
-        profiler.reportFrameRendered();
       },
       // CC Ink engine deprecations: terminalBuffer, renderProcess,
       // incrementalRendering, standardReactLayoutTiming are no longer needed —

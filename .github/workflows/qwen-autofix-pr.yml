@@ -12,5 +12,11 @@ permissions:
 jobs:
   autofix:
     name: 'autofix'
+    # Job-level permissions replace the workflow default rather than adding to
+    # it, so contents stays listed: qwen-autofix.yml needs all three.
+    permissions:
+      contents: 'read'
+      issues: 'read'
+      pull-requests: 'read'
     uses: './.github/workflows/qwen-autofix.yml'
     secrets: 'inherit'

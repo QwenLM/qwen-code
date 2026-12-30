@@ -614,16 +614,15 @@ describe('Hosted Harness Runtime turn takeover', () => {
 
   it('bounds a forged line separator in a journal-read unsettled turnId on the gate tag', async () => {
     await parkToolTurn();
-    const events = LocalManagedSessionAuthority.prototype.eventsInSequenceRange;
+    const outline = LocalManagedSessionAuthority.prototype.eventOutline;
     vi.spyOn(
       LocalManagedSessionAuthority.prototype,
-      'eventsInSequenceRange',
+      'eventOutline',
     ).mockImplementation(function (
       this: LocalManagedSessionAuthority,
-      start,
-      end,
+      through,
     ) {
-      return events.call(this, start, end).map((event) =>
+      return outline.call(this, through).map((event) =>
         event.kind === 'input.accepted'
           ? {
               ...event,
@@ -3553,7 +3552,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
   });
 
   it('settles a takeover whose parked turn holds nothing unanswerable (#13847)', async () => {
-    await parkBlockedTextTurn(true);
+    await parkBlockedTextTurn(true, true);
     const server = await replacementApp();
     const loadBody = {
       managedSessionStore: storeFor(BOOT_ID_2),

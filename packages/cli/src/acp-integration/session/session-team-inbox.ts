@@ -115,7 +115,6 @@ export class SessionTeamInbox {
           status: 'completed',
           kind: 'teammate',
           label: truncateNotificationLabel(displayText),
-          continuesTodoStopGuardWorkChain: false,
           team,
           onExpired: expire,
         });

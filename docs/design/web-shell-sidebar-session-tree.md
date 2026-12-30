@@ -227,25 +227,17 @@ an exact count if the daemon ever exposes a child total per summary.
 
 ### Follow-up design
 
-- **Aligned top-level edges and distinct depth-1 presentation.** Fold the
-  expand/collapse chevron into the inline count pill right after the title
-  (`[N ▸]` / `[● N ▸]` / `[N ▾]`) instead of placing a separate leading chevron
-  before the title. Every top-level session (with or without derived children)
-  and its sibling `Show more` / notice rows share the exact `30px` leading text
-  axis established by workspace folder headers (`8px` padding + `16px` folder
-  icon + `6px` gap) on both desktop and mobile, with `.sessionStatusSlot`
-  centered inside the `8..24px` icon column. Parent rows join
-  `reserveActionsWidth` so desktop hover actions never slide the toggle under
-  the pointer, and touch/mobile rows clear `.sessionMetaSlot` trailing padding
-  so the `More` button column aligns across plain, parent, child, and
-  marker-bearing rows. Only depth-1 child rows indent further (`44px`), with a
-  subtle vertical guide rail painted via `::after` aligned to the parent title's
-  leading edge (`31px`, so `.currentSession::before` keeps ownership of the 2px
-  primary active-session bar on selected child rows) and trimmed on the last
-  child via `data-session-tree-last-child='true'`, a shifted
-  `.sessionStatusSlot`, and a slightly softer resting text tone that restores on
-  `:hover`, `:focus-visible`, and `.currentSession`. All spacing uses CSS
-  logical properties for RTL parity.
+- **Compact desktop tree.** Crowding status icons against a vertical rule
+  makes long lists hard to scan. Align parent and child titles with the
+  workspace name at `30px`. Place the chevron in the leading gutter and keep
+  the count after the title. Both parts of `SessionTreeToggleButton` share one
+  keyboard stop. Move row status after the title and preserve the collapsed
+  status count. Use `12px` text in `32px` child rows. Connect each child with
+  a short curve and stop the rail at the last visible child. Start hover and
+  selection fills beyond the curve. Use logical properties for RTL.
+- **Other layouts.** Keep the inline toggle and indented children in detailed,
+  touch and multi-select rows to preserve grid placement, tap targets and
+  checkbox spacing. Leave preview limits and expansion state unchanged.
 - **Root-based preview slicing and group counts.** Add pure helpers in
   `sessionTree.ts` (`countSessionTreeRoots`, `sliceSessionTreeRows`,
   `findSessionTreeRootIndex`, `resolveSessionTreeVisibleRootCount`,
@@ -318,8 +310,9 @@ an exact count if the daemon ever exposes a child total per summary.
 
 ### Additional acceptance criteria
 
-- Depth-1 child rows visibly indent beyond their parent with a guide rail and
-  shifted status slot in both LTR and RTL.
+- In compact desktop rows the connector stays visible when selected, the
+  leading chevron and trailing count both toggle without navigating, and
+  child statuses clear the title in LTR and RTL.
 - Expanding a parent at the 5th preview slot reveals all of its children
   immediately, and group header counts remain stable on toggle.
 - A collapsed parent displays a visible child count badge; when a child needs

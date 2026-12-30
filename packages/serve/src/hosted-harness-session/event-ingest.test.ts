@@ -301,6 +301,42 @@ describe('startHostedEventIngest', () => {
     ]);
   });
 
+  it('delivers the result of a cancelled Turn after its recovery-blocked marker is refused', async () => {
+    const { session, events, requests, start } = fixture(2, [
+      async () => {
+        throw new ManagedSessionStoreHttpError(
+          409,
+          'managed_event_ingest_end_refused',
+          "The Turn's durable state does not support the end marker.",
+          false,
+          { reason: 'turn_state_unsupported', turnStatus: 'CANCELLING' },
+        );
+      },
+      async ({ throughSequence }) => ({
+        cursor: throughSequence,
+        leaseRenewAfterMillis: 60_000,
+        terminal: false,
+      }),
+      settled,
+    ]);
+    session.active = undefined;
+    session.blocked = true;
+    start(0);
+
+    // The refused request's events are sent again, its marker is not.
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(requests).toHaveLength(2);
+    expect(session.streams.size).toBe(1);
+    events.push(delta(3));
+
+    await vi.waitFor(() => expect(session.streams.size).toBe(0));
+    expect(
+      requests.filter(({ end }) => end !== undefined).map(({ end }) => end),
+    ).toEqual(['recovery_blocked']);
+    expect(requests.at(-1)).toMatchObject({ throughSequence: 3 });
+  });
+
   it('stops immediately when recovery-blocked end marker is refused for unsupported turn state', async () => {
     const { session, requests, start } = fixture(2, [
       async () => {
@@ -309,7 +345,7 @@ describe('startHostedEventIngest', () => {
           'managed_event_ingest_end_refused',
           "The Turn's durable state does not support the end marker.",
           false,
-          { reason: 'turn_state_unsupported', turnStatus: 'CANCELLING' },
+          { reason: 'turn_state_unsupported', turnStatus: 'FAILED' },
         );
       },
     ]);

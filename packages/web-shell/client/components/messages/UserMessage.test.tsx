@@ -1278,15 +1278,27 @@ describe('UserMessage', () => {
     expect(parse).toHaveBeenCalledTimes(1);
   });
 
-  it('does not measure automatic cards or subscribe ResizeObserver', () => {
-    const height = vi
-      .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
-      .mockReturnValue(500);
+  function mockMessageResize() {
     const observer = vi.fn((_callback: ResizeObserverCallback) => ({
       observe: vi.fn(),
       disconnect: vi.fn(),
     }));
     vi.stubGlobal('ResizeObserver', observer);
+    const resize = (pixels: number) =>
+      act(() =>
+        observer.mock.calls[0]![0](
+          [{ contentRect: { height: pixels } } as ResizeObserverEntry],
+          observer.mock.results[0]!.value as ResizeObserver,
+        ),
+      );
+    return { observer, resize };
+  }
+
+  it('does not measure automatic cards or subscribe ResizeObserver', () => {
+    const height = vi
+      .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
+      .mockReturnValue(500);
+    const { observer, resize } = mockMessageResize();
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -1303,13 +1315,6 @@ describe('UserMessage', () => {
     act(() => root.render(view(undefined)));
     expect(height).not.toHaveBeenCalled();
     expect(observer).toHaveBeenCalled();
-    const resize = (pixels: number) =>
-      act(() =>
-        observer.mock.calls[0]![0](
-          [{ contentRect: { height: pixels } } as ResizeObserverEntry],
-          observer.mock.results[0]!.value as ResizeObserver,
-        ),
-      );
     resize(32);
     expect(height).not.toHaveBeenCalled();
     resize(500);
@@ -1318,6 +1323,30 @@ describe('UserMessage', () => {
       ...container.querySelectorAll<HTMLButtonElement>('button'),
     ].find((button) => button.textContent === 'Show more');
     expect(toggle).toBeDefined();
+  });
+
+  it('keeps a long message collapsed when zoom rounds the capped height down', () => {
+    const height = vi
+      .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
+      .mockReturnValue(714);
+    const { resize } = mockMessageResize();
+    const container = render(
+      <I18nProvider language="en">
+        <UserMessage content="A long prompt" />
+      </I18nProvider>,
+    );
+    const content = container.querySelector('[class*="chatContent"]');
+
+    resize(714);
+    expect(content?.className).toContain('chatContentCollapsed');
+    resize(399.984375);
+    expect(content?.className).toContain('chatContentCollapsed');
+    expect(container.textContent).toContain('Show more');
+
+    height.mockReturnValue(400);
+    resize(399.984375);
+    expect(content?.className).not.toContain('chatContentCollapsed');
+    expect(container.textContent).not.toContain('Show more');
   });
 
   it('disconnects the ordinary observer when becoming an automatic card', () => {

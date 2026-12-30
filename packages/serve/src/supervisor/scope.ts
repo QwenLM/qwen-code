@@ -333,7 +333,9 @@ export function createSupervisorScope(options: SupervisorTriageOptions = {}) {
       { runtime, modelServiceId, modelRevision, sessions }: Scope,
       signal: AbortSignal,
     ) {
-      if (signal.aborted || !runtime.trusted || runtime.generationGuard?.closed)
+      const available = () =>
+        runtime.trusted && !runtime.generationGuard?.closed;
+      if (signal.aborted || !available())
         throw new Error('Supervisor unavailable');
       const model = resolveModel(runtime, modelServiceId);
       if (!model || model.modelRevision !== modelRevision)
@@ -344,6 +346,7 @@ export function createSupervisorScope(options: SupervisorTriageOptions = {}) {
         config: model.config,
         modelServiceId,
         signal,
+        available,
       });
       return { items };
     },

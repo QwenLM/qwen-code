@@ -135,6 +135,7 @@ export interface ThemeEdits {
   font?: keyof typeof fonts;
 }
 export type Appearance = WebShellThemePresets & {
+  showMobileBrandName?: boolean;
   overrides?: Partial<Record<WebShellPresetId, ThemeEdits>>;
 };
 

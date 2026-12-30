@@ -8,7 +8,7 @@
 /**
  * 上下文注入机制
  *
- * - prependUserContext()   : 将 context files / currentDate 注入为第一条用户消息
+ * - prependUserContext()   : 将项目指令、记忆和 SDK 上下文注入为第一条用户消息
  *
  * 参考：system-prompts/system-prompt-assembly.md §9
  */
@@ -16,13 +16,23 @@
 import type { Message } from '../protocol/transcript/message.js';
 import { createUserMessage } from '../protocol/transcript/conversions.js';
 import type { Config } from '../config/config.js';
+import {
+  getProjectInstructionBytes,
+  getProjectRuleRoots,
+  markProjectInstructionBytes,
+  markProjectRuleRoots,
+} from '../utils/projectInstructionBudget.js';
+import type { ContextMemoryEntry } from '../context-usage/types.js';
+
+function nativeContextKey(entry: ContextMemoryEntry): string {
+  return entry.fileType === 'auto_memory' ? 'autoMemory' : 'agentsMd';
+}
 
 export function createStartupMemoryContext(
   config: Config,
 ): Readonly<Record<string, string>> | undefined {
-  const loadedNativeMemoryContext = config
-    .getMemoryContextManager?.()
-    ?.getUserContext();
+  const manager = config.getMemoryContextManager?.();
+  const loadedNativeMemoryContext = manager?.getUserContext();
   const nativeMemoryContext = config.shouldSuppressNativeAutoMemoryForSdk?.()
     ? Object.fromEntries(
         Object.entries(loadedNativeMemoryContext ?? {}).filter(
@@ -32,7 +42,39 @@ export function createStartupMemoryContext(
     : loadedNativeMemoryContext;
   const sdkMemoryContext = config.getSdkMemoryContext?.();
   if (!nativeMemoryContext && !sdkMemoryContext) return undefined;
-  return Object.freeze({ ...nativeMemoryContext, ...sdkMemoryContext });
+  const context = Object.fromEntries([
+    ...Object.entries(nativeMemoryContext ?? {}),
+    ...Object.entries(sdkMemoryContext ?? {}),
+  ]);
+  const nativeInstructionsIncluded =
+    nativeMemoryContext?.['agentsMd'] &&
+    (!sdkMemoryContext || !Object.hasOwn(sdkMemoryContext, 'agentsMd'));
+  const bytes = nativeInstructionsIncluded
+    ? manager?.getProjectInstructionBytes?.()
+    : undefined;
+  markProjectRuleRoots(context, getProjectRuleRoots(loadedNativeMemoryContext));
+  return Object.freeze(markProjectInstructionBytes(context, bytes));
+}
+
+/**
+ * Per-file memory entries matching the context createStartupMemoryContext builds.
+ *
+ * Read live from the same manager/Config state, so entries and prefix are the
+ * same version by construction (MCM's refresh read-view pairs them). Wrappers
+ * and separators are not peeled here; calibration attributes their tokens to
+ * messages, exactly like the skill/agent listing wrappers.
+ */
+export function getStartupMemoryEntries(
+  config: Config,
+): readonly ContextMemoryEntry[] {
+  const suppress = config.shouldSuppressNativeAutoMemoryForSdk?.();
+  const sdkContext = config.getSdkMemoryContext?.();
+  const native = (config.getMemoryContextManager?.()?.getContextUsageMemoryEntries?.() ?? [])
+    .filter((entry) => !suppress || entry.fileType !== 'auto_memory')
+    // An SDK key overrides the native one, so its native entries no longer inject.
+    .filter((entry) => !Object.hasOwn(sdkContext ?? {}, nativeContextKey(entry)));
+  const sdk = config.getSdkMemoryContextUsageEntries?.() ?? [];
+  return [...native, ...sdk];
 }
 
 // ---------------------------------------------------------------------------
@@ -40,33 +82,35 @@ export function createStartupMemoryContext(
 // ---------------------------------------------------------------------------
 
 /**
- * 将 userContext（如上下文文件、currentDate）注入为第一条用户消息。
- *
- * 格式：
- * ```
- * <system-reminder>
- * As you answer the user's questions, you can use the following context:
- * # currentDate
- * Today's date is 2026-04-14.
- *
- *       IMPORTANT: this context may or may not be relevant to your tasks...
- * </system-reminder>
- * ```
- *
- * 注入发生在 runtime Message[] 层，之后统一交给 normalizeMessagesForAPI()
- * 处理相邻 user message 合并，与 reference 的 prependUserContext 路径一致。
+ * Project instructions and background context have separate reminder blocks,
+ * even when they share the same user turn after API normalization.
  */
 export function prependUserContext(
   messages: readonly Message[],
   context: Readonly<Record<string, string>>,
 ): Message[] {
-  const entries = Object.entries(context);
-  if (entries.length === 0) return Array.from(messages);
-
-  return [
-    createUserMessage(renderUserContextText(context), { isMeta: true }),
-    ...messages,
-  ];
+  const { agentsMd, ...background } = context;
+  const prefix: Message[] = [];
+  const instructions = agentsMd?.trim();
+  if (instructions) {
+    prefix.push(
+      markProjectInstructionBytes(
+        createUserMessage(
+          `<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\n${instructions}\n</system-reminder>`,
+          { isMeta: true },
+        ),
+        getProjectInstructionBytes(context),
+      ),
+    );
+  }
+  const backgroundText = renderUserContextText(background);
+  if (backgroundText) {
+    prefix.push(createUserMessage(backgroundText, { isMeta: true }));
+  }
+  if (prefix[0]) {
+    markProjectRuleRoots(prefix[0], getProjectRuleRoots(context));
+  }
+  return [...prefix, ...messages];
 }
 
 /**
@@ -83,10 +127,7 @@ export function buildStartupMemoryPrefix(
 }
 
 /**
- * Render the exact user-context wrapper sent to the model.
- *
- * Telemetry uses this same renderer to measure the incremental prompt cost of
- * auto-memory without maintaining a second copy of the wrapper template.
+ * Wrap background information such as auto-memory or SDK context.
  */
 export function renderUserContextText(
   context: Readonly<Record<string, string>>,

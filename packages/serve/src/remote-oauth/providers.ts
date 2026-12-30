@@ -11,13 +11,19 @@ import {
   type JsonWebKey as NodeJsonWebKey,
   type KeyObject,
 } from 'node:crypto';
-import { normalizeProxyUrl } from '@qwen-code/qwen-code-core/utils/proxyUtils.js';
+import {
+  isExcludedByNoProxy,
+  normalizeProxyUrl,
+  proxyForProtocol,
+  readProxyEnv,
+} from '@qwen-code/qwen-code-core/utils/proxyUtils.js';
 import { loadUndici } from '../support/utils/load-undici.js';
 import { isLoopbackHostname } from './config.js';
 import {
   buildDingTalkAuthorizationUrl,
   exchangeDingTalkCode,
 } from './dingtalk.js';
+import { buildWeChatAuthorizationUrl, exchangeWeChatCode } from './wechat.js';
 import {
   RemoteOAuthFlowError,
   type ResolvedGitHubOAuthProvider,
@@ -192,31 +198,6 @@ export interface RemoteOAuthProviderClientOptions {
   env?: Readonly<NodeJS.ProcessEnv>;
 }
 
-function readProxyEnv(
-  env: Readonly<NodeJS.ProcessEnv>,
-  lowerKey: 'http_proxy' | 'https_proxy',
-  upperKey: 'HTTP_PROXY' | 'HTTPS_PROXY',
-): string | undefined {
-  const raw = env[lowerKey] ?? env[upperKey];
-  if (raw === undefined) return undefined;
-  const trimmed = raw.trim();
-  return trimmed === '' ? undefined : trimmed;
-}
-
-function proxyForProtocol(
-  env: Readonly<NodeJS.ProcessEnv>,
-  protocol: string,
-): string | undefined {
-  const httpProxy = readProxyEnv(env, 'http_proxy', 'HTTP_PROXY');
-  if (protocol === 'http:') {
-    return httpProxy;
-  }
-  if (protocol === 'https:') {
-    return readProxyEnv(env, 'https_proxy', 'HTTPS_PROXY') ?? httpProxy;
-  }
-  return undefined;
-}
-
 function requestUrlOf(
   input: Parameters<typeof globalThis.fetch>[0],
 ): URL | undefined {
@@ -231,52 +212,6 @@ function requestUrlOf(
     // Unparseable inputs fall through to the direct fetch path.
   }
   return undefined;
-}
-
-function stripIpv6Brackets(hostname: string): string {
-  return hostname.startsWith('[') && hostname.endsWith(']')
-    ? hostname.slice(1, -1)
-    : hostname;
-}
-
-function isExcludedByNoProxy(url: URL, noProxy: string): boolean {
-  const value = noProxy.trim();
-  if (value === '') return false;
-  if (value === '*') return true;
-  const hostname = stripIpv6Brackets(url.hostname.toLowerCase());
-  const port = url.port
-    ? Number.parseInt(url.port, 10)
-    : url.protocol === 'https:'
-      ? 443
-      : url.protocol === 'http:'
-        ? 80
-        : 0;
-  for (const token of value.split(/[,\s]+/)) {
-    if (token === '') continue;
-    let hostToken = token;
-    let entryPort = 0;
-    const bracketed = /^(\[[^\]]+\])(?::(\d+))?$/.exec(token);
-    if (bracketed) {
-      hostToken = bracketed[1]!;
-      entryPort = bracketed[2] ? Number.parseInt(bracketed[2], 10) : 0;
-    } else if (token.indexOf(':') === token.lastIndexOf(':')) {
-      // Only a plain `host:port` carries a single colon. IPv6 literals have
-      // two or more colons and only take a port when bracketed (`[::1]:8443`).
-      const match = /^(.+):(\d+)$/.exec(token);
-      if (match) {
-        hostToken = match[1]!;
-        entryPort = Number.parseInt(match[2]!, 10);
-      }
-    }
-    const entryHost = stripIpv6Brackets(hostToken)
-      .replace(/^\*?\./, '')
-      .toLowerCase();
-    if (entryPort && entryPort !== port) continue;
-    if (hostname === entryHost || hostname.endsWith(`.${entryHost}`)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function createOutboundFetch(
@@ -379,6 +314,13 @@ export class RemoteOAuthProviderClient {
         state,
       });
     }
+    if (provider.type === 'wechat') {
+      return buildWeChatAuthorizationUrl({
+        provider,
+        redirectUri,
+        state,
+      });
+    }
 
     const discovery = await this.#getOidcDiscovery(provider);
     const url = new URL(discovery.authorization_endpoint);
@@ -410,6 +352,13 @@ export class RemoteOAuthProviderClient {
     }
     if (params.provider.type === 'dingtalk') {
       return exchangeDingTalkCode({
+        provider: params.provider,
+        code: params.code,
+        fetchJson: (url, init, label) => this.#fetchJson(url, init, label),
+      });
+    }
+    if (params.provider.type === 'wechat') {
+      return exchangeWeChatCode({
         provider: params.provider,
         code: params.code,
         fetchJson: (url, init, label) => this.#fetchJson(url, init, label),

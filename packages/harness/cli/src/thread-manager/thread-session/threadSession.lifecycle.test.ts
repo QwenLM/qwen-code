@@ -19,8 +19,10 @@ import {
   Storage,
   CustomProviderManager,
   ResourceService,
+  TaskRegistry,
   disposeSessionEventQueue,
   enqueueSubagentSdkEvent,
+  runLogger,
   type QueryEvent,
 } from '@qwen-code/core';
 import * as core from '@qwen-code/core';
@@ -246,6 +248,82 @@ describe('ThreadSession 恢复准入生命周期', () => {
       }
     },
   );
+
+  it('openSignal 在恢复装配期间中止时同步触发 resumeAbort、关闭半成品并释放恢复读取名额', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'resume-cancel-'));
+    const filePath = path.join(root, 'session.jsonl');
+    const openAbort = new AbortController();
+    const options = params();
+    const disposeConfig = vi.fn(async () => {});
+    try {
+      await fs.writeFile(
+        filePath,
+        `${JSON.stringify({ type: 'active-leaf', sessionId: options.sessionId, leafUuid: null, explicit: true, timestamp: '2026-10-27T00:00:00.000Z' })}\n`,
+      );
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      vi.spyOn(lifecycle, 'start').mockImplementationOnce(async function (
+        this: ThreadSession,
+      ) {
+        Object.assign(this, {
+          config: {
+            dispose: disposeConfig,
+            bindGoalCheckinRuntime: vi.fn(),
+            disposeToolExecution: vi.fn(),
+          },
+        });
+        const resumeAttempt = (
+          this as unknown as {
+            resumeAttempt?: { check(): void };
+            resumeAbort: AbortController;
+          }
+        ).resumeAttempt;
+        const resumeAbort = (
+          this as unknown as {
+            resumeAbort: AbortController;
+          }
+        ).resumeAbort;
+        expect(resumeAttempt).toBeDefined();
+        markStarted();
+        await new Promise<void>((_resolve, reject) => {
+          resumeAbort.signal.addEventListener(
+            'abort',
+            () => {
+              try {
+                resumeAttempt?.check();
+                reject(new Error('expected resumeAttempt.check() to throw'));
+              } catch (error) {
+                reject(error);
+              }
+            },
+            { once: true },
+          );
+        });
+      });
+
+      const creating = ThreadSession.create({
+        ...options,
+        cwd: root,
+        resumeTranscriptPath: filePath,
+        openSignal: openAbort.signal,
+      });
+      await started;
+      openAbort.abort(
+        new DOMException('open_session timed out', 'AbortError'),
+      );
+
+      await expect(creating).rejects.toThrow();
+      expect(disposeConfig).toHaveBeenCalledOnce();
+      const next = await beginResumeRead({});
+      next.finish();
+    } finally {
+      await options.resourceService.dispose();
+      await options.settingsService.dispose();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('ThreadSession 资源回收', () => {
@@ -556,6 +634,57 @@ it('print 收尾开始即解除 Goal 检查，即使没有 print 可等待任务
   Object.assign(session, { config: { bindGoalCheckinRuntime } });
   await session.waitForPrintTasks();
   expect(bindGoalCheckinRuntime).toHaveBeenCalledWith(undefined);
+  await options.resourceService.dispose();
+  await options.settingsService.dispose();
+});
+
+it('print 收尾遇到后台任务进程树清理未确认时仅记录告警，不将整次会话升级为致命失败', async () => {
+  const registry = new TaskRegistry();
+  registry.register({
+    id: 'b-bash-036',
+    publicId: 'bash-036',
+    sessionId: 'session-036',
+    type: 'local_bash',
+    kind: 'bash',
+    status: 'killed',
+    description: 'watch server logs',
+    startTime: 1_000,
+    endTime: 2_000,
+    notified: true,
+    executionId: 40_036,
+    completionBehavior: 'silent',
+    command: 'tail -f app.log',
+    isBackgrounded: true,
+    output: '',
+    terminationError:
+      'Could not confirm process tree exit after SIGKILL (pid=40036)',
+  });
+  const options: ThreadSessionParams = {
+    ...params(),
+    sessionId: 'session-036',
+    backgroundWindDownPolicy: { waitCeilingMs: 50 },
+  };
+  const session = new ThreadSession(options);
+  const warnSpy = vi.spyOn(runLogger, 'warn');
+  Object.assign(session, {
+    config: { bindGoalCheckinRuntime: vi.fn() },
+    taskRegistryRef: registry,
+  });
+
+  await expect(session.waitForPrintTasks()).resolves.toBeUndefined();
+  expect(warnSpy).toHaveBeenCalledWith(
+    '[thread-session] Background work finished with warnings during print wind-down.',
+    expect.objectContaining({
+      sessionId: 'session-036',
+      warnings: [
+        expect.stringContaining(
+          'bash-036: Could not confirm process tree exit after SIGKILL (pid=40036)',
+        ),
+      ],
+    }),
+  );
+
+  warnSpy.mockRestore();
   await options.resourceService.dispose();
   await options.settingsService.dispose();
 });
@@ -1006,43 +1135,6 @@ describe('ThreadSession 后台子 Agent 事件泵', () => {
   });
 });
 
-describe('ThreadSession 首响应启动摘要', () => {
-  afterEach(() => core.resetStartupMilestonesForTesting());
-
-  it('每个会话只在第一次正文时上报，并带上自会话打开起的耗时', async () => {
-    const options = params();
-    const session = new ThreadSession(options);
-    const config = {} as core.Config;
-    Object.assign(session, { config });
-    const report = vi.spyOn(core, 'buildStartupSummaryAttributes');
-    const openedMs = core.markStartupMilestone(
-      'session_opened',
-      options.sessionId,
-    );
-    const reportFirstResponse = () =>
-      (
-        session as unknown as { reportFirstResponse(): void }
-      ).reportFirstResponse();
-
-    reportFirstResponse();
-    reportFirstResponse();
-
-    const firstTextMs = core.getStartupMilestone(
-      'first_text',
-      options.sessionId,
-    )!;
-    expect(report).toHaveBeenCalledExactlyOnceWith({
-      session_id: options.sessionId,
-      startup_summary_kind: 'ready',
-      startup_milestone: 'session_first_response',
-      startup_total_ms: firstTextMs,
-      startup_session_elapsed_ms: firstTextMs - openedMs,
-      status: 'success',
-    });
-    await options.settingsService.dispose();
-  });
-});
-
 describe('acknowledged session checkpoint', () => {
   it.each([{ messages: [] }, { messages: [{ uuid: 'existing-message' }] }])(
     'durably records the current leaf without discarding existing history: %j',
@@ -1275,12 +1367,22 @@ describe('ThreadSession 诊断 segment 目录', () => {
     }
   });
 
-  it('退休时解除目录绑定', async () => {
+  it('退休时解除目录绑定并仅按本会话作用域回收遗留执行，不触碰进程级 terminateAll', async () => {
     const options = params();
     const clear = vi.spyOn(core.sessionLogger, 'clearSessionProject');
+    const terminateSession = vi
+      .spyOn(core.ExecutionLifecycleService, 'terminateSession')
+      .mockResolvedValue(undefined);
+    const terminateAll = vi
+      .spyOn(core.ExecutionLifecycleService, 'terminateAll')
+      .mockResolvedValue(undefined);
     try {
       const session = new ThreadSession(options);
       await (session as unknown as { retire(): Promise<void> }).retire();
+      expect(terminateSession).toHaveBeenCalledExactlyOnceWith(
+        'startup-cleanup',
+      );
+      expect(terminateAll).not.toHaveBeenCalled();
       expect(clear).toHaveBeenCalledWith('startup-cleanup');
     } finally {
       await options.resourceService.dispose();

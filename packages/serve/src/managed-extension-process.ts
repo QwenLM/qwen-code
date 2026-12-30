@@ -437,6 +437,17 @@ export class ManagedExtensionProcessOwners {
     return pending;
   }
 
+  /** Stops the owners an earlier worker left behind, never one started here. */
+  async stopRecovered(): Promise<boolean> {
+    await this.recovering;
+    const receipts = await Promise.all(
+      [...this.owners.values()]
+        .filter((owner) => owner.child === undefined)
+        .map((owner) => this.stop(owner.ownerId)),
+    );
+    return receipts.every((receipt) => receipt.state === 'stopped');
+  }
+
   async stopAll(): Promise<readonly ManagedExtensionProcessReceipt[]> {
     await this.recovering;
     return Promise.all([...this.owners.keys()].map((id) => this.stop(id)));
@@ -456,6 +467,9 @@ export class ManagedExtensionProcessOwners {
         await owner.unit.terminate(1_000);
         stopped = await owner.unit.waitForEmpty(5_000);
         if (stopped) owner.unit.remove();
+      } else if (owner.child && owner.child.pid === undefined) {
+        // The spawn failed, so there never was a process.
+        stopped = true;
       } else if (owner.pgid && !this.options.ledger!.hasIntegrityFailure) {
         stopped =
           (await this.options.ledger!.stopWitnessedGroup(owner.pgid, 5000)) ===
@@ -540,9 +554,11 @@ export class ManagedExtensionProcessOwners {
       const value = JSON.parse(
         await fs.readFile(path.join(this.options.directory, file), 'utf8'),
       ) as Record<string, unknown>;
+      // A stopped owner has no process left, so its host no longer matters.
+      const stopped = files.includes(file.replace(/\.json$/u, '.receipt.json'));
       if (
         value['version'] !== 1 ||
-        value['bootIdentity'] !== this.bootIdentity ||
+        (!stopped && value['bootIdentity'] !== this.bootIdentity) ||
         value['mode'] !== this.mode ||
         typeof value['ownerId'] !== 'string' ||
         `${value['ownerId']}.json` !== file ||
@@ -553,7 +569,7 @@ export class ManagedExtensionProcessOwners {
       )
         throw new Error('Extension owner journal is invalid.');
       // Never infer ownership after a reboot or a clock-domain inconsistency.
-      if (Number(value['uptimeMs']) > os.uptime() * 1000)
+      if (!stopped && Number(value['uptimeMs']) > os.uptime() * 1000)
         throw new Error('Original extension owner boot is unavailable.');
       const owner: Owner = {
         ownerId: value['ownerId'],
@@ -572,7 +588,7 @@ export class ManagedExtensionProcessOwners {
           : {}),
       };
       this.owners.set(owner.ownerId, owner);
-      if (this.mode === 'developer-process-group' && owner.pgid)
+      if (!stopped && this.mode === 'developer-process-group' && owner.pgid)
         this.options.ledger!.addGroup({
           pgid: owner.pgid,
           callId: owner.ownerId,

@@ -28,7 +28,10 @@ import type {
   OutputStyleDefinition,
 } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import {
+  Config,
+  type ToolOutputReferenceResolver,
+} from '@qwen-code/qwen-code-core/config/config.js';
 import { isGatedMcpScope } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { DEFAULT_QWEN_EMBEDDING_MODEL } from '@qwen-code/qwen-code-core/config/models.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -1343,6 +1346,12 @@ export async function loadCliConfig(
     lspDisabled?: true;
     /** A host that supplies every tool the model sees; see `ConfigParameters`. */
     localToolsDisabled?: true;
+    /** A host that resolves truncated tool-output references without local disk spills. */
+    toolOutputReferenceResolver?: ToolOutputReferenceResolver;
+    /** A host that publishes text in windows; see `ConfigParameters`. */
+    streamReadBatching?: true;
+    /** A host that never reuses a finished turn; see `ConfigParameters`. */
+    cacheSafeParamsCaptureDisabled?: true;
     sessionRestore?: {
       projectionSource: (
         sessionId: string,
@@ -2314,6 +2323,10 @@ export async function loadCliConfig(
     sessionRestoreProjectionSource: boundSessionRestoreProjectionSource,
     sessionExecutionEngine: hostPolicy?.executionEngine,
     localToolsDisabled: hostPolicy?.localToolsDisabled === true,
+    toolOutputReferenceResolver: hostPolicy?.toolOutputReferenceResolver,
+    streamReadBatching: hostPolicy?.streamReadBatching === true,
+    cacheSafeParamsCaptureDisabled:
+      hostPolicy?.cacheSafeParamsCaptureDisabled === true,
     managedRuntimeEnvironment: hostPolicy?.managedRuntimeEnvironment,
     onManagedEngineQuarantine: hostPolicy?.onManagedEngineQuarantine,
     embeddingModel: DEFAULT_QWEN_EMBEDDING_MODEL,
@@ -2532,6 +2545,7 @@ export async function loadCliConfig(
     cronEnabled: settings.experimental?.cron ?? true,
     cronRecurringMaxAgeDays: settings.experimental?.cronRecurringMaxAgeDays,
     sessionWorkflowEnabled: settings.experimental?.sessionWorkflow ?? false,
+    goalStagesEnabled: settings.experimental?.goalStages === true,
     lsToolEnabled: settings.tools?.listDirectory?.enabled === true,
     todoWriteEnabled: settings.tools?.todoWrite?.enabled === true,
     agentTeamEnabled: settings.experimental?.agentTeam ?? false,
@@ -2782,6 +2796,7 @@ export async function loadCliConfig(
     configParams.overrideExtensions = [];
     configParams.workflowsEnabled = false;
     configParams.sessionWorkflowEnabled = false;
+    configParams.goalStagesEnabled = false;
     configParams.fileCheckpointingEnabled = false;
     configParams.cronEnabled = false;
     configParams.artifactEnabled = false;
@@ -2804,6 +2819,7 @@ export async function loadCliConfig(
     configParams.mcpServers = {};
     configParams.overrideExtensions = [];
     configParams.workflowsEnabled = false;
+    configParams.goalStagesEnabled = false;
     configParams.enableManagedAutoMemory = false;
     configParams.enableManagedAutoDream = false;
     configParams.enableTeamMemory = false;

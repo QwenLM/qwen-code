@@ -229,7 +229,7 @@ async function setupScheduledRoutes(
   );
 }
 
-test('@smoke surfaces durable and session-scoped scheduled tasks in header, composer chips, and environment panel', async ({
+test('surfaces durable and session-scoped scheduled tasks in header, composer chips, and environment panel', async ({
   page,
 }, testInfo) => {
   const baseURL = testInfo.project.use.baseURL ?? 'http://127.0.0.1:5174';

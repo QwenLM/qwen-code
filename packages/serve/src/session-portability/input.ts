@@ -7,7 +7,14 @@
 import { createHash } from 'node:crypto';
 import { crc32 } from 'node:zlib';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
@@ -16,7 +23,12 @@ import type { Request } from 'express';
 import busboy from 'busboy';
 import yauzl from 'yauzl';
 import { z } from 'zod';
+import { isPortableArtifactPath } from './artifact-path.js';
 import { MAX_UPLOAD_BYTES } from '../fs/policy.js';
+import {
+  bookmarkFeature,
+  portableBookmarksSchema,
+} from './portable-bookmarks.js';
 import {
   bundleLimits,
   sha,
@@ -35,6 +47,7 @@ function limit(ok: boolean) {
 }
 
 export const operationKey = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+export const MOVE_VERIFICATION_VERSION = 1;
 const content = z.object({
   sizeBytes: z.number().int().nonnegative(),
   digest: z.string().regex(/^[0-9a-f]{64}$/),
@@ -58,17 +71,25 @@ const artifact = z.object({
     .extend({ entry: z.string(), relativePath: z.string() })
     .optional(),
 });
-const schema = z.object({
-  format: z.literal('qwen-session'),
-  version: z.literal(1),
-  requiredFeatures: z.array(z.never()).optional(),
-  sourceSessionId: sessionIdSchema,
-  title: z.string(),
-  exportedAt: z.string(),
-  transcript: content,
-  artifactMode: z.enum(['complete', 'partial', 'excluded']),
-  artifacts: z.array(artifact).max(maxSessionBundleArtifacts),
-});
+const schema = z
+  .object({
+    format: z.literal('qwen-session'),
+    version: z.literal(1),
+    requiredFeatures: z.array(z.literal(bookmarkFeature)).max(1).optional(),
+    bookmarks: portableBookmarksSchema.optional(),
+    sourceSessionId: sessionIdSchema,
+    title: z.string(),
+    exportedAt: z.string(),
+    transcript: content,
+    artifactsIncomplete: z.boolean().optional(),
+    artifactMode: z.enum(['complete', 'partial', 'excluded']),
+    artifacts: z.array(artifact).max(maxSessionBundleArtifacts),
+  })
+  .refine((manifest) =>
+    manifest.requiredFeatures?.length
+      ? !!manifest.bookmarks?.length
+      : manifest.bookmarks === undefined,
+  );
 export async function withStaging<T>(
   directory: string,
   run: (stage: string) => Promise<T>,
@@ -83,20 +104,8 @@ export async function withStaging<T>(
 }
 
 function safePath(name: string) {
-  const parts = name.split('/');
   check(
-    name.length <= 4096 &&
-      parts.length <= 64 &&
-      parts.every(
-        (part) =>
-          part &&
-          !/^(?:\.{1,2}|\.git|\.qwen|\.ssh|\.env(?:\..*)?|\.npmrc|\.netrc|\.aws|\.gnupg|\.config|\.vscode|\.idea|\.github|con|prn|aux|nul|(?:com|lpt)\d)(?:\..*)?$/i.test(
-            part,
-          ) &&
-          !/[\\:]/.test(part) &&
-          !/[. ]$/.test(part) &&
-          ![...part].some((c) => c.charCodeAt(0) < 32),
-      ),
+    isPortableArtifactPath(name),
     'invalid_artifact_path',
     'Invalid or private artifact path.',
   );
@@ -246,8 +255,13 @@ function readEntry(zip: yauzl.ZipFile, entry: yauzl.Entry) {
   );
 }
 
-export async function readBundle(file: string, filename: string) {
+export async function readBundle(
+  file: string,
+  filename: string,
+  stage?: string,
+) {
   const utf8 = new TextDecoder('utf-8', { fatal: true });
+  const files = new Map<string, string>();
   if (filename.toLowerCase().endsWith('.jsonl')) {
     const sourceSessionId = sessionIdSchema.parse(filename.slice(0, -6));
     limit((await stat(file)).size <= maxSessionHistoryBytes);
@@ -255,6 +269,7 @@ export async function readBundle(file: string, filename: string) {
       sourceSessionId,
       history: utf8.decode(await readFile(file)),
       manifest: undefined,
+      files,
     };
   }
   const zip = await openZip(file);
@@ -299,15 +314,29 @@ export async function readBundle(file: string, filename: string) {
               '/' +
               relativePath),
       );
-      check(!claims.has(entry) || claims.get(entry) === digest);
+      check(!claims.has(entry) || (!stage && claims.get(entry) === digest));
       claims.set(entry, digest);
       check(table.get(entry)?.uncompressedSize === item.file.sizeBytes);
     }
     check(table.size === claims.size + 2);
+    if (stage) {
+      for (const { file } of manifest.artifacts) {
+        if (!file) continue;
+        // Validate every selected entry before publishing any file. Never
+        // use an archive name to choose a location in the staging directory.
+        const output = path.join(stage, 'asset-' + files.size);
+        await writeFile(output, await load(file.entry, file), {
+          flag: 'wx',
+          mode: 0o600,
+        });
+        files.set(file.entry, output);
+      }
+    }
     return {
       sourceSessionId: manifest.sourceSessionId,
       history,
       manifest,
+      files,
     };
   } finally {
     zip.close();

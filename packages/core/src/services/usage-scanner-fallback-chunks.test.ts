@@ -443,13 +443,16 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
                 type: string;
                 idx?: number;
                 sessionId?: string;
+                discovered?: number;
+                toScan?: number;
                 models?: Array<[string, number[]]>;
               },
           );
         return {
           header: frames[0],
+          plan: frames.filter((frame) => frame.type === 'plan'),
           files: frames
-            .slice(1, -1)
+            .filter((frame) => frame.type === 'file')
             .sort((a, b) => Number(a.idx) - Number(b.idx)),
           done: frames.at(-1),
         };
@@ -481,6 +484,11 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
           mode[0] === '--projects-dir'
             ? { type: 'done', discovered: ids.length }
             : { type: 'done' },
+        );
+        expect(actual.plan).toEqual(
+          mode[0] === '--projects-dir'
+            ? [{ type: 'plan', discovered: ids.length, toScan: ids.length }]
+            : [],
         );
         expect(
           actual.files

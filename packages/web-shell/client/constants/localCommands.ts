@@ -13,6 +13,8 @@ export function getLocalCommands(
   t: Translate,
   options: {
     sideTaskAvailable?: boolean;
+    swarmAvailable?: boolean;
+    artifactsAvailable?: boolean;
     subscriptionAvailable?: boolean;
     /** The daemon accepts `/send` (`session_sub_session_send`). */
     sendAvailable?: boolean;
@@ -106,6 +108,17 @@ export function getLocalCommands(
       description: t('local.goal'),
       argumentHint: '[<condition> | clear]',
     },
+    ...(options.swarmAvailable
+      ? [
+          {
+            name: 'swarm',
+            description: t('swarm.command.description'),
+            argumentHint: t('swarm.command.hint'),
+            subcommands: ['board', 'status', 'stop'],
+            autoSubmit: false,
+          },
+        ]
+      : []),
     ...(options.sendAvailable
       ? [
           {
@@ -114,6 +127,14 @@ export function getLocalCommands(
             argumentHint: options.sendDaemonAvailable
               ? '[[--daemon <link>] --workspace <path|id>] [--session-id <id>] <message>'
               : '[--workspace <name>] [--session-id <id>] <message>',
+          },
+        ]
+      : []),
+    ...(options.artifactsAvailable
+      ? [
+          {
+            name: 'artifacts',
+            description: t('workspaceArtifactLibrary.description'),
           },
         ]
       : []),

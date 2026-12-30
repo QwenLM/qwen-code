@@ -10,6 +10,7 @@ import {
   chmodSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
   statSync,
@@ -81,6 +82,14 @@ export interface ManagedRuntimeLedgerWorkerRecord {
    * those fall back to the wall clock.
    */
   readonly uptimeMs?: number;
+  /**
+   * Where the process ids of this ledger mean anything (`processNamespace`).
+   * Set only by a worker whose successor reads the ledger; such a ledger is
+   * marked `closed` instead of being deleted.
+   */
+  readonly namespace?: string;
+  /** The worker ended its calls and proved every group gone before it exited. */
+  readonly closed?: boolean;
 }
 
 export interface ManagedRuntimeLedgerGroupRecord {
@@ -96,6 +105,8 @@ interface ManagedRuntimeLedgerDocument {
   readonly version: number;
   readonly worker: ManagedRuntimeLedgerWorkerRecord;
   readonly groups: ManagedRuntimeLedgerGroupRecord[];
+  /** Calls that may have started a process group no record names yet. */
+  readonly starting?: readonly string[];
 }
 
 /** Whether a recorded process (group) still runs: gone, alive, or denied to us. */
@@ -153,6 +164,29 @@ export function signalProcessGroup(
     );
     return 'failed';
   }
+}
+
+/**
+ * Names this boot and process namespace. A process id that is absent here says
+ * nothing about a process of another host or container. The kernel may reuse
+ * the number of a pid namespace, but only after every process in it is gone.
+ */
+export function processNamespace(): string | undefined {
+  try {
+    if (process.platform === 'linux')
+      return `${readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()} ${readlinkSync('/proc/self/ns/pid')}`;
+    if (process.platform === 'darwin')
+      return execFileSync('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], {
+        encoding: 'utf8',
+      }).trim();
+  } catch (error) {
+    debugLogger.warn(
+      `Managed Runtime process namespace is unavailable: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+  return undefined;
 }
 
 /** One row of the live process table, for the sweeps' identity checks. */
@@ -328,6 +362,22 @@ function judgeWorkerIdentity(
 }
 
 /**
+ * Whether the worker `record` names has exited, for a successor that shares
+ * its process namespace. The command line is not consulted: a live process
+ * that is old enough to be the worker is never read as gone.
+ */
+function workerExited(record: ManagedRuntimeLedgerWorkerRecord): boolean {
+  if (record.pid === process.pid || !pidAlive(record.pid)) return true;
+  const row = queryTableQuietly()?.get(record.pid);
+  if (row === undefined) return false;
+  return (
+    isZombieRow(row) ||
+    (row.runningMs !== undefined &&
+      row.runningMs < recordAgeMs(record, Date.now()) - RECORD_LEAD_SKEW_MS)
+  );
+}
+
+/**
  * Whether some member is at least as old as the record: the recorded group
  * was born before the worker wrote it down, so an id whose every member is
  * younger has been recycled after the recorded group's death.
@@ -449,7 +499,12 @@ function parseLedgerDocument(
     !isFiniteNumber(worker?.startedAt) ||
     (worker?.uptimeMs !== undefined &&
       (!isFiniteNumber(worker?.uptimeMs) || worker.uptimeMs < 0)) ||
-    !Array.isArray(document?.groups)
+    (worker?.namespace !== undefined && typeof worker.namespace !== 'string') ||
+    (worker?.closed !== undefined && typeof worker.closed !== 'boolean') ||
+    !Array.isArray(document?.groups) ||
+    (document.starting !== undefined &&
+      (!Array.isArray(document.starting) ||
+        document.starting.some((callId) => typeof callId !== 'string')))
   ) {
     return undefined;
   }
@@ -467,7 +522,12 @@ function parseLedgerDocument(
     }
     groups.push(group);
   }
-  return { version: LEDGER_FILE_VERSION, worker: worker!, groups };
+  return {
+    version: LEDGER_FILE_VERSION,
+    worker: worker!,
+    groups,
+    starting: document.starting,
+  };
 }
 
 let stagingSerial = 0;
@@ -476,6 +536,7 @@ function writeLedgerDocument(
   workFile: string,
   worker: ManagedRuntimeLedgerWorkerRecord,
   groups: readonly ManagedRuntimeLedgerGroupRecord[],
+  starting: readonly string[] = [],
 ): void {
   // A unique staging name per write: the worker's own rewrite, the host
   // sweep's closing rewrite, and a sibling child's startup sweep may all
@@ -485,7 +546,12 @@ function writeLedgerDocument(
   const temporary = `${workFile}.tmp.${process.pid}-${stagingSerial++}`;
   writeFileSync(
     temporary,
-    JSON.stringify({ version: LEDGER_FILE_VERSION, worker, groups }),
+    JSON.stringify({
+      version: LEDGER_FILE_VERSION,
+      worker,
+      groups,
+      ...(starting.length > 0 ? { starting } : {}),
+    }),
     // Worker pids, group ids and call ids are read-side hygiene: another
     // local user who can traverse $HOME/.qwen should not read them, so the
     // file (and, via rename, its finished shape) lands owner-only.
@@ -527,6 +593,7 @@ export function ensureLedgerDirectory(ledgerDir: string): void {
  */
 export class ManagedRuntimeLedger {
   private readonly groups = new Map<number, ManagedRuntimeLedgerGroupRecord>();
+  private readonly starting = new Set<string>();
   private watchdog?: NodeJS.Timeout;
   private writeFailed = false;
 
@@ -536,7 +603,7 @@ export class ManagedRuntimeLedger {
 
   private constructor(
     readonly workFile: string,
-    private readonly worker: ManagedRuntimeLedgerWorkerRecord,
+    private worker: ManagedRuntimeLedgerWorkerRecord,
   ) {}
 
   /**
@@ -551,6 +618,74 @@ export class ManagedRuntimeLedger {
     ensureLedgerDirectory(path.dirname(options.workFile));
     ledger.rewrite();
     return ledger;
+  }
+
+  /**
+   * Stops what an earlier worker of the same Runtime left running and deletes
+   * its ledger. Returns false and keeps the ledger when that worker may still
+   * run, its process ids cannot be judged from here, a group stays unproven, or
+   * a call may have started one that was never recorded.
+   */
+  static async settlePredecessor(workFile: string): Promise<boolean> {
+    const document = readLedgerDocument(workFile);
+    if (!document) return false;
+    const { worker, groups, starting = [] } = document;
+    if (worker.closed !== true || groups.length > 0 || starting.length > 0) {
+      if (
+        worker.namespace === undefined ||
+        worker.namespace !== processNamespace() ||
+        !workerExited(worker)
+      )
+        return false;
+      const ledger = new ManagedRuntimeLedger(workFile, worker);
+      for (const group of groups) ledger.groups.set(group.pgid, group);
+      for (const callId of starting) ledger.starting.add(callId);
+      ledger.prune();
+      await Promise.all(
+        ledger
+          .outstandingGroups()
+          .map((group) =>
+            ledger.stopWitnessedGroup(group.pgid, CLOSE_SWEEP_TIMEOUT_MS),
+          ),
+      );
+      if (ledger.groups.size > 0 || starting.length > 0) return false;
+    }
+    rmSync(workFile);
+    return true;
+  }
+
+  /** Whether the worker that wrote a ledger is proven to be gone. */
+  static predecessorExited(workFile: string): boolean {
+    const worker = readLedgerDocument(workFile)?.worker;
+    return (
+      worker !== undefined &&
+      worker.namespace !== undefined &&
+      worker.namespace === processNamespace() &&
+      workerExited(worker)
+    );
+  }
+
+  /**
+   * Names a call before it can start a process group. A worker killed before
+   * `addGroup` leaves the name, so a successor does not read the missing record
+   * as proof that nothing runs.
+   */
+  beginStart(callId: string): void {
+    if (this.worker.namespace === undefined) return;
+    this.starting.add(callId);
+    try {
+      this.rewrite();
+    } catch (error) {
+      this.starting.delete(callId);
+      throw error;
+    }
+  }
+
+  /** Ends `beginStart`, unless a group could not be recorded. */
+  endStart(callId: string): void {
+    if (!this.starting.has(callId) || this.writeFailed) return;
+    this.starting.delete(callId);
+    this.safeRewrite();
   }
 
   /**
@@ -579,12 +714,14 @@ export class ManagedRuntimeLedger {
         this.workFile,
         this.worker,
         updated.map((group) => ({ ...group })),
+        [...this.starting].filter((callId) => callId !== record.callId),
       );
     } catch (error) {
       this.writeFailed = true;
       throw error;
     }
     this.groups.set(record.pgid, stamped);
+    this.starting.delete(record.callId);
   }
 
   /** The groups whose exit is not yet proven. */
@@ -801,8 +938,9 @@ export class ManagedRuntimeLedger {
   }
 
   /**
-   * Deletes the ledger once every group is proven gone; returns false while
-   * an unproven truth must stay on disk for the host's sweeps.
+   * Deletes the ledger once every group is proven gone, or marks it closed for
+   * a successor; returns false while an unproven truth must stay on disk for
+   * the host's sweeps.
    */
   complete(): boolean {
     try {
@@ -810,7 +948,12 @@ export class ManagedRuntimeLedger {
     } catch {
       // A prune failure means an unproven group may exist; keep the file.
     }
-    if (this.groups.size > 0) return false;
+    if (this.groups.size > 0 || this.starting.size > 0) return false;
+    if (this.worker.namespace !== undefined) {
+      this.worker = { ...this.worker, closed: true };
+      this.safeRewrite();
+      return !this.writeFailed;
+    }
     rmSync(this.workFile, { force: true });
     return true;
   }
@@ -820,6 +963,7 @@ export class ManagedRuntimeLedger {
       this.workFile,
       this.worker,
       [...this.groups.values()].map((group) => ({ ...group })),
+      [...this.starting],
     );
   }
 }

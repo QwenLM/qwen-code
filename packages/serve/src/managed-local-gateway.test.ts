@@ -12,11 +12,18 @@ import {
   type ServerResponse,
 } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Duplex } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readDaemonDiscoveries } from './daemon-discovery.js';
 import {
   isAllowedLoopbackHost,
@@ -222,6 +229,8 @@ describe('managed-local pure gateway', () => {
     javaServer.closeAllConnections();
     await new Promise<void>((resolve) => javaServer.close(() => resolve()));
     await rm(rootDir, { recursive: true, force: true });
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
   });
 
   function startGateway(
@@ -265,8 +274,28 @@ describe('managed-local pure gateway', () => {
     });
   }
 
-  it('serves static WebShell, enforces bearer auth, exposes process-global routes, blocks legacy daemon routes, and manages discovery lifecycle', async () => {
+  it('returns JSON for release parser errors without forwarding the body', async () => {
     gateway = await startGateway();
+    for (const [body, status] of [
+      ['{"ids":', 400],
+      [JSON.stringify({ ids: ['a'.repeat(128 * 1024)] }), 413],
+    ] as const) {
+      const response = await authedFetch('/managed/local/resources/release', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      });
+      expect(response.status).toBe(status);
+      expect(response.headers.get('content-type')).toContain(
+        'application/json',
+      );
+      expect(await response.json()).toEqual({ error: 'invalid_resources' });
+    }
+    expect(javaCalls).toEqual([]);
+  });
+
+  it('serves static WebShell, enforces bearer auth, exposes process-global routes, blocks legacy daemon routes, and manages discovery lifecycle', async () => {
+    gateway = await startGateway({ managedOnlyWorkspaces: [rootDir] });
 
     // Public static assets work without auth and inject the managed-app marker.
     const indexHtml = await (await fetch(`${gateway.url}/`)).text();
@@ -284,6 +313,7 @@ describe('managed-local pure gateway', () => {
       '/health',
       '/capabilities',
       '/daemon/status',
+      '/daemon/audit',
       '/managed/boot',
       '/managed/local/ops/status',
       '/managed/local/ops/logs?source=server',
@@ -404,11 +434,13 @@ describe('managed-local pure gateway', () => {
       url: gateway.url,
       workspaces: [expectedWorkspacesRoot],
       startupWorkspaces: [expectedWorkspacesRoot],
+      managedOnlyWorkspaces: [rootDir],
       primaryWorkspace: expectedWorkspacesRoot,
       auth: 'bearer',
       web: true,
       requireAuth: true,
       logPath: path.join(dataDir, 'logs', 'server.log'),
+      auditLogPath: path.join(dataDir, 'logs', 'audit.log'),
       managedLocal: {
         enabled: true,
         dataDirectory: dataDir,
@@ -420,6 +452,161 @@ describe('managed-local pure gateway', () => {
     await gateway.close();
     gateway = undefined;
     expect(readDaemonDiscoveries(discoveryDir).entries).toEqual([]);
+  });
+
+  it('honors QWEN_DAEMON_LOG_FILE=off in managed-only mode', async () => {
+    vi.stubEnv('QWEN_DAEMON_LOG_FILE', 'off');
+    gateway = await startGateway();
+    expect((await authedFetch('/capabilities')).status).toBe(200);
+    const discovery = readDaemonDiscoveries(discoveryDir).entries.find(
+      (entry) => entry.record.port === gateway!.port,
+    )?.record;
+    expect(discovery?.logPath).toBe(path.join(dataDir, 'logs', 'server.log'));
+    expect(discovery?.auditLogPath).toBeUndefined();
+    for (const targetPath of ['/daemon/audit', '/daemon/audit?alerts=1']) {
+      const res = await authedFetch(targetPath);
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ error: 'audit_disabled' });
+    }
+    await gateway.close();
+    gateway = undefined;
+    await expect(
+      stat(path.join(dataDir, 'logs', 'audit.log')),
+    ).rejects.toThrow();
+    await expect(
+      stat(path.join(dataDir, 'logs', 'server.log')),
+    ).resolves.toBeDefined();
+  });
+
+  it('records access history and WebSocket decisions for the managed-only gateway', async () => {
+    gateway = await startGateway({
+      allowOrigins: ['https://allowed.example'],
+    });
+    const auditPath = path.join(dataDir, 'logs', 'audit.log');
+
+    expect((await fetch(`${gateway.url}/capabilities`)).status).toBe(401);
+    expect((await authedFetch('/capabilities')).status).toBe(200);
+
+    const acpUpgrade = await sendRawUpgrade({
+      protocol: 'http',
+      port: gateway.port,
+      targetPath: '/acp',
+      headers: {
+        Host: `127.0.0.1:${gateway.port}`,
+        Origin: `http://127.0.0.1:${gateway.port}`,
+        'Sec-WebSocket-Protocol': 'qwen-bearer.ticket-audit',
+      },
+    });
+    expect(acpUpgrade.status).toBe(101);
+
+    const unknownUpgrade = await sendRawUpgrade({
+      protocol: 'http',
+      port: gateway.port,
+      targetPath: '/managed/acp',
+      headers: {
+        Host: `127.0.0.1:${gateway.port}`,
+        'Sec-WebSocket-Protocol': 'qwen-bearer.ticket-unknown',
+      },
+    });
+    expect(unknownUpgrade.status).toBe(404);
+
+    const noTicketUpgrade = await sendRawUpgrade({
+      protocol: 'http',
+      port: gateway.port,
+      targetPath: '/acp',
+      headers: { Host: `127.0.0.1:${gateway.port}` },
+    });
+    expect(noTicketUpgrade.status).toBe(404);
+
+    const proxiedCreate = await authedFetch(
+      '/api/agent/web-shell/v1/sessions/create',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      },
+    );
+    expect(proxiedCreate.status).toBeGreaterThanOrEqual(200);
+    expect(proxiedCreate.status).toBeLessThan(500);
+
+    const badOriginUpgrade = await sendRawUpgrade({
+      protocol: 'http',
+      port: gateway.port,
+      targetPath: '/acp',
+      headers: {
+        Host: `127.0.0.1:${gateway.port}`,
+        Origin: 'https://evil.example',
+        'Sec-WebSocket-Protocol': 'qwen-bearer.ticket-origin',
+      },
+    });
+    expect(badOriginUpgrade.status).toBe(403);
+    for (const socket of javaUpgradeSockets) socket.destroy();
+
+    await vi.waitFor(async () => {
+      const snapshotRes = await authedFetch('/daemon/audit');
+      expect(snapshotRes.status).toBe(200);
+      const snapshot = await snapshotRes.json();
+      expect(snapshot.active).toEqual([]);
+      expect(snapshot.records).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            route: '/capabilities',
+            auth: 'bearer',
+            status: 200,
+            outcome: 'allowed',
+          }),
+          expect.objectContaining({
+            route: '/capabilities',
+            auth: 'rejected',
+            status: 401,
+            outcome: 'rejected',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: '/acp',
+            auth: 'managed-ticket',
+            status: 101,
+            outcome: 'opened',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: '/acp',
+            auth: 'managed-ticket',
+            outcome: 'closed',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: '/managed/acp',
+            status: 404,
+            outcome: 'rejected',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: '/acp',
+            status: 404,
+            outcome: 'rejected',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: '/acp',
+            status: 403,
+            outcome: 'rejected',
+          }),
+          expect.objectContaining({
+            route: '/api/agent/*',
+            auth: 'bearer',
+          }),
+        ]),
+      );
+      expect(JSON.stringify(snapshot)).not.toContain(BROWSER_TOKEN);
+    });
+
+    await gateway.close();
+    gateway = undefined;
+    const file = await readFile(auditPath, 'utf8');
+    expect(file).toContain('"route":"/capabilities"');
+    expect(file).not.toContain(BROWSER_TOKEN);
+    expect(file).not.toContain('ticket-audit');
   });
 
   it('forwards /acp and terminal WebSocket upgrades while enforcing Host and CSWSH Origin checks', async () => {
@@ -762,6 +949,25 @@ describe('managed-local pure gateway', () => {
     });
   });
 
+  it('rejects a mismatched expected bound address before publishing discovery', async () => {
+    const stdoutWrites: string[] = [];
+    const stderrWrites: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      stdoutWrites.push(String(chunk));
+      return true;
+    });
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrWrites.push(String(chunk));
+      return true;
+    });
+    await expect(startGateway({ expectedBoundAddress: '::1' })).rejects.toThrow(
+      'trusted-local could not confirm the bound loopback address.',
+    );
+    expect(readDaemonDiscoveries(discoveryDir).entries).toEqual([]);
+    expect(stdoutWrites.join('')).not.toContain('WebShell:');
+    expect(stderrWrites.join('')).not.toContain('WebShell:');
+  });
+
   it('publishes sanitized MySQL metadata in daemon discovery without leaking secrets', async () => {
     gateway = await startGateway({
       managedLocalWeb: {
@@ -800,5 +1006,46 @@ describe('managed-local pure gateway', () => {
     expect(raw).not.toContain(BROWSER_TOKEN);
     expect(raw).not.toContain(INTERNAL_SECRET);
     expect(raw).not.toContain(SIGNING_KEY);
+  });
+
+  it('disposes a cached image-proxy agent when the gateway closes', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    vi.stubEnv('https_proxy', 'http://127.0.0.1:10809');
+    vi.stubEnv('http_proxy', '');
+    vi.stubEnv('no_proxy', '');
+    vi.stubEnv('NO_PROXY', '');
+    const realFetch = globalThis.fetch.bind(globalThis);
+    let upstreamDispatcher: { destroy: () => Promise<void> } | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (url.startsWith('https://93.184.216.34/')) {
+        upstreamDispatcher = (
+          init as RequestInit & {
+            dispatcher?: { destroy: () => Promise<void> };
+          }
+        ).dispatcher;
+        return new Response(png, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      return realFetch(input, init);
+    });
+    gateway = await startGateway();
+    const response = await authedFetch(
+      `/image-proxy?url=${encodeURIComponent('https://93.184.216.34/shot.png')}`,
+    );
+    expect(response.status).toBe(200);
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(png);
+    expect(upstreamDispatcher).toBeDefined();
+    const destroySpy = vi.spyOn(upstreamDispatcher!, 'destroy');
+    await gateway.close();
+    expect(destroySpy).toHaveBeenCalled();
+    gateway = undefined;
   });
 });

@@ -16,8 +16,8 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { readHarnessCheckpoint } from '@qwen-code/qwen-code-core/managed-runtime/managed-checkpoint-history.js';
 import {
-  isChildSessionRun,
   parseChildRun,
+  returnsAcceptedResult,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
 import { parseMonitorRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
@@ -221,6 +221,7 @@ async function checkWorkspaceRestore(
     else verified.set(id, { ref, done: Promise.resolve() });
   }
   const publicationManifests = new Set<string>();
+  const blockedManifests = new Set<string>();
   let incomplete = false;
   function readRef(ref: ManagedSessionDurableRef): Promise<void> {
     const previous = verified.get(ref.resourceId);
@@ -466,13 +467,31 @@ async function checkWorkspaceRestore(
     header.rootSnapshotRef,
     ...(header.baseTranscriptProof ? [header.baseTranscriptProof] : []),
   ];
+  const settledTurns = new Set(
+    events
+      .filter((event) => event.kind === 'turn.settled')
+      .map((event) => event.payload['turnId']),
+  );
   for (const event of events) {
     for (const [field, value] of Object.entries(event.payload)) {
+      // Recovery reads the saved model requests of unsettled Turns only. Each
+      // holds the whole history of its round, so reading those of settled
+      // Turns too would cost the square of the number of rounds.
+      if (field === 'recoveryRef') {
+        const attemptId = String(event.payload['attemptId']);
+        const turnId = attemptId.slice(0, attemptId.lastIndexOf(':main:'));
+        if (settledTurns.has(turnId)) continue;
+      }
       if (field.endsWith('Ref') && value !== null && value !== undefined) {
         refs.push(value as unknown as ManagedSessionDurableRef);
       } else if (field === 'resources' && Array.isArray(value)) {
-        for (const ref of value)
-          refs.push(ref as unknown as ManagedSessionDurableRef);
+        const blocked =
+          event.kind === 'tool.receipt' && event.payload['resultRef'] === null;
+        for (const item of value) {
+          const ref = item as unknown as ManagedSessionDurableRef;
+          refs.push(ref);
+          if (blocked) blockedManifests.add(ref.resourceId);
+        }
       }
     }
   }
@@ -577,10 +596,10 @@ async function checkWorkspaceRestore(
         : parseMonitorRun(
             JSON.parse((await resources.read(recordRef)).toString('utf8')),
           );
-    // A child Session run (child agent or workflow) owns no output
-    // manifest — its result travels the Session delivery line — so it has
-    // no detached lineage to verify.
-    if ('kind' in record && isChildSessionRun(record)) continue;
+    // A child Session run (child agent or workflow) or a delegation owns no
+    // output manifest — its result travels the Session delivery line — so it
+    // has no detached lineage to verify.
+    if ('kind' in record && returnsAcceptedResult(record)) continue;
     if (record.run.executionCallId !== null)
       detached.set(record.run.executionCallId, record.outputRef);
   }
@@ -606,8 +625,11 @@ async function checkWorkspaceRestore(
         throw new Error('Hosted publication has no verified receipt.');
       continue;
     }
-    if (manifest.captureStatus !== 'complete')
+    if (manifest.captureStatus !== 'complete') {
+      // Its receipt already records that this output was not admitted.
+      if (blockedManifests.has(ref.resourceId)) continue;
       throw new Error('Hosted tool result capture is incomplete.');
+    }
     await verifyContents(ref, manifest);
   }
   for (const [executionCallId, members] of lineages) {

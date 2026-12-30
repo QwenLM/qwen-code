@@ -26,6 +26,8 @@ import {
 import { updateWorkspaceAgentsWithSquads } from '@qwen-code/qwen-code-core/agents/session-agents/squad-store.js';
 import {
   generateAgentId,
+  isAgentHostEnrollmentRefusal,
+  isAgentHostReplacementPending,
   isValidAgentName,
   issueAgentHostEnrollment,
   isValidId,
@@ -125,7 +127,21 @@ async function liveRunsForRosterChange(
   const orchestrator =
     getSessionAgentOrchestrator(runtime.workspaceCwd) ??
     ensureSessionAgentOrchestratorForRuntime(runtime);
-  return orchestrator ? orchestrator.liveRuns() : [];
+  if (!orchestrator) return [];
+  const runs = await orchestrator.liveRuns().catch((error: unknown) => {
+    if ((error as { status?: unknown }).status === 503) {
+      throw new Error('Session agents are still recovering.');
+    }
+    throw error;
+  });
+  const globalRecovery =
+    typeof orchestrator.hasGlobalCollaborationRecovery === 'function'
+      ? orchestrator.hasGlobalCollaborationRecovery()
+      : orchestrator.hasPendingCollaborationRecovery?.() === true;
+  if (globalRecovery) {
+    throw new Error('Session agents are still recovering.');
+  }
+  return runs;
 }
 
 async function hasLiveRuns(
@@ -300,6 +316,12 @@ export function registerWorkspaceAgentRoutes(
    */
   const fail = (res: Response, error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
+    const status = (error as { status?: unknown }).status;
+    const code = (error as { code?: unknown }).code;
+    if (status === 503 && typeof code === 'string' && code.length > 0) {
+      res.set('Retry-After', '11').status(503).json({ error: code });
+      return;
+    }
     if (/lock file is already being held/i.test(message)) {
       res
         .set('Retry-After', '11')
@@ -307,7 +329,15 @@ export function registerWorkspaceAgentRoutes(
         .json({ error: 'workspace_busy' });
       return;
     }
-    res.status(500).json({ error: message });
+    if (/session agents are still recovering/i.test(message)) {
+      res
+        .set('Retry-After', '11')
+        .status(503)
+        .json({ error: 'session_agents_recovering' });
+      return;
+    }
+    writeStderrLine(`qwen serve: workspace agent request failed: ${message}`);
+    res.status(500).json({ error: 'Workspace agent request failed.' });
   };
 
   app.get(`${prefix}/agents`, async (req: Request, res: Response) => {
@@ -512,6 +542,10 @@ export function registerWorkspaceAgentRoutes(
           workspaceId: runtime.workspaceId,
         });
       } catch (error) {
+        if (isAgentHostEnrollmentRefusal(error)) {
+          res.status(409).json({ error: (error as Error).message });
+          return;
+        }
         fail(res, error);
       }
     },
@@ -526,6 +560,32 @@ export function registerWorkspaceAgentRoutes(
       const runtime = runtimeFor(req, res);
       if (!runtime) return;
       try {
+        const orchestrator =
+          getSessionAgentOrchestrator(runtime.workspaceCwd) ??
+          ensureSessionAgentOrchestratorForRuntime(runtime);
+        // Adopt preserved Host runs before the roster changes, so this
+        // Host's runs are live and end below instead of being re-adopted
+        // against the post-removal roster. Revoking a credential must not
+        // wait on an unavailable recovery.
+        try {
+          await orchestrator?.ready();
+        } catch (error) {
+          writeStderrLine(
+            `qwen serve: removing a Host while session agent recovery is unavailable: ` +
+              (error instanceof Error ? error.message : String(error)),
+          );
+        }
+        const activeRecovery =
+          typeof orchestrator?.hasActiveCollaborationRecovery === 'function'
+            ? orchestrator.hasActiveCollaborationRecovery()
+            : orchestrator?.hasPendingCollaborationRecovery?.() === true;
+        if (activeRecovery) {
+          res
+            .set('Retry-After', '11')
+            .status(503)
+            .json({ error: 'session_agents_recovering' });
+          return;
+        }
         const result = await removeAgentHost(
           runtime.workspaceCwd,
           String(req.params['hostId']),
@@ -540,7 +600,7 @@ export function registerWorkspaceAgentRoutes(
         // must not turn this answer into a 5xx, which the caller would read
         // as "the Host is still enrolled", leaving the stranded runs live
         // with no signal.
-        await getSessionAgentOrchestrator(runtime.workspaceCwd)
+        await orchestrator
           ?.endRunsForRemovedHost(
             String(req.params['hostId']),
             result.agentsMadeLocal,
@@ -553,6 +613,10 @@ export function registerWorkspaceAgentRoutes(
           });
         res.json({ agentsMadeLocal: result.agentsMadeLocal });
       } catch (error) {
+        if (isAgentHostReplacementPending(error)) {
+          res.status(409).json({ error: (error as Error).message });
+          return;
+        }
         fail(res, error);
       }
     },

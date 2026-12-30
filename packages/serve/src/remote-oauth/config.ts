@@ -16,6 +16,7 @@ import {
   type ResolvedOidcOAuthProvider,
   type ResolvedRemoteOAuthConfig,
   type ResolvedRemoteOAuthProvider,
+  type ResolvedWeChatOAuthProvider,
 } from './types.js';
 
 export const DEFAULT_OAUTH_SESSION_TTL_SECONDS = 86_400;
@@ -29,6 +30,8 @@ export const DEFAULT_GITHUB_WEB_BASE_URL = 'https://github.com';
 export const DEFAULT_GITHUB_API_BASE_URL = 'https://api.github.com';
 export const DEFAULT_DINGTALK_AUTH_BASE_URL = 'https://login.dingtalk.com';
 export const DEFAULT_DINGTALK_API_BASE_URL = 'https://api.dingtalk.com';
+export const DEFAULT_WECHAT_AUTH_BASE_URL = 'https://open.weixin.qq.com';
+export const DEFAULT_WECHAT_API_BASE_URL = 'https://api.weixin.qq.com';
 
 const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -147,8 +150,8 @@ const PROVIDER_EXCLUSIVE_FIELDS: ReadonlyArray<{
   { field: 'allowedEmails', owners: ['oidc'] },
   { field: 'allowedLogins', owners: ['github'] },
   { field: 'webBaseUrl', owners: ['github'] },
-  { field: 'apiBaseUrl', owners: ['github', 'dingtalk'] },
-  { field: 'authBaseUrl', owners: ['dingtalk'] },
+  { field: 'apiBaseUrl', owners: ['github', 'dingtalk', 'wechat'] },
+  { field: 'authBaseUrl', owners: ['dingtalk', 'wechat'] },
   { field: 'allowedCorpIds', owners: ['dingtalk'] },
   { field: 'corpId', owners: ['dingtalk'] },
 ];
@@ -159,7 +162,17 @@ const FIELD_REJECTION_NOTES: Readonly<Record<string, string>> = {
     ' because DingTalk does not attest email_verified; use immutable unionId values in allowedSubjects',
   'dingtalk.allowedLogins': '; use immutable unionId values in allowedSubjects',
   'dingtalk.webBaseUrl': '; use authBaseUrl for dingtalk providers',
+  'wechat.allowedEmails':
+    ' because WeChat does not provide verified email addresses; use immutable unionid values in allowedSubjects',
+  'wechat.allowedLogins': '; use immutable unionid values in allowedSubjects',
+  'wechat.webBaseUrl': '; use authBaseUrl for wechat providers',
 };
+
+function formatOwnerList(owners: readonly RemoteOAuthProviderType[]): string {
+  if (owners.length <= 1) return owners[0] ?? '';
+  if (owners.length === 2) return `${owners[0]} or ${owners[1]}`;
+  return `${owners.slice(0, -1).join(', ')}, or ${owners[owners.length - 1]}`;
+}
 
 function rejectForeignProviderFields(
   input: RemoteOAuthProviderInput,
@@ -170,7 +183,7 @@ function rejectForeignProviderFields(
     if (input[field] === undefined || owners.includes(providerType)) continue;
     const note =
       FIELD_REJECTION_NOTES[`${providerType}.${field}`] ??
-      `; ${field} is only valid for ${owners.join(' or ')} providers`;
+      `; ${field} is only valid for ${formatOwnerList(owners)} providers`;
     throw new Error(
       `qwen serve: ${prefix} (${providerType}) does not support ${field}${note}.`,
     );
@@ -289,7 +302,7 @@ function resolveProvider(
 
   if (!isRemoteOAuthProviderType(input.type)) {
     throw new Error(
-      `qwen serve: ${prefix}.type must be "github", "oidc", or "dingtalk".`,
+      `qwen serve: ${prefix}.type must be "github", "oidc", "dingtalk", or "wechat".`,
     );
   }
 
@@ -317,7 +330,9 @@ function resolveProvider(
         ? 'GitHub'
         : input.type === 'dingtalk'
           ? 'DingTalk'
-          : id;
+          : input.type === 'wechat'
+            ? 'WeChat'
+            : id;
 
   const allowedSubjects = new Set(
     parseStringList(input.allowedSubjects, `${prefix}.allowedSubjects`),
@@ -437,6 +452,60 @@ function resolveProvider(
       allowedSubjects,
       allowedCorpIds,
       ...(corpId !== undefined ? { corpId } : {}),
+    };
+    return resolved;
+  }
+
+  if (input.type === 'wechat') {
+    rejectForeignProviderFields(input, prefix, 'wechat');
+    if (allowedSubjects.size === 0) {
+      throw new Error(
+        `qwen serve: ${prefix} (wechat) requires non-empty allowedSubjects (immutable WeChat unionid values).`,
+      );
+    }
+
+    const authBaseUrl = parseOptionalBaseUrl(
+      input.authBaseUrl,
+      `${prefix}.authBaseUrl`,
+      DEFAULT_WECHAT_AUTH_BASE_URL,
+    );
+    const apiBaseUrl = parseOptionalBaseUrl(
+      input.apiBaseUrl,
+      `${prefix}.apiBaseUrl`,
+      DEFAULT_WECHAT_API_BASE_URL,
+    );
+
+    const configuredScopes = parseStringList(input.scopes, `${prefix}.scopes`, {
+      rejectControlChars: true,
+    });
+    const normalizedScopes: string[] = ['snsapi_login'];
+    for (const rawScope of configuredScopes) {
+      const tokens = rawScope
+        .split(/[\s,]+/)
+        .map((token) => token.trim())
+        .filter(Boolean);
+      if (tokens.length === 0) {
+        throw new Error(
+          `qwen serve: ${prefix}.scopes entries must contain valid scope names.`,
+        );
+      }
+      for (const token of tokens) {
+        if (!normalizedScopes.includes(token)) {
+          normalizedScopes.push(token);
+        }
+      }
+    }
+
+    const resolved: ResolvedWeChatOAuthProvider = {
+      id,
+      type: 'wechat',
+      label,
+      clientId,
+      clientSecret,
+      authBaseUrl,
+      apiBaseUrl,
+      scopes: normalizedScopes,
+      allowedSubjects,
     };
     return resolved;
   }

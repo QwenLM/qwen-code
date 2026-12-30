@@ -22,6 +22,7 @@ import type { ChatRecord } from '@qwen-code/qwen-code-core';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { parseLineTolerantWithIntegrity } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
 import {
+  appendPromptLedgerAutoContinueAttempt,
   appendPromptLedgerRecord,
   type PromptLedgerRecord,
 } from '@qwen-code/acp-bridge/promptLedger';
@@ -1714,5 +1715,38 @@ describe('POST /sessions/recovery', () => {
     // reconciled by listing it instead of trusting the cached verdict.
     expect(readdirSpy).toHaveBeenCalled();
     expect(listSpy).not.toHaveBeenCalled();
+  });
+
+  it('surfaces autoContinueCircuitBroken and unplannedRecoveryCount on circuit-broken items', async () => {
+    const fixture = makeFixture();
+    const sessionId = randomUUID();
+    const now = Date.now();
+    fixture.seed(sessionId, [inFlight('p1', now - 4_000)]);
+    const ledgerPath = fixture.sessionService.getPromptLedgerPath(sessionId);
+    for (let i = 1; i <= 3; i += 1) {
+      appendPromptLedgerAutoContinueAttempt(ledgerPath, {
+        promptId: `p${i}`,
+        cause: 'in_flight',
+        attempt: i,
+        at: now - (4 - i) * 1_000 + 500,
+      });
+      appendPromptLedgerRecord(
+        ledgerPath,
+        inFlight(`p${i + 1}`, now - (3 - i) * 1_000),
+      );
+    }
+
+    const response = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceId] });
+    expect(response.status).toBe(200);
+    expect(response.body.workspaces[0].items).toEqual([
+      expect.objectContaining({
+        sessionId,
+        interruption: 'in_flight',
+        autoContinueCircuitBroken: true,
+        unplannedRecoveryCount: 3,
+      }),
+    ]);
   });
 });

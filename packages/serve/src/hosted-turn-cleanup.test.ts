@@ -485,6 +485,45 @@ it.each(['terminal', 'unknown'] as const)(
   },
 );
 
+it('reads only the descriptors a reconcile can act on', async () => {
+  const f = await fixture();
+  await f.terminal();
+  vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockResolvedValue();
+  await f.reconcile();
+  const confirmed = f.debt().payload;
+  expect(confirmed['state']).toBe('confirmed');
+  const other = new HostedWorkspaceBroker(
+    f.brokerOptions,
+    f.session.authority.sessionHeader.sessionKey,
+    'other-prompt',
+  );
+  other.runtime = f.broker.runtime;
+  await oweHostedTurnCleanup(f.session, 'other-prompt', other);
+  const owed = f.debt().payload;
+  const read = vi.spyOn(f.session.resources, 'read');
+  const otherOwed = {
+    states: new Map([['other-prompt', 'owed']]),
+    held: new Map(),
+  };
+
+  expect(await f.reconcile()).toEqual(otherOwed);
+  expect(
+    await reconcileHostedTurnCleanup(
+      f.session,
+      f.brokerOptions,
+      'other-prompt',
+    ),
+  ).toEqual(otherOwed);
+  expect(
+    await reconcileHostedTurnCleanup(f.session, f.brokerOptions, f.promptId),
+  ).toEqual({ states: new Map([[f.promptId, 'confirmed']]), held: new Map() });
+  expect(read.mock.calls).toEqual([
+    [owed['descriptorRef']],
+    [owed['descriptorRef']],
+    [confirmed['descriptorRef']],
+  ]);
+});
+
 it('invalidates classification when the latest cleanup descriptor changes', async () => {
   const f = await fixture();
   await f.background('shell');

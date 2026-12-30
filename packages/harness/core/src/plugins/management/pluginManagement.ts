@@ -510,6 +510,10 @@ export async function setPluginEnabledForCommand(
     );
   if (builtin && args.config) {
     const config = args.config;
+    const hadRulePlugins = config.getPlugins().some(
+      (plugin) =>
+        plugin.enabled !== false && (plugin.rulesPath || plugin.rulesPaths?.length),
+    );
     if (!config.reloadPlugins)
       throw new Error('Plugin reload is unavailable in this session.');
     const pluginId = getLoadedPluginId(builtin);
@@ -533,6 +537,16 @@ export async function setPluginEnabledForCommand(
         throw new Error(
           `Plugin reload did not apply the requested state for "${pluginId}". Check /plugins Errors and settings overrides.`,
         );
+      }
+      if (
+        hadRulePlugins ||
+        reloaded.enabled.some(
+          (plugin) =>
+            plugin.enabled !== false &&
+            (plugin.rulesPath || plugin.rulesPaths?.length),
+        )
+      ) {
+        await config.getMemoryContextManager?.()?.refresh();
       }
       if (args.enabled && updated.mcpServers) {
         await mcp?.startPlugins([toMcpPluginOwner(updated)]);

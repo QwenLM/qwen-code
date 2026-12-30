@@ -30,6 +30,7 @@ export function makeApp(
     ) => void;
     imageSyncStatus?: 'applied' | 'deferred' | 'failed';
     isWorkspaceTrusted?: () => boolean;
+    policyEnvAvailable?: () => boolean;
     clientId?: string;
     mutate?: (opts?: { strict?: boolean }) => express.RequestHandler;
     onArrive?: (method: string, path: string) => void;
@@ -196,6 +197,7 @@ export function makeApp(
     boundWorkspace: '/workspace',
     env: {},
     isWorkspaceTrusted: overrides.isWorkspaceTrusted,
+    policyEnvAvailable: overrides.policyEnvAvailable,
     workspaceRegistry: workspaceRegistry as never,
     mutate,
     safeBody: (req) =>
@@ -260,10 +262,16 @@ export function makeQualifiedApp(
       failed: 0,
     }),
   );
-  const entryFor = (workspaceCwd: string, ssh: boolean, sessionCount = 1) => ({
+  const entryFor = (
+    workspaceCwd: string,
+    ssh: boolean,
+    sessionCount = 1,
+    primary = false,
+  ) => ({
     state: 'active',
     current: {
       runtime: {
+        primary,
         trusted: overrides.trusted ?? true,
         env: { effectiveEnv: overrides.effectiveEnv ?? {} },
         workspaceCwd,
@@ -286,6 +294,8 @@ export function makeQualifiedApp(
   const primary = entryFor(
     overrides.workspaceCwd ?? '/workspace',
     overrides.ssh === true,
+    1,
+    true,
   );
   const secondary =
     overrides.sibling === 'none'
@@ -294,6 +304,7 @@ export function makeQualifiedApp(
           '/selected-workspace',
           overrides.sibling === 'ssh',
           overrides.sibling === 'idle-local' ? 0 : 1,
+          false,
         );
   const registry = {
     getEntryByWorkspaceId: (selector: string) =>

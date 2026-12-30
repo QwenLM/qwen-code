@@ -64,6 +64,29 @@ interface SideTaskPanelProps {
 }
 
 const FIRST_PROMPT_RENAME_ATTEMPTS = 3;
+const MAX_SIDE_TASK_CLIENT_ID_LENGTH = 128;
+const VALID_SIDE_TASK_CLIENT_ID = /^[A-Za-z0-9._:-]+$/;
+
+function formatSideTaskClientId(
+  parentSessionId: string,
+  tabId: string,
+  sessionId: string,
+): string {
+  const raw = `side-task:${parentSessionId}:${tabId}`;
+  if (
+    raw.length <= MAX_SIDE_TASK_CLIENT_ID_LENGTH &&
+    VALID_SIDE_TASK_CLIENT_ID.test(raw)
+  ) {
+    return raw;
+  }
+  const safeParent = parentSessionId.replace(/[^A-Za-z0-9._:-]/g, '_');
+  const safeSession = sessionId.replace(/[^A-Za-z0-9._:-]/g, '_');
+  const withParent = `side-task:${safeParent}:${safeSession}`;
+  if (withParent.length <= MAX_SIDE_TASK_CLIENT_ID_LENGTH) {
+    return withParent;
+  }
+  return `side-task:${safeSession}`.slice(0, MAX_SIDE_TASK_CLIENT_ID_LENGTH);
+}
 
 export function SideTaskPanel({
   tabId,
@@ -104,7 +127,7 @@ export function SideTaskPanel({
     <DaemonSessionProvider
       sessionId={sessionId}
       workspaceCwd={workspaceCwd}
-      clientId={`side-task:${parentSessionId}:${tabId}`}
+      clientId={formatSideTaskClientId(parentSessionId, tabId, sessionId)}
       autoConnect
       historyPageSize={WEB_SHELL_HISTORY_PAGE_SIZE}
       subagentTranscriptMode="summary"

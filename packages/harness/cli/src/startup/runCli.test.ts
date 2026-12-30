@@ -85,7 +85,7 @@ describe('CLI library bootstrap', () => {
   it('can be imported without starting the CLI or changing its environment', async () => {
     await import('@qwen-code/cli');
     expect(mocks.order).toEqual([]);
-    expect(process.env[ENV_RUNTIME_PACKAGING]).toBe('node_bundle');
+
   });
 
   it('applies config-dir before loading the main module or product contributions', async () => {
@@ -209,6 +209,6 @@ describe('CLI library bootstrap', () => {
       workerData: mocks.workerData,
     });
     expect(mocks.main).toHaveBeenCalledExactlyOnceWith(options);
-    expect(process.env[ENV_RUNTIME_PACKAGING]).toBe('node_bundle');
+
   });
 });

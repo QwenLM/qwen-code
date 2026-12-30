@@ -97,13 +97,13 @@ vi.mock('./openaiResponsesContentGenerator/index.js', () => ({
 }));
 
 vi.mock('../qwen/qwenOAuth2.js', () => ({
-  getQwenOAuthClient: async () => {
+  getQwenOAuthClient: vi.fn(async () => {
     qwenMockState.oauthCount += 1;
     if (qwenMockState.oauthError) {
       throw qwenMockState.oauthError;
     }
     return {};
-  },
+  }),
 }));
 
 vi.mock('../qwen/qwenContentGenerator.js', () => ({
@@ -420,6 +420,27 @@ describe('createContentGenerator', () => {
     expect((preloadError as Error).cause).toBe(moduleError);
   });
 
+  it.each([
+    [undefined, true],
+    [true, true],
+    [false, true],
+    ['qwen-oauth-login', false],
+  ] as const)(
+    'sets the Qwen device login policy for mode %s',
+    async (mode, cached) => {
+      const { getQwenOAuthClient } = await import('../qwen/qwenOAuth2.js');
+      const config = fakeConfig();
+      await createContentGenerator(
+        { model: 'test-model', authType: AuthType.QWEN_OAUTH },
+        config,
+        mode,
+      );
+      expect(getQwenOAuthClient).toHaveBeenLastCalledWith(config, {
+        requireCachedCredentials: cached,
+      });
+    },
+  );
+
   it('checks Qwen credentials before deferring provider creation', async () => {
     const generator = await createContentGenerator(
       { model: 'test-model', authType: AuthType.QWEN_OAUTH },
@@ -434,7 +455,9 @@ describe('createContentGenerator', () => {
   });
 
   it('rejects Qwen credential failures before returning a lazy generator', async () => {
-    qwenMockState.oauthError = new Error('cached credentials are missing');
+    qwenMockState.oauthError = new Error('OAuth refresh failed', {
+      cause: new Error('offline'),
+    });
 
     await expect(
       createContentGenerator(
@@ -442,7 +465,7 @@ describe('createContentGenerator', () => {
         fakeConfig(),
         true,
       ),
-    ).rejects.toThrow('cached credentials are missing');
+    ).rejects.toBe(qwenMockState.oauthError);
     expect(qwenMockState.oauthCount).toBe(1);
     expect(qwenMockState.constructorCount).toBe(0);
   });

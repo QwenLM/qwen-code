@@ -29,12 +29,15 @@ import {
   FolderClosedIcon,
   GitBranchIcon,
   ListTreeIcon,
+  MessageSquareTextIcon,
   PanelRightIcon,
   RadioTowerIcon,
   RefreshCwIcon,
   TerminalIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
+import { syncSessionPrHandledInEventInbox } from '../event-inbox/event-inbox-pr-sync';
 import { parseGitHubPrUrl, usePrLinkOpener } from '../pr-panel/pr-link';
 import { relativeTimeLabels } from '../../utils/formatRelativeTime';
 import {
@@ -78,6 +81,8 @@ import {
 } from '../SessionPrBadge';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
+import { usePrDiscussionOptional } from '../pr/PrDiscussionContext';
+import { parseInspectableGitHubPr } from '../pr/pr-discussion-utils';
 import { Button } from '../ui/button';
 import { SessionProgress } from '../SessionProgress';
 import { useSessionPrRowActions } from './SessionPrActionControls';
@@ -240,7 +245,9 @@ function SessionPrDetailGroup({
   ) => void;
 }) {
   const { t } = useI18n();
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
   const openExternalLink = useExternalLinkOpener();
+  const prDiscussion = usePrDiscussionOptional();
   const openPrLink = usePrLinkOpener();
   const attention = derivePrAttention(session.sessionId, pr);
   const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
@@ -272,6 +279,14 @@ function SessionPrDetailGroup({
   const srSuffix = [stateLabel, ...detailDescribed.ariaLabels]
     .filter(Boolean)
     .join(' · ');
+  const inspectable =
+    !readOnly &&
+    parseInspectableGitHubPr(pr) !== null &&
+    Boolean(prDiscussion?.canInspectPr(session, pr));
+  const handleInspectPr = () => {
+    onActionTriggered?.();
+    prDiscussion?.openPrDiscussion(session, pr);
+  };
   const rowActions = useSessionPrRowActions({
     sessionId: session.sessionId,
     catalogPr,
@@ -282,6 +297,18 @@ function SessionPrDetailGroup({
     actionTabIndex,
     resetSignal,
     onPrUpdated,
+    onPrActionCompleted: (action, context) => {
+      if (action === 'auto_merge_disabled') return;
+      void syncSessionPrHandledInEventInbox({
+        session,
+        prUrl: context?.prUrl ?? pr.url,
+        expectedHeadSha: context?.headSha ?? pr.activity?.headSha,
+        includeMergeReady:
+          action === 'merged' || action === 'auto_merge_enabled',
+        client: workspaceRuntime?.client,
+        workspaces: workspaceRuntime?.capabilities?.workspaces,
+      });
+    },
   });
 
   return (
@@ -297,7 +324,7 @@ function SessionPrDetailGroup({
       >
         <SessionPrStateIcon state={pr.state} isDraft={attention.isDraft} />
         <a
-          className="inline-flex items-center gap-1"
+          className="inline-flex shrink-0 items-center gap-1"
           href={pr.url}
           target="_blank"
           rel="noreferrer"
@@ -347,11 +374,32 @@ function SessionPrDetailGroup({
             <span className="sr-only">{` · ${srSuffix}`}</span>
           ) : null}
         </a>
-        {((!readOnly && openPrLink) || onOpenPrConsole || refreshable) && (
+        {((!readOnly && openPrLink) ||
+          onOpenPrConsole ||
+          refreshable ||
+          inspectable) && (
           <div
             className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-0.5"
             data-web-shell-session-pr-tools={pr.number}
           >
+            {inspectable && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                tabIndex={actionTabIndex}
+                aria-label={t('prDiscussion.inspectAriaLabel', {
+                  number: pr.number,
+                })}
+                title={t('prDiscussion.inspectHint', { number: pr.number })}
+                className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11"
+                data-web-shell-session-pr-discussion={pr.url}
+                onClick={handleInspectPr}
+              >
+                <MessageSquareTextIcon aria-hidden="true" />
+                {t('prDiscussion.inspect')}
+              </Button>
+            )}
             {!readOnly && openPrLink && (
               <Button
                 type="button"
@@ -493,6 +541,15 @@ function SessionPrDetailGroup({
             compact={!isSheet}
             tabIndex={actionTabIndex}
             onTriggered={onActionTriggered}
+            onStarted={() => {
+              void syncSessionPrHandledInEventInbox({
+                session,
+                prUrl: pr.url,
+                expectedHeadSha: pr.activity?.headSha,
+                client: workspaceRuntime?.client,
+                workspaces: workspaceRuntime?.capabilities?.workspaces,
+              });
+            }}
           />
         )}
       </div>

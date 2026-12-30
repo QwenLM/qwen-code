@@ -9,6 +9,7 @@ import type {
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
   DaemonSessionPrReviewDecision,
+  DaemonSessionPrUnresolvedReviewThreadAuthor,
   DaemonSessionPrVerification,
 } from '@qwen-code/sdk/daemon';
 
@@ -106,6 +107,60 @@ function pickFresherVerification(
   return left;
 }
 
+export function copyCommentDerivedPrActivityFields(
+  source: MergeablePrActivity,
+  target: MergeablePrActivity,
+): void {
+  if (source.unresolvedReviewThreads !== undefined) {
+    target.unresolvedReviewThreads = source.unresolvedReviewThreads;
+  } else {
+    delete target.unresolvedReviewThreads;
+  }
+  if (source.unresolvedReviewThreadsTruncated !== undefined) {
+    target.unresolvedReviewThreadsTruncated =
+      source.unresolvedReviewThreadsTruncated;
+  } else {
+    delete target.unresolvedReviewThreadsTruncated;
+  }
+  if (source.unresolvedReviewThreadAuthors !== undefined) {
+    target.unresolvedReviewThreadAuthors =
+      source.unresolvedReviewThreadAuthors.map((entry) => ({ ...entry }));
+  } else {
+    delete target.unresolvedReviewThreadAuthors;
+  }
+  if (source.unresolvedReviewThreadAuthorsTotal !== undefined) {
+    target.unresolvedReviewThreadAuthorsTotal =
+      source.unresolvedReviewThreadAuthorsTotal;
+  } else {
+    delete target.unresolvedReviewThreadAuthorsTotal;
+  }
+  if (source.approvedBy !== undefined) {
+    target.approvedBy = [...source.approvedBy];
+  } else {
+    delete target.approvedBy;
+  }
+  if (source.approvedByTotal !== undefined) {
+    target.approvedByTotal = source.approvedByTotal;
+  } else {
+    delete target.approvedByTotal;
+  }
+  if (source.changesRequestedBy !== undefined) {
+    target.changesRequestedBy = [...source.changesRequestedBy];
+  } else {
+    delete target.changesRequestedBy;
+  }
+  if (source.changesRequestedByTotal !== undefined) {
+    target.changesRequestedByTotal = source.changesRequestedByTotal;
+  } else {
+    delete target.changesRequestedByTotal;
+  }
+  if (source.latestComment !== undefined) {
+    target.latestComment = { ...source.latestComment };
+  } else {
+    delete target.latestComment;
+  }
+}
+
 function mergeSameHeadPrActivityRaw(
   primary: MergeablePrActivity | undefined,
   fallback: MergeablePrActivity | undefined,
@@ -160,29 +215,12 @@ function mergeSameHeadPrActivityRaw(
     baseCommentsMs > overlayCommentsMs
   ) {
     merged.commentsObservedAt = base.commentsObservedAt;
-    if (base.unresolvedReviewThreads !== undefined) {
-      merged.unresolvedReviewThreads = base.unresolvedReviewThreads;
-    } else {
-      delete merged.unresolvedReviewThreads;
-    }
-    if (base.unresolvedReviewThreadsTruncated !== undefined) {
-      merged.unresolvedReviewThreadsTruncated =
-        base.unresolvedReviewThreadsTruncated;
-    } else {
-      delete merged.unresolvedReviewThreadsTruncated;
-    }
-    if (base.latestComment !== undefined) {
-      merged.latestComment = base.latestComment;
-    } else {
-      delete merged.latestComment;
-    }
+    copyCommentDerivedPrActivityFields(base, merged);
   } else if (
     Number.isFinite(overlayCommentsMs) &&
     (!Number.isFinite(baseCommentsMs) || overlayCommentsMs > baseCommentsMs)
   ) {
-    if (overlay.unresolvedReviewThreads === undefined) {
-      delete merged.unresolvedReviewThreads;
-    }
+    copyCommentDerivedPrActivityFields(overlay, merged);
     if (overlay.unresolvedReviewThreadsTruncated !== true) {
       merged.unresolvedReviewThreadsTruncated = false;
     }
@@ -194,6 +232,26 @@ function mergeSameHeadPrActivityRaw(
         overlayCommentsMs === baseCommentsMs))
   ) {
     merged.unresolvedReviewThreadsTruncated = false;
+  }
+  if (
+    merged.unresolvedReviewThreads === undefined ||
+    merged.unresolvedReviewThreads <= 0 ||
+    (!(
+      Number.isFinite(baseCommentsMs) &&
+      Number.isFinite(overlayCommentsMs) &&
+      baseCommentsMs > overlayCommentsMs
+    ) &&
+      !(
+        Number.isFinite(overlayCommentsMs) &&
+        (!Number.isFinite(baseCommentsMs) || overlayCommentsMs > baseCommentsMs)
+      ) &&
+      overlay.unresolvedReviewThreads !== undefined &&
+      base.unresolvedReviewThreads !== undefined &&
+      overlay.unresolvedReviewThreads !== base.unresolvedReviewThreads &&
+      overlay.unresolvedReviewThreadAuthors === undefined)
+  ) {
+    delete merged.unresolvedReviewThreadAuthors;
+    delete merged.unresolvedReviewThreadAuthorsTotal;
   }
   const verification = pickFresherVerification(
     primary.verification,
@@ -287,9 +345,13 @@ export interface PrAttentionState {
   isMergeBlocked: boolean;
   unresolvedReviewThreadsCount: number;
   unresolvedReviewThreadsTruncated: boolean;
+  unresolvedReviewThreadAuthorsCount: number;
+  unresolvedReviewThreadAuthors: DaemonSessionPrUnresolvedReviewThreadAuthor[];
   reviewDecision?: DaemonSessionPrReviewDecision;
   approvedByCount: number;
   approvedBy: string[];
+  changesRequestedByCount: number;
+  changesRequestedBy: string[];
   hasNewComment: boolean;
   latestComment?: DaemonSessionPrCommentActivity;
   verification?: DaemonSessionPrVerification;
@@ -798,8 +860,12 @@ export function derivePrAttention(
       isMergeBlocked: false,
       unresolvedReviewThreadsCount: 0,
       unresolvedReviewThreadsTruncated: false,
+      unresolvedReviewThreadAuthorsCount: 0,
+      unresolvedReviewThreadAuthors: [],
       approvedByCount: 0,
       approvedBy: [],
+      changesRequestedByCount: 0,
+      changesRequestedBy: [],
       hasNewComment: false,
       verificationMatchesHead: false,
       hasFailingVerification: false,
@@ -875,6 +941,20 @@ export function derivePrAttention(
     approvedBy.length > 0
       ? Math.max(activity.approvedByTotal ?? 0, approvedBy.length)
       : 0;
+  // Like `approvedBy`, `changesRequestedBy` is only replaced by a later
+  // comment read, so gate it on GitHub's current `reviewDecision` so stale
+  // blocker logins cannot linger after the decision clears.
+  const changesRequestedBy =
+    activity.reviewDecision === 'changes_requested'
+      ? (activity.changesRequestedBy ?? [])
+      : [];
+  const changesRequestedByCount =
+    changesRequestedBy.length > 0
+      ? Math.max(
+          activity.changesRequestedByTotal ?? 0,
+          changesRequestedBy.length,
+        )
+      : 0;
   const commentsStale = !isCommentActivityFresh(activity);
   // Require a fresh comment/thread observation before assuming zero unresolved
   // inline review threads (never-observed or failed-read snapshots stay
@@ -893,6 +973,17 @@ export function derivePrAttention(
       : 0;
   const unresolvedReviewThreadsTruncated =
     activity.unresolvedReviewThreadsTruncated === true;
+  const unresolvedReviewThreadAuthors =
+    unresolvedReviewThreadsCount > 0
+      ? (activity.unresolvedReviewThreadAuthors ?? [])
+      : [];
+  const unresolvedReviewThreadAuthorsCount =
+    unresolvedReviewThreadAuthors.length > 0
+      ? Math.max(
+          activity.unresolvedReviewThreadAuthorsTotal ?? 0,
+          unresolvedReviewThreadAuthors.length,
+        )
+      : 0;
   const noOtherMergeBlocker =
     !isDraft &&
     !hasConflict &&
@@ -936,11 +1027,15 @@ export function derivePrAttention(
     isMergeBlocked,
     unresolvedReviewThreadsCount,
     unresolvedReviewThreadsTruncated,
+    unresolvedReviewThreadAuthorsCount,
+    unresolvedReviewThreadAuthors,
     ...(activity.reviewDecision
       ? { reviewDecision: activity.reviewDecision }
       : {}),
     approvedByCount,
     approvedBy,
+    changesRequestedByCount,
+    changesRequestedBy,
     hasNewComment: commentIsNew,
     ...(latestComment ? { latestComment } : {}),
     ...(verification ? { verification } : {}),

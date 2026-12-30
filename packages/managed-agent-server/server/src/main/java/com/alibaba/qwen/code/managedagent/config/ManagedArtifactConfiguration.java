@@ -86,21 +86,44 @@ public class ManagedArtifactConfiguration {
     }
 
     /**
-     * The child result relay's own tick: the shared default taskScheduler
-     * also runs every sibling recovery, and this page's sequential
-     * harness calls would stall all of theirs behind one slow Session.
-     * Unconditional — the @Scheduled wiring binds by name at context
-     * refresh whether or not the broker lane is on.
+     * The child result relay's own tick, apart from the shared default
+     * taskScheduler that also runs every sibling recovery. Unconditional —
+     * the @Scheduled wiring binds by name at context refresh whether or not
+     * the broker lane is on.
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler childRelayScheduler(ThreadPoolTaskSchedulerBuilder builder) {
         return singleThreadScheduler(builder, "child-relay-");
     }
 
+    /** The child result relay's work, one task per parent Session. */
+    @Bean(defaultCandidate = false)
+    public ThreadPoolTaskExecutor childRelayExecutor() {
+        return relayExecutor("child-relay-work-");
+    }
+
+    /** The session message relay's work, one task per Session tree. */
+    @Bean(defaultCandidate = false)
+    public ThreadPoolTaskExecutor messageRelayExecutor() {
+        return relayExecutor("message-relay-work-");
+    }
+
+    // One pool per relay, so neither stalls the other. Each task may load a
+    // Session, and one Harness process opens eight at once: four threads each
+    // keep this instance's two relays within that. Platform threads, because
+    // a virtual one would wait inside each call for a Harness to claim the
+    // Session instead of retrying on a later scan.
+    private static ThreadPoolTaskExecutor relayExecutor(String threadNamePrefix) {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(4);
+        executor.setMaxPoolSize(4);
+        executor.setThreadNamePrefix(threadNamePrefix);
+        return executor;
+    }
+
     /**
-     * The session message relay's own tick (H4d-b): like the child result
-     * relay, its page runs sequential harness calls on two Sessions per
-     * message, which must stall neither that relay nor the recoveries.
+     * The session message relay's own tick (H4d-b), apart from the child
+     * result relay's and from the recoveries.
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler messageRelayScheduler(ThreadPoolTaskSchedulerBuilder builder) {

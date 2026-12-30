@@ -6,7 +6,69 @@
 
 import { arPlural, ruPlural } from '../../utils/plural.js';
 import { inboxSettingsMessages } from './inbox-settings-messages.js';
+import { learningMessages } from './inbox-learning-messages.js';
 import { schedulerMessages } from './inbox-scheduler-messages.js';
+import { homeMessages } from './inbox-home-messages.js';
+import { decisionMessages } from './inbox-decision-messages.js';
+import { progressMessages } from './inbox-progress-messages.js';
+import { wakeMessages } from './inbox-wake-messages.js';
+import { askMessages } from './inbox-ask-messages.js';
+import { briefingMessages } from './inbox-briefing-messages.js';
+import { preferenceMessages } from './inbox-preference-messages.js';
+import { outcomeMessages } from './inbox-outcome-messages.js';
+
+function numberMessages(index: number) {
+  return {
+    'eventInbox.number.title': [
+      'Numbered events',
+      '编号事件',
+      '編號事件',
+      'События по номеру',
+      'الأحداث المرقمة',
+      '番号付きイベント',
+    ][index],
+    'eventInbox.number.link': [
+      'Copy link',
+      '复制链接',
+      '複製連結',
+      'Копировать ссылку',
+      'نسخ الرابط',
+      'リンクをコピー',
+    ][index],
+    'eventInbox.number.copy': [
+      'Copy number',
+      '复制编号',
+      '複製編號',
+      'Копировать номер',
+      'نسخ الرقم',
+      '番号をコピー',
+    ][index],
+    'eventInbox.number.unavailable': [
+      'No matching record or numbering unavailable.',
+      '没有匹配的记录，或当前服务不支持编号。',
+      '沒有符合的記錄，或目前服務不支援編號。',
+      'Запись не найдена или нумерация недоступна.',
+      'لا يوجد سجل مطابق أو الترقيم غير متاح.',
+      '該当する記録がないか、番号を利用できません。',
+    ][index],
+    'eventInbox.number.loadFailed': [
+      "Couldn't load event records.",
+      '无法加载事件记录。',
+      '無法載入事件記錄。',
+      'Не удалось загрузить записи событий.',
+      'تعذّر تحميل سجلات الأحداث.',
+      'イベント記録を読み込めませんでした。',
+    ][index],
+    'eventInbox.number.readOnly': [
+      'Event record · Read only',
+      '事件记录 · 只读',
+      '事件記錄 · 唯讀',
+      'Запись события · Только чтение',
+      'سجل الحدث · للقراءة فقط',
+      'イベント記録 · 読み取り専用',
+    ][index],
+  };
+}
 
 type MessageEntry =
   | string
@@ -15,6 +77,16 @@ type MessageEntry =
 export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   ...inboxSettingsMessages.en,
   ...schedulerMessages(0),
+  ...learningMessages(0),
+  ...homeMessages(0),
+  ...decisionMessages(0),
+  ...progressMessages(0),
+  ...wakeMessages(0),
+  ...askMessages(0),
+  ...briefingMessages(0),
+  ...preferenceMessages(0),
+  ...outcomeMessages(0),
+  ...numberMessages(0),
   'eventInbox.watchOverdue': 'Watch check overdue',
   'eventInbox.watchReadOnly':
     'Read-only: refresh PR watches and check the owner session and workspace access.',
@@ -214,8 +286,24 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
     'Realtime voice sessions open in the main voice workspace.',
   'eventInbox.side.removedWorktreeUnsupported':
     'This session’s worktree was removed on disk.',
+  'eventInbox.undoToast.ackedSingle': 'Marked done',
+  'eventInbox.undoToast.ackedBatch': (v) => `Marked ${v?.['count'] ?? 0} done`,
+  'eventInbox.undoToast.undoHint': 'Undo (Z)',
+  'eventInbox.undoToast.dismiss': 'Dismiss notice',
 };
 export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
+  ...inboxSettingsMessages.ja,
+  ...schedulerMessages(5),
+  ...learningMessages(5),
+  ...homeMessages(5),
+  ...decisionMessages(5),
+  ...progressMessages(5),
+  ...wakeMessages(5),
+  ...askMessages(5),
+  ...briefingMessages(5),
+  ...preferenceMessages(5),
+  ...outcomeMessages(5),
+  ...numberMessages(5),
   'eventInbox.watchOverdue': '監視チェックが期限超過',
   'eventInbox.watchReadOnly':
     '読み取り専用: PR ウォッチを更新し、オーナーのセッションとワークスペースへのアクセスを確認します。',
@@ -226,6 +314,31 @@ export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
   'eventInbox.fix': 'PR を修正…',
   'eventInbox.fixPrompt': (v) =>
     `現在のヘッドを確認: ${v?.['pr']}。このシグナルに対処してください: ${v?.['name']}. 変更を検証して結果を報告してください。レビューをマージしたり却下したりしないでください。`,
+  'eventInbox.mergedGroup.title': (v) =>
+    `整理対象のマージ済み PR セッション (${v?.['count'] ?? 0})`,
+  'eventInbox.mergedGroup.expand': '展開',
+  'eventInbox.mergedGroup.collapse': '折りたたむ',
+  'eventInbox.mergedGroup.ackAll': 'すべて完了にする',
+  'eventInbox.mergedGroup.batchCleanup': (v) =>
+    `一括整理 (${v?.['count'] ?? 0})`,
+  'eventInbox.playbook.trigger': 'トリプル修正…',
+  'eventInbox.playbook.selectLabel': '修復プレイブック',
+  'eventInbox.playbook.modelLabel': '実行モデル',
+  'eventInbox.playbook.keepSessionModel': '現在のセッションモデルを維持',
+  'eventInbox.playbook.transientHint':
+    'デフォルトモデルを変更せず、このセッションのみモデルを切り替えます。',
+  'eventInbox.playbook.tripleFix': '3段階の完全修正',
+  'eventInbox.playbook.tripleFixPrompt': (v) =>
+    `${v?.['pr']} の現在のヘッドを確認してください。まずレビューコメント、CI の失敗、マージ競合を解決します（現在のシグナル: ${v?.['name']}）。次に、問題がなくなるまで自己監査と敵対的監査を複数回実行します。最後に、実際の利用に近いローカルのエンドツーエンド検証で確認し、結果を報告してください。PR のマージやレビューの却下はしないでください。`,
+  'eventInbox.playbook.fixConflicts': 'マージ競合を解決',
+  'eventInbox.playbook.fixConflictsPrompt': (v) =>
+    `${v?.['pr']} (${v?.['name']}) の現在のヘッドを確認してください。最新のベースブランチをマージして競合をすべて解決し、ビルドと影響を受けるテストを検証して結果を報告してください。PR はマージしないでください。`,
+  'eventInbox.playbook.fixCiAndVerify': 'CI を修正して検証',
+  'eventInbox.playbook.fixCiAndVerifyPrompt': (v) =>
+    `${v?.['pr']} (${v?.['name']}) の現在のヘッドを確認してください。失敗した CI チェックの原因を調べて修正し、対応するビルドとテストをローカルで実行して検証し、結果を報告してください。PR はマージしないでください。`,
+  'eventInbox.playbook.addressReview': 'レビューコメントに対応',
+  'eventInbox.playbook.addressReviewPrompt': (v) =>
+    `${v?.['pr']} (${v?.['name']}) の現在のヘッドを確認してください。未解決のレビューコメントをすべて確認して対応し、変更をローカルで検証して結果を報告してください。PR のマージやレビューの却下はしないでください。`,
   'eventInbox.title': 'イベント受信トレイ',
   'eventInbox.agent.title': '受信トレイエージェント',
   'eventInbox.agent.model': 'アシスタントモデルを選択',
@@ -396,14 +509,29 @@ export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
     'Realtime 音声セッションはメインの音声ワークスペースで開きます。',
   'eventInbox.side.removedWorktreeUnsupported':
     'このセッションのワークツリーはディスク上から削除されました。',
+  'eventInbox.undoToast.ackedSingle': '完了としてマークしました',
+  'eventInbox.undoToast.ackedBatch': (v) =>
+    `${v?.['count'] ?? 0} 件を完了としてマークしました`,
+  'eventInbox.undoToast.undoHint': '元に戻す (Z)',
+  'eventInbox.undoToast.dismiss': '通知を閉じる',
 };
 
 export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   ...inboxSettingsMessages['zh-CN'],
   ...schedulerMessages(1),
-  'eventInbox.watchOverdue': '看守检查已逾期',
+  ...learningMessages(1),
+  ...homeMessages(1),
+  ...decisionMessages(1),
+  ...progressMessages(1),
+  ...wakeMessages(1),
+  ...askMessages(1),
+  ...briefingMessages(1),
+  ...preferenceMessages(1),
+  ...outcomeMessages(1),
+  ...numberMessages(1),
+  'eventInbox.watchOverdue': '监视检查已逾期',
   'eventInbox.watchReadOnly':
-    '只读：请刷新 PR 看守并检查所属会话和工作区权限。',
+    '只读：请刷新 PR 监视并检查所属会话和工作区权限。',
   'eventInbox.dismissUnavailable': '暂不支持持久忽略。',
   'eventInbox.navTitle': '事件收件箱',
   'eventInbox.navAttention': (v) =>
@@ -478,7 +606,7 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.agent.status.succeeded': '已执行',
   'eventInbox.agent.status.skipped_stale': '已跳过（状态已变）',
   'eventInbox.agent.status.skipped_busy': '已跳过（会话忙碌）',
-  'eventInbox.agent.status.skipped_watching': '已跳过（看守运行中）',
+  'eventInbox.agent.status.skipped_watching': '已跳过（监视运行中）',
   'eventInbox.agent.status.failed': '失败',
   'eventInbox.agent.status.undone': '已撤销',
   'eventInbox.agent.auditTitle': (v) => `已执行记录 (${v?.['count'] ?? 0})`,
@@ -594,14 +722,29 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
     '实时语音会话需要在主窗口语音界面中打开。',
   'eventInbox.side.removedWorktreeUnsupported':
     '该会话对应的 worktree 已从磁盘移除。',
+  'eventInbox.undoToast.ackedSingle': '已标记处理',
+  'eventInbox.undoToast.ackedBatch': (v) =>
+    `已标记处理 ${v?.['count'] ?? 0} 项`,
+  'eventInbox.undoToast.undoHint': '撤销 (Z)',
+  'eventInbox.undoToast.dismiss': '关闭提示',
 };
 
 export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   ...inboxSettingsMessages['zh-TW'],
   ...schedulerMessages(2),
-  'eventInbox.watchOverdue': '監看檢查已逾期',
+  ...learningMessages(2),
+  ...homeMessages(2),
+  ...decisionMessages(2),
+  ...progressMessages(2),
+  ...wakeMessages(2),
+  ...askMessages(2),
+  ...briefingMessages(2),
+  ...preferenceMessages(2),
+  ...outcomeMessages(2),
+  ...numberMessages(2),
+  'eventInbox.watchOverdue': '監視檢查已逾期',
   'eventInbox.watchReadOnly':
-    '唯讀：請重新整理 PR 監看並檢查所屬工作階段和工作區權限。',
+    '唯讀：請重新整理 PR 監視並檢查所屬工作階段和工作區權限。',
   'eventInbox.dismissUnavailable': '暫不支援永久忽略。',
   'eventInbox.navTitle': '事件收件匣',
   'eventInbox.navAttention': (v) =>
@@ -677,7 +820,7 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.agent.status.succeeded': '已執行',
   'eventInbox.agent.status.skipped_stale': '已略過（狀態已變更）',
   'eventInbox.agent.status.skipped_busy': '已略過（工作階段忙碌）',
-  'eventInbox.agent.status.skipped_watching': '已略過（監看執行中）',
+  'eventInbox.agent.status.skipped_watching': '已略過（監視執行中）',
   'eventInbox.agent.status.failed': '失敗',
   'eventInbox.agent.status.undone': '已復原',
   'eventInbox.agent.auditTitle': (v) => `已執行紀錄 (${v?.['count'] ?? 0})`,
@@ -793,11 +936,26 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     '即時語音工作階段需於主視窗語音介面開啟。',
   'eventInbox.side.removedWorktreeUnsupported':
     '此工作階段的 worktree 已從磁碟移除。',
+  'eventInbox.undoToast.ackedSingle': '已標記處理',
+  'eventInbox.undoToast.ackedBatch': (v) =>
+    `已標記處理 ${v?.['count'] ?? 0} 項`,
+  'eventInbox.undoToast.undoHint': '復原 (Z)',
+  'eventInbox.undoToast.dismiss': '關閉提示',
 };
 
 export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   ...inboxSettingsMessages.ru,
   ...schedulerMessages(3),
+  ...learningMessages(3),
+  ...homeMessages(3),
+  ...decisionMessages(3),
+  ...progressMessages(3),
+  ...wakeMessages(3),
+  ...askMessages(3),
+  ...briefingMessages(3),
+  ...preferenceMessages(3),
+  ...outcomeMessages(3),
+  ...numberMessages(3),
   'eventInbox.watchOverdue': 'Проверка PR просрочена',
   'eventInbox.watchReadOnly':
     'Только чтение: обновите наблюдение за PR, проверьте сеанс владельца и доступ к рабочей области.',
@@ -1004,11 +1162,26 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
     'Голосовые сессии в реальном времени открываются в основном окне.',
   'eventInbox.side.removedWorktreeUnsupported':
     'Рабочее дерево этой сессии удалено с диска.',
+  'eventInbox.undoToast.ackedSingle': 'Отмечено выполненным',
+  'eventInbox.undoToast.ackedBatch': (v) =>
+    `Отмечено выполненными: ${v?.['count'] ?? 0}`,
+  'eventInbox.undoToast.undoHint': 'Отменить (Z)',
+  'eventInbox.undoToast.dismiss': 'Закрыть уведомление',
 };
 
 export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   ...inboxSettingsMessages.ar,
   ...schedulerMessages(4),
+  ...learningMessages(4),
+  ...homeMessages(4),
+  ...decisionMessages(4),
+  ...progressMessages(4),
+  ...wakeMessages(4),
+  ...askMessages(4),
+  ...briefingMessages(4),
+  ...preferenceMessages(4),
+  ...outcomeMessages(4),
+  ...numberMessages(4),
   'eventInbox.watchOverdue': 'تأخر فحص المراقبة',
   'eventInbox.watchReadOnly':
     'للقراءة فقط: حدّث مراقبة طلبات السحب وتحقق من جلسة المالك وصلاحيات مساحة العمل.',
@@ -1220,4 +1393,9 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
     'تُفتح جلسات الصوت الفوري في نافذة الصوت الرئيسية.',
   'eventInbox.side.removedWorktreeUnsupported':
     'تمت إزالة شجرة العمل لهذه الجلسة من القرص.',
+  'eventInbox.undoToast.ackedSingle': 'تم تحديده كمُنجَز',
+  'eventInbox.undoToast.ackedBatch': (v) =>
+    `تم إنجاز ${v?.['count'] ?? 0} عناصر`,
+  'eventInbox.undoToast.undoHint': 'تراجع (Z)',
+  'eventInbox.undoToast.dismiss': 'إغلاق التنبيه',
 };

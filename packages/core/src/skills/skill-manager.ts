@@ -12,6 +12,7 @@ import { watch as watchFs } from 'chokidar';
 import {
   acquireSharedSkillWatcher,
   type SharedSkillWatcherLease,
+  type SkillWatcherAcquirer,
 } from './shared-skill-watcher.js';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
 import { parse as parseYaml } from '../utils/yaml-parser.js';
@@ -26,6 +27,7 @@ import {
   SkillError,
   SkillErrorCode,
   parseAllowedToolsField,
+  parseMcpServersField,
   parseModelField,
   parsePathsField,
   parseUserInvocableField,
@@ -35,10 +37,6 @@ import {
 import type { Config } from '../config/config.js';
 import { parsePriorityField, validateConfig } from './skill-load.js';
 import { validateSymlinkTarget } from './symlinkScope.js';
-import {
-  getTurnSkillActivation,
-  getTurnSkillSnapshot,
-} from './turn-skill-snapshot.js';
 import {
   SkillActivationRegistry,
   splitConditionalSkills,
@@ -52,6 +50,7 @@ import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
 import {
   BUNDLED_SKILLS_MANIFEST_FILENAME,
   bindSkillBodyErrorHandler,
+  cloneSkillConfig,
   ensureSkillBodyLoaded,
   materializeBundledSkillFromManifest,
   parseBundledSkillsManifest,
@@ -129,7 +128,10 @@ export class SkillManager {
   private readonly bundledSkillsDir: string;
   private activationRegistry: SkillActivationRegistry | null = null;
 
-  constructor(private readonly config: Config) {
+  constructor(
+    private readonly config: Config,
+    private readonly acquireWatcher: SkillWatcherAcquirer = acquireSharedSkillWatcher,
+  ) {
     // Anchor the bundled skills directory at the on-disk sibling of
     // `cli.js` (i.e. `dist/bundled/`, populated by `copy_bundle_assets.js`).
     // See `resolveBundleDir` for the rationale behind stripping a trailing
@@ -462,14 +464,6 @@ export class SkillManager {
     debugLogger.debug(
       `Loading skill for runtime: ${name}${level ? ` at level: ${level}` : ''}`,
     );
-    const snapshot = getTurnSkillSnapshot();
-    if (snapshot) {
-      const pinned = snapshot.skills.find((skill) => skill.name === name);
-      if (pinned) return !level || pinned.level === level ? pinned : null;
-      return !level || level === 'bundled'
-        ? this.loadSkill(name, 'bundled')
-        : null;
-    }
     const skill = await this.loadSkill(name, level);
     if (!skill) {
       debugLogger.debug(`Skill not found for runtime: ${name}`);
@@ -498,14 +492,18 @@ export class SkillManager {
   async refreshCache(options?: {
     throwOnError?: boolean;
     reuseDiscovery?: boolean;
+    preserveActivations?: boolean;
   }): Promise<void> {
     debugLogger.info('Refreshing skills cache...');
     const skillsCache = new Map<SkillLevel, SkillConfig[]>();
     this.parseErrors.clear();
     let discoveryHasErrors = false;
     let discoveryHasReadErrors = false;
-    const onDiscoveryError = (error?: unknown) => {
+    const onDiscoveryError = (error?: unknown, filePath?: string) => {
       discoveryHasErrors = true;
+      if (filePath && error instanceof SkillError) {
+        this.parseErrors.set(filePath, error);
+      }
       if (
         !(
           error instanceof SkillError &&
@@ -592,6 +590,9 @@ export class SkillManager {
     // `/skills` UI) instead of only landing in debug logs. Otherwise
     // an author who wrote `src/***/file.tsx` sees a permanent "gated
     // by path-based activation" error with no actionable diagnostic.
+    const previouslyActivated = options?.preserveActivations
+      ? this.activationRegistry?.getActivatedNames()
+      : undefined;
     this.activationRegistry = new SkillActivationRegistry(
       conditional,
       this.config.getProjectRoot(),
@@ -605,6 +606,7 @@ export class SkillManager {
           ),
         );
       },
+      previouslyActivated,
     );
 
     debugLogger.info(
@@ -628,16 +630,12 @@ export class SkillManager {
    * their `paths:` globs. The bundled `/autofix-pr` skill is eligible only
    * while this session holds a watch.
    */
-  isSkillActive(skill: SkillConfig, liveOnly?: boolean): boolean {
+  isSkillActive(skill: SkillConfig): boolean {
     if (isBundledAutofixPr(skill)) {
       return this.hasAutofixPrWatch();
     }
     if (!skill.paths || skill.paths.length === 0) return true;
-    const registry =
-      (!liveOnly &&
-        getTurnSkillActivation(this.config.getProjectRoot(), this)) ||
-      this.activationRegistry;
-    return registry?.isActivated(skill.name) ?? false;
+    return this.activationRegistry?.isActivated(skill.name) ?? false;
   }
 
   /**
@@ -705,11 +703,7 @@ export class SkillManager {
   async matchAndActivateByPaths(
     filePaths: readonly string[],
   ): Promise<string[]> {
-    const turnRegistry = getTurnSkillActivation(
-      this.config.getProjectRoot(),
-      this,
-    );
-    const registry = turnRegistry ?? this.activationRegistry;
+    const registry = this.activationRegistry;
     if (!registry || filePaths.length === 0) return [];
     const newlyAcrossPaths = new Set<string>();
     for (const filePath of filePaths) {
@@ -717,7 +711,7 @@ export class SkillManager {
         newlyAcrossPaths.add(name);
       }
     }
-    if (!turnRegistry && newlyAcrossPaths.size > 0) {
+    if (newlyAcrossPaths.size > 0) {
       await this.notifyChangeListeners();
     }
     return Array.from(newlyAcrossPaths);
@@ -755,6 +749,47 @@ export class SkillManager {
     }
     this.updateWatchersFromCache();
     debugLogger.info('Skill directory watchers started');
+  }
+
+  /**
+   * Arms directory watchers using the already-populated skills cache, then
+   * runs a single stat-reused reconciliation once watchers are ready so
+   * additions, edits, or deletions during the deferred window are not lost.
+   */
+  async armWatchersIfCached(): Promise<void> {
+    if (
+      this.watchStarted ||
+      !this.skillsCache ||
+      this.config.getBareMode() ||
+      this.config.isSafeMode() ||
+      this.config.getShellExecutionSandbox?.()
+    ) {
+      return;
+    }
+    this.watchStarted = true;
+    const generation = ++this.watchGeneration;
+    await this.ensureUserSkillsDir();
+    if (!this.watchStarted || this.watchGeneration !== generation) {
+      return;
+    }
+    this.updateWatchersFromCache();
+    const watcherReadies = [...this.watchers.values()]
+      .map((lease) => lease.ready)
+      .filter((p): p is Promise<void> => p !== undefined);
+    if (watcherReadies.length > 0) {
+      await Promise.all(watcherReadies);
+    }
+    if (!this.watchStarted || this.watchGeneration !== generation) {
+      return;
+    }
+    await this.refreshCache({
+      reuseDiscovery: true,
+      preserveActivations: true,
+    });
+    if (!this.watchStarted || this.watchGeneration !== generation) {
+      return;
+    }
+    this.updateWatchersFromCache();
   }
 
   /**
@@ -903,6 +938,12 @@ export class SkillManager {
           : undefined;
       const userInvocable = parseUserInvocableField(frontmatter);
 
+      // Optional `mcp` frontmatter: MCP server names this skill depends on
+      // (#17317). Same shape as skill-load.ts's parser — accept a string or
+      // a list; anything else is ignored so malformed entries never break
+      // skill loading. Both SKILL.md parsers must agree on the field.
+      const mcpServers = parseMcpServersField(frontmatter);
+
       // Optional `paths` frontmatter: glob patterns that gate when this skill
       // is offered to the model (conditional skill).
       const paths = parsePathsField(frontmatter);
@@ -919,6 +960,7 @@ export class SkillManager {
         name,
         description,
         allowedTools,
+        mcpServers,
         hooks,
         skillRoot,
         argumentHint,
@@ -1148,7 +1190,7 @@ export class SkillManager {
    */
   private async listSkillsAtLevel(
     level: SkillLevel,
-    onDiscoveryError?: (error?: unknown) => void,
+    onDiscoveryError?: (error?: unknown, filePath?: string) => void,
     reuseDiscovery = false,
   ): Promise<SkillConfig[]> {
     if (this.config.getBareMode()) {
@@ -1193,24 +1235,23 @@ export class SkillManager {
               `Extension "${extension.name}" skill "${skill.name}" has invalid priority (${typeof skill.priority}: ${String(skill.priority)}); treating as 0.`,
             );
           }
-          skills.push({
-            ...skill,
-            // The registry identity carries the owner, so two extensions
-            // shipping `pdf` contribute two names and a reader can tell where
-            // a skill came from. The manifest and the workspace
-            // extension-skill store keep using the authored spelling;
-            // `Config.isSkillEnabled` bridges the two.
-            name: qualifySkillName(extension.name, skill.name),
-            authoredName: skill.name,
-            extensionName: extension.name,
-            extensionDisplayName: extension.displayName,
-            // Normalize so downstream consumers reading `skill.priority`
-            // (e.g. the `/skills` display sort) observe the same value
-            // reflected by the warning above.
-            priority: hasInvalidPriority
-              ? 0
-              : (skill.priority as number | undefined),
-          });
+          const cloned = cloneSkillConfig(skill);
+          // The registry identity carries the owner, so two extensions
+          // shipping `pdf` contribute two names and a reader can tell where
+          // a skill came from. The manifest and the workspace
+          // extension-skill store keep using the authored spelling;
+          // `Config.isSkillEnabled` bridges the two.
+          cloned.name = qualifySkillName(extension.name, skill.name);
+          cloned.authoredName = skill.name;
+          cloned.extensionName = extension.name;
+          cloned.extensionDisplayName = extension.displayName;
+          // Normalize so downstream consumers reading `skill.priority`
+          // (e.g. the `/skills` display sort) observe the same value
+          // reflected by the warning above.
+          cloned.priority = hasInvalidPriority
+            ? 0
+            : (skill.priority as number | undefined);
+          skills.push(cloned);
         });
       }
       debugLogger.debug(
@@ -1227,16 +1268,26 @@ export class SkillManager {
       ) {
         return this.loadSkillsFromDir(dir, level, onDiscoveryError);
       }
-      const key = JSON.stringify([
-        this.config.getWorkingDir(),
-        projectRoot,
-        this.config.getSessionRuntimeBaseDir(),
-        this.config.getCustomSkillDirs(),
-        [...this.config.getDisabledSkillLevels()],
-        this.config.isSafeMode(),
-        level,
-        dir,
-      ]);
+      const key =
+        level === 'project'
+          ? JSON.stringify([
+              this.config.getWorkingDir(),
+              projectRoot,
+              this.config.getSessionRuntimeBaseDir(),
+              this.config.getCustomSkillDirs(),
+              [...this.config.getDisabledSkillLevels()],
+              this.config.isSafeMode(),
+              level,
+              dir,
+            ])
+          : JSON.stringify([
+              this.config.getSessionRuntimeBaseDir(),
+              ...(level === 'user' ? [this.config.getCustomSkillDirs()] : []),
+              [...this.config.getDisabledSkillLevels()],
+              this.config.isSafeMode(),
+              level,
+              dir,
+            ]);
       return discoverWorkspaceSkills(
         key,
         dir,
@@ -1300,7 +1351,7 @@ export class SkillManager {
   async loadSkillsFromDir(
     baseDir: string,
     level: SkillLevel,
-    onDiscoveryError?: (error?: unknown) => void,
+    onDiscoveryError?: (error?: unknown, filePath?: string) => void,
     observe?: (file: string) => Promise<void>,
   ): Promise<SkillConfig[]> {
     debugLogger.debug(`Loading skills from directory: ${baseDir}`);
@@ -1392,7 +1443,7 @@ export class SkillManager {
             return await this.parseSkillFileInternal(skillManifest, level);
           } catch (error) {
             if (!(isNodeError(error) && error.code === 'ENOENT')) {
-              onDiscoveryError?.(error);
+              onDiscoveryError?.(error, skillManifest);
             }
             if (error instanceof SkillError) {
               debugLogger.error(
@@ -1429,7 +1480,7 @@ export class SkillManager {
 
   private async tryLoadBundledSkillsFromManifest(
     baseDir: string,
-    onDiscoveryError?: (error?: unknown) => void,
+    onDiscoveryError?: (error?: unknown, filePath?: string) => void,
     observe?: (file: string) => Promise<void>,
   ): Promise<SkillConfig[] | null> {
     const manifestPath = path.join(baseDir, BUNDLED_SKILLS_MANIFEST_FILENAME);
@@ -1456,7 +1507,7 @@ export class SkillManager {
       );
       const skillError = new SkillError(err.message, err.code);
       this.parseErrors.set(absFilePath, skillError);
-      onDiscoveryError?.(skillError);
+      onDiscoveryError?.(skillError, absFilePath);
     }
 
     const onBodyError = (filePath: string, error: SkillError) => {
@@ -1507,7 +1558,7 @@ export class SkillManager {
       }
       if (probe.outcome === 'error') {
         this.parseErrors.set(skillManifest, probe.skillError);
-        onDiscoveryError?.(probe.skillError);
+        onDiscoveryError?.(probe.skillError, skillManifest);
         debugLogger.error(
           `Failed to access bundled skill at ${skillManifest}: ${probe.skillError.message}`,
         );
@@ -1619,7 +1670,7 @@ export class SkillManager {
         continue;
       }
 
-      const lease = acquireSharedSkillWatcher(
+      const lease = this.acquireWatcher(
         watchPath,
         () => {
           this.scheduleRefresh();
@@ -1651,7 +1702,9 @@ export class SkillManager {
         return;
       }
       const generation = this.watchGeneration;
-      void this.refreshCache().then(() => {
+      // Stat-validated reuse keeps unchanged provider/bundled dirs from being
+      // re-parsed across every live session watching the same root.
+      void this.refreshCache({ reuseDiscovery: true }).then(() => {
         if (this.watchStarted && this.watchGeneration === generation) {
           this.updateWatchersFromCache();
         }
@@ -1661,6 +1714,9 @@ export class SkillManager {
 
   private async ensureUserSkillsDir(): Promise<void> {
     const baseDir = path.join(Storage.getGlobalQwenDir(), SKILLS_CONFIG_DIR);
+    if (fsSync.existsSync(baseDir)) {
+      return;
+    }
     try {
       await fs.mkdir(baseDir, { recursive: true });
     } catch (error) {

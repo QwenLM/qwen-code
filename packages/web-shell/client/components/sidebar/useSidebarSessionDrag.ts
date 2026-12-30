@@ -11,10 +11,7 @@ import {
   useState,
   type DragEvent,
 } from 'react';
-import type {
-  DaemonSessionSummary,
-  DaemonWorkspaceCapability,
-} from '@qwen-code/sdk/daemon';
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { isSessionReferenceSource } from '../../hooks/useAtMentionSources';
 import {
   SESSION_DRAG_TYPE,
@@ -25,9 +22,7 @@ const SESSION_MOVE_TYPE = 'application/x-qwen-session-move';
 
 export function useSidebarSessionDrag(
   referencesEnabled: boolean,
-  getMoveTargets: (
-    session: DaemonSessionSummary,
-  ) => DaemonWorkspaceCapability[],
+  getMoveTargets: (session: DaemonSessionSummary) => readonly { cwd: string }[],
   submitMove: (session: DaemonSessionSummary, cwd: string) => Promise<void>,
 ) {
   const reference = useContext(SessionDragContext);

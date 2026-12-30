@@ -4,10 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetServeHost, setServeHost } from './host.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 
 describe('resolveWebShellDir', () => {
@@ -29,6 +36,9 @@ describe('resolveWebShellDir', () => {
       process.versions['bun'] = realBunVersion;
     }
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    resetServeHost();
     rmSync(tempRoot, { recursive: true, force: true });
   });
 
@@ -44,5 +54,33 @@ describe('resolveWebShellDir', () => {
     // Inside the compiled application `import.meta.url` lives in Bun's virtual
     // filesystem, so only the physical installation can answer.
     expect(resolveWebShellDir()).toBe(shellDir);
+  });
+
+  const built = path.resolve(import.meta.dirname, '../../web-shell/dist');
+  it.skipIf(!existsSync(path.join(built, 'index.html')))(
+    'uses the build of the repository on Node',
+    () => expect(resolveWebShellDir()).toBe(built),
+  );
+
+  it('asks a host that carries Web Shell to unpack it', () => {
+    vi.stubEnv('QWEN_HOME', tempRoot);
+    const unpackWebShell = vi.fn(() => '/unpacked');
+    setServeHost({ getVersion: async () => '1', unpackWebShell });
+    expect(resolveWebShellDir()).toBe('/unpacked');
+    expect(unpackWebShell).toHaveBeenCalledWith(path.join(tempRoot, 'cache'));
+  });
+
+  it('serves the API only and says why when unpacking fails', () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    setServeHost({
+      getVersion: async () => '1',
+      unpackWebShell: () => {
+        throw new Error('disk full');
+      },
+    });
+    expect(resolveWebShellDir()).toBeUndefined();
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('cannot unpack Web Shell: disk full'),
+    );
   });
 });

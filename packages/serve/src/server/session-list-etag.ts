@@ -1711,13 +1711,7 @@ export async function sendSessionListWithEtag(
   ctx.signal?.throwIfAborted();
   if (res.destroyed) return;
 
-  const payload = {
-    sessions: result.sessions,
-    ...(result.nextCursor != null ? { nextCursor: result.nextCursor } : {}),
-    ...(result.liveMergeFailed ? { liveMergeFailed: true } : {}),
-    ...(result.truncated ? { truncated: true } : {}),
-  };
-  const bodyJson = JSON.stringify(payload);
+  const bodyJson = sessionListBody(result);
   const etag = computeSessionListBodyEtag(bodyJson);
   if (organizationSnapshotReadFailed) {
     // The organization store read failed transiently; the body is degraded
@@ -1746,6 +1740,25 @@ export async function sendSessionListWithEtag(
   ctx.signal?.throwIfAborted();
   if (res.destroyed) return;
 
+  sendSessionListBody(res, ifNoneMatch, bodyJson, etag);
+}
+
+export function sessionListBody(result: ListWorkspaceSessionsResult) {
+  const payload = {
+    sessions: result.sessions,
+    ...(result.nextCursor != null ? { nextCursor: result.nextCursor } : {}),
+    ...(result.liveMergeFailed ? { liveMergeFailed: true } : {}),
+    ...(result.truncated ? { truncated: true } : {}),
+  };
+  return JSON.stringify(payload);
+}
+
+export function sendSessionListBody(
+  res: Response,
+  ifNoneMatch: string | undefined,
+  bodyJson: string,
+  etag = computeSessionListBodyEtag(bodyJson),
+) {
   res.setHeader('ETag', etag);
   res.setHeader('Cache-Control', 'private, no-cache');
   if (matchesIfNoneMatch(ifNoneMatch, etag)) {

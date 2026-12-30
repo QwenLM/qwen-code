@@ -211,10 +211,14 @@
 }
 
 .processedLabel:has(> .executionGroup[data-turn-stat='editedFiles']),
-.narrowPrimaryMain:has(> .iconStat[data-turn-execution]):not(
-    :has(> .narrowTokenMetric)
-  ) {
+.narrowPrimaryMain:has(> .iconStat[data-turn-execution]) {
   flex-wrap: nowrap;
+}
+
+.narrowPrimaryMain:has(> .iconStat[data-turn-execution]):has(
+    > .narrowTokenMetric
+  ) {
+  flex-wrap: wrap;
 }
 
 .executionGroup[data-turn-stat='editedFiles'] + .summaryMetrics {

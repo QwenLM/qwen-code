@@ -192,17 +192,21 @@ test('groups cross-parent sub-sessions by workspace, filters, opens in the side 
     settledRow.locator('[data-testid="pr-quick-signal"]'),
   ).toContainText('#9012');
 
-  const failedRow = panel.locator(
+  const interruptedTaskRow = panel.locator(
     '[data-web-shell-subsession-row="child-beta-fail"]',
   );
   await expect(
-    failedRow.locator('[data-web-shell-subsession-session-status="error"]'),
+    interruptedTaskRow.locator(
+      '[data-web-shell-subsession-session-status="error"]',
+    ),
   ).toContainText('Session: Error');
   await expect(
-    failedRow.locator('[data-web-shell-subsession-task-status="failed"]'),
-  ).toContainText('Task: Failed');
+    interruptedTaskRow.locator(
+      '[data-web-shell-subsession-task-status="interrupted"]',
+    ),
+  ).toContainText('Task: Interrupted');
   await expect(
-    failedRow.locator('[data-testid="pr-quick-signal"]'),
+    interruptedTaskRow.locator('[data-testid="pr-quick-signal"]'),
   ).toContainText('#9013');
 
   const lostRow = panel.locator(

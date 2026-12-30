@@ -347,9 +347,8 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
     }
 
     /**
-     * The send runs on its own thread so that one which never returns —
-     * a client close wedged behind a reader on a half-open Harness stream
-     * did — stays an unknown outcome instead of the claim's whole life.
+     * The send runs on its own thread so that a hung transport call stays an
+     * unknown outcome instead of pinning the claim for its whole life.
      * An abandoned send may still land; the record judges it like any
      * lost reply, and the send logs how it ended. The send runs on the
      * executor the waiting delivery holds a thread of, so that executor

@@ -103,6 +103,33 @@ export function createModelContent(value: PartListUnion): Content {
   return createContent('model', value);
 }
 
+/**
+ * Provider-level completion facts before compatibility normalization, for
+ * callers that must reject coerced normal completions or legacy tool calls.
+ * `explicitFinishReason` is provider-shaped: OpenAI Chat requires every raw
+ * choice to carry an explicit reason mapping to STOP; OpenAI Responses is true
+ * only for `response.completed`; Anthropic is true for any non-empty
+ * `stop_reason` (including `max_tokens`). Callers must still gate on the
+ * normalized finish reason.
+ */
+export interface ProviderCompletion {
+  explicitFinishReason: boolean;
+  toolCallOutput: boolean;
+  /**
+   * Raw tool-call output present in the provider response that is not
+   * represented by the converted first-choice functionCall parts (legacy
+   * function_call, extra raw choices, malformed entries, or a tool-call finish
+   * reason with no parsed calls).
+   */
+  hiddenToolCallOutput?: boolean;
+  /**
+   * A converted first-choice tool call carried non-empty arguments that failed
+   * JSON parsing and repair, so the ordinary session path fell back to `{}`.
+   * Restricted read-only turns reject this before executing the tool.
+   */
+  unparsedToolCallArguments?: boolean;
+}
+
 // Adapted from @google/genai 2.6.0's `GenerateContentResponse`
 // (Copyright 2025 Google LLC, Apache-2.0) so OpenAI/logging paths construct
 // normalized responses without eagerly importing @google/genai + google-auth-library.
@@ -115,6 +142,11 @@ export class GenerateContentResponse implements GenAiGenerateContentResponse {
   promptFeedback?: GenerateContentResponsePromptFeedback;
   responseId?: string;
   usageMetadata?: GenerateContentResponseUsageMetadata;
+  /**
+   * Provider-level completion facts before compatibility normalization, for
+   * callers that must reject coerced normal completions or legacy tool calls.
+   */
+  providerCompletion?: ProviderCompletion;
 
   get text(): string | undefined {
     const parts = this.candidates?.[0]?.content?.parts;

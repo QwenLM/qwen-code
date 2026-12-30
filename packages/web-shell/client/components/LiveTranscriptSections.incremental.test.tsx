@@ -398,6 +398,22 @@ describe('resolveDisplayMessages and buildDisplayMessages', () => {
       expect(actual).toEqual(expected);
     }
 
+    // Cache metadata preserves hiddenCount and lastHiddenIndex across recap split.
+    const splitAfterHidden = resolveDisplayMessages(
+      null,
+      base,
+      recap(0, 'ms-1'),
+    );
+    expect(splitAfterHidden.hiddenCount).toBe(2);
+    expect(splitAfterHidden.lastHiddenIndex).toBe(3);
+    const splitBeforeHidden = resolveDisplayMessages(
+      null,
+      base,
+      recap(0, 'ms-2'),
+    );
+    expect(splitBeforeHidden.hiddenCount).toBe(2);
+    expect(splitBeforeHidden.lastHiddenIndex).toBe(3);
+
     // replace-one before lastHiddenIndex falls back cleanly.
     let cache: DisplayMessagesCache = resolveDisplayMessages(null, base, null);
     const editedBeforeHidden = base.slice();
@@ -425,6 +441,8 @@ describe('resolveDisplayMessages and buildDisplayMessages', () => {
     expect(cache.displayMessages).toEqual(
       buildDisplayMessages(appendedHidden, null),
     );
+    expect(cache.hiddenCount).toBe(3);
+    expect(cache.lastHiddenIndex).toBe(5);
 
     // Follow-up streaming update after the newly appended hidden message stays exact.
     const streamedAfterSwitch = appendedHidden.slice();
@@ -441,6 +459,22 @@ describe('resolveDisplayMessages and buildDisplayMessages', () => {
     expect(cache.displayMessages).toEqual(
       buildDisplayMessages(streamedAfterSwitch, null),
     );
+
+    // Visible-only append-tail preserves cached lastHiddenIndex.
+    const appendedVisibleOnly = [
+      ...streamedAfterSwitch,
+      userMsg('u-3', 'visible tail'),
+    ];
+    cache = resolveDisplayMessages(cache, appendedVisibleOnly, null, {
+      kind: 'append-tail',
+      previous: streamedAfterSwitch,
+      appendedStartIndex: streamedAfterSwitch.length,
+    });
+    expect(cache.displayMessages).toEqual(
+      buildDisplayMessages(appendedVisibleOnly, null),
+    );
+    expect(cache.hiddenCount).toBe(3);
+    expect(cache.lastHiddenIndex).toBe(5);
 
     // append-tail when recapMessage is active falls back cleanly to recompute anchorIndex clamping.
     const smallBase = [userMsg('u-1')];

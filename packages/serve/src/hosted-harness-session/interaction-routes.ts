@@ -653,7 +653,7 @@ export function registerHostedInteractionRoutes(
       const authority = session.managed.authority;
       if (
         authority
-          .eventsInSequenceRange(1, authority.committedSequence)
+          .eventOutline(authority.committedSequence)
           .some(
             (event) =>
               event.kind === 'input.accepted' &&
@@ -686,7 +686,7 @@ export function registerHostedInteractionRoutes(
     const authority = session.managed.authority;
     const owed = () =>
       pendingSessionInputs(
-        authority.eventsInSequenceRange(1, authority.committedSequence),
+        authority.eventOutline(authority.committedSequence),
       ).filter((input) => input.source === SESSION_MESSAGE_INPUT_SOURCE);
     if (owed().length === 0) return;
     await session.monitorWake?.exclusive(async () => {
@@ -1248,12 +1248,27 @@ export function registerHostedInteractionRoutes(
             delivery: summary(await channels.cancel(deliveryId as string)),
           };
           break;
-        case 'resend_delivery':
+        case 'resend_delivery': {
+          const resendKey = body?.['resendKey'];
+          if (
+            resendKey !== undefined &&
+            (typeof resendKey !== 'string' ||
+              resendKey.length < 1 ||
+              resendKey.length > 512)
+          ) {
+            return error(res, 400, 'invalid_channel_operation');
+          }
           result = {
-            delivery: summary(await channels.resend(deliveryId as string)),
+            delivery: summary(
+              await channels.resend(
+                deliveryId as string,
+                resendKey as string | undefined,
+              ),
+            ),
             possibleDuplicate: true,
           };
           break;
+        }
         default:
           return error(res, 400, 'invalid_channel_operation');
       }

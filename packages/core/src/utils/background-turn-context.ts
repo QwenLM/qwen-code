@@ -16,7 +16,14 @@ export interface BackgroundNotificationTurn {
    * answers to it.
    * `teammate` is a local Agent Team report, also without a task entry.
    */
-  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'teammate';
+  kind:
+    | 'agent'
+    | 'monitor'
+    | 'shell'
+    | 'workflow'
+    | 'peer'
+    | 'video'
+    | 'teammate';
   toolUseId?: string;
   sourceTurnId?: string;
   label?: string;

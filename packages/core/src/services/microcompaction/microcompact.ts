@@ -164,7 +164,7 @@ function memoryBodyVersionKey(body: MemoryBodyVersion): string {
 }
 
 export function collectResidentMemoryBodies(
-  history: Content[],
+  history: readonly Content[],
 ): MemoryBodyVersion[] {
   const slicesByVersion = new Map<string, MemoryBodySlice[]>();
   const callIdentityById = buildToolCallIdentityById(history);
@@ -267,7 +267,9 @@ const UNPARSEABLE_CALL_IDENTITY: ToolCallIdentity = {
   args: {},
 };
 
-function buildToolCallIdentityById(history: Content[]): ToolCallIdentityById {
+function buildToolCallIdentityById(
+  history: readonly Content[],
+): ToolCallIdentityById {
   const map: ToolCallIdentityById = new Map();
   for (const content of history) {
     if (content.role !== 'model' || !content.parts) continue;
@@ -488,8 +490,10 @@ function isErrorResponse(part: Part): boolean {
  * Image/document parts use a fixed budget rather than base64 length
  * divided by 4: a 1 MB inline PNG occupies ~1,280 visual tokens on
  * Qwen-VL, not ~350K. Using base64 length would inflate `tokensSaved`
- * by orders of magnitude and is inconsistent with how the slimming
- * module's `estimatePartChars` treats the same content.
+ * by orders of magnitude. The flat figure is an approximation: the
+ * slimming module's `estimatePartChars` prices a parseable static image
+ * by resolution, so a cleared image can be reported as more or fewer
+ * tokens than the compression estimators charged for it.
  */
 const MEDIA_PART_TOKEN_ESTIMATE = 1600;
 
@@ -1554,7 +1558,7 @@ export function microcompactHistory(
         ) {
           // Non-compactable tool result: keep response.output, drop only
           // the nested media on functionResponse.parts.
-          tokensSaved += estimatePartTokens(part);
+          tokensSaved += estimateNestedMediaTokens(part);
           mediaCleared++;
           touched = true;
           return clearPart(part, 'nested-media');

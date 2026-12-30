@@ -1041,3 +1041,44 @@
   max-height: none;
   overflow: visible;
 }
+
+.teamOpenRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding-inline-start: 22px;
+}
+
+.teamOpenButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 6px);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.teamOpenButton:hover {
+  background: var(--accent);
+}
+
+.teamOpenButtonInline {
+  margin-inline-start: auto;
+  flex: none;
+}
+
+.teamOpenButton svg {
+  width: 13px;
+  height: 13px;
+}

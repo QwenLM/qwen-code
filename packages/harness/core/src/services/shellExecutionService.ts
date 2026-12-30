@@ -27,6 +27,8 @@ import {
   type ShellCommand,
 } from '../utils/ShellCommand.js';
 import { PROGRESS_TAIL_BYTES, TaskOutput } from '../utils/task/TaskOutput.js';
+import { SHELL_PROGRESS_THRESHOLD_MS } from '../utils/shellOutputPolicy.js';
+import { isPosixBackgroundShell } from '../tools/shell-exit-status.js';
 import { isBinary, truncateString } from '../utils/textUtils.js';
 import type { EnvironmentSanitizationConfig } from './environmentSanitization.js';
 import {
@@ -34,6 +36,7 @@ import {
   type BackgroundReason,
   type CompletionBehavior,
   type ExecutionHandle,
+  type FinishMonitor,
   type ExecutionOutputEvent,
   type ExecutionResult,
 } from './executionLifecycleService.js';
@@ -106,7 +109,9 @@ export interface ShellExecutionConfig {
   /** Monitor uses pipe mode so stdout can be decoded as events. */
   stdoutToFile?: boolean;
   persistOutputToFile?: boolean;
+  finishMonitor?: FinishMonitor;
   onStdout?: (chunk: string) => void;
+  onStderr?: (chunk: string) => void;
   /**
    * Session-owned shell inputs, normally the Config that produced this bag via
    * `Config.getShellExecutionConfig()`. Forwarded verbatim to Shell.exec so the
@@ -164,6 +169,11 @@ export class ShellExecutionService {
     return `[Background command completed ${status}]`;
   }
 
+  static getMonitorStderrPath(pid: number): string | undefined {
+    const output = this.activeCommands.get(pid)?.command.taskOutput;
+    return output?.hasStderr ? output.path : undefined;
+  }
+
   /** Returns the output file path for a background process by PID. */
   static getOutputFilePath(pid: number): string | undefined {
     const cmd = this.activeCommands.get(pid)?.command;
@@ -178,6 +188,11 @@ export class ShellExecutionService {
       }
     }
     return undefined;
+  }
+
+  /** Flushes any buffered output for an active shell process to its disk file. */
+  static async flushOutput(pid: number): Promise<void> {
+    await this.activeCommands.get(pid)?.command.taskOutput?.flush();
   }
 
   /** Returns the stable telemetry UUID for an active shell execution. */
@@ -228,6 +243,8 @@ export class ShellExecutionService {
       });
 
       // Output state — progress snapshots replace rather than accumulate
+      let foregroundPollTimer: ReturnType<typeof setTimeout> | undefined;
+      let registerOnProgress = false;
       let latestOutput = '';
       let completedOutput = '';
       let completedProcessTiming: ExecResult['processTiming'];
@@ -250,6 +267,7 @@ export class ShellExecutionService {
 
       const execOptions: ExecOptions = {
         cwd,
+        sessionId: shellExecutionConfig.sessionId,
         sessionContext: shellExecutionConfig.sessionContext,
         preventCwdChanges: shellExecutionConfig.preventCwdChanges ?? false,
         transformSpawn,
@@ -259,8 +277,13 @@ export class ShellExecutionService {
         persistOutputToFile: shellExecutionConfig.persistOutputToFile ?? false,
         taskId: shellExecutionConfig.taskId,
         onStdout: shellExecutionConfig.onStdout,
+        onStderr: shellExecutionConfig.onStderr,
         timeout: shellExecutionConfig.absoluteTimeout,
         shouldAutoBackground: shellExecutionConfig.autoBackgroundOnTimeout,
+        observeBashDescendantExit:
+          shellExecutionConfig.taskKind === 'bash' &&
+          !shellExecutionConfig.foregroundOnly &&
+          shellExecutionConfig.completionBehavior !== 'silent',
         onProgress: (
           _lastLines: string,
           allLines: string,
@@ -269,6 +292,10 @@ export class ShellExecutionService {
           _isIncomplete: boolean,
           exactTotalLines?: number,
         ) => {
+          if (registerOnProgress && executionId !== undefined) {
+            registerOnProgress = false;
+            ExecutionLifecycleService.registerForegroundBash(executionId);
+          }
           // Skip no-op updates when neither content nor file size changed.
           // Content alone is insufficient: for repetitive output (e.g.
           // `while true; do echo "test"; done`), the tail-100-lines window
@@ -320,6 +347,7 @@ export class ShellExecutionService {
       const settleShellExecution = (
         resultPayload: ShellExecutionResult,
       ): void => {
+        clearTimeout(foregroundPollTimer);
         if (!executionId) {
           return;
         }
@@ -440,6 +468,26 @@ export class ShellExecutionService {
             }
           }
 
+          if (
+            execResult.backgroundTaskId &&
+            isPosixBackgroundShell(
+              shellExecutionConfig.taskKind,
+              shellExecutionConfig.shellType,
+            ) &&
+            !execResult.preSpawnError &&
+            (!execResult.terminationError ||
+              execResult.interrupted ||
+              Boolean(execResult.signal) ||
+              execResult.timedOut === true)
+          ) {
+            await shellCommand.taskOutput?.appendExitMarker(
+              execResult.interrupted ||
+                execResult.signal ||
+                execResult.timedOut === true
+                ? 'killed'
+                : execResult.code,
+            );
+          }
           const outputIsBinary = isBinary(Buffer.from(finalOutput));
           // Binary detection is diagnostic only: mixed output can contain useful text.
           const output = finalOutput.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd();
@@ -456,6 +504,10 @@ export class ShellExecutionService {
             rawOutput: Buffer.from(''),
             output,
             ...(preserveStreams ? { stdout, stderr } : {}),
+            ...(shellExecutionConfig.taskKind === 'monitor' &&
+              shellCommand.taskOutput !== undefined && {
+                hasStdout: shellCommand.taskOutput.hasStdout,
+              }),
             exitCode: execResult.code,
             signal: exitSignal,
             error: execResult.preSpawnError
@@ -575,7 +627,24 @@ export class ShellExecutionService {
       // Without this, file-mode stdout is never read back into JS during execution.
       if (shellCommand.taskOutput) {
         shellCommand.taskOutput.setExactLineCounting(exactLineCounting);
-        TaskOutput.startPolling(shellCommand.taskOutput.taskId);
+        const outputId = shellCommand.taskOutput.taskId;
+        if (
+          isPosixBackgroundShell(
+            shellExecutionConfig.taskKind,
+            shellExecutionConfig.shellType,
+          ) &&
+          !shellExecutionConfig.startInBackground &&
+          !shellExecutionConfig.foregroundOnly
+        ) {
+          // Register long foreground commands on their first progress poll.
+          foregroundPollTimer = setTimeout(() => {
+            registerOnProgress = true;
+            TaskOutput.startPolling(outputId);
+          }, SHELL_PROGRESS_THRESHOLD_MS);
+          foregroundPollTimer.unref();
+        } else {
+          TaskOutput.startPolling(outputId);
+        }
       }
 
       if (processId) {
@@ -588,7 +657,22 @@ export class ShellExecutionService {
             shellExecutionConfig.backgroundTimeout,
             (timeoutMs) => ExecutionLifecycleService.notifyBackgroundTimeoutStopFailed(pid, timeoutMs),
           );
-          if (backgrounded) shellCommand.taskOutput?.setExactLineCounting(false);
+          if (backgrounded) {
+            shellCommand.taskOutput?.setExactLineCounting(false);
+            const backgroundTimeout = shellExecutionConfig.backgroundTimeout;
+            if (
+              isPosixBackgroundShell(
+                shellExecutionConfig.taskKind ?? 'bash',
+                shellExecutionConfig.shellType,
+              ) &&
+              backgroundTimeout !== undefined &&
+              backgroundTimeout > 0
+            ) {
+              ExecutionLifecycleService.setTaskMetadata(pid, {
+                deadlineAt: Date.now() + backgroundTimeout,
+              });
+            }
+          }
           return backgrounded;
         };
         // Register with ExecutionLifecycleService
@@ -599,10 +683,12 @@ export class ShellExecutionService {
             taskId: shellExecutionConfig.taskId,
             sessionId: shellExecutionConfig.sessionId,
             ownerAgentId: shellExecutionConfig.ownerAgentId,
+            finishMonitor: shellExecutionConfig.finishMonitor,
             taskKind: shellExecutionConfig.taskKind ?? 'bash',
             toolUseId: shellExecutionConfig.toolUseId,
             customContext: shellExecutionConfig.customContext,
             backgroundControlType:
+              shellExecutionConfig.shellType === 'powershell' &&
               shellExecutionConfig.taskKind === 'bash' &&
               !shellExecutionConfig.foregroundOnly
                 ? 'local_bash'
@@ -653,6 +739,7 @@ export class ShellExecutionService {
               ),
             completionBehavior:
               shellExecutionConfig.completionBehavior ?? 'notify',
+            descendantsExited: shellCommand.descendantsExited,
           },
         );
 
@@ -854,7 +941,7 @@ export class ShellExecutionService {
         taskId: backgroundInfo.taskId,
         outputPath: backgroundInfo.outputPath ?? outputPath,
         description:
-          backgroundInfo.command ?? backgroundInfo.label ?? resolvedCommand,
+          backgroundInfo.label ?? backgroundInfo.command ?? resolvedCommand,
         toolUseId: backgroundInfo.toolUseId,
         targetAgentId: backgroundInfo.ownerAgentId,
         sessionId: backgroundInfo.sessionId,

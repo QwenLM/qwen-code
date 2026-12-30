@@ -10,6 +10,7 @@ import http from 'node:http';
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
+import { SessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import type { DaemonLinkGrant } from '../daemon-link-grants.js';
 import {
   SubSessionLaunchRefusal,
@@ -156,6 +157,8 @@ describe('POST /daemon-link/sub-sessions/resolve', () => {
     expect(res.body).toEqual({
       protocolVersion: 1,
       supportsSessionFollowUp: true,
+      supportsCallerReasoningEffort: true,
+      supportsRequestedReasoningEffort: true,
       workspaceId: 'id-b',
       workspaceCwd: '/srv/b',
       workspaceGeneration: 'gen-id-b',
@@ -295,6 +298,12 @@ describe('POST /daemon-link/sub-sessions', () => {
     ['a caller id with a separator', { callerSessionId: 'a:b' }],
     ['an unknown approval mode', { approvalMode: 'anything' }],
     ['an unknown completion', { completion: 'later' }],
+    ['an invalid caller effort', { callerReasoningEffort: 'bogus' }],
+    ['an invalid requested effort', { reasoningEffort: 'bogus' }],
+    [
+      'a follow-up with a reasoning effort',
+      { sessionId: randomUUID(), reasoningEffort: 'low' },
+    ],
   ])('refuses %s before launching', async (_, overrides) => {
     const { launch, launchForRemoteCaller } = setup();
     const res = await launch(launchBody(overrides));
@@ -327,8 +336,10 @@ describe('POST /daemon-link/sub-sessions', () => {
   it('forwards the destination separately from the grant-scoped parent', async () => {
     const sessionId = randomUUID();
     const taskId = `${sessionId}:${randomUUID()}`;
+    let remoteCaller: LinkCaller | undefined;
     const { launch, launchForRemoteCaller } = setup({
       launch: async (_info, caller) => {
+        remoteCaller = caller;
         caller.report!.started({
           id: taskId,
           sessionId,
@@ -340,7 +351,9 @@ describe('POST /daemon-link/sub-sessions', () => {
         return { sessionId, result: 'done' };
       },
     });
-    const res = await launch(launchBody({ sessionId }));
+    const res = await launch(
+      launchBody({ sessionId, callerReasoningEffort: 'high' }),
+    );
     expect(launchForRemoteCaller).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId,
@@ -348,15 +361,52 @@ describe('POST /daemon-link/sub-sessions', () => {
       }),
       expect.anything(),
     );
+    await expect(remoteCaller?.resolveParentReasoningEffort?.()).resolves.toBe(
+      'high',
+    );
     expect(events(res.text)[0]).toEqual({
       event: 'accepted',
       data: expect.objectContaining({ sessionId, taskId }),
     });
   });
 
+  it('forwards an explicit reasoningEffort onto the target launch', async () => {
+    const { launch, launchForRemoteCaller } = setup({
+      launch: async (_info, caller) => {
+        caller.report!.started({
+          id: 'child-1',
+          sessionId: 'child-1',
+          workspaceCwd: '/srv/a',
+          label: 'Run',
+          byPerson: false,
+        });
+        caller.report!.settled('completed');
+        return { sessionId: 'child-1' };
+      },
+    });
+    const res = await launch(
+      launchBody({ model: 'model-x', reasoningEffort: 'low' }),
+    );
+    expect(res.status).toBe(200);
+    expect(launchForRemoteCaller).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: 'model-x',
+        reasoningEffort: 'low',
+      }),
+      expect.anything(),
+    );
+    expect((await launch(launchBody({ reasoningEffort: 'high' }))).status).toBe(
+      200,
+    );
+    const effortOnly = launchForRemoteCaller.mock.lastCall?.[0];
+    expect(effortOnly).toHaveProperty('reasoningEffort', 'high');
+    expect(effortOnly).not.toHaveProperty('model');
+  });
+
   it('streams a first-turn launch and settles only after its result', async () => {
     const { launch, launchForRemoteCaller } = setup({
       launch: async (_info, caller) => {
+        caller.report!.dispatched!();
         caller.report!.started({
           id: 'child-1',
           sessionId: 'child-1',
@@ -382,6 +432,7 @@ describe('POST /daemon-link/sub-sessions', () => {
           workspaceGeneration: 'gen-id-a',
         },
       },
+      { event: 'dispatched', data: {} },
       { event: 'waiting', data: { waitingForInput: true } },
       { event: 'first_turn', data: { result: 'done', stopReason: 'end_turn' } },
       { event: 'settled', data: { status: 'completed' } },
@@ -448,6 +499,20 @@ describe('POST /daemon-link/sub-sessions', () => {
       const res = await launch(launchBody());
       expect(res.status).toBe(status);
       expect(res.body).toEqual({ code, error: 'refused' });
+    },
+  );
+
+  it.each(['invalid_startup_config', 'startup_config_rejected'] as const)(
+    'returns a definitive refusal for %s before acceptance',
+    async (code) => {
+      const { launch } = setup({
+        launch: async () => {
+          throw new SessionStartupConfigError(code, 'effort unavailable');
+        },
+      });
+      const res = await launch(launchBody({ reasoningEffort: 'high' }));
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ code, error: 'effort unavailable' });
     },
   );
 

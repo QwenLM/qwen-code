@@ -16,11 +16,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /** The private Hosted continuation formats and their reference closure. */
 public final class ManagedHostedRecoveryRecords {
     public static final Set<String> KINDS = Set.of("hosted-approval-continuation",
             "hosted-model-request", "hosted-turn-cleanup");
+    private static final Pattern DURABLE_NATIVE_OWNER =
+            Pattern.compile("(?:mcp|extensions-components)-[a-f0-9]{64}");
+    private static final Pattern ACTIVATION_HOOK_OWNER =
+            Pattern.compile("hooks-activation-[a-f0-9]{64}");
 
     public interface HistoricalResources extends Function<String, StoredResource> {
         public void checkpointHistory(JsonNode ref);
@@ -362,6 +367,7 @@ public final class ManagedHostedRecoveryRecords {
             JsonNode runtime = body.get("runtime");
             boolean memoryOnly = runtime != null && runtime.isNull();
             boolean durableOwner = false;
+            boolean activationHookPlanExit = false;
             String owner = null;
             if (memoryOnly) {
                 require(!body.has("commandStep") && !body.has("publicChildModel") && !hooksPlan,
@@ -381,10 +387,14 @@ public final class ManagedHostedRecoveryRecords {
                 if (body.has("commandStep")) {
                     require(!hooksPlan, "Command continuation cannot carry native Hook results.");
                 } else {
+                    boolean singlePlanExit = calls.size() == 1
+                            && "exit_plan_mode".equals(calls.get(0).path("call").path("name").asText());
                     boolean turnOwner = !hooksPlan && runtimeSessionId(body.get("promptId").asText()).equals(owner);
                     // The Harness verifies the exact reattached owner before replay.
-                    durableOwner = !turnOwner && !providerPinned && owner.matches("(?:mcp|extensions-components)-[a-f0-9]{64}");
-                    require(turnOwner || durableOwner, "Native Runtime owner conflicts.");
+                    durableOwner = !turnOwner && !providerPinned && DURABLE_NATIVE_OWNER.matcher(owner).matches();
+                    activationHookPlanExit = !turnOwner && !durableOwner && !providerPinned && singlePlanExit
+                            && ACTIVATION_HOOK_OWNER.matcher(owner).matches();
+                    require(turnOwner || durableOwner || activationHookPlanExit, "Native Runtime owner conflicts.");
                 }
                 ManagedExtensionRecords.id(runtime.get("bindingId"), "bindingId");
                 generation(runtime.get("generation"));
@@ -408,7 +418,7 @@ public final class ManagedHostedRecoveryRecords {
                     callFields.add("hookResults");
                     validateHookResults(call.get("hookResults"));
                 }
-                if (durableOwner) {
+                if (durableOwner || activationHookPlanExit) {
                     JsonNode reference = call.path("prepareReference");
                     String callId = ManagedExtensionRecords.id(call.get("runtimeCallId"), "runtimeCallId");
                     require(owner.equals(reference.path("sessionId").asText())

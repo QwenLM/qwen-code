@@ -64,6 +64,17 @@ export const MANAGED_EXTENSION_RETIRE_ROUTE = Object.freeze({
   path: '/internal/managed-runtime/v3/extensions/retire',
 });
 
+/** Broker-only: gives up a call that a previous process of this worker ran. */
+export const MANAGED_RUNTIME_FENCE_ROUTE = Object.freeze({
+  key: 'fence',
+  method: 'POST',
+  path: '/internal/managed-runtime/v2/fence',
+  protocolVersion: 2,
+  requestBodyLimitBytes: 16 * 1024,
+  responseBodyLimitBytes: 16 * 1024,
+  cacheControl: 'no-store',
+} as const);
+
 export const MANAGED_EXTENSION_UPLOAD_ROUTE = Object.freeze({
   key: 'extension-package-upload',
   method: 'PUT',

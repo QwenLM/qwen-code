@@ -90,6 +90,7 @@ import type {
   Envelope,
   ChannelAgentBridge,
   ChannelOutputSegmentContext,
+  ChannelResponseOutcome,
   ChannelOutputSegmentEndReason,
   ChannelPermissionRequestContext,
   ChannelTaskLifecycleEvent,
@@ -3195,13 +3196,14 @@ export class DingtalkChannel extends ChannelBase {
     text: string,
     sessionId: string,
     segment?: ChannelOutputSegmentContext,
+    outcome?: ChannelResponseOutcome,
   ): Promise<void> {
     const streamed = segment
       ? this.fileProjectors.get(segment.runId)?.projector
       : undefined;
     if (segment) this.fileProjectors.delete(segment.runId);
     const outgoingText = await this.prepareReplyOutput(chatId, text, streamed);
-    if (segment && this.interactionPresenter) {
+    if (segment && this.interactionPresenter && outcome?.type !== 'failed') {
       if (
         await this.interactionPresenter.closeOutput(
           segment.segmentId,

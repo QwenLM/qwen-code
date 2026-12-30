@@ -42,7 +42,10 @@ import {
   isHostedWakeContinuationId,
   readHostedWakeContinuation,
 } from '../hosted-wake-continuation.js';
-import { pendingSessionInputs } from '../hosted-wake-intake.js';
+import {
+  pendingInputContentRef,
+  pendingSessionInputs,
+} from '../hosted-wake-intake.js';
 import {
   type HostedWorkspaceBrokerOptions,
   HostedWorkspaceBrokerRejection,
@@ -249,7 +252,7 @@ export function installHostedWakeScheduler({
       try {
         const authority = session.managed.authority;
         const channelInput = pendingSessionInputs(
-          authority.eventsInSequenceRange(1, authority.committedSequence),
+          authority.eventOutline(authority.committedSequence),
         ).find(
           (input) =>
             input.turnId === turnId && input.source === CHANNEL_INPUT_SOURCE,
@@ -317,7 +320,7 @@ export function installHostedWakeScheduler({
           return { turnId: first.turnId, text, source: first.source };
         }
         const ref = assertManagedSessionDurableRef(
-          first.contentRef,
+          pendingInputContentRef(session.managed.authority, first),
           'notification wake input',
         );
         if (ref.kind !== 'managed-input')
@@ -505,36 +508,6 @@ export function installHostedWakeScheduler({
           session,
           writeStderrLineSafe,
         );
-        // H5c: the channel turn settled; its reply plans from the
-        // committed result now, and again on the next open if this
-        // commit is lost — never twice, never from memory. A
-        // planning failure only loses the prompt path: while the
-        // owner is still resident the retry keeps re-planning with
-        // backing-off delays, and a later detach falls back to the
-        // open-path reconcile instead of a silent missing reply
-        // (R8 P2).
-        const replyPlanRetries = (session.replyPlanRetries ??= new Map<
-          string,
-          NodeJS.Timeout
-        >());
-        const scheduleReplyPlanRetry = (turnId: string, delayMs: number) => {
-          if (replyPlanRetries.has(turnId)) return;
-          const timer = setTimeout(() => {
-            replyPlanRetries.delete(turnId);
-            void session.channels?.planReply(turnId).catch((cause) => {
-              writeStderrLineSafe(
-                `qwen serve: Hosted channel reply of turn ${turnId} could not be planned: ${String(cause)}`,
-              );
-              // A sealed Session is nobody else's planner: the
-              // open-path reconcile owns the reply from the next
-              // detach, not this timer.
-              if (!session.managed.authority.writesStopped)
-                scheduleReplyPlanRetry(turnId, Math.min(delayMs * 2, 60_000));
-            });
-          }, delayMs);
-          timer.unref();
-          replyPlanRetries.set(turnId, timer);
-        };
         return async (turn) => {
           let outcome:
             | 'settled'
@@ -575,25 +548,6 @@ export function installHostedWakeScheduler({
             // own committed result (completed or errored), never from
             // a re-run of it.
             await settleAutomation(turn.turnId);
-          }
-          if (
-            outcome === 'settled' &&
-            turn.source === CHANNEL_INPUT_SOURCE &&
-            session.channels
-          ) {
-            try {
-              await session.channels.planReply(turn.turnId);
-              const pending = replyPlanRetries.get(turn.turnId);
-              if (pending !== undefined) {
-                clearTimeout(pending);
-                replyPlanRetries.delete(turn.turnId);
-              }
-            } catch (cause) {
-              writeStderrLineSafe(
-                `qwen serve: Hosted channel reply of turn ${turn.turnId} could not be planned: ${String(cause)}`,
-              );
-              scheduleReplyPlanRetry(turn.turnId, 1_000);
-            }
           }
           return outcome;
         };

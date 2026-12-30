@@ -558,35 +558,6 @@ export function sessionTelemetrySidecarPathForTranscript(
   return sessionTelemetrySidecarPath(path.dirname(transcriptPath), sessionId);
 }
 
-export function probeSessionTelemetrySidecar(transcriptPath: string): {
-  exists: boolean;
-  mtimeMs: number | undefined;
-} {
-  const sidecarPath = sessionTelemetrySidecarPathForTranscript(transcriptPath);
-  try {
-    const stats = fs.lstatSync(sidecarPath, { throwIfNoEntry: false });
-    if (stats === undefined) {
-      return { exists: false, mtimeMs: undefined };
-    }
-    if (stats.isFile()) {
-      return { exists: true, mtimeMs: stats.mtimeMs };
-    }
-    return { exists: fs.existsSync(sidecarPath), mtimeMs: undefined };
-  } catch {
-    return { exists: false, mtimeMs: undefined };
-  }
-}
-
-export function hasSessionTelemetrySidecar(transcriptPath: string): boolean {
-  try {
-    return fs.existsSync(
-      sessionTelemetrySidecarPathForTranscript(transcriptPath),
-    );
-  } catch {
-    return false;
-  }
-}
-
 function isTelemetryRecord(record: ChatRecord): boolean {
   return record.type === 'system' && record.subtype === 'ui_telemetry';
 }

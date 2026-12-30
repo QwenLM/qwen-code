@@ -35,6 +35,7 @@ import { observeAcpToolResultProjection } from '../../nonInteractive/tool-result
 import { HistoryReplayer } from './history-replayer.js';
 import type { PendingReplayToolCall } from './history-replayer.js';
 import type { CumulativeUsage, SessionEmitterContext } from './types.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 interface ReplayLogger {
   warn(message: string, ...args: unknown[]): void;
@@ -130,6 +131,11 @@ function parseTranscriptReplayState(
   cumulativeUsage: CumulativeUsage;
   goalState?: GoalSnapshotV2;
   goalCause?: GoalStateCause;
+  hasConversationContent?: boolean;
+  lastModelId?: string;
+  lastReasoningEffort?: string;
+  hasRecordedSessionModel?: boolean;
+  rewindRebindActive?: boolean;
 } {
   if (!isObjectRecord(replay)) {
     return {
@@ -196,6 +202,23 @@ function parseTranscriptReplayState(
     cumulativeUsage,
     ...(goalState ? { goalState } : {}),
     ...(goalCause ? { goalCause } : {}),
+    ...(replay['hasConversationContent'] === true
+      ? { hasConversationContent: true }
+      : {}),
+    ...(typeof replay['lastModelId'] === 'string' &&
+    replay['lastModelId'].trim()
+      ? { lastModelId: replay['lastModelId'] }
+      : {}),
+    ...(typeof replay['lastReasoningEffort'] === 'string' &&
+    replay['lastReasoningEffort'].trim()
+      ? { lastReasoningEffort: replay['lastReasoningEffort'] }
+      : {}),
+    ...(replay['hasRecordedSessionModel'] === true
+      ? { hasRecordedSessionModel: true }
+      : {}),
+    ...(replay['rewindRebindActive'] === true
+      ? { rewindRebindActive: true }
+      : {}),
   };
 }
 
@@ -305,7 +328,7 @@ function replayContext(
         const meta = isObjectRecord(record['_meta']) ? record['_meta'] : {};
         return {
           ...record,
-          _meta: { ...meta, 'qwen.session.recordId': activeRecordId },
+          _meta: { ...meta, [META_KEYS.recordId]: activeRecordId },
         } as unknown as SessionUpdate;
       })();
       let deliveredUpdate = liftSessionUpdateTimestamp(updateWithRecordId);
@@ -494,8 +517,9 @@ function readTranscriptSourceRecordIds(
       ? (value['_meta'] as Record<string, unknown>)
       : undefined;
   const transcript =
-    meta?.['qwenTranscript'] && typeof meta['qwenTranscript'] === 'object'
-      ? (meta['qwenTranscript'] as Record<string, unknown>)
+    meta?.[META_KEYS.transcript] &&
+    typeof meta[META_KEYS.transcript] === 'object'
+      ? (meta[META_KEYS.transcript] as Record<string, unknown>)
       : undefined;
   const sourceRecordIds = transcript?.['sourceRecordIds'];
   if (!Array.isArray(sourceRecordIds)) return undefined;
@@ -535,12 +559,13 @@ function stampBranchPoints(
         ? (value['_meta'] as Record<string, unknown>)
         : undefined;
     const transcript =
-      meta?.['qwenTranscript'] && typeof meta['qwenTranscript'] === 'object'
-        ? (meta['qwenTranscript'] as Record<string, unknown>)
+      meta?.[META_KEYS.transcript] &&
+      typeof meta[META_KEYS.transcript] === 'object'
+        ? (meta[META_KEYS.transcript] as Record<string, unknown>)
         : undefined;
     value['_meta'] = {
       ...meta,
-      qwenTranscript: {
+      [META_KEYS.transcript]: {
         ...transcript,
         branchRecordId: branchPoints[recordId],
       },
@@ -582,6 +607,15 @@ export async function replayTranscriptRecordPage({
       includeTiming: true,
       ...(state.goalState ? { goalState: state.goalState } : {}),
       ...(state.goalCause ? { goalCause: state.goalCause } : {}),
+      ...(state.hasConversationContent ? { hasConversationContent: true } : {}),
+      ...(state.lastModelId ? { lastModelId: state.lastModelId } : {}),
+      ...(state.lastReasoningEffort
+        ? { lastReasoningEffort: state.lastReasoningEffort }
+        : {}),
+      ...(state.hasRecordedSessionModel
+        ? { hasRecordedSessionModel: true }
+        : {}),
+      ...(state.rewindRebindActive ? { rewindRebindActive: true } : {}),
     });
     replayState = replayPageState.replay;
   } catch (error) {

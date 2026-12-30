@@ -17,15 +17,18 @@ import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { resetServeHost, setServeHost } from '../host.js';
 import { createInboxConversation } from './conversation.js';
 import {
   complete,
+  completeInboxDecision,
   completeSupervisor,
   type CompletionError,
   inboxRoutes,
 } from './conversation-model.js';
 
 afterEach(() => {
+  resetServeHost();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -341,6 +344,8 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
   });
   vi.stubGlobal('fetch', fetchMock);
 
+  setServeHost({ getVersion: async () => '1.2.3-host' });
+
   const nativeRoute = routes.find((r) => r.model === 'claude-native')!;
   const proxyRoute = routes.find((r) => r.model === 'claude-proxy')!;
   await expect(
@@ -370,7 +375,7 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
   expect(nativeHeaders['anthropic-version']).toBe('2023-06-01');
   expect(nativeHeaders['Authorization']).toBeUndefined();
   expect(nativeHeaders['x-app']).toBeUndefined();
-  expect(nativeHeaders['User-Agent']).toMatch(/^QwenCode\//);
+  expect(nativeHeaders['User-Agent']).toMatch(/^QwenCode\/1\.2\.3-host /);
   expect(nativeHeaders['User-Agent']).not.toContain('claude-cli');
 
   const proxyHeaders = calls[1].init.headers as Record<string, string>;
@@ -378,8 +383,8 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
   expect(proxyHeaders['anthropic-version']).toBe('2023-06-01');
   expect(proxyHeaders['x-app']).toBe('cli');
   expect(proxyHeaders['x-api-key']).toBeUndefined();
-  expect(proxyHeaders['User-Agent']).toMatch(
-    /^claude-cli\/.* \(external, cli\)$/,
+  expect(proxyHeaders['User-Agent']).toBe(
+    'claude-cli/1.2.3-host (external, cli)',
   );
 
   const subdomainRoute = routes.find((r) => r.model === 'claude-subdomain')!;
@@ -571,6 +576,47 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
   }
 });
 
+it.each([
+  ['https://api.anthropic.com', { 'x-api-key': 'secret' }, 'Authorization'],
+  ['https://api.anthropic.com.', { 'x-api-key': 'secret' }, 'Authorization'],
+  ['https://anthropic.com', { 'x-api-key': 'secret' }, 'Authorization'],
+  [
+    'https://proxy.example/anthropic',
+    { Authorization: 'Bearer secret', 'x-app': 'cli' },
+    'x-api-key',
+  ],
+])(
+  'authenticates every completion the same way at %s',
+  async (baseUrl, expected, absent) => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({
+        role: 'assistant',
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'ok' }],
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const [route] = inboxRoutes({
+      modelProviders: {
+        anthropic: [{ id: 'm', name: 'M', envKey: 'KEY', baseUrl }],
+      },
+      env: { KEY: 'secret' },
+    });
+    const messages = [{ role: 'user', content: 'hello' }];
+    const { signal } = new AbortController();
+    await complete(route, messages, signal);
+    await completeInboxDecision(route, 'hello', signal);
+    await completeSupervisor(route, messages, signal);
+    const headers = fetchMock.mock.calls.map(([, init]) => init.headers);
+    expect(headers).toHaveLength(3);
+    for (const sent of headers) {
+      expect(sent).toMatchObject(expected);
+      expect(sent).not.toHaveProperty(absent);
+      expect(sent).toEqual(headers[2]);
+    }
+  },
+);
+
 it('supports Anthropic routes over loopback in inbox conversation without breaking OpenAI routes', async () => {
   await using t = await setup();
   const seenHeaders: Array<Record<string, string | string[] | undefined>> = [];
@@ -615,11 +661,10 @@ it('supports Anthropic routes over loopback in inbox conversation without breaki
         modelServiceId: 'claude-local(anthropic)',
       }),
     ).resolves.toBe('anthropic reply');
-    expect(seenHeaders[0]['authorization']).toBeUndefined();
+    expect(seenHeaders[0]['authorization']).toBe('Bearer fixture-value');
     expect(seenHeaders[0]['anthropic-version']).toBe('2023-06-01');
-    expect(seenHeaders[0]['x-app']).toBeUndefined();
-    expect(seenHeaders[0]['x-api-key']).toBe('fixture-value');
-    expect(String(seenHeaders[0]['user-agent'])).not.toContain('claude-cli');
+    expect(seenHeaders[0]['x-app']).toBe('cli');
+    expect(seenHeaders[0]['x-api-key']).toBeUndefined();
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -75,7 +75,7 @@ With the hardened loopback recipe (3), `/health` is registered after `bearerAuth
 
 ## 3. Full startup flags
 
-The CLI is defined in **`packages/cli/src/commands/serve.ts`**:
+The CLI is defined in **`packages/serve/src/support/commands/serve.ts`**:
 
 | Flag                                    | Type                           | Default                                      | Required when                                                                                                                                                                                            | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | --------------------------------------- | ------------------------------ | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -257,7 +257,7 @@ config/parse-arguments.ts          await yargsInstance.parse()
    |
    v (handler)
 commands/serve.ts                  handler(argv) - boot pre-checks
-commands/serve.ts                  await import('@qwen-code/serve/run-qwen-serve.js')   # lazy load
+commands/serve.ts                  await import('../../run-qwen-serve.js')   # lazy load
 commands/serve.ts                  await runQwenServe({...})
    |
    v
@@ -364,7 +364,7 @@ QWEN_SERVE_DEBUG=1 qwen serve
 
 ## References
 
-- CLI entry: `packages/cli/src/commands/serve.ts`
+- CLI entry: `packages/serve/src/support/commands/serve.ts`
 - Bootstrap: `packages/serve/src/run-qwen-serve.ts`
 - Express factory: `packages/serve/src/server.ts`
 - Middleware: `packages/serve/src/auth.ts`

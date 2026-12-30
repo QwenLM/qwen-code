@@ -53,6 +53,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   wait_sub_sessions: 'WaitSubSessions',
   task_stop: 'TaskStop',
   list_agents: 'ListAgents',
+  get_context_remaining: 'GetContextRemaining',
   send_message: 'SendMessage',
   structured_output: 'StructuredOutput',
   monitor: 'Monitor',
@@ -78,6 +79,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   record_source: 'RecordSource',
   report_findings: 'ReportFindings',
   web_search: 'WebSearch',
+  video_gen: 'VideoGen',
   image_gen: 'ImageGen',
   omni_downsample_image: 'DownsampleImage',
   omni_downscale_video: 'DownscaleVideo',
@@ -117,7 +119,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
 // reorder or spoof its extension (bidi/"trojan source" style attacks).
 /* eslint-disable no-control-regex */
 const CONTROL_CHARS_REGEX =
-  /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g;
+  /[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 /* eslint-enable no-control-regex */
 
 export function sanitizeControlChars(text: string): string {
@@ -927,6 +929,12 @@ function stableToolNameHash(name: string): string {
   return (hash >>> 0).toString(36).padStart(7, '0');
 }
 
+export function isPlanTitlePlaceholder(toolName?: string, title?: string) {
+  return (
+    toolName === 'exit_plan_mode' && (title === 'Plan:' || title === toolName)
+  );
+}
+
 function getDescriptionFromTitle(
   tool: ACPToolCall,
   workspaceCwd?: string,
@@ -947,10 +955,9 @@ function getDescriptionFromTitle(
   }
   if (title === tool.toolName || title === displayName) return null;
 
-  return formatDescriptionPaths(
-    stripToolTitlePrefix(tool.toolName, title) ?? title,
-    workspaceCwd,
-  );
+  const description = stripToolTitlePrefix(tool.toolName, title) ?? title;
+  if (isPlanTitlePlaceholder(tool.toolName, description)) return null;
+  return formatDescriptionPaths(description, workspaceCwd);
 }
 
 function stripToolTitlePrefix(toolName: string, title: string): string | null {

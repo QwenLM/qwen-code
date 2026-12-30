@@ -8,6 +8,7 @@ export const REMOTE_OAUTH_PROVIDER_TYPES = [
   'github',
   'oidc',
   'dingtalk',
+  'wechat',
 ] as const;
 
 export type RemoteOAuthProviderType =
@@ -92,10 +93,29 @@ export interface ResolvedDingTalkOAuthProvider {
   corpId?: string;
 }
 
+export interface ResolvedWeChatOAuthProvider {
+  id: string;
+  type: 'wechat';
+  label: string;
+  clientId: string;
+  clientSecret: string;
+  authBaseUrl: string;
+  apiBaseUrl: string;
+  scopes: readonly string[];
+  allowedSubjects: ReadonlySet<string>;
+}
+
 export type ResolvedRemoteOAuthProvider =
   | ResolvedGitHubOAuthProvider
   | ResolvedOidcOAuthProvider
-  | ResolvedDingTalkOAuthProvider;
+  | ResolvedDingTalkOAuthProvider
+  | ResolvedWeChatOAuthProvider;
+
+export type FetchOAuthJson = (
+  url: string,
+  init: RequestInit,
+  label: string,
+) => Promise<Record<string, unknown>>;
 
 export interface ResolvedRemoteOAuthConfig {
   enabled: true;
@@ -180,6 +200,37 @@ export type RemoteOAuthErrorCode =
   | 'not_authorized'
   | 'provider_error'
   | 'session_unavailable';
+
+export const OAUTH_ALERT_CODES = [
+  'oauth_unauthorized_attempt',
+  'oauth_probe_spike',
+  'oauth_provider_error',
+  'oauth_session_evicted',
+] as const;
+
+export type OAuthAlertCode = (typeof OAUTH_ALERT_CODES)[number];
+
+export function isOAuthAlertCode(value: unknown): value is OAuthAlertCode {
+  return (
+    typeof value === 'string' &&
+    (OAUTH_ALERT_CODES as readonly string[]).includes(value)
+  );
+}
+
+export interface OAuthSecurityAlertItem {
+  code: OAuthAlertCode;
+  severity: 'warning';
+  count: number;
+  capped?: boolean;
+  lastOccurredAt: number;
+  providers?: readonly string[];
+  message: string;
+}
+
+export interface OAuthSecurityAlertsSnapshot {
+  alerts: readonly OAuthSecurityAlertItem[];
+  acknowledgedAt: number | null;
+}
 
 export class RemoteOAuthFlowError extends Error {
   readonly code: RemoteOAuthErrorCode;

@@ -1645,6 +1645,8 @@ function throwProtocolTagLeak(requestContext: RequestContext): never {
   );
 }
 
+const TOOL_CALL_ARGS_PARSE_FAILED = Symbol('toolCallArgsParseFailed');
+
 /**
  * Convert OpenAI response to Gemini format.
  */
@@ -1652,12 +1654,39 @@ export function convertOpenAIResponseToLlm(
   openaiResponse: OpenAI.Chat.ChatCompletion,
   requestContext: RequestContext,
 ): GenerateContentResponse {
-  const choice = openaiResponse.choices?.[0];
+  const rawChoices = openaiResponse.choices ?? [];
+  const hasRawToolCallOutput = (rawChoice: (typeof rawChoices)[number]) => {
+    const rawFinishReason = rawChoice.finish_reason;
+    const rawMessage = rawChoice.message as
+      | ExtendedCompletionMessage
+      | undefined;
+    return (
+      (rawMessage?.function_call !== undefined &&
+        rawMessage.function_call !== null) ||
+      (Array.isArray(rawMessage?.tool_calls) &&
+        rawMessage.tool_calls.length > 0) ||
+      (typeof rawFinishReason === 'string' &&
+        ['function_call', 'tool_calls'].includes(rawFinishReason.toLowerCase()))
+    );
+  };
+  const toolCallOutput = rawChoices.some(hasRawToolCallOutput);
+  const explicitFinishReason =
+    rawChoices.length > 0 &&
+    rawChoices.every((rawChoice) => {
+      const reason = rawChoice.finish_reason;
+      return (
+        typeof reason === 'string' &&
+        reason.trim().length > 0 &&
+        mapOpenAIFinishReasonToLlm(reason) === FinishReason.STOP
+      );
+    });
+  const choice = rawChoices[0];
   const message = choice?.message as ExtendedCompletionMessage | undefined;
   const reasoningText = message?.reasoning_content ?? message?.reasoning;
   const response = new GenerateContentResponse();
 
   if (choice) {
+    const rawFinishReason = choice.finish_reason;
     const parts: Part[] = [];
     const textParts = choice.message.content
       ? convertOpenAITextToParts(
@@ -1680,12 +1709,20 @@ export function convertOpenAIResponseToLlm(
     parts.push(...textParts);
 
     // Handle tool calls
+    let unparsedToolCallArguments = false;
     if (choice.message.tool_calls) {
       for (const toolCall of choice.message.tool_calls) {
         if (toolCall.function) {
           let args: Record<string, unknown> = {};
           if (toolCall.function.arguments) {
-            args = safeJsonParse(toolCall.function.arguments, {});
+            const parsedArgs = safeJsonParse<
+              Record<string, unknown> | typeof TOOL_CALL_ARGS_PARSE_FAILED
+            >(toolCall.function.arguments, TOOL_CALL_ARGS_PARSE_FAILED);
+            if (parsedArgs === TOOL_CALL_ARGS_PARSE_FAILED) {
+              unparsedToolCallArguments = true;
+            } else {
+              args = parsedArgs;
+            }
           }
           const thoughtSignature = readThoughtSignature(toolCall);
 
@@ -1700,6 +1737,28 @@ export function convertOpenAIResponseToLlm(
         }
       }
     }
+
+    const rawFirstToolCalls = Array.isArray(message?.tool_calls)
+      ? message.tool_calls.length
+      : 0;
+    const convertedToolCalls = parts.filter(
+      (part) => part.functionCall !== undefined,
+    ).length;
+    const firstChoiceToolFinishReason =
+      typeof rawFinishReason === 'string' &&
+      ['function_call', 'tool_calls'].includes(rawFinishReason.toLowerCase());
+    const hiddenToolCallOutput =
+      (message?.function_call !== undefined &&
+        message.function_call !== null) ||
+      convertedToolCalls < rawFirstToolCalls ||
+      (convertedToolCalls === 0 && firstChoiceToolFinishReason) ||
+      rawChoices.slice(1).some(hasRawToolCallOutput);
+    response.providerCompletion = {
+      explicitFinishReason,
+      toolCallOutput,
+      ...(hiddenToolCallOutput ? { hiddenToolCallOutput: true } : {}),
+      ...(unparsedToolCallArguments ? { unparsedToolCallArguments: true } : {}),
+    };
 
     response.candidates = [
       {
@@ -2220,10 +2279,15 @@ export function convertOpenAIChunkToLlm(
       requestContext.pendingThinkingTagCandidate = undefined;
     }
 
+    const ignoreTrailingNamelessOnLength =
+      choice.finish_reason === 'length' &&
+      toolCallWithoutName &&
+      toolCallParser.hasOnlyTrailingNamelessToolCall();
+
     if (
       choice.finish_reason &&
       (toolCallParser.hasInvalidToolCallIndex() ||
-        toolCallWithoutName ||
+        (toolCallWithoutName && !ignoreTrailingNamelessOnLength) ||
         (choice.finish_reason === 'tool_calls' &&
           completedToolCalls.length === 0))
     ) {

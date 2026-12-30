@@ -13,6 +13,8 @@ import { ENV_CLI_HOME, ENV_EXPOSE_TOKEN_USAGE } from '../config/brand.js';
 import { PROCESS_LOG_FILE_NAME } from './diagnosticLogger.js';
 import { sanitizePath } from './paths.js';
 
+vi.mock('node:fs', { spy: true });
+
 describe('RunLogger', () => {
   let tempDir: string;
   let moduleUnderTest: typeof import('./runLogger.js') | undefined;
@@ -206,6 +208,30 @@ describe('RunLogger', () => {
       path.join('.qwen', 'logs', 'runs'),
     );
     expect(runLogger.getDebugLogPath()).toContain(PROCESS_LOG_FILE_NAME);
+  });
+
+  it('rotates a full process log while keeping the run and logger usable', async () => {
+    const runLogger = await loadRunLogger();
+    const { sessionLogger } = await import('./sessionLogger.js');
+    const { PROCESS_LOG_MAX_BYTES, getRotatedLogPath } = await import(
+      './rotatingLogWriter.js'
+    );
+    const file = sessionLogger.getProcessLogPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // A sparse file exercises the production threshold without a large fixture.
+    fs.closeSync(fs.openSync(file, 'w'));
+    fs.truncateSync(file, PROCESS_LOG_MAX_BYTES);
+    const runId = sessionLogger.getRunId();
+    runLogger.log('after-rotation');
+    await runLogger.close();
+    expect(sessionLogger.getRunId()).toBe(runId);
+    expect(fs.statSync(getRotatedLogPath(file, 1)).size).toBe(
+      PROCESS_LOG_MAX_BYTES,
+    );
+    const text = fs.readFileSync(file, 'utf8');
+    expect(text).toContain('process.started');
+    expect(text).toContain('after-rotation');
+    expect(text).toContain('process.exiting');
   });
 
   it('writes structured session events only to session segment jsonl', async () => {
@@ -735,5 +761,164 @@ describe('RunLogger', () => {
     runLogger.debug('should be written');
 
     expect(spy).toHaveBeenCalledWith('debug', ['should be written']);
+  });
+
+  function openSessionWriters(logger: object): Map<string, { writer: { write(line: string): void; close(): void }; sessionId: string }> {
+    return (logger as unknown as { sessionLogWriters: Map<string, { writer: { write(line: string): void; close(): void }; sessionId: string }> }).sessionLogWriters;
+  }
+
+  function readSegmentTypes(
+    projectId: string,
+    sessionId: string,
+    runId: string,
+  ): string[] {
+    const segment = path.join(
+      tempDir,
+      '.qwen',
+      'logs',
+      'sessions',
+      projectId,
+      sessionId,
+      'segments',
+      `${runId}.jsonl`,
+    );
+    return fs
+      .readFileSync(segment, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => (JSON.parse(line) as { type: string }).type);
+  }
+
+  it('closeSession releases the segment writer and late events append losslessly', async () => {
+    await loadRunLogger();
+    const { sessionLogger } = await import('./sessionLogger.js');
+    const ids = { project_id: 'project-close', session_id: 'session-close' };
+    const emit = (type: string) =>
+      sessionLogger.event({ level: 'info', kind: 'session', type, ids });
+
+    emit('session.started');
+    const writers = openSessionWriters(sessionLogger);
+    expect(writers.size).toBe(1);
+
+    sessionLogger.closeSession('session-close');
+    expect(writers.size).toBe(0);
+
+    emit('session.late');
+    expect(writers.size).toBe(1);
+    sessionLogger.close();
+
+    expect(
+      readSegmentTypes('project-close', 'session-close', sessionLogger.getRunId()),
+    ).toEqual(['session.started', 'session.late']);
+  });
+
+  it('clearSessionProject closes the session segment writers', async () => {
+    await loadRunLogger();
+    const { sessionLogger } = await import('./sessionLogger.js');
+    sessionLogger.bindSessionProject(
+      'session-retire',
+      path.join(tempDir, 'workspace-retire'),
+    );
+    sessionLogger.event({
+      level: 'info',
+      kind: 'session',
+      type: 'session.started',
+      ids: { session_id: 'session-retire' },
+    });
+    const writers = openSessionWriters(sessionLogger);
+    expect(writers.size).toBe(1);
+
+    sessionLogger.clearSessionProject('session-retire');
+
+    expect(writers.size).toBe(0);
+    sessionLogger.close();
+  });
+
+  it('reclaims idle session writers lazily on later writes', async () => {
+    await loadRunLogger();
+    const { sessionLogger } = await import('./sessionLogger.js');
+    const { SESSION_WRITER_IDLE_MS } = await import('./diagnosticLogger.js');
+    const t0 = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(t0);
+    const emit = (sessionId: string, type: string) =>
+      sessionLogger.event({
+        level: 'info',
+        kind: 'session',
+        type,
+        ids: { project_id: 'project-idle', session_id: sessionId },
+      });
+
+    emit('session-idle', 'session.started');
+    const writers = openSessionWriters(sessionLogger);
+    expect(writers.size).toBe(1);
+
+    nowSpy.mockReturnValue(t0 + SESSION_WRITER_IDLE_MS + 1);
+    emit('session-other', 'session.started');
+    expect(writers.size).toBe(1);
+    expect([...writers.values()][0].sessionId).toBe('session-other');
+
+    emit('session-idle', 'session.late');
+    sessionLogger.close();
+    expect(
+      readSegmentTypes('project-idle', 'session-idle', sessionLogger.getRunId()),
+    ).toEqual(['session.started', 'session.late']);
+  });
+
+  it('closeSession only clears its own session dir cache entries', async () => {
+    await loadRunLogger();
+    const { sessionLogger } = await import('./sessionLogger.js');
+    const emit = (projectId: string, sessionId: string) =>
+      sessionLogger.event({
+        level: 'info',
+        kind: 'session',
+        type: 'session.started',
+        ids: { project_id: projectId, session_id: sessionId },
+      });
+    // Session 'aaa' lives under project 'bbb': closing session 'bbb' must not
+    // touch aaa's dir cache even though a path segment equals 'bbb'.
+    emit('bbb', 'aaa');
+    emit('ccc', 'bbb');
+    const dirs = (
+      sessionLogger as unknown as { ensuredSessionDirs: Set<string> }
+    ).ensuredSessionDirs;
+    const aaaDir = [...dirs].find((d) =>
+      d.endsWith(path.join('aaa', 'segments')),
+    );
+    expect(aaaDir).toBeDefined();
+
+    sessionLogger.closeSession('bbb');
+    expect(dirs.has(aaaDir!)).toBe(true);
+    expect(
+      [...dirs].some((d) => d.endsWith(path.join('bbb', 'segments'))),
+    ).toBe(false);
+
+    sessionLogger.closeSession('');
+    expect(dirs.has(aaaDir!)).toBe(true);
+    sessionLogger.close();
+  });
+
+  it('does not double-close a session fd on repeated close paths', async () => {
+    await loadRunLogger();
+    const { sessionLogger } = await import('./sessionLogger.js');
+    sessionLogger.event({
+      level: 'info',
+      kind: 'session',
+      type: 'session.started',
+      ids: { project_id: 'project-double', session_id: 'session-double' },
+    });
+    const writers = openSessionWriters(sessionLogger);
+    const entry = [...writers.values()][0];
+    const closeSpy = vi.spyOn(fs, 'closeSync');
+
+    sessionLogger.closeSession('session-double');
+    const closesAfterFirst = closeSpy.mock.calls.length;
+    expect(closesAfterFirst).toBeGreaterThan(0);
+
+    sessionLogger.closeSession('session-double');
+    expect(closeSpy.mock.calls.length).toBe(closesAfterFirst);
+    expect(() => entry.writer.write('late\n')).not.toThrow();
+    expect(() => entry.writer.close()).not.toThrow();
+    expect(closeSpy.mock.calls.length).toBe(closesAfterFirst);
+    sessionLogger.close();
   });
 });

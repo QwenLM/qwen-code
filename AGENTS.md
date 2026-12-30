@@ -57,6 +57,10 @@ approve.**
   [AGENTS.md](packages/web-shell/AGENTS.md). It supplements these
   repository-wide rules with Web Shell UX, accessibility, visual craft, and
   UI implementation conventions.
+- Do not edit `packages/harness/**` directly: it is synced from the upstream
+  Harness repository, and CI blocks PRs that change it without updating
+  `harness-source.json`. For an urgent fix, a maintainer adds the
+  `harness-edit-approved` label and re-runs `Lint & Static`.
 
 ## Common Commands
 
@@ -178,6 +182,29 @@ npm run preflight  # Full check: clean → install → format → lint → build
   `noUnusedLocals`, `verbatimModuleSyntax`
 - **Formatting**: Prettier — single quotes, semicolons, trailing commas,
   2-space indent, 80-char width
+- **License headers (newly created files only)**: Add the standard Qwen
+  Apache-2.0 header to newly created original JS/TS source and test files
+  (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`; excluding
+  `.d.ts`, `*.generated.*`, `__snapshots__/`, `fixtures/`, and `testdata/`):
+
+  ```ts
+  /**
+   * @license
+   * Copyright 2026 Qwen Team
+   * SPDX-License-Identifier: Apache-2.0
+   */
+  ```
+
+  Do not copy `Copyright ... Google LLC` onto newly created original files.
+  Leave existing modified files untouched (do not backfill or rewrite legacy
+  headers). Preserve original attribution on third-party ports
+  (`Portions Copyright`, `Adapted from`, `Derived from`, `Ported from`, or
+  `SPDX-FileCopyrightText`). Follow the local license and comment conventions of
+  Java, non-JS/TS, and independently licensed or synced subtrees
+  (`packages/sdk-java/`, `packages/managed-agent-server/`,
+  `packages/cua-driver/`, `packages/harness/`); in particular, do not use JS
+  Javadoc-style `/** @license ... */` headers in Java files.
+
 - **Linting**: No `any` types, consistent type imports, no relative imports
   between packages
 - **Core imports in cli**: production code in `packages/cli/src` imports core values from the module that defines them (`@qwen-code/qwen-code-core/utils/debugLogger.js`), not the package root, which evaluates all of core in every test that reaches the file. Type-only imports are exempt. Files that predate the rule are allowlisted in `eslint.legacy-core-barrel-imports.mjs`; drop an entry when you move its file off the root, never add one.
@@ -308,6 +335,12 @@ things a reviewer of _this_ codebase must check — not general advice.
   [provider listing policy](CONTRIBUTING.md#adding-a-provider-preset-or-documentation).
   A maintainer must confirm eligibility and vetting before approval, including
   for docs-only PRs. Generic protocol documentation can follow normal review.
+- **Check parallel implementation families outside the diff.** When changing a
+  guard, error mapping, protocol field, or lifecycle path in one member of a
+  family, check its twins even when untouched in the diff: ink ↔ OpenTUI;
+  REST ↔ ACP HTTP ↔ ACP WebSocket ↔ SDK; TypeScript ↔ Java record readers and
+  writers; local ↔ hosted session store; launch ↔ resume ↔ takeover; and each
+  Hook event and Hook type.
 
 ## GitHub Operations
 

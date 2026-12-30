@@ -82,7 +82,7 @@ describe('assign-pr-owner: pure routing', () => {
       'core-agents': ['packages/core/src/agents/'],
       harness: ['packages/harness/', 'packages/qwen/'],
       ci: ['.github/', 'scripts/', 'integration-tests/'],
-      'acp-bridge': ['packages/acp-bridge/'],
+      'acp-bridge': ['packages/acp-bridge/', 'packages/acp-protocol/'],
       'browser-use': ['packages/browser-use/'],
       channels: ['packages/channels/'],
       'cli-acp-integration': [

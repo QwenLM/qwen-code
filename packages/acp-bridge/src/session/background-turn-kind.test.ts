@@ -19,6 +19,7 @@ describe('parseBackgroundNotificationTurn', () => {
     'shell',
     'workflow',
     'peer',
+    'video',
     'teammate',
   ] as const)('carries a %s turn through', (kind) => {
     expect(

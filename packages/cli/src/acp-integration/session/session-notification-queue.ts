@@ -19,7 +19,7 @@ export interface BackgroundNotificationQueueItem {
   sentMessageContext?: string;
   taskId: string;
   status: string;
-  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'teammate';
+  kind: BackgroundNotificationTurn['kind'];
   toolUseId?: string;
   todoWorkChainId?: string;
   label?: string;
@@ -41,7 +41,7 @@ export interface TeamInboxBinding {
 export interface QueuedBackgroundNotification
   extends BackgroundNotificationQueueItem {
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
-  continuesTodoStopGuardWorkChain: boolean;
+  enqueuedAt?: number;
   recordedBy?: ChatRecordingService;
   turn?: BackgroundNotificationTurn;
   admissionRetries?: number;

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Application, RequestHandler } from 'express';
+import type { IRouter, RequestHandler } from 'express';
 import { z } from 'zod';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import {
@@ -28,14 +28,14 @@ export interface InboxAgentPreviewDeps {
   runtimeToken?: string;
   strictGate: RequestHandler;
   parseSettings: (draft: unknown) => InboxPolicySettings | undefined;
-  snapshot: () => {
+  snapshot: (refs: ReadonlyArray<{ id: string; version: string }>) => {
     workspaceIds: readonly string[];
     facts: readonly InboxFact[];
   };
 }
 
 export function registerInboxAgentPreviewRoutes(
-  app: Application,
+  app: IRouter,
   deps: InboxAgentPreviewDeps,
 ) {
   const primary = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
@@ -57,7 +57,7 @@ export function registerInboxAgentPreviewRoutes(
           parsed.success && deps.parseSettings(parsed.data.settings);
         if (!parsed.success || !settings)
           return res.status(400).json({ error: 'Invalid preview' });
-        const { workspaceIds, facts } = deps.snapshot();
+        const { workspaceIds, facts } = deps.snapshot(parsed.data.eventRefs);
         if (settings.workspaceIds.some((id) => !workspaceIds.includes(id)))
           return res.status(403).json({ error: 'Workspace denied' });
         const matches = [];
@@ -72,6 +72,8 @@ export function registerInboxAgentPreviewRoutes(
             return res.status(403).json({ error: 'Event denied' });
           if (fact.event.version !== ref.version)
             return res.status(409).json({ error: 'Stale event' });
+          if (fact.event.kind === 'pr_attention' && !fact.prSignals?.length)
+            return res.status(503).json({ error: 'PR evidence unavailable' });
           const policy = matchInboxPolicies(settings, [fact]);
           if (!policy) return res.status(403).json({ error: 'Event denied' });
           matches.push({

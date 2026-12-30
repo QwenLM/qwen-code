@@ -48,6 +48,7 @@ import {
 } from './settingsValidation.js';
 import {
   resolveEnvVarsInObject,
+  resolveEnvVarsWithLookup,
   loadSettingsEnvironment,
 } from './settingsEnvironment.js';
 import { isProjectTrusted, isSameSettingsDirectory } from './projectTrust.js';
@@ -59,6 +60,21 @@ interface ReadResult {
 function empty(path: string): ReadResult {
   return { file: { path, settings: {}, originalSettings: {} }, errors: [] };
 }
+/** Parse raw settings without merging scopes, resolving variables or applying defaults. */
+export function parseSettingsText(rawJson: string): SettingsValues {
+  const text = rawJson.replace(/^\uFEFF/, '');
+  let value: unknown;
+  try {
+    value = JSON.parse(stripJsonComments(text));
+  } catch {
+    // Accept JSONC trailing commas as the locked writer does.
+    value = parse(text, null, true);
+  }
+  if (!isSettingsObject(value))
+    throw new Error('Settings must be a JSON object.');
+  return value;
+}
+
 function readSettings(
   path: string,
   source?: SettingsFileSource,
@@ -68,17 +84,7 @@ function readSettings(
   try {
     const rawJson = source ? source.read() : readFileSync(path, 'utf8');
     if (rawJson === undefined) return result;
-    const text = rawJson.replace(/^\uFEFF/, '');
-    let value: unknown;
-    try {
-      value = JSON.parse(stripJsonComments(text));
-    } catch {
-      // Accept JSONC trailing commas as the locked writer does.
-      value = parse(text, null, true);
-    }
-    if (!isSettingsObject(value))
-      throw new Error('Settings must be a JSON object.');
-    result.file.settings = value;
+    result.file.settings = parseSettingsText(rawJson);
     result.file.rawJson = rawJson;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -301,9 +307,21 @@ export class SettingsService {
     return { path: this.policySettingsPath, value: result.file.settings };
   }
 
-  resolveEnvironment(values: SettingsValues): SettingsValues {
+  resolveEnvironment(
+    values: SettingsValues,
+    environment?: NodeJS.ProcessEnv,
+  ): SettingsValues {
+    const rootSkipKeys = new Set(['hooks']);
+    // An explicit snapshot may intentionally exclude another session's variables.
+    if (environment) {
+      return resolveEnvVarsWithLookup(
+        values,
+        (name) => environment[name],
+        rootSkipKeys,
+      );
+    }
     return resolveEnvVarsInObject(values, {
-      rootSkipKeys: new Set(['hooks']),
+      rootSkipKeys,
       customEnv: this.context.environment as Record<string, string> | undefined,
     });
   }
@@ -422,12 +440,14 @@ export class SettingsService {
           sources: [...sources],
           flagSettings: structuredClone(options.flagSettings),
         };
+    const { sessionEnvironment } = this.context;
+    const environment = options.environment ?? sessionEnvironment?.base();
+    const injectEnvironment = !sessionEnvironment && options.loadEnvironment !== false;
     for (const layer of [user, project, local, flagResult]) {
       this.validateFile(layer, layer === flagResult);
-      layer.file.settings = this.resolveEnvironment(layer.file.settings);
     }
+    user.file.settings = this.resolveEnvironment(user.file.settings, environment);
     this.context.normalizeDisplaySettings?.(user.file.settings as Settings);
-    this.context.normalizeDisplaySettings?.(project.file.settings as Settings);
     const headless =
       options.headless ??
       (typeof this.context.headless === 'function'
@@ -448,6 +468,19 @@ export class SettingsService {
       );
     };
     const isTrusted = resolveTrust(user.file.settings as Settings);
+    // User settings and flags must never expand against a project's .env.
+    const overrides =
+      sessionEnvironment && environment && options.loadEnvironment !== false &&
+      isTrusted && projectSources
+        ? sessionEnvironment.project(options.projectPath, environment)
+        : undefined;
+    const projectEnv = overrides ? { ...environment, ...overrides } : environment;
+    const resolveEnvironment = (values: SettingsValues, isProject: boolean) =>
+      this.resolveEnvironment(values, isProject ? projectEnv : environment);
+    for (const layer of [project, local, flagResult]) {
+      layer.file.settings = resolveEnvironment(layer.file.settings, layer !== flagResult);
+    }
+    this.context.normalizeDisplaySettings?.(project.file.settings as Settings);
     const merge =
       this.context.mergeSettings ??
       ((user, project, trusted, local, flag) =>
@@ -465,13 +498,13 @@ export class SettingsService {
       local.file.settings as Settings,
       flag.settings as Settings,
     );
-    if (this.context.loadEnvironment) {
+    if (injectEnvironment && this.context.loadEnvironment) {
       this.context.loadEnvironment(
         merged,
         options.projectPath,
         options.headless === true ? isTrusted : undefined,
       );
-    } else if (this.context.environment) {
+    } else if (injectEnvironment && this.context.environment) {
       loadSettingsEnvironment(
         !skipProject &&
           isTrusted &&
@@ -492,9 +525,11 @@ export class SettingsService {
     const settings = new LoadedSettings(
       {
         merge,
+        projectWriteRoot: resolve(options.projectPath),
         hideUntrustedProject: this.context.hideUntrustedProject ?? false,
         ...(this.context.recomputeTrust !== false ? { resolveTrust } : {}),
-        runtimeValues: (original) => {
+        ...(sessionEnvironment && { projectEnvironment: () => overrides ?? {} }),
+        runtimeValues: (original, isProject) => {
           const layer: ReadResult = {
             file: {
               path: '',
@@ -507,11 +542,11 @@ export class SettingsService {
           // unrelated disk fields exceed the recovery limit, as legacy writes did.
           this.validateFile(layer, false, true);
           for (const error of layer.errors) this.context.onWarning?.(error.message);
-          return this.resolveEnvironment(layer.file.settings) as Settings;
+          return resolveEnvironment(layer.file.settings, isProject) as Settings;
         },
         normalizeOriginal: normalizeLegacySettingsShape,
-        resolveEnvironment: (values) =>
-          this.resolveEnvironment(values as SettingsValues) as Settings,
+        resolveEnvironment: (values, isProject) =>
+          resolveEnvironment(values as SettingsValues, isProject) as Settings,
         normalizeDisplaySettings:
           this.context.normalizeDisplaySettings ?? (() => {}),
         readFile: (path, errors, source) => {
@@ -545,7 +580,9 @@ export class SettingsService {
       merged,
       pendingRulesOptions && (() => this.resolve(pendingRulesOptions)),
     );
-    this.context.onResolved?.(settings);
+    if (options.runOnResolved !== false) {
+      this.context.onResolved?.(settings);
+    }
     return settings;
   }
 

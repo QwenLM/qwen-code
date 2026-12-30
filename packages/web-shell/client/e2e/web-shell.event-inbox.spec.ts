@@ -254,7 +254,7 @@ test('narrow mobile Event Inbox opens in-panel overlay and preserves search stat
 });
 
 for (const width of [390, 1360]) {
-  test(`Inbox Agent ${width}: scheduler conflict, correction, preview and pause @smoke`, async ({
+  test(`@smoke Inbox Agent ${width}: scheduler conflict, correction, preview and pause`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -264,15 +264,26 @@ for (const width of [390, 1360]) {
         workspaceCwd,
         sessionId: 'idle-session',
         sessions: createBaseSessions(),
+        capabilities: {
+          workspaces: [
+            { id: 'project', cwd: workspaceCwd, trusted: true, primary: true },
+          ],
+        },
       }),
       { baseURL: String(testInfo.project.use.baseURL) },
     );
+    const north = { id: 'inbox-http:a', label: 'Test (HTTP · north)' };
+    const south = {
+      id: 'inbox-http:b',
+      label:
+        'Test (HTTP · south · gateway-team-south.service.example:8080 · QoxfMwxo)',
+    };
     await page.route('**/daemon/inbox/agent', (route) =>
-      route.fulfill({ json: { models: [], messages: [] } }),
+      route.fulfill({ json: { models: [north, south], messages: [] } }),
     );
     const settings = {
       mode: 'assist',
-      modelServiceId: 'model',
+      modelServiceId: south.id,
       workspaceIds: ['project'],
       instructions: 'persisted',
       session: {
@@ -300,6 +311,8 @@ for (const width of [390, 1360]) {
     const patches: unknown[] = [];
     const filters: string[] = [];
     let savedWorkspaces = [...settings.workspaceIds];
+    let savedSettings = settings;
+    let modelRemoved = false;
     let removedCaseRequests = 0;
     await page.route('**/daemon/inbox/agent/**', (route) => {
       const req = route.request();
@@ -368,7 +381,7 @@ for (const width of [390, 1360]) {
       };
       const reply = (json: unknown) => route.fulfill({ json });
       switch (url.pathname.split('/').pop()) {
-        case 'settings':
+        case 'settings': {
           if (req.method() === 'PATCH') {
             const payload = req.postDataJSON();
             patches.push(payload);
@@ -376,22 +389,40 @@ for (const width of [390, 1360]) {
               return route.fulfill({ status: 409, json: {} });
             if (patches.length === 3)
               return route.fulfill({ status: 400, json: {} });
+            savedSettings = structuredClone(payload.settings);
             savedWorkspaces = [...payload.settings.workspaceIds];
+          }
+          const responseSettings = patches.length
+            ? {
+                ...savedSettings,
+                mode: 'off' as const,
+                workspaceIds: savedWorkspaces,
+                instructions:
+                  patches.length === 2
+                    ? 'Other tab'
+                    : savedSettings.instructions,
+              }
+            : settings;
+          if (modelRemoved) {
+            delete (
+              responseSettings as typeof responseSettings & {
+                executionModelServiceId?: string;
+              }
+            ).executionModelServiceId;
           }
           return reply({
             revision: 1 + patches.length,
-            settings: patches.length
-              ? {
-                  ...settings,
-                  mode: 'off',
-                  workspaceIds: savedWorkspaces,
-                  instructions:
-                    patches.length === 2 ? 'Other tab' : settings.instructions,
-                }
-              : settings,
+            settings: responseSettings,
             workspaceIds: ['project', 'extra'],
-            modelServiceIds: ['model'],
+            modelServiceIds: [south.id, 'model', north.id],
+            unavailableModels: modelRemoved
+              ? {
+                  mode: patches.length === 4 ? 'automatic' : 'off',
+                  executionModelServiceId: 'removed',
+                }
+              : undefined,
           });
+        }
         case 'status':
           return reply({
             mode: patches.length ? 'off' : 'assist',
@@ -405,7 +436,14 @@ for (const width of [390, 1360]) {
           if (!savedWorkspaces.includes('project')) return reply({ items: [] });
           if (url.searchParams.get('cursor') === 'a+b')
             return reply({
-              items: [{ ...item, id: 'second', title: 'Second case' }],
+              items: [
+                {
+                  ...item,
+                  id: 'second',
+                  title:
+                    'Second case with a very long correlated title that must wrap inside narrow detail panes',
+                },
+              ],
             });
           return reply(
             state === 'awaiting_user'
@@ -462,14 +500,20 @@ for (const width of [390, 1360]) {
           return route.fulfill({ status: 404 });
       }
     });
+    await page.addInitScript(
+      (theme) => localStorage.setItem('qwen-code-web-shell-theme', theme),
+      width === 390 ? 'dark' : 'light',
+    );
     await page.goto('/event-inbox');
     const button = (name: string) =>
       page.getByRole('button', { name, exact: true });
-    await button('Inbox Agent').click();
     const agent = page.getByRole('region', { name: 'Inbox Agent' });
     await agent.getByRole('button', { name: /PR maintenance/ }).click();
-    await agent.getByRole('button', { name: 'Load more', exact: true }).click();
     await expect(agent).toContainText('Second case');
+    const detailOverflow = await agent
+      .getByTestId('inbox-case-detail')
+      .evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(detailOverflow).toBeLessThanOrEqual(1);
     expect(filters).toEqual(['awaiting_user', 'awaiting_user']);
     await expect(agent).toContainText('History 1');
     await agent.getByRole('button', { name: 'Approve', exact: true }).click();
@@ -490,6 +534,7 @@ for (const width of [390, 1360]) {
       choice: 'redirect',
       sessionId: 'correct',
     });
+    await agent.getByRole('button', { name: /^back$/i }).click();
     await agent.getByRole('button', { name: /Manual review/ }).click();
     await agent
       .getByRole('button', { name: 'Cancel case', exact: true })
@@ -497,14 +542,18 @@ for (const width of [390, 1360]) {
     await expect
       .poll(() => manualWrites)
       .toEqual([{ revision: 1, choice: 'cancel' }]);
+    await agent.getByRole('button', { name: /^back$/i }).click();
     await agent.getByRole('button', { name: /Unconfirmed dispatch/ }).click();
     await expect(
       agent.getByRole('button', { name: 'Retry', exact: true }),
     ).toBeDisabled();
-    await expect(agent.getByLabel('Target session ID')).toBeDisabled();
+    await expect(
+      agent.getByRole('button', { name: 'Approve', exact: true }),
+    ).toHaveCount(0);
+    await expect(agent.getByLabel('Target session ID')).toHaveCount(0);
     await expect(
       agent.getByRole('button', { name: 'Redirect and replan', exact: true }),
-    ).toBeDisabled();
+    ).toHaveCount(0);
     await expect(
       agent.getByRole('button', { name: 'Cancel case', exact: true }),
     ).toBeEnabled();
@@ -512,6 +561,19 @@ for (const width of [390, 1360]) {
     await agent.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(agent).toContainText('Event versions: e @ v1');
     await expect(agent).not.toContainText('schedulerSettings.evidence');
+    const decision = agent.getByLabel('Decision model', { exact: true });
+    await expect(decision.locator('option:checked')).toHaveText(south.label);
+    await expect(decision.locator('option')).toHaveText([
+      'Not selected',
+      south.label,
+      'model',
+      north.label,
+    ]);
+    expect(
+      await agent
+        .getByTestId('inbox-scheduler-settings-panel')
+        .evaluate((panel) => panel.scrollWidth - panel.clientWidth),
+    ).toBeLessThanOrEqual(1);
     await agent.getByLabel('extra').click();
     await expect(
       agent.getByRole('button', { name: 'Preview matches', exact: true }),
@@ -541,13 +603,15 @@ for (const width of [390, 1360]) {
     await expect(
       agent.getByRole('button', { name: 'Pause', exact: true }),
     ).toBeDisabled();
-    await agent.getByRole('button', { name: 'Cases', exact: true }).click();
+    await agent
+      .getByRole('button', { name: 'Needs my decision', exact: true })
+      .click();
     await expect(
       agent.getByRole('button', { name: 'Pause', exact: true }),
     ).toBeEnabled();
     await button('Pause').click();
     await expect(agent).toContainText('Settings saved');
-    await expect(agent).toContainText('receipt_unknown');
+    await expect(agent).toContainText('review_required');
     expect(patches).toEqual([
       { revision: 1, settings: { ...settings, mode: 'off' } },
     ]);
@@ -569,6 +633,41 @@ for (const width of [390, 1360]) {
       revision: 3,
       settings: { ...settings, mode: 'off', instructions: 'invalid draft' },
     });
+    await agent.getByText(/Model pools/).press('Enter');
+    await expect(agent).toContainText('Configuration only');
+    await button('Add pool').click();
+    await expect(button('Save settings')).toBeDisabled();
+    await agent.getByLabel('Pool ID').fill('tools');
+    await agent.getByLabel('Pool name').fill('Tools');
+    await agent.getByLabel('Member model').selectOption('model');
+    await button('Add member').click();
+    const second = agent.getByRole('group', { name: 'Member 2' });
+    await second.getByLabel('Member model').selectOption('model');
+    await expect(button('Save settings')).toBeDisabled();
+    await second.getByLabel('Requested effort').selectOption('low');
+    await second.getByText('Move up').click();
+    await expect(second.getByLabel('Requested effort')).toHaveValue('');
+    await button('Add member').click();
+    const third = agent.getByRole('group', { name: 'Member 3' });
+    await third.getByLabel('Member model').selectOption('model');
+    await third.getByLabel('Requested effort').selectOption('medium');
+    const moved = agent
+      .getByRole('group', { name: 'Member 1' })
+      .getByRole('button', { name: 'Move down' });
+    await moved.focus();
+    await page.keyboard.press('Enter');
+    await expect(
+      agent
+        .getByRole('group', { name: 'Member 2' })
+        .getByRole('button', { name: 'Move down' }),
+    ).toBeFocused();
+    expect(
+      await agent.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(1);
+    await agent
+      .getByLabel('Pool name')
+      .evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await page.screenshot({ path: testInfo.outputPath('pool.png') });
     await agent.getByRole('checkbox', { name: 'extra', exact: true }).click();
     await agent.getByRole('checkbox', { name: 'project', exact: true }).click();
     await button('Save settings').click();
@@ -583,14 +682,82 @@ for (const width of [390, 1360]) {
         mode: 'off',
         workspaceIds: ['extra'],
         instructions: 'invalid draft',
+        modelPools: [
+          {
+            id: 'tools',
+            name: 'Tools',
+            purpose: 'maintenance',
+            costTier: 'flash',
+            members: [
+              { modelServiceId: 'model', enabled: true },
+              {
+                modelServiceId: 'model',
+                reasoningEffort: 'low',
+                enabled: true,
+              },
+              {
+                modelServiceId: 'model',
+                reasoningEffort: 'medium',
+                enabled: true,
+              },
+            ],
+          },
+        ],
       },
     });
     expect(writes).toHaveLength(2);
-    await button('Raw events').click();
+    modelRemoved = true;
+    await agent
+      .getByRole('button', { name: 'Needs my decision', exact: true })
+      .click();
+    await agent.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect(agent).toContainText(
+      'Model unavailable. Resumes when restored',
+    );
+    await expect(button('Pause')).toBeEnabled();
+    await page.screenshot({
+      path: testInfo.outputPath('suspended.png'),
+      animations: 'disabled',
+    });
+    await button('Pause').click();
+    await expect(button('Pause')).toHaveCount(0);
+    await expect(agent).not.toContainText('Model unavailable');
+    expect(patches[4]).toEqual({
+      revision: 5,
+      settings: {
+        ...settings,
+        mode: 'off',
+        workspaceIds: ['extra'],
+        instructions: 'invalid draft',
+        modelPools: [
+          {
+            id: 'tools',
+            name: 'Tools',
+            purpose: 'maintenance',
+            costTier: 'flash',
+            members: [
+              { modelServiceId: 'model', enabled: true },
+              {
+                modelServiceId: 'model',
+                reasoningEffort: 'low',
+                enabled: true,
+              },
+              {
+                modelServiceId: 'model',
+                reasoningEffort: 'medium',
+                enabled: true,
+              },
+            ],
+          },
+        ],
+        executionModelServiceId: 'removed',
+      },
+    });
+    await button('All events').click();
     await expect(agent).toHaveCount(0);
   });
 
-  test(`Inbox Agent ${width}: manual triage, scoped read-only source and back @smoke`, async ({
+  test(`Inbox Agent ${width}: manual triage, scoped read-only source and back`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -720,7 +887,7 @@ for (const width of [390, 1360]) {
     await agent.getByTestId('inbox-source-back').click();
     const question = agent.getByRole('textbox');
     await question.fill('Why?');
-    const ask = agent.getByRole('button', { name: 'Ask' });
+    const ask = agent.getByRole('button', { name: 'Ask', exact: true });
     await ask.click();
     await expect(agent.getByRole('alert')).toContainText('Analysis failed');
     await expect(question).toHaveValue('Why?');

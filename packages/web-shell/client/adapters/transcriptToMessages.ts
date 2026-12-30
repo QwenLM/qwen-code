@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readReportedArtifacts } from './reported-artifacts.js';
+import {
+  readOmittedArtifacts,
+  readReportedArtifacts,
+} from './reported-artifacts.js';
 import {
   splitInsightSegments,
   type ParsedInsight,
@@ -49,6 +52,12 @@ import {
   parseContextCompressionMeta,
   type ContextCompressionMeta,
 } from '../utils/contextCompression.js';
+import {
+  parseModelChangeDividerData,
+  parseReasoningEffortChangeDividerData,
+  type ModelChangeDividerData,
+  type ReasoningEffortChangeDividerData,
+} from '../utils/timeline-dividers.js';
 
 interface PermissionToolInfo {
   title?: string;
@@ -79,6 +88,7 @@ interface TranscriptMessageOptions {
   labels?: TranscriptMessageLabels;
   includeSourceIdentity?: boolean;
   safeToolProjection?: boolean;
+  assumePriorConversation?: boolean;
 }
 
 interface BackgroundAgentTaskUpdate {
@@ -141,7 +151,7 @@ function collectBackgroundTaskUpdates(
       ) {
         agentUpdates.set(toolUseId, {
           status,
-          awaitingProcessing: completed,
+          awaitingProcessing: completed && task['displayOnly'] !== true,
           endTime:
             (!completed ? agentUpdates.get(toolUseId)?.endTime : undefined) ??
             block.serverTimestamp ??
@@ -470,6 +480,11 @@ type AssistantSystemNotice =
       data: Record<string, unknown> | undefined;
     }
   | { source: 'vision_bridge_notice'; data: unknown }
+  | { source: 'model_change'; data: ModelChangeDividerData }
+  | {
+      source: 'reasoning_effort_change';
+      data: ReasoningEffortChangeDividerData;
+    }
   | {
       source: 'context_compression';
       notice: ContextCompressionMeta | undefined;
@@ -490,6 +505,20 @@ function classifyAssistantSystemNotice(
   const meta = getRecord(block.meta);
   if (meta?.['source'] === 'vision_bridge_notice') {
     return { source: 'vision_bridge_notice', data: meta['visionBridgeNotice'] };
+  }
+  if (meta?.['source'] === 'model_change') {
+    const modelChange = parseModelChangeDividerData(meta['modelChange']);
+    if (modelChange) {
+      return { source: 'model_change', data: modelChange };
+    }
+  }
+  if (meta?.['source'] === 'reasoning_effort_change') {
+    const effortChange = parseReasoningEffortChangeDividerData(
+      meta['reasoningEffortChange'],
+    );
+    if (effortChange) {
+      return { source: 'reasoning_effort_change', data: effortChange };
+    }
   }
   const noticePayload = meta?.['contextCompressionNotice'];
   const notice = parseContextCompressionMeta(noticePayload);
@@ -588,6 +617,65 @@ export function transcriptBlocksToDaemonMessages(
   // message instead of being appended to text that appeared before the tool.
   let needsNewContentMessage = false;
   let previousPromptId: string | undefined;
+  let hasConversationContent = options.assumePriorConversation === true;
+  let lastKnownModelId: string | undefined;
+  let lastKnownModelLabel: string | undefined;
+  const pushModelChangeDivider = (
+    blockId: string,
+    text: string,
+    change: ModelChangeDividerData,
+    timestamp: number,
+    legacyTextDerived = false,
+  ) => {
+    const previousModelId = change.previousModelId ?? lastKnownModelId;
+    const previousModelLabel =
+      change.previousModelLabel ??
+      (previousModelId && previousModelId === lastKnownModelId
+        ? lastKnownModelLabel
+        : undefined);
+    const changed =
+      previousModelId !== undefined
+        ? previousModelId !== change.modelId
+        : legacyTextDerived;
+    lastKnownModelId = change.modelId;
+    lastKnownModelLabel = change.modelLabel;
+    if (!hasConversationContent || !changed) return;
+    messages.push({
+      id: blockId,
+      role: 'system',
+      content: text,
+      variant: 'info',
+      source: 'model_change',
+      data: {
+        ...change,
+        ...(previousModelId ? { previousModelId } : {}),
+        ...(previousModelLabel ? { previousModelLabel } : {}),
+      },
+      timestamp,
+      sourceBlockIds: [blockId],
+    });
+    needsNewContentMessage = true;
+  };
+  const pushReasoningEffortDivider = (
+    blockId: string,
+    text: string,
+    change: ReasoningEffortChangeDividerData,
+    timestamp: number,
+  ) => {
+    if (!hasConversationContent) return;
+    if (change.previous && change.previous === change.next) return;
+    messages.push({
+      id: blockId,
+      role: 'system',
+      content: text,
+      variant: 'info',
+      source: 'reasoning_effort_change',
+      data: change,
+      timestamp,
+      sourceBlockIds: [blockId],
+    });
+    needsNewContentMessage = true;
+  };
   const backgroundTurns = new Map<string, DaemonBackgroundTurn>();
   const shellLaunchByTaskId = new Map<
     string,
@@ -736,10 +824,11 @@ export function transcriptBlocksToDaemonMessages(
       );
       const taskId = getString(task, 'taskId');
       if (taskId) completedTaskIds.add(taskId);
+      const displayOnly = task?.['displayOnly'] === true;
       const awaitingProcessing =
-        (lastConsumedTaskIndex.get(taskId ?? '') ?? -1) <= i;
+        !displayOnly && (lastConsumedTaskIndex.get(taskId ?? '') ?? -1) <= i;
       if (
-        !awaitingProcessing ||
+        (!displayOnly && !awaitingProcessing) ||
         (task?.['kind'] === 'agent' &&
           loadedToolIds.has(getString(task, 'toolUseId') ?? ''))
       )
@@ -859,6 +948,7 @@ export function transcriptBlocksToDaemonMessages(
         }
         if (files && files.length > 0) msg.files = files;
         messages.push(msg);
+        hasConversationContent = true;
         if (!agentMessage && !backgroundTurn) pendingQuestions.clear();
         break;
       }
@@ -898,6 +988,24 @@ export function transcriptBlocksToDaemonMessages(
             ...(notice.data !== undefined ? { data: notice.data } : {}),
             timestamp: blockTime,
           });
+          break;
+        }
+        if (notice?.source === 'model_change') {
+          pushModelChangeDivider(
+            block.id,
+            textBlock.text,
+            notice.data,
+            blockTime,
+          );
+          break;
+        }
+        if (notice?.source === 'reasoning_effort_change') {
+          pushReasoningEffortDivider(
+            block.id,
+            textBlock.text,
+            notice.data,
+            blockTime,
+          );
           break;
         }
         if (notice?.source === 'context_compression') {
@@ -970,12 +1078,14 @@ export function transcriptBlocksToDaemonMessages(
               : {}),
             ...(textBlock.usage ? { usage: textBlock.usage } : {}),
           });
+          hasConversationContent = true;
           currentAssistantIdx = null;
           currentThinkingIdx = null;
           needsNewContentMessage = true;
           break;
         }
         if (!textBlock.text && !textBlock.usage) break;
+        hasConversationContent = true;
 
         const parentSubAgent = parentToolCallId
           ? toolsByCallId.get(parentToolCallId)
@@ -1134,6 +1244,7 @@ export function transcriptBlocksToDaemonMessages(
       }
 
       case 'thought': {
+        hasConversationContent = true;
         const textBlock = block as DaemonTextTranscriptBlock;
         const { parentToolCallId } = textBlock;
         const parentSubAgent = parentToolCallId
@@ -1182,6 +1293,7 @@ export function transcriptBlocksToDaemonMessages(
       }
 
       case 'tool': {
+        hasConversationContent = true;
         const toolBlock = block as DaemonToolTranscriptBlock;
         if (
           toolBlock.toolName === 'ask_user_question_async' &&
@@ -1247,6 +1359,7 @@ export function transcriptBlocksToDaemonMessages(
       }
 
       case 'shell': {
+        hasConversationContent = true;
         const shellBlock = block as DaemonShellTranscriptBlock;
         const lastMsg = messages[messages.length - 1];
         if (lastMsg && lastMsg.role === 'tool_group') {
@@ -1301,6 +1414,7 @@ export function transcriptBlocksToDaemonMessages(
       }
 
       case 'user_shell': {
+        hasConversationContent = true;
         const shellBlock = block as DaemonUserShellTranscriptBlock;
         messages.push({
           id: block.id,
@@ -1344,6 +1458,7 @@ export function transcriptBlocksToDaemonMessages(
       }
 
       case 'permission': {
+        hasConversationContent = true;
         const permBlock = block as DaemonPermissionTranscriptBlock;
         rememberPermissionToolInfo(
           permBlock,
@@ -1459,9 +1574,54 @@ export function transcriptBlocksToDaemonMessages(
             ? options.labels.branchSuccess(branchDisplayName)
             : statusBlock.text;
         if (statusBlock.source !== 'stop_hook_notice') {
+          if (
+            statusBlock.kind === 'status' &&
+            (statusBlock.source === 'model_change' ||
+              (statusBlock.source === undefined &&
+                isIgnoredWebShellStatus(text)))
+          ) {
+            const structuredModelChange = parseModelChangeDividerData(
+              statusBlock.data,
+            );
+            const parsedModelChange =
+              structuredModelChange ??
+              (text.startsWith('Model switched: ')
+                ? parseModelChangeDividerData({
+                    modelId: text.slice('Model switched: '.length),
+                  })
+                : undefined);
+            if (parsedModelChange) {
+              pushModelChangeDivider(
+                block.id,
+                text,
+                parsedModelChange,
+                blockTime,
+                structuredModelChange === undefined,
+              );
+            }
+            break;
+          }
+          if (
+            statusBlock.kind === 'status' &&
+            statusBlock.source === 'reasoning_effort_change'
+          ) {
+            const parsedEffortChange = parseReasoningEffortChangeDividerData(
+              statusBlock.data,
+            );
+            if (parsedEffortChange) {
+              pushReasoningEffortDivider(
+                block.id,
+                text,
+                parsedEffortChange,
+                blockTime,
+              );
+            }
+            break;
+          }
           if (isIgnoredWebShellStatus(text)) break;
           const todos = parsePlanTodos(text);
           if (todos) {
+            hasConversationContent = true;
             messages.push({
               id: block.id,
               role: 'plan',
@@ -1566,7 +1726,7 @@ export function transcriptBlocksToDaemonMessages(
 
   synchronizeToolGroupSourceIdentity(messages);
   attachTurnPromptIds(messages, blocks);
-  attachDeletionIdentity(messages, blocks);
+  attachMessageMetadata(messages, blocks);
   if (!retainSourceIdentity) stripSourceIdentity(messages);
   return messages;
 }
@@ -1601,7 +1761,9 @@ function attachTurnPromptIds(
   }
 }
 
-function attachDeletionIdentity(
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
+function attachMessageMetadata(
   messages: DaemonMessage[],
   blocks: readonly DaemonTranscriptBlock[],
 ): void {
@@ -1614,6 +1776,19 @@ function attachDeletionIdentity(
       ...new Set(sources.flatMap((block) => block.sourceRecordIds ?? [])),
     ];
     if (records.length) message.sourceRecordIds = records;
+    if (typeof __QWEN_HTML_EXPORT__ === 'undefined') {
+      for (const [index, source] of sources.entries()) {
+        if (index && source === sources[0]) continue;
+        const omitted = readOmittedArtifacts(
+          source.kind === 'tool'
+            ? getRecord(source.rawOutput)?.['_portableArtifacts']
+            : source.kind === 'assistant' || source.kind === 'user'
+              ? source.meta?.['sessionArtifacts']
+              : undefined,
+        );
+        if (omitted?.length) (message.omittedArtifacts ??= []).push(...omitted);
+      }
+    }
     if (message.role === 'tool_group') {
       // Per-call records let a folded group's links narrow to the exact
       // occurrence; the group-level union alone cannot disambiguate repeats.
@@ -2056,6 +2231,8 @@ function isApprovalToken(token: string): boolean {
     token === 'proceed_always_user' ||
     token === 'allow_once' ||
     token === 'allow_always' ||
+    token === 'allow_session_workspace' ||
+    token === 'allow_session_directory' ||
     token === 'success' ||
     token === 'succeeded'
   );
