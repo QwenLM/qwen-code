@@ -1209,7 +1209,19 @@ function SingleToolSummary({
   let runningPrefix = '';
   // The transcript build cannot fold a prop across the component boundary.
   if (import.meta.env.MODE !== 'transcript' && live) {
-    if (!mcpSummary) runningPrefix = t('toolGroup.live.running');
+    if (tool.status === 'pending') {
+      runningPrefix = t('toolGroup.live.waiting');
+      const action = pendingMcpAction(tool);
+      if (action)
+        return (
+          <>
+            <span>{runningPrefix} </span>
+            <span className={liveStyles.actions} dir="auto">
+              {action}
+            </span>
+          </>
+        );
+    } else if (!mcpSummary) runningPrefix = t('toolGroup.live.running');
   } else if (!isAskUserQuestion && !mcpSummary && isActive) {
     runningPrefix = isBackgroundAgent
       ? t('subagent.background')
@@ -2634,7 +2646,10 @@ export const ToolGroup = memo(function ToolGroup({
   // subagent/monitor drawer shortcut even when thoughts are folded in; only
   // the force-expanded content dump is suppressed for thought groups.
   const singleTool = tools.length === 1 ? tools[0] : undefined;
-  const summaryTool = liveTool ?? singleTool;
+  const summaryTool =
+    waiting && foreground.length === 1
+      ? foreground[0]
+      : (liveTool ?? singleTool);
   const compactToolLines = !!thoughts?.length;
   const singleSubagent =
     singleTool && isSubAgentToolCall(singleTool) ? singleTool : undefined;
@@ -2888,7 +2903,9 @@ export const ToolGroup = memo(function ToolGroup({
           >
             {streamingThought ? (
               t('thinking.running')
-            ) : import.meta.env.MODE !== 'transcript' && waiting ? (
+            ) : import.meta.env.MODE !== 'transcript' &&
+              waiting &&
+              !summaryTool ? (
               <span className={liveStyles.actions} dir="auto">
                 {foreground
                   .map((tool) => {
@@ -2914,7 +2931,7 @@ export const ToolGroup = memo(function ToolGroup({
               <SingleToolSummary
                 tool={summaryTool}
                 workspaceCwd={workspaceCwd}
-                live={!!liveTool}
+                live={!!liveTool || waiting}
               />
             ) : (
               formatToolGroupSummary(

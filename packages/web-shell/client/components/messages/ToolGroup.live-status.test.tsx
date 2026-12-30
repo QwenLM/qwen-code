@@ -115,6 +115,20 @@ it.each(['Shell', 'ask_user_question_async'])(
   },
 );
 
+it('isolates the same machine path while waiting and running', () => {
+  const path = 'src/مجلد/a.ts';
+  const tool = {
+    ...read,
+    toolName: 'read_file',
+    titleIsMachine: true,
+    args: { file_path: path },
+  };
+  for (const status of ['in_progress', 'pending'] as const) {
+    const button = render([{ ...tool, status }]);
+    expect(button.querySelector('bdi[dir="ltr"]')?.textContent).toBe(path);
+  }
+});
+
 it('distinguishes a queued action alongside a running one', () => {
   const button = render([
     read,
