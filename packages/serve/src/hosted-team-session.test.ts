@@ -542,16 +542,25 @@ describe('team plans', () => {
     await teams.submitPlan('never-started-plan', 'run-alice', 'read');
     await settle('run-alice');
     const args = { request_id: 'never-started-plan', action: 'approve' };
-    const shellEnvironment = { PROJECT_ID: 'alpha', REGION: null };
+    const turnSettings = {
+      shellEnvironment: { PROJECT_ID: 'alpha', REGION: null },
+      hostInstructionsRef: {
+        resourceId: 'host-instructions-a',
+        kind: 'managed-host-instructions',
+        schemaVersion: 1,
+        byteLength: 5,
+        digest: 'a'.repeat(64),
+      },
+    };
     await teams.run('team_plan_approval', args, 'decision-run', undefined, {
       closing: false,
-      shellEnvironment,
+      ...turnSettings,
     });
     expect(
       decodeChildLaunchEnvelope(
         await session.resources.read(children.record('decision-run')!.inputRef),
       ),
-    ).toMatchObject({ shellEnvironment });
+    ).toMatchObject(turnSettings);
     await children.settleFailed('decision-run', {
       stopReason: 'creation_failed',
       reason: null,
