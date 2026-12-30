@@ -991,6 +991,18 @@ describe('TerminalPanel', () => {
     expect(FakeWebSocket.instances).toHaveLength(1);
   });
 
+  it('refocuses the same terminal without reconnecting when selected again', async () => {
+    const focus = { current: null as (() => void) | null };
+    act(() =>
+      root.render(<TerminalPanel terminalId="terminal:one" focusRef={focus} />),
+    );
+    await act(async () => vi.dynamicImportSettled());
+    terminal.focus.mockClear();
+    act(() => focus.current?.());
+    expect(terminal.focus).toHaveBeenCalledOnce();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
   it('restores focus when its terminal tab becomes active', async () => {
     const ws = await render(false);
     act(() => ws.open());

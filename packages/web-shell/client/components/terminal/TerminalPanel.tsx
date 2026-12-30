@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import type { TerminalLinkActions } from './TerminalLinks';
 import type { Terminal } from '@xterm/xterm';
 import { Button } from '../ui/button';
@@ -47,6 +53,7 @@ interface TerminalPanelProps {
   onRestart?: (id: string) => void;
   bridge?: TerminalBridge;
   links?: TerminalLinkActions;
+  focusRef?: React.Ref<() => void>;
   onManage?: () => void;
 }
 
@@ -154,6 +161,7 @@ export function TerminalPanel({
   onRestart,
   bridge,
   links,
+  focusRef,
   onManage,
 }: TerminalPanelProps) {
   const [capacity, setCapacity] = useState<'limit' | 'busy'>();
@@ -184,6 +192,13 @@ export function TerminalPanel({
   useVisualViewportInset(panelRef, touch && active);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<TerminalSurface | null>(null);
+  useImperativeHandle(
+    focusRef,
+    () => () => {
+      if (!touch && active) surfaceRef.current?.focus();
+    },
+    [touch, active],
+  );
   const wsRef = useRef<WebSocket | null>(null);
   const unavailableRef = useRef(onUnavailable);
   unavailableRef.current = onUnavailable;

@@ -43,7 +43,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
-async function render(allowCatalog = true) {
+async function render(allowCatalog = true, localTabs = [tab]) {
   await act(async () =>
     root.render(
       <I18nProvider language="en">
@@ -54,7 +54,7 @@ async function render(allowCatalog = true) {
             catalog: allowCatalog ? catalog : undefined,
           }}
           tabs={[
-            tab,
+            ...localTabs,
             { ...tab, id: 'other', workspaceCwd: '/other', title: 'Foreign' },
           ]}
           onClose={onClose}
@@ -103,6 +103,45 @@ it('intersects active session visibility with exact workspace and only locates r
   expect(catalog.locate).toHaveBeenCalledWith('visible', 'terminal:two');
   expect(onClose).not.toHaveBeenCalled();
   expect(onSelect).not.toHaveBeenCalled();
+});
+it('distinguishes identical terminal names in sessions with the same title', async () => {
+  const ids = ['12345678-a', '12345678-b'];
+  vi.mocked(loadSessionCatalogOnce).mockResolvedValueOnce({
+    sessions: ids.map((sessionId) => ({
+      workspaceCwd: cwd,
+      sessionId,
+      displayName: 'Build',
+    })),
+  });
+  const dialog = await render();
+  const buttons = dialog.querySelectorAll<HTMLButtonElement>(
+    'button[aria-label^="Open: Build"]',
+  );
+  expect(buttons).toHaveLength(2);
+  expect(buttons[0].ariaLabel).not.toBe(buttons[1].ariaLabel);
+  expect(buttons[0].closest('li')?.textContent).not.toBe(
+    buttons[1].closest('li')?.textContent,
+  );
+  act(() => buttons[1].click());
+  expect(catalog.locate).toHaveBeenCalledWith(ids[1], 'terminal:two');
+});
+it('distinguishes local close actions without renaming the saved tabs', async () => {
+  const second = { ...tab, id: 'terminal:other' };
+  const dialog = await render(false, [
+    tab,
+    second,
+    { ...tab, id: 'terminal:third', title: 'Build · #1' },
+  ]);
+  const buttons = dialog.querySelectorAll<HTMLButtonElement>(
+    'button[aria-label^="Terminate and close:"]',
+  );
+  expect(buttons).toHaveLength(3);
+  expect(new Set(Array.from(buttons, (button) => button.ariaLabel)).size).toBe(
+    3,
+  );
+  act(() => buttons[1].click());
+  expect(onClose).toHaveBeenCalledWith(second.id);
+  expect(second.title).toBe('Build');
 });
 it('shortens untitled labels but locates the full session id', async () => {
   const sessionId = '12345678-1111-2222-3333-444444444444';

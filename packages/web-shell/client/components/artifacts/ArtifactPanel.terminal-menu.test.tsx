@@ -41,6 +41,7 @@ function renderMenu() {
         <ArtifactPanel
           artifacts={[]}
           tabs={[{ id: 'term', kind: 'terminal', title: 'Shell' }]}
+          terminalScope={{ cwd: '/workspace' }}
           activeTabId="term"
           reviewChanges={[]}
           selectedReviewPath={null}
@@ -70,6 +71,25 @@ function click(label: string) {
   ).find((element) => element.textContent === label);
   act(() => item!.click());
 }
+
+it('returns focus to Add panel when Escape dismisses the terminal manager', async () => {
+  renderMenu();
+  click('Manage terminals');
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog).not.toBeNull();
+  await act(async () => {
+    dialog.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(
+    container.querySelector('button[aria-label="Add panel"]'),
+  );
+});
 
 it('creates a terminal without an open callback or event argument', () => {
   const { create } = renderMenu();

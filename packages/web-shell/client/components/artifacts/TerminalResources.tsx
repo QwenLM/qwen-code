@@ -38,6 +38,7 @@ export interface TerminalScope {
 export function useTerminalManager(scope?: TerminalScope) {
   const { language } = useI18n();
   const [open, setOpen] = useState(false);
+  const focus = useRef<(() => void) | null>(null);
   useEffect(
     () => setOpen(false),
     [scope?.cwd, scope?.sessionId, scope?.catalog?.client],
@@ -49,7 +50,7 @@ export function useTerminalManager(scope?: TerminalScope) {
         onSelect: () => setOpen(true),
       }
     : undefined;
-  return { item, open, dismiss: () => setOpen(false) };
+  return { item, open, focus, dismiss: () => setOpen(false) };
 }
 
 export function createTerminalJump() {
@@ -76,7 +77,7 @@ export function createTerminalJump() {
       keyFor: (id: string, cwd: string) => string | undefined;
       load: (id: string, cwd: string) => Promise<void>;
       invocation: { current: number };
-      report: (error: unknown, message: string) => void;
+      report: (error: unknown) => void;
     }): TerminalScope | undefined {
       if (!enabled || !cwd) return;
       if (!client) return { cwd, sessionId };
@@ -99,8 +100,7 @@ export function createTerminalJump() {
             void request.catch((error: unknown) => {
               if (pending !== jump) return;
               pending = undefined;
-              if (jump.current())
-                report(error, 'Failed to open terminal session');
+              if (jump.current()) report(error);
             });
           },
         },
@@ -129,6 +129,7 @@ export function TerminalResources({
   tabs,
   onSelect,
   onClose,
+  focusSelected,
   restoreFocus,
   dismiss,
 }: {
@@ -136,11 +137,12 @@ export function TerminalResources({
   tabs: readonly ArtifactPanelTab[];
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
+  focusSelected?: () => void;
   restoreFocus?: () => void;
   dismiss: () => void;
 }) {
   const { t, language } = useI18n();
-  const dismissed = useRef(false);
+  const afterClose = useRef<(() => void) | undefined>(undefined);
   const m = terminalResources[language];
   const { cwd, sessionId, catalog } = scope;
   const client = catalog?.client;
@@ -199,12 +201,24 @@ export function TerminalResources({
       }
     }
   }
+  const names = new Map<string, number>();
+  for (const { owner, tab } of rows) {
+    const name = `${owner} · ${tab.title}`;
+    names.set(name, (names.get(name) ?? 0) + 1);
+  }
+  let number = 1;
+  for (const row of rows) {
+    const name = `${row.owner} · ${row.tab.title}`;
+    if (names.get(name) === 1) continue;
+    while (names.has(`${name} · #${number}`)) number++;
+    row.tab = { ...row.tab, title: `${row.tab.title} · #${number++}` };
+  }
   return (
     <Dialog
       open
       onOpenChange={(open) => {
         if (open) return;
-        dismissed.current = true;
+        afterClose.current = restoreFocus;
         dismiss();
       }}
     >
@@ -212,7 +226,7 @@ export function TerminalResources({
         className="grid-cols-1 sm:max-w-lg"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          if (dismissed.current) restoreFocus?.();
+          afterClose.current?.();
         }}
       >
         <DialogTitle className="pe-8">{m.manage}</DialogTitle>
@@ -242,6 +256,7 @@ export function TerminalResources({
                   variant="outline"
                   aria-label={`${t('common.open')}: ${owner} · ${tab.title}`}
                   onClick={() => {
+                    if (!target) afterClose.current = focusSelected;
                     dismiss();
                     if (target) catalog?.locate(target, tab.id);
                     else onSelect(tab.id);

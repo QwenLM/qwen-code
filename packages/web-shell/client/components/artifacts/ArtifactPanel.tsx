@@ -1654,6 +1654,7 @@ export function ArtifactPanel({
             >
               <TerminalPanel
                 terminalId={tab.id}
+                focusRef={tab.id === activeTab?.id ? manager.focus : null}
                 onManage={
                   tab.workspaceCwd === workspaceCwd
                     ? manager.item?.onSelect
@@ -2143,6 +2144,7 @@ export function ArtifactPanel({
           tabs={tabs}
           onSelect={onSelectTab}
           onClose={onCloseTab}
+          focusSelected={() => manager.focus.current?.()}
           restoreFocus={() => addButtonRef.current?.focus()}
           dismiss={manager.dismiss}
         />

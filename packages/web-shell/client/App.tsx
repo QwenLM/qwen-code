@@ -28447,7 +28447,7 @@ export function App({
       keyFor: getLogicalSessionKey,
       load: loadSidebarSession,
       invocation: sessionOpenInvocationRef,
-      report: reportError,
+      report: (error) => reportError(error, t('session.loadFailed')),
     }),
     terminalBridge: terminalAi.panel,
     terminalLinks: canPreviewTerminal
