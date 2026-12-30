@@ -426,11 +426,20 @@ function resolveVerifiedBwrapPath(
 /**
  * Wrap a child command launch with the active command execution policy.
  *
+ * Security scope & boundaries:
+ * - Enforces **filesystem write integrity** on Linux via Bubblewrap (`bwrap`):
+ *   read-only root (`--ro-bind / /`), explicit writable bind mounts, isolated
+ *   `/dev/shm`, and `--unshare-user --cap-drop ALL --die-with-parent`.
+ * - Omits `--unshare-pid --proc /proc` for K8s/OCI `maskedPaths` compatibility
+ *   and preserves the parent UID. Consequently, direct child env scrubbing is
+ *   **defense-in-depth (best-effort)** and is NOT a credential or process
+ *   isolation boundary — same-UID children can still inspect host
+ *   `/proc/<pid>/environ` or signal same-UID processes.
+ * - Uses `--dev-bind /dev /dev` for PTY compatibility, relying on container
+ *   device cgroups and minimal container `/dev` (not intended as a bare-host
+ *   UID 0 block-device boundary).
  * - When disabled (the default), returns the launch unchanged with zero OS
  *   probing or side effects across Linux, macOS, and Windows.
- * - When enabled on Linux, wraps the command in Bubblewrap (`bwrap`) with a
- *   read-only root filesystem, explicit writable bind mounts, isolated
- *   `/dev/shm`, and `--unshare-user --cap-drop ALL --die-with-parent`.
  * - When enabled on unsupported platforms (macOS/Windows) or when `bwrap` is
  *   unavailable, throws an error (fail-closed) rather than silently falling
  *   back to an unisolated shell.

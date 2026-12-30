@@ -1038,7 +1038,7 @@ export {
 } from './core/tool-hook-context.js';
 
 // ============================================================================
-// Startup profiler — cross-package event sink (first-screen perf observability)
+// Command execution isolation policy (opt-in Linux read-only bwrap)
 // ============================================================================
 
 export {
@@ -1062,6 +1062,10 @@ export {
   type ExecutionPolicyRuntimeDeps,
   type WrappedCommandLaunch,
 } from './services/shell-execution-policy.js';
+
+// ============================================================================
+// Startup profiler — cross-package event sink (first-screen perf observability)
+// ============================================================================
 
 export {
   setStartupEventSink,

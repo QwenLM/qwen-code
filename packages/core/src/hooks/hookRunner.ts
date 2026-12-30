@@ -1664,17 +1664,16 @@ export class HookRunner {
       const survivesParentExit =
         !options?.waitForProcessTree && canOutliveParent(eventName);
 
-      const effectiveExecutionPolicy = resolveSessionExecutionPolicy(
-        options?.executionPolicy ??
-          this.config?.getShellExecutionConfig?.()?.executionPolicy,
-        this.config?.getTargetDir?.(),
-      );
-
       // Evaluate and apply executionPolicy BEFORE allocating a cgroup so a
-      // fail-closed policy error (e.g. missing bwrap or invalid config) never
-      // leaks a cgroup or leaves `processTreeDrained` indeterminate.
+      // fail-closed policy error (e.g. invalid env config or missing bwrap)
+      // never leaks a cgroup or leaves `processTreeDrained` indeterminate.
       let wrappedCommand: ReturnType<typeof wrapCommandWithExecutionPolicy>;
       try {
+        const effectiveExecutionPolicy = resolveSessionExecutionPolicy(
+          options?.executionPolicy ??
+            this.config?.getShellExecutionConfig?.()?.executionPolicy,
+          this.config?.getTargetDir?.(),
+        );
         wrappedCommand = wrapCommandWithExecutionPolicy(
           {
             executable,

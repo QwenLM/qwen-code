@@ -752,7 +752,7 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
         {
           terminalWidth: 120,
           terminalHeight: 40,
-          ...(shellOptions?.sessionRoot
+          ...(shellOptions?.sessionRoot && shellOptions.sessionRoot !== cwd
             ? { sessionRoot: shellOptions.sessionRoot }
             : {}),
         },

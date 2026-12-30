@@ -202,7 +202,6 @@ export function createTerminalWsHandler(
           result = await registry.create({
             terminalId,
             workspaceCwd: workspace.workspaceCwd,
-            sessionRoot: workspace.workspaceCwd,
             env: workspace.env,
             command: workspace.command,
           });

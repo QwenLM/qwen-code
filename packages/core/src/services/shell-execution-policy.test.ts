@@ -11,6 +11,7 @@ import {
   EXECUTION_POLICY_BWRAP_PATH_ENV,
   EXECUTION_POLICY_ENABLED_ENV,
   EXECUTION_POLICY_FILESYSTEM_ENV,
+  EXECUTION_POLICY_OPERATOR_ENV_KEYS,
   EXECUTION_POLICY_TEMP_CWD_SUBDIR_ENV,
   EXECUTION_POLICY_TEMP_DIR_ENV,
   EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV,
@@ -303,6 +304,30 @@ describe('shell-execution-policy', () => {
           baseLaunch,
           policy,
           linuxDeps({
+            statSync: vi.fn(() =>
+              fakeStat(0o102755),
+            ) as unknown as typeof import('node:fs').statSync,
+          }),
+        ),
+      ).toThrow(/must not have setuid or setgid/);
+
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          baseLaunch,
+          policy,
+          linuxDeps({
+            statSync: vi.fn(() =>
+              fakeStat(0o040755, false),
+            ) as unknown as typeof import('node:fs').statSync,
+          }),
+        ),
+      ).toThrow(/not a regular file/);
+
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          baseLaunch,
+          policy,
+          linuxDeps({
             accessSync: vi.fn(() => {
               throw new Error('EACCES');
             }),
@@ -588,6 +613,47 @@ describe('shell-execution-policy', () => {
           deps,
         ),
       ).toThrow(/must not reside inside a writable directory/);
+    });
+
+    it('scrubs all operator env keys and all control-plane tokens from child env', () => {
+      const envWithAllSecrets: Record<string, string> = {
+        PATH: '/usr/bin:/bin',
+        QWEN_SERVER_TOKEN: 'srv-secret',
+        QWEN_DAEMON_TOKEN: 'daemon-secret',
+        QWEN_MANAGED_RUNTIME_BROKER_TOKEN: 'broker-secret',
+      };
+      for (const key of EXECUTION_POLICY_OPERATOR_ENV_KEYS) {
+        envWithAllSecrets[key] = 'operator-val';
+      }
+      const wrapped = wrapCommandWithExecutionPolicy(
+        {
+          executable: '/bin/bash',
+          args: ['-c', 'env'],
+          cwd: '/mnt/workspace/sessions/s1',
+          env: envWithAllSecrets,
+        },
+        {
+          enabled: true,
+          filesystem: 'read-only',
+          writablePaths: ['/mnt/workspace/artifacts'],
+          failClosed: true,
+        },
+        {
+          platform: 'linux',
+          statSync: (() => fakeStat(0o100755)) as never,
+          accessSync: (() => undefined) as never,
+          mkdirSync: (() => undefined) as never,
+          canonicalizePath: (p) => p,
+        },
+      );
+
+      expect(wrapped.env['PATH']).toBe('/usr/bin:/bin');
+      expect(wrapped.env['QWEN_SERVER_TOKEN']).toBeUndefined();
+      expect(wrapped.env['QWEN_DAEMON_TOKEN']).toBeUndefined();
+      expect(wrapped.env['QWEN_MANAGED_RUNTIME_BROKER_TOKEN']).toBeUndefined();
+      for (const key of EXECUTION_POLICY_OPERATOR_ENV_KEYS) {
+        expect(wrapped.env[key]).toBeUndefined();
+      }
     });
   });
 });

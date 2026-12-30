@@ -17739,7 +17739,6 @@ export function createSessionControlPlane(
               }
             },
             abort.signal,
-            { sessionRoot: entry.workspaceCwd },
           );
 
           const timeoutId = setTimeout(() => {
