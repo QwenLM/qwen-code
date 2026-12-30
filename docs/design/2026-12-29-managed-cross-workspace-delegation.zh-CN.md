@@ -2,8 +2,8 @@
 
 [English](2026-12-29-managed-cross-workspace-delegation.md) | [简体中文](2026-12-29-managed-cross-workspace-delegation.zh-CN.md)
 
-状态：方案设计中（日期：2026-12-29）。对应 Issue：[#22906](https://github.com/QwenLM/qwen-code/issues/22906)。
-基线：`main` @ `5cfafb5fa2e5`。本文档描述的设计尚未实现。
+状态：Slice 1 已实现，默认关闭；Slice 2 仍在方案阶段（日期：2026-12-29）。对应 Issue：[#22906](https://github.com/QwenLM/qwen-code/issues/22906)。
+问题描述的基线：`main` @ `5cfafb5fa2e5`。
 
 本文完整规定 Slice 1，即委托到一个新建的 Session；对 Slice 2，即跟进已有 Session，只写方向。文中 **A** 指发起委托的 Workspace 和 Session，**B** 指目标。
 
@@ -226,11 +226,15 @@ Plan 模式与 daemon 不同：daemon 的函数可能返回 Plan；这里从 Pla
 
 目标 Turn 完成后，中继再检查一次权限：A 的 Session 所有者和操作人都必须仍能读 B。这里有 `READER` 即可，因为这样的人本来就能在 B 中打开结果。只要有一人不能读，B 的任何文本都不会送到 A，委托以 `target_failed` 结束，提示只说明结果不可用。
 
+这次检查紧接在复制之前进行，但不在提交接受记录的那个事务里。如果访问权限恰好在两者之间被收回，结果仍会送达，与早一刻送达没有区别。重试复制时会重新检查；一旦副本写入 A，之后只重试接受这一步，不再检查。
+
 否则，中继把该 Turn 最新的 assistant 消息和一份回执复制到 A。`sent` 模式下，同一个 journal 事务提交接受记录和唤醒 A 的通知输入；`first-turn` 模式下，等待中的工具调用读取已接受的结果，不唤醒 A。每次委托只有一条接受记录，重复投递不会改变任何内容。结果到达时如果 A 正在关闭或已关闭，则标为 `orphaned`。
 
 Turn 完成但没有文本时，投递一句说明这一情况的固定文案。Turn 失败、被 B 中其他人取消，或 Session 被删除，都让委托以 `target_failed` 结束。处于 `RECOVERY_BLOCKED` 的 Turn 尚未结束，中继会继续观察。
 
 `first-turn` 的等待使用与 `agent` 工具相同的子任务等待计数，因此等待中的 Turn 不占 Turn 名额（[Turn 名额设计](2026-12-06-managed-harness-turn-slots.zh-CN.md) §4.5）。那里的论证假设链条只有一层；这里 A 可能等待 B，而 B 又在等待自己的子代理，但链条仍然有限，因为由委托创建的 Session 不能再委托。Harness 重启后，这一等待与前台子任务的等待以同样方式恢复，并受 A 的 Turn 截止时间约束。
+
+External Workspace 同一时刻只有一个持有者，而 Session 在等待期间不会放开挂载。如果两个 Session 互相等待对方 External Workspace 里的工作，就永远不会结束。因此在这类 Workspace 上，只要 A 持有挂载，或同一轮工具调用需要挂载，`first-turn` 调用就会被拒绝，答复会建议改用 `sent`。
 
 ### 4.8 取消与关闭
 
