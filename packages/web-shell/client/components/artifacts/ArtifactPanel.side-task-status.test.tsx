@@ -82,6 +82,7 @@ function publish(...rows: DaemonSessionLiveState[]) {
     store.applyLiveState('/w', rows, performance.now());
   });
 }
+const archiveTasks = vi.fn();
 function panel(open = true, parent = 'parent', archive = false) {
   return (
     <I18nProvider language="en">
@@ -96,8 +97,8 @@ function panel(open = true, parent = 'parent', archive = false) {
         sideTaskAvailable
         sideTaskLiveStateEnabled
         sideTasks={[
-          child,
-          { ...child, sessionId: 'other', title: 'Other' },
+          { ...child, archivable: true },
+          { ...child, sessionId: 'other', title: 'Other', archivable: true },
           {
             ...child,
             sessionId: 'foreign',
@@ -106,7 +107,7 @@ function panel(open = true, parent = 'parent', archive = false) {
           },
         ]}
         onCreateSideTask={vi.fn()}
-        onArchiveSideTasks={archive ? vi.fn() : undefined}
+        onArchiveSideTasks={archive ? archiveTasks : undefined}
         onSelectTab={vi.fn()}
         onCloseTab={vi.fn()}
         onOpenFilePreview={vi.fn()}
@@ -121,6 +122,49 @@ function status() {
     .querySelector(`[role="tab"] ${icon}`)
     ?.getAttribute('data-web-shell-session-status-icon');
 }
+it('combines title and live status without archiving hidden rows', () => {
+  publish(
+    live({ hasTurnError: true }),
+    live({ sessionId: 'other', hasTurnError: true }),
+  );
+  const root = mountReact(panel(false, 'parent', true));
+  const trigger = Array.from(root.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes('Side task'),
+  )!;
+  act(() => {
+    trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  });
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const select = document.querySelector<HTMLSelectElement>(
+    'select[aria-label="Status"]',
+  )!;
+  act(() => {
+    select.value = 'error';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, '  BuIL ');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const menu = () => document.querySelector('[role="menu"]')!.textContent;
+  expect(menu()).toContain('Build');
+  expect(menu()).not.toContain('Other');
+  publish(live({ hasActivePrompt: true }));
+  expect(menu()).toContain('No results');
+  expect(menu()).not.toContain('Archive completed');
+  publish(live({ hasTurnError: true }));
+  const bulk = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((row) => row.textContent?.includes('Archive completed'))!;
+  act(() => bulk.click());
+  expect(archiveTasks).toHaveBeenCalledExactlyOnceWith([
+    { ...child, archivable: true },
+  ]);
+});
+
 it.each([true, false])(
   'shows only scoped live rows, without reordering (archive %s)',
   (archive) => {
