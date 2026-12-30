@@ -50,13 +50,7 @@ initStartupProfiler();
 initCpuProfiler();
 
 type BootstrapRoute =
-  | 'serve'
-  | 'mcp'
-  | 'memory'
-  | 'worker'
-  | 'help'
-  | 'version'
-  | 'default';
+  'serve' | 'mcp' | 'memory' | 'worker' | 'help' | 'version' | 'default';
 
 export const TOP_LEVEL_COMMANDS = [
   ['agents <command>', 'Session agents: join a coordinator as a runtime'],
@@ -622,6 +616,7 @@ async function parseYargsCommand(
   parser: Argv,
   argv: readonly string[],
 ): Promise<void> {
+  const { AlreadyReportedError } = await import('./utils/errors.js');
   await new Promise<void>((resolve, reject) => {
     void Promise.resolve(
       parser.parse(
@@ -631,7 +626,10 @@ async function parseYargsCommand(
           _argv: ArgumentsCamelCase,
           output: string,
         ) => {
-          if (error instanceof FatalError) {
+          if (
+            error instanceof FatalError ||
+            error instanceof AlreadyReportedError
+          ) {
             reject(error);
             return;
           }
@@ -663,9 +661,8 @@ export async function runCliEntry(
   }
   if (rawArgv.length === 1 && rawArgv[0] === '--inbox-restricted-worker') {
     if (!process.connected) throw new Error('Private IPC required');
-    const { runRestrictedWorker } = await import(
-      './acp-integration/restricted-worker.js'
-    );
+    const { runRestrictedWorker } =
+      await import('./acp-integration/restricted-worker.js');
     return runRestrictedWorker();
   }
 
@@ -673,9 +670,8 @@ export async function runCliEntry(
     const { default: nodeModule } = await import('node:module');
     const result = nodeModule.enableCompileCache?.();
     if (!publishToEnv) return;
-    const { publishEntryCompileCache } = await import(
-      './config/compile-cache.js'
-    );
+    const { publishEntryCompileCache } =
+      await import('./config/compile-cache.js');
     publishEntryCompileCache(
       result,
       nodeModule.constants?.compileCacheStatus?.ENABLED,
@@ -711,9 +707,8 @@ export async function runCliEntry(
     delete process.env['QWEN_CODE_MANAGED_NPM_UPDATE_VERSION'];
     delete process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'];
     delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
-    const { installManagedNpmUpdate } = await import(
-      './utils/managed-npm-update.js'
-    );
+    const { installManagedNpmUpdate } =
+      await import('./utils/managed-npm-update.js');
     await installManagedNpmUpdate(managedUpdateVersion);
     return;
   }
@@ -770,9 +765,8 @@ export async function runCliEntry(
 
   if (route === 'serve') {
     installBundledChunkResolver(import.meta.url);
-    const { tryRunServeFastPath } = await import(
-      '@qwen-code/serve/fast-path.js'
-    );
+    const { tryRunServeFastPath } =
+      await import('@qwen-code/serve/fast-path.js');
     if (await tryRunServeFastPath(argv)) {
       return;
     }

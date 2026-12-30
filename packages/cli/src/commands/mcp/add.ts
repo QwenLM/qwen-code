@@ -5,6 +5,7 @@
  */
 
 // File for 'qwen mcp add' command
+import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import type { CommandModule } from 'yargs';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
@@ -98,14 +99,14 @@ async function addMcpServer(
 
   const hasOAuth = Boolean(
     oauthEnabled ||
-      oauthClientId ||
-      oauthClientSecret ||
-      oauthRedirectUri ||
-      oauthAuthorizationUrl ||
-      oauthTokenUrl ||
-      (scopes && scopes.length > 0) ||
-      (audiences && audiences.length > 0) ||
-      oauthRegistrationUrl,
+    oauthClientId ||
+    oauthClientSecret ||
+    oauthRedirectUri ||
+    oauthAuthorizationUrl ||
+    oauthTokenUrl ||
+    (scopes && scopes.length > 0) ||
+    (audiences && audiences.length > 0) ||
+    oauthRegistrationUrl,
   );
 
   // OAuth only applies to remote HTTP/SSE transports. Reject mixing with stdio
@@ -240,13 +241,8 @@ export const addCommand: CommandModule = {
       .strictCommands(false)
       // Throw after reporting so a parent failure handler cannot allow a write.
       .fail((message, error, parser) => {
-        // Yargs also calls fail(null, error) before propagating a rejected handler.
-        // Stop parent fail callbacks from printing usage for a handler error.
-        if (!message && error) {
-          if (error instanceof AlreadyReportedError) throw error;
-          writeStderrLine(error.message);
-          throw new AlreadyReportedError(error.message);
-        }
+        // Yargs propagates the handler's original rejection even if fail throws.
+        if (!message && error) throw error;
         const failure = message || 'Unknown argument error';
         writeStderrLine(failure);
         parser.showHelp(writeStdoutLine);
@@ -395,15 +391,23 @@ export const addCommand: CommandModule = {
         oauthClientSecret: argv['oauthClientSecret'] as string | undefined,
         oauthRedirectUri: argv['oauthRedirectUri'] as string | undefined,
         oauthAuthorizationUrl: argv['oauthAuthorizationUrl'] as
-          | string
-          | undefined,
+          string | undefined,
         oauthTokenUrl: argv['oauthTokenUrl'] as string | undefined,
         oauthScopes: argv['oauthScopes'] as unknown[] | undefined,
         oauthAudience: argv['oauthAudience'] as unknown[] | undefined,
         oauthRegistrationUrl: argv['oauthRegistrationUrl'] as
-          | string
-          | undefined,
+          string | undefined,
       },
-    );
+    ).catch((error: unknown) => {
+      if (
+        error instanceof FatalError ||
+        error instanceof AlreadyReportedError
+      ) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      writeStderrLine(message);
+      throw new AlreadyReportedError(message);
+    });
   },
 };

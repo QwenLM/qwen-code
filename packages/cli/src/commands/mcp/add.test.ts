@@ -299,6 +299,26 @@ describe('mcp add command', () => {
     },
   );
 
+  it('reports a fast-path settings failure once without usage', async () => {
+    const message = 'Cannot read user settings';
+    mockedLoadSettings.mockImplementationOnce(() => {
+      throw new Error(message);
+    });
+    await expect(
+      runCliEntry(['mcp', 'add', 'srv', 'cmd']),
+    ).rejects.toMatchObject({
+      name: 'AlreadyReportedError',
+      message,
+      exitCode: 1,
+    });
+    expect(mockWriteStderrLine).toHaveBeenCalledTimes(1);
+    expect(mockWriteStderrLine).toHaveBeenCalledWith(message);
+    expect(mockWriteStdoutLine.mock.calls.flat().join('\n')).not.toContain(
+      'Usage: qwen mcp add',
+    );
+    expect(mockSetValue).not.toHaveBeenCalled();
+  });
+
   it('reports handler errors once without printing usage', async () => {
     const failure = new Error('Cannot read user settings');
     mockedLoadSettings.mockImplementationOnce(() => {
