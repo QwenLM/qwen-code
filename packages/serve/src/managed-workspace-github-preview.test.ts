@@ -38,8 +38,8 @@ import { fetchManagedGitHubGraphQL } from './managed-workspace-github-preview.js
 vi.mock('./routes/workspace-github-prs.js', () => {
   throw new Error('Verified reads must not load HTTP routes');
 });
-vi.mock('./server/pr-watch-gh-hosts.js', () => {
-  throw new Error('Verified reads must not load local gh host selection');
+vi.mock('./server/pr-watch-observation.js', () => {
+  throw new Error('Host selection must not load PR watch observation');
 });
 
 const ghState = vi.hoisted(() => ({

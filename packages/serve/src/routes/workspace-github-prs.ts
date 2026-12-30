@@ -51,6 +51,12 @@ import {
   type FetchGitHubPullRequestDiscussionSummaryResult,
 } from '@qwen-code/qwen-code-core/utils/github-pr-discussion-summary.js';
 import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import {
+  redactKnownValue,
+  sanitizeGitHubPrErrorMessage,
+  sanitizeMessage,
+  sweepAbsolutePaths,
+} from '../server/github-pr-error-message.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { matchesIfNoneMatch } from '../server/if-none-match.js';
 import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
@@ -200,58 +206,7 @@ function parseResolvePrReference(
   return undefined;
 }
 
-function sanitizeMessage(message: string, workspaceCwd: string): string {
-  return message.split(workspaceCwd).join('<workspace>');
-}
-
-// The resolved fallback binary can contain spaces (`/Users/John Smith/...`),
-// which a whitespace-bounded token sweep cannot own; redacting the exact value
-// the producer reported removes it whole.
-function redactKnownValue(message: string, value: string | undefined): string {
-  return value === undefined || value === ''
-    ? message
-    : message.split(value).join('<path>');
-}
-
-// The resolved gh binary can be an absolute install path (a launchd-shaped
-// daemon's PATH does not carry the package-manager bin dir), and Node's spawn
-// errors embed it — as can gh's own stderr. Sweep ANY surviving absolute-path
-// token, whatever sentence wraps it, AFTER the two known-path replacements so
-// they still label their payloads, and BEFORE the caller truncates: the
-// display cap must never cut a path before it is redacted.
-//
-// The negative lookbehind is what keeps the sweep honest about token starts:
-// a path glued after `=`, `,`, `[` or a backtick is still a path (`open=/Users/…`
-// from gh's own stderr, `` `/Users/…` `` from Node), while `:` and `/` stay
-// excluded so `https://…` and a mid-path slash are never re-matched, and `>`
-// stays excluded so the `<workspace>/sub` label survives.
-function sweepAbsolutePaths(message: string): string {
-  return message.replace(
-    /(?<![\w~.:/\\<>-])(?:\/|[A-Za-z]:[\\/]|\\\\)[^\s'"<>]*/g,
-    '<path>',
-  );
-}
-
-/**
- * Redact resolved fallback binary, workspace, optional git root, and any
- * remaining absolute-path tokens from a GitHub CLI failure message before
- * truncating to the wire cap.
- */
-export function sanitizeGitHubPrErrorMessage(
-  rawMessage: string,
-  workspaceCwd: string,
-  binary?: string,
-  gitRoot?: string,
-): string {
-  let sanitized = sanitizeMessage(
-    redactKnownValue(rawMessage, binary),
-    workspaceCwd,
-  );
-  if (gitRoot) {
-    sanitized = sanitizeMessage(sanitized, gitRoot);
-  }
-  return sweepAbsolutePaths(sanitized).slice(0, GITHUB_PR_ERROR_MESSAGE_MAX);
-}
+export { sanitizeGitHubPrErrorMessage };
 
 /**
  * Fingerprint of `gh`-relevant environment keys so cached GitHub read

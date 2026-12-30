@@ -110,6 +110,28 @@ describe('managed-workspace-github follow-up fixes', () => {
     ]);
   });
 
+  it('returns a redacted string for a failed files operation', async () => {
+    mocks.fetchGitHubPullRequestFiles.mockResolvedValue({
+      kind: 'failed',
+      message: 'files failed with test-token',
+    });
+    const result = await runManagedWorkspaceGitHub(
+      rootDir,
+      '.',
+      {
+        protocolVersion: 1,
+        operation: 'files',
+        number: 91,
+        auth: { mode: 'token', token: 'test-token' },
+      },
+      rootIdentity,
+    );
+    expect(result).toMatchObject({
+      kind: 'failed',
+      message: 'files failed with <redacted>',
+    });
+  });
+
   it('refuses hostless gh-resolved when the remote URL is absent or unparseable', async () => {
     await writeGitRepo(rootDir, {
       origin: { url: '/local/mirror/repo.git', ghResolved: 'org/repo' },
