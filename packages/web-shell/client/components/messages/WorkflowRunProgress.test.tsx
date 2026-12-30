@@ -79,7 +79,7 @@ it.each(['completed', 'running'] as const)(
     expect(container.textContent).toContain(
       status === 'running'
         ? 'Waiting for the first agent dispatch'
-        : 'No agent dispatches recorded',
+        : 'No agent dispatch details available',
     );
   },
 );
@@ -105,6 +105,9 @@ it('shows visits, agent settlements, budget and approval even before graph data 
   expect(text).toContain('Phase visits: 1');
   expect(text).toContain('Review');
   expect(text).toContain('1/2 agents finished');
+  expect(container.textContent).toContain(
+    'No agent dispatch details available',
+  );
   expect(text).toContain('321 / 8.0k tokens');
   expect(text).toContain('Paused');
   expect(text).toContain('Approval needed');

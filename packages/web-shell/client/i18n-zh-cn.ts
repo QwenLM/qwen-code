@@ -5197,7 +5197,7 @@ export const ZH: Messages = {
   'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一个 Agent 调度…',
-  'workflow.graph.notRecorded': '暂无 Agent 调度记录。',
+  'workflow.graph.notRecorded': '暂无 Agent 调度明细。',
   'workflow.inline.loading': '正在加载 Workflow 实时执行状态…',
   'workflow.inline.unavailable': '当前会话中已无法读取这次 Workflow 运行。',
   'workflow.graph.omitted': (v) =>

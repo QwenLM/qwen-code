@@ -954,7 +954,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'tasks.kind.monitor': 'مراقب',
   'tasks.kind.workflow': 'سير عمل',
   'workflow.graph.waiting': 'في انتظار إرسال أول وكيل…',
-  'workflow.graph.notRecorded': 'لا توجد سجلات لإرسال وكلاء.',
+  'workflow.graph.notRecorded': 'لا تتوفر تفاصيل إرسال الوكلاء.',
   'workflow.inline.loading': 'جارٍ تحميل تنفيذ سير العمل المباشر…',
   'workflow.inline.unavailable':
     'تشغيل سير العمل هذا لم يعد متاحاً في الجلسة الحالية.',

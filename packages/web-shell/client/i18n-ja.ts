@@ -5405,7 +5405,8 @@ ${v.url}`
   'tasks.kind.mcpEvents': 'MCP イベント',
   'tasks.kind.workflow': 'ワークフロー',
   'workflow.graph.waiting': '最初のエージェントのディスパッチを待っています…',
-  'workflow.graph.notRecorded': 'エージェントのディスパッチ記録はありません。',
+  'workflow.graph.notRecorded':
+    'エージェントのディスパッチの詳細はありません。',
   'workflow.inline.loading': 'ワークフローのライブ実行を読み込み中…',
   'workflow.inline.unavailable':
     'このワークフロー実行は現在のセッションでは利用できなくなりました。',
