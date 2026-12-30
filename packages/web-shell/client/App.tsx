@@ -25723,6 +25723,7 @@ export function App({
   const handleSelectCustomSidebarItem = useCallback(
     (item: WebShellSidebarCustomItem) => {
       if (item.disabled) return;
+      if (item.renderContent && !canLeaveEventInboxRef.current()) return;
       closeMobileDrawer();
       if (item.renderContent) {
         openCustomSidebarPanel(item.id);

@@ -427,6 +427,24 @@ describe('EventInboxPanel dirty settings guards', () => {
     );
   });
 
+  it('stops before reloading settings if the model list request fails', async () => {
+    renderPanel();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Model settings' }),
+    );
+    const instructions = await screen.findByLabelText('Instructions');
+    fireEvent.change(instructions, { target: { value: 'local draft' } });
+    const settingsCalls = mockClient.getInboxAgentSettings.mock.calls.length;
+    mockClient.getInboxAgent.mockRejectedValueOnce({ status: 503 });
+    fireEvent.click(screen.getByText('Can’t find a model?'));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh models' }));
+    await screen.findByText(/Request failed/);
+    expect(mockClient.getInboxAgentSettings).toHaveBeenCalledTimes(
+      settingsCalls,
+    );
+    expect(screen.getByDisplayValue('local draft')).toBeTruthy();
+  });
+
   it('disables manage-bar apply while the settings draft is dirty', async () => {
     (mockClient as unknown as { inboxLearning: unknown }).inboxLearning = {
       listInboxProposals: vi.fn(async () => ({ items: [] })),

@@ -356,6 +356,17 @@ export function EventInboxPanel({
     retryFocusRef.current = true;
     revalidateDecisions();
   }, [revalidateDecisions]);
+  function openAgent(tab: 'decisions' | 'settings') {
+    setAutoOpened(false);
+    setManualTrigger(0);
+    setManualHandoff(undefined);
+    void agent?.refresh().catch(() => {
+      // The panel can open with the last known models if background refresh fails.
+    });
+    if (tab === 'decisions') revalidateDecisions();
+    setAgentOpen(tab);
+  }
+
   useEffect(() => {
     if (!autoOpened || agentOpen !== 'decisions' || decisions.reason !== 'off')
       return;
@@ -1708,14 +1719,7 @@ export function EventInboxPanel({
                     size="icon-sm"
                     aria-label={t('eventInbox.agent.title')}
                     title={t('eventInbox.agent.title')}
-                    onClick={() => {
-                      setAutoOpened(false);
-                      setManualTrigger(0);
-                      setManualHandoff(undefined);
-                      void agent.refresh();
-                      revalidateDecisions();
-                      setAgentOpen('decisions');
-                    }}
+                    onClick={() => openAgent('decisions')}
                   >
                     <BotIcon size={16} aria-hidden="true" />
                   </Button>
@@ -1724,13 +1728,7 @@ export function EventInboxPanel({
                       type="button"
                       variant="outline"
                       size="xs"
-                      onClick={() => {
-                        setAutoOpened(false);
-                        setManualTrigger(0);
-                        setManualHandoff(undefined);
-                        void agent.refresh();
-                        setAgentOpen('settings');
-                      }}
+                      onClick={() => openAgent('settings')}
                     >
                       {t('eventInbox.scheduler.modelSettings')}
                     </Button>

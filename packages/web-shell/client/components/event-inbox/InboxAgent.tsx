@@ -236,27 +236,23 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
       const gen = ++refreshGenRef.current;
       const requestClient = client;
       const requestScope = scope;
-      try {
-        const data = await client.getInboxAgent?.();
-        if (!data) return;
-        if (
-          gen !== refreshGenRef.current ||
-          latestRef.current.client !== requestClient ||
-          latestRef.current.scope !== requestScope
-        ) {
-          return;
-        }
-        setState((prev) =>
-          prev && prev.client === requestClient && prev.scope === requestScope
-            ? {
-                ...prev,
-                data: { ...data, messages: prev.data.messages },
-              }
-            : prev,
-        );
-      } catch {
-        // Keep last known state when refresh fails.
+      const data = await client.getInboxAgent?.();
+      if (!data) return;
+      if (
+        gen !== refreshGenRef.current ||
+        latestRef.current.client !== requestClient ||
+        latestRef.current.scope !== requestScope
+      ) {
+        return;
       }
+      setState((prev) =>
+        prev && prev.client === requestClient && prev.scope === requestScope
+          ? {
+              ...prev,
+              data: { ...data, messages: prev.data.messages },
+            }
+          : prev,
+      );
     },
     setAutopilot(autopilot: DaemonInboxAutopilotStatus) {
       invalidateRefresh();

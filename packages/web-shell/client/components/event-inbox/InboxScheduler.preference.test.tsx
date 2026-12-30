@@ -1163,15 +1163,10 @@ describe('InboxScheduler preference suggestions', () => {
 
   it('guards dirty drafts on Refresh models across same and newer revisions', async () => {
     const client = makeClient();
-    let settingsCalls = 0;
-    client.getInboxAgentSettings.mockImplementation(async () => {
-      settingsCalls += 1;
-      if (settingsCalls <= 2) return makeView(1);
-      return {
-        ...makeView(2),
-        settings: makeSettings({ instructions: 'server' }),
-      };
-    });
+    client.getInboxAgentSettings
+      .mockResolvedValueOnce(makeView(1))
+      .mockResolvedValueOnce(makeView(1))
+      .mockResolvedValue(makeView(2));
     const onRefreshModels = vi.fn(async () => {});
     renderScheduler({ client, cases: [], onRefreshModels });
     const settings = await screen.findByRole('button', {
@@ -1192,12 +1187,19 @@ describe('InboxScheduler preference suggestions', () => {
       waitFor(() => expect(refreshModels().matches(':disabled')).toBe(false));
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     fireEvent.click(refreshModels());
-    await waitFor(() => expect(settingsCalls).toBe(2));
     await ready();
+    expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(2);
     expect(mode().value).toBe('off');
     expect(confirm).not.toHaveBeenCalled();
+    client.getInboxAgentSettings.mockRejectedValueOnce({ status: 409 });
     fireEvent.click(refreshModels());
-    await waitFor(() => expect(settingsCalls).toBe(3));
+    await screen.findByText(/Request failed/);
+    await ready();
+    expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(3);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(mode().value).toBe('off');
+    fireEvent.click(refreshModels());
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     await ready();
     expect(confirm).toHaveBeenCalledWith('Discard unsaved settings?');
     expect(mode().value).toBe('off');
@@ -1207,11 +1209,18 @@ describe('InboxScheduler preference suggestions', () => {
       ),
     ).toBeTruthy();
     confirm.mockReturnValue(true);
+    client.getInboxAgentStatus.mockRejectedValueOnce({ status: 503 });
     fireEvent.click(refreshModels());
-    await waitFor(() => expect(settingsCalls).toBe(4));
+    await screen.findByText(/Request failed/);
+    await ready();
+    expect(mode().value).toBe('off');
+    expect(screen.getByText(/Unsaved changes/)).toBeTruthy();
+    fireEvent.click(refreshModels());
     await waitFor(() => expect(mode().value).toBe('assist'));
     expect(screen.queryByText(/Unsaved changes/)).toBeNull();
-    expect(onRefreshModels).toHaveBeenCalledTimes(3);
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(onRefreshModels).toHaveBeenCalledTimes(5);
+    expect(client.updateInboxAgentSettings).not.toHaveBeenCalled();
   });
 
   it('scopes embedded-shell signals to the workspace provider baseUrl without a daemon target provider', async () => {

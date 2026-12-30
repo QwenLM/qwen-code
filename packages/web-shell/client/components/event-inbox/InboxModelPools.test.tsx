@@ -122,6 +122,11 @@ describe('InboxModelPools', () => {
     expect(
       screen.getByText(/Not all models support the requested reasoning effort/),
     ).toBeTruthy();
+    expect(
+      screen.getByText(
+        /one maintenance pool per cost tier and one development pool/,
+      ),
+    ).toBeTruthy();
     expect(cards()[0].open).toBe(false);
     expect(cards()[0].querySelector('summary')?.textContent).toContain(
       'custom · high · Enabled 1/2',

@@ -781,6 +781,23 @@ export function InboxScheduler({
     return load(signal, filter, item, false, undefined, true);
   }
 
+  async function refreshModels(signal: AbortSignal) {
+    await onRefreshModels?.();
+    if (signal.aborted) return;
+    const snapshot = await client.getInboxAgentSettings(signal);
+    if (signal.aborted) return;
+    const discardDraft =
+      dirtyRef.current && snapshot.revision !== viewRef.current?.revision;
+    if (
+      discardDraft &&
+      !window.confirm(t('eventInbox.schedulerSettings.confirmDiscard'))
+    ) {
+      setNotice('conflict');
+      return;
+    }
+    await load(signal, filter, item, false, snapshot, discardDraft);
+  }
+
   useEffect(() => {
     const hasSnapshot = Boolean(decisionsRef.current?.available);
     const discover = !hasSnapshot && !openRef.current;
@@ -1561,28 +1578,9 @@ export function InboxScheduler({
                   onDirtyChange={setDirty}
                   onDiscard={() => setPendingDraftPolicy(undefined)}
                   onRefreshModels={() =>
-                    void run(async (signal) => {
-                      await onRefreshModels?.();
-                      if (signal.aborted) return;
-                      const snapshot =
-                        await client.getInboxAgentSettings(signal);
-                      if (signal.aborted) return;
-                      if (
-                        dirtyRef.current &&
-                        viewRef.current &&
-                        snapshot.revision !== viewRef.current.revision
-                      ) {
-                        if (
-                          !window.confirm(
-                            t('eventInbox.schedulerSettings.confirmDiscard'),
-                          )
-                        ) {
-                          setNotice('conflict');
-                          return;
-                        }
-                        setPendingDraftPolicy(undefined);
-                      }
-                      await load(signal, filter, item, false, snapshot);
+                    void run(refreshModels, {
+                      reloadOnConflict: false,
+                      conflictNotice: 'failed',
                     })
                   }
                   onEdit={() => {
