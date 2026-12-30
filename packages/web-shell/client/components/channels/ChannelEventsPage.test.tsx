@@ -6,7 +6,7 @@
 
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -28,6 +28,8 @@ const {
   eventsMock,
   useChannelsMock,
   channelsState,
+  channelsErrorState,
+  reloadChannelsMock,
   workspaceState,
 } = vi.hoisted(() => ({
   eventsState: {
@@ -52,6 +54,8 @@ const {
   channelsState: {
     current: {} as Record<string, { config?: Record<string, unknown> }>,
   },
+  channelsErrorState: { current: undefined as Error | undefined },
+  reloadChannelsMock: vi.fn(),
   workspaceState: {
     current: {
       workspaceCwd: '/workspace/demo',
@@ -77,7 +81,11 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   },
   useChannels: (options: unknown) => {
     useChannelsMock(options);
-    return { channels: channelsState.current };
+    return {
+      channels: channelsState.current,
+      error: channelsErrorState.current,
+      reload: reloadChannelsMock,
+    };
   },
   useWorkspace: () => workspaceState.current,
 }));
@@ -102,6 +110,8 @@ beforeEach(() => {
   };
   eventsMock.mockClear();
   useChannelsMock.mockClear();
+  reloadChannelsMock.mockClear();
+  channelsErrorState.current = undefined;
   channelsState.current = { bot: {}, 'ci-reporter': {} };
   workspaceState.current.capabilities.features = ['channel_management'];
   workspaceState.current.capabilities.workspaces = undefined;
@@ -115,11 +125,30 @@ afterEach(() => {
   container.remove();
 });
 
-async function renderPage(language: 'en' | 'zh-CN' = 'en') {
+const { ChannelSessionNavigation } = await import('./ChannelSessionNavigation');
+const openSession = vi.fn();
+
+async function renderPage(
+  language: 'en' | 'zh-CN' = 'en',
+  props: Partial<ComponentProps<typeof ChannelEventsPage>> = {},
+) {
+  const workspaces = [
+    ...new Set([
+      ...(workspaceState.current.capabilities.workspaces ?? []).map(
+        (entry) => entry.cwd,
+      ),
+      '/workspace/demo',
+      '/work/other',
+    ]),
+  ];
   await act(async () => {
     root.render(
       <I18nProvider language={language}>
-        <ChannelEventsPage onClose={vi.fn()} />
+        <ChannelSessionNavigation.Provider
+          value={{ workspaces, open: openSession }}
+        >
+          <ChannelEventsPage onClose={vi.fn()} {...props} />
+        </ChannelSessionNavigation.Provider>
       </I18nProvider>,
     );
   });
@@ -585,28 +614,232 @@ describe('ChannelEventsPage', () => {
     const button = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Open session"]',
     );
-    expect(button).toBeTruthy();
-    let detail: unknown;
-    const listener = (event: Event) => {
-      detail = (event as CustomEvent).detail;
-    };
-    window.addEventListener('qwen:open-session', listener);
-    try {
-      await act(async () => {
-        button!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      });
-    } finally {
-      window.removeEventListener('qwen:open-session', listener);
-    }
-    expect(detail).toEqual({
+    act(() => button!.click());
+    expect(openSession).toHaveBeenCalledWith({
+      channel: 'gh-bot',
+      channelCwd: '/workspace/demo',
       sessionId: 'session-bound',
-      workspaceCwd: '/work/other',
+      owner: '/work/other',
     });
   });
 
-  it('falls back to the selected workspace for records without an owner', async () => {
-    // Outbound rows written before sessionWorkspaceCwd existed carry only
-    // the sessionId; the reply session lives in the journal's workspace.
+  it.each(['/removed', '/untrusted'])(
+    'blocks %s without showing cached journal controls',
+    async (cwd) => {
+      workspaceState.current.capabilities.workspaces = [
+        { id: 'main', cwd: '/workspace/demo', primary: true, trusted: true },
+        { id: 'other', cwd: '/untrusted', primary: false, trusted: false },
+      ];
+      eventsState.current.data = { events: [], truncated: true };
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <ChannelEventsPage workspaceCwd={cwd} initialChannel="gh-bot" />
+          </I18nProvider>,
+        );
+      });
+      expect(eventsMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ enabled: false }),
+      );
+      expect(useChannelsMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ enabled: false, autoLoad: false }),
+      );
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Workspace unavailable or untrusted',
+      );
+      expect(container.textContent).not.toContain('No events yet');
+      expect(container.textContent).not.toContain(
+        'Older events are not shown.',
+      );
+      expect(container.textContent).toContain('/workspace/demo');
+    },
+  );
+
+  it('suppresses colliding sanitized labels but still links a unique exact channel', async () => {
+    channelsState.current = { 'team\u200Bbot': {}, 'team bot': {} };
+    eventsState.current.data = {
+      truncated: false,
+      events: [
+        {
+          at: '2026-11-02T02:00:00.000Z',
+          channel: 'team bot',
+          type: 'task',
+          outcome: 'delivered',
+          sessionId: 'alias-session',
+          sessionWorkspaceCwd: '/work/other',
+        },
+      ],
+    };
+    await renderPage();
+    expect(container.textContent).toContain('team bot');
+    expect(
+      container.querySelector('button[aria-label="Open session"]'),
+    ).toBeNull();
+
+    channelsState.current = { 'team bot': {} };
+    await renderPage();
+    expect(
+      container.querySelector('button[aria-label="Open session"]'),
+    ).not.toBeNull();
+  });
+
+  it('does not revive an old seed when the parent retains initialChannel across a user workspace choice', async () => {
+    workspaceState.current.capabilities.workspaces = undefined;
+    eventsState.current.data = { truncated: false, events: [] };
+    await renderPage('en', {
+      workspaceCwd: '/workspace/a',
+      initialChannel: 'secret',
+    });
+    const recovery = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === '/workspace/demo',
+    );
+    await act(async () => recovery!.click());
+    await renderPage('en', {
+      workspaceCwd: '/workspace/b',
+      initialChannel: 'secret',
+    });
+    workspaceState.current.capabilities.workspaces = [
+      { id: 'b', cwd: '/workspace/b', primary: false, trusted: true },
+    ];
+    eventsMock.mockClear();
+    await renderPage('en', {
+      workspaceCwd: '/workspace/b',
+      initialChannel: 'secret',
+    });
+    const lastCall = eventsMock.mock.calls.at(-1)?.[0];
+    expect(lastCall).toMatchObject({ workspaceCwd: '/workspace/b' });
+    expect(lastCall?.channel).toBeUndefined();
+  });
+
+  it('keeps a return channel when the initial workspace resolves after first render', async () => {
+    workspaceState.current.capabilities.workspaces = undefined;
+    eventsState.current.data = { truncated: false, events: [] };
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ChannelEventsPage
+            embedded
+            workspaceCwd="/workspace/a"
+            initialChannel="fresh-bot"
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(eventsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: false }),
+    );
+    workspaceState.current.capabilities.workspaces = [
+      { id: 'a', cwd: '/workspace/a', primary: false, trusted: true },
+    ];
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ChannelEventsPage
+            embedded
+            workspaceCwd="/workspace/a"
+            initialChannel="fresh-bot"
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(eventsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        workspaceCwd: '/workspace/a',
+        channel: 'fresh-bot',
+      }),
+    );
+  });
+
+  it('clears a delayed seed when the user chooses another workspace first', async () => {
+    workspaceState.current.capabilities.workspaces = undefined;
+    const onWorkspaceCwdChange = vi.fn();
+    eventsState.current.data = { truncated: false, events: [] };
+    await renderPage('en', {
+      workspaceCwd: '/workspace/a',
+      initialChannel: 'secret',
+      onWorkspaceCwdChange,
+    });
+    const recovery = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === '/workspace/demo',
+    );
+    expect(recovery).toBeDefined();
+    await act(async () => recovery!.click());
+    expect(onWorkspaceCwdChange).toHaveBeenCalledWith('/workspace/demo');
+    workspaceState.current.capabilities.workspaces = [
+      { id: 'demo', cwd: '/workspace/demo', primary: true, trusted: true },
+    ];
+    eventsMock.mockClear();
+    await renderPage('en', {
+      workspaceCwd: '/workspace/demo',
+      onWorkspaceCwdChange,
+    });
+    const lastCall = eventsMock.mock.calls.at(-1)?.[0];
+    expect(lastCall).toMatchObject({ workspaceCwd: '/workspace/demo' });
+    expect(lastCall?.channel).toBeUndefined();
+  });
+
+  it('keeps events visible when only the channel list fails', async () => {
+    channelsState.current = {};
+    channelsErrorState.current = new Error('channel list offline');
+    eventsState.current.data = { truncated: false, events: [] };
+    await renderPage();
+    expect(container.textContent).toContain('Could not load the Channel list');
+    expect(container.textContent).toContain('channel list offline');
+    expect(container.textContent).toContain('No events yet');
+    expect(container.textContent).not.toContain(
+      'Could not load Channel events',
+    );
+  });
+
+  it('recovers from a blocked workspace and explains when none is trusted', async () => {
+    workspaceState.current.capabilities.workspaces = [
+      { id: 'main', cwd: '/workspace/demo', primary: true, trusted: true },
+    ];
+    const onWorkspaceCwdChange = vi.fn();
+    await renderPage('en', {
+      workspaceCwd: '/removed',
+      onWorkspaceCwdChange,
+    });
+    await click('/workspace/demo');
+    expect(onWorkspaceCwdChange).toHaveBeenCalledWith('/workspace/demo');
+
+    workspaceState.current.capabilities.workspaces = [
+      { id: 'other', cwd: '/untrusted', primary: true, trusted: false },
+    ];
+    await renderPage('en', { workspaceCwd: '/untrusted' });
+    expect(container.textContent).toContain(
+      'No trusted workspace is available.',
+    );
+  });
+
+  it('retries the channel list together with the journal on refresh', async () => {
+    await renderPage();
+    await click('Refresh');
+    expect(eventsState.current.reload).toHaveBeenCalledTimes(1);
+    expect(reloadChannelsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports channel filter changes to the hub', async () => {
+    const onChannelChange = vi.fn();
+    await renderPage('en', { onChannelChange });
+    const trigger = container.querySelector<HTMLElement>(
+      'button[aria-label="Channel"]',
+    );
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      pointerClick(trigger!);
+    });
+    const option = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((item) => item.textContent?.trim() === 'ci-reporter');
+    expect(option).toBeDefined();
+    await act(async () => {
+      pointerClick(option!);
+    });
+    expect(onChannelChange).toHaveBeenCalledWith('ci-reporter');
+  });
+
+  it('does not guess the owner for old records', async () => {
     eventsState.current.data = {
       truncated: false,
       events: [
@@ -627,23 +860,7 @@ describe('ChannelEventsPage', () => {
     const button = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Open session"]',
     );
-    expect(button).toBeTruthy();
-    let detail: unknown;
-    const listener = (event: Event) => {
-      detail = (event as CustomEvent).detail;
-    };
-    window.addEventListener('qwen:open-session', listener);
-    try {
-      await act(async () => {
-        button!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      });
-    } finally {
-      window.removeEventListener('qwen:open-session', listener);
-    }
-    expect(detail).toEqual({
-      sessionId: 'session-reply',
-      workspaceCwd: '/workspace/demo',
-    });
+    expect(button).toBeNull();
   });
 
   it('does not offer a session jump for events without a session', async () => {
@@ -1159,5 +1376,19 @@ describe('ChannelEventsPage', () => {
     const lastCall = eventsMock.mock.calls.at(-1)?.[0];
     expect(lastCall).toMatchObject({ workspaceCwd: '/workspace/a' });
     expect(lastCall?.channel).toBeUndefined();
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelEventsPage embedded workspaceCwd="/workspace/b" />
+        </I18nProvider>,
+      ),
+    );
+    expect(eventsMock.mock.calls.at(-1)?.[0].channel).toBeUndefined();
+    expect(eventsMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceCwd: '/workspace/a',
+        channel: 'fresh-bot',
+      }),
+    );
   });
 });
