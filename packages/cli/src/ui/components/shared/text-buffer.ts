@@ -2648,7 +2648,9 @@ export function useTextBuffer({
   }, [dispatch]);
 
   const openInExternalEditor = useCallback(
-    async (opts: { editor?: string } = {}): Promise<void> => {
+    async (
+      opts: { editor?: string; vimMode?: 'NORMAL' | 'INSERT' } = {},
+    ): Promise<void> => {
       const wasRaw = stdin?.isRaw ?? false;
       try {
         const currentText = stateRef.current.lines.join('\n');
@@ -2663,6 +2665,18 @@ export function useTextBuffer({
         if (newText !== currentText) {
           dispatch({ type: 'create_undo_snapshot' });
           dispatch({ type: 'set_text', payload: newText, pushToUndo: false });
+          if (opts.vimMode === 'NORMAL') {
+            const row = stateRef.current.cursorRow;
+            const lineLength = cpLen(stateRef.current.lines[row] ?? '');
+            dispatch({
+              type: 'set_cursor',
+              payload: {
+                cursorRow: row,
+                cursorCol: lineLength > 0 ? lineLength - 1 : 0,
+                preferredCol: null,
+              },
+            });
+          }
         }
       } catch (err) {
         debugLogger.error('[useTextBuffer] external editor error', err);
@@ -2988,7 +3002,10 @@ export interface TextBuffer {
    * Uses the synchronous spawn API so the calling process blocks until the
    * editor closes, mirroring Git's behaviour.
    */
-  openInExternalEditor: (opts?: { editor?: string }) => Promise<void>;
+  openInExternalEditor: (opts?: {
+    editor?: string;
+    vimMode?: 'NORMAL' | 'INSERT';
+  }) => Promise<void>;
 
   replaceRangeByOffset: (
     startOffset: number,

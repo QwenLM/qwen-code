@@ -378,6 +378,23 @@ describe('getAbsolutePosition', () => {
   });
 });
 
+describe('BaseTextInput vim external editor hand-off', () => {
+  it('passes the active vim mode to openInExternalEditor', () => {
+    const buffer = createBuffer();
+    render(
+      <BaseTextInput buffer={buffer} onSubmit={vi.fn()} vimMode="NORMAL" />,
+    );
+
+    captureKeypressHandler()(
+      makeKey({ name: 'x', ctrl: true, sequence: '\x18' }),
+    );
+
+    expect(buffer.openInExternalEditor).toHaveBeenCalledWith({
+      vimMode: 'NORMAL',
+    });
+  });
+});
+
 describe('defaultRenderLine', () => {
   it('renders the software cursor on the current character', () => {
     const { lastFrame } = render(
