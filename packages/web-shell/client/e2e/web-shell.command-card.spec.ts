@@ -103,7 +103,10 @@ test('shell card separates output, reveals and copies commands, and retains fail
   await expect(collapsedSteps).toHaveCount(1);
   await collapsedSteps.first().click();
   await page
-    .getByRole('button', { name: 'Wait for daemon health', exact: true })
+    .getByRole('button', {
+      name: 'Wait for daemon health · 退出码 0',
+      exact: true,
+    })
     .click();
   const health = page.locator('[data-transcript-tool-call-id="health"]');
   const card = health.locator('[data-shell-command-card]');
@@ -168,7 +171,7 @@ test('shell card separates output, reveals and copies commands, and retains fail
     path: testInfo.outputPath('command-card-expanded.png'),
   });
   await page
-    .getByRole('button', { name: 'Read missing file', exact: true })
+    .getByRole('button', { name: 'Read missing file · 退出码 2', exact: true })
     .click();
   const failure = page.locator(
     '[data-transcript-tool-call-id="failure"] [data-shell-command-card]',
