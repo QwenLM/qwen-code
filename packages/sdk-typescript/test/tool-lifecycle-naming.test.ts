@@ -114,6 +114,39 @@ it('retains only bounded AUTO fields through ordinary tool updates', () => {
   expect(JSON.stringify(events)).not.toContain('outputTokens');
 });
 
+it('retains shell fast-path AUTO approval snapshots', () => {
+  const events = normalizeDaemonEvent({
+    v: 1,
+    id: 1,
+    type: 'session_update',
+    data: {
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'shell-fast-path',
+        _meta: {
+          autoApproval: {
+            id: '2f000000-0000-4000-8000-000000000002',
+            source: 'fast-path:shell',
+            result: 'approved',
+            stages: [],
+          },
+        },
+      },
+    },
+  });
+  expect(events).toMatchObject([
+    {
+      type: 'tool.update',
+      toolCallId: 'shell-fast-path',
+      autoApproval: {
+        source: 'fast-path:shell',
+        result: 'approved',
+        stages: [],
+      },
+    },
+  ]);
+});
+
 describe('tool lifecycle naming follow-ups (#16442)', () => {
   describe('subagentId isolation and colliding call ids', () => {
     it('prevents a subagent lifecycle frame from renaming a main-session block with the same call id', () => {
