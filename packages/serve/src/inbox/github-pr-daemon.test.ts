@@ -311,9 +311,14 @@ it('writes only checked, current, owned proof, preserving bytes and refusing ove
     });
   const owns = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
   const dir = join(home, 'reports');
-  const verify = (text = report, signal = new AbortController().signal) =>
+  const patchSha256 = createHash('sha256').update(patch).digest('hex');
+  const verify = (
+    text = report,
+    signal = new AbortController().signal,
+    digest = patchSha256,
+  ) =>
     saveReviewReceipt(
-      { ...run, review: { report: text, patch } },
+      { ...run, review: { report: text, patch, patchSha256: digest } },
       read,
       signal,
       dir,
@@ -329,6 +334,11 @@ it('writes only checked, current, owned proof, preserving bytes and refusing ove
     await expect(verify(text)).rejects.toMatchObject({
       code: 'invalid_report',
     });
+  await expect(verify(report, undefined, '0'.repeat(64))).rejects.toMatchObject(
+    {
+      code: 'invalid_report',
+    },
+  );
   expect(read).not.toHaveBeenCalled();
   for (let i = 0; i < 3; i++) await expect(verify()).rejects.toThrow('Stale');
   const aborted = new AbortController();

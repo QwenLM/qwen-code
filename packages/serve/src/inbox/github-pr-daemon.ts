@@ -125,6 +125,8 @@ export async function saveReviewReceipt(
 ) {
   const { sessionId, repository, prNumber, review } = request;
   const receipt = checkReview(request, review.report, review.patch);
+  if (review.patchSha256 !== receipt.patchSha256)
+    throw new PrTaskFailure('invalid_report');
   const id = z.uuid().parse(sessionId);
   const current = await read({
     host: 'github.com',
