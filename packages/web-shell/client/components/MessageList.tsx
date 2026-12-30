@@ -81,7 +81,7 @@ import {
 } from './messages/MarkdownChartRenderer';
 import { MessageItem } from './MessageItem';
 import {
-  ToolDetailsActionContext,
+  useCollapsedTurnRef,
   ToolTurnContext,
 } from './messages/tools/ToolDetailsContext';
 import { useReadAloudTranscriptTeardown } from '../read-aloud/read-aloud-controller';
@@ -1667,7 +1667,7 @@ function backgroundAgentCallIds(item: DisplayItem): string[] {
         (agent) =>
           isBackgroundSubAgentToolCall(agent) && agent.status !== 'failed',
       )
-      .map((agent) => agent.callId);
+      .map((tool) => tool.toolCallId ?? tool.callId);
   }
   if (item.type === 'message' && item.message.role === 'tool_group') {
     return item.message.tools
@@ -1675,7 +1675,7 @@ function backgroundAgentCallIds(item: DisplayItem): string[] {
         (tool) =>
           isBackgroundSubAgentToolCall(tool) && tool.status !== 'failed',
       )
-      .map((tool) => tool.callId);
+      .map((tool) => tool.toolCallId ?? tool.callId);
   }
   return [];
 }
@@ -1761,7 +1761,7 @@ function normalizeTerminalBackgroundAgentTools(messages: Message[]): Message[] {
     if (message.role !== 'tool_group') return message;
     let toolsChanged = false;
     const tools = message.tools.map((tool) => {
-      const update = updates.get(tool.callId);
+      const update = updates.get(tool.toolCallId ?? tool.callId);
       if (
         !update ||
         !isBackgroundSubAgentToolCall(tool) ||
@@ -3018,15 +3018,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   const narrow = layout === 'phone';
   const { t, language } = useI18n();
   const hasToggle = turnCollapse.hiddenCount > 0;
-  const scope = useContext(ToolDetailsActionContext);
-  const registerCollapsedTurn = useCallback(
-    (node: HTMLDivElement | null) => {
-      if (import.meta.env.MODE === 'transcript') return;
-      if (node) scope?.collapsedTurns.set(turnCollapse.turnId, node);
-      else scope?.collapsedTurns.delete(turnCollapse.turnId);
-    },
-    [scope, turnCollapse.turnId],
-  );
+  const registerCollapsedTurn = useCollapsedTurnRef(turnCollapse.turnId);
   const liveStartedAt = turnCollapse.liveStartedAt;
   const showMetadataRow = hasTurnMetadataRow(turnCollapse);
 
@@ -3083,9 +3075,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
           : turnCollapseStyles.collapseRow
       }
       ref={
-        scope && hasToggle && turnCollapse.collapsed
-          ? registerCollapsedTurn
-          : undefined
+        hasToggle && turnCollapse.collapsed ? registerCollapsedTurn : undefined
       }
       role={hasToggle ? 'button' : undefined}
       tabIndex={hasToggle ? 0 : undefined}

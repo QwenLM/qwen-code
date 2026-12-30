@@ -10,6 +10,8 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import type { ACPToolCall, Message } from '../adapters/types';
 import { projectTerminalBackgroundAgentTool } from '../adapters/toolClassification';
+import { transcriptBlocksToDaemonMessages } from '../adapters/transcriptToMessages';
+import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../i18n';
 import { applyTurnCollapse, groupParallelAgents } from './MessageList';
 import { TurnToolJump, TurnToolOverview } from './TurnToolOverview';
@@ -65,6 +67,67 @@ it('keeps the prompt segment separate without changing the existing header', () 
   expect(project(turn, true)[0]?.overviewTools).toBeUndefined();
   expect(project(turn.slice(0, 2))[0]?.overviewTools).toBeUndefined();
 });
+
+it.each(['failed', 'cancelled'])(
+  'associates a late %s agent notice by producer ID',
+  (status) => {
+    const read = {
+      kind: 'tool',
+      id: 'old',
+      toolName: 'read_file',
+      title: 'Read',
+      toolCallId: 'X',
+      segmentId: 'first',
+      status: 'completed',
+      preview: {},
+      rawOutput: 'original',
+    };
+    const messages = transcriptBlocksToDaemonMessages([
+      { kind: 'user', id: 'u', text: 'read' },
+      read,
+      { kind: 'user', id: 'v', text: 'delegate' },
+      {
+        ...read,
+        id: 'agent',
+        title: 'Agent',
+        toolName: 'agent',
+        segmentId: 'second',
+        background: true,
+        rawOutput: { status: 'background' },
+      },
+      {
+        kind: 'assistant',
+        id: 'notice',
+        text: 'Background agent ended',
+        meta: {
+          source: 'background_notification',
+          backgroundTask: {
+            kind: 'agent',
+            taskId: 'bg',
+            toolUseId: 'X',
+            status,
+          },
+        },
+      },
+    ] as DaemonTranscriptBlock[]);
+    const calls = groupParallelAgents(messages).flatMap((item) =>
+      item.type === 'message' && item.message.role === 'tool_group'
+        ? item.message.tools
+        : item.type === 'parallel_agents'
+          ? item.agents
+          : [],
+    );
+    expect(calls[0]).toMatchObject({
+      status: 'completed',
+      rawOutput: 'original',
+    });
+    expect(calls[1]).toMatchObject({
+      toolCallId: 'X',
+      status: status === 'failed' ? 'failed' : 'completed',
+      ...(status === 'cancelled' && { rawOutput: { status: 'cancelled' } }),
+    });
+  },
+);
 
 it('counts top-level loaded results and hands each occurrence to the current session', () => {
   const host = document.createElement('div');

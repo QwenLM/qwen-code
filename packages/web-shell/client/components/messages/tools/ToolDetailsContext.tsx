@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useState,
@@ -33,6 +34,21 @@ export const ToolDetailsActionContext = createContext<
     }
   | undefined
 >(undefined);
+
+export const useCollapsedTurnRef =
+  import.meta.env.MODE === 'transcript'
+    ? () => undefined
+    : function useInteractiveTurnRef(turnId: string) {
+        const scope = useContext(ToolDetailsActionContext);
+        const register = useCallback(
+          (node: HTMLDivElement | null) => {
+            if (node) scope?.collapsedTurns.set(turnId, node);
+            else scope?.collapsedTurns.delete(turnId);
+          },
+          [scope, turnId],
+        );
+        return scope ? register : undefined;
+      };
 
 export function ToolRowActions({
   tool,
