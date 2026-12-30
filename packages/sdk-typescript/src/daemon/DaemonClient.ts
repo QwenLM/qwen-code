@@ -47,6 +47,7 @@ import type * as Cleanup from './cleanup-types.js';
 import type * as Logs from './logs-types.js';
 import * as Inbox from './inbox-agent.js';
 import { makeInboxLearning } from './inbox-learning-requests.js';
+import { makeSessionSwarmRequests } from './session-swarm-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
 import * as ConflictPreflight from './git-conflict-preflight.js';
@@ -5342,6 +5343,25 @@ export class DaemonClient {
       { clientId },
     );
   }
+
+  private readonly swarmRequests = makeSessionSwarmRequests(
+    this.jsonRequest.bind(this),
+    async (path, label, opts) => {
+      const res = await this._fetch(this.baseUrl + path, {
+        headers: this.headers({ Accept: 'text/event-stream' }, opts.clientId),
+        signal: opts.signal,
+      });
+      if (!res.ok) throw await this.failOnError(res, label);
+      return res;
+    },
+  );
+  readonly sessionSwarm = this.swarmRequests.sessionSwarm;
+  readonly activateSessionSwarm = this.swarmRequests.activateSessionSwarm;
+  readonly stopSessionSwarm = this.swarmRequests.stopSessionSwarm;
+  readonly postSessionSwarmMessage = this.swarmRequests.postSessionSwarmMessage;
+  readonly sendSessionSwarmDirectMessage =
+    this.swarmRequests.sendSessionSwarmDirectMessage;
+  readonly sessionSwarmEvents = this.swarmRequests.sessionSwarmEvents;
 
   acknowledgeSessionGoalStage(
     sessionId: string,
