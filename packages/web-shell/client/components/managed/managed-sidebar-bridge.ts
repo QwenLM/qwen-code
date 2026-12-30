@@ -311,6 +311,17 @@ export interface ManagedSidebarHostFilters {
   readonly useActionSheet: boolean;
 }
 
+/** Both sources carry rows, which is what the source labels describe. */
+export function managedSidebarMixed(
+  workspaces: readonly { kind?: 'live' }[],
+  snapshot: { workspaces: readonly unknown[] } | undefined,
+): boolean {
+  return (
+    workspaces.some((workspace) => workspace.kind !== 'live') &&
+    Boolean(snapshot?.workspaces.length)
+  );
+}
+
 export function isManagedWorkspaceFilter(filter: string): boolean {
   return (
     filter.startsWith(MANAGED_WORKSPACE_FILTER_PREFIX) &&
