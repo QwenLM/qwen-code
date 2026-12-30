@@ -1971,6 +1971,10 @@ function fail(message) {
 export {
   AOT_INTEGRITY,
   AOT_PGO_TARGETS,
+  // Exported so a test can hold the required dist list and the archive's lib/
+  // listing together: assertRequiredInputs only checks dist/, so a required
+  // entry skipped on the way into the archive would otherwise ship silently.
+  DIST_REQUIRED_PATHS,
   OPENTUI_COMMON_ASSETS,
   TARGET_CLIPBOARD_PACKAGE,
   // Exported so a test can hold the target map and the manifest's pins

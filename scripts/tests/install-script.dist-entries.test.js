@@ -18,6 +18,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { DIST_REQUIRED_PATHS } from '../create-standalone-package.js';
 
 const tempDirs = [];
 
@@ -183,13 +184,18 @@ describe('standalone packaging dist entries', () => {
         .map((line) => line.replace(/\\/g, '/'))
         .filter(Boolean);
 
-      // Positive sentinels: an over-broad DIST_SANDBOX_IMAGE_ONLY_ENTRIES entry
-      // must not silently drop the other runtime assets out of lib/.
-      expect(archiveEntries).toContain('qwen-code/lib/cli.js');
-      expect(archiveEntries).toContain(
-        'qwen-code/lib/managed-workspace-github-identity.mjs',
-      );
-      expect(archiveEntries).toContain('qwen-code/lib/sandboxFileWorker.js');
+      // Derived from the packager's own required list rather than a sample, so
+      // an over-broad DIST_SANDBOX_IMAGE_ONLY_ENTRIES entry that drops a
+      // required asset out of lib/ turns this red. Directories match by prefix.
+      for (const requiredPath of DIST_REQUIRED_PATHS) {
+        const libPath = `qwen-code/lib/${requiredPath}`;
+        expect(
+          archiveEntries.some(
+            (entry) => entry === libPath || entry.startsWith(`${libPath}/`),
+          ),
+          `required archive entry '${requiredPath}'`,
+        ).toBe(true);
+      }
       expect(archiveEntries).not.toContain('qwen-code/lib/clone.mjs');
     },
   );
