@@ -2,7 +2,7 @@
 
 [English](2026-12-28-managed-model-thinking-off.md) | [简体中文](2026-12-28-managed-model-thinking-off.zh-CN.md)
 
-Status: proposal. Issue: [#22945](https://github.com/QwenLM/qwen-code/issues/22945), part 2. Extends [per-session reasoning effort](2026-12-22-managed-session-reasoning-effort.md).
+Status: in progress. The Harness side (sections 4 to 7) is implemented; the server side is not. Issue: [#22945](https://github.com/QwenLM/qwen-code/issues/22945), part 2. Extends [per-session reasoning effort](2026-12-22-managed-session-reasoning-effort.md).
 
 ## Problem and current state
 
@@ -94,7 +94,7 @@ New work re-reads the catalog as it does today. If the entry no longer allows th
 
 ### 4. Harness protocol
 
-- `modelSelection` gains an optional `reasoning` object, and `reasoningEffort` accepts `"none"`.
+- `modelSelection` gains an optional `reasoning` object, and `reasoningEffort` accepts `"none"`. For a public child Session on another model, both describe the launching Turn's model, as the effort does today.
 - The Harness advertises `model-reasoning/1`. The server requires it for every Session, Turn and compression whose selection has a declaration, and hides such entries from clients while the Harness lacks it. An older Harness therefore never receives a field it would reject.
 
 ### 5. Harness execution
@@ -125,7 +125,7 @@ The step refuses with the existing `reasoning_effort_unsupported` error, before 
 
 Core has a fallback for gateways that insist on thinking. When a request without thinking gets a `400` saying that `enable_thinking` must be true, core sends it again without the "off" field, reports success, and leaves the field out of later requests to that model. That is useful for a default, but it breaks an explicit `"none"`.
 
-This needs a small change in `packages/core`: the Turn's configuration can mark "off" as required, and core then returns the gateway's `400` instead of retrying. Only the step in section 5 sets the mark, so `qwen serve` and the CLI keep the fallback.
+This needs a small change in `packages/core`: the Turn's configuration can mark "off" as required, and core then returns the gateway's `400` instead of retrying. Only the step in section 5 sets the mark, so `qwen serve` and the CLI keep the fallback. Another model in the same Turn, such as a fallback model, does not inherit the mark and keeps the fallback too.
 
 ### 7. Child Sessions
 
@@ -134,7 +134,10 @@ The Harness lets a child Session run only if its provider configuration has the 
 - The server copies the effort and the declaration of the launching Turn to the child Session. A public child Session has exactly one Turn, so the copy never has to be checked against a newer catalog.
 - When an agent definition names another model, the Harness applies both to the parent's model first, checks the digest, and then derives the agent's model from it, as the parent did when it captured the route.
 
-Efforts have this problem today: a child of a Turn with an explicit tier fails with `model_unavailable`. That is a bug of its own, fixed separately in [#23158](https://github.com/QwenLM/qwen-code/pull/23158), which makes the server copy the effort and makes the Harness use the order above. This work extends both to the declaration.
+Efforts already work this way: [#23158](https://github.com/QwenLM/qwen-code/pull/23158) made the server copy the effort and the Harness use the order above, and [#23193](https://github.com/QwenLM/qwen-code/pull/23193) made an agent's own model run at that effort or the nearest one it supports. This work extends both to the declaration and to `"none"`:
+
+- The declaration describes the parent's model only. The agent's model keeps the declaration from the Harness settings, if it has one.
+- `"none"` turns thinking off for the agent's model too, even if its own settings turn it on. A model that always thinks keeps its own setting.
 
 ## Design decisions and rationale
 
@@ -150,25 +153,27 @@ Efforts have this problem today: a child of a Turn with an explicit tier fails w
 - **The declaration is the host's statement about its gateway.** Managed Agent can check that the declared field is sent, not that the gateway obeys it. Hosts should test each entry once, with thinking on and off.
 - **The migration blocks writes.** MySQL 8.4 adds a `CHECK` constraint by copying the table, and `ma_session` and `ma_turn` cannot be written meanwhile. V10 had the same cost. All changes to one table go into one `ALTER TABLE`, so that it is copied once, and the release notes tell operators of large installations to plan a maintenance window.
 - **The server can accept a `"none"` that the Harness refuses.** This happens when only the Harness knows that a model always thinks. The Turn then fails with `reasoning_effort_unsupported` and sends nothing. The host fixes it with `canDisable: false`.
-- **Other models in the same Turn.** The promise covers the selected model. A fallback model, or another model named by an agent definition, inherits the "off" state, but core decides from the Harness settings how to send it, as it does today.
+- **Other models in the same Turn.** The promise covers the selected model. A fallback model, or another model named by an agent definition, gets the "off" state, but core decides from the Harness settings how to send it, as it does today. For some models and protocols it sends nothing.
+- **Agents that name another model need the parent's model in the Harness settings.** The Harness cannot look up a second model for a Turn whose own model exists only in the host catalog. This limit is older than this design and does not depend on the declaration.
 - **Publishing a declaration changes existing Sessions.** From their next Turn on, an omitted effort means the declared default, even if Harness settings turned thinking off.
 - **Rollout order.** Upgrade all Harnesses, then the server, then publish declarations.
 - **Class-size ratchet.** `AgentSessionCommands` and `AgentSessionPolicies` may not grow. New logic goes into the catalog store or a small new class.
 
 ## Validation plan and acceptance criteria
 
-A prototype already ran the Turn entry of a built Harness against a local gateway, with the first and third action of section 5 patched in memory. The rows for declared models and the refusal without a declaration behaved as described, both for models missing from the Harness settings and for models whose settings turn thinking off. Separate runs of core and of the Harness Turn entry produced the other results quoted in this document. Nothing covered the Java side, compression, restart, or a real gateway.
+A prototype already ran the Turn entry of a built Harness against a local gateway, with the first and third action of section 5 patched in memory. The rows for declared models and the refusal without a declaration behaved as described, both for models missing from the Harness settings and for models whose settings turn thinking off through the top-level `reasoning` value. The prototype did not cover leftover request fields, which the second action removes. Separate runs of core and of the Harness Turn entry produced the other results quoted in this document. Nothing covered the Java side, compression, restart, or a real gateway.
 
 The implementation is complete when:
 
 1. **Requests.** Captured requests match the tables in sections 1 and 5 for all six profiles, for a mandatory-thinking model and for an undeclared model, with and without matching Harness settings, and with each field listed in section 5 left over in the settings.
 2. **Refusals.** For a declared model on an OpenAI Responses, an Anthropic and a Gemini route, for `thinkingMandatory`, and for a model that core treats as always thinking, the Turn fails with `reasoning_effort_unsupported` and the gateway receives no request.
 3. **No retry.** When the gateway answers `"none"` with a `400` that demands thinking, the Turn fails after one request. Without an explicit `"none"`, the fallback works as today.
-4. **API.** Creation, change, readback, idempotent retry, conflict, and every refusal in section 2 are covered on H2 and MySQL, for the built-in agent and for a published definition.
+4. **API.** Creation, change, readback, idempotent retry, conflict, and every refusal in section 2 are covered on H2 and MySQL, for the built-in agent and for a published definition. For both, an explicit `model_config` with `"none"` is still refused.
 5. **Catalog.** Each malformed declaration is refused when it is published. Removing a declaration makes a stored `"none"` fail with `409 model_unavailable` and leaves admitted Turns unchanged.
-6. **Child Sessions.** A child of a Turn with `"none"`, with a tier and without an effort runs, both when it inherits the model and when its agent definition names another one.
+6. **Child Sessions.** A child of a Turn with `"none"`, with a tier and without an effort runs, both when it inherits the model and when its agent definition names another one. The captured request of a child that inherits the model with `"none"` carries the "off" field of the profile, and the child fails after one request when the gateway demands thinking.
 7. **Compatibility.** An older Harness never receives a declaration or `"none"`. Requests and digests without the new fields are byte-identical to today.
 8. **Real process.** With the real server and Harness, `"none"` stays in effect after a Harness restart and in context compression, and a later change to a tier turns thinking on again.
+9. **Migration.** It runs exactly one `ALTER TABLE` per table, checked on MySQL 8.4, and the release notes describe the maintenance window.
 
 ## Open questions
 

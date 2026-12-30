@@ -23,7 +23,9 @@ import {
   getGenericEffortOverride,
   hasNestedReasoningOverride,
   resolveReasoningForModel,
+  validateReasoningDeclaration,
 } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
+import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
 import { anthropicSupportedEffortTiers } from '@qwen-code/qwen-code-core/core/anthropic-reasoning.js';
 import { supportsGeminiXhigh } from '@qwen-code/qwen-code-core/core/gemini-reasoning.js';
 import { isDeepSeekOfficialBaseUrl } from '@qwen-code/qwen-code-core/core/deepseek-reasoning.js';
@@ -35,6 +37,26 @@ import {
 
 export const HOSTED_DEEPSEEK_OFFICIAL_REASONING_EFFORTS: readonly ReasoningEffort[] =
   ['low', 'high', 'max'];
+
+/** Whether a profile has effort tiers. Each one can say both "on" and "off". */
+const HOSTED_REASONING_PROFILES = {
+  'openai-effort': true,
+  'dashscope-effort': true,
+  'openai-reasoning': true,
+  'deepseek-openai': true,
+  'dashscope-thinking': false,
+  'qwen-chat-template': false,
+} as const;
+
+/** The part of core's `capabilities.reasoning` that a host catalog can set. */
+export interface HostedReasoningDeclaration {
+  profile: keyof typeof HOSTED_REASONING_PROFILES;
+  efforts?: ReasoningEffort[];
+  defaultEffort?: ReasoningEffort;
+  canDisable?: false;
+}
+
+export type HostedReasoningSelection = ReasoningEffort | 'none';
 
 export class HostedReasoningEffortUnsupportedError extends Error {
   constructor() {
@@ -109,15 +131,23 @@ export function isHostedReasoningEffortSupported(
 
 export function applyHostedReasoningEffort(
   config: Config,
-  effort: ReasoningEffort | undefined,
+  effort: HostedReasoningSelection | undefined,
   catalogSelection?: Pick<
     HostedModelSelection,
-    'reasoningEfforts' | 'hostCatalog'
+    'reasoningEfforts' | 'hostCatalog' | 'reasoning'
   >,
 ): void {
-  if (effort === undefined) return;
   const active = config.getContentGeneratorConfig?.();
+  if (catalogSelection?.reasoning)
+    return applyDeclaredReasoning(
+      config,
+      active,
+      catalogSelection.reasoning,
+      effort,
+    );
+  if (effort === undefined) return;
   if (
+    effort === 'none' ||
     !active ||
     !isHostedReasoningEffortSupported(config, active, effort, catalogSelection)
   ) {
@@ -130,15 +160,93 @@ export function applyHostedReasoningEffort(
 }
 
 /**
+ * Makes the catalog's declaration govern the active route in place of the
+ * Harness settings, then selects "off", a tier, or the declared default.
+ */
+function applyDeclaredReasoning(
+  config: Config,
+  generation: ContentGeneratorConfig,
+  declaration: HostedReasoningDeclaration,
+  effort: HostedReasoningSelection | undefined,
+): void {
+  // Core has an explicit "off" field for every profile only on this protocol.
+  if (generation.authType !== AuthType.USE_OPENAI)
+    throw new HostedReasoningEffortUnsupportedError();
+  for (const source of ['extra_body', 'samplingParams'] as const) {
+    const layer = generation[source];
+    if (!layer) continue;
+    const next: Record<string, unknown> = { ...layer };
+    for (const key of [
+      'enable_thinking',
+      'reasoning_effort',
+      'reasoning',
+      'thinking',
+      'thinking_budget',
+    ])
+      delete next[key];
+    const template = next['chat_template_kwargs'];
+    if (template && typeof template === 'object' && !Array.isArray(template)) {
+      const { enable_thinking: _thinking, ...rest } = template as Record<
+        string,
+        unknown
+      >;
+      if (Object.keys(rest).length) next['chat_template_kwargs'] = rest;
+      else delete next['chat_template_kwargs'];
+    }
+    generation[source] = next;
+  }
+  const id = getRequestModel(generation);
+  // Core looks the row up by the registry URL, unless the endpoint was
+  // overridden.
+  const marker =
+    id === generation.model ? generation.reasoningRouteBaseUrl : undefined;
+  generation.reasoningSnapshot = [
+    ...(generation.reasoningSnapshot ?? []).filter(
+      (row) => row.id !== id || row.authType !== generation.authType,
+    ),
+    {
+      id,
+      authType: generation.authType,
+      baseUrl: generation.baseUrl,
+      registryBaseUrl:
+        marker === null ? undefined : generation.baseUrl || marker,
+      reasoning: declaration,
+    },
+  ];
+  generation.reasoning =
+    effort === 'none' ? false : effort ? { effort } : undefined;
+  const resolved = resolveReasoningForModel(config, generation);
+  // Omission means "on", but core leaves some GPT models off by default.
+  if (effort === undefined && resolved?.defaultEnabled === false)
+    generation.reasoning = {};
+  if (effort !== 'none') return;
+  // The server cannot see a model that only this Harness or core knows to
+  // always think.
+  if (resolved?.canDisable === false)
+    throw new HostedReasoningEffortUnsupportedError();
+  generation.thinkingOffRequired = true;
+}
+
+/**
  * Puts the launching Turn's effort on the config of a child's own model, as the
  * nearest tier that model supports. A model that supports none keeps its own
- * setting and drops a tier inherited from the parent's model.
+ * setting and drops a tier inherited from the parent's model. "Off" applies to
+ * every model that can stop thinking, in the way its own settings describe.
  */
 export function applyNearestHostedReasoningEffort(
   config: Config,
   generation: ContentGeneratorConfig,
-  effort: ReasoningEffort,
+  effort: HostedReasoningSelection,
 ): void {
+  if (effort === 'none') {
+    const resolved = resolveReasoningForModel(config, generation);
+    const alwaysThinks = resolved
+      ? resolved.canDisable === false
+      : generation.thinkingMandatory ||
+        getGptReasoningCapabilities(generation.model)?.thinkingMandatory;
+    if (!alwaysThinks) generation.reasoning = false;
+    return;
+  }
   const supported = REASONING_EFFORT_TIERS.filter((tier) =>
     isHostedReasoningEffortSupported(config, generation, tier),
   );
@@ -157,10 +265,15 @@ export function applyNearestHostedReasoningEffort(
 export interface HostedModelSelection {
   modelId: string;
   revision: number;
-  reasoningEffort?: ReasoningEffort;
+  /**
+   * Belongs to the launching Turn's model when a public child Session runs on
+   * another one. So does `reasoning`.
+   */
+  reasoningEffort?: HostedReasoningSelection;
   contextWindowSize?: number;
   reasoningEfforts?: ReasoningEffort[];
   hostCatalog?: boolean;
+  reasoning?: HostedReasoningDeclaration;
 }
 
 const ALLOWED_SELECTION_KEYS = new Set([
@@ -170,7 +283,39 @@ const ALLOWED_SELECTION_KEYS = new Set([
   'contextWindowSize',
   'reasoningEfforts',
   'hostCatalog',
+  'reasoning',
 ]);
+
+function parseHostedReasoningDeclaration(
+  model: string,
+  value: unknown,
+): HostedReasoningDeclaration {
+  const declaration = validateReasoningDeclaration({ model }, value) as
+    | HostedReasoningDeclaration
+    | undefined;
+  const tiered = declaration && HOSTED_REASONING_PROFILES[declaration.profile];
+  if (
+    !declaration ||
+    tiered === undefined ||
+    Object.keys(declaration).some(
+      (key) =>
+        !['profile', 'efforts', 'defaultEffort', 'canDisable'].includes(key),
+    ) ||
+    tiered !== (declaration.efforts !== undefined) ||
+    tiered !== (declaration.defaultEffort !== undefined)
+  )
+    throw new Error('Invalid Hosted model selection.');
+  return {
+    profile: declaration.profile,
+    ...(tiered
+      ? {
+          efforts: declaration.efforts,
+          defaultEffort: declaration.defaultEffort,
+        }
+      : {}),
+    ...(declaration.canDisable === false ? { canDisable: false } : {}),
+  };
+}
 
 export function parseHostedModelSelection(
   value: unknown,
@@ -195,15 +340,16 @@ export function parseHostedModelSelection(
     selection['revision'] < 1
   )
     throw new Error('Invalid Hosted model selection.');
-  let reasoningEffort: ReasoningEffort | undefined;
+  let reasoningEffort: HostedReasoningSelection | undefined;
   if (hasEffort) {
     const rawEffort = selection['reasoningEffort'];
     if (
       typeof rawEffort !== 'string' ||
-      !REASONING_EFFORT_TIERS.includes(rawEffort as ReasoningEffort)
+      (rawEffort !== 'none' &&
+        !REASONING_EFFORT_TIERS.includes(rawEffort as ReasoningEffort))
     )
       throw new Error('Invalid Hosted model selection.');
-    reasoningEffort = rawEffort as ReasoningEffort;
+    reasoningEffort = rawEffort as HostedReasoningSelection;
   }
   let contextWindowSize: number | undefined;
   if (hasWindow) {
@@ -238,11 +384,21 @@ export function parseHostedModelSelection(
       throw new Error('Invalid Hosted model selection.');
     if (selection['hostCatalog']) hostCatalog = true;
   }
+  const reasoning = Object.hasOwn(selection, 'reasoning')
+    ? parseHostedReasoningDeclaration(
+        selection['modelId'],
+        selection['reasoning'],
+      )
+    : undefined;
   if (
-    reasoningEffort !== undefined &&
-    ((reasoningEfforts !== undefined &&
-      !reasoningEfforts.includes(reasoningEffort)) ||
-      (hostCatalog === true && reasoningEfforts === undefined))
+    reasoningEffort === 'none'
+      ? !reasoning || reasoning.canDisable === false
+      : reasoningEffort !== undefined &&
+        (reasoning
+          ? !reasoning.efforts?.includes(reasoningEffort)
+          : reasoningEfforts
+            ? !reasoningEfforts.includes(reasoningEffort)
+            : hostCatalog === true)
   ) {
     throw new Error('Invalid Hosted model selection.');
   }
@@ -253,6 +409,7 @@ export function parseHostedModelSelection(
     ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
     ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
     ...(hostCatalog ? { hostCatalog: true } : {}),
+    ...(reasoning ? { reasoning } : {}),
   };
 }
 

@@ -255,6 +255,8 @@ function buildInheritedAgentContentGeneratorConfig(
     model: modelId ?? parentConfig.model,
     authType: authOverrides.authType as AuthType,
   };
+  if (nextConfig.model !== parentConfig.model)
+    delete nextConfig.thinkingOffRequired;
 
   // When switching providers, clear generation config fields so parent
   // settings (samplingParams, reasoning, extra_body, etc.) don't leak.
