@@ -33,7 +33,9 @@ export function TerminalMobileKeys({
       <Button
         key={label}
         variant="outline"
-        className="h-11 min-w-11 px-0.5 text-xs"
+        className={
+          ctrl ? 'h-11 min-w-11 px-0.5 text-xs' : 'h-11 min-w-0 px-0 text-xs'
+        }
         disabled={disabled}
         aria-label={ctrl ? `Ctrl+${label}` : label}
         onClick={() => send(typeof data === 'string' ? data : data())}
@@ -66,7 +68,7 @@ export function TerminalMobileKeys({
           )}
         </div>
       ) : (
-        <div className="flex flex-1 gap-px overflow-x-auto">
+        <div className="grid min-w-0 flex-1 grid-cols-[2.75rem_repeat(6,minmax(0,1fr))] gap-px">
           {key('Ctrl+C', '\x03')}
           {key('Esc', '\x1b')}
           {key('Tab', '\t')}
