@@ -2068,6 +2068,26 @@ describe('Hosted Harness model boundary', () => {
     });
   });
 
+  it('describes the selected Worker independently of model Shell access', async () => {
+    const hooks = config([
+      { type: LlmEventType.Content, value: 'answer' },
+      { type: LlmEventType.Finished },
+    ]);
+    await runHostedHarnessTextTurn({
+      ...input,
+      toolTurn: {
+        declarations: async () => [{ name: 'read_file' }],
+        workerInstructions: async () => 'Worker: linux arm64, bash',
+        execute: vi.fn(),
+        consumeResults: vi.fn(),
+      },
+      workspaceContext: { read: () => 'project rules' },
+    });
+    expect(hooks.setUserMemory).toHaveBeenLastCalledWith(
+      'Worker: linux arm64, bash\nModel Shell tool: not declared this round.\n\nproject rules',
+    );
+  });
+
   it('injects the Workspace context fetched before the turn', async () => {
     const order: string[] = [];
     const hooks = config([
