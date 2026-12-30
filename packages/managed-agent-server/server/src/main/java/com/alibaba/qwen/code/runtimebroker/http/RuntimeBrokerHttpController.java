@@ -42,10 +42,12 @@ public final class RuntimeBrokerHttpController implements AutoCloseable {
     @Autowired
     public RuntimeBrokerHttpController(ManagedAgentProperties properties,
             RuntimeBrokerService service, ChildResultRelayStore childRelays,
-            ObjectProvider<ManagedTracer> tracer, WorkerEnvironmentRouting environments) {
+            ObjectProvider<ManagedTracer> tracer,
+            ObjectProvider<WorkerEnvironmentRouting> environments) {
         this.protocol = new RuntimeBrokerHttpProtocol(
                 properties.getRuntimeBroker().getToken(), service, childRelays,
-                tracer.getIfAvailable(() -> ManagedTracer.NOOP), environments);
+                tracer.getIfAvailable(() -> ManagedTracer.NOOP),
+                environments.getIfAvailable());
     }
 
     @RequestMapping({ROUTE_PREFIX, ROUTE_PREFIX + "/**"})
