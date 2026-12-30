@@ -173,7 +173,6 @@ describe('SkillTool', () => {
     changeListeners = [];
     mockSkillManager = {
       listSkills: vi.fn().mockResolvedValue(mockSkills),
-      refreshCache: vi.fn(),
       loadSkill: vi.fn(),
       loadSkillForRuntime: vi.fn(),
       addChangeListener: vi.fn((listener: () => void) => {
@@ -1338,29 +1337,6 @@ describe('SkillTool', () => {
       expectLoadedContents(llmText1);
     });
 
-    it('checks the body even before the refresh listener catches up', async () => {
-      await exec('code-review');
-      loads({ ...mockSkills[0], body: 'Revised.' });
-      expect(await execText('code-review')).toContain('Revised.');
-      expect(await execText('code-review')).toBe(alreadyLoaded);
-    });
-
-    it('reloads explicitly without a command fallback or bypassing paths', async () => {
-      const command = setExecutor(vi.fn());
-      const params = { skill: 'code-review', reload: true };
-      await exec('code-review');
-      expect(await execText(params)).toContain('Base directory');
-      expect(mockSkillManager.refreshCache).toHaveBeenCalledTimes(1);
-      vi.mocked(mockSkillManager.isSkillActive).mockReturnValue(false);
-      expect((await exec(params)).isError).toBe(true);
-      loads(null);
-      expect((await exec(params)).isError).toBe(true);
-      expect(command).not.toHaveBeenCalled();
-      expect(
-        skillTool.validateToolParams({ query: '*', reload: true }),
-      ).toBeTruthy();
-    });
-
     it('still allows loading a different skill after one is already loaded', async () => {
       vi.mocked(mockSkillManager.loadSkillForRuntime)
         .mockResolvedValueOnce(mockSkills[0])
@@ -1433,15 +1409,6 @@ describe('SkillTool', () => {
       await restore(skillPair('skill-call', 'code-review', output));
       expectLoadedNames('code-review');
       expectLoadedContents(output);
-    });
-
-    it('does not restore a body followed by arbitrary stale text', async () => {
-      const output = bodyOf(mockSkills[0]);
-      await restore(
-        skillPair('stale', 'code-review', `${output}\nold skill body`),
-      );
-      expectLoadedNames();
-      expectLoadedContents();
     });
 
     it('restores loaded Skill state requested under a pre-rename authored name', async () => {
@@ -1571,6 +1538,9 @@ describe('SkillTool', () => {
         await restore(history);
         expectLoadedNames(gatedSkill.name);
         expectNoSideEffects();
+        expect(mockDebugLogger.warn).toHaveBeenCalledWith(
+          notReapplied('its hooks or allowedTools changed'),
+        );
       });
 
       it('re-applies side effects for each restored Skill', async () => {

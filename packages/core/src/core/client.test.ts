@@ -3344,7 +3344,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(await refreshOver(currentHistory, [])).toHaveBeenCalledWith(
         currentHistory.slice(1),
         undefined,
-        { preserveCountedPrompt: true },
+        { preserveCountedPrompt: true, reconcileSkills: true },
       );
     });
 
@@ -3368,7 +3368,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(setHistory).toHaveBeenCalledWith(
         [newPrelude, ...currentHistory.slice(2)],
         undefined,
-        { preserveCountedPrompt: true },
+        { preserveCountedPrompt: true, reconcileSkills: true },
       );
       const reinstalled = vi.mocked(setHistory).mock.calls[0]![0] as Content[];
       expect(findApiHistoryPromptIndex(reinstalled, 'S########1')).toBe(1);
@@ -3568,6 +3568,7 @@ describe('Gemini Client (client.ts)', () => {
 
       expect(setHistory.mock.calls.at(-1)?.[2]).toEqual({
         preserveCountedPrompt: true,
+        reconcileSkills: true,
       });
       const history = client.getChat().getHistoryShallow();
       expect(

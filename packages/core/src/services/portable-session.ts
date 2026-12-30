@@ -8,7 +8,10 @@ import type { Content } from '@google/genai';
 import { LITE_READ_BUF_SIZE } from '../utils/sessionStorageUtils.js';
 import { PERMISSION_CONTEXT_METADATA } from '../core/permission-context.js';
 import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../memory/request-context.js';
-import { SKILL_RESTORE_EFFECTS_METADATA } from '../tools/skill-utils.js';
+import {
+  SKILL_BODY_LENGTH_METADATA,
+  SKILL_RESTORE_EFFECTS_METADATA,
+} from '../tools/skill-utils.js';
 import {
   restoreToolResultDisplayEnvelope,
   isToolResultDisplayEnvelope,
@@ -219,13 +222,21 @@ function portableMessage(
       }
       const skillRestoreEffects =
         part.partMetadata?.[SKILL_RESTORE_EFFECTS_METADATA];
+      const bodyLength = part.partMetadata?.[SKILL_BODY_LENGTH_METADATA];
       return {
         ...next,
         functionResponse: { ...part.functionResponse, id: id && remap(id) },
         ...((skillRestoreEffects === false ||
-          typeof skillRestoreEffects === 'string') && {
+          typeof skillRestoreEffects === 'string' ||
+          typeof bodyLength === 'number') && {
           partMetadata: {
-            [SKILL_RESTORE_EFFECTS_METADATA]: skillRestoreEffects,
+            [SKILL_RESTORE_EFFECTS_METADATA]:
+              typeof skillRestoreEffects === 'string'
+                ? skillRestoreEffects
+                : false,
+            ...(typeof bodyLength === 'number' && {
+              [SKILL_BODY_LENGTH_METADATA]: bodyLength,
+            }),
           },
         }),
       };

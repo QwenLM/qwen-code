@@ -51,6 +51,7 @@ import {
   clearCollectedSkillEntriesCache,
   MAX_SKILL_QUERY_RESULTS,
   SKILL_RESTORE_EFFECTS_METADATA,
+  SKILL_BODY_LENGTH_METADATA,
   skillModelInvocationBlock,
   buildMcpDependencyWarning,
   renderAvailableSkillsBlock,
@@ -61,6 +62,30 @@ import {
 import { isBundledAutofixPr } from './autofix-pr-grants.js';
 import { canUsePlanFullAccess } from '../core/plan-execution-policy.js';
 import { resolveInteractionMode } from '../core/prompts.js';
+
+function matchesSkillBody(
+  output: string,
+  expected: string,
+  bodyLength: unknown,
+  skill: SkillConfig,
+  config: Config,
+): boolean {
+  if (bodyLength !== undefined && bodyLength !== expected.length) return false;
+  if (output === expected) return true;
+  if (!output.startsWith(`${expected}\n`)) return false;
+  // Only a recorded boundary distinguishes arbitrary hook text from an old
+  // paragraph removed from SKILL.md. Older results need a known suffix.
+  if (bodyLength !== undefined) return true;
+  const suffix = output.slice(expected.length + 1);
+  if (
+    /^\n?<system-reminder>(?:(?!<\/?system-reminder>).)*<\/system-reminder>$/s.test(
+      suffix,
+    )
+  )
+    return true;
+  const warning = buildMcpDependencyWarning(config, skill).trim();
+  return warning !== '' && suffix === warning;
+}
 
 function skillRestoreEffectsDigest(skill: SkillConfig): string {
   return createHash('sha256')
@@ -87,7 +112,7 @@ function skillRestoreEffectsDigest(skill: SkillConfig): string {
 const SKILL_TOOL_DESCRIPTION = `Execute a skill within the main conversation
 
 <skills_instructions>
-When users ask you to perform tasks, check if any of the available skills can help complete the task more effectively. Skills provide specialized capabilities and domain knowledge.
+Check whether a listed skill can help with the user's task.
 
 How to invoke:
 - Pass only the skill name, with optional \`args\` for model-invocable commands.
@@ -389,11 +414,11 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
   }
 
   override validateToolParams(params: SkillParams): string | null {
-    if (
-      params.reload !== undefined &&
-      (typeof params.reload !== 'boolean' || params.query !== undefined)
-    ) {
-      return 'Parameter "reload" must be a boolean used with "skill".';
+    if (params.reload !== undefined && typeof params.reload !== 'boolean') {
+      return 'Parameter "reload" must be a boolean.';
+    }
+    if (params.reload && params.query !== undefined) {
+      return 'Parameter "reload" cannot be enabled with "query".';
     }
     // Query mode: read-only description discovery, mutually exclusive with
     // invocation. No membership check — the search itself filters to the same
@@ -706,11 +731,13 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
 
     const restored = new Map<string, SkillConfig>();
     const unmatched = new Map<string, SkillConfig>();
+    const changedEffects = new Map<string, SkillConfig>();
     const restoreSkill = (
       requestedName: unknown,
       output: unknown,
       rearm: boolean,
       approvedEffects?: unknown,
+      bodyLength?: unknown,
     ): void => {
       if (typeof requestedName !== 'string' || typeof output !== 'string') {
         return;
@@ -738,15 +765,13 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         rearm &&
         typeof approvedEffects === 'string' &&
         approvedEffects === skillRestoreEffectsDigest(skill.config);
-      const warning =
-        output !== expectedOutput && skill.config.mcpServers?.length
-          ? buildMcpDependencyWarning(this.config, skill.config).trim()
-          : '';
-      const hasExpectedOutput =
-        output === expectedOutput ||
-        (warning !== '' && output === `${expectedOutput}\n${warning}`) ||
-        (output.startsWith(`${expectedOutput}\n<system-reminder>`) &&
-          output.endsWith('</system-reminder>'));
+      const hasExpectedOutput = matchesSkillBody(
+        output,
+        expectedOutput,
+        bodyLength,
+        skill.config,
+        this.config,
+      );
       if (!hasExpectedOutput) {
         // A repeat invocation can approve effects using the short
         // "already loaded" result while the matching body remains in history.
@@ -772,8 +797,14 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         content: expectedOutput,
         restrictionNames: skillRestrictionNames(skill.config),
       });
-      if (rearm && (approvedEffects === undefined || matchingEffects)) {
+      if (
+        rearm &&
+        (matchingEffects ||
+          (approvedEffects === undefined && bodyLength === undefined))
+      ) {
         restored.set(skill.name, skill.config);
+      } else if (rearm && typeof approvedEffects === 'string') {
+        changedEffects.set(skill.name, skill.config);
       }
     };
 
@@ -853,10 +884,16 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
           output,
           !previous,
           part.partMetadata?.[SKILL_RESTORE_EFFECTS_METADATA],
+          part.partMetadata?.[SKILL_BODY_LENGTH_METADATA],
         );
       }
     }
 
+    for (const [name, skill] of changedEffects) {
+      if (!restored.has(name)) {
+        logSkillNotRestored(skill, 'its hooks or allowedTools changed');
+      }
+    }
     for (const [name, skill] of unmatched) {
       if (!this.loadedSkillNames.has(name)) {
         logSkillNotRestored(
@@ -1193,6 +1230,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
   }
 
   private refresh?: Promise<void>;
+  private reloadBlock?: string;
 
   private async loadSkill(): Promise<SkillConfig | null> {
     if (this.params.reload) {
@@ -1203,12 +1241,19 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       await this.refresh;
     }
     const skill = await this.skillManager.loadSkillForRuntime(this.skillName);
-    if (
-      this.params.reload &&
-      skill &&
-      skillModelInvocationBlock(this.config, this.skillManager, skill)
-    ) {
-      return null;
+    this.reloadBlock = undefined;
+    if (this.params.reload && skill) {
+      const block = skillModelInvocationBlock(
+        this.config,
+        this.skillManager,
+        skill,
+      );
+      if (block === 'inactive') {
+        this.reloadBlock = isBundledAutofixPr(skill)
+          ? autofixPrInactiveHint(this.config)
+          : `Skill "${this.skillName}" is gated by paths: access a matching file first.`;
+      }
+      if (block) return null;
     }
     return skill;
   }
@@ -1363,12 +1408,6 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         return this.executeDisabledSkill();
       }
 
-      if (!skill && this.params.reload && this.commandExecutor === null) {
-        return skillFailure(
-          `Skill "${this.skillName}" not found after reload.`,
-        );
-      }
-
       if (
         this.confirmedEffects &&
         !isDeepStrictEqual(
@@ -1436,6 +1475,8 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
             success: false,
           });
         }
+
+        if (this.reloadBlock) return skillFailure(this.reloadBlock);
 
         // Get parse errors if any
         const parseErrors = this.skillManager.getParseErrors();
@@ -1558,6 +1599,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         skillActivation: { kind: 'loaded', ...activation },
         modelOverride: skill.model,
         skillRestoreEffects,
+        skillBodyLength: llmContent.length,
       };
     } catch (error) {
       nestedSignal?.throwIfAborted();

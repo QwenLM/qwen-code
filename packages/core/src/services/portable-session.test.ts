@@ -685,6 +685,54 @@ describe('preparePortableSession', () => {
       });
     },
   );
+  it('keeps the skill body boundary alongside the no-effects marker', async () => {
+    const partMetadata = { skillRestoreEffects: false, skillBodyLength: 4 };
+    const rows = history(
+      user,
+      {
+        ...model,
+        message: {
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                name: 'skill',
+                id: 'writer',
+                args: { skill: 'demo' },
+              },
+            },
+          ],
+        },
+      },
+      {
+        ...tool,
+        message: {
+          role: 'user',
+          parts: [
+            {
+              partMetadata,
+              functionResponse: {
+                name: 'skill',
+                id: 'writer',
+                response: { output: 'body\nhook' },
+              },
+            },
+          ],
+        },
+        toolCallResult: { callId: 'writer', status: 'success' },
+      },
+    );
+    const destination = await temp();
+    const imported = preparePortableSession(rows, source, {
+      sessionId: target,
+      cwd: destination,
+    });
+    const { runtime } = await readBack(destination, imported.jsonl);
+    expect(runtime.apiHistory[2]?.parts?.[0]?.partMetadata).toMatchObject(
+      partMetadata,
+    );
+  });
+
   it('clears deferred terminal image locators without an artifact journal', async () => {
     const imagePath = cwd + '/chart.png';
     const display = { type: 'terminal_image', mimeType: 'image/png' };

@@ -82,6 +82,7 @@ export function isTextOnlySkill(skill: SkillConfig): boolean {
 }
 
 export const SKILL_RESTORE_EFFECTS_METADATA = 'skillRestoreEffects';
+export const SKILL_BODY_LENGTH_METADATA = 'skillBodyLength';
 
 /**
  * Builds the LLM-facing content string when a skill body is injected.
