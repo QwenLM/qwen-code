@@ -326,7 +326,7 @@ describe('McpPoolReconnects', () => {
       expect(pending.waiting).toBe(false);
     });
 
-    it('retries the timed leader after its in-flight attempt fails', async () => {
+    it('lets the late follower reconnect after the timed leader retries', async () => {
       let available = false;
       const retrying = session(async (owner) => {
         if (now() === 17) {
@@ -343,15 +343,19 @@ describe('McpPoolReconnects', () => {
       const pending = wait(retrying.connect);
       await vi.advanceTimersByTimeAsync(2_000);
 
-      wait(async () => {
+      const late = session(async (owner) => {
+        if (available) return up(owner);
         await new Promise((resolve) => setTimeout(resolve, 18_000));
         available = true;
         await down();
       });
+      const latePending = wait(late.connect);
       await vi.advanceTimersByTimeAsync(20_000);
 
       expect(retrying.at).toEqual([1, 5, 9, 17, 22]);
+      expect(late.at).toEqual([3, 22]);
       expect(pending.waiting).toBe(false);
+      expect(latePending.waiting).toBe(false);
     });
 
     it.each([

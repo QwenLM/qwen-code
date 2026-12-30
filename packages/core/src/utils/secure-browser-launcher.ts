@@ -19,6 +19,7 @@ const execFileAsync = promisify(execFile);
 type BrowserLaunchOptions = {
   allowFile?: boolean;
   allowedFilePaths?: string[];
+  includeUrlInWarnings?: boolean;
 };
 
 /**
@@ -76,11 +77,12 @@ function validateUrl(
  * Opens a URL in the user's default browser securely.
  *
  * On failure (e.g., missing browser binary or command), this function does NOT throw an error.
- * Instead, it logs the URL to the console error stream so the user can open it manually,
- * and resolves successfully to prevent application crashes.
+ * Instead, it logs a warning and resolves successfully. The warning includes the
+ * URL by default so the user can open it manually.
  *
  * @param url - The URL to open.
  * @param browserOptions.allowFile - Allow file:// URLs for locally generated reports.
+ * @param browserOptions.includeUrlInWarnings - Include the URL when browser launch fails.
  * @returns A promise that resolves when the attempt is made (whether successful or logged).
  */
 export async function openBrowserSecurely(
@@ -90,6 +92,10 @@ export async function openBrowserSecurely(
   // Validate the URL first
   validateUrl(url, browserOptions);
 
+  const includeUrlInWarnings = browserOptions.includeUrlInWarnings !== false;
+  const manualOpen = includeUrlInWarnings
+    ? `Please open this URL manually: ${url}`
+    : 'Please open the link from the client.';
   const platformName = platform();
   let command: string;
   let args: string[];
@@ -102,12 +108,13 @@ export async function openBrowserSecurely(
     try {
       await launchDetached(browserCommand.command, browserCommand.args);
       return;
-    } catch (_error) {
+    } catch (error) {
+      const detail = includeUrlInWarnings
+        ? `: ${formatLaunchError(error)}`
+        : '';
       /* eslint-disable no-console */
       console.warn(
-        `Failed to open BROWSER command ${browserCommand.command}: ${formatLaunchError(
-          _error,
-        )}. Falling back to the platform browser opener.`,
+        `Failed to open BROWSER command ${browserCommand.command}${detail}. Falling back to the platform browser opener.`,
       );
       /* eslint-enable no-console */
     }
@@ -116,7 +123,7 @@ export async function openBrowserSecurely(
   if (!shouldAttemptBrowserLaunch({ ignoreBrowserBlocklist: true })) {
     /* eslint-disable no-console */
     console.warn(
-      `Browser launch is not available in this environment. Please open this URL manually: ${url}`,
+      `Browser launch is not available in this environment. ${manualOpen}`,
     );
     /* eslint-enable no-console */
     return;
@@ -204,11 +211,8 @@ export async function openBrowserSecurely(
       }
     }
 
-    // Log the URL so the user can open it manually instead of crashing.
     /* eslint-disable no-console */
-    console.warn(
-      `Failed to open browser automatically. Please open this URL manually: ${url}`,
-    );
+    console.warn(`Failed to open browser automatically. ${manualOpen}`);
     /* eslint-enable no-console */
     return;
   }

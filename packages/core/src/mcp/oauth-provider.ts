@@ -1262,7 +1262,8 @@ export class MCPOAuthProvider {
    * @param serverName The name of the MCP server
    * @param config OAuth configuration
    * @param mcpServerUrl Optional MCP server URL for OAuth discovery
-   * @param messageHandler Optional handler for displaying user-facing messages
+   * @param events Optional emitter for user-facing messages and the authorization URL
+   * @param options.includeUrlInWarnings Include the authorization URL in browser launch warnings
    * @returns The obtained OAuth token
    */
   async authenticate(
@@ -1270,6 +1271,7 @@ export class MCPOAuthProvider {
     config: MCPOAuthConfig,
     mcpServerUrl?: string,
     events?: EventEmitter,
+    { includeUrlInWarnings = true }: { includeUrlInWarnings?: boolean } = {},
   ): Promise<OAuthToken> {
     // Helper function to display messages through handler or fallback to debugLogger
     const displayMessage = (message: OAuthDisplayPayload) => {
@@ -1476,11 +1478,16 @@ export class MCPOAuthProvider {
 
         // Open browser securely
         try {
-          await openBrowserSecurely(authUrl);
+          if (includeUrlInWarnings) {
+            await openBrowserSecurely(authUrl);
+          } else {
+            await openBrowserSecurely(authUrl, { includeUrlInWarnings: false });
+          }
         } catch (error) {
-          debugLogger.warn(
-            `Failed to open browser automatically: ${getErrorMessage(error)}`,
-          );
+          const detail = includeUrlInWarnings
+            ? `: ${getErrorMessage(error)}`
+            : '';
+          debugLogger.warn(`Failed to open browser automatically${detail}`);
         }
       }
 
@@ -1558,11 +1565,13 @@ export class MCPOAuthProvider {
   /**
    * Best-effort revocation per RFC 7009, followed by unconditional local
    * credential deletion. Remote failures never block clearing local tokens.
+   * Older project credentials may record the original URL template.
    */
   async revokeAndClearCredentials(
     serverName: string,
     config?: MCPOAuthConfig,
     mcpServerUrl?: string,
+    projectUrlTemplate?: string,
   ): Promise<void> {
     let credentials: OAuthCredentials | null = null;
     let storedEntryMayExist = false;
@@ -1600,6 +1609,7 @@ export class MCPOAuthProvider {
           credentials,
           config,
           mcpServerUrl,
+          projectUrlTemplate,
         );
       } catch (error) {
         debugLogger.debug(

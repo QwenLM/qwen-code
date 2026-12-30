@@ -40,8 +40,8 @@ interface LostConnection {
   readonly backoff: Backoff;
   /** In the order in which they lead an attempt. */
   readonly waiters: Set<Waiter>;
-  /** The attempt a late follower joined, or null for an original follower. */
-  readonly followers: Map<Waiter, number | null>;
+  /** Late followers record their attempt. A leader retry can still confirm reachability. */
+  readonly followers: Map<Waiter, number | null | 'leader-retry'>;
   /** Owners that connected or were asked to while attempts are running. */
   readonly served: Set<object>;
   attempts: number;
@@ -118,7 +118,7 @@ export class McpPoolReconnects {
     const passedOn =
       joinedDuring !== undefined &&
       (lost.reached || joinedDuring === null || joinedDuring === lost.attempts);
-    const late = passedOn || typeof joinedDuring === 'number';
+    const kind = joinedDuring === undefined ? 'original' : 'late';
     if (!passedOn) lost.reached = true;
     for (const waiter of [...lost.waiters]) {
       if (
@@ -127,7 +127,7 @@ export class McpPoolReconnects {
         !lost.followers.has(waiter) &&
         !(passedOn && lost.served.has(waiter.owner))
       ) {
-        this.follow(id, lost, waiter, late);
+        this.follow(id, lost, waiter, kind);
       }
     }
     if (owner && (lost.leader || lost.followers.size)) lost.served.add(owner);
@@ -238,7 +238,7 @@ export class McpPoolReconnects {
       (lost.reached || leader === retryLeader) &&
       waiters.has(leader)
     )
-      this.follow(id, lost, leader, !lost.reached);
+      this.follow(id, lost, leader, lost.reached ? 'original' : 'leader-retry');
     this.finish(id, lost);
   }
 
@@ -246,11 +246,11 @@ export class McpPoolReconnects {
     id: ConnectionId,
     lost: LostConnection,
     waiter: Waiter,
-    late = false,
+    kind: 'original' | 'late' | 'leader-retry',
   ): void {
-    if (!late) this.clearTimer(lost);
-    const joinedDuring = late ? lost.attempts : null;
-    lost.followers.set(waiter, joinedDuring);
+    const joinedDuring = kind === 'original' ? null : lost.attempts;
+    if (joinedDuring === null) this.clearTimer(lost);
+    lost.followers.set(waiter, kind === 'leader-retry' ? kind : joinedDuring);
     lost.served.add(waiter.owner);
     void this.connect(id, lost, waiter).then((connected) => {
       lost.followers.delete(waiter);
@@ -268,7 +268,7 @@ export class McpPoolReconnects {
           if (other.owner === waiter.owner || lost.followers.has(other))
             continue;
           if (other === lost.leader) lost.retryLeader = other;
-          else this.follow(id, lost, other, true);
+          else this.follow(id, lost, other, 'late');
         }
       }
       this.finish(id, lost);

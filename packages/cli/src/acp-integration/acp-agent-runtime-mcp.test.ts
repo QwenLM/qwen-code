@@ -1093,6 +1093,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         { enabled: false },
         url,
         expect.anything(),
+        { includeUrlInWarnings: false },
       );
       vi.mocked(loadSettings).mockReturnValueOnce(mockSettings);
       await expect(
@@ -1121,7 +1122,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     }
   });
 
-  it('revokes stored credentials on MCP clear-auth', async () => {
+  it('revokes stored project credentials using the expanded URL and its template', async () => {
     const { MCPOAuthProvider } = await import(
       '@qwen-code/qwen-code-core/mcp/oauth-provider.js'
     );
@@ -1130,22 +1131,34 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       .mockResolvedValue(undefined);
     const disconnectServer = vi.fn().mockResolvedValue(undefined);
     const oauth = { enabled: true, clientId: 'cid' };
-    const url = 'https://mcp.example/mcp';
+    const url = 'https://mcp.example/mcp?tenant=docs';
+    const template =
+      'https://mcp.example/mcp?tenant=${QWEN_TEST_PROJECT_MCP_TENANT}';
+    vi.stubEnv('QWEN_TEST_PROJECT_MCP_TENANT', 'docs');
     mockConfig = {
       ...mockConfig,
-      getMcpServers: vi.fn().mockReturnValue({ docs: { httpUrl: url, oauth } }),
+      getWorkingDir: vi.fn().mockReturnValue('/work/project'),
+      isTrustedFolder: vi.fn().mockReturnValue(true),
+      isMcpServerDisabled: vi.fn().mockReturnValue(false),
+      getMcpServers: vi.fn().mockReturnValue({
+        docs: { scope: 'project', httpUrl: template, oauth },
+      }),
       getToolRegistry: vi.fn().mockReturnValue({ disconnectServer }),
     } as unknown as Config;
     const { agent, agentPromise } = await getAgent();
-    await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
-      serverName: 'docs',
-      action: 'clear-auth',
-    });
-    expect(revoke).toHaveBeenCalledWith('docs', oauth, url);
-    expect(disconnectServer).toHaveBeenCalledWith('docs');
-    revoke.mockRestore();
-    mockConnectionState.resolve();
-    await agentPromise;
+    try {
+      await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+        serverName: 'docs',
+        action: 'clear-auth',
+      });
+      expect(revoke).toHaveBeenCalledWith('docs', oauth, url, template);
+      expect(disconnectServer).toHaveBeenCalledWith('docs');
+    } finally {
+      revoke.mockRestore();
+      vi.unstubAllEnvs();
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
   });
 
   it('runtime-remove forwards to manager and returns success result', async () => {

@@ -350,6 +350,7 @@ export async function revokeMcpRemoteTokens(
   credentials: OAuthCredentials,
   config?: MCPOAuthConfig,
   mcpServerUrl?: string,
+  projectUrlTemplate?: string,
 ): Promise<void> {
   const storedTokenUrl = parseSafeOAuthEndpointUrl(credentials.tokenUrl ?? '');
   const storedServerUrl = parseSafeOAuthEndpointUrl(
@@ -369,11 +370,13 @@ export async function revokeMcpRemoteTokens(
     ? normalizeEndpointUrl(storedTokenUrl.toString())
     : undefined;
   const configuredServerUrlNorm = normalizeEndpointUrl(mcpServerUrl);
+  const templateUrlNorm = normalizeEndpointUrl(projectUrlTemplate);
   const configuredTokenUrlNorm = normalizeEndpointUrl(config?.tokenUrl);
   const serverUrlMatches =
-    configuredServerUrlNorm === undefined ||
+    (configuredServerUrlNorm === undefined && templateUrlNorm === undefined) ||
     (storedServerUrlNorm !== undefined &&
-      configuredServerUrlNorm === storedServerUrlNorm);
+      (configuredServerUrlNorm === storedServerUrlNorm ||
+        templateUrlNorm === storedServerUrlNorm));
   const tokenUrlMatches =
     configuredTokenUrlNorm === undefined ||
     (storedTokenUrlNorm !== undefined &&

@@ -112,6 +112,51 @@ describe('MCPOAuthProvider.revokeAndClearCredentials', () => {
     global.fetch = originalFetch;
   });
 
+  it.each(['expanded', 'template'] as const)(
+    'authenticates revocation for credentials bound to the %s project URL',
+    async (binding) => {
+      const template = 'https://mcp.example.com/mcp?tenant=${MCP_TENANT}';
+      const expanded = 'https://mcp.example.com/mcp?tenant=docs';
+      const { storage, deleteCredentials } = createStorage(
+        defaultCredentials({
+          clientId: defaultConfig.clientId,
+          mcpServerUrl: binding === 'expanded' ? expanded : template,
+          token: { accessToken: 'access-token-1', tokenType: 'Bearer' },
+        }),
+      );
+      fetchMock.mockImplementation(async (input, init) => {
+        if (urlOf(input) === METADATA_URL) {
+          return jsonResponse({
+            ...defaultMetadata,
+            revocation_endpoint_auth_methods_supported: ['client_secret_post'],
+          });
+        }
+        if (urlOf(input) === REVOCATION_URL) {
+          const authenticated =
+            parseBody(init).get('client_secret') === defaultConfig.clientSecret;
+          return statusResponse(authenticated ? 200 : 401);
+        }
+        return statusResponse(404);
+      });
+
+      const provider = new MCPOAuthProvider(storage);
+      await provider.revokeAndClearCredentials(
+        'srv',
+        defaultConfig,
+        expanded,
+        template,
+      );
+
+      const request = fetchMock.mock.calls.find(
+        ([input]) => urlOf(input) === REVOCATION_URL,
+      );
+      expect(parseBody(request?.[1]).get('client_secret')).toBe(
+        defaultConfig.clientSecret,
+      );
+      expect(deleteCredentials).toHaveBeenCalledWith('srv');
+    },
+  );
+
   it('revokes refresh and access tokens with basic auth and deletes locally', async () => {
     const { storage, deleteCredentials } = createStorage(
       defaultCredentials({ clientId: 'client-1' }),
