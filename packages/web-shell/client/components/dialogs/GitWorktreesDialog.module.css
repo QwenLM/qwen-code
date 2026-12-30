@@ -307,6 +307,11 @@
   background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
 }
 
+.releaseBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .removeBtn {
   flex-shrink: 0;
   display: inline-flex;

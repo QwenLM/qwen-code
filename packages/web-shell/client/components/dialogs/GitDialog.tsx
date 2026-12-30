@@ -41,6 +41,8 @@ export type GitDialogView = 'diff' | 'log' | 'prs' | 'worktrees' | 'commit';
 
 const GITHUB_PRS_FEATURE = 'workspace_github_prs';
 const GIT_WORKTREES_FEATURE = 'workspace_git_worktrees';
+const GIT_WORKTREE_ARTIFACT_RELEASE_FEATURE =
+  'workspace_git_worktree_artifact_release';
 
 const TITLE_KEYS: Record<GitDialogView, string> = {
   diff: 'gitDiff.title',
@@ -95,6 +97,9 @@ export function GitDialog({
     capabilities?.features?.includes(GITHUB_PRS_FEATURE) === true;
   const worktreesSupported =
     capabilities?.features?.includes(GIT_WORKTREES_FEATURE) === true;
+  const worktreeArtifactReleaseSupported =
+    capabilities?.features?.includes(GIT_WORKTREE_ARTIFACT_RELEASE_FEATURE) ===
+    true;
   const tabViews = TAB_VIEWS.filter(
     (v) =>
       (v !== 'prs' || prsSupported) &&
@@ -544,8 +549,12 @@ export function GitDialog({
                   : undefined
               }
               onSubtitleChange={setSubtitle}
-              onPreviewRelease={previewRelease}
-              onExecuteRelease={executeRelease}
+              onPreviewRelease={
+                worktreeArtifactReleaseSupported ? previewRelease : undefined
+              }
+              onExecuteRelease={
+                worktreeArtifactReleaseSupported ? executeRelease : undefined
+              }
             />
           ) : (
             <GitHubPrsContent

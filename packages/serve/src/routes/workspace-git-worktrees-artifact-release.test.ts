@@ -12,13 +12,17 @@ import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
+import { getAdvertisedServeFeatures } from '../capabilities.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
   createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { isWorktreeArtifactReleaseSupported } from './workspace-git-worktrees-artifact-release.js';
 import { registerWorkspaceQualifiedGitWorktreeRoutes } from './workspace-git-worktrees.js';
+
+const describeLinux = process.platform === 'linux' ? describe : describe.skip;
 
 const roots: string[] = [];
 
@@ -35,7 +39,9 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 function makeRepo(): { repo: string; worktree: string } {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-release-'));
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-release-')),
+  );
   roots.push(root);
   const repo = path.join(root, 'repo');
   const worktree = path.join(root, 'worktree');
@@ -106,7 +112,9 @@ function makeGitGate(): {
   waitFor: (name: string) => Promise<void>;
   release: (name: string) => void;
 } {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-release-git-'));
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-release-git-')),
+  );
   roots.push(root);
   const bin = path.join(root, 'bin');
   fs.mkdirSync(bin);
@@ -194,7 +202,52 @@ afterEach(() => {
   }
 });
 
-describe('workspace git worktree artifact release routes', () => {
+describe('workspace git worktree artifact release platform guard', () => {
+  it('supports artifact release only on Linux and gates capability advertisement', () => {
+    expect(isWorktreeArtifactReleaseSupported('linux')).toBe(true);
+    expect(isWorktreeArtifactReleaseSupported('darwin')).toBe(false);
+    expect(isWorktreeArtifactReleaseSupported('win32')).toBe(false);
+    expect(
+      getAdvertisedServeFeatures(undefined, {
+        worktreeArtifactReleaseAvailable: true,
+      }),
+    ).toContain('workspace_git_worktree_artifact_release');
+    expect(
+      getAdvertisedServeFeatures(undefined, {
+        worktreeArtifactReleaseAvailable: false,
+      }),
+    ).not.toContain('workspace_git_worktree_artifact_release');
+    expect(
+      getAdvertisedServeFeatures(undefined, {
+        worktreeArtifactReleaseAvailable: true,
+        executionSandboxEnabled: true,
+      }),
+    ).not.toContain('workspace_git_worktree_artifact_release');
+  });
+
+  it('fails closed with worktree_process_unknown off Linux without deleting outputs', async () => {
+    const { repo, worktree } = makeRepo();
+    setupOutputs(worktree);
+    const app = mount(runtime(repo));
+    const platformSpy = vi
+      .spyOn(process, 'platform', 'get')
+      .mockReturnValue('darwin');
+    try {
+      const response = await request(app)
+        .post('/workspaces/primary/git/worktrees/artifacts/release/preview')
+        .send({ path: worktree });
+
+      expect(response.status).toBe(409);
+      expect(response.body.blocked).toBe(true);
+      expect(response.body.blockReason).toBe('worktree_process_unknown');
+      expect(fs.existsSync(path.join(worktree, 'dist', 'app.js'))).toBe(true);
+    } finally {
+      platformSpy.mockRestore();
+    }
+  }, 20_000);
+});
+
+describeLinux('workspace git worktree artifact release routes', () => {
   it('previews only ignored dist outputs without mutation (R1)', async () => {
     const { repo, worktree } = makeRepo();
     setupOutputs(worktree);

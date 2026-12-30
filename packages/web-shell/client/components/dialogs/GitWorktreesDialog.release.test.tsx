@@ -224,6 +224,61 @@ describe('GitWorktreesDialog release build outputs', () => {
     expect(host.textContent).not.toContain('Release failed: plan changed');
   });
 
+  it('disables row release triggers during confirming and executing so feedback cannot be dropped', async () => {
+    const SECOND = '/repo/.qwen/worktrees/other-wt';
+    list.mockResolvedValue({
+      available: true,
+      worktrees: [
+        ...fixture().worktrees,
+        {
+          path: SECOND,
+          branch: 'feature/other',
+          isMain: false,
+          isWorkspace: false,
+          bare: false,
+          detached: false,
+        },
+      ],
+    });
+    const onPreviewRelease = vi.fn().mockResolvedValue(preview());
+    let resolveExecute!: (value: WorktreeReleaseResult) => void;
+    const onExecuteRelease = vi.fn(
+      () =>
+        new Promise<WorktreeReleaseResult>((resolve) => {
+          resolveExecute = resolve;
+        }),
+    );
+    await render({ onPreviewRelease, onExecuteRelease });
+    const triggers = () =>
+      Array.from(
+        host.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="worktree-release-preview-trigger"]',
+        ),
+      );
+    expect(triggers()).toHaveLength(2);
+    expect(triggers().every((btn) => !btn.disabled)).toBe(true);
+
+    await act(async () => triggers()[0]!.click());
+    expect(triggers().every((btn) => !btn.disabled)).toBe(true);
+
+    await act(async () => button('worktree-release-execute')!.click());
+    expect(triggers().every((btn) => btn.disabled)).toBe(true);
+    await act(async () => triggers()[1]!.click());
+    expect(onPreviewRelease).toHaveBeenCalledTimes(1);
+
+    await act(async () => button('worktree-release-confirm')!.click());
+    expect(triggers().every((btn) => btn.disabled)).toBe(true);
+    await act(async () => triggers()[1]!.click());
+    expect(onPreviewRelease).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveExecute({ releasedBytes: 3 * gib });
+      await Promise.resolve();
+    });
+    expect(host.textContent).toContain('Released 3.00 GB');
+    expect(triggers().every((btn) => !btn.disabled)).toBe(true);
+  });
+
   it('renders execute errors without changing remove semantics', async () => {
     const onPreviewRelease = vi.fn().mockResolvedValue(preview());
     const onExecuteRelease = vi.fn().mockRejectedValue(new Error('offline'));

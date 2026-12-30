@@ -6,14 +6,16 @@
 
 关联 Git 工作树在不再活跃后可能仍保留可丢弃的构建产物。现有 C1 storage preview 仍是只读观测 API，本设计不修改它。R1 增加显式的“预览后确认”释放操作；不删除工作树、不检查任意仓库、不增加 Hibernate，也不引入调度器。
 
+R1 仅支持 **Linux 主机**：所有者进程核验需要扫描 `/proc/<pid>/cwd`，以证明删除构建产物前没有宿主进程仍在使用该关联工作树。在非 Linux 主机（macOS 和 Windows）或开启 execution sandbox 时，守护进程不广播条件能力 `workspace_git_worktree_artifact_release`，Web Shell 据此隐藏释放入口而不展示必然失败的按钮；若直接调用释放路由，服务端仍按 fail-closed 原则返回 `409` 及 `blockReason: 'worktree_process_unknown'`。macOS/Windows 的跨平台所有者进程探测留待后续切片实现。
+
 ## 范围
 
-R1 仅覆盖 Git 列出的关联工作树中的 `dist` 和 `packages/*/dist` 条目。操作通过以下接口提供：
+R1 仅覆盖未开启 execution sandbox 的 Linux 主机上，Git 列出的关联工作树中的 `dist` 和 `packages/*/dist` 条目。操作通过以下接口提供：
 
 - `POST /workspaces/:workspace/git/worktrees/artifacts/release/preview`
 - `POST /workspaces/:workspace/git/worktrees/artifacts/release`
 
-SDK 通过 `WorkspaceDaemonClient` 暴露这两个操作，Web Shell Git 工作树对话框展示预览、确认、过期、阻断、错误和成功状态。
+守护进程仅在 Linux 主机且未开启 execution sandbox 时广播条件能力 `workspace_git_worktree_artifact_release`。SDK 通过 `WorkspaceDaemonClient` 暴露这两个操作，Web Shell Git 工作树对话框仅在该能力存在时展示释放控件，并呈现预览、确认、过期、阻断、错误和成功状态；同时在预览、确认和执行进行中禁用行上的释放触发按钮，防止正在进行的确认或执行反馈被覆盖丢失。
 
 ## 设计
 
@@ -27,9 +29,10 @@ Wire 响应使用 `blockReason` 表示阻断检查和过期计划。过期执行
 
 ## 验证
 
-- Serve 路由测试使用临时 Git 仓库，验证预览不修改文件、执行、重复执行、计划变化拒绝、tracked 和符号链接保护、活跃会话保护、Git 操作与锁保护，以及关闭代次行为。
+- Serve 路由测试使用规范化路径（`realpathSync`）的临时 Git 仓库，将依赖 Linux `/proc` 的成功路径与并发测试限定在 Linux 运行，同时跨平台覆盖平台守卫与非 Linux fail-closed（`409 worktree_process_unknown`）行为，并验证预览不修改文件、执行、重复执行、计划变化拒绝、tracked 和符号链接保护、活跃会话保护、Git 操作与锁保护，以及关闭代次行为。
+- 能力契约测试验证 `workspace_git_worktree_artifact_release` 注册、Linux 广播与非 Linux/execution sandbox 省略、协议文档一致性以及 Managed parity 条目。
 - SDK 测试验证所选工作区 URL 构造、请求体、阻断结果类型、HTTP 冲突响应体，以及旧 daemon 的 404 行为。
-- Web Shell 测试验证仅预览、加载/错误状态、阻断原因、二次确认、成功、stale `blockReason`，以及释放不会调用工作树删除。
+- Web Shell 测试验证按能力控制释放入口显隐、`confirming`/`executing` 期间禁用行触发器、仅预览、加载/错误状态、阻断原因、二次确认、成功、stale `blockReason`，以及释放不会调用工作树删除。
 - 运行定向 Serve、SDK 和 Web Shell 测试，然后运行根 `typecheck` 和必要的包构建。不使用 4170，也不扫描真实用户仓库。
 
 ## 验收标准
@@ -38,4 +41,5 @@ Wire 响应使用 `blockReason` 表示阻断检查和过期计划。过期执行
 2. Release 与 remove 复用当前 repository serialization/ownership 语义。
 3. 不引入 A1-A5 的 storage scan、dashboard、trend、retention 或 `DaemonGitWorktree.storage` API。
 4. 预览绝不修改检出内容，执行不能删除 tracked、符号链接、跨挂载点或任何无法证明安全的内容。
-5. SDK 类型和 Web Shell 接线暴露 Release 契约，并处理 stale `blockReason`。
+5. `workspace_git_worktree_artifact_release` 仅在未开启 execution sandbox 的 Linux 主机上广播；非 Linux 主机 fail-closed，Web Shell 在能力缺失时隐藏释放入口。
+6. SDK 类型和 Web Shell 接线暴露 Release 契约，并处理 stale `blockReason` 及确认/执行期间的行触发器禁用。

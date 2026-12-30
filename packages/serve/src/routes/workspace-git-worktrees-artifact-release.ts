@@ -460,8 +460,14 @@ async function candidatePaths(worktreePath: string): Promise<string[]> {
   return paths;
 }
 
+export function isWorktreeArtifactReleaseSupported(
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === 'linux';
+}
+
 async function probeOwnerProcess(worktreePath: string): Promise<ProcessProbe> {
-  if (process.platform !== 'linux') return { kind: 'unknown' };
+  if (!isWorktreeArtifactReleaseSupported()) return { kind: 'unknown' };
   let entries;
   try {
     entries = await fs.readdir('/proc', { withFileTypes: true });

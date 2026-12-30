@@ -274,6 +274,7 @@ const WorktreeRow = memo(function WorktreeRow({
   batchBusy,
   removal,
   busy,
+  releaseBusy,
   onToggleSelect,
   onOpenSession,
   onPreviewRelease,
@@ -290,6 +291,8 @@ const WorktreeRow = memo(function WorktreeRow({
   removal: RemoveState | null;
   /** A removal of THIS worktree is in flight, whichever row is confirming. */
   busy: boolean;
+  /** An artifact release preview, confirmation, or execution is in flight. */
+  releaseBusy: boolean;
   onToggleSelect: (path: string) => void;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onPreviewRelease?: (path: string) => void;
@@ -628,7 +631,7 @@ const WorktreeRow = memo(function WorktreeRow({
           <button
             type="button"
             className={styles.releaseBtn}
-            disabled={batchBusy || busy}
+            disabled={batchBusy || busy || releaseBusy}
             onClick={() => onPreviewRelease(worktree.path)}
             aria-label={t('worktreeOps.release.previewLabel', {
               name: worktree.slug ?? baseName(worktree.path),
@@ -1605,9 +1608,13 @@ export function GitWorktreesContent({
 
   const previewTargetPaths =
     wizard.stage === 'preview' ? new Set(wizard.targetPaths) : null;
+  const releaseBusy =
+    release?.phase === 'previewing' ||
+    release?.phase === 'confirming' ||
+    release?.phase === 'executing';
   const previewRelease = useCallback(
     (worktreePath: string) => {
-      if (!onPreviewRelease || release?.phase === 'previewing' || batchBusy) {
+      if (!onPreviewRelease || releaseBusy || batchBusy) {
         return;
       }
       const id = (releaseRequestSeq.current += 1);
@@ -1626,7 +1633,7 @@ export function GitWorktreesContent({
           });
         });
     },
-    [batchBusy, onPreviewRelease, release?.phase, workspaceCwd],
+    [batchBusy, onPreviewRelease, releaseBusy, workspaceCwd],
   );
 
   const requestReleaseConfirmation = useCallback(() => {
@@ -1740,6 +1747,7 @@ export function GitWorktreesContent({
               batchBusy={batchBusy}
               removal={removal?.path === worktree.path ? removal : null}
               busy={removing.includes(worktree.path) || batchBusy}
+              releaseBusy={releaseBusy}
               onToggleSelect={toggleSelectPath}
               onOpenSession={onOpenSession}
               onPreviewRelease={onPreviewRelease ? previewRelease : undefined}
