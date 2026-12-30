@@ -48,12 +48,18 @@ function edit(
 
 function expand(
   tools: ACPToolCall[],
-  mode: 'custom' | 'standalone' | 'daemon' = 'daemon',
+  mode: 'custom' | 'standalone' | 'daemon' | 'connected' = 'daemon',
+  onOpen = vi.fn(),
 ) {
   const workspace =
     mode === 'standalone'
       ? undefined
-      : ({ status: 'idle' } as DaemonWorkspaceContextValue);
+      : ({
+          status: mode === 'connected' ? 'connected' : 'idle',
+          capabilities: { workspaceCwd: '/work' },
+          client: {},
+          actions: { stat: async () => ({ type: 'file' }) },
+        } as unknown as DaemonWorkspaceContextValue);
   document.body.append(host);
   root = createRoot(host);
   act(() =>
@@ -63,7 +69,11 @@ function expand(
           value={mode === 'custom' ? { renderToolHeaderExtra: () => null } : {}}
         >
           <WorkspaceRuntimeContext.Provider value={workspace}>
-            <ToolGroup tools={tools} />
+            <ToolGroup
+              tools={tools}
+              workspaceCwd="/work"
+              onTurnOutputOpen={onOpen}
+            />
           </WorkspaceRuntimeContext.Provider>
         </WebShellCustomizationProvider>
       </I18nProvider>,
@@ -113,7 +123,23 @@ it('reveals the selected original diff, never summing cancelling changes', () =>
   ).toBe('false');
 });
 
-it('counts calls without inventing patches or a file action when offline', () => {
+it('opens the current workspace file when connected', async () => {
+  const open = vi.fn();
+  const group = expand([edit('1'), edit('2')], 'connected', open)!;
+  await act(async () => {});
+  const preview = group.querySelector<HTMLButtonElement>(
+    'button[title="View the current file"]',
+  )!;
+  await act(async () => preview.click());
+  expect(open).toHaveBeenCalledWith(
+    expect.objectContaining({
+      workspaceCwd: '/work',
+      workspacePath: 'src/a.ts',
+    }),
+  );
+});
+
+it('counts calls without inventing patches or a file action when offline', async () => {
   const group = expand([
     edit('1'),
     edit('2', {
@@ -121,6 +147,7 @@ it('counts calls without inventing patches or a file action when offline', () =>
       content: [{ type: 'diff', path: 'src/a.ts' }],
     }),
   ])!;
+  await act(async () => {});
   expect(group.textContent).toContain('not a net diff');
   expect(group.querySelectorAll('button')).toHaveLength(2);
   expect(host.textContent).not.toMatch(/[+-]\d/);
