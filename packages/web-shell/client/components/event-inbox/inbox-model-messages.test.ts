@@ -8,11 +8,15 @@ import { describe, expect, it } from 'vitest';
 import { WEB_SHELL_LANGUAGES } from '../../i18n';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import { inboxModelPickerMessages } from './inbox-model-picker-messages';
+import { inboxModelPoolMessages } from './inbox-model-pool-messages';
 import { inboxModelSummaryMessages } from './inbox-model-summary-messages';
+import { inboxSettingsNavigationMessages } from './inbox-settings-navigation-messages';
 
 const catalogs = {
   picker: inboxModelPickerMessages,
+  pool: inboxModelPoolMessages,
   summary: inboxModelSummaryMessages,
+  navigation: inboxSettingsNavigationMessages,
 } as const;
 
 describe('Event Inbox model messages', () => {

@@ -6,6 +6,10 @@
 
 import { useCallback, useRef } from 'react';
 
+type InboxNavigation = {
+  readonly current?: { openPage: (page: 'event-inbox') => void };
+};
+
 export function useInboxLeaveGuard(
   activePanel: string | null,
   message: string,
@@ -18,12 +22,27 @@ export function useInboxLeaveGuard(
   const onSettingsDirtyChange = useCallback((dirty: boolean) => {
     dirtyRef.current = dirty;
   }, []);
-  const canLeaveEventInbox = useCallback(
-    () =>
-      activePanelRef.current !== 'event-inbox' ||
-      !dirtyRef.current ||
-      window.confirm(messageRef.current),
+  const confirmLeave = useCallback(
+    () => !dirtyRef.current || window.confirm(messageRef.current),
     [],
   );
-  return { canLeaveEventInbox, onSettingsDirtyChange };
+  const canLeaveEventInbox = useCallback(
+    () => activePanelRef.current !== 'event-inbox' || confirmLeave(),
+    [confirmLeave],
+  );
+  const blockRouteLeave = useCallback(
+    (targetInlinePanel: string | null, navigation: InboxNavigation | null) => {
+      if (
+        activePanelRef.current !== 'event-inbox' ||
+        targetInlinePanel === 'event-inbox' ||
+        confirmLeave()
+      ) {
+        return false;
+      }
+      navigation?.current?.openPage('event-inbox');
+      return true;
+    },
+    [confirmLeave],
+  );
+  return { blockRouteLeave, canLeaveEventInbox, onSettingsDirtyChange };
 }

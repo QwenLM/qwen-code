@@ -12117,6 +12117,7 @@ export function App({
   // Status left the panel rendered behind the Scheduled Tasks overlay, looking
   // like the button did nothing.
   const {
+    blockRouteLeave,
     canLeaveEventInbox,
     onSettingsDirtyChange: handleEventInboxSettingsDirtyChange,
   } = useInboxLeaveGuard(
@@ -12130,7 +12131,8 @@ export function App({
       panel: BuiltinActivePanel,
       settingsOptions?: WebShellSettingsRouteOptions,
     ) => {
-      if (panel !== activePanel && !canLeaveEventInboxRef.current()) return;
+      const leaving = panel !== activePanelRef.current;
+      if (leaving && !canLeaveEventInboxRef.current()) return;
       pendingCustomPanelRef.current = null;
       splitClassificationGenerationRef.current += 1;
       const currentNavigation = navigationRef.current;
@@ -12149,7 +12151,7 @@ export function App({
         );
       }
     },
-    [activePanel, showChat],
+    [showChat],
   );
   const {
     settingsInitialCategory,
@@ -12510,10 +12512,13 @@ export function App({
             projectFeaturesAvailable &&
             visibleNavigationPage === page));
     if (navigationAppliedRef.current === navigation.revision && allowed) return;
-    navigationAppliedRef.current = navigation.revision;
-    navigationSettledRef.current = false;
     const nextPage = allowed && page !== 'chat' ? page : undefined;
     const targetPanel = nextPage ? getPagePanelByUrlPage(nextPage) : undefined;
+    const targetInlinePanel =
+      targetPanel?.mount === 'inline' ? targetPanel.id : null;
+    if (blockRouteLeave(targetInlinePanel, navigationRef)) return;
+    navigationAppliedRef.current = navigation.revision;
+    navigationSettledRef.current = false;
     navigationExpectedPageRef.current = nextPage;
     splitClassificationGenerationRef.current += 1;
     const pendingCustomPanel = pendingCustomPanelRef.current;
@@ -12534,6 +12539,7 @@ export function App({
     }
     if (!allowed) navigation.reconcilePage(undefined);
   }, [
+    blockRouteLeave,
     navigation,
     syncFromSettingsRoute,
     projectFeaturesAvailable,

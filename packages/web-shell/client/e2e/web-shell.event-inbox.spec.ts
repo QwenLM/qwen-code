@@ -682,6 +682,18 @@ for (const width of [390, 1360]) {
         page.getByRole('button', { name: /^Home(?::|$)/ }).click(),
       ]);
       await expect(instructions).toHaveValue('refresh draft');
+      await page.evaluate(() => {
+        const current = window.location.href;
+        window.history.replaceState(window.history.state, '', '/');
+        window.history.pushState(window.history.state, '', current);
+      });
+      const backDialog = page.waitForEvent('dialog').then(async (dialog) => {
+        expect(dialog.message()).toContain('Discard unsaved settings?');
+        await dialog.dismiss();
+      });
+      await Promise.all([backDialog, page.goBack()]);
+      await expect(page).toHaveURL(/\/event-inbox$/);
+      await expect(instructions).toHaveValue('refresh draft');
       const inboxNav = page.getByRole('button', { name: /^Event Inbox/ });
       if (await inboxNav.isVisible().catch(() => false)) {
         let unexpected = false;

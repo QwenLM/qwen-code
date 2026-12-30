@@ -7,6 +7,7 @@
 import type { ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
+import { inboxSettingsNavigationMessages } from './inbox-settings-navigation-messages';
 
 const sections = [
   'models',
@@ -15,15 +16,6 @@ const sections = [
   'knowledge',
   'policies',
 ] as const;
-
-const labels = {
-  en: ['Models', 'Project access and instructions', 'Policies'],
-  'zh-CN': ['模型', '项目授权与指令', '策略'],
-  'zh-TW': ['模型', '專案授權與指令', '策略'],
-  ru: ['Модели', 'Доступ к проектам и инструкции', 'Политики'],
-  ar: ['النماذج', 'أذونات المشاريع والتعليمات', 'السياسات'],
-  ja: ['モデル', 'プロジェクトの権限と指示', 'ポリシー'],
-};
 
 export function InboxSettingsNavigation({
   section,
@@ -35,7 +27,8 @@ export function InboxSettingsNavigation({
   panels: Record<(typeof sections)[number], ReactNode>;
 }) {
   const { language, t } = useI18n();
-  const [models, projects, policies] = labels[language];
+  const { models, projects, policies } =
+    inboxSettingsNavigationMessages[language];
   const names = {
     models,
     projects,

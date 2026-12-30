@@ -15,6 +15,7 @@ import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
+import { inboxModelPoolMessages } from './inbox-model-pool-messages';
 
 type Pools = NonNullable<DaemonInboxAgentSettings['modelPools']>;
 type Pool = Pools[number];
@@ -27,14 +28,6 @@ type Props = {
   onChange: (pools: Pools) => void;
 };
 
-const messages = {
-  en: { copy: 'Duplicate pool', confirm: 'Remove this pool?' },
-  'zh-CN': { copy: '复制模型池', confirm: '移除此模型池？' },
-  'zh-TW': { copy: '複製模型池', confirm: '移除此模型池？' },
-  ru: { copy: 'Дублировать пул', confirm: 'Удалить этот пул?' },
-  ar: { copy: 'نسخ المجموعة', confirm: 'هل تريد إزالة هذه المجموعة؟' },
-  ja: { copy: 'プールを複製', confirm: 'このプールを削除しますか？' },
-};
 const grid =
   'grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-2';
 const row = 'flex min-w-0 flex-wrap items-center gap-2';
@@ -55,7 +48,7 @@ export function InboxModelPools({
 }: Props) {
   const { t, language } = useI18n();
   const label = (key: string) => t(`eventInbox.schedulerSettings.${key}`);
-  const { copy, confirm } = messages[language];
+  const { copy, confirm } = inboxModelPoolMessages[language];
   const prefix = useId();
   const root = useRef<HTMLElement>(null);
   const focus = useRef<string | null>(null);
