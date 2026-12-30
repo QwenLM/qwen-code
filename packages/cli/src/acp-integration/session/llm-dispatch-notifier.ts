@@ -7,6 +7,7 @@
 import type { AgentSideConnection } from '@agentclientprotocol/sdk';
 import { CHILD_NOTIFICATIONS } from '@qwen-code/acp-protocol/child/methods.js';
 import { observeRequestDispatch } from '@qwen-code/qwen-code-core/core/loggingContentGenerator/request-dispatch.js';
+import { notifyDaemon } from '../child-protocol.js';
 
 /**
  * Wraps a prompt turn in `observeRequestDispatch` and emits a single
@@ -27,7 +28,8 @@ export function observeFirstLlmRequestDispatch<T>(
     sent = true;
     const dispatchedAtMs = Date.now();
     try {
-      const pending = client.extNotification(
+      const pending = notifyDaemon(
+        client,
         CHILD_NOTIFICATIONS.llmRequestDispatched,
         {
           sessionId,

@@ -20,6 +20,11 @@ import type { TrustedUserAnswerSnapshot } from './trusted-user-answers.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
+import { canUseAutoReads } from '../core/plan-execution-policy.js';
+import {
+  isStalePlanRead,
+  type PermissionFlowResult,
+} from '../core/permissionFlow.js';
 import {
   getAllMemoryFilenames,
   LOCAL_CONTEXT_FILENAME,
@@ -528,20 +533,22 @@ async function requiresShellReview(
     toolName === ToolNames.MONITOR
       ? normalizeMonitorCommand(ctx.command).safetyCommand
       : ctx.command;
-  const readOnly =
-    (await classifyShellCommandSafetyInDirectory(command, cwd)) === 'read-only';
-  if (
-    !readOnly &&
-    !(
-      toolName === ToolNames.SHELL &&
-      config.getApprovalMode?.() === ApprovalMode.AUTO &&
-      config.isTrustedFolder?.() &&
-      !isNetworkPath(cwd) &&
-      (isSandboxedTask(config, command, cwd) ||
-        (pmExplicitAllow && hasAuthorizedQuery(config, command)))
+  const safety = await classifyShellCommandSafetyInDirectory(command, cwd);
+  const readOnly = safety === 'read-only';
+  if (!readOnly) {
+    const auto = config.getApprovalMode?.() === ApprovalMode.AUTO;
+    if (
+      toolName !== ToolNames.SHELL ||
+      !canUseAutoReads(config, toolName) ||
+      !config.isTrustedFolder?.() ||
+      isNetworkPath(cwd) ||
+      (!auto && safety === 'write')
     )
-  )
-    return true;
+      return true;
+    const task = auto && isSandboxedTask(config, command, cwd);
+    if (!task && !(pmExplicitAllow && hasAuthorizedQuery(config, command)))
+      return true;
+  }
   const review = await evaluateShellAutoReview({
     toolName,
     command: ctx.command,
@@ -558,15 +565,22 @@ export async function confirmAutomaticReviewOnAllow(
   config: Config,
   invocation: AnyToolInvocation,
   signal: AbortSignal,
+  flow?: PermissionFlowResult,
 ): Promise<'confirmed' | 'cancelled' | 'mode-changed' | 'requires-human'> {
+  if (flow && isStalePlanRead(config, flow)) return 'mode-changed';
   if (invocation.requiresAutoReviewOnAllow?.() !== true) return 'confirmed';
-  const mode = config.getApprovalMode();
+  const mode = flow?.planAutoReview
+    ? ApprovalMode.AUTO
+    : config.getApprovalMode();
   if (mode !== ApprovalMode.AUTO && mode !== ApprovalMode.YOLO) {
     return 'mode-changed';
   }
   const confirmation = await invocation.getConfirmationDetails(signal);
   if (signal.aborted) return 'cancelled';
-  const liveMode = config.getApprovalMode();
+  if (flow && isStalePlanRead(config, flow)) return 'mode-changed';
+  const liveMode = flow?.planAutoReview
+    ? ApprovalMode.AUTO
+    : config.getApprovalMode();
   if (liveMode !== ApprovalMode.AUTO && liveMode !== ApprovalMode.YOLO) {
     return 'mode-changed';
   }
@@ -844,7 +858,9 @@ export function decorateAutoModeFallbackConfirmation(
   reason: AutoModeFallbackConfirmation['reason'],
   message: string,
   detail?: string,
+  sessionMode?: ApprovalMode,
 ): ToolCallConfirmationDetails {
+  const inPlan = sessionMode === ApprovalMode.PLAN;
   return {
     ...confirmation,
     ...(confirmation.type === 'ask_user_question'
@@ -852,7 +868,11 @@ export function decorateAutoModeFallbackConfirmation(
       : { hideAlwaysAllow: true }),
     autoModeFallback: {
       reason,
-      message,
+      message:
+        inPlan && reason === 'classifier_unavailable'
+          ? formatAutoModeMessage(reason, detail, inPlan)
+          : message,
+      ...(inPlan && { inPlan: true }),
       ...(detail && { detail }),
     },
   } as ToolCallConfirmationDetails;
@@ -993,9 +1013,10 @@ export async function evaluateAutoMode(
       }
     }
     if (EXTERNAL_READ_TOOL_NAMES.has(input.ctx.toolName)) {
+      const allowRead = canUseAutoReads(input.config, input.ctx.toolName);
       for (const target of readTargets(input.ctx, input.config)) {
         if (
-          (!auto ||
+          (!allowRead ||
             isRestrictedPath(target, 'read') ||
             isRestrictedPath(realpathNearestExisting(target), 'read')) &&
           !input.config.getWorkspaceContext().isPathWithinWorkspace(target) &&
@@ -1061,7 +1082,7 @@ export async function evaluateAutoMode(
       input.ctx.toolName === ToolNames.SHELL &&
       !input.forceReview &&
       !isMcpToolCall(input.ctx) &&
-      input.config.getApprovalMode?.() === ApprovalMode.AUTO &&
+      canUseAutoReads(input.config, input.ctx.toolName) &&
       (input.ctx.cwd || input.config.getShellExecutionSandbox?.()) &&
       !isNetworkPath(input.ctx.cwd ?? input.config.getCwd()) &&
       !hasShellSubstitution(command) &&

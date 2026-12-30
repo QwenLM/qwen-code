@@ -209,6 +209,22 @@ describe('getComposerTaskChipGroups', () => {
       group.tasks.map((task) => task.id),
     ]);
 
+  it('omits foreground shells and idle teammates from background chips', () => {
+    expect(
+      summary([
+        {
+          ...base,
+          kind: 'shell',
+          isBackgrounded: false,
+          command: 'ls',
+          cwd: '/',
+        },
+        { ...base, kind: 'agent', isBackgrounded: true, isIdle: true },
+        shell('background', 'running'),
+      ]),
+    ).toEqual([['shell', ['background']]]);
+  });
+
   it('merges degraded tracking of duplicate session sends, preferring lost contact', () => {
     const session = (
       id: string,

@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -42,6 +43,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -1060,6 +1062,21 @@ class ExternalWorkspaceRetirementServiceTest {
         assertThatThrownBy(() -> service.retire(request, this::terminated))
                 .isInstanceOf(RuntimeBrokerException.class)
                 .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
+    }
+
+    @Test
+    void anOpenDelegationFencesRetirementUntilItEnds() {
+        JdbcSessionDelegationStore.recordTarget(jdbc, "tenant", new DelegationOrigin("user-session", "run-1",
+                Set.of()), "actor", "target", "turn");
+        jdbc.update("UPDATE ma_operation SET available_at = 0 WHERE session_id = 'user-session'");
+        assertThatThrownBy(() -> service.retire(request, this::terminated))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
+
+        var delegations = new JdbcSessionDelegationStore(jdbc);
+        delegations.finish(delegations.claim("tenant", "user-session", "run-1", "relay", 1_000), "relay", "done");
+        delegations.recordWithoutTarget("tenant", "user-session", "run-2", "stop_requested", null);
+        assertThat(service.retire(request, this::terminated).state()).isEqualTo("RELEASED");
     }
 
     // R4-1: deleting a member Session leaves ma_session.status='DELETED', a head

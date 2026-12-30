@@ -86,7 +86,7 @@ describe('TypeScript SDK release workflow', () => {
     const guards = [
       [
         '.github/workflows/finalize-release.yml',
-        'finalize',
+        'prepare',
         "${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && startsWith(github.event.release.tag_name, 'v'))) }}",
       ],
       [

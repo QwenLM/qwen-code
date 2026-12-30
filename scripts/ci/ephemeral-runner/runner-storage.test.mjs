@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
@@ -65,11 +71,30 @@ test('refuses invalid local policies and unknown or unsupported hard capability 
     { mode: 'hard', bytes: 0 },
     { mode: 'soft', bytes: 2, inodes: -1 },
     { mode: 'auto', bytes: 1 },
+    { mode: 'soft', bytes: 1024, inode: 1 },
   ])
     assert.throws(
       () => createManager({ ...f.config, storage }),
       /storage policy/,
     );
+  assert.throws(
+    () =>
+      createManager({
+        ...f.config,
+        dockerHost: 'ssh://runner-ctl@hz15',
+        storage: { mode: 'soft', bytes: 1024 },
+      }),
+    /Invalid local storage policy/,
+  );
+  assert.throws(
+    () =>
+      createManager({
+        ...f.config,
+        storage: undefined,
+        minFreeInodes: 0,
+      }),
+    /Invalid local storage policy/,
+  );
   for (const fs of ['extfs', null]) {
     f.probe.fs = fs;
     const m = createManager(f.config, { ...f.deps, storage: {} });

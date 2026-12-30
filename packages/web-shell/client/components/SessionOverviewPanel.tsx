@@ -170,6 +170,7 @@ import {
 import type { OverviewSideSessionHost } from './overview/overview-side-session-types';
 import { useOverviewSideSession } from './overview/use-overview-side-session';
 import { OverviewMonitorCards } from './overview/OverviewMonitorCards';
+import { RunningTasksOverview } from './overview/RunningTasksOverview';
 import {
   INITIAL_LIVE_MONITOR_GRID_STATE,
   type LiveMonitorGridState,
@@ -237,7 +238,12 @@ import {
 import { SessionSupervisor } from './overview/SessionSupervisor';
 import styles from './SessionOverviewPanel.module.css';
 
-const overviewViews = ['sessions', 'subSessions', 'supervisor'] as const;
+const overviewViews = [
+  'sessions',
+  'subSessions',
+  'supervisor',
+  'runningTasks',
+] as const;
 
 export { deriveSessionCards, type SessionCard, type SessionCardStatus };
 
@@ -420,6 +426,18 @@ function SessionOverviewPanelInner({
           (entry) => entry.primary || entry.trusted,
         );
   }, [registeredWorkspaces, workspaceCatalogAdvertised, workspaceCwd]);
+  const taskWorkspaces = useMemo(
+    () =>
+      includeOtherWorkspaces || workspaceCwd
+        ? visibleWorkspaces
+        : visibleWorkspaces?.filter((w) => w.cwd === connection.workspaceCwd),
+    [
+      includeOtherWorkspaces,
+      workspaceCwd,
+      visibleWorkspaces,
+      connection.workspaceCwd,
+    ],
+  );
   const pollableLiveStateWorkspaceCwds = useMemo(() => {
     if (!visibleWorkspaces) {
       const legacyCwd = workspaceCwd || primaryCwd;
@@ -673,6 +691,7 @@ function SessionOverviewPanelInner({
   const [popupBlocked, setPopupBlocked] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [taskType, setTaskType] = useState('');
   const [viewMode, setViewMode] = useState<SessionOverviewViewMode>(() =>
     readOverviewViewMode(),
   );
@@ -3191,6 +3210,18 @@ function SessionOverviewPanelInner({
     setPendingTabFocus(next);
   };
 
+  const canControlTasks = (
+    owner: SessionIdentity & { isStandalone: boolean },
+  ) => {
+    const card = findSessionCardForMonitorCard(cardsBySessionId, owner);
+    return (
+      !!card?.isLive &&
+      !isLiveVoiceCard(card) &&
+      !isAmbiguousLiveCard(card) &&
+      canControlOwnerWorkspace(card)
+    );
+  };
+
   const parentCatalogLoading = loading || otherLoading;
   const parentCatalogError =
     error?.message ??
@@ -3501,6 +3532,34 @@ function SessionOverviewPanelInner({
         }
         className={styles.viewPanel}
       >
+        {overviewView === 'runningTasks' && (
+          <RunningTasksOverview
+            key={JSON.stringify([liveStateBatchEnabled, taskWorkspaces])}
+            client={workspace.client}
+            workspaces={liveStateBatchEnabled ? taskWorkspaces : undefined}
+            maxBatchWorkspaces={
+              workspace.capabilities?.limits?.maxSessionLiveStateBatchWorkspaces
+            }
+            search={searchQuery}
+            excluded={excludedWorkspaceCwds}
+            type={taskType}
+            setType={setTaskType}
+            refreshVersion={overviewRefreshVersion}
+            canStop={(row) => canControlTasks({ ...row, isStandalone: false })}
+            onOpen={(row) => {
+              const card = findSessionCardForMonitorCard(cardsBySessionId, {
+                ...row,
+                isStandalone: false,
+              });
+              if (card) openSession(card);
+              else
+                onOpenSession(row.sessionId, row.workspaceCwd, {
+                  kind: 'workspace',
+                  cwd: row.workspaceCwd,
+                });
+            }}
+          />
+        )}
         {overviewView === 'supervisor' && (
           <SessionSupervisor
             key={JSON.stringify([
@@ -3559,18 +3618,7 @@ function SessionOverviewPanelInner({
                   onOpenCard={openMonitorCard}
                   onStopCard={stopMonitorCard}
                   canStopCard={canStopMonitorCard}
-                  canControlTasks={(monitorCard) => {
-                    const card = findSessionCardForMonitorCard(
-                      cardsBySessionId,
-                      monitorCard,
-                    );
-                    return (
-                      !!card?.isLive &&
-                      !isLiveVoiceCard(card) &&
-                      !isAmbiguousLiveCard(card) &&
-                      canControlOwnerWorkspace(card)
-                    );
-                  }}
+                  canControlTasks={canControlTasks}
                   onOpenSplit={onOpenSplit}
                   onVisibleCardsChange={handleVisibleMonitorCardsChange}
                 />
