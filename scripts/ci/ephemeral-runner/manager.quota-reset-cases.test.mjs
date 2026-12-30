@@ -158,8 +158,9 @@ async function concurrentQuotaErrors(t, errors) {
           program === 'gh' &&
           args.some((arg) => arg.includes('generate-jitconfig'))
         ) {
-          const index = started++;
-          if (started === errors.length) allStarted.resolve();
+          const slot = Number(JSON.parse(options.input).name.split('-').at(-2));
+          const index = slot - 1;
+          if (++started === errors.length) allStarted.resolve();
           await gates[index].promise;
           throw Object.assign(new Error('gh failed'), errors[index]);
         }
