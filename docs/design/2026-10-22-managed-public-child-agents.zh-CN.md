@@ -18,7 +18,7 @@
 
 复用现有 child 生命周期，并保留终态结果、父接受和父消费三个独立事实。不可变启动资源记录来源 prompt、有效审批模式与 revision、模型和 Skill 快照。可信 Harness 在提交 launch 前构造这些字段；重放使用已提交资源。Java 在相同租户、Workspace、目录、固定定义及已记录所有者下幂等创建唯一 child，保留执行授权检查。公开 child 不提供独立输入、模型或策略修改入口。
 
-模型快照记录实际准备请求的模型 ID、父模型 revision、认证类型、endpoint 摘要和 provider 配置摘要，不携带凭据或父对话。child 使用自己的模型 revision 1，保留匹配的默认运行时模型，或精确解析已配置的模型路由；认证完成后及每次请求前校验 provider 摘要。父请求使用 fallback runtime view 时，可选 `origin` 记录来源模型 ID 和路由摘要。child 恢复并校验该 base，解析同一个 fallback view，校验完整摘要，再在隔离的 runtime frame 内初始化模型客户端。封装不保存采样参数值或凭据。配置漂移失败关闭。公开 Shell 的可恢复审批批次独立保存这一小型路由 pin，不依赖完整模型请求是否可捕获；原工具 ID 和 revision 在重启后保留。纯 Agent 批次恢复时不获取父挂载。
+模型快照记录实际准备请求的模型 ID、父模型 revision、认证类型、endpoint 摘要和 provider 配置摘要，不携带凭据或父对话。child 使用自己的模型 revision 1，保留匹配的默认运行时模型，或精确解析已配置的模型路由；认证完成后及每次请求前校验 provider 摘要。父请求使用 fallback runtime view 时，可选 `origin` 记录来源模型 ID 和路由摘要。child 恢复并校验该 base，解析同一个 fallback view，校验完整摘要，再在隔离的 runtime frame 内初始化模型客户端。这些摘要包含来源 Turn 的思考强度，因此 child Session 会复制该强度；存在 `origin` 时，child 先把它应用到 base，再进行校验。`origin` 摘要不包含来自宿主目录的上下文窗口，因为使用其他模型的 child 既收不到也用不到它。agent 定义指定的就是父模型时，不记录 `origin`：child 直接继承该模型，包括这个窗口。定义指定其他模型时，父会话先把强度应用到该模型，再记录路由摘要，child 重复同一步骤。模型得到的是该强度本身，或它支持的最接近的强度，优先取更强的一档。它会替换模型自身设置里的强度；但直接运行的 Turn 也无法覆盖的设置（例如 `extra_body` 中嵌套的 `reasoning` 字段）仍然优先。不支持任何强度的模型保留自己的设置，不继承父会话的强度。fallback 请求的 child 保留该请求所用的配置。child 的 Session 和 Turn 记录保存来源 Turn 的强度，而不是实际发送的强度。封装不保存采样参数值或凭据。配置漂移失败关闭。公开 Shell 的可恢复审批批次独立保存这一小型路由 pin，不依赖完整模型请求是否可捕获；原工具 ID 和 revision 在重启后保留。纯 Agent 批次恢复时不获取父挂载。
 
 审批模式在启动时固定，与 CLI/daemon 的时机一致。父会话后续修改只影响新 child。保留 Managed default/auto-edit/yolo 语义，不隐式提升权限。默认后台运行并持久通知结果；前台等待保留现有挂载限制。沿用单层、每 scope 四个活跃 child 和累计 64 次启动的限额。
 
