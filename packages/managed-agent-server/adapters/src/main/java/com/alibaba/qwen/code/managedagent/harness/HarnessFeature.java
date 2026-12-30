@@ -22,6 +22,7 @@ enum HarnessFeature {
     REASONING_EFFORT("reasoning-effort/1", null),
     HOST_MODEL_CATALOG("host-model-catalog/1", MODEL_SELECTION),
     SHELL_ENVIRONMENT("shell-environment/1", null),
+    HOST_INSTRUCTIONS("host-instructions/1", null),
     PERSONAL_MEMORY("session-memory/1", null),
     USER_MESSAGE_QUEUE("user-message-queue/1", null),
     USER_MESSAGE_SEND_NOW("user-message-send-now/1", USER_MESSAGE_QUEUE),
@@ -39,7 +40,8 @@ enum HarnessFeature {
     PACKAGE_PREPARATION_LINK("managed-package-preparation-link/1", PACKAGE_PREPARATION),
     RUNTIME_SKILL_IMPORT("managed-runtime-skill-import/1", null),
     SIDE_QUERY("side-query/1", null),
-    EVENT_INGEST("event-ingest/1", null);
+    EVENT_INGEST("event-ingest/1", null),
+    CROSS_WORKSPACE_DELEGATION("cross-workspace-delegation/1", null);
 
     private final String token;
     private final HarnessFeature requires;

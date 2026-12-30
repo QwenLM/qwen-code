@@ -718,6 +718,51 @@ describe('the edge binding drives the verdict', () => {
     expect(deriveStackLifecycle(sessions, target)?.blockedReasons).toEqual([]);
     expect(collectStackDownstream(sessions, upstream)).toEqual([]);
   });
+
+  it.each([
+    { source: 'review' as const },
+    { role: 'review' as const },
+    { role: 'verify' as const },
+  ])(
+    'keeps a terminal delivery when a newer %o binding is active on a PR edge',
+    (tag) => {
+      const upstream = session('up', {
+        worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+        prs: [
+          pr(11, {
+            headRefName: 'feat/up',
+            baseRefName: 'main',
+            activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+          }),
+        ],
+      });
+      const target = session('down', {
+        worktree: {
+          slug: 'down',
+          path: '/wt/down',
+          branch: 'feat/down',
+          baseBranch: 'feat/up',
+        },
+        prs: [
+          pr(21, {
+            headRefName: 'feat/down',
+            baseRefName: 'feat/up',
+            state: 'merged',
+          }),
+          {
+            ...pr(22, {
+              headRefName: 'feat/down',
+              baseRefName: 'feat/up',
+            }),
+            ...tag,
+          },
+        ],
+      });
+
+      const lifecycle = deriveStackLifecycle([upstream, target], target)!;
+      expect(lifecycle.targetPr?.number).toBe(21);
+    },
+  );
 });
 
 describe('a Git edge never borrows an unrelated PR', () => {
@@ -799,9 +844,13 @@ describe('a Git edge never borrows an unrelated PR', () => {
     expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
   });
 
-  it('never attaches a PR the upstream only reviewed', () => {
-    // A `review` binding names somebody else's branch. Attaching it would drive
-    // the verdict and the rebase prompt from work this session never delivered.
+  it.each([
+    { source: 'review' as const },
+    { role: 'review' as const },
+    { role: 'verify' as const },
+  ])('never attaches a PR the upstream did not deliver: %o', (tag) => {
+    // A review or verification binding names somebody else's branch. Attaching
+    // it would drive the verdict from work this session never delivered.
     const upstream = session('up', {
       worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
       prs: [
@@ -811,7 +860,7 @@ describe('a Git edge never borrows an unrelated PR', () => {
             baseRefName: 'main',
             activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
           }),
-          source: 'review' as const,
+          ...tag,
         },
       ],
     });
@@ -938,6 +987,13 @@ describe('shared PR repository parsing', () => {
     ['https://github.com/acme/widgets/pull/1', true],
     ['https://github.com/acme/widgets/pull/1/files', true],
     ['https://github.com/acme/widgets/pull/1/commits', true],
+    ['HTTPS://github.com/acme/widgets/pull/1/checks?tab=ci', true],
+    ['https://github.com/acme/widgets/pull/1/checks?tab=ci', true],
+    ['https://github.com/acme/widgets/pull/2', false],
+    ['https://user@github.com/acme/widgets/pull/1', false],
+    ['https://github.com/acme/widgets/pull/1/checks/123', false],
+    ['https://github.com/acme/widgets/pull/2/checks', false],
+    ['https://user@github.com/acme/widgets/pull/1/checks', false],
     ['https://github.com/acme/widgets/pull/1/', true],
     ['http://github.com/Acme/Widgets/pull/1/files', true],
     ['https://github.com/acme/widgets/pull/1?diff=split', true],

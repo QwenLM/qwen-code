@@ -372,7 +372,7 @@ describe('SDK Java self-hosted workflow guards', () => {
   it('pins the explicit Build/Bundle/Run steps before releasing the SDK', () => {
     const steps = parse(
       readFileSync('.github/workflows/release-sdk-java.yml', 'utf8'),
-    ).jobs.release.steps;
+    ).jobs.verify_release.steps;
     const names = steps.map((s) => s.name);
     let previous = -1;
     for (const [name, run] of [
@@ -7363,9 +7363,24 @@ describe('Java SDK release validation gate', () => {
     });
     expect(release.jobs.java_checks.with.tier).toBeUndefined();
     expect(release.jobs.java_checks['continue-on-error']).toBeUndefined();
-    expect(release.jobs.release.needs).toEqual(['prepare', 'java_checks']);
-    expect(release.jobs.release.if).toBeUndefined();
-    const checkout = release.jobs.release.steps.find((entry) =>
+    expect(release.jobs.verify_release.needs).toEqual([
+      'prepare',
+      'java_checks',
+    ]);
+    expect(release.jobs.verify_release.if).toBeUndefined();
+    const verifyCheckout = release.jobs.verify_release.steps.find((entry) =>
+      entry.uses?.startsWith('actions/checkout@'),
+    );
+    expect(verifyCheckout.with.ref).toBe(
+      '${{ needs.prepare.outputs.release_sha }}',
+    );
+    expect(release.jobs.publish.needs).toEqual([
+      'prepare',
+      'java_checks',
+      'verify_release',
+    ]);
+    expect(release.jobs.publish.if).toBe('${{ !inputs.dry_run }}');
+    const checkout = release.jobs.publish.steps.find((entry) =>
       entry.uses?.startsWith('actions/checkout@'),
     );
     expect(checkout.with.ref).toBe('${{ needs.prepare.outputs.release_sha }}');
@@ -7382,7 +7397,7 @@ describe('Java SDK release validation gate', () => {
     expect(preflight.run.indexOf('echo "release_sha=')).toBeGreaterThan(
       preflight.run.indexOf('git checkout --detach "${tag_commit}"'),
     );
-    const steps = release.jobs.release.steps;
+    const steps = release.jobs.publish.steps;
     const guard = steps.findIndex(
       (entry) => entry.name === 'Verify release tag has not changed',
     );
