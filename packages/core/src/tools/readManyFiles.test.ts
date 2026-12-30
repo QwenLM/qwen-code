@@ -1197,6 +1197,8 @@ describe('readManyFiles', () => {
           }),
           getFileFilteringRespectGitIgnore: () => true,
           getFileFilteringRespectQwenIgnore: () => true,
+          getTruncateToolOutputThreshold: () => 100000,
+          getTruncateToolOutputLines: () => 1000,
           getPermissionManager: () => ({
             isFileReadDenied: (filePath: string) =>
               path.resolve(filePath) === path.resolve(deniedPath),

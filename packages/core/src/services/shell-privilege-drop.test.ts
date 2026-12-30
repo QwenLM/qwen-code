@@ -22,7 +22,11 @@ describe('shell-privilege-drop', () => {
       env: { PATH: '/usr/bin' },
       cwd: '/work',
     };
-    expect(applyShellPrivilegeDrop(launch)).toEqual(launch);
+    expect(applyShellPrivilegeDrop(launch)).toEqual({
+      executable: launch.executable,
+      args: launch.args,
+      env: launch.env,
+    });
   });
 
   it('fails closed on partial, zero, non-numeric, or conflicting config', () => {
