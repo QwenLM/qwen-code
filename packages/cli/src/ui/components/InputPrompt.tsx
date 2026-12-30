@@ -2531,9 +2531,15 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
             : undefined
         }
         bottomRightLabelColor={getApprovalModeIndicatorColor(approvalMode)}
-        isActive={!isEmbeddedShellFocused && !uiState.isStatusLineDialogOpen}
+        isActive={
+          !isEmbeddedShellFocused &&
+          !uiState.isStatusLineDialogOpen &&
+          !uiState.dialogsVisible
+        }
         renderLine={renderLineWithHighlighting}
-        mouseEnabled={mouseInteractionsEnabled}
+        mouseEnabled={
+          mouseInteractionsEnabled && focus && !uiState.dialogsVisible
+        }
       />
       {shouldShowSuggestions && (
         <Box marginLeft={2} marginRight={2}>

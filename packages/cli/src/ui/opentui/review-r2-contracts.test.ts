@@ -26,9 +26,9 @@ import { toHex } from '../themes/color-utils.js';
 afterEach(() => applyThemeMode('dark'));
 
 it.each([
-  [12, false, 0, 5],
-  [11, true, 0, 2],
-  [17, false, 5, 5],
+  [12, false, 0, 7],
+  [11, true, 0, 3],
+  [17, false, 5, 7],
   [19, false, 5, 2],
 ])(
   'R2-2 mirrors compact model capacity at %i rows (descriptions=%s, errors=%i)',

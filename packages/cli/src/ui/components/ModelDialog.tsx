@@ -616,9 +616,10 @@ export function ModelDialog({
   const compactDialog =
     availableTerminalHeight !== undefined &&
     availableTerminalHeight <
-      MODEL_DIALOG_FIXED_ROWS + modelOptionRowHeight + errorMessageRows;
-  // Short views omit two padding rows and the compact metadata panel (3 rows).
-  const fixedRows = MODEL_DIALOG_FIXED_ROWS - (compactDialog ? 5 : 0);
+      MODEL_DIALOG_FIXED_ROWS + 2 * modelOptionRowHeight + errorMessageRows;
+  // Short views omit two padding rows, the compact metadata panel (3 rows),
+  // and the blank gaps below the search row and above the footer (2 rows).
+  const fixedRows = MODEL_DIALOG_FIXED_ROWS - (compactDialog ? 7 : 0);
   const maxModelItemsToShow =
     availableTerminalHeight === undefined
       ? MAX_MODEL_ITEMS_TO_SHOW
@@ -1458,7 +1459,7 @@ export function ModelDialog({
         </Box>
       ) : (
         <Box flexDirection="column">
-          <Box marginBottom={1}>
+          <Box marginBottom={compactDialog ? 0 : 1}>
             <MouseTarget onClick={enterSearch}>
               {({ hovered }) => (
                 <Text
@@ -1530,7 +1531,7 @@ export function ModelDialog({
         </Box>
       )}
 
-      <Box marginTop={1} flexDirection="column">
+      <Box marginTop={compactDialog ? 0 : 1} flexDirection="column">
         <Text color={theme.ui.comment}>{footer}</Text>
       </Box>
     </DialogFrame>

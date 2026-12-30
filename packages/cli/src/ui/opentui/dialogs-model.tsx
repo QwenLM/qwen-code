@@ -59,7 +59,7 @@ function isCompactModelDialog(
   return (
     availableTerminalHeight !== undefined &&
     availableTerminalHeight <
-      MODEL_DIALOG_FIXED_ROWS + rowHeight + errorMessageRows
+      MODEL_DIALOG_FIXED_ROWS + 2 * rowHeight + errorMessageRows
   );
 }
 
@@ -82,7 +82,7 @@ export function computeModelDialogMaxItems(
       hasDescriptions,
       errorMessageRows,
     )
-      ? 5
+      ? 7
       : 0);
   return Math.max(
     1,
@@ -382,7 +382,7 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
       ) : (
         <box flexDirection="column">
           <box
-            marginBottom={1}
+            marginBottom={compact ? 0 : 1}
             backgroundColor={searchHovered ? C.hover : undefined}
             onMouseOver={() => setSearchHovered(true)}
             onMouseOut={() => setSearchHovered(false)}
@@ -485,7 +485,13 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
         </box>
       )}
 
-      <FooterHint text={footer} />
+      {compact ? (
+        <box marginTop={0}>
+          <text fg={C.dim}>{footer}</text>
+        </box>
+      ) : (
+        <FooterHint text={footer} />
+      )}
     </DialogFrame>
   );
 }

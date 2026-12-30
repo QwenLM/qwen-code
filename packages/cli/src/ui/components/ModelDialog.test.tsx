@@ -882,7 +882,7 @@ describe('<ModelDialog />', () => {
       getByText('Enter to select, ↑↓ to navigate, Esc to close'),
     ).toBeDefined();
     expect(queryByText(/example\.test\/v1/)).toBeNull();
-    expect(mockedSelect.mock.calls[0][0].maxItemsToShow).toBe(4);
+    expect(mockedSelect.mock.calls[0][0].maxItemsToShow).toBe(6);
   });
 
   it('accounts for the taller two-row option height when descriptions are present', () => {
