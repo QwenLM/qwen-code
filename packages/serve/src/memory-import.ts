@@ -5,7 +5,6 @@
  */
 import type { Application, Request, Response, RequestHandler } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
-import type { MemoryImportBatchProposal } from '@qwen-code/qwen-code-core/memory/import-model.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   previewSource,
@@ -99,11 +98,11 @@ export function mountMemoryImportRoutes(
         propose: async (input, signal) => {
           signal.throwIfAborted();
           active(runtime);
-          const response = (await runtime.bridge.invokeWorkspaceCommand(
+          const response = await runtime.bridge.invokeWorkspaceCommand(
             SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan,
             { ...input },
             { timeoutMs: 130_000 },
-          )) as MemoryImportBatchProposal;
+          );
           signal.throwIfAborted();
           active(runtime);
           return response;
