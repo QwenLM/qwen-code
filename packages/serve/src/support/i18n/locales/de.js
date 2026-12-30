@@ -1437,11 +1437,11 @@ export default {
   'Switch the model for this session (--fast for suggestion model, [model-id] to switch immediately).':
     'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, [model-id] für sofortigen Wechsel).',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, [model-id] to switch immediately).':
-    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Modell zur Sprachtranskription, [model-id] für sofortigen Wechsel).',
+    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Diktatmodell, [model-id] für sofortigen Wechsel).',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
-    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Modell zur Sprachtranskription, --vision für das Vision-Bridge-Modell, --project zum Speichern in den Projekteinstellungen, --global zum Speichern in den Benutzereinstellungen, [model-id] für sofortigen Wechsel oder [model-id] [prompt], um einen einzelnen Prompt mit einem anderen Modell auszuführen; der Inline-Prompt wird unverändert und ohne @file-Auflösung gesendet).',
+    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Diktatmodell, --vision für das Vision-Bridge-Modell, --project zum Speichern in den Projekteinstellungen, --global zum Speichern in den Benutzereinstellungen, [model-id] für sofortigen Wechsel oder [model-id] [prompt], um einen einzelnen Prompt mit einem anderen Modell auszuführen; der Inline-Prompt wird unverändert und ohne @file-Auflösung gesendet).',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
-    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Modell zur Sprachtranskription, --vision für das Vision-Bridge-Modell, --compaction für das Modell zur Chat-Komprimierung, --image für das Bildgenerierungsmodell, --video für das Videogenerierungsmodell, --project zum Speichern in den Projekteinstellungen, --global zum Speichern in den Benutzereinstellungen, [model-id] für sofortigen Wechsel oder [model-id] [prompt], um einen einzelnen Prompt mit einem anderen Modell auszuführen; der Inline-Prompt wird unverändert und ohne @file-Auflösung gesendet).',
+    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Diktatmodell, --vision für das Vision-Bridge-Modell, --compaction für das Modell zur Chat-Komprimierung, --image für das Bildgenerierungsmodell, --video für das Videogenerierungsmodell, --project zum Speichern in den Projekteinstellungen, --global zum Speichern in den Benutzereinstellungen, [model-id] für sofortigen Wechsel oder [model-id] [prompt], um einen einzelnen Prompt mit einem anderen Modell auszuführen; der Inline-Prompt wird unverändert und ohne @file-Auflösung gesendet).',
   "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.":
     "Ein einmaliger Modellwechsel per Inline-Prompt wird in diesem Modus nicht unterstützt. Führen Sie zuerst '/model {{model}}' aus und senden Sie dann Ihren Prompt.",
   "Inline one-shot override can't switch providers. '{{model}}' belongs to a different provider — run '/model {{model}}' first, then send your prompt.":
@@ -1451,8 +1451,7 @@ export default {
   'Set a lighter model for prompt suggestions and speculative execution':
     'Leichteres Modell für Eingabevorschläge und spekulative Ausführung festlegen',
   'Toggle voice dictation input': 'Spracheingabe per Diktat umschalten',
-  'Set the model for voice transcription':
-    'Modell für die Sprachtranskription festlegen',
+  'Set the model for voice transcription': 'Diktatmodell festlegen',
   'Set the image-capable model used to transcribe images for a text-only main model':
     'Bildfähiges Modell festlegen, das Bilder für ein reines Text-Hauptmodell in Text umsetzt',
   'Set the model used to generate images':
@@ -2101,7 +2100,7 @@ export default {
   // Exit Screen / Stats
   // ============================================================================
   'Agent powering down. Goodbye!': 'Agent wird beendet. Auf Wiedersehen!',
-  'To continue this session, run': 'Zum Fortsetzen dieser Sitzung ausführen',
+  'To continue this session, run': 'Zum Fortsetzen dieser Sitzung ausführen:',
   'Interaction Summary': 'Interaktionszusammenfassung',
   'Session ID:': 'Sitzungs-ID:',
   'Tool Calls:': 'Tool-Aufrufe:',
@@ -2127,7 +2126,7 @@ export default {
   'Output (incl. Reasoning)': 'Ausgabe (inkl. Reasoning)',
   'Savings Highlight:': 'Einsparungen:',
   'of input tokens were served from the cache, reducing costs.':
-    'der Eingabe-Token kamen aus dem Cache und senken die Kosten.',
+    'der Eingabe-Token kamen aus dem Cache und senkten die Kosten.',
   'Tip: For a full token breakdown, run `/stats model`.':
     'Tipp: Für eine vollständige Token-Aufschlüsselung führen Sie `/stats model` aus.',
   'Model Stats For Nerds': 'Modellstatistiken für Nerds',
@@ -2139,7 +2138,7 @@ export default {
   'Avg Latency': 'Durchschn. Latenz',
   Tokens: 'Token',
   Total: 'Gesamt',
-  Cached: 'Zwischengespeichert',
+  Cached: 'Cache',
   Thoughts: 'Gedanken',
   Output: 'Ausgabe',
   'No API calls have been made in this session.':
