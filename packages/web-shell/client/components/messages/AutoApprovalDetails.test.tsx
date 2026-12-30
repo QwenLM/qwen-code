@@ -1,0 +1,185 @@
+// @vitest-environment jsdom
+
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import type { AutoApprovalSnapshot } from '@qwen-code/sdk-protocol';
+import { I18nProvider } from '../../i18n';
+import {
+  AUTO_APPROVAL_REVIEWING_DELAY_MS,
+  AutoApprovalBadge,
+  AutoApprovalDetails,
+  autoApprovalResultKey,
+  autoApprovalStageKey,
+  autoApprovalStageStatusKey,
+  formatAutoApprovalDuration,
+  isAutoApprovalReviewVisible,
+} from './AutoApprovalDetails';
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mounted: Array<{ root: Root; container: HTMLDivElement }> = [];
+
+afterEach(() => {
+  vi.useRealTimers();
+  for (const { root, container } of mounted.splice(0)) {
+    act(() => root.unmount());
+    container.remove();
+  }
+});
+
+function snapshot(
+  overrides: Partial<AutoApprovalSnapshot> = {},
+): AutoApprovalSnapshot {
+  return {
+    id: '00000000-0000-4000-8000-000000000001',
+    source: 'classifier',
+    result: 'approved',
+    stages: [
+      {
+        stage: 'fast',
+        model: 'fast-model',
+        status: 'completed',
+        startedAt: 1000,
+        durationMs: 250,
+        inputTokens: 0,
+        outputTokens: 12,
+        totalTokens: 12,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function render(node: ReactNode): HTMLDivElement {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(<I18nProvider language="en">{node}</I18nProvider>);
+  });
+  mounted.push({ root, container });
+  return container;
+}
+
+describe('AutoApprovalDetails', () => {
+  it('maps result, stage and stage status to stable translation keys', () => {
+    expect(autoApprovalResultKey('fallback')).toBe(
+      'autoApproval.result.fallback',
+    );
+    expect(autoApprovalStageKey('thinking')).toBe(
+      'autoApproval.stage.thinking',
+    );
+    expect(autoApprovalStageStatusKey('cancelled')).toBe(
+      'autoApproval.stageStatus.cancelled',
+    );
+  });
+
+  it('delays reviewing and then shows the current stage without flicker', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1200);
+    const review = snapshot({
+      result: 'reviewing',
+      stages: [
+        {
+          stage: 'thinking',
+          model: 'thinking-model',
+          status: 'running',
+          startedAt: 1000,
+        },
+      ],
+    });
+    expect(isAutoApprovalReviewVisible(review, 1200)).toBe(false);
+    const container = render(<AutoApprovalBadge snapshot={review} />);
+    expect(
+      container.querySelector('[data-testid="auto-approval-status"]'),
+    ).toBe(null);
+    act(() =>
+      vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS - 200 - 1),
+    );
+    expect(
+      container.querySelector('[data-testid="auto-approval-status"]'),
+    ).toBe(null);
+    act(() => vi.advanceTimersByTime(1));
+    expect(container.textContent).toContain('Reviewing');
+    expect(container.textContent).toContain('Thinking');
+  });
+
+  it('delays reviewing when the snapshot has no stage timestamp', () => {
+    vi.useFakeTimers();
+    const review = snapshot({ result: 'reviewing', stages: [] });
+    expect(isAutoApprovalReviewVisible(review, Date.now())).toBe(false);
+    const container = render(<AutoApprovalBadge snapshot={review} />);
+    expect(
+      container.querySelector('[data-testid="auto-approval-status"]'),
+    ).toBe(null);
+    act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
+    expect(container.textContent).toContain('Reviewing');
+  });
+
+  it('keeps reviewing visible when a later stage starts', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1600);
+    const review = snapshot({
+      result: 'reviewing',
+      stages: [
+        {
+          stage: 'fast',
+          model: 'fast-model',
+          status: 'completed',
+          startedAt: 1000,
+          durationMs: 250,
+        },
+        {
+          stage: 'thinking',
+          model: 'thinking-model',
+          status: 'running',
+          startedAt: 1500,
+        },
+      ],
+    });
+    const container = render(<AutoApprovalBadge snapshot={review} />);
+    expect(container.textContent).toContain('Reviewing');
+    expect(container.textContent).toContain('Thinking');
+  });
+
+  it('renders terminal details, explicit zero tokens, and omits unknown tokens', () => {
+    const container = render(
+      <AutoApprovalDetails
+        snapshot={snapshot({
+          result: 'cancelled',
+          durationMs: 0,
+          stages: [
+            {
+              stage: 'main',
+              model: 'main-model',
+              status: 'cancelled',
+              startedAt: 1000,
+              inputTokens: 0,
+            },
+          ],
+        })}
+      />,
+    );
+    expect(container.textContent).toContain('Cancelled');
+    expect(container.textContent).toContain('Main');
+    expect(container.textContent).toContain('0 tokens');
+    expect(container.textContent).not.toContain('Output tokens');
+    expect(container.textContent).not.toContain('Total tokens');
+    expect(container.textContent).toContain('0s');
+  });
+
+  it('formats a real duration while retaining zero as known', () => {
+    expect(formatAutoApprovalDuration(0)).toBe('0s');
+    expect(formatAutoApprovalDuration(1250)).toBe('1s');
+  });
+});

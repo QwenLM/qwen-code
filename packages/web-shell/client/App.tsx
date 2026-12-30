@@ -999,6 +999,7 @@ import {
   createAndAttachSessionForPrompt,
   isDaemonApprovalMode,
 } from './utils/sessionPreparation';
+import { shouldShowAutoApprovalNotice } from './utils/auto-approval-notice';
 import { createFirstPromptPostCreateController } from './utils/first-prompt-fast-path';
 import {
   claimJoinedPromptPreparation,
@@ -17959,12 +17960,23 @@ export function App({
         return false;
       }
       if (!connectionRef.current.sessionId) {
+        const previousMode = currentModeRef.current;
         executionModeRef.current = modeId;
         setPlanExecutionMode(modeId);
+        if (shouldShowAutoApprovalNotice(previousMode, modeId, planMode)) {
+          store.dispatch([
+            {
+              type: 'status',
+              promptId: `local-command:${randomUUID()}`,
+              text: t('mode.auto.notice'),
+            },
+          ]);
+        }
         setPendingMode(planMode ? 'plan' : modeId);
         return true;
       }
       const owner = sessionOwnerGuard.capture();
+      const wasAutoMode = currentModeRef.current === 'auto';
       const transition = { owner };
       modeTransitionRef.current = transition;
       setModeControlsBusy(true);
@@ -17976,6 +17988,21 @@ export function App({
         setPendingMode(result.mode || (planMode ? 'plan' : modeId));
         executionModeRef.current = result.planExecutionMode || modeId;
         setPlanExecutionMode(executionModeRef.current);
+        if (
+          shouldShowAutoApprovalNotice(
+            wasAutoMode ? 'auto' : undefined,
+            modeId,
+            planMode,
+          )
+        ) {
+          store.dispatch([
+            {
+              type: 'status',
+              promptId: `local-command:${randomUUID()}`,
+              text: t('mode.auto.notice'),
+            },
+          ]);
+        }
         const approval = pendingApprovalRef.current;
         if (
           !managedModeRef.current &&

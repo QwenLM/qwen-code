@@ -56,7 +56,7 @@ describe('ApprovalModeDialog', () => {
     expect(container!.querySelector('[data-mode-id="plan"]')).toBeNull();
     expect(
       container!.querySelector('[data-mode-id="auto"]')?.textContent,
-    ).toContain('Classifier Approval (auto)');
+    ).toContain('Auto (automatic approval)');
   });
 
   it('opens with the highlight on the current mode and confirms on Enter', () => {

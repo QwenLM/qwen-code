@@ -1,5 +1,6 @@
 import { InlineVideoTask } from './VideoTaskRow';
 import { MachineText } from '../ui/machine-text';
+import { AutoApprovalBadge, AutoApprovalDetails } from './AutoApprovalDetails';
 import {
   memo,
   useCallback,
@@ -1556,6 +1557,7 @@ function areToolLinePropsEqual(
     a.subContent === b.subContent &&
     a.rawOutput === b.rawOutput &&
     a.toolResult === b.toolResult &&
+    a.autoApproval === b.autoApproval &&
     a.toolDetailsRevision === b.toolDetailsRevision &&
     a.wasCancelled === b.wasCancelled &&
     a.args === b.args &&
@@ -1586,6 +1588,7 @@ function areSubToolsEqual(
       a.rawOutput !== b.rawOutput ||
       a.content !== b.content ||
       a.toolResult !== b.toolResult ||
+      a.autoApproval !== b.autoApproval ||
       a.toolDetailsRevision !== b.toolDetailsRevision ||
       a.wasCancelled !== b.wasCancelled ||
       a.args !== b.args ||
@@ -2150,6 +2153,9 @@ export const ToolLine = memo(function ToolLine({
           {!mcpSummary && (
             <span className={styles.lineName}>{displayName}</span>
           )}
+          {tool.autoApproval && (
+            <AutoApprovalBadge snapshot={tool.autoApproval} />
+          )}
           {isTodo && hasTodoList && (
             <span className={styles.todoProgress}>
               {todoCompleted}/{todoItems!.length}
@@ -2234,6 +2240,9 @@ export const ToolLine = memo(function ToolLine({
             {renderWithSessionLinks(result, transcriptRenderMode)}
           </div>
         )}
+      {tool.autoApproval && expanded && !detailView && (
+        <AutoApprovalDetails snapshot={tool.autoApproval} />
+      )}
       {!mcpApp && showExpandedSummaryPanel && (
         <ToolDetails tool={tool} enabled={detailsVisible}>
           {(tool, notes) => {
@@ -2290,6 +2299,12 @@ export const ToolLine = memo(function ToolLine({
           >
             {renderWithSessionLinks(result, transcriptRenderMode)}
           </div>
+        )}
+      {tool.autoApproval &&
+        expanded &&
+        detailView &&
+        (!isWorkflow || detailsVisible) && (
+          <AutoApprovalDetails snapshot={tool.autoApproval} />
         )}
       {!mcpApp &&
         !isTodo &&
