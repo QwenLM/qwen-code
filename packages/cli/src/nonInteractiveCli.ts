@@ -1368,17 +1368,15 @@ export async function runNonInteractive(
       return notices;
     };
     const prepareTerminalOutput = async (isError: boolean) => {
-      let waitedForShells = false;
       bindShellOutput();
       beginShellShutdown(isError);
       await settleBeforeTerminalOutput();
       if (isStartupTurn && !isError) {
         await drainPendingMemoryTasks(true);
-        if (!shellRegistry?.isClosed) return waitedForShells;
+        if (!shellRegistry?.isClosed) return false;
       }
-      if (shellRegistry?.isClosed) {
-        waitedForShells = await shellRegistry.waitForClosingExits();
-      }
+      const waitedForShells =
+        shellRegistry?.isClosed && (await shellRegistry.waitForClosingExits());
       for (const item of takePendingShellNotices()) emitNotificationToSdk(item);
       shellOutput = 'closed';
       return waitedForShells;
