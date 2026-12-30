@@ -434,6 +434,86 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
     }
   });
 
+  it('leaves focus on an outside control when the preview closes', async () => {
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const pr = {
+      number: 501,
+      url: 'https://github.com/QwenLM/qwen-code/pull/501',
+      state: 'open' as const,
+    };
+    try {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <div>
+              <SessionDetailsTooltip
+                sidebarRow
+                session={{
+                  sessionId: 'focus-outside',
+                  workspaceCwd: '/workspace',
+                  prs: [pr],
+                }}
+                label="Focus outside"
+                time=""
+                completedUnread={false}
+              >
+                <div>
+                  <span data-test-title="">Focus outside</span>
+                  <SessionPrBadge
+                    sessionId="focus-outside"
+                    prs={[pr]}
+                    compact
+                  />
+                </div>
+              </SessionDetailsTooltip>
+              <button type="button" data-outside="">
+                Outside
+              </button>
+            </div>
+          </I18nProvider>,
+        ),
+      );
+      const badge = container.querySelector<HTMLAnchorElement>(
+        '[data-web-shell-pr-badge]',
+      )!;
+      const outside =
+        container.querySelector<HTMLButtonElement>('[data-outside]')!;
+      act(() => {
+        badge.focus();
+      });
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      act(() => {
+        badge.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Tab',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(document.activeElement).toBe(
+        document.querySelector(
+          '[role="dialog"] [data-web-shell-session-pr-group] a',
+        ),
+      );
+      act(() => {
+        outside.focus();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(50);
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps visible PR order and focus when the first active PR merges', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);

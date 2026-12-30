@@ -1783,7 +1783,7 @@ export function SessionDetailsTooltip({
           dismissForNavigation();
         }}
         onCloseAutoFocus={(event) => {
-          if (!restoreFocusRef.current) event.preventDefault();
+          if (sidebarRow || !restoreFocusRef.current) event.preventDefault();
         }}
         onInteractOutside={(event) => {
           if (
