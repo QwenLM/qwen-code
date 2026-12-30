@@ -1,0 +1,162 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * In Code Mode the shell tool hands the script a cut of a long output: the
+ * first fifth of the preview budget from its head and the rest from its
+ * tail. The two cuts are made in UTF-16 units, and a four-byte character
+ * spans two of them, so a cut can land inside one and leave half a
+ * character at the seam of the result the script reads.
+ */
+
+import {
+  afterEach,
+  beforeAll,
+  afterAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Config } from '../config/config.js';
+import type { ShellExecutionResult } from '../services/shellExecutionService.js';
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
+import { makeFakeConfig } from '../test-utils/config.js';
+import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
+import { ShellTool } from './shell.js';
+
+// The executor is the only seam: the tool assembles its result from whatever
+// the service settles with, so no process is spawned.
+const mockExecute = vi.hoisted(() => vi.fn());
+vi.mock('../services/shellExecutionService.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../services/shellExecutionService.js')
+  >()),
+  ShellExecutionService: { execute: mockExecute },
+}));
+
+// Two four-byte characters, each two UTF-16 units.
+const G_CLEF = '\u{1D11E}';
+const F_CLEF = '\u{1D122}';
+
+describe('ShellTool Code Mode cut of a long output', () => {
+  let workspace: string;
+  let config: Config;
+  let shellTool: ShellTool;
+  /** Settles the run the service handed back. */
+  let settle: (result: ShellExecutionResult) => void;
+
+  beforeAll(async () => {
+    workspace = await mkdtemp(join(tmpdir(), 'qwen-shell-cut-'));
+  });
+
+  afterAll(async () => {
+    await rm(workspace, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    config = makeFakeConfig({ targetDir: workspace, cwd: workspace });
+    vi.spyOn(config, 'getWorkspaceContext').mockReturnValue(
+      createMockWorkspaceContext(workspace),
+    );
+    shellTool = new ShellTool(config);
+    mockExecute.mockImplementation(() => ({
+      pid: 12345,
+      result: new Promise((resolve) => {
+        settle = resolve;
+      }),
+    }));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** A settled execution result. */
+  function execution(
+    overrides: Partial<ShellExecutionResult> = {},
+  ): ShellExecutionResult {
+    return {
+      rawOutput: Buffer.from(overrides.output ?? ''),
+      output: '',
+      exitCode: 0,
+      signal: null,
+      error: null,
+      aborted: false,
+      pid: 12345,
+      executionMethod: 'child_process',
+      ...overrides,
+    };
+  }
+
+  /** The output a Code Mode script reads for a run that printed `output`. */
+  async function codeModeOutput(output: string): Promise<string> {
+    const invocation = shellTool.build({
+      command: 'printf result',
+      is_background: false,
+    });
+    const promise = runWithToolCallSource({ kind: 'code_mode' }, () =>
+      invocation.execute(new AbortController().signal),
+    );
+    settle(execution({ output }));
+    const result = await promise;
+    const project = result.projectCodeModeShell;
+    if (!project) throw new Error('the run carries no Code Mode projection');
+    return project(String(result.llmContent)).output;
+  }
+
+  // The default budget keeps 800 units of the head and 3,200 of the tail of
+  // an output past the shell's threshold. Each output is 40,000 units long
+  // and places a two-unit character so that one cut lands inside it or ends
+  // exactly at it; the other cut is on a character boundary.
+  it.each([
+    [
+      'backs the head cut off a character it lands inside',
+      F_CLEF +
+        'a'.repeat(797) +
+        G_CLEF +
+        'b'.repeat(35_999) +
+        'c'.repeat(3_198) +
+        F_CLEF,
+      F_CLEF + 'a'.repeat(797) + 'c'.repeat(3_198) + F_CLEF,
+    ],
+    [
+      'backs the tail cut off a character it lands inside',
+      F_CLEF +
+        'a'.repeat(798) +
+        'b'.repeat(35_999) +
+        G_CLEF +
+        'c'.repeat(3_199),
+      F_CLEF + 'a'.repeat(798) + 'c'.repeat(3_199),
+    ],
+    [
+      'keeps a character that ends exactly at the head cut',
+      F_CLEF +
+        'a'.repeat(796) +
+        G_CLEF +
+        'b'.repeat(36_000) +
+        'c'.repeat(3_198) +
+        F_CLEF,
+      F_CLEF + 'a'.repeat(796) + G_CLEF + 'c'.repeat(3_198) + F_CLEF,
+    ],
+    [
+      'leaves the tail cut where it is when a character ends exactly at it',
+      F_CLEF +
+        'a'.repeat(798) +
+        'b'.repeat(35_998) +
+        G_CLEF +
+        'c'.repeat(3_200),
+      F_CLEF + 'a'.repeat(798) + 'c'.repeat(3_200),
+    ],
+  ])('%s', async (_name, output, kept) => {
+    expect(await codeModeOutput(output)).toBe(kept);
+  });
+});
