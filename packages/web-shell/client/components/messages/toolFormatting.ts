@@ -762,7 +762,16 @@ export function getWaitReason(tool: ACPToolCall): string | undefined {
   const command = getStringArg(tool.args, 'command').replace(/\s+/g, ' ');
   if (!description || !command) return undefined;
   const core = command.split(' #', 1)[0];
-  return description.includes(core) ? undefined : description;
+  const candidate = description
+    .replaceAll('`', '')
+    .trim()
+    .replace(
+      /^(?:shell(?: command)?|bash|run_shell_command|execute_command)(?:: ?| )/i,
+      '',
+    );
+  if (!candidate.toLowerCase().startsWith(core)) return description;
+  const suffix = candidate.slice(core.length);
+  return /^(?: \[[^\]]*\])*(?: #.*)?$/.test(suffix) ? undefined : description;
 }
 
 /**

@@ -10,7 +10,7 @@ A countdown tells users how long a `sleep` lasts, not why it was requested. `get
 
 After identifying a wait, the caller can use `getWaitReason(tool)` from `toolFormatting.ts` instead of the generic waiting label, with no second description or new data field. Fall back to the generic label on `undefined`.
 
-Read only the same shell call's `args.description`. Normalize whitespace and compare against the command without its comment before truncation. Reject echoes including comments, tool prefixes, inline backticks and bracketed decorations. Apply the live label's 120-character truncation and control-character escaping. This is deduplication, not a general secret detector.
+Read only the same shell call's `args.description`. Normalize whitespace and compare against the command without its comment before truncation. Reject a full command echo even with a tool prefix, inline backticks, bracketed decorations or a trailing comment. Keep prose that mentions the command, such as “Briefly sleep 30s for DNS propagation” for `sleep 30`. Apply the live label's 120-character truncation and control-character escaping. This check only handles duplicate commands.
 
 The description expresses intent, not verified progress. Never infer it from a command comment, title, output or nearby activity. Neither the call ID nor its parent identifies a wait target. Without an explicit target ID, do not attach background task, subagent or CI status. No new protocol, polling or wait recognition rules.
 
