@@ -29,6 +29,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
   SESSION_PR_URL_MAX_LENGTH,
+  canonicalDependencyBindingUrl,
   canonicalSessionPrUrl,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
@@ -36,6 +37,8 @@ import {
   MAX_SUB_SESSION_QUERY_TASK_IDS,
   MAX_SUB_SESSION_QUERY_TIMEOUT_MS,
   MAX_SUB_SESSION_TASK_ID_CHARS,
+  isValidSubSessionBaseRef,
+  mergeSubSessionDependencies,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import {
   hasOwnMetaKey,
@@ -63,6 +66,7 @@ import {
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type * as mcp from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type * as subSessions from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 import {
   MAX_SCHEDULED_TASK_CRON_CHARS,
   MAX_SCHEDULED_TASK_PROMPT_CHARS,
@@ -162,10 +166,6 @@ import {
   MAX_SUB_SESSION_WORKSPACE_CHARS,
   MAX_SUB_SESSION_PROMPT_CHARS,
 } from './bridgeOptions.js';
-import {
-  isValidSubSessionBaseRef,
-  mergeSubSessionDependencies,
-} from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
 import { CANCEL_VOTE_SENTINEL } from './permission/permissionMediator.js';
 import {
@@ -2071,7 +2071,7 @@ export class BridgeClient implements Client {
         ...(takeOver === true ? { takeOver: true } : {}),
         assertCallerPromptActive,
       });
-      return { ok: true, task };
+      return { ok: true, task } satisfies subSessions.UpdateAutofixWatchResult;
     }
     if (method === SERVE_CONTROL_EXT_METHODS.liveCaptureScreenContext) {
       return this.handleLiveScreenContextCapture(params);
@@ -2988,7 +2988,7 @@ export class BridgeClient implements Client {
         ? { parentSessionPersisted: result.parentSessionPersisted }
         : {}),
       ...(result.taskId !== undefined ? { taskId: result.taskId } : {}),
-    };
+    } satisfies subSessions.CreateSubSessionResult;
   }
 
   abortSubSessionQueries(): void {
@@ -3800,12 +3800,14 @@ export class BridgeClient implements Client {
       const entry = this.resolveEntry(sessionId);
       if (!entry || !this.ownsSession(sessionId)) return;
       if (action === 'unbind' && entry.prs) {
-        const targetCanonical = canonicalSessionPrUrl(url);
+        const targetCanonical =
+          canonicalDependencyBindingUrl(url) ?? canonicalSessionPrUrl(url);
         const next = entry.prs.filter(
           (p) =>
             !(
               p.number === number &&
-              canonicalSessionPrUrl(p.url) === targetCanonical
+              (canonicalDependencyBindingUrl(p.url) ??
+                canonicalSessionPrUrl(p.url)) === targetCanonical
             ),
         );
         if (next.length !== entry.prs.length) {

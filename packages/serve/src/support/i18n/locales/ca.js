@@ -1247,12 +1247,12 @@ export default {
     'Cap entrada de memòria automàtica gestionada coincideix: {{query}}',
   'Bind a GitHub pull request to this session':
     'Vincula una pull request de GitHub a aquesta sessió',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Ús: /pr [número | url | ~número | unbind <número | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Ús: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': 'Cap PR vinculat a aquesta sessió.',
   'Bound PRs: {{list}}': 'PR vinculats: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Referència de PR no vàlida. Ús: /pr [número | url | ~número | unbind <número | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Referència de PR no vàlida. Ús: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'No s’ha pogut resoldre el PR #{{number}} mitjançant gh. Indiqueu l’URL complet del PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2457,6 +2457,15 @@ export default {
   'Claude plugin marketplace': 'Mercat de connectors de Claude',
   Commands: 'Ordres',
   'Components:': 'Components:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': "no s'executa: {{reason}}",
+  'Skipped:': 'Omesos:',
+  'hooks for {{events}}': 'hooks de {{events}}',
+  'Failures:': 'Errors:',
+  '{{count}} in this session, last: {{failure}}':
+    "{{count}} en aquesta sessió, l'últim: {{failure}}",
+  'another Mod was disabled or removed; restart to run the rest':
+    "s'ha desactivat o eliminat un altre Mod; reinicia per executar la resta",
   'Could not load this marketplace.': "No s'ha pogut carregar aquest mercat.",
   'Current: {{scope}}': 'Actual: {{scope}}',
   Disabled: 'Desactivat',
@@ -3150,4 +3159,19 @@ export default {
     'Espai o d per commutar · Esc per tornar',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Per afegir o modificar hooks, editeu settings.json directament o demaneu-ho a Qwen Code.',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'Dependència PR establerta: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}':
+    'Dependència PR esborrada: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'Les dependències PR només admeten URL de pull request HTTPS de GitHub.',
+  'A PR cannot depend on itself.': 'Una PR no pot dependre de si mateixa.',
+  'Cannot set a dependency on a review or verify PR.':
+    'No es pot establir una dependència en una PR de revisió o verificació.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Diverses vinculacions coincideixen amb la PR #{{number}}; no es pot triar una dependència.',
+  'Failed to update PR dependency: {{message}}':
+    'No s’ha pogut actualitzar la dependència PR: {{message}}',
+  'Failed to update PR dependency.':
+    'No s’ha pogut actualitzar la dependència PR.',
 };

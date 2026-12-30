@@ -613,6 +613,15 @@ export default {
   'Stopped because': 'Arrêté parce que',
   'Version:': 'Version :',
   'Status:': 'Statut :',
+  'Mod:': 'Mod :',
+  'not running: {{reason}}': "ne s'exécute pas : {{reason}}",
+  'Skipped:': 'Ignorés :',
+  'hooks for {{events}}': 'hooks de {{events}}',
+  'Failures:': 'Échecs :',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} dans cette session, dernier : {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'un autre Mod a été désactivé ou supprimé ; redémarrez pour exécuter les autres',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'Êtes-vous sûr de vouloir désinstaller l\'extension "{{name}}" ?',
   'This action cannot be undone.': 'Cette action est irréversible.',
@@ -2235,12 +2244,12 @@ export default {
     'Aucune entrée de mémoire automatique gérée ne correspond à : {{query}}',
   'Bind a GitHub pull request to this session':
     'Lier une pull request GitHub à cette session',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Utilisation : /pr [numéro | url | ~numéro | unbind <numéro | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Utilisation : /pr [numéro | url | ~numéro | unbind <numéro | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': 'Aucune PR liée à cette session.',
   'Bound PRs: {{list}}': 'PR liées : {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Référence de PR invalide. Utilisation : /pr [numéro | url | ~numéro | unbind <numéro | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Référence de PR invalide. Utilisation : /pr [numéro | url | ~numéro | unbind <numéro | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Impossible de résoudre la PR #{{number}} via gh. Indiquez l’URL complète de la PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2629,4 +2638,18 @@ export default {
     'Espace ou d pour basculer · Échap pour revenir',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Pour ajouter ou modifier des hooks, éditez settings.json directement ou demandez à Qwen Code.',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'Dépendance PR définie : {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'Dépendance PR effacée : {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'Les dépendances PR ne sont prises en charge que pour les URL de pull request GitHub HTTPS.',
+  'A PR cannot depend on itself.': 'Une PR ne peut pas dépendre d’elle-même.',
+  'Cannot set a dependency on a review or verify PR.':
+    'Impossible de définir une dépendance sur une PR de revue ou de vérification.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Plusieurs liaisons correspondent à la PR #{{number}} ; impossible de choisir une dépendance.',
+  'Failed to update PR dependency: {{message}}':
+    'Échec de la mise à jour de la dépendance PR : {{message}}',
+  'Failed to update PR dependency.':
+    'Échec de la mise à jour de la dépendance PR.',
 };

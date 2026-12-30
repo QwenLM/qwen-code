@@ -597,6 +597,9 @@ describe('Inbox Agent HTTP', () => {
 
   it('registers merged multi-PR prompt without leaking prNumbers and checks session-wide watch', async () => {
     const [u1, u2] = [gh(301), gh(302)];
+    const dispatchPlaybookWithModelPool = vi.fn(async () => ({
+      mode: 'legacy' as const,
+    }));
     const [id1, id2] = [
       computePrEventId('ws-1', 's-multi', u1),
       computePrEventId('ws-1', 's-multi', u2),
@@ -637,7 +640,11 @@ describe('Inbox Agent HTTP', () => {
         },
       ],
       runtimes: [rt],
-      executorDeps: mkExec(rt, { dispatchPrompt, hasActivePrWatch }),
+      executorDeps: mkExec(rt, {
+        dispatchPrompt,
+        hasActivePrWatch,
+        dispatchPlaybookWithModelPool,
+      }),
     });
     analyze.mockResolvedValueOnce(
       JSON.stringify({
@@ -689,6 +696,9 @@ describe('Inbox Agent HTTP', () => {
     ).json();
     expect(execRes.results[0].status).toBe('succeeded');
     expect(hasActivePrWatch).toHaveBeenCalledWith(rt, 's-multi', undefined);
+    expect(dispatchPlaybookWithModelPool).toHaveBeenCalledWith(
+      expect.objectContaining({ prSignals: ['conflict', 'conflict'] }),
+    );
     expect(dispatchPrompt).toHaveBeenCalledWith(
       rt,
       's-multi',
