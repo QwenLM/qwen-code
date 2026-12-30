@@ -11,12 +11,22 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
 import { createDeferred } from '../../../test/deferred';
 import { RemoteComputeNodesCard } from './RemoteComputeNodesCard';
+import { FleetActivity } from './FleetResources';
 import {
   jsonResponse,
   makePersonalWorkspace,
   makeWorkerNode,
 } from './personal-worker-test-fixtures';
-import type { WorkerGatewayRequester } from './worker-gateway-client';
+import {
+  createWorkerGatewayClient,
+  type WorkerGatewayNode,
+  type WorkerGatewayRequester,
+} from './worker-gateway-client';
+
+const openExternal = vi.hoisted(() => vi.fn(() => false));
+vi.mock('../../../hooks/useExternalLinkOpener', () => ({
+  useExternalLinkOpener: () => openExternal,
+}));
 
 afterEach(() => {
   cleanup();
@@ -253,6 +263,29 @@ describe('RemoteComputeNodesCard runner hosts', () => {
             diskBytes: 2 ** 31,
             slots: 2,
             slotUsage: { busy: 1, idle: 1, failed: 0, unknown: 0, draining: 0 },
+            busyRunners: [
+              {
+                slot: 1,
+                runnerId: 987,
+                validMs: 12000,
+                job: {
+                  name: 'Linux',
+                  runId: 42,
+                  id: 78,
+                  branch: 'fix/one',
+                  pr: 17,
+                  elapsedMs: 60000,
+                  validMs: 8000,
+                  url: 'secret',
+                },
+              },
+            ],
+            budget: {
+              remaining: 3,
+              windowMs: 20000,
+              reset: nodeId === 'b',
+              cooldownMs: nodeId === 'a' ? 30000 : undefined,
+            },
           },
         },
       },
@@ -278,8 +311,26 @@ describe('RemoteComputeNodesCard runner hosts', () => {
         screen.getByText(/CPU usage: 75% · RAM used: 1.0 GiB/),
       ).toBeTruthy();
       expect(screen.getByText(/Busy: 2 · Idle: 2/)).toBeTruthy();
+      expect(screen.getAllByText(/GitHub API/)).toHaveLength(2);
+      expect(
+        screen.getByText(/Estimated remaining: 3 · Reset in: 00:15/),
+      ).toBeTruthy();
+      expect(screen.getByText(/Cleanup reserve: .*00:15/)).toBeTruthy();
+      expect(screen.getByText(/Rate limit: .*00:12/)).toBeTruthy();
+      expect(screen.getByText('Slot 1 · Runner #987 busy')).toBeTruthy();
+      expect(screen.queryByText(/secret/)).toBeNull();
       request.mockImplementation(async () => jsonResponse({}, 502));
-      await act(() => vi.advanceTimersByTimeAsync(10000));
+      expect(
+        screen.getByRole('link', { name: /GitHub logs$/ }).getAttribute('href'),
+      ).toBe('https://github.com/a/b/actions/runs/42/job/78');
+      expect(screen.getByText(/Elapsed: 01:05/)).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(screen.queryByRole('link', { name: /GitHub logs$/ })).toBeNull();
+      expect(screen.getByText('Slot 1 · Runner #987 busy')).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(4000));
+      expect(screen.queryByText(/Runner #987/)).toBeNull();
+      expect(screen.getByText(/Cleanup reserve: .*00:08/)).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(3000));
       expect(request).toHaveBeenCalledTimes(2);
       hidden.mockReturnValue(true);
       await act(() => vi.advanceTimersByTimeAsync(11000));
@@ -375,6 +426,109 @@ describe('RemoteComputeNodesCard runner hosts', () => {
         },
       },
     },
+  });
+
+  const storageHost = (nodeId: string, storage: unknown) => {
+    const node = fleetHost(nodeId, 30_000);
+    Object.assign(node.fleet.report.resources, { storage });
+    return node;
+  };
+
+  it('separates Docker host capacity from writable layer peaks without aggregating storage', async () => {
+    const node = storageHost('a', {
+      mode: 'hard',
+      quota: 'configured',
+      risk: 'reserve',
+      driver: 'overlay2',
+      filesystem: 'xfs',
+      freeBytes: 2 ** 33,
+      freeInodes: 0,
+      peakBytes: 0,
+      bytes: 2 ** 30,
+      inodes: 200,
+    });
+    const container = await renderCard(
+      async () => jsonResponse({ nodes: [node] }),
+      true,
+    );
+    expect(
+      screen.getByText('Docker · overlay2 / xfs · Low host reserve'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Docker host free: 8.0 GiB · 0 inodes'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Writable layer peak: 0 KiB · — inodes'),
+    ).toBeTruthy();
+    expect(container.textContent).toContain(
+      'Hard quota requested 1.0 GiB · Soft budget: 200 inodes · Docker quota configured (enforcement untested)',
+    );
+  });
+
+  it('localizes storage mode, evidence and risk for observed and soft budgets', async () => {
+    const nodes = [
+      storageHost('a', { mode: 'observe', quota: 'unknown', risk: 'unknown' }),
+      storageHost('c', {
+        mode: 'soft',
+        bytes: 1024,
+        quota: 'unknown',
+        risk: 'sampling',
+      }),
+      storageHost('b', {
+        mode: 'soft',
+        bytes: 300,
+        quota: 'unsupported',
+        risk: 'budget',
+        peakInodes: 31,
+      }),
+    ];
+    render(
+      <I18nProvider language="zh-CN">
+        <RemoteComputeNodesCard
+          fleetOnly
+          request={async () => jsonResponse({ nodes })}
+        />
+      </I18nProvider>,
+    );
+    await screen.findByText('仅观测 · 配额未知');
+    expect(screen.getByText('软预算 300 B · 不支持配额')).toBeTruthy();
+    expect(screen.getByText(/超出预算/)).toBeTruthy();
+    expect(screen.getByText(/存储采样失败，已停止补位/)).toBeTruthy();
+    expect(screen.getByText('可写层峰值：— · 31 个 inode')).toBeTruthy();
+  });
+
+  it('discards malformed storage independently of runner reports', async () => {
+    const bad = [
+      { mode: 'other' },
+      { quota: 'configured' },
+      { risk: {} },
+      { driver: 'a'.repeat(33) },
+      { filesystem: '/path' },
+      { freeBytes: -1 },
+      { peakInodes: 1.5 },
+      { peakBytes: 2 ** 53 },
+      { bytes: 1 },
+      { mode: 'hard' },
+      { mode: 'soft', bytes: 0 },
+      { mode: 'hard', bytes: 1, inodes: 0 },
+    ];
+    const nodes = bad.map((fields, index) =>
+      storageHost(String(index), {
+        mode: 'observe',
+        quota: 'unknown',
+        risk: 'none',
+        ...fields,
+      }),
+    );
+    nodes.push(storageHost('null', null));
+    const container = await renderCard(
+      async () => jsonResponse({ nodes }),
+      true,
+    );
+    expect(container.textContent).toContain(
+      `Current reports: ${nodes.length}/${nodes.length}`,
+    );
+    expect(container.textContent).not.toContain('Docker');
   });
 
   it('shows unknown measurements for a mixed fleet without inventing zeros', async () => {
@@ -607,11 +761,11 @@ describe('RemoteComputeNodesCard runner hosts', () => {
           </I18nProvider>,
         );
       });
-      expect(screen.getByText(/Current reports: 1\/1/)).toBeTruthy();
+      expect(screen.getByText(/CPU usage: 50%/)).toBeTruthy();
       mode = 'unsupported';
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(request).toHaveBeenCalledTimes(2);
-      expect(screen.getByText(/Current reports: 1\/1/)).toBeTruthy();
+      expect(screen.getByText(/CPU usage: 50%/)).toBeTruthy();
       expect(screen.getByRole('alert').textContent).toContain(
         'Failed to load remote compute nodes',
       );
@@ -619,17 +773,36 @@ describe('RemoteComputeNodesCard runner hosts', () => {
       mode = 'malformed';
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(request).toHaveBeenCalledTimes(3);
-      expect(screen.getByText(/Current reports: 1\/1/)).toBeTruthy();
+      expect(screen.getByText(/CPU usage: 50%/)).toBeTruthy();
       mode = 'ok';
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(request).toHaveBeenCalledTimes(4);
       expect(screen.queryByRole('alert')).toBeNull();
-      expect(screen.getByText(/Current reports: 1\/1/)).toBeTruthy();
+      expect(screen.getByText(/CPU usage: 50%/)).toBeTruthy();
     } finally {
       cleanup();
       hidden.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  it('renders one-host metrics once and forwards ref to a real element', async () => {
+    const ref = createRef<HTMLDivElement>();
+    render(
+      <I18nProvider language="en">
+        <RemoteComputeNodesCard
+          ref={ref}
+          request={async () =>
+            jsonResponse({ nodes: [fleetHost('a', 30_000)] })
+          }
+          fleetOnly
+        />
+      </I18nProvider>,
+    );
+    await screen.findByRole('button', { name: 'Refresh nodes' });
+    expect(screen.getAllByText(/CPU usage:/)).toHaveLength(1);
+    expect(ref.current).toBeInstanceOf(HTMLDivElement);
+    expect(ref.current?.textContent).toContain('GitHub Actions');
   });
 
   it('anchors a node action report to its own response time without extending siblings', async () => {
@@ -960,5 +1133,336 @@ describe('RemoteComputeNodesCard runner hosts', () => {
       );
     });
     expect(screen.getAllByText(/CPU usage: 90%/).length).toBeGreaterThan(0);
+  });
+
+  it('hides the cleanup-failure line for a stopped runner', () => {
+    const fleet: NonNullable<WorkerGatewayNode['fleet']> = {
+      enabled: false,
+      remainingMs: 30_000,
+      report: {
+        resources: {
+          cpuCount: 1,
+          memoryBytes: 1024,
+          freeDiskBytes: 0,
+          slots: 1,
+          budget: { cleanupFailed: true },
+        },
+        runner: {
+          repo: 'team/code',
+          poolId: 'ci',
+          labels: ['x'],
+          state: 'stopped',
+        },
+      },
+    };
+    const { container } = render(
+      <I18nProvider language="en">
+        <FleetActivity fleet={fleet} deadline={Date.now() + 30_000} />
+      </I18nProvider>,
+    );
+    expect(container.textContent).not.toContain('Cleanup incomplete');
+  });
+
+  it('hides unsafe job text and exposes fallback, cleanup and slot-backoff diagnostics', () => {
+    const fleet: NonNullable<WorkerGatewayNode['fleet']> = {
+      enabled: true,
+      remainingMs: 30_000,
+      report: {
+        resources: {
+          cpuCount: 1,
+          memoryBytes: 1024,
+          freeDiskBytes: 0,
+          slots: 2,
+          slotUsage: { busy: 1, idle: 0, failed: 1, unknown: 0, draining: 0 },
+          busyRunners: [
+            {
+              slot: 1,
+              runnerId: 987,
+              validMs: 12_000,
+              job: {
+                id: 78,
+                runId: 42,
+                name: 'Linux',
+                branch: 'fix/\u202Ebad',
+                validMs: 20_000,
+              },
+            },
+          ],
+          budget: {
+            remaining: 10,
+            windowMs: 60_000,
+            reset: false,
+            cleanupFailed: true,
+          },
+        },
+        runner: {
+          repo: 'team/code',
+          poolId: 'ci',
+          labels: ['x'],
+          state: 'running',
+        },
+      },
+    };
+    const { container } = render(
+      <I18nProvider language="en">
+        <FleetActivity fleet={fleet} deadline={Date.now() + 30_000} />
+      </I18nProvider>,
+    );
+    expect(container.textContent).toContain('Slot 1 · Runner #987 busy');
+    expect(container.textContent).toContain('GitHub logs');
+    expect(
+      Array.from(container.querySelectorAll('bdi'), (node) => node.textContent),
+    ).toContain('—');
+    expect(container.textContent).not.toContain('\u202E');
+    expect(container.textContent).toContain(
+      'Estimated remaining: 10 · Reset in: —',
+    );
+    expect(container.textContent).toContain('Cleanup incomplete · Retrying');
+    expect(container.textContent).toContain(
+      'Last report: slot replenishment in backoff',
+    );
+  });
+
+  it('shows only bounded, localized cleanup diagnostics for active runners', async () => {
+    const host = (
+      state: string,
+      pendingCleanup: unknown,
+      cleanupIssue: unknown,
+    ) => ({
+      nodeId: `${state}-${pendingCleanup}`,
+      fleet: {
+        enabled: true,
+        revision: 'r1',
+        remainingMs: 30_000,
+        report: {
+          runner: { repo: 'team/code', poolId: 'ci', labels: ['x'], state },
+          resources: {
+            cpuCount: 1,
+            memoryBytes: 1,
+            freeDiskBytes: 0,
+            slots: 1,
+            budget: { pendingCleanup, cleanupIssue },
+          },
+        },
+      },
+    });
+    const client = createWorkerGatewayClient({
+      request: async () =>
+        jsonResponse({
+          nodes: [
+            host('running', 64, 'identity'),
+            host('draining', 1, 'timeout'),
+            host('draining', 2, 'access'),
+            host('stopped', 1, 'access'),
+            host('running', 65, 'secret'),
+            host('running', 0, '__proto__'),
+            host('running', 1.5, ['remote']),
+            host('running', '2', 'local'),
+          ],
+        }),
+    });
+    const { nodes } = await client.listNodes();
+    expect(nodes.map((n) => n.fleet?.report?.resources.budget)).toEqual([
+      { pendingCleanup: 64, cleanupIssue: 'identity' },
+      { pendingCleanup: 1, cleanupIssue: 'timeout' },
+      { pendingCleanup: 2, cleanupIssue: 'access' },
+      {},
+      {},
+      {},
+      {},
+      { cleanupIssue: 'local' },
+    ]);
+    const { container } = render(
+      <>
+        {nodes.map(({ nodeId, fleet }, i) => (
+          <I18nProvider key={nodeId} language={i === 1 ? 'zh-CN' : 'en'}>
+            <FleetActivity fleet={fleet!} deadline={Date.now() + 30_000} />
+          </I18nProvider>
+        ))}
+      </>,
+    );
+    expect(container.textContent).toContain(
+      'Pending cleanup: 64 · Unverified owner',
+    );
+    expect(container.textContent).toContain('待清理：1 · 超时');
+    expect(container.textContent).toContain(
+      'Pending cleanup: 2 · Access or visibility error',
+    );
+    expect(container.textContent).toContain('Pending cleanup: — · Local error');
+    expect(container.textContent).not.toMatch(/secret|Remote error/);
+  });
+
+  it('rejects oversized fleet slots and busy-runner lists at the client boundary', async () => {
+    const runner = {
+      repo: 'org/repo',
+      poolId: 'ci',
+      labels: ['x'],
+      state: 'running',
+    };
+    const client = createWorkerGatewayClient({
+      request: async () =>
+        jsonResponse({
+          nodes: [
+            {
+              nodeId: 'too-many-slots',
+              fleet: {
+                enabled: true,
+                revision: 'r1',
+                report: {
+                  runner,
+                  resources: {
+                    cpuCount: 1,
+                    memoryBytes: 1,
+                    freeDiskBytes: 0,
+                    slots: 65,
+                  },
+                },
+              },
+            },
+            {
+              nodeId: 'too-many-runners',
+              fleet: {
+                enabled: true,
+                revision: 'r1',
+                report: {
+                  runner,
+                  resources: {
+                    cpuCount: 1,
+                    memoryBytes: 1,
+                    freeDiskBytes: 0,
+                    slots: 1,
+                    slotUsage: {
+                      busy: 1,
+                      idle: 0,
+                      failed: 0,
+                      unknown: 0,
+                      draining: 0,
+                    },
+                    busyRunners: [
+                      { slot: 1, runnerId: 1, validMs: 1 },
+                      { slot: 1, runnerId: 2, validMs: 1 },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+        }),
+    });
+    const { nodes } = await client.listNodes();
+    expect(nodes[0].fleet).toEqual({ enabled: true });
+    expect(nodes[1].fleet?.report?.resources.busyRunners).toBeUndefined();
+  });
+
+  it('hides the whole busy-runner list when any entry is invalid', () => {
+    const fleet: NonNullable<WorkerGatewayNode['fleet']> = {
+      enabled: true,
+      remainingMs: 30_000,
+      report: {
+        resources: {
+          cpuCount: 1,
+          memoryBytes: 1024,
+          freeDiskBytes: 0,
+          slots: 2,
+          slotUsage: { busy: 2, idle: 0, failed: 0, unknown: 0, draining: 0 },
+          busyRunners: [
+            { slot: 1, runnerId: 987, validMs: 12_000 },
+            { slot: 3, runnerId: 988, validMs: 12_000 },
+          ],
+        },
+        runner: {
+          repo: 'team/code',
+          poolId: 'ci',
+          labels: ['x'],
+          state: 'running',
+        },
+      },
+    };
+    const { container } = render(
+      <I18nProvider language="en">
+        <FleetActivity fleet={fleet} deadline={Date.now() + 30_000} />
+      </I18nProvider>,
+    );
+    expect(container.textContent).not.toContain('Runner #987');
+    expect(container.textContent).not.toContain('Runner #988');
+    expect(container.textContent).toContain(
+      'Job name, PR/branch, elapsed time and logs: unknown',
+    );
+  });
+
+  it('routes job log links through the desktop external opener', () => {
+    openExternal.mockReset();
+    openExternal.mockReturnValue(false);
+    const fleet: NonNullable<WorkerGatewayNode['fleet']> = {
+      enabled: true,
+      remainingMs: 30_000,
+      report: {
+        resources: {
+          cpuCount: 1,
+          memoryBytes: 1024,
+          freeDiskBytes: 0,
+          slots: 1,
+          slotUsage: { busy: 1, idle: 0, failed: 0, unknown: 0, draining: 0 },
+          busyRunners: [
+            {
+              slot: 1,
+              runnerId: 1,
+              validMs: 10_000,
+              job: {
+                validMs: 10_000,
+                runId: 42,
+                id: 78,
+                name: 'Linux',
+                branch: 'main',
+              },
+            },
+          ],
+        },
+        runner: {
+          repo: 'team/code',
+          poolId: 'ci',
+          labels: ['x'],
+          state: 'running',
+        },
+      },
+    };
+    const { getByRole } = render(
+      <I18nProvider language="en">
+        <FleetActivity fleet={fleet} deadline={Date.now() + 30_000} />
+      </I18nProvider>,
+    );
+    const link = getByRole<HTMLAnchorElement>('link', {
+      name: /GitHub logs$/,
+    });
+    const browserEvent = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      link.dispatchEvent(browserEvent);
+    });
+    expect(openExternal).toHaveBeenCalledTimes(1);
+    expect(openExternal.mock.calls[0]?.[0]?.nativeEvent).toBe(browserEvent);
+    expect(openExternal.mock.calls[0]?.[1]).toBe(
+      'https://github.com/team/code/actions/runs/42/job/78',
+    );
+    expect(browserEvent.defaultPrevented).toBe(false);
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+
+    openExternal.mockImplementationOnce((event) => {
+      event?.preventDefault();
+      return true;
+    });
+    const desktopEvent = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      link.dispatchEvent(desktopEvent);
+    });
+    expect(desktopEvent.defaultPrevented).toBe(true);
+    openExternal.mockReset();
+    openExternal.mockReturnValue(false);
   });
 });

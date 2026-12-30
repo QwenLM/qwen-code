@@ -18,6 +18,8 @@ Manual creation uses `QWEN_RUNTIME_DIR`, then an absolute or `~`-anchored global
 
 These Bash examples use POSIX paths. Substitute your own values. Use canonical absolute paths without symlinks or `..`. Create private parent directories first. Keep the key, schedule and STS credentials in **separate** regular files outside workspaces, data roots, logs and repositories. Use the operating account as owner, mode `0600`, one link and at most 64 KiB per file. Never put secrets in command arguments, logs or Git.
 
+For OSS and scheduled backups, check the paths to the recovery key, STS credentials and schedule file. Every directory from each file's parent to the filesystem root must belong to the operating account or root. Group or other write access requires the sticky bit. When initializing an OSS repository, `init --generate-key` checks the key path before creating the file or contacting OSS.
+
 `init --generate-key` creates a new private **32-byte binary key** on POSIX without overwriting an existing file. To use an existing 32-byte binary key, omit `--generate-key`; do not supply a password, hex or Base64 text. Omit `--repository-id` at initialization to generate a random ID, or choose a unique 32-character lowercase hexadecimal ID as shown. Use the returned `repositoryId` in all later commands.
 
 **Before creating snapshots**, save the location, region if applicable and ID, and secure an offline copy of the key away from the machine and repository. Keep a generated key even if initialization fails. A new key cannot recover old snapshots. Keep the entire `qwen-code/<repositoryId>/` tree including `repository.json`, not just snapshot manifests.
@@ -125,7 +127,7 @@ Counts are hints that may reflect an operation still running and never mean safe
 
 ## Schedule ordinary directory backups
 
-Scheduling is off by default. On a trusted single-user POSIX host, save `/srv/private/schedule.json` privately. Match the initialized directory example. Only directory targets are supported, not OSS or Managed database exports. Set `includeSessions` to `true` only for destinations approved for conversations.
+Scheduling is off by default. On a trusted single-user POSIX host, save `/srv/private/schedule.json` privately. The example uses an initialized directory repository. For an initialized OSS repository, use its `repositoryId` and `keyFile`, set `type` to `"oss"` and replace `directory` with `bucket`, `region`, `prefix` and `credentialsFile`. Managed database exports require a manual backup. Set `includeSessions` to `true` only for destinations approved for conversations.
 
 ```json
 {
@@ -156,6 +158,6 @@ Use a unique `id` (1–64 ASCII letters, digits, `_` or `-`), a nonblank `name` 
 
 ### Respond to warnings
 
-- Invalid private `--backup-config` files or global `context.fileName` values with unsupported names can prevent daemon startup (`Invalid or inaccessible private --backup-config file` or `Unsupported context.fileName for --backup-config`). `Invalid or duplicate backup schedules disabled` means check IDs, names and intervals. For `Backup failed`, check mounts, space, permissions, key, ID and source stability. For `Backup cancelled` or `Backup shutdown timeout`, verify the last published snapshot rather than assuming success.
+- Invalid private `--backup-config` files or global `context.fileName` values with unsupported names can prevent daemon startup (`Invalid or inaccessible private --backup-config file` followed by a fixed category such as `Unsafe private directory` or `Invalid configuration format` or `Unsupported context.fileName for --backup-config`). `Invalid or duplicate backup schedules disabled` means check IDs, names and intervals. For `Backup failed`, check mounts, space, permissions, key, ID and source stability. For `Backup cancelled` or `Backup shutdown timeout`, verify the last published snapshot rather than assuming success.
 - `Backup target disk: Possible backup source loss` blocks publication. Compared with the latest ordinary snapshot, a non-session source disappeared, previously present sessions vanished while requested, file count fell by **more than 50%** or bytes by **more than 70%**. Totals exclude sessions and are also checked with sessions when both snapshots contain them.
 - Pause scheduling and check mounts, roots, environment and unintended deletions before retrying. Manual `create` does **not** apply this check and can change the baseline. Preserve good snapshots. Failed runs may leave encrypted blocks without a published manifest; monitor capacity and never infer success from object presence. `publicationResidue.orphanCandidates` counts the `objects/<snapshotId>` directories whose snapshot ID never appeared in a listing and that hold only single-link blocks — a subset of what an interrupted run can leave, and a floor rather than proof of reclaimable space — see [verify a repository without restoring](#verify-a-repository-without-restoring).

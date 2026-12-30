@@ -871,7 +871,12 @@ export interface DaemonSessionActions {
     sourceType?: string;
     displayName?: string;
     titleSource?: 'manual' | 'auto';
-    worktree?: { slug?: string; baseRef?: string; branch?: string };
+    worktree?: {
+      slug?: string;
+      baseRef?: string;
+      branch?: string;
+      lazy?: boolean;
+    };
     branch?: { name: string };
     keepOnNavigation?: boolean;
     navigationOutcome?: SessionCreationNavigation;
@@ -911,7 +916,10 @@ export interface DaemonSessionActions {
   renameSession(displayName: string): Promise<SessionMetadataResult>;
   /** Manually bind a GitHub PR to the current session (supplementary registration). */
   bindSessionPr(
-    pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
+    pr: Omit<
+      DaemonSessionPrInfo,
+      'issues' | 'activity' | 'dependsOnPrs' | 'dependsOnPrsUpdatedAt'
+    >,
   ): Promise<SessionMetadataResult>;
   /** Explicitly remove a bound GitHub PR from the current session. */
   unbindSessionPr(target: {
