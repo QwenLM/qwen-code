@@ -173,14 +173,18 @@ for (const managedOnly of [false, true]) {
       await page.locator('button[aria-controls][aria-label="Expand"]').click();
       await page
         .locator('aside')
-        .getByRole('button', { name: 'Sessions', exact: true })
+        .getByRole('button', { name: 'Home', exact: true })
         .click();
       await expect(view).toHaveCount(0);
-      await page.locator('button[aria-controls][aria-label="Expand"]').click();
-      await page
+      const entry = page
         .locator('aside')
-        .getByRole('button', { name: 'Worker management', exact: true })
-        .click();
+        .getByRole('button', { name: 'Worker management', exact: true });
+      if (!(await entry.isVisible())) {
+        await page
+          .locator('button[aria-controls][aria-label="Expand"]')
+          .click();
+      }
+      await entry.click();
       await expect(view.getByText('binding-8')).toBeVisible();
     }
     const refresh = view.getByRole('button', { name: 'Refresh', exact: true });
