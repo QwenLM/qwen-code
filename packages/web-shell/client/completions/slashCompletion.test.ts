@@ -667,6 +667,45 @@ describe('getSlashCommandCompletionResult', () => {
     },
   );
 
+  it('localizes /language and /export subcommand trees in Japanese', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'language',
+        description: 'UI 言語を変更',
+        source: 'builtin-command',
+      },
+      {
+        name: 'export',
+        description: 'セッション履歴をエクスポート',
+        source: 'builtin-command',
+      },
+    ];
+    const langTree = getSlashCommandCompletionResult(
+      '/language ',
+      10,
+      commands,
+      [],
+      'ja',
+      getTranslator('ja'),
+    );
+    expect(langTree?.items.map((item) => item.label)).toEqual(['ui', 'output']);
+    expect(langTree?.items[0]?.detail).toBe('UI 言語を設定');
+    expect(
+      getSlashCommandArgumentHint('/language output', commands, 'ja'),
+    ).toBe('<言語>');
+
+    const uiLangTree = getSlashCommandCompletionResult(
+      '/language ui ',
+      13,
+      commands,
+      [],
+      'ja',
+      getTranslator('ja'),
+    );
+    expect(uiLangTree?.items.map((item) => item.label)).toContain('ja');
+    expect(uiLangTree?.items.map((item) => item.label)).toContain('ar');
+  });
+
   it('localizes /language and /export subcommand trees in Arabic', () => {
     const commands: CommandInfo[] = [
       {
@@ -826,6 +865,42 @@ describe('getSlashCommandCompletionResult', () => {
         (option) => option.detail,
       ),
     ).toEqual(['管理現有 subagents', '建立新的 subagent']);
+  });
+
+  it('localizes /memory subcommand descriptions in Chinese', () => {
+    const commands: CommandInfo[] = [
+      { name: 'memory', description: 'Manage memory' },
+    ];
+    expect(
+      getSlashCommandCompletionResult(
+        '/memory sho',
+        11,
+        commands,
+        [],
+        'zh-CN',
+        getTranslator('zh-CN'),
+      )?.items.map((item) => item.detail),
+    ).toEqual(['查看记忆文件']);
+    expect(
+      getSlashCommandCompletionResult(
+        '/memory add',
+        11,
+        commands,
+        [],
+        'zh-CN',
+        getTranslator('zh-CN'),
+      )?.items.map((item) => item.detail),
+    ).toEqual(['新增记忆']);
+    expect(
+      getSlashCommandCompletionResult(
+        '/memory ref',
+        11,
+        commands,
+        [],
+        'zh-TW',
+        getTranslator('zh-TW'),
+      )?.items.map((item) => item.detail),
+    ).toEqual(['重新整理記憶檔案列表']);
   });
 
   it('returns command-provided subcommands when no built-in tree exists', () => {

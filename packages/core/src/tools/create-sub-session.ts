@@ -56,6 +56,10 @@ import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
 } from '../services/cronTasksFile.js';
+import {
+  isSessionReasoningEffort,
+  REASONING_EFFORT_TIERS,
+} from '../core/reasoning-effort.js';
 
 export { MAX_SUB_SESSION_PROMPT_CHARS } from './sub-session-constants.js';
 
@@ -67,6 +71,14 @@ export interface CreateSubSessionParams {
   baseRef?: string;
   dependsOnSessionIds?: string[];
   model?: string;
+  reasoningEffort?:
+    | 'none'
+    | 'default'
+    | 'low'
+    | 'medium'
+    | 'high'
+    | 'xhigh'
+    | 'max';
   name?: string;
   workspace?: string;
   daemon?: string;
@@ -80,6 +92,13 @@ const DAEMON_ONLY_MESSAGE =
   'create_sub_session is only available when running under `qwen serve` ' +
   '(daemon mode). There is no session bridge in this environment, so a ' +
   'sub-session cannot be spawned.';
+
+function recoveryGuidance(taskId?: string): string {
+  const check = taskId
+    ? `First take a wait_sub_sessions snapshot with ${JSON.stringify({ taskIds: [taskId], timeoutMs: 0 })}.`
+    : 'First use list_sub_sessions in this session to match the request, then check the matching taskId with wait_sub_sessions ({"taskIds":["<matching-taskId>"],"timeoutMs":0}).';
+  return `${check} A missing or unavailable result does not prove the prompt was not sent. Do not resend while uncertain. Using sessionId sends a new follow-up, not a status query.`;
+}
 
 /** Sentinel for "the caller's turn was cancelled while the spawn was in
  * flight". A symbol, so it can never collide with a spawner result. */
@@ -374,10 +393,11 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
   async execute(signal: AbortSignal): Promise<ToolResult> {
     const spawner = this.config.getSubSessionSpawner();
     if (!spawner) {
+      const message = `Prompt not sent. ${DAEMON_ONLY_MESSAGE}`;
       return {
-        llmContent: DAEMON_ONLY_MESSAGE,
+        llmContent: message,
         returnDisplay: 'Unavailable (daemon-only)',
-        error: { message: DAEMON_ONLY_MESSAGE },
+        error: { message },
       };
     }
 
@@ -483,6 +503,9 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
                   ? { dependsOnSessionIds: this.params.dependsOnSessionIds }
                   : {}),
                 ...(this.params.model ? { model: this.params.model } : {}),
+                ...(this.params.reasoningEffort
+                  ? { reasoningEffort: this.params.reasoningEffort }
+                  : {}),
                 ...(this.params.name ? { name: this.params.name } : {}),
                 ...(this.params.workspace !== undefined
                   ? {
@@ -514,7 +537,9 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
             : 'create_sub_session was cancelled before it started. No ' +
               'sub-session was created.';
         return {
-          llmContent: message,
+          llmContent: requestStarted
+            ? `${message} Dispatch outcome unknown. ${recoveryGuidance()}`
+            : message,
           returnDisplay: 'Cancelled',
           // The turn was cancelled mid-flight, so the call never reported a
           // spawn result; the scheduler must not call it completed.
@@ -580,6 +605,7 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
               : `Timed out waiting for the first turn of ${sessionLink}. It may still be running.`) +
             parentWarning +
             taskLine +
+            `\n${recoveryGuidance(taskId)}` +
             (res.result ? `\n\nPartial output:\n\n${res.result}` : ''),
           returnDisplay: `${sessionLink} timed out`,
         };
@@ -597,13 +623,19 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
         returnDisplay: `${sessionLink} completed${stop}`,
       };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const detail = error instanceof Error ? error.message : String(error);
+      const action = followUp
+        ? `Follow-up to ${this.params.sessionId}`
+        : 'Sub-session creation';
+      const summary = requestStarted
+        ? `${action}: Dispatch outcome unknown. Diagnostic only: ${JSON.stringify(detail)}. Do not retry before verifying dispatch.`
+        : `${action}: Prompt not sent. ${detail}`;
+      const message = requestStarted
+        ? `${summary}\n${recoveryGuidance()}`
+        : summary;
       return {
-        llmContent:
-          this.params.sessionId !== undefined
-            ? `Error sending to sub-session ${this.params.sessionId}: ${message}`
-            : `Error creating sub-session: ${message}`,
-        returnDisplay: message,
+        llmContent: message,
+        returnDisplay: summary,
         error: {
           message,
           ...(error instanceof StructuredToolError
@@ -638,11 +670,18 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
         'when you follow one up, you are told when it finishes, with its ' +
         'result. That result comes back on its own, so do not ask the ' +
         'sub-session to report back (for example with send_message).\n\n' +
+        '## Recovery\n' +
+        'After a wait timeout or unknown dispatch, check before resending. ' +
+        'With a taskId, first use wait_sub_sessions (taskIds: [taskId], timeoutMs: 0); ' +
+        'otherwise first check list_sub_sessions. No match does not prove non-dispatch. ' +
+        'A sessionId addresses a new follow-up, not a status check.\n\n' +
         '## Workspace and isolation\n' +
-        'Omit `workspace` to inherit the current workspace. Use `isolation: "worktree"` for parallel edits, not another workspace. Only select another workspace at the user’s explicit request.\n' +
-        'Set `workspace` to run the sub-session in another workspace ' +
-        "registered with this daemon, with that workspace's own instructions, " +
-        'skills and settings. A selector for the current workspace follows ' +
+        'Omit `workspace` to inherit the current workspace. Use ' +
+        '`isolation: "worktree"` for parallel edits in the current workspace.\n' +
+        'Set `workspace` when the delegated task needs to run in another ' +
+        'workspace registered with this daemon. The sub-session uses the ' +
+        "destination workspace's own instructions, skills and settings. " +
+        'A selector for the current workspace follows ' +
         'the ordinary permission flow; explicitly named workspaces stay ' +
         'blocked in Plan mode. Cross-workspace calls need one-time ' +
         'approval in default/auto-edit, use the classifier in auto, and are ' +
@@ -704,6 +743,16 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
               `${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control ` +
               'characters; the daemon rejects the call otherwise.',
           },
+          reasoningEffort: {
+            type: 'string',
+            enum: ['none', 'default', ...REASONING_EFFORT_TIERS],
+            description:
+              'Optional reasoning effort for a new sub-session: none, default, ' +
+              'low, medium, high, xhigh, or max. Omit to inherit or follow the ' +
+              'target workspace sub-session effort policy (same rules as `model`). ' +
+              'Cannot be combined with `sessionId`. The target model must support ' +
+              'the selection; otherwise the launch is refused.',
+          },
           name: {
             type: 'string',
             description:
@@ -734,7 +783,8 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
           workspace: {
             type: 'string',
             description:
-              'Registered absolute path or ID only for user-requested cross-workspace work. Omit by default. Not for isolation.',
+              'Absolute path or ID of the registered workspace where the ' +
+              'delegated task should run. Omit to use the current workspace.',
           },
           daemon: {
             type: 'string',
@@ -747,7 +797,7 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
             description:
               'Optional id of an existing session to send this prompt to ' +
               'instead of creating a new one. Cannot be combined ' +
-              'with `model` or `name`.',
+              'with `model`, `name` or `reasoningEffort`.',
           },
         },
         required: ['prompt'],
@@ -787,6 +837,12 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
     // here, with the limit, instead of as an opaque spawn failure.
     if (params.model !== undefined && !isValidCronTaskRoutingId(params.model)) {
       return `Parameter "model" must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters.`;
+    }
+    if (
+      params.reasoningEffort !== undefined &&
+      !isSessionReasoningEffort(params.reasoningEffort)
+    ) {
+      return 'Parameter "reasoningEffort" must be "none", "default", "low", "medium", "high", "xhigh" or "max".';
     }
     if (
       params.isolation !== undefined &&
@@ -856,9 +912,11 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
     }
     if (
       params.sessionId !== undefined &&
-      (params.model !== undefined || params.name !== undefined)
+      (params.model !== undefined ||
+        params.name !== undefined ||
+        params.reasoningEffort !== undefined)
     ) {
-      return 'Parameters "model" and "name" apply to a new sub-session and cannot be combined with "sessionId".';
+      return 'Parameters "model", "name" and "reasoningEffort" apply to a new sub-session and cannot be combined with "sessionId".';
     }
     return null;
   }
@@ -876,6 +934,9 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
       prompt: params.prompt,
       completion: params.completion ?? 'first-turn',
       ...(params.model ? { model: params.model } : {}),
+      ...(params.reasoningEffort
+        ? { reasoningEffort: params.reasoningEffort }
+        : {}),
       ...(params.isolation ? { isolation: params.isolation } : {}),
       ...(params.baseSessionId ? { baseSessionId: params.baseSessionId } : {}),
       ...(params.baseRef ? { baseRef: params.baseRef } : {}),

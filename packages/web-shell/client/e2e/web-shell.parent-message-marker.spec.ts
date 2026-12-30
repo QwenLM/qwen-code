@@ -100,7 +100,7 @@ async function replay(
   await expect(page.getByText('Working on it.')).toBeVisible();
 }
 
-test('marks a parent-dispatched prompt and leaves a local prompt plain @smoke', async ({
+test('marks a parent-dispatched prompt and leaves a local prompt plain', async ({
   page,
 }, info) => {
   await replay(page, info, [
@@ -126,9 +126,7 @@ test('marks a parent-dispatched prompt and leaves a local prompt plain @smoke', 
   await expect(bubbles.nth(1)).not.toHaveClass(/forwardedBubble/);
 });
 
-test('an agent dispatch carries no person badge @smoke', async ({
-  page,
-}, info) => {
+test('an agent dispatch carries no person badge', async ({ page }, info) => {
   await replay(page, info, [
     sourcedUserEvent('Dispatched instruction', 1, 'agent'),
     assistantTextEvent('Working on it.', { id: 2 }),
@@ -139,7 +137,7 @@ test('an agent dispatch carries no person badge @smoke', async ({
   await expect(pill).not.toContainText('Sent by person');
 });
 
-test('title-less annotations resolve through the catalog, fall back to the short id, and open the sender @smoke', async ({
+test('title-less annotations resolve through the catalog, fall back to the short id, and open the sender', async ({
   page,
 }, info) => {
   await replay(page, info, [
@@ -165,7 +163,7 @@ test('title-less annotations resolve through the catalog, fall back to the short
   await expect(page.getByTestId('session-panel')).toBeVisible();
 });
 
-test('a daemon-link remote caller stays static even when its workspace path collides with the local workspace @smoke', async ({
+test('a daemon-link remote caller stays static even when its workspace path collides with the local workspace', async ({
   page,
 }, info) => {
   await replay(
@@ -187,7 +185,7 @@ test('a daemon-link remote caller stays static even when its workspace path coll
   await expect(page.getByTestId('session-panel')).toHaveCount(0);
 });
 
-test('a daemon-link remote caller stays static while its lineage is unresolved on cold start @smoke', async ({
+test('a daemon-link remote caller stays static while its lineage is unresolved on cold start', async ({
   page,
 }, info) => {
   const scenario = createWebShellDaemonScenario({
@@ -262,7 +260,7 @@ test('a daemon-link remote caller stays static while its lineage is unresolved o
   await expect(page.getByTestId('session-panel')).toHaveCount(0);
 });
 
-test('a local sender becomes actionable once its lineage resolves after cold start @smoke', async ({
+test('a local sender becomes actionable once its lineage resolves after cold start', async ({
   page,
 }, info) => {
   const scenario = createWebShellDaemonScenario({

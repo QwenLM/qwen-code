@@ -293,5 +293,32 @@ describe('useMouseEvents', () => {
       );
       expect(stdout.write).toHaveBeenCalledWith(ENABLE_MOUSE);
     });
+
+    it('skips SGR mouse escapes on Windows when Node lacks UV_TTY_MODE_RAW_VT', () => {
+      const platformSpy = vi
+        .spyOn(process, 'platform', 'get')
+        .mockReturnValue('win32');
+      const versionsSpy = vi.spyOn(process, 'versions', 'get').mockReturnValue({
+        ...process.versions,
+        node: '20.18.1',
+        bun: undefined,
+      });
+      try {
+        renderHook(
+          () =>
+            useMouseEvents(() => {}, {
+              isActive: true,
+              tracking: 'any',
+              bypassVpGate: true,
+            }),
+          { wrapper: mouseTrackingWrapper(true) },
+        );
+        expect(stdout.write).not.toHaveBeenCalledWith(ENABLE_MOUSE);
+        expect(stdout.write).not.toHaveBeenCalledWith(ENABLE_ANY);
+      } finally {
+        platformSpy.mockRestore();
+        versionsSpy.mockRestore();
+      }
+    });
   });
 });

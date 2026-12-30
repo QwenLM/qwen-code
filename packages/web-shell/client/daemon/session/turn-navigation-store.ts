@@ -29,6 +29,8 @@ import {
   createConversationSearchSnippet,
   type ConversationSearchMatch,
 } from '../../utils/conversation-search-snippet.js';
+import { stripReplyQuotesForPreview } from '../../utils/reply-quote.js';
+import { isTimelineDividerAssistantBlock } from '../../utils/timeline-dividers.js';
 import {
   HistoricalTranscriptPageTooLargeError,
   HistoricalTranscriptWindowFullError,
@@ -52,6 +54,15 @@ const REPLAY_PASSIVE_EVENT_TYPES = new Set([
   'heartbeat',
   'ping',
   'session_snapshot',
+  // Raw stream spellings: the provider forwards `event.type` straight from
+  // `activeSession.events()`; the `session.*` forms only exist after UI
+  // normalization and never reach this classifier.
+  'artifact_changed',
+  'source_changed',
+  'sub_session_task_changed',
+  'model_switched',
+  'permission_request',
+  'permission_resolved',
 ]);
 
 export {
@@ -193,7 +204,11 @@ export interface DaemonTurnNavigationStore {
   observeLiveBlocks(blocks: readonly DaemonTranscriptBlock[]): void;
   recordPromptAdmitted(admission: DaemonPromptAdmission): void;
   recordPromptRemoved(promptId: string): void;
-  handleSessionEvent(type: string, eventOwner?: object): void;
+  handleSessionEvent(
+    type: string,
+    eventOwner?: object,
+    options?: { replaying?: boolean },
+  ): void;
   loadOrdinal(ordinal: number): Promise<void>;
   locateOrdinal(ordinal: number): Promise<DaemonTurnLocation>;
   refreshHead(): Promise<void>;
@@ -832,8 +847,16 @@ export function createDaemonTurnNavigationStore(
     publish();
   }
 
-  function handleSessionEvent(type: string, eventOwner?: object): void {
+  function handleSessionEvent(
+    type: string,
+    eventOwner?: object,
+    options?: { replaying?: boolean },
+  ): void {
+    const isReplaying = options?.replaying === true;
     if (eventOwner !== undefined && (!client || eventOwner !== clientOwner)) {
+      if (isReplaying) {
+        return;
+      }
       if (
         type === 'replay_complete' ||
         type === 'session.replay_complete' ||
@@ -843,11 +866,40 @@ export function createDaemonTurnNavigationStore(
       }
       return;
     }
-    if (
+    const isDestructive =
       type === 'session_rewound' ||
       type === 'session.rewound' ||
-      type === 'session_messages_deleted'
-    ) {
+      type === 'session_messages_deleted';
+    if (isReplaying) {
+      if (isDestructive) {
+        // Always invalidate — even while the initial head read is still in
+        // flight with no cached pages yet — so a stale response cannot land
+        // after a replayed rewind/delete and replay_complete refreshes once.
+        initialHeadCoversReplay = false;
+        skippedInitialRefresh = false;
+        liveLocations = new Map();
+        livePromptAliases = new Map();
+        liveRecordIds = new Set();
+        liveBlockIdByPromptId = new Map();
+        lastLiveBlocks = undefined;
+        resetChain();
+        if (tooLarge) {
+          publish({ mode: 'legacy', fallbackReason: 'too_large' });
+        } else {
+          publish({ mode: client ? 'loading' : snapshot.mode });
+        }
+        return;
+      }
+      if (!REPLAY_PASSIVE_EVENT_TYPES.has(type)) {
+        // SSE replay starts after the snapshot's lastEventId, so index-mutating
+        // frames arriving after the initial head read began can be newer than
+        // that read; clear coverage so replay_complete runs one unified refresh.
+        initialHeadCoversReplay = false;
+        skippedInitialRefresh = false;
+      }
+      return;
+    }
+    if (isDestructive) {
       initialHeadCoversReplay = false;
       liveLocations = new Map();
       livePromptAliases = new Map();
@@ -1030,10 +1082,13 @@ export function createDaemonTurnNavigationStore(
     const activeSessionId = sessionId;
     if (!activeClient || !activeSessionId || snapshot.mode === 'legacy')
       return result;
-    const remainingLive = new Set(
-      (lastLiveBlocks ?? []).filter(
-        (block) => block.kind === 'user' || block.kind === 'assistant',
-      ),
+    const isConversationMessageBlock = (
+      block: DaemonTranscriptBlock,
+    ): block is DaemonTranscriptBlock & { kind: 'user' | 'assistant' } =>
+      block.kind === 'user' ||
+      (block.kind === 'assistant' && !isTimelineDividerAssistantBlock(block));
+    const remainingLive = new Set<DaemonTranscriptBlock>(
+      (lastLiveBlocks ?? []).filter(isConversationMessageBlock),
     );
     const liveByRecord = new Map<string, DaemonTranscriptBlock[]>();
     const liveByBlockId = new Map(
@@ -1134,11 +1189,7 @@ export function createDaemonTurnNavigationStore(
         check();
         const ids = block.sourceRecordIds ?? [];
         const messageTurn = ids.map((id) => recordTurns.get(id)).find(Boolean);
-        if (
-          (block.kind !== 'user' && block.kind !== 'assistant') ||
-          !ids.length
-        )
-          continue;
+        if (!isConversationMessageBlock(block) || !ids.length) continue;
         // 同一持久化消息可能投影为相邻块；只计一次，避免跨页重复结果。
         const recordId = ids[0]!;
         const sameMessage = recordId === lastRecordId;
@@ -1193,7 +1244,10 @@ export function createDaemonTurnNavigationStore(
           ? ids.includes(targetRecordId)
             ? { snippet: '', matchStart: 0, matchEnd: 0 }
             : undefined
-          : createConversationSearchSnippet(text, query);
+          : createConversationSearchSnippet(
+              block.kind === 'user' ? stripReplyQuotesForPreview(text) : text,
+              query,
+            );
         if (match && messageTurn && recordId !== lastMatchedRecordId) {
           lastMatchedRecordId = recordId;
           result.matchCount += 1;
@@ -1684,13 +1738,21 @@ export function createDaemonTurnNavigationStore(
           .ranges.find((range) => range.id === rangeId);
         if (!origin) return;
         const beforeAnchor = 'beforeRecordId' in origin || request.beforeAnchor;
-        response = await activeClient.getTranscriptPage({
-          ...(beforeAnchor
-            ? { beforeRecordId: request.anchorRecordId }
-            : { atRecordId: request.anchorRecordId }),
-          snapshot: request.snapshot,
-          limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
-        });
+        const cursor =
+          !beforeAnchor && 'anchorTurnId' in origin
+            ? origin.gapCursor
+            : undefined;
+        response = await activeClient.getTranscriptPage(
+          cursor
+            ? { cursor, limit: WEB_SHELL_NAVIGATION_PAGE_SIZE }
+            : {
+                ...(beforeAnchor
+                  ? { beforeRecordId: request.anchorRecordId }
+                  : { atRecordId: request.anchorRecordId }),
+                snapshot: request.snapshot,
+                limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
+              },
+        );
         let fromAnchor = true;
         let newerCandidate: DaemonSessionTranscriptPage | undefined;
         let candidateFromAnchor = false;
@@ -1701,6 +1763,7 @@ export function createDaemonTurnNavigationStore(
           if (
             fromAnchor &&
             !beforeAnchor &&
+            !cursor &&
             'anchorTurnId' in origin &&
             response.targetRecordId !== request.anchorRecordId
           ) {

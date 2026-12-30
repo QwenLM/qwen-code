@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Part } from '@google/genai';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
@@ -458,11 +459,13 @@ export function persistedTranscriptIndexCacheDir(
 export function persistedTranscriptIndexCachePath(
   runtimeBaseDir: string,
   filePath: string,
+  // A short-lived page is independently evictable from the full index pair.
+  variant: '' | '.page' = '',
 ): string {
   const digest = crypto.createHash('sha256').update(filePath).digest('hex');
   return path.join(
     persistedTranscriptIndexCacheDir(runtimeBaseDir),
-    `${digest}.v${PERSISTED_INDEX_CACHE_VERSION}.json`,
+    `${digest}${variant}.v${PERSISTED_INDEX_CACHE_VERSION}.json`,
   );
 }
 
@@ -1159,6 +1162,17 @@ export function serializePersistedTranscriptIndex(
     by,
     ...(inc ? { inc } : {}),
   });
+  return serializePersistedCacheEnvelope(index, bodyJson, est);
+}
+
+export function serializePersistedCacheEnvelope(
+  index: Pick<
+    PersistedIndexHeaderV2,
+    'filePath' | 'fileIdentity' | 'snapshotSize' | 'lastUpdated'
+  >,
+  bodyJson: string,
+  est: number,
+): string {
   const bodySha256 = computeEnvelopeIntegritySha256(
     {
       filePath: index.filePath,
@@ -1969,6 +1983,7 @@ export async function readAuthenticatedPersistedCacheBody(params: {
   snapshotSize: number;
   lastUpdated: string;
   minPrefixSize?: number;
+  maxBodyBytes?: number;
   heapBudget?: PersistedIndexHeapBudget;
   signal?: AbortSignal;
 }): Promise<AuthenticatedPersistedCacheBodyResult> {
@@ -1980,7 +1995,10 @@ export async function readAuthenticatedPersistedCacheBody(params: {
   }
   const { cachePath } = params;
   if (!(await isSafeRegularFileForRead(cachePath))) return { kind: 'miss' };
-  const { maxFileBytes } = getEffectiveLimits();
+  const maxFileBytes = Math.min(
+    getEffectiveLimits().maxFileBytes,
+    (params.maxBodyBytes ?? Infinity) + HEADER_PEEK_BYTES,
+  );
   let fh: fsp.FileHandle | undefined;
   try {
     fh = await fsp.open(cachePath, getOpenFlags('read'));
@@ -1991,6 +2009,12 @@ export async function readAuthenticatedPersistedCacheBody(params: {
     }
     const peek = await readHeaderFromHandle(fh, st.size, params.filePath);
     if (!peek) return { kind: 'miss' };
+    if (
+      params.maxBodyBytes !== undefined &&
+      st.size - peek.bodyOffset > params.maxBodyBytes + 1
+    ) {
+      return { kind: 'miss' };
+    }
     const { header } = peek;
     const sameId =
       header.fileIdentity.dev === params.fileIdentity.dev &&
@@ -2284,6 +2308,14 @@ function parsePublishLockOwner(
   };
 }
 
+function isLocalLockOwner(owner: PublishLockOwnerRecord): boolean {
+  const localPidNs = readPidNamespaceId();
+  return (
+    owner.host === os.hostname() &&
+    (owner.pidNs === null || localPidNs === null || owner.pidNs === localPidNs)
+  );
+}
+
 interface PublishLockInspection {
   reclaimable: boolean;
   inspected: boolean;
@@ -2301,9 +2333,10 @@ async function inspectPublishLock(
   lockPath: string,
   st: fs.Stats,
   now: number,
+  graceAgeMs = LOCK_OWNER_GRACE_AGE_MS,
 ): Promise<PublishLockInspection> {
   const ageMs = now - st.mtimeMs;
-  if (ageMs < LOCK_OWNER_GRACE_AGE_MS) {
+  if (graceAgeMs > 0 && ageMs < graceAgeMs) {
     return { reclaimable: false, inspected: false };
   }
   let fh: fsp.FileHandle | undefined;
@@ -2337,12 +2370,7 @@ async function inspectPublishLock(
       raw: trimmed,
     };
   }
-  const localHost = os.hostname();
-  const localPidNs = readPidNamespaceId();
-  const sameNamespace =
-    owner.host === localHost &&
-    (owner.pidNs === null || localPidNs === null || owner.pidNs === localPidNs);
-  if (sameNamespace) {
+  if (isLocalLockOwner(owner)) {
     return {
       reclaimable: !isSameProcess(owner.pid, owner.procStart),
       inspected: true,
@@ -2798,6 +2826,97 @@ async function releasePublishLock(
   return outcome;
 }
 
+interface ProjectionWarmTarget {
+  runtimeBaseDir: string;
+  filePath: string;
+  fileIdentity: PersistedTranscriptFileIdentity;
+  snapshotSize: number;
+  lastUpdated: string;
+}
+
+function projectionWarmPath(target: ProjectionWarmTarget): string {
+  const key = makeTranscriptSnapshotCacheKey(
+    target.filePath,
+    target.fileIdentity,
+    target.snapshotSize,
+    target.lastUpdated,
+  );
+  const digest = crypto.createHash('sha256').update(key).digest('hex');
+  return path.join(
+    persistedTranscriptIndexCacheDir(target.runtimeBaseDir),
+    `${digest}.v${PERSISTED_INDEX_CACHE_VERSION}.warm.lock`,
+  );
+}
+
+// A non-blocking hint distinct from the locks taken when publishing the index
+// and projection. Losing the race to advertise must never delay the producer.
+export async function beginTurnProjectionWarm(
+  target: ProjectionWarmTarget,
+): Promise<(() => Promise<void>) | undefined> {
+  if (!(await ensureSafeCacheDir(target.runtimeBaseDir))) return undefined;
+  const marker = projectionWarmPath(target);
+  const result = await installPublishLockFile(marker);
+  if (result.kind !== 'installed') return undefined;
+  return async () => {
+    await releasePublishLock(marker, result.handle);
+  };
+}
+
+const PROJECTION_WARM_WAIT_MS = 6_500;
+const PROJECTION_WARM_POLL_MS = 30;
+const PROJECTION_WARM_LIVENESS_MS = 500;
+
+export async function waitForTurnProjectionWarm(
+  target: ProjectionWarmTarget,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted();
+  if (!(await isCacheAncestrySafeForRead(target.runtimeBaseDir))) return;
+  const marker = projectionWarmPath(target);
+  const projection = persistedTranscriptTurnProjectionCachePath(
+    target.runtimeBaseDir,
+    target.filePath,
+  );
+  try {
+    const initial = await fsp.lstat(marker);
+    const now = Date.now();
+    if (!initial.isFile() || now - initial.mtimeMs > STALE_LOCK_FILE_AGE_MS) {
+      return;
+    }
+    // Installation is atomic. Unlike reclamation, a reader can ignore an
+    // unrecognised or dead owner immediately, even for a brand new marker.
+    const info = await inspectPublishLock(marker, initial, now, 0);
+    if (!info.owner || info.reclaimable || !isLocalLockOwner(info.owner)) {
+      return;
+    }
+    const deadline = performance.now() + PROJECTION_WARM_WAIT_MS;
+    let nextLivenessCheck = performance.now() + PROJECTION_WARM_LIVENESS_MS;
+    while (!(await isSafeRegularFileForRead(projection))) {
+      signal.throwIfAborted();
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) return;
+      await delay(Math.min(PROJECTION_WARM_POLL_MS, remaining), undefined, {
+        signal,
+      });
+      const current = await fsp.lstat(marker);
+      if (
+        !current.isFile() ||
+        current.ino !== initial.ino ||
+        current.dev !== initial.dev
+      ) {
+        return;
+      }
+      if (performance.now() >= nextLivenessCheck) {
+        if (!isSameProcess(info.owner.pid, info.owner.procStart)) return;
+        nextLivenessCheck = performance.now() + PROJECTION_WARM_LIVENESS_MS;
+      }
+    }
+  } catch {
+    // Missing marker, failed publication or a cancelled shared request.
+    signal.throwIfAborted();
+  }
+}
+
 async function prunePersistedIndexCacheDir(
   cacheDir: string,
   keepFilename: string,
@@ -3070,7 +3189,18 @@ export async function publishPersistedCacheFile(params: {
   const { targetPath } = params;
   const tmpName = `.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   const tmpPath = path.join(cacheDir, tmpName);
-  const lockPath = `${targetPath}.lock`;
+  // A full index supersedes the temporary page. Serialize both publications
+  // with the same lock so cleanup cannot race a newer page writer.
+  const indexPath = persistedTranscriptIndexCachePath(
+    params.runtimeBaseDir,
+    params.filePath,
+  );
+  const pagePath = persistedTranscriptIndexCachePath(
+    params.runtimeBaseDir,
+    params.filePath,
+    '.page',
+  );
+  const lockPath = `${targetPath === pagePath ? indexPath : targetPath}.lock`;
   let fh: fsp.FileHandle | undefined;
   let lockHandle: PublishLockHandle | null = null;
   let acquiredSlot = false;
@@ -3113,6 +3243,13 @@ export async function publishPersistedCacheFile(params: {
       return false;
     }
 
+    if (
+      targetPath === pagePath &&
+      (await isSafeRegularFileForRead(indexPath))
+    ) {
+      await fsp.unlink(tmpPath).catch(() => {});
+      return false;
+    }
     const existingResult = await readExistingCacheHeader(
       targetPath,
       params.filePath,
@@ -3148,6 +3285,9 @@ export async function publishPersistedCacheFile(params: {
     }
 
     await fsp.rename(tmpPath, targetPath);
+    if (targetPath === indexPath && liveStats.size === params.snapshotSize) {
+      await fsp.unlink(pagePath).catch(() => {});
+    }
     // Release the per-target lock before scheduling coalesced background
     // directory maintenance so the caller returns immediately without waiting
     // on unrelated sessions' lock inspection or cache pruning.

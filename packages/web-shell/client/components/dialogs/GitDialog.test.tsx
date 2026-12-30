@@ -1320,6 +1320,7 @@ describe('GitDialog', () => {
       prompt: '/autofix-pr https://github.com/o/r/pull/108',
       workspaceCwd: '/repo',
       sessionTitle: 'Watch PR #108',
+      surfaceFailure: true,
     });
   });
 

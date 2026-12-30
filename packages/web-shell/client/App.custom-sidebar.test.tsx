@@ -148,6 +148,7 @@ const stableOwnerGuard = {
 };
 const stableFollowup = {
   followupState: null,
+  followupSuggestions: [],
   clear: vi.fn(),
   onAcceptFollowup: vi.fn(),
   onDismissFollowup: vi.fn(),
@@ -390,6 +391,8 @@ function renderRoutedApp(sidebar: ComponentProps<typeof App>['sidebar']) {
 
 beforeEach(() => {
   setProjectFeatures(true);
+  testState.settings.length = 0;
+  stableConnection.loadingTranscript = false;
   window.history.replaceState(null, '', '/');
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -427,6 +430,35 @@ describe('App embedded footer normalization', () => {
       `[data-web-shell-sidebar-footer] button[aria-label="${label}"]`,
     );
   }
+
+  it('offers the language picker only when the host allows changes and the session is writable', async () => {
+    testState.settings.push({
+      key: 'general.language',
+      category: 'General',
+      type: 'enum',
+      label: 'Language',
+      values: { effective: 'en' },
+    });
+    const picker = () =>
+      container.querySelector('[data-web-shell-language-switcher] select');
+    const onLanguageChange = vi.fn();
+    renderApp({ onLanguageChange });
+    await flushSidebar();
+    expect(picker()).not.toBeNull();
+
+    renderApp({
+      onLanguageChange,
+      settings: { excludeItems: ['setting:language'] },
+    });
+    expect(picker()).toBeNull();
+
+    renderApp({ language: 'en' });
+    expect(picker()).toBeNull();
+
+    stableConnection.loadingTranscript = true;
+    renderApp({ onLanguageChange });
+    expect(picker()).toBeNull();
+  });
 
   it.each([
     ['a phone', IPHONE],
@@ -1089,5 +1121,152 @@ describe('App custom left-sidebar entries and main-area views', () => {
     expect(onActiveChange).toHaveBeenCalledWith(null);
     expect(container.querySelector('[data-testid="shared-host"]')).toBeNull();
     expect(unmountSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies welcomeLayout="bottom-composer" on the root element and omits it by default', async () => {
+    renderApp({});
+    await flushSidebar();
+    const defaultRoot = container.querySelector('[data-web-shell-root]');
+    expect(
+      defaultRoot?.getAttribute('data-web-shell-welcome-layout'),
+    ).toBeNull();
+
+    renderApp({ welcomeLayout: 'bottom-composer' });
+    await flushSidebar();
+    const bottomRoot = container.querySelector('[data-web-shell-root]');
+    expect(bottomRoot?.getAttribute('data-web-shell-welcome-layout')).toBe(
+      'bottom-composer',
+    );
+  });
+
+  it('supports custom new-task label/icon, hiding session action controls, and top collapse toggle with footer disabled', async () => {
+    renderApp({
+      sidebar: {
+        hideProjectHeader: true,
+        hideSessionActionControls: true,
+        showTopCollapseToggle: true,
+        footer: false,
+        primaryNav: {
+          items: ['newTask'],
+          newTaskLabel: 'New conversation',
+          newTaskIcon: 'plus',
+        },
+      },
+    });
+    await flushSidebar();
+
+    const newTaskBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="New conversation"]',
+    );
+    expect(newTaskBtn).not.toBeNull();
+    expect(newTaskBtn?.textContent).toContain('New conversation');
+    expect(newTaskBtn?.querySelector('svg.lucide-plus')).not.toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Select sessions"]'),
+    ).toBeNull();
+
+    const topCollapseBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-top-collapse]',
+    );
+    expect(topCollapseBtn).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-sidebar-collapse]'),
+    ).toBeNull();
+
+    act(() => {
+      clickSidebarElement(topCollapseBtn!);
+    });
+    await flushSidebar();
+
+    // Even with footer disabled, collapsing keeps an expand control reachable.
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-collapse]',
+    );
+    expect(expandBtn).not.toBeNull();
+    expect(expandBtn?.getAttribute('aria-label')).toBe('Expand');
+
+    act(() => {
+      clickSidebarElement(expandBtn!);
+    });
+    await flushSidebar();
+
+    expect(
+      container.querySelector('[data-web-shell-sidebar-top-collapse]'),
+    ).not.toBeNull();
+  });
+
+  it('keeps an expand affordance when a visible footer omits the collapse item', async () => {
+    renderApp({
+      sidebar: {
+        hideProjectHeader: true,
+        showTopCollapseToggle: true,
+        footer: { items: [] },
+      },
+    });
+    await flushSidebar();
+
+    const topCollapseBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-top-collapse]',
+    );
+    expect(topCollapseBtn).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-sidebar-collapse]'),
+    ).toBeNull();
+
+    act(() => {
+      clickSidebarElement(topCollapseBtn!);
+    });
+    await flushSidebar();
+
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-collapse]',
+    );
+    expect(expandBtn).not.toBeNull();
+    expect(expandBtn?.getAttribute('aria-label')).toBe('Expand');
+
+    act(() => {
+      clickSidebarElement(expandBtn!);
+    });
+    await flushSidebar();
+
+    expect(
+      container.querySelector('[data-web-shell-sidebar-top-collapse]'),
+    ).not.toBeNull();
+  });
+
+  it('renders the top collapse toggle when the brand header is hidden', async () => {
+    renderApp({
+      sidebar: {
+        branding: false,
+        showTopCollapseToggle: true,
+        footer: false,
+      },
+    });
+    await flushSidebar();
+
+    const topCollapseBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-top-collapse]',
+    );
+    expect(topCollapseBtn).not.toBeNull();
+
+    act(() => {
+      clickSidebarElement(topCollapseBtn!);
+    });
+    await flushSidebar();
+
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-collapse]',
+    );
+    expect(expandBtn).not.toBeNull();
+    expect(expandBtn?.getAttribute('aria-label')).toBe('Expand');
+
+    act(() => {
+      clickSidebarElement(expandBtn!);
+    });
+    await flushSidebar();
+
+    expect(
+      container.querySelector('[data-web-shell-sidebar-top-collapse]'),
+    ).not.toBeNull();
   });
 });

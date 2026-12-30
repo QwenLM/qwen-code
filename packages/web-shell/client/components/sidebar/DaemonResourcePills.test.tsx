@@ -669,6 +669,7 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
       'zh-TW': '已用',
       ru: 'занято',
       ar: 'مستهلكة',
+      ja: '使用済み',
     };
     for (const lang of [
       'en',
@@ -676,6 +677,7 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
       'zh-TW',
       'ru',
       'ar',
+      'ja',
     ] as const satisfies readonly WebShellLanguage[]) {
       const copy = getDaemonResourceCopy(lang);
       const line = formatResourceSummaryLine(headroom, lang);
@@ -809,6 +811,149 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
     });
     expect(detail).toContain('invalid selector format');
     expect(detail).not.toContain('future_issue');
+  });
+
+  it('caps the expanded sidebar load bar at its threshold', () => {
+    const el = renderNode(
+      <DaemonResourcePills
+        variant="sidebar"
+        headroom={buildDaemonResourceHeadroom({
+          loadAdmission: { ...healthySnapshots.loadAdmission, loadRatio: 3 },
+        })}
+        language="en"
+        onInspect={vi.fn()}
+      />,
+    );
+    expect(
+      el.querySelector<HTMLElement>(`.${pillStyles.pillBarFill}`)?.style.width,
+    ).toBe('100%');
+  });
+
+  it('shows compact resource levels and routes each rail action', () => {
+    const onInspect = vi.fn();
+    const el = renderNode(
+      <DaemonResourcePills
+        variant="rail"
+        headroom={buildDaemonResourceHeadroom(healthySnapshots)}
+        language="ar"
+        onInspect={onInspect}
+      />,
+    );
+    const trigger = el.querySelector<HTMLButtonElement>(
+      '[data-web-shell-resource-trigger]',
+    )!;
+    expect(trigger.textContent).toBe('');
+    expect(trigger.querySelector('[data-level]')).toBeNull();
+    expect(trigger.getAttribute('aria-label')).toContain('50%');
+    act(() => trigger.click());
+    const pills = document.querySelectorAll<HTMLButtonElement>(
+      '[role="dialog"] [data-daemon-resource-pill]',
+    );
+    const copy = getDaemonResourceCopy('ar');
+    expect(
+      Array.from(pills, (pill) => pill.firstElementChild?.textContent),
+    ).toEqual([copy.loadShort, copy.memoryShort, copy.diskShort]);
+    expect(
+      Array.from(
+        pills,
+        (pill) =>
+          pill.querySelector<HTMLElement>(`.${pillStyles.pillBarFill}`)?.style
+            .width,
+      ),
+    ).toEqual(['30%', '50%', '75%']);
+    for (const metric of ['load', 'memory', 'disk']) {
+      if (metric !== 'load') act(() => trigger.click());
+      act(() =>
+        document
+          .querySelector<HTMLButtonElement>(
+            `[role="dialog"] [data-daemon-resource-pill="${metric}"]`,
+          )!
+          .click(),
+      );
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    }
+    expect(onInspect.mock.calls).toEqual([
+      ['metrics'],
+      ['overview'],
+      ['overview'],
+    ]);
+  });
+
+  it.each([
+    [
+      'elevated',
+      {
+        loadAdmission: {
+          ...healthySnapshots.loadAdmission,
+          loadRatio: 1.8,
+        },
+      },
+    ],
+    [
+      'warning',
+      {
+        hostMemory: {
+          ...healthySnapshots.hostMemory,
+          level: 'warning' as const,
+        },
+      },
+    ],
+    [
+      'critical',
+      {
+        loadAdmission: {
+          ...healthySnapshots.loadAdmission,
+          overloaded: true,
+        },
+      },
+    ],
+  ])(
+    'shows a %s resource status dot in the collapsed trigger',
+    (level, override) => {
+      const headroom = buildDaemonResourceHeadroom({
+        ...healthySnapshots,
+        ...override,
+      });
+      const el = renderNode(
+        <DaemonResourcePills
+          variant="rail"
+          headroom={headroom}
+          language="en"
+          onInspect={vi.fn()}
+        />,
+      );
+      const trigger = el.querySelector('[data-web-shell-resource-trigger]')!;
+      expect(trigger.querySelector(`[data-level="${level}"]`)).not.toBeNull();
+      const copy = getDaemonResourceCopy('en');
+      const summary = formatResourceSummaryLine(headroom, 'en')!;
+      const label = trigger.getAttribute('aria-label')!;
+      expect(label).toBe(
+        `${copy.groupLabel}: ${copy.pressureLabel(level as 'elevated' | 'warning' | 'critical')} · ${summary}`,
+      );
+      expect(label).toContain(
+        `Resources ${level as 'elevated' | 'warning' | 'critical'}`,
+      );
+    },
+  );
+
+  it('prefers an explicit rail status level and status label', () => {
+    const headroom = buildDaemonResourceHeadroom(healthySnapshots);
+    const summary = formatResourceSummaryLine(headroom, 'en')!;
+    const el = renderNode(
+      <DaemonResourcePills
+        variant="rail"
+        headroom={headroom}
+        statusLevel="critical"
+        statusLabel="System overloaded — new tasks paused"
+        language="en"
+        onInspect={vi.fn()}
+      />,
+    );
+    const trigger = el.querySelector('[data-web-shell-resource-trigger]')!;
+    expect(trigger.querySelector('[data-level="critical"]')).not.toBeNull();
+    expect(trigger.getAttribute('aria-label')).toBe(
+      `Daemon resource headroom: System overloaded — new tasks paused · ${summary}`,
+    );
   });
 
   it('isolates Arabic summary numerals with LRI/PDI while leaving LTR locales bare', () => {

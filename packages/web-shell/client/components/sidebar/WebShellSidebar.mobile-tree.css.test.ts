@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import postcss from 'postcss';
+import postcss, { type Rule } from 'postcss';
 import { expect, it } from 'vitest';
 
 const css = postcss.parse(
@@ -10,24 +10,42 @@ const css = postcss.parse(
   ),
 );
 
+// Same matcher as the sibling CSS contract tests: normalize selector lists so
+// a behavior-preserving reformat cannot break the pin, and only read direct
+// declarations of the matched rule.
+function rulesFor(selector: string): Rule[] {
+  const matched: Rule[] = [];
+  css.walkRules((rule) => {
+    if (
+      rule.selectors.some((s) => s.replace(/\s+/g, ' ').trim() === selector)
+    ) {
+      matched.push(rule);
+    }
+  });
+  return matched;
+}
+
+function declsOf(rule: Rule): Record<string, string> {
+  const declarations: Record<string, string> = {};
+  rule.walkDecls((decl) => {
+    if (decl.parent === rule) declarations[decl.prop] = decl.value;
+  });
+  return declarations;
+}
+
 it('removes only the neutral mobile tree toggle fill and border and restores feedback on press', () => {
   const toggle =
     '.sidebar.mobileOpen .sessionTreeToggle:not([data-child-status])';
   const active = '.sidebar.mobileOpen .sessionTreeToggle:active';
-  const rules: Record<string, Record<string, string>> = {};
-  css.walkRules((rule) => {
-    if (rule.selector !== toggle && rule.selector !== active) return;
-    const declarations: Record<string, string> = {};
-    rule.walkDecls(({ prop, value }) => {
-      declarations[prop] = value;
-    });
-    rules[rule.selector] = declarations;
-  });
-  expect(rules[toggle]).toEqual({
+  const toggleRules = rulesFor(toggle);
+  const activeRules = rulesFor(active);
+  expect(toggleRules).toHaveLength(1);
+  expect(activeRules).toHaveLength(1);
+  expect(declsOf(toggleRules[0]!)).toEqual({
     'border-color': 'transparent',
     background: 'transparent',
   });
-  expect(rules[active]).toEqual({
+  expect(declsOf(activeRules[0]!)).toEqual({
     background: 'color-mix(in srgb, currentColor 12%, transparent)',
   });
 });
@@ -35,13 +53,12 @@ it('removes only the neutral mobile tree toggle fill and border and restores fee
 it('keeps every status-tinted tree toggle filled so the neutral override cannot erase it', () => {
   const backgrounds: Record<string, string> = {};
   for (const status of ['approval', 'input', 'error', 'running', 'unread']) {
-    const selector = `.sessionTreeToggle[data-child-status='${status}']`;
-    css.walkRules((rule) => {
-      if (rule.selector !== selector) return;
-      rule.walkDecls('background', ({ value }) => {
-        backgrounds[status] = value;
-      });
-    });
+    const rules = rulesFor(`.sessionTreeToggle[data-child-status='${status}']`);
+    expect(rules.length).toBeGreaterThan(0);
+    for (const rule of rules) {
+      const background = declsOf(rule)['background'];
+      if (background !== undefined) backgrounds[status] = background;
+    }
   }
   expect(Object.keys(backgrounds).sort()).toEqual([
     'approval',

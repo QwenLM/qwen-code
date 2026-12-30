@@ -8,14 +8,21 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolExecutionPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnosticsPage;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTurnTimingsQueryRequest;
+import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ActivityPage;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentTraceService;
+import com.alibaba.qwen.code.managedagent.session.ManagedModelHealthService;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionActivityService;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionDiagnosticsService;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionTurnTimingsService;
@@ -40,15 +47,23 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 
 import javax.sql.DataSource;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.IntStream;
 
@@ -59,6 +74,8 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -78,17 +95,18 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
         ManagedAgentService sessions = mock(ManagedAgentService.class);
         SessionQueryStore store = mock(SessionQueryStore.class);
         ManagedAgentProperties settings = new ManagedAgentProperties();
-        when(store.listTurnPhaseDiagnostics(TENANT, SESSION)).thenReturn(List.of(
-                new TurnPhaseDiagnostics(
-                        "turn-1",
-                        "prompt-1",
-                        new TurnPhaseTimings(22L, 9L, 41L, null, 2),
-                        TRACE_ID_A),
-                new TurnPhaseDiagnostics(
-                        "turn-2",
-                        null,
-                        TurnPhaseTimings.EMPTY,
-                        "00-invalid-traceparent-should-never-leak")));
+        when(store.listTurnPhaseDiagnosticsPage(TENANT, SESSION, null, 20)).thenReturn(Optional.of(
+                new TurnPhaseDiagnosticsPage(List.of(
+                        new TurnPhaseDiagnostics(
+                                "turn-1",
+                                "prompt-1",
+                                new TurnPhaseTimings(22L, 9L, 41L, null, 2),
+                                TRACE_ID_A),
+                        new TurnPhaseDiagnostics(
+                                "turn-2",
+                                null,
+                                TurnPhaseTimings.EMPTY,
+                                "00-invalid-traceparent-should-never-leak")), false)));
 
         ManagedSessionTurnTimingsService service =
                 new ManagedSessionTurnTimingsService(sessions, store, settings, JSON);
@@ -121,6 +139,7 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
         assertThat(masked.path("items").get(0).path("traceId").isNull()).isTrue();
         assertThat(masked.path("items").get(0).path("phaseTimings").path("claimWaitMs").asLong())
                 .isEqualTo(22L);
+        verify(store, never()).listTurnPhaseDiagnostics(anyString(), anyString());
     }
 
     @Test
@@ -134,8 +153,14 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
                 "turn-2", "p-2", new TurnPhaseTimings(20L, null, null, null, 1), TRACE_ID_B);
         TurnPhaseDiagnostics t3 = new TurnPhaseDiagnostics(
                 "turn-3", "p-3", new TurnPhaseTimings(30L, null, null, null, 1), null);
-        when(store.listTurnPhaseDiagnostics(TENANT, SESSION)).thenReturn(List.of(t1, t2, t3));
+        when(store.listTurnPhaseDiagnosticsPage(TENANT, SESSION, null, 2))
+                .thenReturn(Optional.of(new TurnPhaseDiagnosticsPage(List.of(t1, t2), true)));
+        when(store.listTurnPhaseDiagnosticsPage(TENANT, SESSION, "turn-2", 2))
+                .thenReturn(Optional.of(new TurnPhaseDiagnosticsPage(List.of(t3), false)));
         when(store.findTurnPhaseDiagnostics(TENANT, SESSION, "turn-2")).thenReturn(Optional.of(t2));
+        when(store.findTurnPhaseDiagnosticsByTurnIds(
+                eq(TENANT), eq(SESSION), eq(Set.of("turn-1", "turn-3", "missing"))))
+                .thenReturn(List.of(t1, t3));
 
         ManagedSessionTurnTimingsService service =
                 new ManagedSessionTurnTimingsService(sessions, store, settings, JSON);
@@ -167,6 +192,8 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
         assertThat(multi.path("items")).hasSize(2);
         assertThat(multi.path("items").get(0).path("turnId").asText()).isEqualTo("turn-1");
         assertThat(multi.path("items").get(1).path("turnId").asText()).isEqualTo("turn-3");
+        verify(store).findTurnPhaseDiagnosticsByTurnIds(
+                eq(TENANT), eq(SESSION), eq(Set.of("turn-1", "turn-3", "missing")));
 
         JsonNode emptyFilter = service.query(TENANT, ACTOR, SESSION, List.of(), null, null);
         assertThat(emptyFilter.path("items")).isEmpty();
@@ -196,7 +223,8 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
                 .isInstanceOf(ManagedAgentException.class)
                 .extracting("status")
                 .isEqualTo(404);
-        verify(store, never()).listTurnPhaseDiagnostics(eq("other-tenant"), anyString());
+        verify(store, never()).listTurnPhaseDiagnostics(anyString(), anyString());
+        verify(store, never()).listTurnPhaseDiagnosticsPage(eq("other-tenant"), anyString(), isNull(), anyInt());
     }
 
     @Test
@@ -215,7 +243,8 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
                 mock(ManagedSessionResourcesService.class),
                 mock(ManagedAgentTraceService.class),
                 mock(ManagedSessionActivityService.class),
-                turnTimings);
+                turnTimings,
+                mock(ManagedModelHealthService.class));
 
         TenantContext tenant = new TenantContext(TENANT, ACTOR);
         ResponseEntity<JsonNode> publicResp = controller.turnTimings(tenant, SESSION, "turn-1", null, 20);
@@ -354,7 +383,10 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
                 maxTurnId, "p-1", new TurnPhaseTimings(10L, null, null, null, 1), TRACE_ID_A);
         TurnPhaseDiagnostics t2 = new TurnPhaseDiagnostics(
                 "turn-after-max", "p-2", new TurnPhaseTimings(20L, null, null, null, 1), TRACE_ID_B);
-        when(store.listTurnPhaseDiagnostics(TENANT, SESSION)).thenReturn(List.of(t1, t2));
+        when(store.listTurnPhaseDiagnosticsPage(TENANT, SESSION, null, 1))
+                .thenReturn(Optional.of(new TurnPhaseDiagnosticsPage(List.of(t1), true)));
+        when(store.listTurnPhaseDiagnosticsPage(TENANT, SESSION, maxTurnId, 1))
+                .thenReturn(Optional.of(new TurnPhaseDiagnosticsPage(List.of(t2), false)));
 
         ManagedSessionTurnTimingsService service =
                 new ManagedSessionTurnTimingsService(sessions, store, settings, JSON);
@@ -367,6 +399,7 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
         assertThat(page2.path("hasMore").asBoolean()).isFalse();
         assertThat(page2.path("items")).hasSize(1);
         assertThat(page2.path("items").get(0).path("turnId").asText()).isEqualTo("turn-after-max");
+        verify(store, never()).listTurnPhaseDiagnostics(anyString(), anyString());
     }
 
     @Test
@@ -380,7 +413,8 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
                         new TurnPhaseTimings((long) index, null, null, null, 1), TRACE_ID_A))
                 .toList();
         List<String> requested = all.stream().map(TurnPhaseDiagnostics::turnId).toList();
-        when(store.listTurnPhaseDiagnostics(TENANT, SESSION)).thenReturn(all);
+        when(store.findTurnPhaseDiagnosticsByTurnIds(eq(TENANT), eq(SESSION), any(Collection.class)))
+                .thenReturn(all);
 
         ManagedSessionTurnTimingsService service =
                 new ManagedSessionTurnTimingsService(sessions, store, settings, JSON);
@@ -398,6 +432,192 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
         assertThat(capped.path("items").get(4).path("turnId").asText()).isEqualTo("turn-5");
         assertThat(capped.path("hasMore").asBoolean()).isTrue();
         assertThat(capped.path("nextCursor").isNull()).isTrue();
+
+        // Explicit limit equal to matches does not set hasMore.
+        JsonNode exact = service.query(TENANT, ACTOR, SESSION, requested, null, 25);
+        assertThat(exact.path("items")).hasSize(25);
+        assertThat(exact.path("hasMore").asBoolean()).isFalse();
+        assertThat(exact.path("nextCursor").isNull()).isTrue();
+        verify(store, never()).listTurnPhaseDiagnostics(anyString(), anyString());
+    }
+
+    @Test
+    void sessionQueryStoreDefaultFallbackMethodsMatchPushdownContract() {
+        SessionQueryStore fallback = mock(SessionQueryStore.class, CALLS_REAL_METHODS);
+        TurnPhaseDiagnostics t1 = new TurnPhaseDiagnostics(
+                "turn-1", "p-1", new TurnPhaseTimings(10L, null, null, null, 1), TRACE_ID_A);
+        TurnPhaseDiagnostics t2 = new TurnPhaseDiagnostics(
+                "turn-2", "p-2", new TurnPhaseTimings(20L, null, null, null, 1), TRACE_ID_B);
+        TurnPhaseDiagnostics t3 = new TurnPhaseDiagnostics(
+                "turn-3", "p-3", new TurnPhaseTimings(30L, null, null, null, 1), null);
+        when(fallback.listTurnPhaseDiagnostics(TENANT, SESSION)).thenReturn(List.of(t1, t2, t3));
+
+        assertThat(fallback.listTurnPhaseDiagnosticsPage(TENANT, SESSION, null, 2))
+                .contains(new TurnPhaseDiagnosticsPage(List.of(t1, t2), true));
+        assertThat(fallback.listTurnPhaseDiagnosticsPage(TENANT, SESSION, "turn-2", 2))
+                .contains(new TurnPhaseDiagnosticsPage(List.of(t3), false));
+        assertThat(fallback.listTurnPhaseDiagnosticsPage(TENANT, SESSION, "turn-3", 2))
+                .contains(new TurnPhaseDiagnosticsPage(List.of(), false));
+        assertThat(fallback.listTurnPhaseDiagnosticsPage(TENANT, SESSION, "missing", 2))
+                .isEmpty();
+        assertThat(fallback.listTurnPhaseDiagnosticsPage(TENANT, SESSION, null, 0))
+                .contains(new TurnPhaseDiagnosticsPage(List.of(), false));
+        assertThat(fallback.listTurnPhaseDiagnosticsPage(TENANT, SESSION, "turn-1", Integer.MAX_VALUE))
+                .contains(new TurnPhaseDiagnosticsPage(List.of(t2, t3), false));
+        assertThat(fallback.listTurnPhaseDiagnosticsPage(TENANT, SESSION, "turn-3", Integer.MAX_VALUE))
+                .contains(new TurnPhaseDiagnosticsPage(List.of(), false));
+        assertThat(fallback.listTurnPhaseDiagnosticsPage(" ", SESSION, null, 2))
+                .contains(new TurnPhaseDiagnosticsPage(List.of(), false));
+        assertThat(fallback.listTurnPhaseDiagnosticsPage(" ", SESSION, "turn-1", 2))
+                .isEmpty();
+
+        List<String> withNulls = new ArrayList<>();
+        withNulls.add(null);
+        withNulls.add(" ");
+        withNulls.add("turn-3");
+        withNulls.add("turn-1");
+        assertThat(fallback.findTurnPhaseDiagnosticsByTurnIds(TENANT, SESSION, withNulls))
+                .containsExactly(t1, t3);
+    }
+
+    @Test
+    void turnTimingsServicePushesDownKeysetPaginationAndBatchTurnIdsOnRealStore() throws Exception {
+        try (DruidDataSource pool = new DruidDataSource()) {
+            pool.setUrl("jdbc:h2:mem:turn_timings_pushdown_" + UUID.randomUUID().toString().replace("-", "")
+                    + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+            pool.setUsername("sa");
+            pool.setPassword("");
+            pool.setDriverClassName("org.h2.Driver");
+            pool.setInitialSize(1);
+            pool.setMinIdle(1);
+            pool.setMaxActive(1);
+            pool.setMaxWait(250L);
+            pool.init();
+
+            ManagedSchema.initialize(pool);
+            record RecordedQuery(String sql, List<Object> args) {
+            }
+            List<RecordedQuery> executedQueries = new ArrayList<>();
+            JdbcTemplate recordingJdbc = new JdbcTemplate(pool) {
+                @Override
+                public <T> List<T> query(String sql, RowMapper<T> rowMapper, Object... args) {
+                    executedQueries.add(new RecordedQuery(
+                            sql, args == null ? List.of() : Arrays.asList(args)));
+                    return super.query(sql, rowMapper, args);
+                }
+            };
+            ManagedAgentStore store = new ManagedAgentStore(
+                    recordingJdbc, JSON, Clock.systemUTC(), events -> {},
+                    new JdbcManagedWorkspaceRegistry(recordingJdbc),
+                    new ManagedAgentProperties(), mock(HarnessRules.class), null,
+                    new JdbcManagedSessionSkills(recordingJdbc, JSON, new RequestDigests(), null),
+                    null, null, null, null, null, null, null, null, null);
+
+            recordingJdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,status,"
+                    + "approval_mode,gmt_create,gmt_modified) VALUES (?,?,'agent','ACTIVE','manual',0,0)",
+                    TENANT, SESSION);
+            recordingJdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,status,"
+                    + "approval_mode,gmt_create,gmt_modified) VALUES ('tenant-b',?,'agent','ACTIVE','manual',0,0)",
+                    SESSION);
+
+            List<String> expectedOrder = new ArrayList<>();
+            for (int i = 0; i < 65; i++) {
+                String turnId = String.format("turn-%03d", i);
+                // Force five same-millisecond turns around the page boundary (indices 18..22).
+                // index 17 is 1170, indices 18..22 share 1200, index 23 is 1230.
+                long createdAt = (i >= 18 && i <= 22) ? 1200L : 1000L + i * 10L;
+                recordingJdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,"
+                                + "input_json,payload_digest,status,gmt_create,gmt_modified,version)"
+                                + " VALUES (?,?,?,?,'[]','sha256:" + "a".repeat(64)
+                                + "','COMPLETED',?,?,1)",
+                        TENANT, SESSION, turnId, "prompt-" + turnId, createdAt, createdAt);
+                store.mergeTurnPhaseTimings(TENANT, SESSION, turnId,
+                        new TurnPhaseTimings((long) (i + 1), null, null, null, 1));
+                expectedOrder.add(turnId);
+            }
+            recordingJdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,"
+                            + "input_json,payload_digest,status,gmt_create,gmt_modified,version)"
+                            + " VALUES ('tenant-b',?,'turn-foreign','prompt-foreign','[]','sha256:"
+                            + "b".repeat(64) + "','COMPLETED',500,500,1)",
+                    SESSION);
+
+            ManagedAgentService sessions = mock(ManagedAgentService.class);
+            try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+                context.getBeanFactory().registerSingleton("managedAgentDataSource", pool);
+                context.getBeanFactory().registerSingleton("managedAgentService", sessions);
+                context.getBeanFactory().registerSingleton("sessionQueryStore", store);
+                context.register(SinglePoolTurnTimingsTxConfig.class);
+                context.refresh();
+
+                ManagedSessionTurnTimingsService proxied =
+                        context.getBean(ManagedSessionTurnTimingsService.class);
+                assertThat(AopUtils.isAopProxy(proxied)).isTrue();
+
+                executedQueries.clear();
+                List<String> collected = new ArrayList<>();
+                String cursor = null;
+                int pages = 0;
+                while (true) {
+                    JsonNode page = proxied.query(TENANT, ACTOR, SESSION, null, cursor, 20);
+                    pages++;
+                    for (JsonNode item : page.path("items")) {
+                        collected.add(item.path("turnId").asText());
+                    }
+                    if (!page.path("hasMore").asBoolean()) {
+                        assertThat(page.path("nextCursor").isNull()).isTrue();
+                        break;
+                    }
+                    cursor = page.path("nextCursor").asText();
+                    assertThat(cursor).isNotBlank();
+                }
+
+                assertThat(pages).isEqualTo(4);
+                assertThat(collected).containsExactlyElementsOf(expectedOrder);
+                // Every page SQL must either look up one cursor anchor or bind LIMIT 21 (20 + 1); never full scan.
+                assertThat(executedQueries).isNotEmpty();
+                assertThat(executedQueries).allMatch(query -> query.sql().contains("LIMIT ?")
+                        || query.sql().contains("SELECT gmt_create, turn_id FROM ma_turn WHERE tenant_id = ?"));
+                List<RecordedQuery> pagedQueries = executedQueries.stream()
+                        .filter(query -> query.sql().contains("LIMIT ?"))
+                        .toList();
+                assertThat(pagedQueries).hasSize(4);
+                assertThat(pagedQueries).allSatisfy(query ->
+                        assertThat(query.args().getLast()).isEqualTo(21));
+
+                // Unknown or trailing-space cursor anchor fails closed with 400 invalid_cursor.
+                String forgedLastPage = proxied.query(TENANT, ACTOR, SESSION, null, null, 1)
+                        .path("nextCursor").asText();
+                String deletedTurnCursor = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                        (new String(Base64.getUrlDecoder().decode(forgedLastPage),
+                                StandardCharsets.UTF_8).replace("turn-000", "turn-missing"))
+                                .getBytes(StandardCharsets.UTF_8));
+                assertThatThrownBy(() -> proxied.query(TENANT, ACTOR, SESSION, null, deletedTurnCursor, 20))
+                        .isInstanceOf(ManagedAgentException.class)
+                        .extracting("status", "code")
+                        .containsExactly(400, "invalid_cursor");
+
+                // Multi-turnIds batch query uses WHERE ... turn_id IN (...) and never full-table scans.
+                executedQueries.clear();
+                JsonNode batch = proxied.query(TENANT, ACTOR, SESSION,
+                        List.of("turn-064", "turn-019", "turn-000", "turn-foreign", "turn-000 "),
+                        null, null);
+                assertThat(batch.path("items")).hasSize(3);
+                assertThat(batch.path("items").get(0).path("turnId").asText()).isEqualTo("turn-000");
+                assertThat(batch.path("items").get(1).path("turnId").asText()).isEqualTo("turn-019");
+                assertThat(batch.path("items").get(2).path("turnId").asText()).isEqualTo("turn-064");
+                assertThat(batch.path("hasMore").asBoolean()).isFalse();
+                assertThat(executedQueries).hasSize(1);
+                assertThat(executedQueries.getFirst().sql()).contains("AND turn_id IN (");
+
+                JsonNode cappedBatch = proxied.query(TENANT, ACTOR, SESSION,
+                        List.of("turn-064", "turn-019", "turn-000"), null, 2);
+                assertThat(cappedBatch.path("items")).hasSize(2);
+                assertThat(cappedBatch.path("items").get(0).path("turnId").asText()).isEqualTo("turn-000");
+                assertThat(cappedBatch.path("items").get(1).path("turnId").asText()).isEqualTo("turn-019");
+                assertThat(cappedBatch.path("hasMore").asBoolean()).isTrue();
+                assertThat(cappedBatch.path("nextCursor").isNull()).isTrue();
+            }
+        }
     }
 
     @Test
@@ -574,6 +794,23 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
                 ToolExecutionRepository toolExecutions) {
             return new ManagedSessionActivityService(
                     sessions, records, null, toolExecutions, new ManagedAgentProperties());
+        }
+    }
+
+    @Configuration
+    @EnableTransactionManagement(proxyTargetClass = true)
+    static class SinglePoolTurnTimingsTxConfig {
+        @Bean(name = "managedAgentTransactionManager")
+        PlatformTransactionManager managedAgentTransactionManager(DataSource dataSource) {
+            return new DataSourceTransactionManager(dataSource);
+        }
+
+        @Bean
+        ManagedSessionTurnTimingsService managedSessionTurnTimingsService(
+                ManagedAgentService sessions,
+                SessionQueryStore store) {
+            return new ManagedSessionTurnTimingsService(
+                    sessions, store, new ManagedAgentProperties(), JSON);
         }
     }
 

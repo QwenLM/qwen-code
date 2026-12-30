@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -240,7 +242,7 @@ describe('AutofixPrWatchesDialog', () => {
     expect(cards[0]!.textContent).not.toContain('Bound · review');
     expect(cards[0]!.textContent).toContain('bot · /locked');
     expect(cards[0]!.textContent).toContain(
-      'CI failing · Unresolved threads: 2+ · Merge status: Conflicting',
+      'Checks failing · Unresolved threads: 2+ · Merge status: Conflicting',
     );
     expect(cards[1]!.textContent).not.toContain('bot');
     expect(cards[1]!.textContent).toContain('Verify watch');
@@ -1171,5 +1173,35 @@ describe('AutofixPrWatchesDialog', () => {
       'Some PR links or Channel history are unavailable.',
     );
     expect(container!.textContent).not.toContain('No /autofix-pr watch yet');
+  });
+
+  it('keeps /autofix-pr <PR> intact inside a nowrap LTR code span in the empty state', async () => {
+    actions.listAutofixPrWatches.mockResolvedValue({
+      available: true,
+      watches: [],
+    });
+    actions.listPrLinks.mockResolvedValue({ links: [], partial: false });
+    await mount();
+
+    const emptyMessage = container!.querySelector(
+      '[data-testid="autofix-pr-empty-message"]',
+    );
+    expect(emptyMessage?.textContent).toBe(
+      'No /autofix-pr watch yet. Run /autofix-pr <PR> in a session to start one.',
+    );
+    const codeEls = Array.from(emptyMessage?.querySelectorAll('code') ?? []);
+    expect(codeEls.map((el) => el.textContent)).toEqual([
+      '/autofix-pr',
+      '/autofix-pr <PR>',
+    ]);
+    for (const codeEl of codeEls) {
+      expect(codeEl.getAttribute('dir')).toBe('ltr');
+    }
+
+    const css = readFileSync(
+      resolve(__dirname, 'AutofixPrWatchesDialog.module.css'),
+      'utf8',
+    );
+    expect(css).toMatch(/\.emptyCommand\s*\{[^}]*white-space:\s*nowrap/);
   });
 });

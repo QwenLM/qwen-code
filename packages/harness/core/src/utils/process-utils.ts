@@ -6,7 +6,7 @@
  */
 
 import os from 'node:os';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { spawn, type ChildProcess } from 'node:child_process';
 
 import {
@@ -18,6 +18,9 @@ import { runLogger } from './runLogger.js';
 
 /** Default timeout for SIGKILL escalation on Unix systems. */
 export const SIGKILL_TIMEOUT_MS = 1500;
+
+/** Bounded wait budget for draining async kill backstops during CLI shutdown. */
+export const DEFAULT_KILL_BACKSTOP_DRAIN_TIMEOUT_MS = 5_000;
 
 /** Interval between process-tree exit checks during graceful shutdown. */
 const PROCESS_EXIT_POLL_INTERVAL_MS = 100;
@@ -182,8 +185,86 @@ function isProcessTreeGone(
   );
 }
 
+export interface LinuxProcStat {
+  state: string;
+  ppid: number;
+  pgid: number;
+}
+
+/**
+ * Parses `/proc/<pid>/stat` safely even when `<comm>` contains spaces or `)`.
+ */
+export function parseLinuxProcStat(
+  statContent: string,
+): LinuxProcStat | undefined {
+  const closeParen = statContent.lastIndexOf(')');
+  if (closeParen < 0 || closeParen + 2 >= statContent.length) {
+    return undefined;
+  }
+  const fields = statContent.slice(closeParen + 2).trim().split(/\s+/);
+  const state = fields[0];
+  const ppid = Number.parseInt(fields[1] ?? '', 10);
+  const pgid = Number.parseInt(fields[2] ?? '', 10);
+  if (!state || Number.isNaN(ppid) || Number.isNaN(pgid)) {
+    return undefined;
+  }
+  return { state, ppid, pgid };
+}
+
+const pendingKillBackstops = new Set<Promise<void>>();
+
+/**
+ * Tracks an asynchronous process-tree kill backstop so logical task stops can
+ * settle immediately while CLI shutdown still awaits best-effort OS cleanup.
+ */
+export function trackKillBackstop<T>(promise: Promise<T>): Promise<T> {
+  const settled = promise.then(
+    () => undefined,
+    () => undefined,
+  );
+  pendingKillBackstops.add(settled);
+  void settled.finally(() => {
+    pendingKillBackstops.delete(settled);
+  });
+  return promise;
+}
+
+export async function drainPendingKillBackstops(
+  timeoutMs = DEFAULT_KILL_BACKSTOP_DRAIN_TIMEOUT_MS,
+): Promise<void> {
+  if (pendingKillBackstops.size === 0) {
+    return;
+  }
+  const pending = Array.from(pendingKillBackstops);
+  if (!(timeoutMs > 0 && Number.isFinite(timeoutMs))) {
+    await Promise.allSettled(pending);
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const outcome = await Promise.race([
+      Promise.allSettled(pending).then(() => 'drained' as const),
+      new Promise<'timed_out'>((resolve) => {
+        timer = setTimeout(() => resolve('timed_out'), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (outcome === 'timed_out') {
+      runLogger.warn(
+        `[process-utils] Timed out after ${timeoutMs}ms waiting for ${pendingKillBackstops.size} async kill backstop(s) to settle.`,
+      );
+    }
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 // A container init may never reap its children. Signal 0 still succeeds for
 // a zombie (and its group), although it can no longer execute any code.
+// Read `/proc/<pid>/stat` directly in-process instead of spawning `ps`, which
+// can time out under heavy container CPU load.
 async function onlyLinuxZombiesRemain(
   rootPid: number,
   descendants: Set<number>,
@@ -191,28 +272,56 @@ async function onlyLinuxZombiesRemain(
 ): Promise<boolean> {
   try {
     const mounts = await readFile('/proc/self/mounts', 'utf8');
-    const proc = mounts.split('\n').map((line) => line.split(' '))
+    const proc = mounts
+      .split('\n')
+      .map((line) => line.split(' '))
       .find(([, mount, type]) => mount === '/proc' && type === 'proc');
     const options = proc?.[3]?.split(',');
     if (!options) return false;
     const visibility = options.find((option) => option.startsWith('hidepid='));
-    if (visibility && visibility !== 'hidepid=0' && visibility !== 'hidepid=off') return false;
-    const { stdout } = await spawnAsync('ps', ['-A', '-o', 'pid=,pgid=,stat='], {
-      cwd: '/', timeout: DESCENDANT_ENUM_TIMEOUT_MS,
-    });
+    if (
+      visibility &&
+      visibility !== 'hidepid=0' &&
+      visibility !== 'hidepid=off'
+    ) {
+      return false;
+    }
+    const entries = await readdir('/proc');
+    const pids = entries
+      .filter((entry) => /^\d+$/.test(entry))
+      .map((entry) => Number.parseInt(entry, 10));
+    if (pids.length === 0) return false;
+
     const remaining = new Set(descendants);
     if (!isLeaderExited()) remaining.add(rootPid);
     let foundGroup = false;
-    for (const line of stdout.trim().split('\n')) {
-      const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line);
-      if (!match) return false;
-      const inGroup = Number(match[2]) === rootPid;
-      const known = remaining.delete(Number(match[1]));
-      if ((inGroup || known) && !/^[ZX]/.test(match[3]!)) return false;
+    for (const pid of pids) {
+      let rawStat: string;
+      try {
+        rawStat = await readFile(`/proc/${pid}/stat`, 'utf8');
+      } catch (error) {
+        const code = getErrorCode(error);
+        if (
+          code === 'ENOENT' ||
+          code === 'ESRCH' ||
+          code === 'EACCES' ||
+          code === 'EPERM'
+        ) {
+          continue;
+        }
+        return false;
+      }
+      const parsed = parseLinuxProcStat(rawStat);
+      if (!parsed) return false;
+      const inGroup = parsed.pgid === rootPid;
+      const known = remaining.delete(pid);
+      if ((inGroup || known) && !/^[ZX]/i.test(parsed.state)) return false;
       if (inGroup) foundGroup = true;
     }
-    return (foundGroup || isSignalTargetGone(-rootPid)) &&
-      [...remaining].every(isSignalTargetGone);
+    return (
+      (foundGroup || isSignalTargetGone(-rootPid)) &&
+      [...remaining].every(isSignalTargetGone)
+    );
   } catch {
     return false;
   }

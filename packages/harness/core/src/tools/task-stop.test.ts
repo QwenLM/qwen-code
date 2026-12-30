@@ -5,6 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import {
   afterEach,
   beforeEach,
@@ -15,6 +18,10 @@ import {
   type MockInstance,
 } from 'vitest';
 import type { Config } from '../config/config.js';
+import {
+  readAgentTaskRecord,
+  registerAgentTask,
+} from '../agents/agent-task-runtime.js';
 import {
   drainSubagentSdkEvents,
   disposeSessionEventQueue,
@@ -153,6 +160,7 @@ describe('TaskStopTool', () => {
       signal: new AbortController().signal,
       config,
       sessionId: 'session-1',
+      callId: 'stop-call',
       agentId,
     });
   }
@@ -181,6 +189,9 @@ describe('TaskStopTool', () => {
     expect(missingResult.llmContent).toBe(
       'No task found with ID: private-task-id',
     );
+    expect(missingResult.error?.modelContent).toBe(
+      '<tool_use_error>No task found with ID: private-task-id</tool_use_error>',
+    );
     expect(missingResult.data).toMatchObject({
       tool_error_stage: 'parameter_validation',
       tool_error_subtype: 'missing_reference',
@@ -203,7 +214,7 @@ describe('TaskStopTool', () => {
 
     registry.register(bashTask({ status: 'completed' }));
     expect((await stop('b12345678')).llmContent).toBe(
-      'Task b12345678 is not running (status: completed)',
+      'No task found with ID: b12345678',
     );
   });
 
@@ -225,8 +236,25 @@ describe('TaskStopTool', () => {
         task_type: 'local_bash',
       },
     });
-    expect(killSpy).toHaveBeenCalledWith(101);
+    expect(killSpy).toHaveBeenCalledWith(101, 'user_shell_stop', 'stop-call', 'owner');
   });
+
+  it.each([
+    ['killed', 'No task found with ID: b12345678'],
+    ['completed', 'Task b12345678 is not running (status: completed)'],
+  ] as const)(
+    'returns the expected lookup after a command Monitor settles as %s during TaskStop',
+    async (status, lookup) => {
+      const task = bashTask({ kind: 'monitor' });
+      registry.register(task);
+      killSpy.mockImplementationOnce(async () => {
+        registry.update(task.id, { status });
+      });
+      await stop('b12345678');
+      expect((await stop('b12345678')).llmContent).toBe(lookup);
+      expect(killSpy).toHaveBeenCalledOnce();
+    },
+  );
 
   it('rejects task types without a background stop handler', async () => {
     registry.register(internalAgentTask());
@@ -284,7 +312,7 @@ describe('TaskStopTool', () => {
 
     const result = await stop('b12345678');
 
-    expect(killSpy).toHaveBeenCalledWith(101);
+    expect(killSpy).toHaveBeenCalledWith(101, 'user_shell_stop', 'stop-call', undefined);
     expect(result.toolUseResult).toEqual({
       message: 'Successfully stopped task: b12345678 (sleep 60)',
       task_id: 'b12345678',
@@ -470,5 +498,92 @@ describe('TaskStopTool', () => {
       'Task wf-1 is not running (status: paused)',
     );
     expect(killSpy).not.toHaveBeenCalled();
+  });
+
+  it('reconciles a stale persisted running subagent record and reports interrupted instead of not found', async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'task-stop-'));
+    try {
+      const sessionTranscriptPath = path.join(tempDir, 'session-1.jsonl');
+      config = {
+        getSessionId: vi.fn(() => 'session-1'),
+        getSessionPersistence: vi.fn(() => true),
+        getActiveSessionTranscriptPath: vi.fn(() => sessionTranscriptPath),
+        taskRegistry: registry,
+      } as unknown as Config;
+
+      await registerAgentTask({
+        projectRoot: { sessionTranscriptPath },
+        sessionId: 'session-1',
+        taskId: 'a03859850d2ab4206',
+        executionId: 2_000_000_001,
+        agentId: 'ae6b828ed6bba4b38',
+        agentType: 'general-purpose',
+        description: 'stale background audit',
+      });
+
+      const result = await stop('a03859850d2ab4206');
+
+      expect(result.llmContent).toContain(
+        'Task a03859850d2ab4206 is not running (status: interrupted)',
+      );
+      expect(result.data).toBeUndefined();
+      const updated = await readAgentTaskRecord(
+        { sessionTranscriptPath },
+        'session-1',
+        'a03859850d2ab4206',
+      );
+      expect(updated?.status).toBe('interrupted');
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('matches a unique persisted subagent record by agentId when absent from registry', async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'task-stop-'));
+    try {
+      const sessionTranscriptPath = path.join(tempDir, 'session-1.jsonl');
+      config = {
+        getSessionId: vi.fn(() => 'session-1'),
+        getSessionPersistence: vi.fn(() => true),
+        getActiveSessionTranscriptPath: vi.fn(() => sessionTranscriptPath),
+        taskRegistry: registry,
+      } as unknown as Config;
+
+      await registerAgentTask({
+        projectRoot: { sessionTranscriptPath },
+        sessionId: 'session-1',
+        taskId: 'task-by-agent',
+        executionId: 2_000_000_002,
+        agentId: 'agent-unique-1',
+        agentType: 'Explore',
+        description: 'stale agent lookup by agentId',
+      });
+
+      const result = await stop('agent-unique-1');
+
+      expect(result.llmContent).toContain(
+        'Task task-by-agent is not running (status: interrupted)',
+      );
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the not-found error when the persisted record lookup fails', async () => {
+    // The persisted fallback is best effort: a broken session store must not
+    // replace the model-facing not-found error with an I/O failure.
+    Object.assign(config, {
+      getSessionPersistence: () => true,
+      getActiveSessionTranscriptPath: () => {
+        throw new Error('session store unavailable');
+      },
+    });
+
+    const result = await stop('missing');
+
+    expect(result.llmContent).toBe('No task found with ID: missing');
+    expect(result.data).toMatchObject({
+      tool_error_subtype: 'missing_reference',
+    });
   });
 });

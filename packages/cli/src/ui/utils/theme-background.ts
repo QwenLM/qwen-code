@@ -27,16 +27,3 @@ export function getEffectiveTerminalBackground(): string {
     ? LIGHT_TERMINAL_BACKGROUND
     : DARK_TERMINAL_BACKGROUND;
 }
-
-export function getDialogSurfaceColor(): string | undefined {
-  const activeTheme = themeManager.getActiveTheme();
-  const surface = activeTheme.semanticColors.background.surface;
-  if (
-    surface &&
-    (activeTheme.type === 'dark' || activeTheme.type === 'light') &&
-    activeTheme.type !== themeManager.getTerminalBackgroundType()
-  ) {
-    return undefined;
-  }
-  return surface;
-}

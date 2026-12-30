@@ -56,6 +56,7 @@ let refreshTrigger = 0;
 let workflowsEnabled = false;
 let scheduledTaskActivityKey = '';
 let hasRunningBackgroundTasks = false;
+const videoTasksHandler = vi.fn();
 const scheduledTasksHandler = vi.fn();
 let latestTasks: DaemonSessionTaskWithWorkflowStatus[] = [];
 
@@ -131,6 +132,7 @@ function Harness() {
     snapshotCallback,
     false,
     hasRunningBackgroundTasks,
+    videoTasksHandler,
   );
   renderedSessions.push({
     sessionId,
@@ -204,6 +206,34 @@ it('keeps task rows while paused and reloads after the daemon and session reconn
   expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
   expect(latestTasks.map((task) => task.id)).toEqual(['m2']);
 });
+
+it.each(['completed', 'paused', 'submission_unknown'])(
+  'polls a running video and stops on %s',
+  async (phase) => {
+    const task = {
+      sessionId: 'session-a',
+      taskId: 'vid_a',
+      phase: 'running',
+      active: true,
+    };
+    sdkMock.actions.getTasks.mockResolvedValue({
+      ...snapshot('session-a'),
+      videoTasks: [task],
+    });
+    await renderHarness();
+    await act(async () => vi.advanceTimersByTimeAsync(9000));
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(4);
+    const stopped = { ...task, phase, active: false };
+    sdkMock.actions.getTasks.mockResolvedValue({
+      ...snapshot('session-a'),
+      videoTasks: [stopped],
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(videoTasksHandler).toHaveBeenLastCalledWith([stopped]);
+    await act(async () => vi.advanceTimersByTimeAsync(6000));
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(5);
+  },
+);
 
 it('distinguishes an unsupported legacy snapshot from a supported empty one', async () => {
   sdkMock.actions.getTasks.mockResolvedValue(snapshot('session-a'));

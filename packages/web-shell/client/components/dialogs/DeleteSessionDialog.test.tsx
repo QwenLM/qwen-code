@@ -956,4 +956,26 @@ describe('DeleteSessionDialog selection', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onError).not.toHaveBeenCalled();
   });
+
+  it('reports removed sessions to onDeleted even on a partial batch failure', async () => {
+    deleteSessionsMock.mockResolvedValue({
+      removed: ['s1'],
+      notFound: [],
+      errors: [{ sessionId: 's0', error: 'boom' }],
+    });
+    mount();
+
+    clickRow(0);
+    clickRow(1);
+    await act(async () => {
+      dangerButton().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+
+    expect(onDeleted).toHaveBeenCalledWith(['s1'], {
+      attachedSessionId: 'me',
+    });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0][0] as Error).message).toContain('boom');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

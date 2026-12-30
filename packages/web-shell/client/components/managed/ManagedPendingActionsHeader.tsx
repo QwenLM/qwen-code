@@ -13,8 +13,9 @@ interface ManagedPendingActionsHeaderProps {
 
 /**
  * Compact header for pending Managed approvals/questions. Renders a single-row
- * summary strip when only one action is pending to preserve vertical transcript
- * room, expanding to a bounded scrollable switcher when multiple actions exist.
+ * summary strip when the sole pending action is selected to preserve vertical
+ * transcript room; otherwise the stacked selector keeps an unselected action
+ * readable.
  */
 export function ManagedPendingActionsHeader({
   actions,
@@ -23,7 +24,7 @@ export function ManagedPendingActionsHeader({
   onSelect,
 }: ManagedPendingActionsHeaderProps) {
   const { t } = useI18n();
-  const single = actions.length === 1;
+  const single = actions.length === 1 && selectedAction !== undefined;
   return (
     <>
       <section
@@ -90,7 +91,7 @@ export function ManagedPendingActionsHeader({
           })}
         </div>
       </section>
-      {selectedAction?.sessionId !== sessionId && (
+      {selectedAction && selectedAction.sessionId !== sessionId && (
         <p className="mb-2 text-sm font-medium">
           {t('managed.actions.childSource')} · {selectedAction?.sessionId}
         </p>

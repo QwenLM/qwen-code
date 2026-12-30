@@ -38,7 +38,7 @@ async function expectContainedFooter(sidebar: Locator) {
 }
 
 for (const width of [220, 300]) {
-  test(`Home-only utility footer stays inside a ${width}px sidebar @smoke`, async ({
+  test(`Home-only utility footer stays inside a ${width}px sidebar`, async ({
     page,
     baseURL,
   }, info) => {

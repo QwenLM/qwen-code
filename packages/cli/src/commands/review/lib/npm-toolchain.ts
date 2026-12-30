@@ -730,7 +730,7 @@ type StripScriptsOutcome<T> =
 /**
  * Temporarily strip `scripts` from the root `package.json`, every workspace
  * `package.json`, every local `file:` dependency `package.json`, and every
- * non-`node_modules` local package recorded in the effective npm lockfile
+ * local package or link target recorded in the effective npm lockfile
  * (`npm-shrinkwrap.json` or `package-lock.json`) during online npm Phase 1,
  * then restore every modified file byte-for-byte via atomic temp+rename in
  * `finally` before offline Phase 2 runs.
@@ -774,7 +774,16 @@ function withStrippedManifestScripts<T>(
           packages?: Record<string, unknown>;
         };
         if (isPlainRecord(lock) && isPlainRecord(lock.packages)) {
-          for (const pkgKey of Object.keys(lock.packages)) {
+          for (const [pkgKey, entry] of Object.entries(lock.packages)) {
+            // npm stores local links under node_modules, even when the
+            // target itself also has a node_modules path segment.
+            if (
+              isPlainRecord(entry) &&
+              entry['link'] === true &&
+              typeof entry['resolved'] === 'string'
+            ) {
+              candidates.add(resolve(root, entry['resolved'], 'package.json'));
+            }
             if (
               !pkgKey ||
               pkgKey.startsWith('node_modules/') ||
@@ -814,6 +823,7 @@ function withStrippedManifestScripts<T>(
         'dependencies',
         'devDependencies',
         'optionalDependencies',
+        'peerDependencies',
       ] as const) {
         const deps = parsed[field];
         if (!isPlainRecord(deps)) continue;

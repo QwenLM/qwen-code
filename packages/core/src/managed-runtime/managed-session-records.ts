@@ -200,18 +200,19 @@ export const MANAGED_SESSION_ENABLED_CHILD_RUN_KINDS = Object.freeze([
 ] as const);
 
 /**
- * The input sources a child run's completion notification carries — the
- * child Session kinds of the gate above. A background `shell` run is not a
- * child Session and never posts an acceptance notification, so it stays
- * off this list. Consumers spread this constant instead of re-listing
- * `'child_agent', 'workflow'` by hand.
+ * The input sources a child run's completion notification carries: the
+ * child Session kinds of the gate above and `session_delegation`, which is
+ * not enabled for submission yet. A background `shell` run never posts an
+ * acceptance notification, so it stays off this list. Consumers spread this
+ * constant instead of re-listing the kinds by hand.
  */
 export const CHILD_NOTIFICATION_SOURCES = Object.freeze([
   'child_agent',
   'workflow',
+  'session_delegation',
 ] as const);
 
-/** True when an input's source names one of the child Session kinds. */
+/** True when an input's source names a run that returns an accepted result. */
 export function isChildNotificationSource(source: unknown): boolean {
   return (
     typeof source === 'string' &&
@@ -265,9 +266,13 @@ export const MANAGED_SESSION_ENABLED_CHANNEL_ADAPTERS = Object.freeze([
   'github',
   'wecom',
   'feishu',
+  'weixin',
   'qq',
   'aone',
   'msteams',
+  'gitlab',
+  'dws',
+  'telegram',
 ] as const);
 
 /**

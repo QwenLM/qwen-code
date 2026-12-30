@@ -156,6 +156,7 @@ function makeMockConfig(cwd: string, sessionId: string) {
     setImageModel: vi.fn().mockResolvedValue(undefined),
     setFastModel: vi.fn(),
     setCompactionModel: vi.fn(),
+    setVisionModel: vi.fn(),
     getHookSystem: () => undefined,
     getDisableAllHooks: () => true,
     hasHooksForEvent: () => false,
@@ -208,6 +209,7 @@ describe('AcpAgent workspaceModelProvidersReload auxiliary model sync', () => {
           experimental: {},
           fastModel: 'openai:qwen3-coder-flash',
           compactionModel: 'openai:qwen-plus',
+          visionModel: 'openai:qwen-vl',
         };
         return true;
       }),
@@ -240,9 +242,11 @@ describe('AcpAgent workspaceModelProvidersReload auxiliary model sync', () => {
     expect(sessionConfig.setCompactionModel).toHaveBeenCalledWith(
       'openai:qwen-plus',
     );
+    expect(sessionConfig.setVisionModel).toHaveBeenCalledWith('openai:qwen-vl');
 
     bootstrapConfig.setFastModel.mockClear();
     bootstrapConfig.setCompactionModel.mockClear();
+    bootstrapConfig.setVisionModel.mockClear();
 
     const reloadResult = await agent.extMethod!(
       SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
@@ -258,6 +262,9 @@ describe('AcpAgent workspaceModelProvidersReload auxiliary model sync', () => {
     expect(bootstrapConfig.setCompactionModel).toHaveBeenCalledWith(
       'openai:qwen-plus',
     );
+    expect(bootstrapConfig.setVisionModel).toHaveBeenCalledWith(
+      'openai:qwen-vl',
+    );
     expect(transport.reloadModelProvidersFromDisk).toHaveBeenCalledOnce();
 
     transport.close();
@@ -272,6 +279,7 @@ describe('AcpAgent workspaceModelProvidersReload auxiliary model sync', () => {
         experimental: {},
         fastModel: 'openai:stale-flash',
         compactionModel: 'openai:stale-plus',
+        visionModel: 'openai:stale-vl',
       } as Record<string, unknown>,
       user: { path: join(cwd, 'user-settings.json'), settings: {} },
       isTrusted: true,
@@ -313,6 +321,7 @@ describe('AcpAgent workspaceModelProvidersReload auxiliary model sync', () => {
 
     expect(sessionConfig.setFastModel).toHaveBeenCalledWith(undefined);
     expect(sessionConfig.setCompactionModel).toHaveBeenCalledWith(undefined);
+    expect(sessionConfig.setVisionModel).toHaveBeenCalledWith(undefined);
 
     transport.close();
     await agentPromise;

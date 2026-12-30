@@ -71,7 +71,8 @@ Harness 确认值仍须匹配存储值。已有 files 的 YOLO 行为不变。�
 恢复复用当前 G3：普通 owner 重新 attachment 保持 requested 审批，持久化
 allow/deny 继续有效。恢复可在 `model_start` 或 `shell_in_flight` 按既有原因拒绝；
 不得自动重复 Shell，也不得未经验证清除物理 Workspace fence。本次不承诺完整
-owner takeover。
+owner takeover。带 Hook 的 Session 则由新的 Harness 等待命令结束并继续 Turn，见
+[hosted-hook-turn-recovery](2026-12-24-hosted-hook-turn-recovery.zh-CN.md) §4.5。
 
 ## 能力与生命周期
 

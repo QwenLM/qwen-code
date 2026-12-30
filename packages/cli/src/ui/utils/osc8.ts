@@ -179,19 +179,55 @@ export function trimTrailingUrlPunctuation(
 
 // ── Markdown link regex shared between the React and ANSI renderers ──────
 
+const MD_LINK_LABEL_CHAR = /(?:\\.|[^[\]\\`]|`[^`]*`)/.source;
+
+// Keep the alternatives disjoint. A bracket pair followed by "(" starts
+// an inner link, which takes precedence over the surrounding label. Each
+// level references the previous level once (non-bracket characters come from
+// MD_LINK_LABEL_CHAR) so source length grows linearly with the depth cap, and
+// no alternative can match a bare "[" or "]", keeping bracket matching
+// deterministic and linear in the input length.
+const MD_LINK_LABEL_BRACKET_LEVELS = 8;
+
+function buildLabelBody(levels: number): string {
+  let body = MD_LINK_LABEL_CHAR;
+  for (let level = 0; level < levels; level++) {
+    body = String.raw`(?:${MD_LINK_LABEL_CHAR}|\[${body}*\](?!\())`;
+  }
+  return body;
+}
+
+const MD_LINK_LABEL_BODY = buildLabelBody(MD_LINK_LABEL_BRACKET_LEVELS);
+const MD_LINK_URL_BODY = String.raw`(?:[^()]|\([^()]*\))*`;
+
 /**
  * Inline link pattern allowing one level of balanced parens in the URL
  * group so `[wiki](https://en.wikipedia.org/wiki/Foo_(bar))` isn't truncated
- * at the inner `)`. Mirrors CommonMark's cap. Exposed for both the React
- * markdown renderer and the ANSI table renderer to keep them in lockstep.
+ * at the inner `)`, and up to eight nested levels of balanced brackets,
+ * backslash escapes and inline code spans inside the label. An odd number of
+ * backslashes escapes the opening bracket. Shared by the React and ANSI
+ * renderers.
  */
-export const MD_LINK_PATTERN = String.raw`\[.*?\]\((?:[^()]|\([^()]*\))*\)`;
+export const MD_LINK_PATTERN =
+  String.raw`(?<!(?:^|[^\\])(?:\\\\)*\\)\[` +
+  MD_LINK_LABEL_BODY +
+  String.raw`*?\]\(` +
+  MD_LINK_URL_BODY +
+  String.raw`\)`;
 
 /**
  * Capture the label and URL out of a single matched link token. Anchored
- * with `^...$` because callers pass the whole match string.
+ * with `^...$` because callers pass the whole match string. Shares the label
+ * and URL grammar with `MD_LINK_PATTERN` so capture never drifts.
  */
-export const MD_LINK_CAPTURE = /^\[(.*?)\]\(((?:[^()]|\([^()]*\))*)\)$/;
+export const MD_LINK_CAPTURE = new RegExp(
+  String.raw`^\[(` +
+    MD_LINK_LABEL_BODY +
+    String.raw`*?)\]\(` +
+    String.raw`(` +
+    MD_LINK_URL_BODY +
+    String.raw`)\)$`,
+);
 
 /**
  * Bare-URL pattern shared between the React and ANSI renderers. Unlike a

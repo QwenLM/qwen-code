@@ -78,6 +78,7 @@ describe('handleSlashCommand', () => {
       }),
       'demo',
     );
+
   });
 
   it('returns empty direct output when the parent aborts a command action', async () => {
@@ -353,6 +354,7 @@ describe('handleSlashCommand', () => {
         availableCommandNames: ['security-scan', 'simplify'],
         availableCommandCount: 2,
       });
+
     });
 
     it('suggests the closest command within edit distance two', async () => {

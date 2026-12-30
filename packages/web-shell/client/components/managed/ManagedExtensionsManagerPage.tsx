@@ -871,6 +871,9 @@ export function ManagedExtensionsManagerPage({
                 {inspection.value.manifest.components.join(', ')}
               </DialogDescription>
             </DialogHeader>
+            {inspection.value.manifest.components.includes('workflows') && (
+              <p>{t('managed.install.workflowsNotRun')}</p>
+            )}
             {inspection.value.skills.map((skill) => (
               <p key={skill.name}>
                 <strong>{skill.name}</strong> {skill.description}

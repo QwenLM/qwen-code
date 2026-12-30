@@ -20,6 +20,14 @@ const en: ClientVersionMessages = {
   reopenHint: 'Reopen with your access link to load the new version.',
   dismiss: 'Dismiss reload notice',
 };
+const ja: ClientVersionMessages = {
+  updated: (daemonVersion, pageVersion) =>
+    `デーモンのバージョンが変更されました: ${daemonVersion} (ページは ${pageVersion}).`,
+  reload: '再読み込み',
+  reopenHint:
+    'アクセスリンクから再度開いて、新しいバージョンを読み込んでください。',
+  dismiss: '再読み込み通知を閉じる',
+};
 
 export const clientVersionMessages = {
   en,
@@ -52,4 +60,6 @@ export const clientVersionMessages = {
     reopenHint: 'أعد الفتح عبر رابط الوصول لتحميل الإصدار الجديد.',
     dismiss: 'إغلاق إشعار إعادة التحميل',
   },
+
+  ja,
 } satisfies Record<WebShellLanguage, ClientVersionMessages>;

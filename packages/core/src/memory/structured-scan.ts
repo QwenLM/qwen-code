@@ -43,8 +43,10 @@ export const MAX_SCANNED_MEMORY_FILES = 200;
 export const SCAN_FILE_CONCURRENCY = 32;
 export const SCAN_PARSE_YIELD_BATCH = 32;
 export const SCAN_STAT_YIELD_BATCH = 128;
+export const MAX_MEMORY_TITLE_CHARS = 256;
+export const MAX_MEMORY_DESCRIPTION_CHARS = 512;
 const MAX_MEMORY_KEYWORDS = 8;
-const MAX_MEMORY_KEYWORD_CHARS = 64;
+export const MAX_MEMORY_KEYWORD_CHARS = 64;
 const MAX_MEMORY_KEYWORDS_TOTAL_CHARS = 512;
 const MAX_USAGE_SCENARIOS = 3;
 export const MAX_USAGE_SCENARIO_CHARS = 64;
@@ -517,7 +519,8 @@ export function parseAutoMemoryTopicDocument(
     ),
     body: bodyContent.trim(),
     mtimeMs,
-    ...(scope === 'project'
+    // 两个可写作用域都要比对原文，避免解析时丢失的手写字段被覆盖。
+    ...(scope === 'project' || scope === 'user'
       ? { sourceHash: createHash('sha256').update(content).digest('hex') }
       : {}),
   };

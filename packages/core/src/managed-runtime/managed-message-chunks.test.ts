@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   MANAGED_MESSAGE_CHUNKS_KIND,
+  MANAGED_MESSAGE_EXTERNAL_MAX_BYTES,
   MANAGED_MESSAGE_INLINE_BYTES,
   MANAGED_MESSAGE_KIND,
   MANAGED_MESSAGE_PART_BYTES,
@@ -20,10 +21,15 @@ import { HTTP_MANAGED_SESSION_STORE_CONTRACT } from './http-managed-session-stor
 import type { ManagedSessionDurableRef } from './managed-session-records.js';
 
 class MemoryResourceStore {
+  readonly supportsExternalObjects: boolean;
   readonly resources = new Map<
     string,
     { kind: string; bytes: Buffer; ref: ManagedSessionDurableRef }
   >();
+
+  constructor(options: { supportsExternalObjects?: boolean } = {}) {
+    this.supportsExternalObjects = options.supportsExternalObjects ?? false;
+  }
 
   async publish(
     kind: string,
@@ -194,5 +200,60 @@ describe('managed message chunks', () => {
     await expect(
       readManagedMessageBody((r) => store.read(r), manifest),
     ).rejects.toThrow(/must carry parts/);
+  });
+
+  it('publishes an oversized body directly as one managed-message when external objects are supported', async () => {
+    const store = new MemoryResourceStore({ supportsExternalObjects: true });
+    const body = Buffer.from(
+      JSON.stringify({ text: '回答😀'.repeat(40_000) }),
+      'utf8',
+    );
+    expect(body.byteLength).toBeGreaterThan(MANAGED_MESSAGE_INLINE_BYTES);
+
+    const ref = await publishManagedMessageBody(store, body);
+    expect(ref.kind).toBe(MANAGED_MESSAGE_KIND);
+    expect(ref.byteLength).toBe(body.byteLength);
+    expect(store.resources.size).toBe(1);
+
+    const restored = await readManagedMessageBody((r) => store.read(r), ref);
+    expect(restored.equals(body)).toBe(true);
+  });
+
+  it('falls back to chunking above the external message byte ceiling and still reads legacy chunks', async () => {
+    const legacyStore = new MemoryResourceStore({
+      supportsExternalObjects: false,
+    });
+    const oversized = Buffer.alloc(128 * 1024, 0x61);
+    const legacyRef = await publishManagedMessageBody(legacyStore, oversized);
+    expect(legacyRef.kind).toBe(MANAGED_MESSAGE_CHUNKS_KIND);
+
+    const externalStore = new MemoryResourceStore({
+      supportsExternalObjects: true,
+    });
+    for (const [id, entry] of legacyStore.resources) {
+      externalStore.resources.set(id, entry);
+    }
+    const restoredLegacy = await readManagedMessageBody(
+      (r) => externalStore.read(r),
+      legacyRef,
+    );
+    expect(restoredLegacy.equals(oversized)).toBe(true);
+
+    const atCeiling = Buffer.alloc(MANAGED_MESSAGE_EXTERNAL_MAX_BYTES, 0x62);
+    const ceilingRef = await publishManagedMessageBody(
+      externalStore,
+      atCeiling,
+    );
+    expect(ceilingRef.kind).toBe(MANAGED_MESSAGE_KIND);
+
+    const aboveCeiling = Buffer.alloc(
+      MANAGED_MESSAGE_EXTERNAL_MAX_BYTES + 1,
+      0x63,
+    );
+    const aboveRef = await publishManagedMessageBody(
+      externalStore,
+      aboveCeiling,
+    );
+    expect(aboveRef.kind).toBe(MANAGED_MESSAGE_CHUNKS_KIND);
   });
 });

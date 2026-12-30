@@ -100,6 +100,15 @@ vi.mock('../core/prompts.js', async (importOriginal) => ({
   getCompactSummaryUserMessage: (summary: string) => summary,
 }));
 
+/** Undo the mock above for one test that asserts on the summary wrapper. */
+async function useRealCompactSummaryMessage(): Promise<void> {
+  const actual = await vi.importActual<typeof prompts>('../core/prompts.js');
+  const spy = vi
+    .spyOn(prompts, 'getCompactSummaryUserMessage')
+    .mockImplementation(actual.getCompactSummaryUserMessage);
+  onTestFinished(() => spy.mockRestore());
+}
+
 vi.mock('../utils/environmentContext.js', () => ({
   getInitialChatHistory: async (_config: unknown, extraHistory?: Message[]) =>
     extraHistory ?? [],
@@ -230,12 +239,7 @@ describe('CompressionPipeline', () => {
     'points compacted %s history to the retained legacy bucket',
     async (target) => {
       forceLowAutoCompactThreshold();
-      const actualPrompts =
-        await vi.importActual<typeof prompts>('../core/prompts.js');
-      const summarySpy = vi
-        .spyOn(prompts, 'getCompactSummaryUserMessage')
-        .mockImplementation(actualPrompts.getCompactSummaryUserMessage);
-      onTestFinished(() => summarySpy.mockRestore());
+      await useRealCompactSummaryMessage();
       const transcriptPath = path.join('/legacy-bucket', 'session-main.jsonl');
       const config = {
         ...testRequestConfig(),
@@ -311,6 +315,7 @@ describe('CompressionPipeline', () => {
       );
 
       expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+
       expect(result.newHistory?.[0]).toMatchObject({
         compactUsage: { input_tokens: 50, credits: 1.75 },
         modelRequestIds: ['failed-attempt', 'successful-attempt'],
@@ -433,6 +438,7 @@ describe('CompressionPipeline', () => {
       promptId: 'prompt-trigger-snapshot',
       force: true,
       config,
+      rootSessionId: 'root-at-trigger',
       parentRequestSetId: 'request-set-at-trigger',
       telemetryCtx: {
         compactSeq: 2,
@@ -525,19 +531,24 @@ describe('CompressionPipeline', () => {
       getActiveSessionTranscriptPath: () => '/tmp/session-empty-summary.jsonl',
       getWorkspaceContext: () => ({ getDirectories: () => [] }),
     } as unknown as CompressOptions['config'];
-
-    vi.mocked(runForkedAgent).mockImplementationOnce(async (params) => {
-      params.onCompleted?.({
-        model: params.model ?? params.config.getModel(),
-        modelRequestIds: ['empty-summary-request'],
-        modelRequests: [],
-        modelRequestResults: [],
-        totalUsage: { ...cloneUsage(), credits: 0.5 },
-        durationMs: 10,
-        success: true,
-      });
-      return { messages: [], totalUsage: cloneUsage(), textContent: '' };
-    });
+    vi.mocked(runForkedAgent)
+      .mockImplementationOnce(async (params) => {
+        params.onCompleted?.({
+          model: params.model ?? params.config.getModel(),
+          modelRequestIds: ['empty-summary-request'],
+          modelRequests: [],
+          modelRequestResults: [],
+          totalUsage: { ...cloneUsage(), credits: 0.5 },
+          durationMs: 10,
+          success: true,
+        });
+        return { messages: [], totalUsage: cloneUsage(), textContent: '' };
+      })
+      .mockImplementationOnce(async () => ({
+        messages: [],
+        totalUsage: cloneUsage(),
+        textContent: '',
+      }));
     const usageSpy = vi.spyOn(coreEvents, 'emit');
 
     const pipeline = new CompressionPipeline(
@@ -1175,6 +1186,71 @@ describe('CompressionPipeline', () => {
       const expectedCount = compactOutput ? 1 : 0;
       expect(wire.match(/shared-rule/g) ?? []).toHaveLength(expectedCount);
       expect(wire.match(/compact-stdout/g) ?? []).toHaveLength(expectedCount);
+    },
+  );
+
+  it.each([
+    ['auto', 'user', 'auto', false],
+    ['reactive', 'user', 'auto', false],
+    ['reactive', 'meta', 'auto', true],
+    ['auto', 'tool', 'auto', true],
+    ['manual', 'none', 'manual', true],
+  ] as const)(
+    'routes %s hooks and decides whether to resume for %s input',
+    async (trigger, pending, hookTrigger, resume) => {
+      forceLowAutoCompactThreshold();
+      await useRealCompactSummaryMessage();
+      const hooks = {
+        firePreCompactEvent: vi.fn(),
+        firePostCompactEvent: vi.fn(),
+        fireSessionStartEvent: vi.fn(),
+      };
+      const config = {
+        ...testRequestConfig(),
+        ...testCompressionConfig(),
+        getSessionId: () => 'session-main',
+        getActiveSessionTranscriptPath: () => '/tmp/session-main.jsonl',
+        getWorkspaceContext: () => ({ getDirectories: () => [] }),
+        getHookSystem: () => hooks,
+      } as unknown as CompressOptions['config'];
+      const pipeline = new CompressionPipeline(
+        { modelProviderManager: testModelProviderManager(), target: 'main' },
+        {
+          getState: () => createEmptyCompressionPipelineState(),
+          saveState: vi.fn(),
+        } as unknown as CompressionStateStore,
+      );
+      const pendingTurnForThreshold = {
+        none: undefined,
+        tool: [
+          makeUser([
+            { type: 'tool_result', tool_use_id: 'call', content: 'done' },
+          ]),
+        ],
+        user: [makeUser('Change direction')],
+        meta: [makeUser('Change direction', { isMeta: true })],
+      }[pending];
+      const result = await pipeline.compress(
+        [
+          makeUser('Past task '.repeat(500)),
+          makeAssistant([{ type: 'text', text: 'Done' }]),
+        ],
+        {
+          modelResolution: testProviderModelResolution('test-model'),
+          promptId: 'compact-continuation',
+          force: trigger !== 'auto',
+          trigger,
+          config,
+          pendingTurnForThreshold,
+        },
+      );
+
+      expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+      expect(hooks.firePreCompactEvent.mock.calls[0]?.[0]).toBe(hookTrigger);
+      expect(hooks.firePostCompactEvent.mock.calls[0]?.[0]).toBe(hookTrigger);
+      const summary = JSON.stringify(result.newHistory);
+      expect(summary.includes('Pick up the last task')).toBe(resume);
+      expect(summary).not.toContain('Change direction');
     },
   );
 

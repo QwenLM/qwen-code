@@ -422,7 +422,7 @@ export const ThinkMessage: React.FC<ThinkMessageProps> = ({
       ? t('(click or {{keyHint}} to expand)', { keyHint: toggleKeyHint })
       : t('({{keyHint}} to expand)', { keyHint: toggleKeyHint });
     return (
-      <Text dimColor italic>
+      <Text color={theme.text.secondary} italic>
         {THINKING_ICON}
         {label} {hint}
       </Text>
@@ -439,7 +439,7 @@ export const ThinkMessage: React.FC<ThinkMessageProps> = ({
 
   return (
     <Box flexDirection="column">
-      <Text dimColor italic>
+      <Text color={theme.text.secondary} italic>
         {isPending ? THINKING_ICON_PENDING : THINKING_ICON}
         {label}
         {collapseHint}

@@ -110,6 +110,7 @@ describe('shouldEagerPreloadInteractiveUI', () => {
     ['--raw-output', { rawOutput: true }],
     ['--accept-raw-output-risk', { acceptRawOutputRisk: true }],
     ['--include-partial-messages', { includePartialMessages: true }],
+    ['--forward-subagent-text', { forwardSubagentText: true }],
     ['--replay-user-messages', { replayUserMessages: true }],
     ['--headless-fast-hooks', { headlessFastHooks: true }],
   ] as const)('blocks early preload for %s', (_name, overrides) => {

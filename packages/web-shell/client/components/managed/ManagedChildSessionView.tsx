@@ -112,6 +112,7 @@ export function ManagedChildSessionView({
               sessionKey={`managed-child:${sessionId}`}
               loadingTranscript={detail.loading}
               isResponding={detail.summary?.phase === 'agent_running'}
+              isChildSession
               hasOlderHistory={Boolean(detail.olderCursor)}
               loadingOlderHistory={detail.loadingOlder}
               onLoadOlderHistory={detail.loadOlder}

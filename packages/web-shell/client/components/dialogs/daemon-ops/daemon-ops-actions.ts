@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { DaemonStatusReportSession } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonStatusReport,
+  DaemonStatusReportSession,
+} from '@qwen-code/sdk/daemon';
 import type { ChannelRecoveryTarget } from './daemon-ops-model';
 
 export interface DaemonOpsWorkspaceChannelClient {
@@ -26,7 +29,16 @@ export interface DaemonOpsClient {
     clientId?: string,
     options?: { cancelReason?: 'user' | 'interrupted' },
   ) => Promise<void>;
-  closeSession?: (sessionId: string, clientId?: string) => Promise<void>;
+  closeSession?: (
+    sessionId: string,
+    clientId?: string,
+    options?: { requireIdle?: boolean },
+  ) => Promise<void>;
+  daemonStatus?: (
+    detail: 'full',
+    options?: { includeMetrics?: boolean },
+  ) => Promise<DaemonStatusReport>;
+  capabilities?: () => Promise<{ sessionCloseRequireIdle?: boolean }>;
   workspaceByCwd?: (workspaceCwd: string) => DaemonOpsWorkspaceChannelClient;
 }
 
@@ -74,19 +86,64 @@ export async function releaseDiagnosticsSession(
   client: DaemonOpsClient,
   session: Pick<
     DaemonStatusReportSession,
-    'sessionId' | 'workspaceCwd' | 'hasActivePrompt' | 'pendingPromptCount'
+    | 'sessionId'
+    | 'workspaceCwd'
+    | 'hasActivePrompt'
+    | 'pendingPromptCount'
+    | 'hasRunningBackgroundTasks'
   >,
   options: {
     invalidateWorkspace?: (workspaceCwd: string) => void;
   } = {},
 ): Promise<void> {
-  if (session.hasActivePrompt || session.pendingPromptCount > 0) {
+  if (
+    session.hasActivePrompt ||
+    session.pendingPromptCount > 0 ||
+    session.hasRunningBackgroundTasks
+  ) {
     throw new ReleaseRunningSessionError();
   }
   if (typeof client.closeSession !== 'function') {
     throw new Error('Daemon client does not support releasing sessions');
   }
-  await client.closeSession(session.sessionId);
+  if (
+    typeof client.capabilities !== 'function' ||
+    typeof client.daemonStatus !== 'function'
+  ) {
+    throw new ReleaseRunningSessionError();
+  }
+  try {
+    const capabilities = await client.capabilities();
+    if (capabilities?.sessionCloseRequireIdle !== true) {
+      throw new ReleaseRunningSessionError();
+    }
+  } catch (error) {
+    if (error instanceof ReleaseRunningSessionError) throw error;
+    throw new ReleaseRunningSessionError();
+  }
+  let fresh: DaemonStatusReport;
+  try {
+    fresh = await client.daemonStatus('full', { includeMetrics: false });
+  } catch {
+    throw new ReleaseRunningSessionError();
+  }
+  const matches =
+    fresh.full?.sessions.filter(
+      (candidate) => candidate.sessionId === session.sessionId,
+    ) ?? [];
+  const current = matches.length === 1 ? matches[0] : undefined;
+  if (
+    !current ||
+    (current.workspaceCwd ?? '') !== (session.workspaceCwd ?? '') ||
+    current.hasActivePrompt ||
+    current.pendingPromptCount > 0 ||
+    current.hasRunningBackgroundTasks
+  ) {
+    throw new ReleaseRunningSessionError();
+  }
+  await client.closeSession(session.sessionId, undefined, {
+    requireIdle: true,
+  });
   const owningWorkspace = session.workspaceCwd?.trim();
   if (owningWorkspace) {
     options.invalidateWorkspace?.(owningWorkspace);

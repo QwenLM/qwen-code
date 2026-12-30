@@ -12,7 +12,7 @@
  * entries through `processUserInput()`, then triggers the API call via `onQuery`.
  *
  * Key invariants:
- *   - Only the **first** command in a batch carries `pastedContents`.
+ *   - Each command in a batch carries its own `pastedContents` (if any).
  *   - The 2nd+ commands set `skipAttachments: true` to avoid duplicate injection.
  *   - `origin` from `task-notification` commands is stamped onto resulting `UserMessage`s.
  *   - If `shouldQuery` is `false` for the first command (local command), no API call is made.
@@ -30,7 +30,11 @@ import type {
 import type { ProcessInputFullContext } from './processor.js';
 import { processUserInput } from './processor.js';
 import { noteHumanTurn } from '../messaging/outbound-tracking.js';
-import { isHumanCommand, isGoalHumanInput } from './isHumanCommand.js';
+import {
+  isHumanCommand,
+  isGoalHumanInput,
+  isGenuineUserTurnCommand,
+} from './isHumanCommand.js';
 import { snapshotAttachmentDeltaState } from '../attachments/transcript-state.js';
 import { emitInputPromptReceived } from '../utils/diagnosticInterceptors.js';
 import { extractTextFromBlocks } from '../utils/promptTextUtils.js';
@@ -208,6 +212,9 @@ async function executeCommands(
   let submitNextInput: boolean | undefined;
   const typedSkills: SkillDefinition[] = [];
   const skillActivations: DirectSkillActivation[] = [];
+  const hasHumanTurnInput = executionCommands.some((cmd) =>
+    isGenuineUserTurnCommand(cmd, deriveOrigin(cmd)),
+  );
 
   for (let i = 0; i < executionCommands.length; i++) {
     const cmd = executionCommands[i];
@@ -237,8 +244,7 @@ async function executeCommands(
       preExpansionInput: cmd.preExpansionPrompt,
       suppressWorkflowKeyword: cmd.suppressWorkflowKeyword,
       commandMode: cmd.commandMode,
-      // Only first command carries clipboard images
-      pastedContents: isFirst ? cmd.pastedContents : undefined,
+      pastedContents: cmd.pastedContents,
       // Skip attachment extraction for 2nd+ commands to avoid re-injection
       skipAttachments: !isFirst,
       skipSlashCommands: cmd.skipSlashCommands,
@@ -259,7 +265,11 @@ async function executeCommands(
         : extractTextFromBlocks(cmd.prompt));
     const typedName =
       cmd.commandMode === 'prompt'
-        ? getSkillSlashInputName(rawText)
+        ? getSkillSlashInputName(rawText, (name) => {
+            const manager = context.config.getSkillManager?.();
+            const skill = manager?.getSkill?.(name);
+            return Boolean(skill?.directoryScope && skill.name === name);
+          })
         : undefined;
     const origin = deriveOrigin(cmd);
     if (typedName && context.config.preparePendingSessionTools) {
@@ -319,16 +329,50 @@ async function executeCommands(
         if (origin.kind === 'task-notification' && msg.isMeta === undefined) {
           msg.isMeta = true;
         }
+        const wrapOptions = {
+          midTurn: false,
+          inHumanTurn: hasHumanTurnInput,
+        };
         if (typeof content === 'string') {
-          msg.message.content = wrapTextByOrigin(content, origin, { midTurn: false });
+          msg.message.content = wrapTextByOrigin(content, origin, wrapOptions);
+        } else if (origin.kind === 'task-notification') {
+          const firstTextIndex = content.findIndex(
+            (block) => block.type === 'text',
+          );
+          const firstTextBlock = content[firstTextIndex];
+          if (firstTextBlock?.type === 'text') {
+            const joined = content
+              .filter((block) => block.type === 'text')
+              .map((block) => block.text)
+              .join('\n');
+            const wrapped = wrapTextByOrigin(joined, origin, wrapOptions);
+            msg.message.content = content.flatMap<(typeof content)[number]>(
+              (block, index) => {
+                if (block.type !== 'text') return [block];
+                return index === firstTextIndex
+                  ? [{ ...firstTextBlock, text: wrapped }]
+                  : [];
+              },
+            );
+          }
         } else {
           const firstTextIndex = content.findIndex((block) => block.type === 'text');
           msg.message.content = content.map((block, index) =>
             index === firstTextIndex && block.type === 'text'
-              ? { ...block, text: wrapTextByOrigin(block.text, origin, { midTurn: false }) }
+              ? { ...block, text: wrapTextByOrigin(block.text, origin, wrapOptions) }
               : block,
           );
         }
+      }
+    }
+
+    if (cmd.source_uuid) {
+      const primaryUser = result.messages.find(
+        (msg): msg is Extract<Message, { type: 'user' }> =>
+          msg.type === 'user' && msg.isMeta !== true,
+      );
+      if (primaryUser && !primaryUser.source_uuid) {
+        primaryUser.source_uuid = cmd.source_uuid;
       }
     }
 
@@ -388,6 +432,7 @@ async function executeCommands(
           if (context.signal?.aborted) return;
           for (const activation of skillActivations) {
             activation.commit?.();
+
           }
         }
       : undefined;

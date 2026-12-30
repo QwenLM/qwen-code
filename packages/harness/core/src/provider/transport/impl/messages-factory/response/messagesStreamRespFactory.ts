@@ -9,7 +9,14 @@ import type {
   ContentBlock,
   RawMessageStreamEvent,
 } from '@anthropic-ai/sdk/resources/messages/messages';
-import { ClientError } from '../../../../../client/clientError.js';
+import {
+  ClientError,
+  MALFORMED_RESPONSE_CODE,
+} from '../../../../../client/clientError.js';
+import {
+  REPLACES_MESSAGE,
+  type MessageReplacement,
+} from '../../../../event/messageRestart.js';
 import type {
   ModelStreamEvent,
   ModelStopReason,
@@ -41,15 +48,41 @@ export async function* buildMessagesStreamEvents(
   const indexMap = new Map<number, number>();
   let nextIndex = 0;
   let wireUsage: MessagesUsage | undefined;
+  let messageId: string | undefined;
+  let replaceable = true;
 
   for await (const frame of frames) {
     switch (frame.type) {
       case 'message_start': {
+        const id = frame.message.id ?? '';
+        let replacement: MessageReplacement | undefined;
+        if (messageId !== undefined) {
+          if (
+            !replaceable ||
+            typeof messageId !== 'string' ||
+            typeof id !== 'string' ||
+            !messageId.trim() ||
+            !id.trim() ||
+            id === messageId
+          ) {
+            throw new ClientError(
+              'Unexpected repeated Messages message_start',
+              {
+                code: MALFORMED_RESPONSE_CODE,
+              },
+            );
+          }
+          replacement = { id: messageId, openIndexes: [...indexMap.values()] };
+          indexMap.clear();
+          nextIndex = 0;
+        }
+        messageId = id;
         wireUsage = frame.message.usage ?? undefined;
         yield {
           type: 'message_start',
+          ...(replacement && { [REPLACES_MESSAGE]: replacement }),
           message: {
-            id: frame.message.id ?? '',
+            id,
             role: 'assistant',
             model: frame.message.model ?? '',
             usage: projectUsage(wireUsage),
@@ -58,6 +91,13 @@ export async function* buildMessagesStreamEvents(
         break;
       }
       case 'content_block_start': {
+        if (
+          indexMap.has(frame.index) ||
+          (frame.content_block.type !== 'thinking' &&
+            frame.content_block.type !== 'redacted_thinking')
+        ) {
+          replaceable = false;
+        }
         const index = nextIndex;
         const events = projectBlockStart(frame.content_block, index);
         if (events.length > 0) {
@@ -69,6 +109,13 @@ export async function* buildMessagesStreamEvents(
       }
       case 'content_block_delta': {
         const index = indexMap.get(frame.index);
+        if (
+          index === undefined ||
+          (frame.delta.type !== 'thinking_delta' &&
+            frame.delta.type !== 'signature_delta')
+        ) {
+          replaceable = false;
+        }
         if (index === undefined) break;
         // citations_delta 等中立契约不承载的增量型忽略。
         const delta = frame.delta;
@@ -94,19 +141,26 @@ export async function* buildMessagesStreamEvents(
           yield {
             type: 'content_block_delta',
             index,
-            delta: { type: 'input_json_delta', partial_json: delta.partial_json },
+            delta: {
+              type: 'input_json_delta',
+              partial_json: delta.partial_json,
+            },
           };
         }
         break;
       }
       case 'content_block_stop': {
         const index = indexMap.get(frame.index);
-        if (index === undefined) break;
+        if (index === undefined) {
+          replaceable = false;
+          break;
+        }
         indexMap.delete(frame.index);
         yield { type: 'content_block_stop', index };
         break;
       }
       case 'message_delta': {
+        replaceable = false;
         wireUsage = mergeWireUsage(wireUsage, frame.usage);
         const usage = projectUsage(wireUsage);
         yield {
@@ -119,10 +173,12 @@ export async function* buildMessagesStreamEvents(
         break;
       }
       case 'message_stop': {
+        replaceable = false;
         yield { type: 'message_stop' };
         break;
       }
       default:
+        if ((frame as { type: string }).type !== 'ping') replaceable = false;
         throwIfErrorFrame(frame);
         break;
     }
@@ -208,7 +264,10 @@ function projectBlockStart(
         events.push({
           type: 'content_block_delta',
           index,
-          delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) },
+          delta: {
+            type: 'input_json_delta',
+            partial_json: JSON.stringify(input),
+          },
         });
       }
       return events;
@@ -231,9 +290,7 @@ function throwIfErrorFrame(frame: { type: string }): void {
 }
 
 /** 'stop_sequence' 等不在中立值域的值收敛为 'end_turn'。 */
-function mapStopReason(
-  stopReason: string | null | undefined,
-): ModelStopReason {
+function mapStopReason(stopReason: string | null | undefined): ModelStopReason {
   switch (stopReason) {
     case 'max_tokens':
     case 'model_context_window_exceeded':
@@ -269,7 +326,9 @@ function mergeWireUsage(
   };
 }
 
-function projectUsage(usage: MessagesUsage | undefined): ModelStreamUsage | undefined {
+function projectUsage(
+  usage: MessagesUsage | undefined,
+): ModelStreamUsage | undefined {
   if (!usage) return undefined;
   return {
     // Messages reports cached input separately from the uncached input count.

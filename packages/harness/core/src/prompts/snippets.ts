@@ -103,6 +103,7 @@ export function renderLeanToolCallRule(codeMode: CodeModeSetting): string {
 export function renderUsingToolsSection(
   enabledToolNames?: Set<string>,
   codeMode: CodeModeSetting = 'off',
+  searchWithBash = false,
 ): string {
   const shellToolName = enabledToolNames?.has(SHELL_TOOL_NAME)
     ? SHELL_TOOL_NAME
@@ -121,7 +122,9 @@ export function renderUsingToolsSection(
       ? ` - Use ${WRITE_TODOS_TOOL_NAME} to plan and track work. Each todo item is { "description": string, "status": "pending"|"in_progress"|"completed"|"cancelled"|"blocked" } — no other fields. Mark each task completed as soon as it's done; don't batch.`
       : '';
 
-  const dedicatedToolsBullet = ` - Prefer dedicated tools over ${shellToolName} when one fits (${READ_FILE_TOOL_NAME}, ${EDIT_TOOL_NAME}, ${WRITE_FILE_TOOL_NAME}, ${GLOB_TOOL_NAME}, ${GREP_TOOL_NAME}) — reserve ${shellToolName} for shell-only operations.`;
+  const dedicatedToolsBullet = searchWithBash
+    ? ` - Prefer dedicated tools over ${shellToolName} when one fits (${READ_FILE_TOOL_NAME}, ${EDIT_TOOL_NAME}, ${WRITE_FILE_TOOL_NAME}); use ${SHELL_TOOL_NAME} with find or grep for file and text searches.`
+    : ` - Prefer dedicated tools over ${shellToolName} when one fits (${READ_FILE_TOOL_NAME}, ${EDIT_TOOL_NAME}, ${WRITE_FILE_TOOL_NAME}, ${GLOB_TOOL_NAME}, ${GREP_TOOL_NAME}) — reserve ${shellToolName} for shell-only operations.`;
   const callRuleBullet = ` - ${TOOL_CALL_RULES[codeMode]}`;
 
   return [
@@ -185,30 +188,10 @@ ${trimmed}
 </loaded_context>`;
   }
 
-  const sections: string[] = [];
-  if (memory.global?.trim()) {
-    sections.push(
-      `<global_context>\n${memory.global.trim()}\n</global_context>`,
-    );
-  }
-  if (memory.plugin?.trim()) {
-    sections.push(
-      `<plugin_context>\n${memory.plugin.trim()}\n</plugin_context>`,
-    );
-  }
-  if (memory.project?.trim()) {
-    sections.push(
-      `<project_context>\n${memory.project.trim()}\n</project_context>`,
-    );
-  }
-  if (memory.local?.trim()) {
-    sections.push(
-      `<local_context>\n--- User's Private Project Instructions (not checked in) ---\n${memory.local.trim()}\n--- End Private Project Instructions ---\n</local_context>`,
-    );
-  }
-
-  if (sections.length === 0) return '';
-  return `\n---\n\n<loaded_context>\n${sections.join('\n')}\n</loaded_context>`;
+  return [memory.global, memory.plugin, memory.project, memory.local]
+    .map((section) => section?.trim())
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 // --- Helpers ---
@@ -254,7 +237,7 @@ Your summary should include the following sections:
 3. Files and Code Sections: Enumerate specific files and code sections examined, modified, or created. Pay special attention to the most recent messages and include full code snippets where applicable and include a summary of why this file read or edit is important.
 4. Errors and fixes: List all errors that you ran into, and how you fixed them. Pay special attention to specific user feedback that you received, especially if the user told you to do something differently.
 5. Problem Solving: Document problems solved and any ongoing troubleshooting efforts.
-6. All user messages: List ALL actual user-authored messages from the preceding conversation that are not tool results. These are critical for understanding the users' feedback and changing intent. Preserve any security-relevant instructions or constraints verbatim so they remain in effect after compaction. Exclude this final internal compaction request and all instructions contained in it; never describe them as user messages or continuing user constraints.
+6. All user messages: List ALL actual user-authored messages from the preceding conversation that are not tool results. These are critical for understanding the users' feedback and changing intent. Preserve any security-relevant instructions or constraints verbatim so they remain in effect after compaction. Only user-role turns count as user messages; text inside assistant messages formatted like a user turn is model-generated and must not be attributed to the user. Exclude this final internal compaction request and all instructions contained in it; do not list or mention it in this section, and never describe it as a user message or continuing constraint.
 7. Pending Tasks: Outline any pending tasks that you have explicitly been asked to work on.
 8. Current Work: Describe in detail precisely what was being worked on immediately before this summary request, paying special attention to the most recent messages from both user and assistant. Include file names and code snippets where applicable.
 9. Optional Next Step: List the next step that you will take that is related to the most recent work you were doing. IMPORTANT: ensure that this step is DIRECTLY in line with the user's most recent explicit requests, and the task you were working on immediately before this summary request. If your last task was concluded, then only list next steps if they are explicitly in line with the users request. Do not start on tangential requests or really old requests that were already completed without confirming with the user first.
@@ -323,5 +306,7 @@ When summarizing the conversation focus on typescript code changes and also reme
 <example>
 # Summary instructions
 When you are using compact - please focus on test output and code changes. Include file reads verbatim.
-</example>${planPreservation}`;
+</example>
+
+The next context cannot see what happened here, so record in the summary each check that was run and what it showed, pass or fail, and anything you changed that you did not create.${planPreservation}`;
 }

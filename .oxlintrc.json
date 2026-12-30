@@ -134,7 +134,10 @@
       }
     },
     {
-      "files": ["packages/cli/src/**/*.{ts,tsx}"],
+      "files": [
+        "packages/cli/src/**/*.{ts,tsx}",
+        "packages/serve/src/**/*.{ts,tsx}"
+      ],
       "rules": {
         "import/default": "error",
         "import/export": "error",
@@ -263,7 +266,7 @@
         "packages/sdk-java/managed-kubernetes-archive/scripts/**/*.mjs",
         "packages/*/src/export-html/*.mjs",
         "docs/**/*.mjs",
-        "packages/cli/src/serve/cdp-tunnel/acceptance/**/*.mjs",
+        "packages/serve/src/cdp-tunnel/acceptance/**/*.mjs",
         "packages/desktop/.agents/skills/**/scripts/**/*.mjs"
       ],
       "rules": {

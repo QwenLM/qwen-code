@@ -18,6 +18,7 @@ const titles: Record<WebShellLanguage, string> = {
   'zh-TW': '預覽並編輯建議',
   ru: 'Просмотр и редактирование подсказки',
   ar: 'معاينة الاقتراح وتعديله',
+  ja: '提案のプレビューと編集',
 };
 
 export function FollowupEditor({

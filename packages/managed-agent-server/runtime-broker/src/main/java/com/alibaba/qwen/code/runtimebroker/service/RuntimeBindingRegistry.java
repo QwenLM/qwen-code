@@ -8,7 +8,9 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
@@ -24,6 +26,8 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapFailure;
@@ -35,6 +39,7 @@ final class RuntimeBindingRegistry {
     private final ConcurrentMap<String, LiveBinding> liveBindings = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, CompletableFuture<BindingContext>> bindingOperations = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, CompletableFuture<SessionContext>> sessions = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Long> observationClaims = new ConcurrentHashMap<>();
     private final RuntimeBindingRepository bindingRepository;
     private final RuntimeProvisioner provisioner;
     private final RuntimeSessionRepository sessionRepository;
@@ -42,6 +47,59 @@ final class RuntimeBindingRegistry {
     private final String brokerOwnerId;
     private final Duration operationLeaseDuration;
     private final Clock clock;
+    private volatile DeploymentEvidence evidence;
+    private Consumer<String> workerFailure = ignored -> {};
+
+    synchronized DeploymentEvidence requireDeploymentEvidence(DeploymentEvidence.Scope deployment) {
+        if (evidence != null) {
+            throw new IllegalStateException("Runtime deployment already bound");
+        }
+        evidence = new DeploymentEvidence(deployment, clock);
+        return evidence;
+    }
+
+    DeploymentEvidence deploymentEvidence() {
+        return evidence;
+    }
+
+    void checkDeployment() {
+        DeploymentEvidence selected = evidence;
+        if (selected != null) {
+            selected.requireCurrent();
+        }
+    }
+
+    <T> T handoffDeployment(Supplier<T> send) {
+        return handoffDeployment(true, send);
+    }
+
+    <T> T handoffDeployment(boolean enforce, Supplier<T> send) {
+        DeploymentEvidence selected = evidence;
+        return !enforce || selected == null ? send.get() : selected.handoff(send);
+    }
+
+    void handleFailedConfirm(BindingContext context, boolean invalidate, Throwable cause) {
+        if (!invalidate) {
+            try {
+                invalidate = !provisioner.canRetryFailedConfirm(context.lease());
+            } catch (RuntimeException checkFailure) {
+                cause.addSuppressed(checkFailure);
+                invalidate = true;
+            }
+        }
+        if (invalidate) {
+            try {
+                invalidateBinding(context.record());
+            } catch (RuntimeException invalidationFailure) {
+                cause.addSuppressed(invalidationFailure);
+            }
+        }
+    }
+
+    BindingContext admitted(BindingContext context) {
+        checkDeployment();
+        return context;
+    }
 
     RuntimeBindingRegistry(RuntimeBindingRepository bindingRepository,
             RuntimeProvisioner provisioner, RuntimeSessionRepository sessionRepository,
@@ -54,6 +112,14 @@ final class RuntimeBindingRegistry {
         this.brokerOwnerId = brokerOwnerId;
         this.operationLeaseDuration = operationLeaseDuration;
         this.clock = clock;
+    }
+
+    void setWorkerFailure(Consumer<String> workerFailure) {
+        this.workerFailure = workerFailure;
+    }
+
+    void workerFailed(String bindingId) {
+        workerFailure.accept(bindingId);
     }
 
     RuntimeBindingRecord findLatestBindingByHarnessSession(
@@ -142,6 +208,7 @@ final class RuntimeBindingRegistry {
                     || binding.getState() != RuntimeBindingRecord.State.READY || binding.isDrainRequested()) {
                 throw conflict("runtime_binding_changed", "The selected Runtime binding no longer admits this Session");
             }
+            checkDeployment();
             return binding;
         });
     }
@@ -178,6 +245,14 @@ final class RuntimeBindingRegistry {
 
     void removeSession(String runtimeSessionId, CompletableFuture<SessionContext> context) {
         sessions.remove(runtimeSessionId, context);
+    }
+
+    void removeSession(String runtimeSessionId, RuntimeBindingRecord binding) {
+        CompletableFuture<SessionContext> current = sessions.get(runtimeSessionId);
+        if (current != null && current.isDone() && !current.isCompletedExceptionally()
+                && current.join().binding().sameIdentity(binding)) {
+            sessions.remove(runtimeSessionId, current);
+        }
     }
 
     void removeSession(String runtimeSessionId) {
@@ -231,6 +306,21 @@ final class RuntimeBindingRegistry {
                             + "reconciliation in this Broker process");
         }
         return live;
+    }
+
+    BindingContext requireLiveBindingForUse(RuntimeBindingRecord record) {
+        checkDeployment();
+        return requireLiveBinding(record);
+    }
+
+    void requireExtensionAccess(boolean recovery, RuntimeProvisionRequest request,
+            RuntimeScope scope, String harnessId) {
+        if (recovery) {
+            bindingRepository.requireHarnessRecovery(request, scope, harnessId, null);
+        } else {
+            checkDeployment();
+            bindingRepository.requireHarnessAdmission(request, scope, harnessId, null);
+        }
     }
 
     CompletionStage<SessionContext> requireSession(
@@ -287,6 +377,26 @@ final class RuntimeBindingRegistry {
         }
     }
 
+    <T> CompletionStage<T> dispatchControl(RuntimeBindingRecord binding,
+            Supplier<CompletionStage<T>> dispatch) {
+        Runnable release = bindingRepository.beginControlDispatch(binding);
+        CompletionStage<T> stage;
+        try {
+            stage = dispatch.get();
+            if (stage == null) {
+                throw new IllegalStateException("operation returned no CompletionStage");
+            }
+        } catch (RuntimeException | Error failure) {
+            release.run();
+            return CompletableFuture.failedFuture(failure);
+        }
+        // A failed exchange (including timeout or cancellation) cannot prove the Worker stopped.
+        return stage.thenApply(result -> {
+            release.run();
+            return result;
+        });
+    }
+
     void requireUsableLease(SessionContext context) {
         if (!provisioner.isUsable(context.lease())) {
             invalidateBinding(context.binding());
@@ -295,8 +405,30 @@ final class RuntimeBindingRegistry {
         }
     }
 
+    /** Marks a claim whose operation only observes the Worker, so close() may free it at any point. */
+    void trackObservationClaim(RuntimeBindingRecord claimed) {
+        observationClaims.put(claimed.getBindingId(), claimed.getOperationGeneration());
+    }
+
+    /** The operation may change the Worker from here on, so close() must leave its claim to lapse. */
+    void untrackObservationClaim(String bindingId) {
+        observationClaims.remove(bindingId);
+    }
+
+    void releaseObservationClaims() {
+        for (var claim : observationClaims.entrySet()) {
+            try {
+                bindingRepository.releaseOperation(claim.getKey(), brokerOwnerId, claim.getValue());
+            } catch (RuntimeException ignored) {
+                // An unreachable database must not hold up shutdown once per claim; the rest lapse.
+                return;
+            }
+        }
+    }
+
     void releaseOperationQuietly(String bindingId,
             long operationGeneration) {
+        observationClaims.remove(bindingId, operationGeneration);
         try {
             bindingRepository.releaseOperation(bindingId, brokerOwnerId,
                     operationGeneration);
@@ -352,10 +484,6 @@ final class RuntimeBindingRegistry {
         // belong to whoever holds this, so a concurrent caller joins it
         // instead of sweeping against it and reading its own attempts busy.
         private CompletableFuture<Boolean> releaseAttempt;
-        // The latest acquire's mount claim: only that acquirer may hand the
-        // mount back (#13800). Volatile for lock-free pre-checks; writers still
-        // hold guard so mutations serialize with releaseMountAfterSweep.
-        private volatile String mountClaim;
 
         SessionContext(RuntimeSession session, RuntimeBindingRecord binding,
                 RuntimeLease lease) {
@@ -406,19 +534,6 @@ final class RuntimeBindingRegistry {
             }
         }
 
-        String mountClaim() {
-            return mountClaim;
-        }
-
-        void mountClaim(String next) {
-            lock();
-            try {
-                mountClaim = next;
-            } finally {
-                unlock();
-            }
-        }
-
         boolean hasActiveControl() {
             return activeControls > 0;
         }
@@ -431,6 +546,17 @@ final class RuntimeBindingRegistry {
             lock();
             try {
                 release = next;
+            } finally {
+                unlock();
+            }
+        }
+
+        void clearRelease(CompletableFuture<Boolean> expected) {
+            lock();
+            try {
+                if (release == expected) {
+                    release = null;
+                }
             } finally {
                 unlock();
             }
@@ -457,6 +583,11 @@ final class RuntimeBindingRegistry {
                     requireReadySessionRecord(value);
                     return value;
                 });
+    }
+
+    RuntimeSessionRecord requireAcquireSessionRecord(SessionContext context) {
+        checkDeployment();
+        return requireReadySessionRecord(context);
     }
 
     RuntimeSessionRecord requireReadySessionRecord(

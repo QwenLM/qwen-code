@@ -365,11 +365,19 @@ export async function snapshotGhPrCreateHeads(
   return snapshots;
 }
 
+export interface CreatedSessionPr {
+  number: number;
+  url: string;
+  state: 'open' | 'merged' | 'closed';
+  headRefName?: string;
+}
+
 export interface BindGhPrCreateOutcomesParams {
   output: string;
   cwd: string;
   sessionId: string;
-  sessionService: SessionService;
+  sessionService?: SessionService;
+  onPrCreated?: (pr: CreatedSessionPr) => Promise<void> | void;
   preRunPrSnapshot: BranchPullRequestSnapshot | undefined;
   preRunBranch: string | undefined;
   preRunRepoKeys: AttributionRepoKeys | undefined;
@@ -380,13 +388,27 @@ export interface BindGhPrCreateOutcomesParams {
 
 async function persistCreatedSessionPr(
   sessionId: string,
-  sessionService: SessionService,
+  sessionService: SessionService | undefined,
+  onPrCreated: ((pr: CreatedSessionPr) => Promise<void> | void) | undefined,
   created: {
     number: number;
     url: string;
     state: 'open' | 'merged' | 'closed';
+    headRefName?: string;
   },
 ): Promise<void> {
+  const createdPr: CreatedSessionPr = {
+    number: created.number,
+    url: created.url,
+    state: created.state,
+    ...(created.headRefName ? { headRefName: created.headRefName } : {}),
+  };
+  if (onPrCreated) {
+    await onPrCreated(createdPr);
+  }
+  if (!sessionService) {
+    return;
+  }
   // Re-resolve the session's archive location immediately before the locked
   // mutation: an archive transition landing during the gh round-trip must
   // not strand the binding on a resurrected active sidecar.
@@ -402,13 +424,13 @@ async function persistCreatedSessionPr(
     sessionId,
     archiveState,
   );
-  const createdPr = {
-    number: created.number,
-    url: created.url,
-    state: created.state,
-  };
   const applied = await upsertSessionPrs(prPath, [
-    { ...createdPr, source: 'create' },
+    {
+      number: createdPr.number,
+      url: createdPr.url,
+      state: createdPr.state,
+      source: 'create',
+    },
   ]);
   if (!applied.added.includes(created.number)) {
     debugLogger.debug('gh pr create not bound: already bound', {
@@ -416,7 +438,12 @@ async function persistCreatedSessionPr(
     });
     return;
   }
-  sessionService.emitSessionPrBound(sessionId, createdPr);
+  const emittedPr = {
+    number: createdPr.number,
+    url: createdPr.url,
+    state: createdPr.state,
+  };
+  sessionService.emitSessionPrBound(sessionId, emittedPr);
 }
 
 async function bindBranchGhPrCreate(
@@ -427,6 +454,7 @@ async function bindBranchGhPrCreate(
     cwd,
     sessionId,
     sessionService,
+    onPrCreated,
     preRunPrSnapshot,
     preRunBranch,
     preRunRepoKeys,
@@ -483,7 +511,12 @@ async function bindBranchGhPrCreate(
     );
     return;
   }
-  await persistCreatedSessionPr(sessionId, sessionService, created);
+  await persistCreatedSessionPr(
+    sessionId,
+    sessionService,
+    onPrCreated,
+    created,
+  );
 }
 
 async function bindHeadGhPrCreate(
@@ -494,6 +527,7 @@ async function bindHeadGhPrCreate(
     cwd,
     sessionId,
     sessionService,
+    onPrCreated,
     preRunRepoKeys,
     ghCreateEnv,
     invocations,
@@ -586,7 +620,12 @@ async function bindHeadGhPrCreate(
         );
         continue;
       }
-      await persistCreatedSessionPr(sessionId, sessionService, created);
+      await persistCreatedSessionPr(
+        sessionId,
+        sessionService,
+        onPrCreated,
+        created,
+      );
     }
   }
 }

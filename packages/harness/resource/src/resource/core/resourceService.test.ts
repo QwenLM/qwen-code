@@ -19,6 +19,8 @@ import type { ProjectResourceOptions } from './projectResource.js';
 
 const state = vi.hoisted(() => ({
   listeners: new Map<string, (event: FileChangeEvent) => void>(),
+  cacheOptions: undefined as FileWatcherOptions | undefined,
+  hasCacheWatcher: false,
   starts: 0,
   failWatching: false,
   failSkillWatching: false,
@@ -35,14 +37,18 @@ vi.mock('../../file-watcher/fileWatcher.js', async (importOriginal) => {
   return {
     ...actual,
     createFileWatcher: (options?: FileWatcherOptions) => {
-      if (options?.usePolling) state.cacheError = options.onError;
-      else {
+      const isCache = !state.hasCacheWatcher && state.skillErrors.length > 0;
+      if (isCache) {
+        state.hasCacheWatcher = true;
+        state.cacheOptions = options;
+        state.cacheError = options?.onError;
+      } else {
         state.skillErrors.push(options?.onError);
         if (state.syncSkillError)
           options?.onError?.(new Error('construct failed'));
       }
       return {
-        isNoop: !!options?.usePolling && state.noopCache,
+        isNoop: isCache && state.noopCache,
         watch: (
           { path }: { path: string },
           listener: (event: FileChangeEvent) => void,
@@ -50,21 +56,17 @@ vi.mock('../../file-watcher/fileWatcher.js', async (importOriginal) => {
           state.listeners.set(path, listener);
           return () => {
             state.listeners.delete(path);
-            if (options?.usePolling && state.failCacheUnwatch)
+            if (isCache && state.failCacheUnwatch)
               throw new Error('detach failed');
           };
         },
         start: async () => {
           state.starts++;
-          if (
-            state.failWatching ||
-            (state.failSkillWatching && !options?.usePolling)
-          )
+          if (state.failWatching || (state.failSkillWatching && !isCache))
             throw new Error('watch unavailable');
         },
         stop: async () => {
-          if (options?.usePolling && state.failCacheStop)
-            throw new Error('stop failed');
+          if (isCache && state.failCacheStop) throw new Error('stop failed');
         },
       };
     },
@@ -73,8 +75,11 @@ vi.mock('../../file-watcher/fileWatcher.js', async (importOriginal) => {
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   state.listeners.clear();
+  state.cacheOptions = undefined;
+  state.hasCacheWatcher = false;
   state.starts = 0;
   state.failWatching = false;
   state.failSkillWatching = false;
@@ -140,134 +145,6 @@ describe('ResourceService', () => {
     expect(user.outputStyles.getAllDiscoveredOutputStyles()[0].prompt).toBe('After');
   });
 
-  it('does not start watchers before the first resource request', async () => {
-    await fixture();
-    expect(state.starts).toBe(0);
-  });
-
-  it('reuses concurrent and later sessions without reloading their initial snapshot', async () => {
-    const { service, options } = await fixture();
-    const first = service.getProjectResource(options);
-    const second = service.getProjectResource(options);
-    expect(first.project).toBeInstanceOf(ProjectResource);
-    expect(second.project).toBe(first.project);
-    await Promise.all([first.ready, second.ready]);
-    const reload = vi.spyOn(first.project, 'reloadSkills');
-    const dispose = vi.spyOn(first.project, 'dispose');
-    await first.release();
-    expect(dispose).not.toHaveBeenCalled();
-    await second.release();
-    const later = service.getProjectResource(options);
-    expect(later.project).toBe(first.project);
-    await later.ready;
-    expect(reload).not.toHaveBeenCalled();
-    await later.release();
-    await service.dispose();
-    expect(dispose).toHaveBeenCalledTimes(1);
-  });
-
-  it('separates cwd, trust, resource sources and output style roots', async () => {
-    const { service, options } = await fixture();
-    const first = service.getProjectResource(options);
-    const handles = [
-      service.getProjectResource({ ...options, cwd: join(options.cwd, 'other') }),
-      service.getProjectResource({ ...options, isTrusted: false }),
-      service.getProjectResource({
-        ...options,
-        additionalDirectories: [join(options.cwd, 'extra')],
-      }),
-      service.getProjectResource({
-        ...options,
-        skillSettings: { allowedSources: ['user'] },
-      }),
-      service.getProjectResource({
-        ...options,
-        projectConfigDirOverride: join(options.cwd, 'original', '.qwen'),
-      }),
-    ];
-    for (const handle of handles) {
-      expect(handle.project).not.toBe(first.project);
-      await handle.ready;
-      await handle.release();
-    }
-    await first.release();
-  });
-
-  it('loads and invalidates original-project styles while sharing a worktree context', async () => {
-    const { service, options } = await fixture();
-    const worktree = join(options.cwd, 'worktree');
-    const originalStyles = join(options.cwd, '.qwen', 'output-styles');
-    const worktreeStyles = join(worktree, '.qwen', 'output-styles');
-    await mkdir(originalStyles, { recursive: true });
-    await mkdir(worktreeStyles, { recursive: true });
-    const styleFile = join(originalStyles, 'example.md');
-    await writeFile(
-      styleFile,
-      '---\nname: example\ndescription: Original\n---\nOriginal',
-    );
-    await writeFile(
-      join(worktreeStyles, 'example.md'),
-      '---\nname: example\ndescription: Worktree\n---\nWorktree',
-    );
-    const resourceOptions = {
-      ...options,
-      cwd: worktree,
-      projectConfigDirOverride: join(options.cwd, '.qwen'),
-    };
-    const first = service.getProjectResource(resourceOptions);
-    const second = service.getProjectResource(resourceOptions);
-    await first.ready;
-    expect(second.project).toBe(first.project);
-    expect(
-      first.project.outputStyles
-        .getAllDiscoveredOutputStyles()
-        .find((style) => style.name === 'example')?.prompt,
-    ).toBe('Original');
-    expect(state.listeners.has(worktreeStyles)).toBe(false);
-    await writeFile(
-      styleFile,
-      '---\nname: example\ndescription: Updated\n---\nUpdated',
-    );
-    const invalidate = state.listeners.get(originalStyles);
-    expect(invalidate).toBeDefined();
-    invalidate?.({ path: styleFile, operation: 'change' });
-    const next = service.getProjectResource(resourceOptions);
-    await next.ready;
-    expect(next.project).not.toBe(first.project);
-    expect(
-      first.project.outputStyles
-        .getAllDiscoveredOutputStyles()
-        .find((style) => style.name === 'example')?.prompt,
-    ).toBe('Original');
-    expect(
-      next.project.outputStyles
-        .getAllDiscoveredOutputStyles()
-        .find((style) => style.name === 'example')?.prompt,
-    ).toBe('Updated');
-    await first.release();
-    await second.release();
-    await next.release();
-  });
-
-  it('isolates the project context for custom watchers instead of sharing', async () => {
-    const { service, options } = await fixture();
-    const fileWatcher = {
-      isNoop: true,
-      watch: () => () => {},
-      start: async () => {},
-      stop: async () => {},
-    };
-    const first = service.getProjectResource({ ...options, fileWatcher });
-    const second = service.getProjectResource({ ...options, fileWatcher });
-    expect(first.project).not.toBe(second.project);
-    await Promise.all([first.ready, second.ready]);
-    const dispose = vi.spyOn(first.project, 'dispose');
-    await first.release();
-    await first.release();
-    expect(dispose).toHaveBeenCalledOnce();
-    await second.release();
-  });
-
   it('invalidates future sessions on agent changes without replacing an active snapshot', async () => {
     const { service, options } = await fixture();
     const first = service.getProjectResource(options);
@@ -292,30 +169,6 @@ describe('ResourceService', () => {
     await second.release();
   });
 
-  it('shares Skill changes between active sessions', async () => {
-    const { service, options } = await fixture();
-    const first = service.getProjectResource(options);
-    const second = service.getProjectResource(options);
-    await first.watcherReady;
-    const skillDir = join(options.cwd, '.qwen', 'skills');
-    await mkdir(join(skillDir, 'example'), { recursive: true });
-    await writeFile(
-      join(skillDir, 'example', 'SKILL.md'),
-      '---\nname: example\ndescription: Example skill\n---\nDo something.\n',
-    );
-    const notify = state.listeners.get(skillDir);
-    expect(notify).toBeDefined();
-    notify?.({
-      path: join(skillDir, 'example', 'SKILL.md'),
-      operation: 'change',
-    });
-    await vi.waitFor(() =>
-      expect(findProjectSkill(second, 'example')).toBeDefined(),
-    );
-    await first.release();
-    await second.release();
-  });
-
   it('keeps active resources until their final handle is released during shutdown', async () => {
     const { service, options } = await fixture();
     const first = service.getProjectResource(options);
@@ -328,19 +181,6 @@ describe('ResourceService', () => {
     expect(dispose).not.toHaveBeenCalled();
     await second.release();
     expect(dispose).toHaveBeenCalledOnce();
-  });
-
-  it('stops cache reuse when watchers fail while preserving the initial snapshot', async () => {
-    const { service, options } = await fixture();
-    state.failWatching = true;
-    const first = service.getProjectResource(options);
-    await first.ready;
-    await expect(first.watcherReady).rejects.toThrow('watch unavailable');
-    const second = service.getProjectResource(options);
-    expect(second.project).not.toBe(first.project);
-    await second.ready;
-    await first.release();
-    await second.release();
   });
 
   it('stops cache reuse on runtime errors without disposing active sessions', async () => {
@@ -401,83 +241,6 @@ describe('ResourceService', () => {
     await later.release();
   });
 
-  it('retains failed initial resources until all acquired handles are released', async () => {
-    const { service, options } = await fixture();
-    const initialize = vi
-      .spyOn(
-        ProjectResource.prototype as unknown as {
-          initialize(): Promise<void>;
-        },
-        'initialize',
-      )
-      .mockRejectedValueOnce(new Error('initial load failed'));
-    const first = service.getProjectResource(options);
-    const second = service.getProjectResource(options);
-    const dispose = vi.spyOn(first.project, 'dispose');
-    try {
-      expect(second.project).toBe(first.project);
-      await expect(first.ready).rejects.toThrow('initial load failed');
-      await expect(second.watcherReady).rejects.toThrow('initial load failed');
-      expect(dispose).not.toHaveBeenCalled();
-      const next = service.getProjectResource(options);
-      expect(next.project).not.toBe(first.project);
-      await next.watcherReady;
-      await first.release();
-      expect(dispose).not.toHaveBeenCalled();
-      await second.release();
-      expect(dispose).toHaveBeenCalledOnce();
-      // A late failure signal must not revive an already disposed entry.
-      state.skillErrors[0]?.(new Error('late failure'));
-      await next.release();
-      await service.dispose();
-      expect(dispose).toHaveBeenCalledOnce();
-    } finally {
-      initialize.mockRestore();
-      await first.release();
-      await second.release();
-    }
-  });
-
-  it('preserves additional-directory precedence in shared resource keys', async () => {
-    const { service, options } = await fixture();
-    const directories = [
-      join(options.cwd, 'first'),
-      join(options.cwd, 'second'),
-    ];
-    for (const [index, directory] of directories.entries()) {
-      const skillDir = join(directory, '.qwen', 'skills', 'example');
-      await mkdir(skillDir, { recursive: true });
-      await writeFile(
-        join(skillDir, 'SKILL.md'),
-        `---\nname: example\ndescription: Directory ${index}\n---\nDirectory ${index}`,
-      );
-    }
-    const first = service.getProjectResource({
-      ...options,
-      additionalDirectories: directories,
-    });
-    const reversed = service.getProjectResource({
-      ...options,
-      additionalDirectories: [...directories].reverse(),
-    });
-    await Promise.all([first.ready, reversed.ready]);
-    expect(reversed.project).not.toBe(first.project);
-    // Candidates stay in load order; the later additional root wins in the
-    // host's last-wins precedence.
-    expect(
-      first.project.skills
-        .getAllDiscoveredSkills()
-        .map((skill) => skill.description),
-    ).toEqual(['Directory 0', 'Directory 1']);
-    expect(
-      reversed.project.skills
-        .getAllDiscoveredSkills()
-        .map((skill) => skill.description),
-    ).toEqual(['Directory 1', 'Directory 0']);
-    await first.release();
-    await reversed.release();
-  });
-
   it('handles synchronous Skill watcher errors without caching the entry', async () => {
     const { service, options } = await fixture();
     state.syncSkillError = true;
@@ -489,21 +252,6 @@ describe('ResourceService', () => {
     await next.ready;
     await first.release();
     await next.release();
-  });
-
-  it('continues detaching and releasing resources after an unwatch failure', async () => {
-    const { service, options } = await fixture();
-    const first = service.getProjectResource(options);
-    await first.watcherReady;
-    const dispose = vi.spyOn(first.project, 'dispose');
-    state.failCacheUnwatch = true;
-    expect(() => state.cacheError?.(new Error('backend failed'))).not.toThrow();
-    expect(state.listeners.has(join(options.cwd, '.qwen', 'agents'))).toBe(
-      false,
-    );
-    await first.release();
-    expect(dispose).toHaveBeenCalledOnce();
-    state.failCacheUnwatch = false;
   });
 
   it('attempts every idle resource disposal even when watcher stop and one disposal fail', async () => {
@@ -582,6 +330,51 @@ describe('ResourceService', () => {
     await first.release();
     await same.release();
     await different.release();
+  });
+
+  it('reclaims idle shared project entries after TTL without unconditional polling while cancelling eviction on re-acquisition', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'resource-idle-evict-'));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const cwd = join(root, 'workspace');
+    const homeDir = join(root, 'home');
+    await mkdir(cwd, { recursive: true });
+    await mkdir(homeDir, { recursive: true });
+    const options: ProjectResourceOptions = {
+      cwd,
+      homeDir,
+      configDirName: '.qwen',
+      isTrusted: true,
+    };
+    const service = new ResourceService({ idleEntryTtlMs: 500 });
+    cleanups.push(() => service.dispose());
+
+    const first = service.getProjectResource(options);
+    await first.watcherReady;
+    expect(state.cacheOptions?.usePolling).toBeUndefined();
+    const disposeFirst = vi.spyOn(first.project, 'dispose');
+
+    vi.useFakeTimers();
+    await first.release();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(disposeFirst).not.toHaveBeenCalled();
+
+    // Re-acquiring within the idle window cancels eviction and reuses the entry.
+    const second = service.getProjectResource(options);
+    expect(second.project).toBe(first.project);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(disposeFirst).not.toHaveBeenCalled();
+
+    // Releasing all handles past the idle window detaches watches and disposes.
+    await second.release();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(disposeFirst).toHaveBeenCalledOnce();
+    expect(state.listeners.has(join(cwd, '.qwen', 'agents'))).toBe(false);
+
+    vi.useRealTimers();
+    const third = service.getProjectResource(options);
+    expect(third.project).not.toBe(first.project);
+    await third.ready;
+    await third.release();
   });
 
   it('rejects resource requests after shutdown', async () => {

@@ -7,13 +7,18 @@
 import type { Content, GenerateContentConfig } from '@google/genai';
 import { isDeepStrictEqual } from 'node:util';
 import type { Config } from '../config/config.js';
-import { ApprovalMode } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import {
   isMainRouteSelector,
   type GenerateTextResult,
 } from '../core/baseLlmClient.js';
 import { isQwenFamilyWireModel } from '../core/modalityDefaults.js';
-import { AuthType } from '../core/contentGenerator.js';
+import { resolveReasoningForModel } from '../core/reasoning-overrides.js';
+import {
+  isDeepSeekAnthropicRoute,
+  resolveEffectiveBaseUrl,
+} from '../core/anthropicContentGenerator/deepseek-route.js';
+import { AuthType } from '../utils/auth-type.js';
 import type { LlmChat } from '../core/llm-chat.js';
 import {
   type ChatCompressionInfo,
@@ -84,16 +89,26 @@ import { findRetainedCompactionTail } from './retained-compaction-tail.js';
 
 const debugLogger = createDebugLogger('COMPRESSION');
 
-/**
- * Hard cap on compression generation. The cold path asks providers to omit
- * returned thoughts. The cache-sharing path preserves Anthropic's
- * cache-sensitive thinking setting and makes the same returned-thought request
- * for Google GenAI. On Google this does not disable thinking or prevent its
- * tokens from sharing the output budget. Mirrors claude-code's
- * MAX_OUTPUT_TOKENS_FOR_SUMMARY (autoCompact.ts:30), which is based on p99.99
- * of real compaction outputs.
- */
-export const COMPACT_MAX_OUTPUT_TOKENS = 20_000;
+import {
+  AUTOCOMPACT_BUFFER,
+  COMPACT_MAX_OUTPUT_TOKENS,
+  DEFAULT_PCT,
+  HARD_BUFFER,
+  SUMMARY_RESERVE,
+  WARN_BUFFER,
+  computeThresholds,
+  type CompactionThresholds,
+} from './chat-compression-thresholds.js';
+export {
+  AUTOCOMPACT_BUFFER,
+  COMPACT_MAX_OUTPUT_TOKENS,
+  DEFAULT_PCT,
+  HARD_BUFFER,
+  SUMMARY_RESERVE,
+  WARN_BUFFER,
+  computeThresholds,
+  type CompactionThresholds,
+};
 
 /**
  * Safety margin subtracted from the remaining window when computing the
@@ -186,39 +201,6 @@ const COMPRESSION_REQUEST_DIRECTIVE =
   'First, reason in your <analysis> block. Then, produce the <state_snapshot> XML.';
 
 /**
- * Default proportional auto-compaction threshold — the preferred trigger and an
- * upper bound on how high it can sit. See computeThresholds for how it combines
- * with the absolute ceiling (it governs large windows; the ceiling governs
- * smaller ones).
- */
-export const DEFAULT_PCT = 0.85;
-
-/**
- * Token budget reserved from the window for compression output. Matches
- * COMPACT_MAX_OUTPUT_TOKENS, the hard provider output ceiling for both
- * compression request shapes.
- */
-export const SUMMARY_RESERVE = COMPACT_MAX_OUTPUT_TOKENS; // 20_000
-
-/**
- * Distance between auto threshold and effectiveWindow. Matches claude-code's
- * AUTOCOMPACT_BUFFER_TOKENS (autoCompact.ts:62) — empirically chosen to leave
- * headroom for the compaction sideQuery round-trip plus a few user-message
- * turns before the window saturates.
- */
-export const AUTOCOMPACT_BUFFER = 13_000;
-
-/**
- * Distance between warn threshold and auto threshold. Matches claude-code's
- * WARNING_THRESHOLD_BUFFER_TOKENS (autoCompact.ts:63) — sized so the warn
- * tier fires a couple of turns before auto-compaction in practice.
- */
-export const WARN_BUFFER = 20_000;
-
-/** Distance between hard threshold and effectiveWindow (matches claude-code's MANUAL_COMPACT_BUFFER). */
-export const HARD_BUFFER = 3_000;
-
-/**
  * Auto-compaction consecutive-failure circuit breaker. After this many
  * consecutive failures the cheap-gate NOOPs until a successful force
  * compress resets the counter. Co-located here with other compaction-
@@ -261,77 +243,6 @@ function estimateSummaryOutputTokens(
  * is set higher than the user-text cap.
  */
 export const MAX_HOOK_INSTRUCTIONS_CHARS = 4000;
-
-export interface CompactionThresholds {
-  /** Token count at which UI warn tier triggers. */
-  readonly warn: number;
-  /** Token count at which auto-compaction triggers. */
-  readonly auto: number;
-  /** Token count at which auto-compaction is force-triggered (bypasses the consecutive-failure breaker). */
-  readonly hard: number;
-  /** Window minus SUMMARY_RESERVE; the budget available for input + summary. */
-  readonly effectiveWindow: number;
-}
-
-/**
- * Compute the three-tier threshold ladder for a given context window.
- *
- * The absolute term (effectiveWindow - AUTOCOMPACT_BUFFER) is a *ceiling* —
- * "compact by here, or the summarization side-query has no room to run" — so
- * it is combined with the proportional preference via `min`, not `max`:
- *   windowAuto = absoluteCeiling > 0 ? min(pct * window, absoluteCeiling) : pct * window
- *   auto = min(windowAuto, tokenLimit)
- *   warn = max(0, auto - WARN_BUFFER)
- *   hard = min(window, max(effectiveWindow - HARD_BUFFER, windowAuto + HARD_BUFFER))
- *
- * So large windows compact at ~pct (never crowding the ceiling), smaller
- * windows compact at the ceiling (leaving room for the summary), and a window
- * too small for even the ceiling (≤ SUMMARY_RESERVE + AUTOCOMPACT_BUFFER) falls
- * back to the proportional value as a floor. This mirrors claude-code
- * (autoCompact.ts), which combines its percentage override with the absolute
- * ceiling via Math.min. `pct` defaults to DEFAULT_PCT.
- *
- * Pure function — no I/O, no shared state — safe to call repeatedly.
- */
-export function computeThresholds(
-  window: number,
-  pct?: number,
-  tokenLimit = Infinity,
-): CompactionThresholds {
-  const effectivePct = Math.min(
-    1,
-    Math.max(0, pct !== undefined && Number.isFinite(pct) ? pct : DEFAULT_PCT),
-  );
-  // Clamp to 0 for tiny windows (window < SUMMARY_RESERVE) so the surfaced
-  // value in `/context` stays meaningful.
-  const effectiveWindow = Math.max(0, window - SUMMARY_RESERVE);
-
-  // The absolute term is a ceiling: compact before the prompt leaves too little
-  // room for the summarization side-query (which needs up to SUMMARY_RESERVE of
-  // output). Combine it with the proportional preference via `min`. When the
-  // window is so small the ceiling is non-positive, fall back to the
-  // proportional value as a floor so the trigger stays usable.
-  const proportional = effectivePct * window;
-  const absoluteCeiling = effectiveWindow - AUTOCOMPACT_BUFFER;
-  const windowAuto =
-    absoluteCeiling > 0
-      ? Math.min(proportional, absoluteCeiling)
-      : proportional;
-  const auto = Math.min(windowAuto, tokenLimit);
-
-  // Warn fires WARN_BUFFER below auto (claude-code positions its warning tier
-  // the same way, relative to the auto threshold).
-  const warn = Math.max(0, auto - WARN_BUFFER);
-
-  // hard is the last-ditch force-compaction point: the window edge (hardEdge),
-  // but never below windowAuto + HARD_BUFFER so it stays a distinct tier above auto on
-  // degenerate small windows (where auto is the proportional floor and can
-  // exceed hardEdge). Clamp to the window so hard never exceeds the actual limit.
-  const hardEdge = effectiveWindow - HARD_BUFFER;
-  const hard = Math.min(window, Math.max(hardEdge, windowAuto + HARD_BUFFER));
-
-  return { warn, auto, hard, effectiveWindow };
-}
 
 /**
  * Whether a prompt of `promptTokens` sits below the compaction warning tier
@@ -833,6 +744,9 @@ export class ChatCompressionService {
                 // which already includes the chat's previous output tokens.
                 0,
                 slimmingConfig.imageTokenEstimate,
+                false,
+                contentGeneratorConfig.authType,
+                contentGeneratorConfig.baseUrl,
               )
             : originalTokenCount;
       if (effectiveTokens < auto) {
@@ -844,7 +758,7 @@ export class ChatCompressionService {
         // only (countToolResponseImages), not user-pasted top-level images.
         const screenshotOverflow =
           tuning.enableScreenshotTrigger &&
-          countToolResponseImages(chat.getHistoryShallow(true)) >=
+          countToolResponseImages(chat.peekHistory()) >=
             tuning.screenshotTriggerThreshold;
         if (!screenshotOverflow) {
           debugLogger.debug(
@@ -1033,6 +947,9 @@ export class ChatCompressionService {
       estimateContentTokens(
         [...candidateTail, ...visiblePendingHistory],
         slimmingConfig.imageTokenEstimate,
+        undefined,
+        contentGeneratorConfig.authType,
+        contentGeneratorConfig.baseUrl,
       ) <= Math.min(COMPACT_MAX_OUTPUT_TOKENS, contextLimit / 5);
     const retainedTail = preserveTail ? candidateTail : [];
     if (preserveTail) markApiHistoryPrompt(retainedTail[0], retainedPromptId);
@@ -1050,6 +967,9 @@ export class ChatCompressionService {
     const pendingToolResultTokenCount = estimateContentTokens(
       visiblePendingHistory,
       slimmingConfig.imageTokenEstimate,
+      undefined,
+      contentGeneratorConfig.authType,
+      contentGeneratorConfig.baseUrl,
     );
 
     // Lazy: the cold fallback input is slimmed on demand. The original
@@ -1057,24 +977,23 @@ export class ChatCompressionService {
     // identity, and the post-compact image restoration block reads it
     // afterwards.
     let coldToolCallsFolded = Boolean(opts.repetitiveToolCalls);
+    let stripThoughtSignatures = false;
+    let coldAuthType: AuthType | undefined = contentGeneratorConfig.authType;
+    let coldBaseUrl: string | undefined = contentGeneratorConfig.baseUrl;
+    const slimColdInput = (capText: boolean) =>
+      slimCompactionInput(sideQueryHistory, undefined, {
+        ...(capText
+          ? { maxTextChars: PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP }
+          : {}),
+        stripUnsignedThoughts: true,
+        stripThoughtSignatures,
+        ...(coldAuthType !== undefined ? { targetAuthType: coldAuthType } : {}),
+        ...(coldBaseUrl !== undefined ? { targetBaseUrl: coldBaseUrl } : {}),
+        foldCompletedToolCalls: coldToolCallsFolded,
+      });
     let coldInput: ReturnType<typeof slimCompactionInput> | undefined;
-    const getColdInput = () => {
-      coldInput ??= slimCompactionInput(
-        sideQueryHistory,
-        undefined,
-        opts.requestPayloadTooLarge
-          ? {
-              maxTextChars: PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP,
-              stripUnsignedThoughts: true,
-              foldCompletedToolCalls: coldToolCallsFolded,
-            }
-          : {
-              stripUnsignedThoughts: true,
-              foldCompletedToolCalls: coldToolCallsFolded,
-            },
-      );
-      return coldInput;
-    };
+    const getColdInput = () =>
+      (coldInput ??= slimColdInput(Boolean(opts.requestPayloadTooLarge)));
 
     // Hoist the system prompt so the guard can include it in the estimate.
     const systemInstruction = buildCompressionSystemPrompt(
@@ -1100,6 +1019,9 @@ export class ChatCompressionService {
         estimateContentTokens(
           getColdInput().slimmedHistory,
           slimmingConfig.imageTokenEstimate,
+          undefined,
+          coldAuthType,
+          coldBaseUrl,
         ) + Math.ceil(systemInstruction.length / CHARS_PER_TOKEN));
     // Window of a distinct compaction model this guard keeps for the
     // side-query (issue #7960). Left unset when the side-query runs on the
@@ -1123,17 +1045,33 @@ export class ChatCompressionService {
       // not the effective `baseUrl` the registry fills with a default.
       const [compactionSelector, compactionEndpoint] =
         effectiveCompactionModel.split('\0');
-      const resolved = resolveModelId(compactionSelector);
+      const resolved = resolveModelId(
+        compactionSelector,
+        buildModelIdContext(config),
+      );
       if (resolved) {
         const models = resolved.authType
           ? config.getAllConfiguredModels([resolved.authType])
           : config.getAllConfiguredModels();
         const sameId = models.filter((m) => m.id === resolved.modelId);
+        // With no pin, ModelRegistry.getModel prefers the plain id entry.
         const entry =
-          (compactionEndpoint
-            ? sameId.find((m) => m.registryBaseUrl === compactionEndpoint)
-            : undefined) ?? sameId[0];
+          sameId.find((m) => m.registryBaseUrl === compactionEndpoint) ??
+          sameId[0];
         const window = entry?.contextWindowSize;
+        const candidateAuthType =
+          resolved.authType ?? contentGeneratorConfig.authType;
+        const candidateBaseUrl =
+          entry?.baseUrl ?? entry?.registryBaseUrl ?? coldBaseUrl;
+        if (
+          candidateAuthType !== coldAuthType ||
+          candidateBaseUrl !== coldBaseUrl
+        ) {
+          coldAuthType = candidateAuthType;
+          coldBaseUrl = candidateBaseUrl;
+          coldInput = undefined;
+          cachedColdInputEstimate = undefined;
+        }
         // Include the system prompt and the output reserve: providers check
         // prompt + max_tokens <= window, so all three terms count.
         const slimmedTokenEstimate =
@@ -1168,14 +1106,32 @@ export class ChatCompressionService {
     const compactionAuthType = sideQueryOnMainRoute
       ? contentGeneratorConfig.authType
       : (compactionModelIdentity?.authType ?? contentGeneratorConfig.authType);
+    const resolvedCompactionModelConfig =
+      !sideQueryOnMainRoute && compactionAuthType
+        ? config.getResolvedModelConfig?.(
+            compactionAuthType,
+            compactionModelIdentity?.modelId ?? compactionModelSelector,
+            compactionModelEndpoint,
+          )
+        : undefined;
+    const compactionBaseUrl = sideQueryOnMainRoute
+      ? contentGeneratorConfig.baseUrl
+      : (resolvedCompactionModelConfig?.baseUrl ??
+        contentGeneratorConfig.baseUrl);
+    if (
+      compactionAuthType !== coldAuthType ||
+      compactionBaseUrl !== coldBaseUrl
+    ) {
+      coldAuthType = compactionAuthType;
+      coldBaseUrl = compactionBaseUrl;
+      coldInput = undefined;
+      cachedColdInputEstimate = undefined;
+    }
     let compactionRetryErrorCodes = contentGeneratorConfig.retryErrorCodes;
-    if (!sideQueryOnMainRoute && compactionAuthType) {
+    if (resolvedCompactionModelConfig) {
       compactionRetryErrorCodes =
-        config.getResolvedModelConfig?.(
-          compactionAuthType,
-          compactionModelIdentity?.modelId ?? compactionModelSelector,
-          compactionModelEndpoint,
-        )?.generationConfig?.retryErrorCodes ?? compactionRetryErrorCodes;
+        resolvedCompactionModelConfig.generationConfig?.retryErrorCodes ??
+        compactionRetryErrorCodes;
     }
     // The server-reported ceiling is scoped to the route that reported it
     // (#13876): it is evidence about the endpoint and model the rejected
@@ -1228,8 +1184,13 @@ export class ChatCompressionService {
       Math.ceil(systemInstruction.length / CHARS_PER_TOKEN) +
       Math.ceil(COMPRESSION_REQUEST_DIRECTIVE.length / CHARS_PER_TOKEN);
     const estimateColdRequest = (history: Content[]) =>
-      estimateContentTokens(history, slimmingConfig.imageTokenEstimate) +
-      fixedColdTokens;
+      estimateContentTokens(
+        history,
+        slimmingConfig.imageTokenEstimate,
+        undefined,
+        compactionAuthType,
+        compactionBaseUrl,
+      ) + fixedColdTokens;
     // Clamp the output budget to the receiving model's remaining window so
     // `prompt + max_tokens <= window` holds even on small-window
     // deployments (issue #7960). A retry carries the budget it was sized with.
@@ -1249,11 +1210,7 @@ export class ChatCompressionService {
     const reduceColdInput = (): Content[] =>
       opts.requestPayloadTooLarge && !coldToolCallsFolded
         ? getColdInput().slimmedHistory
-        : slimCompactionInput(sideQueryHistory, undefined, {
-            maxTextChars: PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP,
-            stripUnsignedThoughts: true,
-            foldCompletedToolCalls: coldToolCallsFolded,
-          }).slimmedHistory;
+        : slimColdInput(true).slimmedHistory;
     // A context-length rejection means the estimate ran low for this request.
     // The one retry is sized from the local estimate alone. The rejection's
     // prose is read only for a window it states, which can only make the
@@ -1596,12 +1553,33 @@ export class ChatCompressionService {
 
     if (!summaryResult) {
       abortSignal.throwIfAborted();
+      // DeepSeek Messages drops thinking with includeThoughts:false. A prior
+      // window check may have cached input for a different summary route.
+      const reasoningConfig = {
+        ...contentGeneratorConfig,
+        authType: contentGeneratorConfig.authType ?? AuthType.USE_ANTHROPIC,
+        baseUrl: resolveEffectiveBaseUrl(contentGeneratorConfig),
+      };
+      if (
+        sideQueryOnMainRoute &&
+        compactionAuthType === AuthType.USE_ANTHROPIC &&
+        isDeepSeekAnthropicRoute(
+          reasoningConfig,
+          resolveReasoningForModel(config, reasoningConfig)?.profile,
+        )
+      ) {
+        stripThoughtSignatures = true;
+        coldInput = undefined;
+        cachedColdInputEstimate = undefined;
+      }
       const slim = getColdInput();
       if (
         slim.stats.imagesStripped > 0 ||
         slim.stats.documentsStripped > 0 ||
         slim.stats.textPartsTruncated > 0 ||
         slim.stats.thoughtsStripped > 0 ||
+        slim.stats.thoughtSignaturesStripped > 0 ||
+        slim.stats.unsentThoughtSignaturesDropped > 0 ||
         slim.stats.foldedToolCalls > 0
       ) {
         config
@@ -1609,13 +1587,19 @@ export class ChatCompressionService {
           .debug(
             `[chat-compression] slimmed ${slim.stats.imagesStripped} image(s), ` +
               `${slim.stats.documentsStripped} document(s), stripped ` +
-              `${slim.stats.thoughtsStripped} unsigned thought part(s), ` +
-              `folded ${slim.stats.foldedToolCalls} completed tool call(s), and ` +
-              `truncated ${slim.stats.textPartsTruncated} text part(s) in ` +
-              `side-query payload`,
+              `${slim.stats.thoughtsStripped} thought part(s) and ` +
+              `${slim.stats.thoughtSignaturesStripped} thought signature(s), ` +
+              `dropped ${slim.stats.unsentThoughtSignaturesDropped} unsent thought ` +
+              `signature(s), folded ${slim.stats.foldedToolCalls} completed tool ` +
+              `call(s), and truncated ${slim.stats.textPartsTruncated} text part(s) ` +
+              `in side-query payload`,
           );
       }
-      if (slim.stats.thoughtsStripped > 0 || slim.stats.foldedToolCalls > 0) {
+      if (
+        slim.stats.thoughtsStripped > 0 ||
+        slim.stats.thoughtSignaturesStripped > 0 ||
+        slim.stats.foldedToolCalls > 0
+      ) {
         coldInputReduced = true;
       }
       let coldTextReduced = Boolean(opts.requestPayloadTooLarge);
@@ -1672,13 +1656,7 @@ export class ChatCompressionService {
             getRepetitiveToolCallsErrorInfo(error).isRepetitiveToolCalls
           ) {
             coldToolCallsFolded = true;
-            const folded = slimCompactionInput(sideQueryHistory, undefined, {
-              ...(coldTextReduced
-                ? { maxTextChars: PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP }
-                : {}),
-              stripUnsignedThoughts: true,
-              foldCompletedToolCalls: true,
-            });
+            const folded = slimColdInput(coldTextReduced);
             if (folded.stats.foldedToolCalls > 0) {
               config
                 .getDebugLogger()
@@ -2196,9 +2174,15 @@ export class ChatCompressionService {
         // restoration/temporal context, not the retained tail, a second time.
         newTokenCount += restorationTokenCount;
       } else {
+        // Both visible estimates use the active route's wire rules so the
+        // provider-reported system/tool remainder stays anchored on the same
+        // basis as originalHistoryTokenCount.
         const estimatedOriginalVisibleTokenCount = estimateContentTokens(
           curatedHistory,
           slimmingConfig.imageTokenEstimate,
+          undefined,
+          contentGeneratorConfig.authType,
+          contentGeneratorConfig.baseUrl,
         );
         // The recovery turn and the provider's system/tool remainder both
         // occupy the retry window, even when one is much larger than the other.
@@ -2207,6 +2191,9 @@ export class ChatCompressionService {
         const estimatedNewVisibleTokenCount = estimateContentTokens(
           retry?.history ?? extraHistory,
           slimmingConfig.imageTokenEstimate,
+          undefined,
+          contentGeneratorConfig.authType,
+          contentGeneratorConfig.baseUrl,
         );
         if (
           estimatedOriginalVisibleTokenCount > 0 &&
