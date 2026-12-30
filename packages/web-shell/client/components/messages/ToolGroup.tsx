@@ -1186,15 +1186,12 @@ function LiveToolElapsed({ start }: { start: number }) {
   );
 }
 
-function SingleToolSummary({
-  tool,
-  workspaceCwd,
-  live = false,
-}: {
+function SingleToolSummary(props: {
   tool: ACPToolCall;
   workspaceCwd?: string;
   live?: boolean;
 }) {
+  const { tool, workspaceCwd } = props;
   const { t, language } = useI18n();
   const isAskUserQuestion = isAskUserQuestionToolName(tool.toolName);
   const mcpSummary = formatMcpToolSummary(tool, t);
@@ -1206,27 +1203,27 @@ function SingleToolSummary({
   const isLiveAgent =
     isActive && !isBackgroundAgent && isSubAgentToolCall(tool);
   const now = useSharedNow(isLiveAgent);
-  let runningPrefix = '';
-  // The transcript build cannot fold a prop across the component boundary.
-  if (import.meta.env.MODE !== 'transcript' && live) {
-    if (tool.status === 'pending') {
-      runningPrefix = t('toolGroup.live.waiting');
-      const action = pendingMcpAction(tool);
-      if (action)
-        return (
-          <>
-            <span>{runningPrefix} </span>
-            <span className={liveStyles.actions} dir="auto">
-              {action}
-            </span>
-          </>
-        );
-    } else if (!mcpSummary) runningPrefix = t('toolGroup.live.running');
-  } else if (!isAskUserQuestion && !mcpSummary && isActive) {
-    runningPrefix = isBackgroundAgent
-      ? t('subagent.background')
-      : t('toolGroup.runningPrefix').trim();
-  }
+  const live = import.meta.env.MODE !== 'transcript' && props.live;
+  const waiting = live && tool.status === 'pending';
+  const runningPrefix = waiting
+    ? t('toolGroup.live.waiting')
+    : !isAskUserQuestion && !mcpSummary && isActive
+      ? isBackgroundAgent
+        ? t('subagent.background')
+        : live
+          ? t('toolGroup.live.running')
+          : t('toolGroup.runningPrefix').trim()
+      : '';
+  const action = waiting && pendingMcpAction(tool);
+  if (action)
+    return (
+      <>
+        <span>{runningPrefix} </span>
+        <span className={liveStyles.actions} dir="auto">
+          {action}
+        </span>
+      </>
+    );
 
   if (isTodoWriteToolName(tool.toolName) || isAskUserQuestion) {
     return (
@@ -2894,8 +2891,11 @@ export const ToolGroup = memo(function ToolGroup({
           <span
             className={[
               styles.chatSummaryText,
-              liveTool || waiting ? liveStyles.summary : '',
-              commands && !streamingThought ? styles.liveCommands : '',
+              liveTool || waiting
+                ? liveStyles.summary
+                : commands && !streamingThought
+                  ? styles.liveCommands
+                  : '',
               animateSummary && !(commands && !streamingThought)
                 ? styles.chatSummaryTextActive
                 : '',
@@ -2934,7 +2934,10 @@ export const ToolGroup = memo(function ToolGroup({
               <SingleToolSummary
                 tool={summaryTool}
                 workspaceCwd={workspaceCwd}
-                live={!!liveTool || waiting}
+                live={
+                  import.meta.env.MODE !== 'transcript' &&
+                  (!!liveTool || waiting)
+                }
               />
             ) : (
               formatToolGroupSummary(
