@@ -166,5 +166,7 @@ export class AutoApprovalReview {
   cancel = () => {
     this.end('cancelled');
     if (this.stages.length) this.emit('classifier', 'cancelled');
+    this.closed = true;
+    this.signal?.removeEventListener('abort', this.cancel);
   };
 }

@@ -8,15 +8,16 @@ import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   applyAutoModeDecision,
   evaluateAutoMode,
-  isStalePlanRead,
   prepareAutoModeEvaluation,
   type AutoModeDecision,
   type AutoModeOutcome,
 } from '@qwen-code/qwen-code-core/permissions/autoMode.js';
-import type { PermissionFlowResult } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
+import {
+  isStalePlanRead,
+  type PermissionFlowResult,
+} from '@qwen-code/qwen-code-core/core/permissionFlow.js';
 import type { AutoApprovalReview } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
-import type { HookExecutionOwner } from '@qwen-code/qwen-code-core/hooks/hook-execution-context.js';
-import type { ToolErrorType } from '@qwen-code/qwen-code-core/core/turn.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/tools/tool-error.js';
 
 type CancellationResponse<T> = T | undefined;
 
@@ -28,12 +29,12 @@ export async function classifySessionAutoMode<TResponse>(input: {
   forceReview?: boolean;
   abortSignal: AbortSignal;
   toolName: string;
-  callId: string;
-  hookOwner: HookExecutionOwner | undefined;
   isPlanShellCall: boolean;
   createReview: () => AutoApprovalReview;
   wrapAutoReview: <T>(fn: () => Promise<T>) => Promise<T>;
-  cancelBeforeExecution: () => CancellationResponse<TResponse>;
+  cancelBeforeExecution: () =>
+    | CancellationResponse<TResponse>
+    | Promise<CancellationResponse<TResponse>>;
   validatePlanShellContext: () => Promise<CancellationResponse<TResponse>>;
   earlyErrorResponse: (
     error: Error,
@@ -47,6 +48,7 @@ export async function classifySessionAutoMode<TResponse>(input: {
   firePermissionDenied: (
     decision: AutoModeDecision,
     outcome: AutoModeOutcome,
+    denialState: ReturnType<Config['getAutoModeDenialState']>,
   ) => Promise<AutoModeOutcome>;
 }): Promise<
   | { response: TResponse }
@@ -72,7 +74,7 @@ export async function classifySessionAutoMode<TResponse>(input: {
         skipClassifierReason: fallback.fallback ? fallback.reason : undefined,
       }),
     );
-    const cancellation = input.cancelBeforeExecution();
+    const cancellation = await input.cancelBeforeExecution();
     if (cancellation) return { response: cancellation };
 
     if (isStalePlanRead(input.config, input.flow)) {
@@ -82,7 +84,7 @@ export async function classifySessionAutoMode<TResponse>(input: {
           input.toolName,
           {
             status: 'error',
-            errorType: 'EXECUTION_DENIED' as ToolErrorType,
+            errorType: ToolErrorType.EXECUTION_DENIED,
             executionStatus: 'not_started',
           },
         ),
@@ -102,8 +104,9 @@ export async function classifySessionAutoMode<TResponse>(input: {
         denialState,
         actionFingerprint,
       ),
+      denialState,
     );
-    const hookCancellation = input.cancelBeforeExecution();
+    const hookCancellation = await input.cancelBeforeExecution();
     if (hookCancellation) return { response: hookCancellation };
     review.finish(decision, outcome);
     return { outcome, denialState };

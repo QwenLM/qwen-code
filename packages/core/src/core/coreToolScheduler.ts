@@ -6567,9 +6567,8 @@ export class CoreToolScheduler {
     );
   }
 
-  private readonly autoReviews = createAutoApprovalReviews(
-    () => this.notifyToolCallsUpdate(),
-    () => this.activeSessionId ?? this.config.getSessionId?.(),
+  private readonly autoReviews = createAutoApprovalReviews(() =>
+    this.notifyToolCallsUpdate(),
   );
 
   private evaluateCallInAutoMode(

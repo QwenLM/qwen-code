@@ -1520,6 +1520,7 @@ function parseAutoApproval(value: unknown) {
       'classifier',
       'fallback',
       'fast-path:non-shell',
+      'fast-path:shell',
       'blocked:destructive-command',
     ] as const
   ).find((v) => v === source);

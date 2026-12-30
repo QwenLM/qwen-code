@@ -147,7 +147,7 @@ import type {
   Part,
 } from '@google/genai';
 import {
-  applyAutoModeDecision,
+  type applyAutoModeDecision,
   createToolLifecycle,
   type Config,
   type ContentGeneratorConfig,
@@ -589,7 +589,6 @@ import {
   recordDaemonSessionApprovalModeFromConfig,
 } from '../session-approval-mode-persistence.js';
 import { AutoApprovalReview } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
-import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import {
   applyReasoningSelection,
   clearReasoningRequestOverrides,
@@ -15518,14 +15517,6 @@ export class Session implements SessionContext {
           const newAutoReview = () =>
             new AutoApprovalReview((autoApproval) => {
               if (policyToolName === ToolNames.TODO_WRITE) return;
-              const sessionId = this.config.getSessionId?.();
-              if (sessionId) {
-                uiTelemetryService?.recordAutoApproval?.(
-                  sessionId,
-                  callId,
-                  autoApproval,
-                );
-              }
               void this.sendUpdate({
                 sessionUpdate: 'tool_call_update',
                 toolCallId: callId,
@@ -15665,8 +15656,6 @@ export class Session implements SessionContext {
               forceReview,
               abortSignal,
               toolName,
-              callId,
-              hookOwner,
               isPlanShellCall,
               createReview: newAutoReview,
               wrapAutoReview: (fn) => tt.wrapAutoReview(fn),
@@ -15674,16 +15663,8 @@ export class Session implements SessionContext {
                 cancelBeforeExecutionIfAborted(toolName),
               validatePlanShellContext,
               earlyErrorResponse,
-              firePermissionDenied: (decision, outcome) => {
-                if (outcome.kind === 'blocked') {
-                  debugLogger.warn(
-                    `Auto mode blocked (${outcome.reason}): tool=${policyToolName}, ` +
-                      formatDenialStateLog(
-                        this.config.getAutoModeDenialState(),
-                      ),
-                  );
-                }
-                return fireSessionPermissionDeniedForAutoMode(
+              firePermissionDenied: async (decision, outcome, denialState) => {
+                const result = await fireSessionPermissionDeniedForAutoMode(
                   this.config,
                   decision,
                   outcome,
@@ -15693,6 +15674,13 @@ export class Session implements SessionContext {
                   abortSignal,
                   hookOwner,
                 );
+                if (outcome.kind === 'blocked') {
+                  debugLogger.warn(
+                    `Auto mode blocked (${outcome.reason}): tool=${policyToolName}, ` +
+                      formatDenialStateLog(denialState),
+                  );
+                }
+                return result;
               },
             });
 
