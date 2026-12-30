@@ -600,6 +600,7 @@ export function GitHubPrsContentInner({
   const watchIndex = autofixCtx?.watchIndex;
 
   const [list, setList] = useState<DaemonGitHubPullRequestList | null>(null);
+  const [loadedQueryKey, setLoadedQueryKey] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<PrsLoadError | null>(null);
@@ -725,8 +726,16 @@ export function GitHubPrsContentInner({
     serverAuthor !== undefined ||
     committedSearch !== undefined ||
     limit !== PR_LIST_DEFAULT_LIMIT;
+  const currentListQueryKey = [
+    workspaceCwd,
+    stateFilter,
+    serverAuthor ?? '',
+    committedSearch ?? '',
+    limit,
+  ].join('\u0000');
   const listedPrsComplete =
     loading ||
+    loadedQueryKey !== currentListQueryKey ||
     list?.workspaceCwd !== workspaceCwd ||
     list.available !== true ||
     list.truncated === true
@@ -874,6 +883,13 @@ export function GitHubPrsContentInner({
         setRefreshError(null);
       }
 
+      const requestedQueryKey = [
+        workspaceCwd,
+        stateFilter,
+        serverAuthor ?? '',
+        committedSearch ?? '',
+        limit,
+      ].join('\u0000');
       const query: PrListQuery = {
         ...(negotiated
           ? {
@@ -963,6 +979,7 @@ export function GitHubPrsContentInner({
           }
           listRef.current = result;
           setList(result);
+          setLoadedQueryKey(requestedQueryKey);
           setSelectedPr((prev) => {
             if (!prev) return prev;
             const updated = result.pullRequests.find((candidate) =>

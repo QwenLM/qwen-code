@@ -270,6 +270,7 @@ function resolveLayer(
   )
     return null;
   const upstream = listed.find((p) => p.number === up.number);
+  if (listedComplete === true && !upstream) return null;
   if (
     upstream &&
     (upstream.state === 'merged' ||

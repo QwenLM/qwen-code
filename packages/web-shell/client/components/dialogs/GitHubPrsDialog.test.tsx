@@ -1430,7 +1430,7 @@ describe('GitHubPrsContent', () => {
         ],
       },
     ]);
-    workspaceGitHubPullRequests.mockResolvedValue(listPayload([upper]));
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([lower, upper]));
     workspaceGitHubPullRequestFiles.mockResolvedValue({
       v: 1,
       workspaceCwd: '/repo',

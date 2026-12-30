@@ -155,7 +155,7 @@ export function useWorkspacePrSessionLinks(
         const prLinksRes = prLinksUsable ? prLinksResult.value : null;
         const sessions = sessionsOk ? sessionResult.value.sessions : [];
         if (sessionsOk) {
-          const titles = new Map<string, string>();
+          const titles = new Map(sessionTitlesRef.current);
           for (const session of sessions) {
             if (session.displayName?.trim()) {
               titles.set(session.sessionId, session.displayName.trim());
@@ -177,8 +177,7 @@ export function useWorkspacePrSessionLinks(
           ? indexPrLinksFromSessions(sessions)
           : new Map<string, LinkedPrSession[]>();
         const mergedLinks = mergePrSessionLinkMaps(fromLinks, fromSessions);
-        const preserveMissing =
-          !prLinksUsable || !sessionsOk || !sessionResult.value?.complete;
+        const preserveMissing = !sessionsOk || !sessionResult.value?.complete;
         const finalLinks = preserveMissing
           ? mergePrSessionLinkMaps(mergedLinks, linksRef.current)
           : mergedLinks;

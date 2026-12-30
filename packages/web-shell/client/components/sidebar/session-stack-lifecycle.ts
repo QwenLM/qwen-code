@@ -279,8 +279,10 @@ function explicitPrDependency(
       pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined,
   );
   if (allDeclaring.length === 0) return undefined;
-  const primary = stackPr(target);
-  const activeDeclaring = allDeclaring.filter(isActivePr);
+  const primary = pickDeliveryPr(target);
+  const activeDeclaring = allDeclaring.filter(
+    (pr) => isActivePr(pr) && pr === primary,
+  );
   const terminalDeclaring = allDeclaring.filter((pr) => !isActivePr(pr));
   const hasActiveDeclaration = activeDeclaring.length > 0;
   const declaring = hasActiveDeclaration ? activeDeclaring : terminalDeclaring;
@@ -289,27 +291,27 @@ function explicitPrDependency(
   for (const declaringPr of declaring) {
     const raw = declaringPr.dependsOnPrs;
     if (raw === undefined) {
-      if (hasActiveDeclaration && declaringPr === primary) return null;
+      if (hasActiveDeclaration) return null;
       continue;
     }
     if (!Array.isArray(raw) || raw.length !== 1) {
-      if (hasActiveDeclaration && declaringPr === primary) return null;
+      if (hasActiveDeclaration) return null;
       continue;
     }
     const ref = raw[0];
     if (!ref || typeof ref !== 'object') {
-      if (hasActiveDeclaration && declaringPr === primary) return null;
+      if (hasActiveDeclaration) return null;
       continue;
     }
     const identity = prBindingIdentity(ref);
     if (!identity) {
-      if (hasActiveDeclaration && declaringPr === primary) return null;
+      if (hasActiveDeclaration) return null;
       continue;
     }
     refs.push(identity.url);
     validDeclaring.push(declaringPr);
   }
-  if (refs.length === 0) return undefined;
+  if (refs.length === 0) return hasActiveDeclaration ? null : undefined;
   const uniqueRefs = new Set(refs);
   if (uniqueRefs.size !== 1) {
     if (candidates.length === 0) return undefined;
