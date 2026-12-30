@@ -2531,6 +2531,8 @@ export function createManager(config, dependencies = {}) {
               failure.reset = cleanupError.reset;
             if (cleanupError.retryAt !== undefined)
               failure.retryAt = cleanupError.retryAt;
+            if (cleanupError.issue !== undefined)
+              failure.issue = cleanupError.issue;
             if (cleanupError.quotaPaused) failure.quotaPaused = true;
             const current = await ownedSlotName(slot).catch(() => undefined);
             if (current !== undefined && current !== state.name) {
@@ -3281,7 +3283,10 @@ export function createManager(config, dependencies = {}) {
                 (cause?.status === 403 && cause?.retry !== undefined),
             );
             const now = Date.now();
-            const rateLimitWait = retryAt > now && error.issue !== 'timeout';
+            const rateLimitWait =
+              retryAt > now &&
+              error.issue !== 'timeout' &&
+              error.cause?.issue !== 'timeout';
             const delay = rateLimitWait
               ? retryAt - now + Math.round(Math.random() * 5000)
               : backoffDelay(consecutiveFailures, rateLimited);
@@ -3382,7 +3387,10 @@ export function createManager(config, dependencies = {}) {
                   (cause?.status === 403 && cause?.retry !== undefined),
               );
               const now = Date.now();
-              const rateLimitWait = retryAt > now && error.issue !== 'timeout';
+              const rateLimitWait =
+                retryAt > now &&
+                error.issue !== 'timeout' &&
+                error.cause?.issue !== 'timeout';
               if (rateLimitWait) {
                 // Waiting out a GitHub quota reset is expected, not a stall.
                 // Deferred-settlement timeouts also carry retryAt and must

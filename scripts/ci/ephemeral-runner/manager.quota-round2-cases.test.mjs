@@ -1485,6 +1485,56 @@ test('overdue settlement timeout does not annotate a sibling cleanup failure as 
   });
 });
 
+test('rejected JIT cleanup failure preserves a settlement timeout issue', async (t) => {
+  const f = await managerFixture(t);
+  const { createHash } = await import('node:crypto');
+  const markerName = 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
+  const markerRunner = 'ecs-qwen-trial-01-bbbbbbbb';
+  const digest = createHash('sha256')
+    .update(markerName)
+    .digest('hex')
+    .slice(0, 16);
+  const marker = join(f.config.stateDir, `slot-1.${digest}.rejected.json`);
+  let retryAt;
+  const manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      ) {
+        const now = Date.now();
+        retryAt = now + 30_000;
+        await writeFile(
+          marker,
+          JSON.stringify({
+            name: markerName,
+            runnerName: markerRunner,
+            runnerId: 2,
+            rejected: true,
+            deferred: {
+              since: now - 700_000,
+              attempts: 4,
+              retryAt,
+              updatedAt: now - 1_000,
+            },
+          }),
+        );
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 422)'), {
+          status: 422,
+        });
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.message, 'Runner settlement overdue');
+    assert.equal(error.issue, 'timeout');
+    assert.equal(error.retryAt, retryAt);
+    return true;
+  });
+});
+
 test('pagination shutdown does not mask ownership loss', async (t) => {
   const f = await managerFixture(t);
   const slot = join(f.config.stateDir, 'slot-1.json');
