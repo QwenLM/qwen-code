@@ -384,11 +384,13 @@ conformance.childToDaemonRequest(
     const sessionId = await daemon.newSession();
     // In this mode the old child asks. Another child may not have it.
     await daemon.setMode(sessionId, 'auto').catch(() => {});
+    // Auto checks session access for reads under the sandbox's .ssh directory.
+    const sshDir = path.join(home, '.ssh');
     const dirs = {
-      alone: path.join(home, 'alone'),
-      folder: path.join(home, 'folder'),
-      other: path.join(home, 'other'),
-      inOther: path.join(home, 'other', 'packages'),
+      alone: path.join(sshDir, 'alone'),
+      folder: path.join(sshDir, 'folder'),
+      other: path.join(sshDir, 'other'),
+      inOther: path.join(sshDir, 'other', 'packages'),
     };
     for (const dir of Object.values(dirs)) {
       await mkdir(dir, { recursive: true });
