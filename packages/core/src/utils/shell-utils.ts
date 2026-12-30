@@ -2886,12 +2886,12 @@ export async function checkCommandPermissions(
 
   const pm = config.getPermissionManager?.();
   const partitioned = pm?.isPartitionedDataSinkHeredoc?.(command);
+  const useBashReadContext =
+    pm && !partitioned && getShellConfiguration().shell === 'bash';
   const normalize = (cmd: string): string => cmd.trim().replace(/\s+/g, ' ');
   const originalParts = splitCommands(
     command,
-    pm && !partitioned && getShellConfiguration().shell === 'bash'
-      ? trimBashSpaces
-      : undefined,
+    useBashReadContext ? trimBashSpaces : undefined,
   );
   const commandsToValidate = originalParts.map(normalize);
   const invocation: AnyToolInvocation & { params: { command: string } } = {
@@ -2933,9 +2933,21 @@ export async function checkCommandPermissions(
       changesDirectory ||= contextChange === 'directory';
       const usesPreviousContext = changesDirectory && readContext.length > 0;
       // Carry the shell state without reclassifying independent steps.
-      const readCommand = usesPreviousContext
-        ? [...readContext, originalPart].join('\n')
-        : originalPart;
+      let readCommand = originalPart;
+      if (usesPreviousContext) {
+        // A bare pwd only reports the working directory. Keep the original
+        // directory commands when a later fragment can open files.
+        const preceding =
+          useBashReadContext && /^pwd(?:[ \t]+-[LP]+)*$/.test(originalPart)
+            ? readContext.map((part) =>
+                part.replace(
+                  /^(?:command(?:[ \t]+-p)?|builtin)(?:[ \t]+--)?[ \t]+(?=cd(?:[ \t]|$))/,
+                  '',
+                ),
+              )
+            : readContext;
+        readCommand = [...preceding, originalPart].join('\n');
+      }
       if (contextChange) readContext.push(originalPart);
 
       // 1. Session allowlist always wins (checked first regardless of PM rules)

@@ -58,7 +58,10 @@ import {
   type MonitorTaskRegistration,
 } from '../services/monitorRegistry.js';
 import { MAX_CONCURRENT_MONITORS } from '../services/monitorRegistry.js';
-import { extractCommandRules } from '../utils/shellAstParser.js';
+import {
+  extractCommandRules,
+  isShellCommandReadOnlyASTInDirectory,
+} from '../utils/shellAstParser.js';
 import {
   isUnpromptedShellRead,
   needsRuleForEveryPart,
@@ -185,6 +188,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
       this.params.directory || this.config.getTargetDir?.() || process.cwd();
     const subCommands = splitCommands(normalized.safetyCommand);
     const canRead = canReadWithoutApproval(this.config);
+    const shellSandbox = this.config.getShellExecutionSandbox?.();
     const nonPlainWrapper = hasNonPlainMonitorWrapper(normalized);
     const listsEveryPart =
       nonPlainWrapper ||
@@ -201,7 +205,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
       // permission boundary.
       let isReadOnly = false;
       try {
-        if (!listsEveryPart && !this.config.getShellExecutionSandbox?.())
+        if (!listsEveryPart && !shellSandbox)
           isReadOnly = await isUnpromptedShellRead(sub, cwd, canRead);
       } catch (e) {
         // Conservative fallback: if AST analysis fails, keep the sub-command
@@ -229,32 +233,32 @@ class MonitorToolInvocation extends BaseToolInvocation<
       ),
     ];
 
-    let permissionRules: string[] = [];
-    let hideAlwaysAllow = false;
+    const isReadOnlyCommand =
+      (listsEveryPart && !nonPlainWrapper) ||
+      (!shellSandbox &&
+        (await isShellCommandReadOnlyASTInDirectory(
+          normalized.safetyCommand,
+          cwd,
+        )));
+    let allRules: string[] = [];
     try {
-      const allRules: string[] = [];
       for (const sub of effectiveSubCommands) {
         const rules = await extractCommandRules(sub);
         allRules.push(...rules);
       }
-      hideAlwaysAllow =
-        listsEveryPart &&
-        !nonPlainWrapper &&
-        effectiveSubCommands.some(
-          (sub) => !allRules.some((rule) => matchesCommandPattern(rule, sub)),
-        );
-      if (!hideAlwaysAllow) {
-        permissionRules = [...new Set(allRules)].map(
-          (rule) => `Monitor(${rule})`,
-        );
-      }
     } catch (e) {
-      hideAlwaysAllow = listsEveryPart && !nonPlainWrapper;
       debugLogger.warn('Failed to extract monitor command rules:', e);
-      if (!hideAlwaysAllow) {
-        permissionRules = [`Monitor(${normalized.safetyCommand})`];
-      }
+      allRules =
+        listsEveryPart && !nonPlainWrapper ? [] : [normalized.safetyCommand];
     }
+    const hideAlwaysAllow =
+      isReadOnlyCommand &&
+      effectiveSubCommands.some(
+        (sub) => !allRules.some((rule) => matchesCommandPattern(rule, sub)),
+      );
+    const permissionRules = hideAlwaysAllow
+      ? []
+      : [...new Set(allRules)].map((rule) => `Monitor(${rule})`);
 
     // Flag command substitution ($(), backticks, <(), >()) so the user
     // sees a visible warning in the confirmation dialog. Mirrors the

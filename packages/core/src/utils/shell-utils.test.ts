@@ -393,13 +393,22 @@ describe('checkCommandPermissions', () => {
       expect(canRead).toHaveBeenCalledWith(
         path.join(cwd, 'example', 'sample  report.txt'),
       );
+      for (const changeDirectory of ['cd example', 'command cd example']) {
+        expect(
+          await checkCommandPermissions(
+            `${changeDirectory} && npm test && pwd`,
+            config,
+            new Set(),
+          ),
+        ).toMatchObject({ allAllowed: true });
+      }
       expect(
         await checkCommandPermissions(
-          'cd example && npm test',
+          'command cd example && cat "sample  report.txt"',
           config,
           new Set(),
         ),
-      ).toMatchObject({ allAllowed: true });
+      ).toMatchObject({ allAllowed: false });
 
       canRead.mockImplementation(
         (file) =>

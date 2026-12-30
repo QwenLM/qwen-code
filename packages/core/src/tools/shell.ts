@@ -3421,10 +3421,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // Split compound command and filter out already-allowed (read-only) sub-commands
     const subCommands = splitCommands(command);
     const canRead = canReadWithoutApproval(this.config);
+    const shellSandbox = this.config.getShellExecutionSandbox?.();
     const listsEveryPart = await needsRuleForEveryPart(command, cwd, canRead);
     const confirmableSubCommands: string[] = [];
     for (const sub of subCommands) {
-      if (listsEveryPart || this.config.getShellExecutionSandbox?.()) {
+      if (listsEveryPart || shellSandbox) {
         confirmableSubCommands.push(sub);
         continue;
       }
@@ -3467,10 +3468,12 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     // Rules from the script do not match the original wrapper.
     const plainScript = unwrapPlainShell(this.params.command);
-    let hideAlwaysAllow =
-      plainScript !== this.params.command &&
-      (listsEveryPart ||
+    const isPlainWrapper = plainScript !== this.params.command;
+    const isReadOnlyCommand =
+      listsEveryPart ||
+      ((isPlainWrapper || !shellSandbox) &&
         (await isShellCommandReadOnlyASTInDirectory(plainScript, cwd)));
+    let hideAlwaysAllow = isPlainWrapper && isReadOnlyCommand;
     let permissionRules: string[] = [];
     if (!hideAlwaysAllow) {
       try {
@@ -3480,7 +3483,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
           allRules.push(...rules);
         }
         hideAlwaysAllow =
-          listsEveryPart &&
+          isReadOnlyCommand &&
           effectiveSubCommands.some(
             (sub) => !allRules.some((rule) => matchesCommandPattern(rule, sub)),
           );
@@ -3490,7 +3493,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
           );
         }
       } catch (e) {
-        hideAlwaysAllow = listsEveryPart;
+        hideAlwaysAllow = isReadOnlyCommand;
         debugLogger.warn('Failed to extract command rules:', e);
       }
     }

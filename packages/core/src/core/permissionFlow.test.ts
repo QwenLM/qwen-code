@@ -977,14 +977,16 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       ).toMatchObject({ hideAlwaysAllow: true, permissionRules: [] });
     });
 
-    it('offers one-time approval when rules would miss a directory change', async () => {
-      const command = '! cd src; cat ../notes.txt';
-      const { invocation } = build(command, []);
-      expect(await invocation.getDefaultPermission()).toBe('ask');
-      expect(
-        await invocation.getConfirmationDetails(new AbortController().signal),
-      ).toMatchObject({ hideAlwaysAllow: true, permissionRules: [] });
-    });
+    it.each(['! cat ../notes.txt', '! cd src; cat ../notes.txt'])(
+      'offers one-time approval when rules would not match %s',
+      async (command) => {
+        const { invocation } = build(command, []);
+        expect(await invocation.getDefaultPermission()).toBe('ask');
+        expect(
+          await invocation.getConfirmationDetails(new AbortController().signal),
+        ).toMatchObject({ hideAlwaysAllow: true, permissionRules: [] });
+      },
+    );
 
     it('does not take a Read rule for permission to run a command', async () => {
       const allow = ['Read(//other/**)'];

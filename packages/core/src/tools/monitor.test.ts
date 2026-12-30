@@ -496,15 +496,21 @@ describe('MonitorTool', () => {
       ]);
     });
 
-    it('falls back to a canonical Monitor rule if command extraction fails', async () => {
-      mockExtractCommandRules.mockRejectedValueOnce(new Error('parse failed'));
-      const details = await confirm(
-        `/bin/bash --noprofile -c 'tail -f /tmp/app.log &'`,
-      );
-      expect(details.permissionRules).toEqual([
-        'Monitor(tail -f /tmp/app.log)',
-      ]);
-    });
+    it.each([false, true])(
+      'keeps a matching fallback rule after extraction fails with read-only result %s',
+      async (readOnly) => {
+        mockIsShellCommandReadOnlyAST.mockResolvedValue(readOnly);
+        mockExtractCommandRules.mockRejectedValueOnce(
+          new Error('parse failed'),
+        );
+        const details = await confirm(
+          `/bin/bash --noprofile -c 'tail -f /tmp/app.log &'`,
+        );
+        expect(details.permissionRules).toEqual([
+          'Monitor(tail -f /tmp/app.log)',
+        ]);
+      },
+    );
 
     it('keeps sub-command in confirmation scope when AST read-only check fails', async () => {
       mockIsShellCommandReadOnlyAST.mockRejectedValueOnce(
