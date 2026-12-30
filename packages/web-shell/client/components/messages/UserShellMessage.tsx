@@ -12,6 +12,7 @@ import {
 import type { DaemonUserShellStatus } from '../../adapters/messageTypes';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import { useI18n } from '../../i18n';
+import { TerminalCommand } from '../terminal/TerminalAi';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import {
   warnClipboardWriteFailure,
@@ -300,6 +301,14 @@ export const UserShellMessage = memo(function UserShellMessage({
                 <span>{t('shell.card.rerun')}</span>
               </button>
             )}
+            {import.meta.env.MODE !== 'transcript' &&
+              command &&
+              actions?.onOpenTerminal && (
+                <TerminalCommand
+                  command={command}
+                  className={styles.actionButton}
+                />
+              )}
             {command && actions?.onEditCommand && (
               <button
                 type="button"

@@ -34,6 +34,7 @@ import {
   isTooLargeToHighlight,
 } from './codeHighlighter';
 import { useI18n } from '../../i18n';
+import { TerminalCommand } from '../terminal/TerminalAi';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import {
   useWebShellCustomization,
@@ -760,6 +761,12 @@ function CodeBlock({
     >
       <div className={styles.codeBlockHeader} data-selection-copy-ignore>
         <span className={styles.codeBlockLang}>{label}</span>
+        {import.meta.env.MODE !== 'transcript' &&
+          !documentMode &&
+          !isStreaming &&
+          (lang === 'bash' || lang === 'powershell' || lang === 'fish') && (
+            <TerminalCommand command={code} className={styles.codeBlockCopy} />
+          )}
         <button className={styles.codeBlockCopy} onClick={handleCopy}>
           {copied ? t('code.copied') : t('code.copy')}
         </button>

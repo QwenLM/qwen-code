@@ -32,6 +32,9 @@ it('uses selection order within the workspace, falling back to tab order for old
   expect(recentTerminal(tabs, '3', '/one')?.id).toBe('3');
   expect(recentTerminal([one, three], null, '/one')).toBe(three);
   expect(recentTerminal(tabs, '4', '/missing')).toBeUndefined();
+  const exited = { ...one, unavailable: true };
+  expect(recentTerminal([exited, three], '1', '/one')).toBe(three);
+  expect(recentTerminal([exited], '1', '/one')).toBeUndefined();
 });
 
 it('skips unavailable terminals even when active or selected most recently', () => {

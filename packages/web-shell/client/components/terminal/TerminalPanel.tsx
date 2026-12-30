@@ -8,6 +8,11 @@ import { useEffect, useRef, useState } from 'react';
 import type { Terminal } from '@xterm/xterm';
 import { Button } from '../ui/button';
 import { TerminalToolbar } from './TerminalToolbar';
+import {
+  TerminalSelection,
+  TerminalPreview,
+  type TerminalBridge,
+} from './TerminalAi';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { usePresetId } from '../../themeContext';
 import { presets } from '../../themes/presets';
@@ -36,6 +41,7 @@ interface TerminalPanelProps {
   unavailable?: boolean;
   onUnavailable?: (id: string, unavailable: boolean) => void;
   onRestart?: (id: string) => void;
+  bridge?: TerminalBridge;
 }
 
 const releaseCallbacks = new Map<string, () => void>();
@@ -140,6 +146,7 @@ export function TerminalPanel({
   unavailable = false,
   onUnavailable,
   onRestart,
+  bridge,
 }: TerminalPanelProps) {
   const [status, setStatus] = useState<
     | 'connecting'
@@ -405,6 +412,7 @@ export function TerminalPanel({
         reconnectTimer = undefined;
       }
       cancelAnimationFrame(connectFrame);
+      setTerm(null);
       surface.dispose();
       if (
         !releaseRequested ||
@@ -438,6 +446,7 @@ export function TerminalPanel({
     <div
       data-web-terminal
       style={{
+        position: 'relative',
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
@@ -512,6 +521,32 @@ export function TerminalPanel({
           )
         )}
       </div>
+      {active &&
+        bridge &&
+        (bridge.command !== undefined ? (
+          <TerminalPreview
+            key={bridge.command}
+            bridge={bridge}
+            term={status === 'connected' ? term : null}
+            fill={(text) => {
+              const ws = wsRef.current;
+              const surface = surfaceRef.current;
+              if (
+                !term ||
+                !surface ||
+                surface.ended ||
+                surface.terminal !== term ||
+                ws?.readyState !== WebSocket.OPEN
+              )
+                return false;
+              ws.send(new TextEncoder().encode(text));
+              surface.focus();
+              return true;
+            }}
+          />
+        ) : (
+          term && <TerminalSelection term={term} composer={bridge.composer} />
+        ))}
     </div>
   );
 }

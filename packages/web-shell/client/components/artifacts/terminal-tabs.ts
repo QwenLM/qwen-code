@@ -43,6 +43,7 @@ export function useTerminalTabs({
     ]);
     setActiveId(id);
     setOpen(true);
+    return id;
   }, [workspaceCwd, t, setTabs, setActiveId, setOpen]);
   const setTerminalUnavailable = useCallback(
     (id: string, unavailable: boolean) => {

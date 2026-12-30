@@ -202,6 +202,7 @@ import {
 } from '../swarm/SwarmPanelTabHost';
 import type { SwarmPanelTabData } from '../swarm/swarm-tab-persistence';
 import type { SessionWorkflowProjection } from '../workflow/session-workflow-model';
+import type { TerminalBridge } from '../terminal/TerminalAi';
 import { TerminalPanel } from '../terminal/TerminalPanel';
 import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
@@ -616,6 +617,7 @@ interface ArtifactPanelProps {
   onOpenFiles?: () => void;
   onReferenceFile?: (path: string) => void;
   tableComposer?: TableComposer;
+  terminalBridge?: TerminalBridge;
   onOpenWebPreview?: () => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
   onInsertPreviewContext?: (text: string) => void;
@@ -895,6 +897,7 @@ export function ArtifactPanel({
   onOpenFiles,
   onReferenceFile,
   tableComposer,
+  terminalBridge,
   onOpenWebPreview,
   onWebPreviewChange,
   onInsertPreviewContext,
@@ -1636,6 +1639,12 @@ export function ArtifactPanel({
                 unavailable={tab.unavailable}
                 onUnavailable={onTerminalUnavailable}
                 onRestart={onRestartTerminal}
+                bridge={
+                  tab.id === activeTab?.id &&
+                  tab.workspaceCwd === terminalBridge?.cwd
+                    ? terminalBridge
+                    : undefined
+                }
                 cwd={tab.workspaceCwd ?? workspaceCwd}
                 active={tab.id === activeTab?.id}
                 enabled={tab.initialized !== false}

@@ -875,12 +875,14 @@ describe('TerminalPanel', () => {
   it('keeps a replayed exit visible and offers explicit restart', async () => {
     const ws = await render();
     const restart = vi.fn();
+    const unavailable = vi.fn();
     act(() => {
       root.render(
         <TerminalPanel
           terminalId="terminal:one"
           cwd="/workspace"
           onRestart={restart}
+          onUnavailable={unavailable}
         />,
       );
       ws.open();
@@ -895,6 +897,7 @@ describe('TerminalPanel', () => {
     expect(
       container.querySelector('[data-terminal-status="exited"]')?.textContent,
     ).toContain('code 7');
+    expect(unavailable).toHaveBeenLastCalledWith('terminal:one', true);
     expect(restart).not.toHaveBeenCalled();
     act(() => container.querySelector('button')!.click());
     expect(restart).toHaveBeenCalledExactlyOnceWith('terminal:one');
