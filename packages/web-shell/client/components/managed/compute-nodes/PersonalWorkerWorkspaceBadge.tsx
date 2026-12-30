@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../../../lib/utils';
 import sectionStyles from '../../sidebar/WorkspaceSection.module.css';
+import badgeStyles from './PersonalWorkerWorkspaceBadge.module.css';
 import { badgeVariants } from '../../ui/badge';
 import {
   Tooltip,
@@ -90,6 +91,12 @@ export const RemoteWorkerFolderIcon = React.forwardRef<
   );
 });
 
+const WORKER_STATUS_ICONS = {
+  DRAINING: HourglassIcon,
+  OFFLINE: WifiOffIcon,
+  REVOKED: BanIcon,
+} as const;
+
 function WorkerBadgeStatus({
   status,
   compact,
@@ -100,11 +107,7 @@ function WorkerBadgeStatus({
   if (status.state === 'BUSY') {
     return <span className="shrink-0">{status.suffix}</span>;
   }
-  const Icon = {
-    DRAINING: HourglassIcon,
-    OFFLINE: WifiOffIcon,
-    REVOKED: BanIcon,
-  }[status.state];
+  const Icon = WORKER_STATUS_ICONS[status.state];
   return (
     <>
       <Icon
@@ -240,12 +243,16 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
 
   if (variant === 'header') {
     const badgeVariant = isRemote ? 'outline' : 'secondary';
+    const isBusy = badgeParts?.status?.state === 'BUSY';
+    const NonBusyIcon =
+      badgeParts?.status && !isBusy
+        ? WORKER_STATUS_ICONS[badgeParts.status.state]
+        : undefined;
     const badgeClasses = cn(
       badgeVariants({ variant: badgeVariant }),
       'min-w-0 max-w-[116px] shrink gap-1.5 font-medium sm:max-w-[240px]',
-      badgeParts?.status && 'max-sm:gap-0.5 max-sm:px-1',
-      badgeParts?.status?.state === 'BUSY' &&
-        'max-sm:text-[length:var(--web-shell-text-2xs)]',
+      badgeStyles.headerBadge,
+      isBusy && badgeStyles.headerBadgeBusy,
       isRemote &&
         'border-[var(--agent-blue-500)]/40 bg-[var(--agent-blue-500)]/10 text-foreground',
       className,
@@ -256,14 +263,15 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
           <>
             <ServerIcon
               className={cn(
-                'size-3 shrink-0 text-[var(--agent-blue-500)]',
-                badgeParts?.status && 'max-sm:hidden',
+                'size-3 text-[var(--agent-blue-500)]',
+                badgeStyles.headerServerIcon,
               )}
               aria-hidden="true"
             />
             <span
               className={cn(
                 'size-1.5 shrink-0 rounded-full',
+                badgeStyles.headerDot,
                 nodeStatusDotClass(meta?.nodeState),
               )}
               aria-hidden="true"
@@ -275,7 +283,29 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
             aria-hidden="true"
           />
         )}
-        {badgeContent}
+        <span
+          className={cn(
+            'min-w-0 truncate',
+            isBusy && badgeStyles.headerHostBusy,
+          )}
+        >
+          {badgeParts?.host ?? copy.localBadge}
+        </span>
+        {badgeParts?.status?.state === 'BUSY' ? (
+          <span className={badgeStyles.headerStatusText}>
+            {badgeParts.status.suffix}
+          </span>
+        ) : NonBusyIcon && badgeParts?.status ? (
+          <>
+            <NonBusyIcon
+              className={badgeStyles.headerStatusIcon}
+              aria-hidden="true"
+            />
+            <span className={badgeStyles.headerStatusTextNonBusy}>
+              {badgeParts.status.suffix}
+            </span>
+          </>
+        ) : null}
       </>
     );
 
@@ -330,7 +360,7 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
       className={cn(
         sectionStyles.badge,
         'inline-flex min-w-0 max-w-[48%] shrink-0 items-center gap-1 truncate',
-        badgeParts?.status && 'max-w-full',
+        badgeParts?.status && 'max-w-full shrink',
         isRemote &&
           'border border-[var(--agent-blue-500)]/35 bg-[var(--agent-blue-500)]/10 text-foreground',
         className,

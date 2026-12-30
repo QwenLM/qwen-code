@@ -1,0 +1,56 @@
+.headerBadge {
+  justify-content: flex-start;
+}
+
+.headerServerIcon,
+.headerDot {
+  flex-shrink: 0;
+}
+
+.headerStatusIcon {
+  display: none;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.headerStatusText {
+  flex-shrink: 0;
+}
+
+@container (max-width: 40rem) {
+  .headerBadge {
+    gap: 2px;
+    padding-inline: 4px;
+  }
+
+  .headerBadgeBusy {
+    flex-shrink: 0;
+    font-size: var(--web-shell-text-2xs);
+  }
+
+  .headerServerIcon,
+  .headerDot {
+    display: none;
+  }
+
+  .headerHostBusy {
+    display: none;
+  }
+
+  .headerStatusIcon {
+    display: block;
+  }
+
+  .headerStatusTextNonBusy {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
+  }
+}

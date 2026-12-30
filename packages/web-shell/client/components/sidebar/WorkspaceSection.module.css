@@ -64,8 +64,16 @@
   transform: none;
 }
 
+.header:has([data-worker-status]) {
+  flex-basis: 0;
+}
+
 .headerContent:has([data-worker-status]) {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+
+.headerContent:has([data-worker-status]) > .name {
+  flex-shrink: 4;
 }
 
 .chevron {
