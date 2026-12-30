@@ -281,6 +281,22 @@ function SessionPrDetailGroup({
       }
     : described;
   const refreshable = Boolean(onRefreshPr && canRefreshPr(pr));
+  const groupRef = useRef<HTMLDivElement>(null);
+  const refreshButtonHadFocusRef = useRef(false);
+  const wasRefreshableRef = useRef(refreshable);
+  useLayoutEffect(() => {
+    const wasRefreshable = wasRefreshableRef.current;
+    wasRefreshableRef.current = refreshable;
+    if (!wasRefreshable || refreshable || !refreshButtonHadFocusRef.current) {
+      return;
+    }
+    refreshButtonHadFocusRef.current = false;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    groupRef.current
+      ?.querySelector<HTMLElement>('a[href]')
+      ?.focus({ preventScroll: true });
+  }, [refreshable]);
   const srSuffix = [stateLabel, ...detailDescribed.ariaLabels]
     .filter(Boolean)
     .join(' · ');
@@ -318,6 +334,7 @@ function SessionPrDetailGroup({
 
   return (
     <div
+      ref={groupRef}
       className={styles.sessionDetailsPrGroup}
       data-web-shell-session-pr-group={pr.number}
       data-web-shell-session-pr-action-open={
@@ -495,8 +512,11 @@ function SessionPrDetailGroup({
                 variant="ghost"
                 size={isSheet ? 'sm' : 'icon-xs'}
                 tabIndex={actionTabIndex}
-                disabled={refreshing}
+                aria-disabled={refreshing || undefined}
                 aria-busy={refreshing}
+                onFocus={() => {
+                  refreshButtonHadFocusRef.current = true;
+                }}
                 aria-label={t(
                   refreshing
                     ? 'sidebar.sessionPrRefreshingFor'
@@ -1770,12 +1790,7 @@ export function SessionDetailsTooltip({
           returnTarget.focus({ preventScroll: true });
         }}
         onEscapeKeyDown={(event) => {
-          if (
-            !sidebarRow ||
-            hasActiveSubOverlay() ||
-            !contentRef.current?.contains(event.target as Node)
-          )
-            return;
+          if (!sidebarRow || hasActiveSubOverlay()) return;
           event.preventDefault();
           anchorRef.current
             ?.querySelector<HTMLElement>('[data-web-shell-pr-badge]')

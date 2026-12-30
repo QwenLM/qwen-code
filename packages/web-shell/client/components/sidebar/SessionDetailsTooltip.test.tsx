@@ -2804,7 +2804,8 @@ describe('SessionDetailsTooltip', () => {
         '[data-web-shell-session-pr-refresh]',
       )!;
       act(() => btnA.click());
-      expect(btnA.disabled).toBe(true);
+      expect(btnA.disabled).toBe(false);
+      expect(btnA.getAttribute('aria-disabled')).toBe('true');
 
       // Switch to session-b sharing the same PR URL before session-a finishes.
       renderSession('session-b', prB, sessionBRefresh);

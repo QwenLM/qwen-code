@@ -626,7 +626,25 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
       });
       const dialog = document.querySelector('[role="dialog"]');
       expect(dialog).not.toBeNull();
-      const link = dialog!.querySelector<HTMLAnchorElement>(
+      act(() => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(badge);
+
+      act(() => {
+        title.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+      });
+      const reopened = document.querySelector('[role="dialog"]');
+      expect(reopened).not.toBeNull();
+      const link = reopened!.querySelector<HTMLAnchorElement>(
         '[data-web-shell-session-pr-group] a',
       )!;
       act(() => {
@@ -644,6 +662,81 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
       act(() => root.unmount());
       container.remove();
       vi.useRealTimers();
+    }
+  });
+
+  it('keeps focus on the PR link when refresh turns it terminal', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const url = 'https://github.com/QwenLM/qwen-code/pull/601';
+    let resolveRefresh!: (pr: {
+      number: number;
+      url: string;
+      state: 'merged';
+    }) => void;
+    const onRefreshPr = vi.fn(
+      () =>
+        new Promise<{ number: number; url: string; state: 'merged' }>(
+          (resolve) => {
+            resolveRefresh = resolve;
+          },
+        ),
+    );
+    try {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 'refresh-focus',
+                workspaceCwd: '/workspace',
+                prs: [{ number: 601, url, state: 'open' }],
+              }}
+              variant="sidebar"
+              label="Refresh focus"
+              time=""
+              completedUnread={false}
+              onRefreshPr={onRefreshPr}
+            />
+          </I18nProvider>,
+        ),
+      );
+      const refreshButton = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-refresh]',
+      )!;
+      expect(refreshButton).not.toBeNull();
+      act(() => {
+        refreshButton.focus();
+      });
+      expect(document.activeElement).toBe(refreshButton);
+      await act(async () => {
+        refreshButton.click();
+        await Promise.resolve();
+      });
+      const pendingButton = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-refresh]',
+      )!;
+      expect(pendingButton).toBe(refreshButton);
+      expect(pendingButton.hasAttribute('disabled')).toBe(false);
+      expect(pendingButton.getAttribute('aria-disabled')).toBe('true');
+      expect(document.activeElement).toBe(refreshButton);
+
+      await act(async () => {
+        resolveRefresh({ number: 601, url, state: 'merged' });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(
+        container.querySelector('[data-web-shell-session-pr-refresh]'),
+      ).toBeNull();
+      const link = container.querySelector<HTMLAnchorElement>(
+        '[data-web-shell-session-pr-group="601"] a',
+      )!;
+      expect(document.activeElement).toBe(link);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
     }
   });
 });
