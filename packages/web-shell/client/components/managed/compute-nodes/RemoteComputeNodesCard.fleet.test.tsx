@@ -316,11 +316,11 @@ describe('RemoteComputeNodesCard runner hosts', () => {
       expect(screen.queryByText(/secret/)).toBeNull();
       request.mockImplementation(async () => jsonResponse({}, 502));
       expect(
-        screen.getByRole('link', { name: 'GitHub logs' }).getAttribute('href'),
+        screen.getByRole('link', { name: /GitHub logs$/ }).getAttribute('href'),
       ).toBe('https://github.com/a/b/actions/runs/42/job/78');
       expect(screen.getByText(/Elapsed: 01:05/)).toBeTruthy();
       await act(() => vi.advanceTimersByTimeAsync(3000));
-      expect(screen.queryByRole('link', { name: 'GitHub logs' })).toBeNull();
+      expect(screen.queryByRole('link', { name: /GitHub logs$/ })).toBeNull();
       expect(screen.getByText('Slot 1 · Runner #987 busy')).toBeTruthy();
       await act(() => vi.advanceTimersByTimeAsync(4000));
       expect(screen.queryByText(/Runner #987/)).toBeNull();
