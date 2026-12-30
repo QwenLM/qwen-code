@@ -407,6 +407,7 @@ function toolBlock(
     subagentSessionReady: overrides.subagentSessionReady,
     agent: overrides.agent,
     serverTimestamp: overrides.serverTimestamp,
+    completedAt: overrides.completedAt,
     clientReceivedAt: createdAt,
     createdAt,
     updatedAt: overrides.updatedAt ?? createdAt,
@@ -3086,7 +3087,8 @@ describe('transcriptBlocksToDaemonMessages', () => {
         toolName: 'bash',
         toolKind: 'execute',
         title: 'Shell complete',
-        updatedAt: 4,
+        completedAt: 4,
+        updatedAt: 40,
       }),
     ]);
 
@@ -4534,7 +4536,8 @@ describe('transcriptBlocksToDaemonMessages', () => {
         toolBlock('tool-1', 'mcp-1', 'completed', 1, {
           toolName: 'mcp__agentic-pai__present_html',
           rawOutput: '{"approved":true}',
-          updatedAt: 3,
+          completedAt: 3,
+          updatedAt: 30,
         }),
         {
           id: 'perm-1',
