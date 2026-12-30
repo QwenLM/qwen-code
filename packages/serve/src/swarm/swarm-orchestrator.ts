@@ -22,15 +22,20 @@ import {
   SWARM_REASONING_EFFORTS,
   type SwarmActivateParams,
   type SwarmAddParams,
+  type SwarmApplyWorkerPatchParams,
   type SwarmBoardMessage,
   type SwarmDirectMessageParams,
   type SwarmDirectMessageRecord,
+  type SwarmInspectWorkerDiffParams,
   type SwarmMemberRecord,
   type SwarmMemberRole,
   type SwarmMemberStatusEntry,
+  type SwarmOpenFailEntry,
+  type SwarmPlanDocument,
   type SwarmPlanPatch,
   type SwarmPostMessageParams,
   type SwarmReadBoardParams,
+  type SwarmSearchBoardParams,
   type SwarmSendDirectMessageParams,
   type SwarmSnapshotResponse,
   type SwarmUpdateEvent,
@@ -38,6 +43,25 @@ import {
   type SwarmWorkspaceMode,
   type SwarmWorkItem,
 } from './types.js';
+import {
+  SwarmBoardIndex,
+  type SwarmBoardSearchResult,
+} from './swarm-board-index.js';
+import { SwarmBudgetTracker, type SwarmBudgetSummary } from './swarm-budget.js';
+import {
+  applyWorkerPatch as applyWorkerPatchSafe,
+  inspectWorkerDiff as inspectWorkerDiffSafe,
+  type ApplyWorkerPatchResult,
+  type InspectWorkerDiffResult,
+} from './swarm-diff.js';
+import {
+  buildMidTurnBoardSteerText,
+  buildMidTurnDirectSteerText,
+  buildStallWatchdogPrompt,
+  computeOpenFails,
+  formatPlanReadSummary,
+  isHighPriorityBoardPost,
+} from './swarm-evidence.js';
 import {
   SwarmStore,
   isPrototypeKey,
@@ -60,7 +84,8 @@ import {
 } from './swarm-worktree.js';
 export type { SwarmWorktreeOperations } from './swarm-worktree.js';
 
-const DEFAULT_STALL_WATCHDOG_MS = 15_000;
+export const DEFAULT_STALL_WATCHDOG_MS = 45_000;
+const DEFAULT_MID_TURN_STEER_DEDUP_MS = 2_000;
 const SWARM_ADD_WORKERS_CONCURRENCY = 4;
 const MAX_WAKE_FULL_POSTS_ALL_MODE = 20;
 const MAX_WAKE_REF_CONTEXT_POSTS = 5;
@@ -71,10 +96,17 @@ interface ActiveSwarmSession {
   readonly swarmId: string;
   readonly coordinatorSessionId: string;
   readonly store: SwarmStore;
+  readonly boardIndex: SwarmBoardIndex;
+  readonly budgetTracker: SwarmBudgetTracker;
   readonly mcpOwners: Map<string, string>; // sessionId -> ownerId
   readonly eventStops: Map<string, AbortController>; // sessionId -> stop controller
   readonly pendingWakeMembers: Set<string>;
   readonly pendingDirectMessages: Map<string, SwarmDirectMessageRecord[]>;
+  readonly steeredBoardSeqs: Map<string, Set<number>>;
+  readonly lastMidTurnSteerByKey: Map<
+    string,
+    { at: number; lastSeq: number; messageId: string }
+  >;
   stallTimer: ReturnType<typeof setTimeout> | null;
   lastStallWakeHead: number;
   goalBatchEpoch: number;
@@ -91,6 +123,7 @@ function bumpCoordinatorStateEpoch(active: ActiveSwarmSession): void {
 
 export interface SwarmOrchestratorOptions {
   readonly stallWatchdogMs?: number;
+  readonly midTurnSteerDedupMs?: number;
   readonly worktreeOps?: SwarmWorktreeOperations;
 }
 
@@ -409,6 +442,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
   private readonly listeners = new Set<(event: SwarmUpdateEvent) => void>();
   private readonly mcpServer: SwarmMcpServer;
   private readonly stallWatchdogMs: number;
+  private readonly midTurnSteerDedupMs: number;
   private readonly worktreeOps: SwarmWorktreeOperations;
 
   constructor(
@@ -416,6 +450,8 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     options: SwarmOrchestratorOptions = {},
   ) {
     this.stallWatchdogMs = options.stallWatchdogMs ?? DEFAULT_STALL_WATCHDOG_MS;
+    this.midTurnSteerDedupMs =
+      options.midTurnSteerDedupMs ?? DEFAULT_MID_TURN_STEER_DEDUP_MS;
     this.worktreeOps = options.worktreeOps ?? defaultWorktreeOps;
     this.mcpServer = new SwarmMcpServer(this);
   }
@@ -603,6 +639,9 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
               stopController.abort();
               active.pendingWakeMembers.delete(memberName);
               active.pendingDirectMessages.delete(memberName);
+              active.steeredBoardSeqs.delete(memberName);
+              active.lastMidTurnSteerByKey.delete(`board:${memberName}`);
+              active.lastMidTurnSteerByKey.delete(`dm:${memberName}`);
               await this.detachSwarmMcp(active, sessionId);
               await this.handleBridgeEvent(active, memberName, event);
             }
@@ -632,6 +671,9 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     active.eventStops.delete(sessionId);
     active.pendingWakeMembers.delete(memberName);
     active.pendingDirectMessages.delete(memberName);
+    active.steeredBoardSeqs.delete(memberName);
+    active.lastMidTurnSteerByKey.delete(`board:${memberName}`);
+    active.lastMidTurnSteerByKey.delete(`dm:${memberName}`);
     await this.detachSwarmMcp(active, sessionId);
     await this.runtime.bridge.cancelSession(sessionId).catch(() => {});
     await this.runtime.bridge.closeSession(sessionId).catch(() => {});
@@ -722,6 +764,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       kind === 'session_died'
     ) {
       const nextState = kind === 'turn_complete' ? 'waiting' : 'stopped';
+      let liveMembersSnapshot: SwarmMemberRecord[] = [];
       await active.store.updateRoster((members) => {
         const m = members.find((x) => x.name === memberName);
         if (m && m.state !== 'killed') {
@@ -732,7 +775,18 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
             bumpCoordinatorStateEpoch(active);
           }
         }
+        if (kind === 'turn_complete') {
+          liveMembersSnapshot = members
+            .filter((x) => x.state !== 'killed' && x.sessionId)
+            .map((x) => ({ ...x }));
+        }
       });
+      if (kind === 'turn_complete' && liveMembersSnapshot.length > 0) {
+        await this.refreshBudgetAndEmitNotices(
+          active,
+          liveMembersSnapshot,
+        ).catch(() => {});
+      }
       const head = await active.store.getHead();
       this.emitUpdated(active, head, `member_${nextState}`);
 
@@ -783,9 +837,207 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     });
   }
 
+  private async refreshBudgetAndEmitNotices(
+    active: ActiveSwarmSession,
+    members: ReadonlyArray<
+      Pick<SwarmMemberRecord, 'name' | 'role' | 'sessionId'>
+    >,
+  ): Promise<void> {
+    if (active.disposed) return;
+    const getStats =
+      typeof this.runtime.bridge.getSessionStatsStatus === 'function'
+        ? this.runtime.bridge.getSessionStatsStatus.bind(this.runtime.bridge)
+        : undefined;
+    if (!getStats) return;
+
+    const evalResult = await active.budgetTracker.refreshFromBridge(
+      members,
+      getStats,
+    );
+    if (active.disposed) return;
+
+    if (evalResult.softWarningTriggered && evalResult.softWarningMessage) {
+      const posted = await active.store.appendPost({
+        agent: 'system',
+        text: `@${SWARM_COORDINATOR_NAME} ${evalResult.softWarningMessage}`,
+        kind: 'system',
+      });
+      active.boardIndex.addPost(posted.post);
+      this.emitUpdated(active, posted.head, 'budget_warning');
+      void this.deliverPendingWakeForMember(active, SWARM_COORDINATOR_NAME, {
+        allowMidTurnSteer: false,
+      }).catch(() => {});
+    }
+
+    if (evalResult.hardTripTriggered && evalResult.hardBlockMessage) {
+      const posted = await active.store.appendPost({
+        agent: 'system',
+        text: `@${SWARM_COORDINATOR_NAME} ${evalResult.hardBlockMessage}`,
+        kind: 'system',
+      });
+      active.boardIndex.addPost(posted.post);
+      this.emitUpdated(active, posted.head, 'budget_exceeded');
+      void this.deliverPendingWakeForMember(active, SWARM_COORDINATOR_NAME, {
+        allowMidTurnSteer: false,
+      }).catch(() => {});
+    }
+  }
+
+  private async handleBoardSteerSettledWithoutDrain(
+    active: ActiveSwarmSession,
+    memberName: string,
+    steeredSeqs: readonly number[],
+    advancedDeliveredTo: number | undefined,
+    priorDeliveredSeq: number | undefined,
+    dedupKey: string,
+    messageId: string,
+  ): Promise<void> {
+    if (active.disposed) return;
+    if (active.lastMidTurnSteerByKey.get(dedupKey)?.messageId === messageId) {
+      active.lastMidTurnSteerByKey.delete(dedupKey);
+    }
+    const steeredSet = active.steeredBoardSeqs.get(memberName);
+    if (steeredSet) {
+      for (const seq of steeredSeqs) steeredSet.delete(seq);
+      if (steeredSet.size === 0) active.steeredBoardSeqs.delete(memberName);
+    }
+    if (advancedDeliveredTo !== undefined) {
+      await active.store.updateRoster((members) => {
+        const m = members.find((x) => x.name === memberName);
+        if (m && m.lastDeliveredSeq === advancedDeliveredTo) {
+          m.lastDeliveredSeq = priorDeliveredSeq;
+          m.updatedAt = Date.now();
+        }
+      });
+    }
+    active.pendingWakeMembers.add(memberName);
+    await this.deliverPendingWakeForMember(active, memberName, {
+      allowMidTurnSteer: false,
+    });
+  }
+
+  private async tryMidTurnSteerBoardPosts(
+    active: ActiveSwarmSession,
+    member: SwarmMemberRecord,
+    unseen: readonly SwarmBoardMessage[],
+    qualifying: readonly SwarmBoardMessage[],
+    urgentPosts: readonly SwarmBoardMessage[],
+  ): Promise<'accepted' | 'session_idle' | 'fallback'> {
+    if (
+      !member.sessionId ||
+      typeof this.runtime.bridge.enqueueMidTurnMessage !== 'function'
+    ) {
+      return 'fallback';
+    }
+    const latestUrgentSeq = urgentPosts[urgentPosts.length - 1]!.seq;
+    const latestUnseenSeq = unseen[unseen.length - 1]!.seq;
+    const steeredSeqs = urgentPosts.map((p) => p.seq);
+    const dedupKey = `board:${member.name}`;
+    const prev = active.lastMidTurnSteerByKey.get(dedupKey);
+    const now = Date.now();
+    if (prev && prev.lastSeq >= latestUrgentSeq) {
+      return prev.lastSeq >= latestUnseenSeq ? 'accepted' : 'fallback';
+    }
+    if (prev && now - prev.at < this.midTurnSteerDedupMs) {
+      return 'fallback';
+    }
+
+    const messageId = `swarm:steer:${active.swarmId}:${member.name}:${latestUrgentSeq}`;
+    const steerText = buildMidTurnBoardSteerText(member.name, urgentPosts);
+    const priorDeliveredSeq = member.lastDeliveredSeq;
+    const urgentSeqSet = new Set(steeredSeqs);
+    const hasEarlierUnsteeredQualifying = qualifying.some(
+      (p) => p.seq < latestUrgentSeq && !urgentSeqSet.has(p.seq),
+    );
+    const advancedDeliveredTo = hasEarlierUnsteeredQualifying
+      ? undefined
+      : latestUrgentSeq;
+    let settledWithoutDrainFired = false;
+
+    let res: {
+      accepted: boolean;
+      messageId?: string;
+      reason?: 'session_idle';
+      duplicate?: boolean;
+    };
+    try {
+      res = this.runtime.bridge.enqueueMidTurnMessage(
+        member.sessionId,
+        steerText,
+        undefined,
+        messageId,
+        {
+          rejectIfIdle: true,
+          queueOnly: true,
+          onSettledWithoutDrain: () => {
+            settledWithoutDrainFired = true;
+            void this.handleBoardSteerSettledWithoutDrain(
+              active,
+              member.name,
+              steeredSeqs,
+              advancedDeliveredTo,
+              priorDeliveredSeq,
+              dedupKey,
+              messageId,
+            ).catch(() => {});
+          },
+        },
+      );
+    } catch {
+      return 'fallback';
+    }
+
+    if (res.accepted) {
+      if (!settledWithoutDrainFired) {
+        active.lastMidTurnSteerByKey.set(dedupKey, {
+          at: now,
+          lastSeq: latestUrgentSeq,
+          messageId,
+        });
+        let steeredSet = active.steeredBoardSeqs.get(member.name);
+        if (!steeredSet) {
+          steeredSet = new Set<number>();
+          active.steeredBoardSeqs.set(member.name, steeredSet);
+        }
+        for (const seq of steeredSeqs) steeredSet.add(seq);
+
+        if (advancedDeliveredTo !== undefined) {
+          await active.store.updateRoster((members) => {
+            const m = members.find((x) => x.name === member.name);
+            if (m && m.state !== 'killed') {
+              m.lastDeliveredSeq = Math.max(
+                m.lastDeliveredSeq ?? 0,
+                advancedDeliveredTo,
+              );
+              m.updatedAt = Date.now();
+            }
+          });
+        }
+        if (
+          hasEarlierUnsteeredQualifying ||
+          latestUnseenSeq > latestUrgentSeq
+        ) {
+          active.pendingWakeMembers.add(member.name);
+        }
+        this.emitUpdated(
+          active,
+          await active.store.getHead(),
+          `steer_${member.name}`,
+        );
+      }
+      return 'accepted';
+    }
+
+    if (res.reason === 'session_idle') {
+      return 'session_idle';
+    }
+    return 'fallback';
+  }
+
   private async deliverPendingWakeForMember(
     active: ActiveSwarmSession,
     memberName: string,
+    options?: { allowMidTurnSteer?: boolean },
   ): Promise<boolean> {
     if (active.disposed) return false;
     const [roster, posts] = await Promise.all([
@@ -801,20 +1053,54 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     ) {
       return false;
     }
-    if (member.state === 'working') {
-      active.pendingWakeMembers.add(memberName);
-      return false;
-    }
 
     const cursor = Math.max(
       member.lastDeliveredSeq ?? 0,
       member.waitSince ?? 0,
     );
-    const unseen = posts.filter((p) => p.seq > cursor);
+    const steeredSet = active.steeredBoardSeqs.get(memberName);
+    const unseen = posts.filter(
+      (p) => p.seq > cursor && !steeredSet?.has(p.seq),
+    );
     const qualifying = unseen.filter((p) => qualifiesForMember(p, member));
     if (qualifying.length === 0) return false;
 
-    const latestSeq = unseen[unseen.length - 1]!.seq;
+    let sessionIdleFallback = false;
+    if (member.state === 'working') {
+      const urgentPosts = qualifying.filter((p) =>
+        isHighPriorityBoardPost(p, member),
+      );
+      if (
+        options?.allowMidTurnSteer !== false &&
+        urgentPosts.length > 0 &&
+        typeof this.runtime.bridge.enqueueMidTurnMessage === 'function'
+      ) {
+        const steerOutcome = await this.tryMidTurnSteerBoardPosts(
+          active,
+          member,
+          unseen,
+          qualifying,
+          urgentPosts,
+        );
+        if (steerOutcome === 'accepted') {
+          return true;
+        }
+        if (steerOutcome === 'session_idle') {
+          sessionIdleFallback = true;
+        } else {
+          active.pendingWakeMembers.add(memberName);
+          return false;
+        }
+      } else {
+        active.pendingWakeMembers.add(memberName);
+        return false;
+      }
+    }
+
+    const latestSeq = Math.max(
+      unseen[unseen.length - 1]!.seq,
+      ...(steeredSet ? [...steeredSet] : [0]),
+    );
     let claimed = false;
     await active.store.updateRoster((members) => {
       const m = members.find((x) => x.name === memberName);
@@ -825,7 +1111,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         m.state === 'killed'
       )
         return;
-      if (m.state === 'working') {
+      if (m.state === 'working' && !sessionIdleFallback) {
         active.pendingWakeMembers.add(memberName);
         return;
       }
@@ -842,6 +1128,12 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     const head = posts.length > 0 ? posts[posts.length - 1]!.seq : 0;
     if (!claimed || active.disposed || !active.mcpOwners.has(member.sessionId))
       return false;
+    if (steeredSet) {
+      for (const seq of steeredSet) {
+        if (seq <= latestSeq) steeredSet.delete(seq);
+      }
+      if (steeredSet.size === 0) active.steeredBoardSeqs.delete(memberName);
+    }
     const partition = partitionWakePosts(unseen, posts, member);
     this.emitUpdated(active, head, `wake_${memberName}`);
     try {
@@ -871,15 +1163,91 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
   }
 
   /**
-   * Hook point for mid-turn live steering (Wave 2: `bridge.enqueueMidTurnMessage`).
-   * Returning false falls back to queuing the direct message until `turn_complete`.
+   * Mid-turn live steering for urgent agent DMs via `bridge.enqueueMidTurnMessage`.
+   * Returns `'accepted'` when queued mid-turn, `'session_idle'` when the bridge
+   * reports the target is already idle (caller should fall back to `sendSessionPrompt`),
+   * or `'fallback'` to queue until `turn_complete`.
    */
   protected async trySteerWorkingMember(
-    _active: ActiveSwarmSession,
-    _member: SwarmMemberRecord,
-    _messages: readonly SwarmDirectMessageRecord[],
-  ): Promise<boolean> {
-    return false;
+    active: ActiveSwarmSession,
+    member: SwarmMemberRecord,
+    messages: readonly SwarmDirectMessageRecord[],
+  ): Promise<'accepted' | 'session_idle' | 'fallback'> {
+    const dm = messages[messages.length - 1];
+    if (
+      !dm ||
+      dm.urgent !== true ||
+      !member.sessionId ||
+      typeof this.runtime.bridge.enqueueMidTurnMessage !== 'function'
+    ) {
+      return 'fallback';
+    }
+
+    const dedupKey = `dm:${member.name}`;
+    const prev = active.lastMidTurnSteerByKey.get(dedupKey);
+    const now = Date.now();
+    if (prev && prev.lastSeq >= dm.seq) {
+      return 'accepted';
+    }
+    if (prev && now - prev.at < this.midTurnSteerDedupMs) {
+      return 'fallback';
+    }
+
+    const messageId = `swarm:dm-steer:${active.swarmId}:${member.name}:${dm.seq}`;
+    const steerText = buildMidTurnDirectSteerText(member.name, dm);
+    let settledWithoutDrainFired = false;
+
+    let res: {
+      accepted: boolean;
+      messageId?: string;
+      reason?: 'session_idle';
+      duplicate?: boolean;
+    };
+    try {
+      res = this.runtime.bridge.enqueueMidTurnMessage(
+        member.sessionId,
+        steerText,
+        undefined,
+        messageId,
+        {
+          rejectIfIdle: true,
+          queueOnly: true,
+          onSettledWithoutDrain: () => {
+            settledWithoutDrainFired = true;
+            if (active.disposed) return;
+            if (
+              active.lastMidTurnSteerByKey.get(dedupKey)?.messageId ===
+              messageId
+            ) {
+              active.lastMidTurnSteerByKey.delete(dedupKey);
+            }
+            this.enqueuePendingDirectMessage(active, member.name, dm);
+            void this.deliverPendingDirectMessagesForMember(
+              active,
+              member.name,
+            ).catch(() => {});
+          },
+        },
+      );
+    } catch {
+      return 'fallback';
+    }
+
+    if (res.accepted) {
+      if (!settledWithoutDrainFired) {
+        active.lastMidTurnSteerByKey.set(dedupKey, {
+          at: now,
+          lastSeq: dm.seq,
+          messageId,
+        });
+      }
+      return 'accepted';
+    }
+
+    if (res.reason === 'session_idle') {
+      return 'session_idle';
+    }
+    return 'fallback';
   }
 
   private enqueuePendingDirectMessage(
@@ -898,6 +1266,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
   private async deliverPendingDirectMessagesForMember(
     active: ActiveSwarmSession,
     memberName: string,
+    options?: { allowWhenRosterWorking?: boolean },
   ): Promise<boolean> {
     if (active.disposed) return false;
     const queued = active.pendingDirectMessages.get(memberName);
@@ -913,7 +1282,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         !m?.sessionId ||
         !active.mcpOwners.has(m.sessionId) ||
         m.state === 'killed' ||
-        m.state === 'working'
+        (m.state === 'working' && !options?.allowWhenRosterWorking)
       ) {
         return;
       }
@@ -1014,13 +1383,19 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     const anyApproval = nonKilled.some((m) => m.awaitingApproval === true);
     if (anyWorking || anyApproval) return;
 
-    const hasUnfinished = Object.values(plan?.workItems ?? {}).some(
+    const unfinishedItems = Object.values(plan?.workItems ?? {}).filter(
       (item) => !isVerifiedDone(item) && item.status !== 'stopped',
     );
-    if (!hasUnfinished) return;
+    if (unfinishedItems.length === 0) return;
 
     const coordinator = roster.find((m) => m.name === SWARM_COORDINATOR_NAME);
     if (!coordinator?.sessionId) return;
+
+    await this.refreshBudgetAndEmitNotices(active, nonKilled).catch(() => {});
+    if (active.disposed) return;
+    const promptDeltas = active.budgetTracker.consumeWatchdogPromptDeltas(
+      nonKilled.map((m) => m.name),
+    );
 
     const priorStallWakeHead = active.lastStallWakeHead;
     const priorState = coordinator.state;
@@ -1039,10 +1414,10 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       await this.sendSessionPrompt(
         coordinator.sessionId,
         'Swarm · Check pending work',
-        buildWakePrompt(
+        buildStallWatchdogPrompt(
           SWARM_COORDINATOR_NAME,
-          { fullPosts: [], digestPosts: [], omittedDigestCount: 0 },
-          true,
+          promptDeltas,
+          unfinishedItems,
         ),
       );
     } catch (error) {
@@ -1226,14 +1601,19 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       });
     }
 
+    const existingPosts = await store.readBoard();
     const active: ActiveSwarmSession = {
       swarmId: store.swarmId,
       coordinatorSessionId,
       store,
+      boardIndex: SwarmBoardIndex.fromPosts(existingPosts),
+      budgetTracker: new SwarmBudgetTracker(params.budget),
       mcpOwners: new Map(),
       eventStops: new Map(),
       pendingWakeMembers: new Set(),
       pendingDirectMessages: new Map(),
+      steeredBoardSeqs: new Map(),
+      lastMidTurnSteerByKey: new Map(),
       stallTimer: null,
       lastStallWakeHead: -1,
       goalBatchEpoch: 0,
@@ -1316,6 +1696,8 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     active.disposed = true;
     active.pendingWakeMembers.clear();
     active.pendingDirectMessages.clear();
+    active.steeredBoardSeqs.clear();
+    active.lastMidTurnSteerByKey.clear();
     if (active.stallTimer) {
       clearTimeout(active.stallTimer);
       active.stallTimer = null;
@@ -1562,6 +1944,9 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
           text: `@${member.name}\n${params.brief.trim()}`,
           kind: 'brief',
         });
+        if (!postResult.deduplicated) {
+          active.boardIndex.addPost(postResult.post);
+        }
         briefPost = postResult.post;
         briefPosts.push(postResult.post);
       }
@@ -1665,6 +2050,18 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     const active = this.getActiveOrThrow(swarmId);
     const meta = await active.store.readMeta();
     if (!meta) throw new Error(`Swarm "${swarmId}" metadata is missing.`);
+
+    const rosterForBudget = await active.store.readRoster();
+    await this.refreshBudgetAndEmitNotices(active, rosterForBudget).catch(
+      () => {},
+    );
+    const budgetCheck = active.budgetTracker.canAddWorkers();
+    if (!budgetCheck.allowed) {
+      throw new Error(
+        budgetCheck.reason ??
+          'Budget exceeded: spawning new Swarm workers is blocked.',
+      );
+    }
 
     if (params.resume === true) {
       return this.resumeStoppedWorker(active, meta.title, callerName, params);
@@ -1858,7 +2255,11 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
             }
           },
         );
-        let postResult: { post: SwarmBoardMessage; head: number };
+        let postResult: {
+          post: SwarmBoardMessage;
+          head: number;
+          deduplicated: boolean;
+        };
         try {
           if (active.disposed) throw new Error('Swarm has stopped.');
           postResult = await active.store.appendPost({
@@ -1866,6 +2267,9 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
             text: `@${target.name}\n${target.brief}`,
             kind: 'brief',
           });
+          if (!postResult.deduplicated) {
+            active.boardIndex.addPost(postResult.post);
+          }
           await active.store.updateRoster((members) => {
             const m = members.find((x) => x.name === target.name);
             if (m) m.lastDeliveredSeq = postResult.post.seq;
@@ -1976,6 +2380,9 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     title: string;
     head: number;
     members: SwarmMemberStatusEntry[];
+    openFails: SwarmOpenFailEntry[];
+    budgetSummary: SwarmBudgetSummary;
+    kpiLines: string[];
   }> {
     const active = this.getActiveOrThrow(swarmId);
     const [meta, roster, posts] = await Promise.all([
@@ -1984,7 +2391,11 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       active.store.readBoard(),
     ]);
     if (!meta) throw new Error(`Swarm "${swarmId}" metadata is missing.`);
+    await this.refreshBudgetAndEmitNotices(active, roster).catch(() => {});
     const head = posts.length > 0 ? posts[posts.length - 1]!.seq : 0;
+    const openFails = computeOpenFails(posts);
+    const budgetSummary = active.budgetTracker.getSummary();
+    const kpiLines = active.budgetTracker.formatKpiLines();
 
     const members: SwarmMemberStatusEntry[] = roster.map((m) => {
       const seen = Math.max(m.lastDeliveredSeq ?? 0, m.waitSince ?? 0);
@@ -2016,7 +2427,15 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       };
     });
 
-    return { swarmId: meta.swarmId, title: meta.title, head, members };
+    return {
+      swarmId: meta.swarmId,
+      title: meta.title,
+      head,
+      members,
+      openFails,
+      budgetSummary,
+      kpiLines,
+    };
   }
 
   async listModels(
@@ -2254,6 +2673,9 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
 
     active.pendingWakeMembers.delete(name);
     active.pendingDirectMessages.delete(name);
+    active.steeredBoardSeqs.delete(name);
+    active.lastMidTurnSteerByKey.delete(`board:${name}`);
+    active.lastMidTurnSteerByKey.delete(`dm:${name}`);
     const cleanup = await this.closeWorker(active, member, true);
 
     await active.store.updateRoster((members) => {
@@ -2310,7 +2732,15 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       text: params.text,
       requestId: params.requestId,
       waitingOn: params.waitingOn,
+      kind: params.kind,
+      messageType: params.messageType,
+      scope: params.scope,
+      basis: params.basis,
+      resolvesFailSeqs: params.resolvesFailSeqs,
     });
+    if (!deduplicated) {
+      active.boardIndex.addPost(post);
+    }
 
     const roster = await active.store.readRoster();
     const knownNames = new Set(roster.map((m) => m.name));
@@ -2335,6 +2765,28 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     }
 
     if (!deduplicated) {
+      if (post.mentions.length > 0) {
+        const pairMembers = roster.filter(
+          (m) =>
+            m.name === callerName ||
+            (post.mentions.includes(m.name) && m.state !== 'killed'),
+        );
+        if (pairMembers.length > 0) {
+          await this.refreshBudgetAndEmitNotices(active, pairMembers).catch(
+            () => {},
+          );
+        }
+        for (const mentioned of post.mentions) {
+          if (!knownNames.has(mentioned) || mentioned === callerName) continue;
+          const pingPong = active.budgetTracker.recordPeerExchange(
+            callerName,
+            mentioned,
+          );
+          if (pingPong.triggered && pingPong.warning) {
+            warnings.push(pingPong.warning);
+          }
+        }
+      }
       this.emitUpdated(active, head, 'post_added');
       // Wake every qualifying peer. The post is already durable, so a rejected
       // wake is reported and left for retry instead of failing the call.
@@ -2479,6 +2931,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       from: callerName,
       to,
       text,
+      urgent: params.urgent,
       requestId: params.requestId,
     });
     if (deduplicated) {
@@ -2491,11 +2944,23 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       };
     }
 
+    const pairMembers = roster.filter(
+      (m) => m.name === callerName || m.name === to,
+    );
+    if (pairMembers.length > 0) {
+      await this.refreshBudgetAndEmitNotices(active, pairMembers).catch(
+        () => {},
+      );
+    }
+    const pingPong = active.budgetTracker.recordPeerExchange(callerName, to);
+    const pingPongWarning = pingPong.triggered ? pingPong.warning : undefined;
+
+    let sessionIdleFallback = false;
     if (target.state === 'working') {
-      const steered = await this.trySteerWorkingMember(active, target, [
+      const steerOutcome = await this.trySteerWorkingMember(active, target, [
         message,
       ]);
-      if (steered) {
+      if (steerOutcome === 'accepted') {
         this.emitUpdated(
           active,
           await active.store.getHead(),
@@ -2507,7 +2972,11 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
           delivered: true,
           queued: false,
           deduplicated: false,
+          ...(pingPongWarning ? { warning: pingPongWarning } : {}),
         };
+      }
+      if (steerOutcome === 'session_idle') {
+        sessionIdleFallback = true;
       }
     }
 
@@ -2516,6 +2985,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       const delivered = await this.deliverPendingDirectMessagesForMember(
         active,
         to,
+        sessionIdleFallback ? { allowWhenRosterWorking: true } : undefined,
       );
       return {
         seq: message.seq,
@@ -2523,17 +2993,22 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         delivered,
         queued: !delivered,
         deduplicated: false,
+        ...(pingPongWarning ? { warning: pingPongWarning } : {}),
       };
     } catch (error) {
+      const deliveryWarning = `Could not deliver direct message to @${to} immediately: ${
+        error instanceof Error ? error.message : String(error)
+      }`;
+      const combinedWarning = pingPongWarning
+        ? `${deliveryWarning}; ${pingPongWarning}`
+        : deliveryWarning;
       return {
         seq: message.seq,
         to,
         delivered: false,
         queued: true,
         deduplicated: false,
-        warning: `Could not deliver direct message to @${to} immediately: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        warning: combinedWarning,
       };
     }
   }
@@ -2706,6 +3181,96 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     };
   }
 
+  private async wakeOneIdleWorkerForQueuedWork(
+    active: ActiveSwarmSession,
+    plan: SwarmPlanDocument,
+  ): Promise<boolean> {
+    if (active.disposed) return false;
+    const roster = await active.store.readRoster();
+    const killedNames = new Set(
+      roster.filter((m) => m.state === 'killed').map((m) => m.name),
+    );
+    const queuedItems = Object.values(plan.workItems).filter(
+      (item) =>
+        item.status === 'queued' &&
+        item.owners.every((owner) => killedNames.has(owner)),
+    );
+    if (queuedItems.length === 0) return false;
+
+    const busyOwners = new Set(
+      Object.values(plan.workItems)
+        .filter((item) => item.status === 'running')
+        .flatMap((item) => item.owners),
+    );
+    const candidates = roster
+      .filter(
+        (m) =>
+          m.role !== 'coordinator' &&
+          m.state === 'waiting' &&
+          !m.awaitingApproval &&
+          m.sessionId &&
+          active.mcpOwners.has(m.sessionId) &&
+          !busyOwners.has(m.name),
+      )
+      .sort((a, b) => a.updatedAt - b.updatedAt);
+
+    const candidate = candidates[0];
+    if (!candidate?.sessionId) return false;
+
+    let claimed = false;
+    await active.store.updateRoster((members) => {
+      const m = members.find((x) => x.name === candidate.name);
+      if (
+        active.disposed ||
+        !m?.sessionId ||
+        !active.mcpOwners.has(m.sessionId) ||
+        m.state !== 'waiting' ||
+        m.awaitingApproval
+      ) {
+        return;
+      }
+      claimed = true;
+      m.state = 'working';
+      m.updatedAt = Date.now();
+    });
+    if (!claimed || active.disposed) return false;
+
+    const queuedSummary = queuedItems
+      .slice(0, 5)
+      .map((item) => `${item.id} ("${item.title}")`)
+      .join(', ');
+    const displayText = `Swarm · Queued work available (${queuedItems.map((i) => i.id).join(', ')})`;
+    const modelPrompt = [
+      `[Swarm Work Available for @${candidate.name}]`,
+      `Work item(s) completed and unassigned queued work remains: ${queuedSummary}.`,
+      `Call \`read_plan\` to inspect available work and \`claim_work_item(work_item_id: "${queuedItems[0]!.id}")\` to take one, or call \`swarm_wait\` to stay parked.`,
+    ].join('\n');
+
+    try {
+      await this.sendSessionPrompt(
+        candidate.sessionId,
+        displayText,
+        modelPrompt,
+      );
+    } catch {
+      await active.store.updateRoster((members) => {
+        const m = members.find((x) => x.name === candidate.name);
+        if (m && m.state === 'working') {
+          m.state = 'waiting';
+          m.updatedAt = Date.now();
+        }
+      });
+      return false;
+    }
+
+    this.emitUpdated(
+      active,
+      await active.store.getHead(),
+      `work_available_wake_${candidate.name}`,
+    );
+    return true;
+  }
+
   async updatePlan(
     swarmId: string,
     callerName: string,
@@ -2720,8 +3285,12 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     if (callerName !== SWARM_COORDINATOR_NAME) {
       throw new Error('Only the coordinator can update the swarm plan.');
     }
-    const plan = await active.store.updatePlan(patch);
+    const { plan, completedOrSubmittedIds } =
+      await active.store.updatePlanWithTransitions(patch);
     this.emitUpdated(active, await active.store.getHead(), 'plan_updated');
+    if (completedOrSubmittedIds.length > 0) {
+      await this.wakeOneIdleWorkerForQueuedWork(active, plan).catch(() => {});
+    }
     const allItems = Object.values(plan.workItems);
     return {
       revision: plan.revision,
@@ -2729,6 +3298,139 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       totalWorkItems: allItems.length,
       threadsCount: plan.threads.length,
     };
+  }
+
+  async readPlan(
+    swarmId: string,
+    _callerName: string,
+  ): Promise<{
+    plan: SwarmPlanDocument | null;
+    summary: string;
+  }> {
+    const active = this.getActiveOrThrow(swarmId);
+    const plan = await active.store.readPlan();
+    return { plan, summary: formatPlanReadSummary(plan) };
+  }
+
+  async claimWorkItem(
+    swarmId: string,
+    callerName: string,
+    workItemId: string,
+  ): Promise<{
+    claimed: boolean;
+    revision?: number;
+    workItem?: SwarmWorkItem;
+    message: string;
+  }> {
+    const active = this.getActiveOrThrow(swarmId);
+    if (callerName === SWARM_COORDINATOR_NAME) {
+      throw new Error(
+        'Only Swarm workers may claim work items; use swarm_plan as Coordinator.',
+      );
+    }
+    const roster = await active.store.readRoster();
+    const caller = roster.find((m) => m.name === callerName);
+    if (!caller || caller.state === 'killed') {
+      throw new Error(`Swarm member "${callerName}" cannot claim work items.`);
+    }
+
+    const res = await active.store.claimWorkItem(workItemId, callerName);
+    if (!res.claimed) {
+      return { claimed: false, message: res.message };
+    }
+    this.emitUpdated(active, await active.store.getHead(), 'plan_updated');
+    return {
+      claimed: true,
+      revision: res.revision,
+      workItem: res.workItem,
+      message: `Claimed work item "${res.workItem.id}" ("${res.workItem.title}") at plan rev ${res.revision}.`,
+    };
+  }
+
+  async searchBoard(
+    swarmId: string,
+    _callerName: string,
+    params: SwarmSearchBoardParams,
+  ): Promise<{
+    head: number;
+    results: SwarmBoardSearchResult[];
+  }> {
+    const active = this.getActiveOrThrow(swarmId);
+    const head = await active.store.getHead();
+    if (active.boardIndex.size < head) {
+      active.boardIndex.addPosts(await active.store.readBoard());
+    }
+    const results = active.boardIndex.search(params.query, {
+      topK: params.topK,
+      messageTypes: params.messageTypes,
+    });
+    return { head, results };
+  }
+
+  async inspectWorkerDiff(
+    swarmId: string,
+    _callerName: string,
+    params: SwarmInspectWorkerDiffParams,
+  ): Promise<InspectWorkerDiffResult> {
+    const active = this.getActiveOrThrow(swarmId);
+    const targetName = params.member.trim().replace(/^@/, '');
+    if (!targetName || isPrototypeKey(targetName)) {
+      throw new Error(`Invalid swarm member name "${params.member}".`);
+    }
+    const roster = await active.store.readRoster();
+    const target = roster.find((m) => m.name === targetName);
+    if (!target) {
+      throw new Error(`Unknown swarm member "${targetName}".`);
+    }
+    if (!target.worktreeBranch) {
+      throw new Error(
+        `Member "${targetName}" does not have an isolated worktree branch.`,
+      );
+    }
+    return inspectWorkerDiffSafe({
+      workspaceCwd: this.runtime.workspaceCwd,
+      targetBranch: target.worktreeBranch,
+      paths: params.paths,
+      maxChars: params.maxChars,
+    });
+  }
+
+  async applyWorkerPatch(
+    swarmId: string,
+    callerName: string,
+    params: SwarmApplyWorkerPatchParams,
+  ): Promise<ApplyWorkerPatchResult> {
+    const active = this.getActiveOrThrow(swarmId);
+    const targetName = params.member.trim().replace(/^@/, '');
+    if (!targetName || isPrototypeKey(targetName)) {
+      throw new Error(`Invalid swarm member name "${params.member}".`);
+    }
+    if (targetName === callerName) {
+      throw new Error('Cannot apply a worker patch from your own branch.');
+    }
+    const roster = await active.store.readRoster();
+    const caller = roster.find((m) => m.name === callerName);
+    if (!caller || caller.workspaceMode === 'inherit' || !caller.worktreePath) {
+      throw new Error(
+        'apply_worker_patch is only allowed inside an isolated branch worktree.',
+      );
+    }
+    const target = roster.find((m) => m.name === targetName);
+    if (!target) {
+      throw new Error(`Unknown swarm member "${targetName}".`);
+    }
+    if (!target.worktreeBranch) {
+      throw new Error(
+        `Member "${targetName}" does not have an isolated worktree branch.`,
+      );
+    }
+    return applyWorkerPatchSafe({
+      callerWorktreePath: caller.worktreePath,
+      targetBranch: target.worktreeBranch,
+      paths: params.paths,
+      workspaceMode: caller.workspaceMode,
+      mainWorkspaceCwd: this.runtime.workspaceCwd,
+    });
   }
 
   async dispose(): Promise<void> {

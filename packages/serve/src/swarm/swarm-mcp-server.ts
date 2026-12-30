@@ -10,17 +10,35 @@ import {
   SWARM_MAX_LIVE_WORKERS,
   SWARM_REASONING_EFFORTS,
   type SwarmAddParams,
+  type SwarmApplyWorkerPatchParams,
   type SwarmBoardMessage,
+  type SwarmBoardMessageType,
+  type SwarmInspectWorkerDiffParams,
   type SwarmMemberRole,
   type SwarmMemberStatusEntry,
+  type SwarmOpenFailEntry,
+  type SwarmPlanDocument,
   type SwarmPlanPatch,
   type SwarmPostMessageParams,
   type SwarmReadBoardParams,
   type SwarmReasoningEffort,
+  type SwarmSearchBoardParams,
   type SwarmSendDirectMessageParams,
   type SwarmWaitParams,
+  type SwarmWorkItem,
 } from './types.js';
 import { isPrototypeKey } from './swarm-store.js';
+import type { SwarmBoardSearchResult } from './swarm-board-index.js';
+import type { SwarmBudgetSummary } from './swarm-budget.js';
+import type {
+  ApplyWorkerPatchResult,
+  InspectWorkerDiffResult,
+} from './swarm-diff.js';
+import {
+  SWARM_BOARD_MESSAGE_TYPES,
+  formatOpenFailsLine,
+  isSwarmBoardMessageType,
+} from './swarm-evidence.js';
 
 export type JsonRpcMessage = Record<string, unknown>;
 
@@ -53,6 +71,9 @@ export interface SwarmMcpToolBackend {
     title: string;
     head: number;
     members: SwarmMemberStatusEntry[];
+    openFails?: SwarmOpenFailEntry[];
+    budgetSummary?: SwarmBudgetSummary;
+    kpiLines?: string[];
   }>;
   listModels(
     swarmId: string,
@@ -146,6 +167,41 @@ export interface SwarmMcpToolBackend {
     totalWorkItems: number;
     threadsCount: number;
   }>;
+  readPlan(
+    swarmId: string,
+    callerName: string,
+  ): Promise<{
+    plan: SwarmPlanDocument | null;
+    summary: string;
+  }>;
+  claimWorkItem(
+    swarmId: string,
+    callerName: string,
+    workItemId: string,
+  ): Promise<{
+    claimed: boolean;
+    revision?: number;
+    workItem?: SwarmWorkItem;
+    message: string;
+  }>;
+  searchBoard(
+    swarmId: string,
+    callerName: string,
+    params: SwarmSearchBoardParams,
+  ): Promise<{
+    head: number;
+    results: SwarmBoardSearchResult[];
+  }>;
+  inspectWorkerDiff(
+    swarmId: string,
+    callerName: string,
+    params: SwarmInspectWorkerDiffParams,
+  ): Promise<InspectWorkerDiffResult>;
+  applyWorkerPatch(
+    swarmId: string,
+    callerName: string,
+    params: SwarmApplyWorkerPatchParams,
+  ): Promise<ApplyWorkerPatchResult>;
 }
 
 const SWARM_TOOL_DEF = {
@@ -279,13 +335,35 @@ const SWARM_PLAN_TOOL_DEF = {
 const POST_MESSAGE_TOOL_DEF = {
   name: 'post_message',
   description:
-    'Post a message to the shared Swarm message board, tagged with your daemon-bound member name. Use @member to wake specific peers (or @all only for swarm-wide decisions) and #seq to reference earlier posts.',
+    'Post a message to the shared Swarm message board, tagged with your daemon-bound member name. Use @member to wake specific peers (or @all only for swarm-wide decisions) and #seq to reference earlier posts. Supports typed evidence (`fact`, `fail`, `patch_summary`) with `basis`, `scope`, and `resolves_fail_seqs`.',
   inputSchema: {
     type: 'object',
     properties: {
       text: {
         type: 'string',
         description: 'Message body to post to the public board.',
+      },
+      message_type: {
+        type: 'string',
+        enum: [...SWARM_BOARD_MESSAGE_TYPES],
+        description:
+          'Optional post classification: "post" (default), "fact" (verified finding; requires basis), "fail" (reproducible defect/blocker; requires basis), or "patch_summary" (concise change handoff).',
+      },
+      scope: {
+        type: 'string',
+        description:
+          'Optional module/subsystem scope label (e.g. "auth", "swarm-store").',
+      },
+      basis: {
+        type: 'string',
+        description:
+          'Required for "fact" and "fail" posts: concrete grounding evidence (file:line, command, or test output).',
+      },
+      resolves_fail_seqs: {
+        type: 'array',
+        items: { type: 'integer', minimum: 1 },
+        description:
+          'Optional list of earlier FAIL post #seqs resolved by this post.',
       },
       request_id: {
         type: 'string',
@@ -318,12 +396,127 @@ const SEND_DIRECT_MESSAGE_TOOL_DEF = {
         type: 'string',
         description: 'Private message body to send to the target member.',
       },
+      urgent: {
+        type: 'boolean',
+        description:
+          'When true, deliver as a mid-turn live steer if the target is currently working (use only for stop-loss/blocking alerts, not routine chatter).',
+      },
       request_id: {
         type: 'string',
         description: 'Optional idempotency key for retry-safe delivery.',
       },
     },
     required: ['to', 'text'],
+    additionalProperties: false,
+  },
+};
+
+const READ_PLAN_TOOL_DEF = {
+  name: 'read_plan',
+  description:
+    'Read-only summary of the current Swarm plan (plan.json), including goal, threads, and work item statuses/owners.',
+  inputSchema: {
+    type: 'object',
+    properties: {},
+    additionalProperties: false,
+  },
+};
+
+const CLAIM_WORK_ITEM_TOOL_DEF = {
+  name: 'claim_work_item',
+  description:
+    'Atomically claim an unassigned queued work item from plan.json. Succeeds only when the item is "queued" with no active owner and you currently own 0 "running" work items.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      work_item_id: {
+        type: 'string',
+        description: 'ID of the queued work item to claim.',
+      },
+    },
+    required: ['work_item_id'],
+    additionalProperties: false,
+  },
+};
+
+const SEARCH_BOARD_TOOL_DEF = {
+  name: 'search_board',
+  description:
+    'Search the Swarm board with BM25 lexical relevance + decaying peer-citation ranking. Strictly filters to lexically matching posts (Rel > 0) and includes downstream referenced_by citations.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      query: {
+        type: 'string',
+        description: 'Search query keywords.',
+      },
+      top_k: {
+        type: 'integer',
+        minimum: 1,
+        maximum: 50,
+        description: 'Maximum number of ranked posts to return (default: 8).',
+      },
+      message_types: {
+        type: 'array',
+        items: { type: 'string', enum: [...SWARM_BOARD_MESSAGE_TYPES] },
+        description:
+          'Optional filter restricting search to specific post types (e.g. ["fact", "fail"]).',
+      },
+    },
+    required: ['query'],
+    additionalProperties: false,
+  },
+};
+
+const INSPECT_WORKER_DIFF_TOOL_DEF = {
+  name: 'inspect_worker_diff',
+  description:
+    'Inspect `git diff --stat HEAD...<workerBranch>` and optional scoped file diffs for a Swarm worker running in an isolated branch worktree.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      member: {
+        type: 'string',
+        description: 'Target worker roster name with an isolated branch.',
+      },
+      paths: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Optional relative repository file paths to expand full diffs for.',
+      },
+      max_chars: {
+        type: 'integer',
+        minimum: 100,
+        maximum: 50000,
+        description:
+          'Maximum diff output length in characters (default: 6000).',
+      },
+    },
+    required: ['member'],
+    additionalProperties: false,
+  },
+};
+
+const APPLY_WORKER_PATCH_TOOL_DEF = {
+  name: 'apply_worker_patch',
+  description:
+    'Safely copy selected relative file paths from another worker branch into your own isolated branch worktree. Refuses the entire batch if any requested path has local uncommitted modifications.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      member: {
+        type: 'string',
+        description: 'Source worker roster name with an isolated branch.',
+      },
+      paths: {
+        type: 'array',
+        minItems: 1,
+        items: { type: 'string' },
+        description: 'Relative file paths to copy from the source branch.',
+      },
+    },
+    required: ['member', 'paths'],
     additionalProperties: false,
   },
 };
@@ -419,7 +612,22 @@ export function formatBoardMessages(
 ): string {
   if (messages.length === 0) return '(no matching posts)';
   return messages
-    .map((m) => `#${m.seq} @${m.agent}${formatTargetsSuffix(m)}:\n${m.text}`)
+    .map((m) => {
+      const badge =
+        m.messageType && m.messageType !== 'post'
+          ? ` [${m.messageType.toUpperCase()}]`
+          : '';
+      const scope = m.scope ? ` (scope: ${m.scope})` : '';
+      const extras: string[] = [];
+      if (m.basis) extras.push(`Basis: ${m.basis}`);
+      if (m.resolvesFailSeqs && m.resolvesFailSeqs.length > 0) {
+        extras.push(
+          `Resolves FAIL: ${m.resolvesFailSeqs.map((s) => `#${s}`).join(', ')}`,
+        );
+      }
+      const suffix = extras.length > 0 ? `\n${extras.join('\n')}` : '';
+      return `#${m.seq}${badge}${scope} @${m.agent}${formatTargetsSuffix(m)}:\n${m.text}${suffix}`;
+    })
     .join('\n\n');
 }
 
@@ -519,16 +727,24 @@ export class SwarmMcpServer {
       ? [
           SWARM_TOOL_DEF,
           SWARM_PLAN_TOOL_DEF,
+          READ_PLAN_TOOL_DEF,
           POST_MESSAGE_TOOL_DEF,
           SEND_DIRECT_MESSAGE_TOOL_DEF,
           READ_BOARD_TOOL_DEF,
+          SEARCH_BOARD_TOOL_DEF,
+          INSPECT_WORKER_DIFF_TOOL_DEF,
           SWARM_WAIT_TOOL_DEF,
         ]
       : [
           SWARM_TOOL_DEF,
+          READ_PLAN_TOOL_DEF,
+          CLAIM_WORK_ITEM_TOOL_DEF,
           POST_MESSAGE_TOOL_DEF,
           SEND_DIRECT_MESSAGE_TOOL_DEF,
           READ_BOARD_TOOL_DEF,
+          SEARCH_BOARD_TOOL_DEF,
+          INSPECT_WORKER_DIFF_TOOL_DEF,
+          APPLY_WORKER_PATCH_TOOL_DEF,
           SWARM_WAIT_TOOL_DEF,
         ];
   }
@@ -613,12 +829,22 @@ export class SwarmMcpServer {
           return await this.handleSwarmTool(args, context);
         case 'swarm_plan':
           return await this.handleSwarmPlanTool(args, context);
+        case 'read_plan':
+          return await this.handleReadPlanTool(context);
+        case 'claim_work_item':
+          return await this.handleClaimWorkItemTool(args, context);
         case 'post_message':
           return await this.handlePostMessageTool(args, context);
         case 'send_direct_message':
           return await this.handleSendDirectMessageTool(args, context);
         case 'read_board':
           return await this.handleReadBoardTool(args, context);
+        case 'search_board':
+          return await this.handleSearchBoardTool(args, context);
+        case 'inspect_worker_diff':
+          return await this.handleInspectWorkerDiffTool(args, context);
+        case 'apply_worker_patch':
+          return await this.handleApplyWorkerPatchTool(args, context);
         case 'swarm_wait':
           return await this.handleSwarmWaitTool(args, context);
         default:
@@ -731,16 +957,21 @@ export class SwarmMcpServer {
           context.swarmId,
           context.memberName,
         );
-        return toolSuccess(
-          `${formatStatusLines(status.title, status.head, status.members)}\nswarmId: ${status.swarmId}`,
-          {
-            type: 'swarm_result',
-            action: 'status',
-            swarmId: status.swarmId,
-            title: status.title,
-            head: status.head,
-          },
-        );
+        const sections = [
+          formatStatusLines(status.title, status.head, status.members),
+          formatOpenFailsLine(status.openFails ?? []),
+          ...(status.kpiLines ?? []),
+          `swarmId: ${status.swarmId}`,
+        ];
+        return toolSuccess(sections.join('\n'), {
+          type: 'swarm_result',
+          action: 'status',
+          swarmId: status.swarmId,
+          title: status.title,
+          head: status.head,
+          ...(status.openFails ? { openFails: status.openFails } : {}),
+          ...(status.budgetSummary ? { budget: status.budgetSummary } : {}),
+        });
       }
 
       case 'models': {
@@ -886,11 +1117,49 @@ export class SwarmMcpServer {
     if (!text.trim()) {
       return toolError('`text` must be a non-empty string.');
     }
+    let messageType: SwarmBoardMessageType | undefined;
+    if (args['message_type'] !== undefined) {
+      if (!isSwarmBoardMessageType(args['message_type'])) {
+        return toolError(
+          `\`message_type\` must be one of: ${SWARM_BOARD_MESSAGE_TYPES.join(', ')}.`,
+        );
+      }
+      messageType = args['message_type'];
+    }
+    let resolvesFailSeqs: number[] | undefined;
+    if (args['resolves_fail_seqs'] !== undefined) {
+      if (!Array.isArray(args['resolves_fail_seqs'])) {
+        return toolError('`resolves_fail_seqs` must be an array of integers.');
+      }
+      resolvesFailSeqs = [];
+      for (const entry of args['resolves_fail_seqs']) {
+        if (
+          typeof entry !== 'number' ||
+          !Number.isInteger(entry) ||
+          entry < 1
+        ) {
+          return toolError(
+            '`resolves_fail_seqs` must contain positive integer sequence numbers.',
+          );
+        }
+        resolvesFailSeqs.push(entry);
+      }
+    }
     const res = await this.backend.postMessage(
       context.swarmId,
       context.memberName,
       {
         text,
+        ...(messageType ? { messageType } : {}),
+        ...(typeof args['scope'] === 'string' && args['scope'].trim()
+          ? { scope: args['scope'].trim() }
+          : {}),
+        ...(typeof args['basis'] === 'string' && args['basis'].trim()
+          ? { basis: args['basis'].trim() }
+          : {}),
+        ...(resolvesFailSeqs && resolvesFailSeqs.length > 0
+          ? { resolvesFailSeqs }
+          : {}),
         ...(typeof args['request_id'] === 'string' && args['request_id'].trim()
           ? { requestId: args['request_id'].trim() }
           : {}),
@@ -915,6 +1184,171 @@ export class SwarmMcpServer {
       lines.push(`Warnings: ${res.warnings.join('; ')}`);
     }
     return toolSuccess(lines.join('\n'));
+  }
+
+  private async handleReadPlanTool(
+    context: SwarmMcpCallerContext,
+  ): Promise<unknown> {
+    const res = await this.backend.readPlan(
+      context.swarmId,
+      context.memberName,
+    );
+    return toolSuccess(res.summary);
+  }
+
+  private async handleClaimWorkItemTool(
+    args: Record<string, unknown>,
+    context: SwarmMcpCallerContext,
+  ): Promise<unknown> {
+    if (context.role === 'coordinator') {
+      return toolError(
+        'Only Swarm workers may call `claim_work_item`; use `swarm_plan` as Coordinator.',
+      );
+    }
+    const workItemId =
+      typeof args['work_item_id'] === 'string'
+        ? args['work_item_id'].trim()
+        : '';
+    if (!workItemId) {
+      return toolError('`work_item_id` is required for claim_work_item.');
+    }
+    const res = await this.backend.claimWorkItem(
+      context.swarmId,
+      context.memberName,
+      workItemId,
+    );
+    return res.claimed ? toolSuccess(res.message) : toolError(res.message);
+  }
+
+  private async handleSearchBoardTool(
+    args: Record<string, unknown>,
+    context: SwarmMcpCallerContext,
+  ): Promise<unknown> {
+    const query = typeof args['query'] === 'string' ? args['query'].trim() : '';
+    if (!query) {
+      return toolError('`query` must be a non-empty string.');
+    }
+    let messageTypes: SwarmBoardMessageType[] | undefined;
+    if (args['message_types'] !== undefined) {
+      if (!Array.isArray(args['message_types'])) {
+        return toolError('`message_types` must be an array of post types.');
+      }
+      messageTypes = [];
+      for (const entry of args['message_types']) {
+        if (!isSwarmBoardMessageType(entry)) {
+          return toolError(
+            `Invalid message_types entry "${String(entry)}". Must be one of: ${SWARM_BOARD_MESSAGE_TYPES.join(', ')}.`,
+          );
+        }
+        messageTypes.push(entry);
+      }
+    }
+    const res = await this.backend.searchBoard(
+      context.swarmId,
+      context.memberName,
+      {
+        query,
+        ...(typeof args['top_k'] === 'number' ? { topK: args['top_k'] } : {}),
+        ...(messageTypes && messageTypes.length > 0 ? { messageTypes } : {}),
+      },
+    );
+    if (res.results.length === 0) {
+      return toolSuccess(
+        `Board head: #${res.head} — no matching posts for "${query}".`,
+      );
+    }
+    const blocks = res.results.map((r) => {
+      const badge =
+        r.post.messageType && r.post.messageType !== 'post'
+          ? ` [${r.post.messageType.toUpperCase()}]`
+          : '';
+      const scope = r.post.scope ? ` (scope: ${r.post.scope})` : '';
+      const cited =
+        r.referencedBy.length > 0
+          ? `, referenced_by: [${r.referencedBy.map((s) => `#${s}`).join(', ')}]`
+          : '';
+      const basis = r.post.basis ? `\nBasis: ${r.post.basis}` : '';
+      return `#${r.post.seq}${badge}${scope} @${r.post.agent} (score=${r.score.toFixed(3)}, bm25=${r.bm25.toFixed(3)}, citation=${r.citationWeight.toFixed(3)}${cited}):\n${r.post.text}${basis}`;
+    });
+    return toolSuccess(
+      `Board head: #${res.head} (${res.results.length} ranked hit(s) for "${query}"):\n\n${blocks.join('\n\n')}`,
+    );
+  }
+
+  private async handleInspectWorkerDiffTool(
+    args: Record<string, unknown>,
+    context: SwarmMcpCallerContext,
+  ): Promise<unknown> {
+    const rawMember =
+      typeof args['member'] === 'string' ? args['member'].trim() : '';
+    const member = rawMember.startsWith('@')
+      ? rawMember.slice(1).trim()
+      : rawMember;
+    if (!member) {
+      return toolError('`member` is required for inspect_worker_diff.');
+    }
+    if (isPrototypeKey(member)) {
+      return toolError(
+        `Invalid swarm member name "${member}". Reserved prototype key.`,
+      );
+    }
+    const paths = Array.isArray(args['paths'])
+      ? args['paths'].filter((p): p is string => typeof p === 'string')
+      : undefined;
+    const res = await this.backend.inspectWorkerDiff(
+      context.swarmId,
+      context.memberName,
+      {
+        member,
+        ...(paths && paths.length > 0 ? { paths } : {}),
+        ...(typeof args['max_chars'] === 'number'
+          ? { maxChars: args['max_chars'] }
+          : {}),
+      },
+    );
+    const sections = [
+      `Diff ${res.baseRef}...${res.targetBranch}:`,
+      res.stat || '(no file changes)',
+    ];
+    if (res.diff) {
+      sections.push('', res.diff);
+    }
+    return toolSuccess(sections.join('\n'));
+  }
+
+  private async handleApplyWorkerPatchTool(
+    args: Record<string, unknown>,
+    context: SwarmMcpCallerContext,
+  ): Promise<unknown> {
+    const rawMember =
+      typeof args['member'] === 'string' ? args['member'].trim() : '';
+    const member = rawMember.startsWith('@')
+      ? rawMember.slice(1).trim()
+      : rawMember;
+    if (!member) {
+      return toolError('`member` is required for apply_worker_patch.');
+    }
+    if (isPrototypeKey(member)) {
+      return toolError(
+        `Invalid swarm member name "${member}". Reserved prototype key.`,
+      );
+    }
+    const paths = Array.isArray(args['paths'])
+      ? args['paths'].filter((p): p is string => typeof p === 'string')
+      : [];
+    if (paths.length === 0) {
+      return toolError(
+        '`paths` must be a non-empty array of relative file paths.',
+      );
+    }
+    const res = await this.backend.applyWorkerPatch(
+      context.swarmId,
+      context.memberName,
+      { member, paths },
+    );
+    return toolSuccess(
+      `Applied ${res.appliedPaths.length} file(s) from ${res.targetBranch}: ${res.appliedPaths.join(', ')}`,
+    );
   }
 
   private async handleSendDirectMessageTool(
@@ -944,6 +1378,7 @@ export class SwarmMcpServer {
       {
         to,
         text,
+        ...(args['urgent'] === true ? { urgent: true } : {}),
         ...(typeof args['request_id'] === 'string' && args['request_id'].trim()
           ? { requestId: args['request_id'].trim() }
           : {}),
