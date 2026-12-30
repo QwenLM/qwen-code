@@ -40,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -105,6 +106,7 @@ class ExternalShellDrainProofTest {
                 .toCompletableFuture().join();
 
         assertEquals("not_started", fixture.settled.get().get("executionStatus"));
+        verify(fixture.state).settleUnstartedBackgroundSiblings("execution", unstarted);
     }
 
     @Test
@@ -259,7 +261,7 @@ class ExternalShellDrainProofTest {
                     .thenAnswer(call -> call.getArgument(0));
             doAnswer(call -> {
                 settled.set(call.getArgument(1));
-                return null;
+                return true;
             }).when(state).settleExecution(any(), any());
             when(transport.cancelV3(lease, session, REFERENCE)).thenAnswer(call -> {
                 events.add("cancel");

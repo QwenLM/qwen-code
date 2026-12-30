@@ -34,7 +34,10 @@ import {
   managedRuntimeNoStore,
   type ManagedRuntimeRequestIdentity,
 } from './managed-runtime-attestation-contract.js';
-import { ManagedExtensionCache } from './managed-extension-cache.js';
+import {
+  ManagedExtensionCache,
+  resolveManagedExtensionPackagesDirectory,
+} from './managed-extension-cache.js';
 import {
   ManagedRuntimeSkillSources,
   parseManagedRuntimeSkillControl,
@@ -174,7 +177,7 @@ export class ManagedExtensionRuntime {
     if (!path.isAbsolute(dependencies.directory))
       throw new Error('Invalid extension Runtime directory.');
     this.cache = new ManagedExtensionCache(
-      path.join(dependencies.directory, 'packages'),
+      resolveManagedExtensionPackagesDirectory(dependencies.directory),
     );
     if (dependencies.skillSource)
       this.skillSources = new ManagedRuntimeSkillSources(

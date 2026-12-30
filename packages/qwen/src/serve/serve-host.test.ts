@@ -31,3 +31,8 @@ it('leaves Web Shell to the daemon on Node', async () => {
   const { qwenServeHost } = await import('./serve-host.js');
   expect(qwenServeHost.unpackWebShell).toBeUndefined();
 });
+
+it('keeps checkout eager until the ACP child can materialize worktrees', async () => {
+  const { qwenServeHost } = await import('./serve-host.js');
+  expect(qwenServeHost.supportsLazyWorktree).not.toBe(true);
+});

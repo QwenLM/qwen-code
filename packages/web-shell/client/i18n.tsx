@@ -66,6 +66,7 @@ import { NEW_SESSION_POLICY_MESSAGES_EN } from './components/new-session-policy-
 import { PORTABLE_SESSION_MESSAGES_EN } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_EN } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_EN } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_EN } from './components/swarm/swarm-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_EN } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
@@ -884,7 +885,6 @@ const EN: Messages = {
   'gitWorktrees.unavailable': 'Git is not available for this workspace',
   'gitWorktrees.empty': 'No worktrees',
   'gitWorktrees.noMatches': 'No worktrees match',
-  'gitWorktrees.filter': 'Filter by path or branch',
   'gitWorktrees.newSession': 'New worktree session…',
   'gitWorktrees.main': 'main',
   'gitWorktrees.current': 'this workspace',
@@ -1402,6 +1402,8 @@ const EN: Messages = {
           'Auto mode could not classify consecutive actions. Review this action manually.',
         'approval.autoMode.classifier_unavailable': (vars) =>
           `Auto Mode couldn't classify this action${vars?.['detail'] ?? ''}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.`,
+        'approval.autoMode.plan_classifier_unavailable': (vars) =>
+          `Auto Mode couldn't classify this action${vars?.['detail'] ?? ''}. Review it manually.`,
       }),
   'approval.option.allowOnce': 'Yes, allow once',
   'approval.option.approvalScopes': 'Approval options',
@@ -3945,11 +3947,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localCommand.prsUnsupported':
     'This daemon does not support listing pull requests.',
   'prCommand.usage':
-    'Usage: /pr [number | url | ~number | unbind <number | url>]',
+    'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': 'No PRs bound to this session.',
   'prCommand.boundList': (v) => `Bound PRs: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
+    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `Could not resolve PR #${v?.number ?? ''} via gh. Pass the full PR URL instead.`,
   'prCommand.ghUnavailable':
@@ -4686,6 +4688,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'plan.toggle.off': (v) =>
     `Planning; execute with ${v?.mode} after approval. Click to exit planning.`,
   'toolName.exit_plan_mode': 'Confirm plan execution',
+  'plan.result.started': (v) =>
+    `Implementation started in [sub-session ${v?.id}](${v?.href}). This session remains in plan mode.`,
+  'plan.result.unconfirmed': (v) =>
+    `Could not confirm the sub-session launch: ${v?.reason} Remaining in plan mode. Check for a running sub-session before requesting approval again.`,
   'approval.option.executePlan': (v) => `Approve and execute · ${v?.mode}`,
   ...(import.meta.env.MODE === 'transcript'
     ? {}
@@ -6033,6 +6039,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'channels.editor.section.access': 'Access control',
   'channels.editor.section.access.description':
     'Configure direct-message and group access separately.',
+  'channels.editor.draftPreview': 'Draft preview',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks':
+    'conflicts with Named tasks',
   'channels.editor.section.advanced': 'Advanced settings',
   'channels.editor.section.advanced.description':
     'Rarely changed tuning for connection, routing, and session behavior.',
@@ -6504,6 +6513,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `This channel stores a group entry that is not an object: ${v?.repositories ?? ''}. The daemon refuses every save while it is there, and the form has no row for it. Fix or remove that entry in settings.json, then reload the channel.`,
   'channels.editor.validation.invalidOption':
     "Remove values that aren't in the allowed list.",
+  'channels.editor.validation.requiresUserScope':
+    'Choose "By user" for conversation isolation or turn off "Named tasks".',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'Enable "Deliver To PR-Bound Sessions" or remove the action templates.',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'Enable "Deliver To PR-Bound Sessions" to require an active watch.',
   'channels.editor.validation.repoFilterRequired':
@@ -6629,6 +6642,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...PORTABLE_SESSION_MESSAGES_EN,
   ...GOAL_STAGES_MESSAGES_EN,
   ...TEAM_PANEL_MESSAGES_EN,
+  ...SWARM_PANEL_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
   ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,

@@ -16,6 +16,7 @@ import {
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
+  DAEMON_TURN_MODEL_OVERRIDE_META_KEY,
   DAEMON_USER_PROMPT_META_KEY,
   SUBMITTED_PROMPT_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
@@ -134,6 +135,7 @@ describe('classifyPromptRequest', () => {
           [DAEMON_PROMPT_DISPLAY_TEXT_META_KEY]: 'shown',
           [SUBMITTED_PROMPT_META_KEY]: 'typed',
           [DAEMON_SUBMITTED_PROMPT_META_KEY]: 'typed',
+          [DAEMON_TURN_MODEL_OVERRIDE_META_KEY]: { modelServiceId: 'forged' },
           [DAEMON_USER_PROMPT_META_KEY]: false,
           kept: 1,
         },
@@ -472,6 +474,20 @@ describe('admitSessionPrompt', () => {
     });
     expect(calls).toHaveLength(1);
     expect(calls[0]!.context['promptId']).toBe(first.promptId);
+  });
+
+  it('passes a trusted per-turn model selection through the bridge context', () => {
+    const { runtime, calls } = fakeRuntime();
+    const turnModelOverride = { modelServiceId: 'trusted-route' };
+    admitSessionPrompt(deps, {
+      runtime,
+      sessionId: freshSessionId(),
+      prompt: reviewPrompt,
+      request: {},
+      classification: { channelPrompt: false, requestedChannelPrompt: false },
+      turnModelOverride,
+    });
+    expect(calls[0]!.context['turnModelOverride']).toEqual(turnModelOverride);
   });
 
   it('passes bound human attendance without a workflow origin and skips the backfill', () => {

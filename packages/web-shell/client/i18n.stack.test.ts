@@ -62,6 +62,55 @@ describe('session stack sync catalog parity', () => {
       }
     }
   });
+  it('keeps neutral stale and dependency-only summary copy', () => {
+    expect(
+      getTranslator('en')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
+    ).toBe(
+      'Upstream head abc differs from the recorded creation base; verify ancestry before rebasing.',
+    );
+    expect(
+      getTranslator('en')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
+    ).not.toContain('ahead of');
+    expect(
+      getTranslator('en')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).toBe('The upstream session is blocked. Resolve it before continuing.');
+    expect(
+      getTranslator('zh-CN')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).toContain('上游会话处于阻塞状态');
+    expect(
+      getTranslator('zh-CN')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).not.toContain('同步下游');
+    expect(
+      getTranslator('zh-CN')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
+    ).not.toContain('领先');
+    expect(
+      getTranslator('zh-TW')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).not.toContain('同步下游');
+    expect(
+      getTranslator('zh-TW')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
+    ).not.toContain('領先');
+    expect(
+      getTranslator('ja')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
+    ).not.toContain('進んでいます');
+    expect(
+      getTranslator('ja')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).not.toContain('ダウンストリームを同期');
+    expect(
+      getTranslator('ru')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
+    ).not.toContain('опережает');
+    expect(
+      getTranslator('ru')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).not.toContain('синхронизации нижнего');
+    expect(
+      getTranslator('ar')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
+    ).not.toContain('متقدم');
+    expect(
+      getTranslator('ar')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).not.toContain('مزامنة المصب');
+    expect(
+      getTranslator('en')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).not.toContain('syncing the downstream');
+  });
 });
 
 describe('stacked session catalog parity', () => {
