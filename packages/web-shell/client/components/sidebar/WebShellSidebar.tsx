@@ -10881,7 +10881,7 @@ export function WebShellSidebar({
                       )}
                       {renderWorkspaceRows((ws) => (
                         <div
-                          key={`local:${ws.id}`}
+                          key={`local:${ws.cwd}`}
                           data-sidebar-workspace={ws.cwd}
                           className={cx(
                             workspaceDrag?.cwd !== ws.cwd &&

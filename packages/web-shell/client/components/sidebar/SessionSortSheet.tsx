@@ -493,6 +493,7 @@ export function SessionSortSheet({
                       type="button"
                       role="menuitemradio"
                       aria-checked={checked}
+                      aria-label={option.label}
                       title={option.title}
                       data-workspace-execution={option.execution}
                       className={OPTION_ROW_CLASS}

@@ -424,6 +424,7 @@ export function SessionSortMenu({
                   key={option.value}
                   value={option.value}
                   title={option.title}
+                  aria-label={option.label}
                   data-workspace-execution={option.execution}
                 >
                   <span className="flex min-w-0 flex-1 items-center gap-2">
