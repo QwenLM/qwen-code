@@ -250,12 +250,19 @@ export class ViewSurface {
         scrollTimer = setTimeout(settle, 100);
         return;
       }
+      const plainBars = doc.body.querySelectorAll(PLAIN_TAB_BAR);
+      // A group hidden at mount has no active tabs for settleTabs to inspect.
+      if (event.type === 'animationend' && plainBars.length) {
+        this.fit();
+        return;
+      }
       const starting =
         event.type === 'transitionrun' || event.type === 'animationstart';
       const canceled =
         event.type === 'transitioncancel' || event.type === 'animationcancel';
-      if (starting || event.type === 'transitionend' || canceled) {
-        const plainBars = doc.body.querySelectorAll(PLAIN_TAB_BAR);
+      const completed =
+        event.type === 'transitionend' || event.type === 'animationend';
+      if (starting || completed || canceled) {
         if (starting && !plainBars.length) return;
         const target = event.target as Element;
         // The tab for the focused panel may still be fading in.
@@ -311,15 +318,7 @@ export class ViewSurface {
         }
         return;
       }
-      // A group hidden at mount has no active tabs for settleTabs to inspect.
-      if (
-        event.type === 'animationend' &&
-        doc.body.querySelector(PLAIN_TAB_BAR)
-      ) {
-        this.fit();
-      } else {
-        settle();
-      }
+      settle();
     };
     let focusRecovery: ReturnType<typeof setTimeout> | undefined;
     const clearFocusRecovery = () => clearTimeout(focusRecovery);
@@ -649,6 +648,17 @@ export class ViewSurface {
     for (const bar of body.querySelectorAll(ACTIVE_TAB_BAR)) {
       if (!retryBars || typeof this.tabBarRetries.get(bar) !== 'object')
         this.tabBarRetries.delete(bar);
+    }
+    const pendingBars = Array.from(body.querySelectorAll(PLAIN_TAB_BAR)).filter(
+      (bar) => this.tabBarRetries.get(bar) === 'pending',
+    );
+    if (laidOut && pendingBars.length) {
+      // A delayed animation can be canceled without sending animationstart.
+      const animating = animatingTabElements(body.ownerDocument);
+      for (const bar of pendingBars) {
+        if (animating.some((element) => affectsTabBar(element, bar)))
+          this.tabBarRetries.set(bar, 'waiting');
+      }
     }
   }
 

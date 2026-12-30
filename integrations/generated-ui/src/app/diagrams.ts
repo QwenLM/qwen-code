@@ -152,19 +152,23 @@ interface RememberedGroup {
   selected?: HTMLElement;
 }
 
-function isVisibleTab(button: HTMLButtonElement) {
+function isVisibleTab(button: HTMLButtonElement, checkOpacity = true) {
   return button.checkVisibility?.({
-    checkOpacity: true,
+    checkOpacity,
     checkVisibilityCSS: true,
   });
 }
 
-export function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
+export function isAvailableTab(
+  button: HTMLButtonElement,
+  laidOut: boolean,
+  checkOpacity = true,
+) {
   if (button.matches(':disabled') || button.closest('[inert]')) return false;
   if (!laidOut) return true;
   const style = button.ownerDocument.defaultView!.getComputedStyle(button);
   return (
-    isVisibleTab(button) &&
+    isVisibleTab(button, checkOpacity) &&
     style.pointerEvents !== 'none' &&
     style.getPropertyValue('interactivity') !== 'inert'
   );
@@ -178,16 +182,29 @@ function activeAnimations(root: Document | Element) {
 }
 
 function animatesOpacity(animation: Animation) {
+  const effect = animation.effect as KeyframeEffect | null;
+  if (!effect || effect.pseudoElement) return false;
   if ('transitionProperty' in animation)
     return animation.transitionProperty === 'opacity';
   if (!('animationName' in animation) || animation.playState !== 'running')
     return false;
-  const effect = animation.effect as KeyframeEffect | null;
   return (
-    !!effect &&
-    !effect.pseudoElement &&
     Number.isFinite(effect.getComputedTiming().endTime) &&
     effect.getKeyframes().some((keyframe) => 'opacity' in keyframe)
+  );
+}
+
+function isFadingTab(button: HTMLButtonElement) {
+  return (
+    isAvailableTab(button, true, false) &&
+    activeAnimations(button).some(animatesOpacity)
+  );
+}
+
+function isNavigableTab(button: HTMLButtonElement, laidOut: boolean) {
+  return (
+    isAvailableTab(button, laidOut) ||
+    (button.matches('[role=tab][aria-selected=true]') && isFadingTab(button))
   );
 }
 
@@ -195,7 +212,11 @@ export function animatingTabElements(doc: Document) {
   return activeAnimations(doc).flatMap((animation) => {
     const element = (animation.effect as KeyframeEffect | null)?.target;
     if (!element) return [];
-    if ('transitionProperty' in animation) return [element];
+    if (
+      'transitionProperty' in animation &&
+      animation.transitionProperty !== 'opacity'
+    )
+      return [element];
     const affectsTabs =
       element.matches(`${TAB_BAR}, ${TAB_BAR} > button`) ||
       element.querySelector(TAB_BAR) !== null;
@@ -219,8 +240,11 @@ function canUseTabBar(selected: HTMLButtonElement) {
   const scrollportLeft = bar.left + list.clientLeft * scale;
   const scrollportRight = scrollportLeft + list.clientWidth * scale;
   const rtl = style.direction === 'rtl';
+  let hasVisibleTab = false;
   for (const button of tabButtons(list)) {
-    if (!isAvailableTab(button, true)) {
+    const visible = isAvailableTab(button, true);
+    hasVisibleTab ||= visible;
+    if (!visible && (button !== selected || !isFadingTab(button))) {
       if (
         !button.matches(':disabled') &&
         (isVisibleTab(button) ||
@@ -263,7 +287,7 @@ function canUseTabBar(selected: HTMLButtonElement) {
     }
     if (!button.contains(doc.elementFromPoint(x, y))) return false;
   }
-  return true;
+  return hasVisibleTab;
 }
 
 const originals = new WeakMap<Element, Map<string, string | null>>();
@@ -363,9 +387,9 @@ function settleTabFocus(focus: TabFocus, laidOut: boolean) {
     ':scope > button[role=tab][aria-selected=true]',
   );
   const target =
-    button && button.parentElement === list && isAvailableTab(button, laidOut)
+    button && button.parentElement === list && isNavigableTab(button, laidOut)
       ? button
-      : selected && originals.has(selected) && isAvailableTab(selected, laidOut)
+      : selected && originals.has(selected) && isNavigableTab(selected, laidOut)
         ? selected
         : undefined;
   if (target === active) return false;
@@ -459,8 +483,11 @@ function showTabs(
     (list as HTMLElement).style.setProperty('overflow-x', 'auto', 'important');
   }
   const reachable = buttons.filter((button) => isAvailableTab(button, laidOut));
+  // Applying tab roles can start a fade on the previously selected label.
   const current =
-    preferredButton && reachable.includes(preferredButton)
+    preferredButton &&
+    (reachable.includes(preferredButton) ||
+      (reachable.length > 0 && isFadingTab(preferredButton)))
       ? preferredButton
       : reachable[0];
   if (!current || (keepFocus && current !== preferredButton)) {
@@ -685,7 +712,7 @@ export function selectTab(
   }
   const { group, button } = tab;
   const tabs = tabButtons(button.parentElement!).filter((candidate) =>
-    isAvailableTab(candidate, laidOut),
+    isNavigableTab(candidate, laidOut),
   );
   const index = tabs.indexOf(button);
   if (index === -1) return;
