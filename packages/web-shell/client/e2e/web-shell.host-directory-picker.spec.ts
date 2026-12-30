@@ -90,6 +90,14 @@ async function completePicker(
 test('allows real interaction with a host-owned directory browser outside WebShell @smoke', async ({
   page,
 }, testInfo) => {
+  // The preview harness loads Vite's client under the page's daemon-scoped CSP.
+  await page.addInitScript(() => {
+    document.addEventListener('securitypolicyviolation', (event) => {
+      if (event.effectiveDirective === 'connect-src') {
+        document.documentElement.dataset.blockedConnection = 'true';
+      }
+    });
+  });
   await openHarness(page, testInfo, { remote: true, interactiveHost: true });
   await openDialog(page);
   const browse = dialog(page).getByRole('button', { name: 'Browse…' });
@@ -137,6 +145,9 @@ test('allows real interaction with a host-owned directory browser outside WebShe
   await page.screenshot({
     path: testInfo.outputPath('dialog-restored-after-cancel.png'),
   });
+  await expect(page.locator('html')).not.toHaveAttribute(
+    'data-blocked-connection',
+  );
 });
 
 test('parks focus for a pending host without browser UI and returns to Browse', async ({

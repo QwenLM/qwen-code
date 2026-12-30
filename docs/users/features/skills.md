@@ -226,9 +226,11 @@ exit 0
 
 Notes:
 
+- In a [one-shot run](headless.md#tool-approval-in-one-shot-runs), the model can load a Skill without a rule only if it has neither `hooks:` nor `allowedTools`.
+- When resuming, a Skill loaded as text in a one-shot run keeps its body. Any added hooks or allow rules require another approved invocation before resume can restore them.
 - Hooks are registered when the Skill is invoked and last for the rest of the session. This is true on both invocation paths — whether the model calls the Skill or you type `/<skill-name>`.
-- Resuming a session with `--continue` / `--resume` re-applies both halves — the `allowedTools` allow rules and the `hooks:` — of every Skill the **model** loaded through the Skill tool, because those invocations are recorded in the conversation as tool calls. The grants last for the resumed session only, the same as a live invocation. A Skill you started yourself with `/<skill-name>` is submitted as an ordinary prompt and leaves no tool-call record, so it is not restored — re-run `/<skill-name>` after resuming to re-arm its gate.
-- Resume does not re-apply them for a Skill a fresh tool call would refuse today (disabled, hidden from the model with `disable-model-invocation`, or a `paths:` Skill not yet activated), for a **project** Skill whose folder is no longer trusted, or when the recorded body does not match the body in `SKILL.md` — because it was edited, or because it was too long and was truncated for the model. In these cases a Skill that declares `hooks:` or `allowedTools` leaves a debug log line saying why. Resume also skips, without a log line, a Skill loaded from inside an `exec` script and a Skill that is no longer discovered (for example, one that was removed or renamed). The match covers the body only, so an edit to just the frontmatter is re-applied with the new `allowedTools` and `hooks:`.
+- Resuming a session with `--continue` / `--resume` can re-apply both halves — the `allowedTools` allow rules and the `hooks:` — of Skills the **model** loaded through the Skill tool, because those invocations are recorded in the conversation as tool calls. The grants last for the resumed session only, the same as a live invocation. A Skill you started yourself with `/<skill-name>` is submitted as an ordinary prompt and leaves no tool-call record, so it is not restored — re-run `/<skill-name>` after resuming to re-arm its gate.
+- Resume does not re-apply them for a Skill a fresh tool call would refuse today (disabled, hidden from the model with `disable-model-invocation`, or a `paths:` Skill not yet activated), for a **project** Skill whose folder is no longer trusted, or when the recorded body does not match the body in `SKILL.md` — because it was edited, or because it was too long and was truncated for the model. In these cases a Skill that declares `hooks:` or `allowedTools` leaves a debug log line saying why. Resume also skips, without a log line, a Skill loaded from inside an `exec` script and a Skill that is no longer discovered (for example, one that was removed or renamed). An approved load recorded as a body alone still uses the current frontmatter. When the record includes approval of specific hooks or allow rules, those settings must still match.
 - Registration is idempotent: re-invoking a Skill does not stack duplicate hooks.
 - Add `once: true` to a command or HTTP hook to remove it after its first successful run. A run that fails, times out or blocks, by exiting with code `2` or with a blocking decision, leaves the hook in place, so it runs again at the next matching event. Events that fired before the removal, such as for other tool calls running in parallel, may still run it. The next invocation of the Skill registers the hook again, and so does a resume that re-applies the Skill. In settings files `once` has a different meaning, and only HTTP hooks accept it there (see [Hooks](hooks.md)).
 - A Skill hook's `matcher:` follows the same rules as a settings hook (see [Hooks](hooks.md)). An omitted or empty `matcher:` matches every tool, and matchers are not anchored, so `edit` also matches `notebook_edit`. Skill hooks used to wrap their matcher in `^…$` and to match nothing when it was omitted: write `^edit$` to match exactly one tool, and write exclusions as `^(?!write_file).*$`.
@@ -493,3 +495,46 @@ description: Analyze Excel spreadsheets, create pivot tables, and generate chart
 - Does the Skill activate when expected?
 - Are the instructions clear?
 - Are there missing examples or edge cases?
+
+## SKILL.md frontmatter
+
+### MCP dependencies
+
+A skill that relies on MCP servers can declare them via the optional `mcp:` frontmatter field. When the skill tool activates the skill, and when a skill is loaded as a command, each declared name is checked against the MCP servers this session connects, and the model is warned about any that are unavailable:
+
+```yaml
+---
+name: my-jira-skill
+description: Reads JIRA tickets via MCP
+mcp:
+  - jira
+  - confluence
+---
+```
+
+Accepted shapes:
+
+- A single server name: `mcp: jira`
+- A list of server names: `mcp: [jira, confluence]`
+- Comma-separated shorthand is accepted, and surrounding whitespace is ignored: `mcp: "jira, confluence"`
+- A list written as one quoted string is read as a list as well: `mcp: "[jira, confluence]"`
+
+As a single name or in the shorthand, every name is made of ASCII letters, digits, `_` and `-`, the characters accepted for a server registered at runtime. One name with other characters makes the whole string be ignored; declare such a server in a list instead, where an element is taken as written. A field of any other shape is ignored.
+
+When the frontmatter has a YAML error and is read by the lenient fallback parser, a value is read from its own line, and so is a block list indented by two spaces. A flow list written across several lines and a block list indented otherwise are not seen there, and the field then names nothing.
+
+A server started by the `mcp.serverCommand` setting is connected under the name `mcp`; a skill declares it by that name.
+
+The check distinguishes five cases:
+
+- **Not configured**: the server name does not appear in any `mcpServers` block — the warning says to add it to `settings.json` and restart.
+- **Configured but unusable**: the server is in your configuration but its tools are kept out of the session — it is excluded (`mcp.excluded`), not on the allow-list (`mcp.allowed`) or awaiting approval in `/mcp` — or it was removed from the configuration earlier in this session. The warning names the reason and the step that lifts it.
+- **Configured but disabled**: a server an extension contributes, switched off in that extension's settings — the warning says to re-enable it in `/mcp` or the extension's settings.
+- **Configured but not connected**: the workspace is not trusted. No MCP server is connected there, whatever the configuration lists — the warning says to trust the workspace and restart.
+- **Configured but not loaded**: sessions that run tools in a sandbox load no MCP servers, and safe mode loads only the servers passed with `--mcp-config`. The warning says so, since there is nothing to add to the configuration.
+
+Servers an agent declares in the `mcpServers` block of its own frontmatter count as configured inside that agent.
+
+The check runs on the activation paths above only. A skill activated from the managed catalog of a Hosted session is returned without it. With `tools.executionSandbox` on, the skill tool is not registered and skill commands are refused, so the check is unavailable in that mode.
+
+This is a presence check only: installing or enabling servers remains a manual configuration step.

@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('./llm.js', () => ({ main: mocks.main }));
-vi.mock('./serve/fast-path.js', () => ({
+vi.mock('@qwen-code/serve/fast-path.js', () => ({
   tryRunServeFastPath: mocks.tryRunServeFastPath,
 }));
 vi.mock('./utils/bundled-chunk-resolver.js', () => ({

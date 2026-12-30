@@ -21,7 +21,7 @@ import { createDebugLogger } from '../../utils/debugLogger.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { escapeJsonTagCharacters } from '../../utils/formatters.js';
 import { escapeXml } from '../../utils/xml.js';
-import { ApprovalMode } from '../../config/config.js';
+import { ApprovalMode } from '../../config/approval-mode.js';
 import type {
   Backend,
   AgentSpawnConfig,
@@ -40,6 +40,7 @@ import type {
   AgentToolCallEvent,
   AgentToolResultEvent,
   AgentApprovalRequestEvent,
+  AgentApprovalResolvedEvent,
 } from '../runtime/agent-events.js';
 import {
   forwardApproval,
@@ -86,7 +87,10 @@ import {
 import { buildTeammatePromptAddendum } from './promptAddendum.js';
 import { runWithTeammateIdentity } from './identity.js';
 import type { SubagentManager } from '../../subagents/subagent-manager.js';
-import type { SubagentModelRoute } from '../../subagents/types.js';
+import type {
+  SubagentConfig,
+  SubagentModelRoute,
+} from '../../subagents/types.js';
 import type { RunConfig, ToolConfig } from '../runtime/agent-types.js';
 import { runOutsideAgentContext } from '../runtime/agent-context.js';
 import { READ_ONLY_INSPECTION_TOOLS } from '../runtime/subagent-plan-tool-policy.js';
@@ -108,12 +112,22 @@ export interface BroadcastResult {
   failedRecipients: string[];
 }
 
+/** Live status and current activity for one teammate in memory. */
+export interface TeamMemberLiveState {
+  agentId: string;
+  status: AgentStatus;
+  currentActivity?: string;
+  lastActivityAt?: number;
+}
+
 /** Configuration for spawning a teammate. */
 export interface TeammateSpawnConfig {
   /** Human-readable name (will be sanitized). */
   name: string;
   /** Agent type (subagent definition name). */
   agentType?: string;
+  /** What `agentType` names, when the caller has loaded it. */
+  agentDefinition?: SubagentConfig | null;
   /** Model identifier override. */
   model?: string;
   /** Custom system prompt. */
@@ -316,6 +330,9 @@ export class TeamManager {
   /** Per-agent last activity timestamp (updated on events). */
   private readonly lastActivityAt = new Map<string, number>();
 
+  /** Per-agent active tool/activity label while a tool call is in flight. */
+  private readonly currentActivities = new Map<string, string>();
+
   /** Per-agent teammate identity for re-entering AsyncLocalStorage. */
   private readonly agentIdentities = new Map<string, TeammateIdentity>();
 
@@ -490,6 +507,7 @@ export class TeamManager {
       this.pendingFinalReports.delete(agentId);
       this.explicitLeaderReports.delete(agentId);
       this.lastActivityAt.delete(agentId);
+      this.currentActivities.delete(agentId);
       this.agentIdentities.delete(agentId);
       if (eventBridgeAttached) {
         const cleanup = this.eventBridgeCleanups.get(agentId);
@@ -520,9 +538,10 @@ export class TeamManager {
       let toolConfig: ToolConfig | undefined;
       let subagentMcpServers: Record<string, unknown> | undefined;
       if (config.agentType && this.subagentManager) {
-        const subagentConfig = await this.subagentManager.loadSubagent(
-          config.agentType,
-        );
+        const subagentConfig =
+          config.agentDefinition === undefined
+            ? await this.subagentManager.loadSubagent(config.agentType)
+            : config.agentDefinition;
         if (!subagentConfig) {
           throw new Error(`Subagent type "${config.agentType}" not found.`);
         }
@@ -1661,6 +1680,30 @@ export class TeamManager {
     return this.teamEventEmitter;
   }
 
+  /**
+   * Snapshot live in-memory status and current activity for every teammate in
+   * the roster. Used by daemon status endpoints so UI panels can show live
+   * running/idle states without extra disk writes.
+   */
+  getLiveMemberStates(): ReadonlyMap<string, TeamMemberLiveState> {
+    const states = new Map<string, TeamMemberLiveState>();
+    for (const member of this.teamFile.members) {
+      const agent = this.getAgentFromBackend(member.agentId);
+      const status =
+        agent?.getStatus() ??
+        (member.isActive === false ? AgentStatus.IDLE : AgentStatus.RUNNING);
+      const currentActivity = this.currentActivities.get(member.agentId);
+      const lastActivityAt = this.lastActivityAt.get(member.agentId);
+      states.set(member.agentId, {
+        agentId: member.agentId,
+        status,
+        ...(currentActivity !== undefined ? { currentActivity } : {}),
+        ...(lastActivityAt !== undefined ? { lastActivityAt } : {}),
+      });
+    }
+    return states;
+  }
+
   /** Mark that a shutdown has been requested for `name` so the
    *  mailbox is checked on its next idle transition. Used by tests
    *  that inject the structured shutdown message directly without
@@ -1860,6 +1903,7 @@ export class TeamManager {
     this.pendingFinalReports.clear();
     this.explicitLeaderReports.clear();
     this.lastActivityAt.clear();
+    this.currentActivities.clear();
     this.agentIdentities.clear();
     this.teamEventEmitter.removeAllListeners();
 
@@ -1902,9 +1946,17 @@ export class TeamManager {
     const onStatusChange = (event: AgentStatusChangeEvent) => {
       recordActivity();
 
+      const rosterMember = findMemberByName(this.teamFile.members, agentName);
       if (event.newStatus === AgentStatus.RUNNING) {
+        if (rosterMember) rosterMember.isActive = true;
         this.pendingFinalReports.delete(agentId);
         this.explicitLeaderReports.delete(agentId);
+      } else if (
+        event.newStatus === AgentStatus.IDLE ||
+        isTerminalStatus(event.newStatus)
+      ) {
+        if (rosterMember) rosterMember.isActive = false;
+        this.currentActivities.delete(agentId);
       }
 
       this.teamEventEmitter.emit(TeamEventType.TEAMMATE_STATUS_CHANGE, {
@@ -1989,6 +2041,7 @@ export class TeamManager {
         this.pendingFinalReports.delete(agentId);
         this.explicitLeaderReports.delete(agentId);
         this.lastActivityAt.delete(agentId);
+        this.currentActivities.delete(agentId);
         this.agentIdentities.delete(agentId);
         this.shutdownLedgers.delete(agentName);
         this.clearShutdownForceTimer(agentName);
@@ -2001,12 +2054,17 @@ export class TeamManager {
       }
     };
 
-    const onToolCall = (_event: AgentToolCallEvent) => {
+    const onToolCall = (event: AgentToolCallEvent) => {
       recordActivity();
+      const label = event.description?.trim() || event.name;
+      if (label) {
+        this.currentActivities.set(agentId, label);
+      }
     };
 
     const onToolResult = (_event: AgentToolResultEvent) => {
       recordActivity();
+      this.currentActivities.delete(agentId);
     };
 
     const onRoundText = (event: AgentRoundTextEvent) => {
@@ -2044,7 +2102,14 @@ export class TeamManager {
       }
     };
 
+    const onApprovalResolved = (event: AgentApprovalResolvedEvent) =>
+      this.teamEventEmitter.emit(TeamEventType.TEAMMATE_APPROVAL_RESOLVED, {
+        teammateName: agentName,
+        callId: event.callId,
+      });
+
     emitter.on(AgentEventType.TOOL_WAITING_APPROVAL, onApproval);
+    emitter.on(AgentEventType.TOOL_APPROVAL_RESOLVED, onApprovalResolved);
 
     // Single cleanup keyed by agentId so onStatusChange can
     // release this agent's listeners on terminal status.
@@ -2054,6 +2119,7 @@ export class TeamManager {
       emitter.off(AgentEventType.TOOL_CALL, onToolCall);
       emitter.off(AgentEventType.TOOL_RESULT, onToolResult);
       emitter.off(AgentEventType.TOOL_WAITING_APPROVAL, onApproval);
+      emitter.off(AgentEventType.TOOL_APPROVAL_RESOLVED, onApprovalResolved);
     });
 
     // Reconcile state reached before we attached. The emitter does
@@ -2150,6 +2216,7 @@ export class TeamManager {
   ): void {
     const payload: TeammateApprovalRequestEvent = {
       teammateName: agentName,
+      callId: event.callId,
       toolName: event.name,
       // Use the raw tool args, not `confirmationDetails`. The latter
       // is the UI-rendering shape (e.g. `{type:'edit', fileName,

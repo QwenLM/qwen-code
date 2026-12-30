@@ -88,6 +88,11 @@ public final class RuntimeSessionRecord {
                 runtimeGeneration, nextState, version, activeAt);
     }
 
+    public RuntimeSessionRecord withMountOperation(String operationId) {
+        return new RuntimeSessionRecord(session.withMountOperation(operationId), bindingId, runtimeGeneration,
+                state, version, lastActiveAt);
+    }
+
     public RuntimeSessionRecord withVersion(long nextVersion) {
         return new RuntimeSessionRecord(session, bindingId,
                 runtimeGeneration, state, nextVersion, lastActiveAt);

@@ -261,7 +261,7 @@ flowchart LR
   - After all concurrent units settle (rethrowing the first rejected promise, matching today):
     - `results = orderedResults.filter((r): r is HookExecutionResult => r !== undefined)` (exact canonical `plan.hooks` order).
     - `inputLimitExceeded = plan.refusedInputDigest !== undefined || groupOutcomes.some((o) => o.inputLimitExceeded)`.
-    - `refusalInput = groupOutcomes.find((o) => o.malformedInput !== undefined)?.malformedInput ?? planInput` (checks groups in canonical first-appearance order, so a malformed Shell input from one group can never be masked by a valid replacement from a concurrent group).
+    - For Shell validation, set `refusalInput` to the first malformed input in canonical group order so a concurrent repair cannot mask it. Otherwise use the first sequential group’s final input to preserve repairs, falling back to `planInput` when there are no sequential groups.
     - Return `cancelled ? cancelledResult().output : inputLimitExceeded ? byteLimitOutput(event) : shellRefusalOutput(this.aggregateOutput(results, event), refusalInput, event)`.
   - **`settleSavedMarker` for `plan.sequentialScope === 'group'`**:
     - Uses the exact same `partitionHostedPlanHooks(plan.hooks)` partition.

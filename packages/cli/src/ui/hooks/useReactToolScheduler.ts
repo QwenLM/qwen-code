@@ -273,8 +273,7 @@ export function useReactToolScheduler(
     () =>
       new InteractiveModToolScheduler({
         config,
-        waitForNestedToolSettlement:
-          config.isEventBusAgentLoopEnabled?.('ink') === true,
+        waitForNestedToolSettlement: true,
         onNativeAttempt: (call) =>
           onNativeAttemptRef.current?.(call) ?? Promise.resolve(),
         outputUpdateHandler,

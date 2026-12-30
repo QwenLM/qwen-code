@@ -133,7 +133,11 @@ function setup() {
     selectedModel,
     resolution: {
       model: selectedModel,
-      config: { reasoning: { effort: 'high' as const }, context: { contextWindow: 32000 } },
+      // The manager normalizes the output budget from model.limits.
+      config: {
+        reasoning: { effort: 'high' as const },
+        context: { contextWindow: 32000, maxOutputTokens: 4096 },
+      },
     },
     options,
   };
@@ -454,9 +458,9 @@ describe('generateInsight', () => {
   });
 
   it('宿主版本用于新业务，父业务的历史版本不被覆盖', async () => {
-    const brand = await import('../config/brand.js');
-    const metadata = brand.getClientMetadata();
-    vi.spyOn(brand, 'getClientMetadata').mockReturnValue({
+    const clientIdentity = await import('../config/clientIdentity.js');
+    const metadata = clientIdentity.getClientMetadata();
+    vi.spyOn(clientIdentity, 'getClientMetadata').mockReturnValue({
       ...metadata, business_product: BusinessProduct.APP, business_version: '9.8.7',
     });
     const f = setup();

@@ -192,7 +192,7 @@ describe.skipIf(SKIP)('daemon workspace input history', () => {
     const productionHistoryModule = pathToFileURL(
       path.resolve(
         __dirname,
-        '../../packages/cli/dist/src/serve/workspace-input-history.js',
+        '../../packages/serve/dist/workspace-input-history.js',
       ),
     ).href;
     const resolved = await execFileAsync(

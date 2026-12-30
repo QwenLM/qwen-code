@@ -113,22 +113,41 @@ Qwen Code supports four hook executor types:
 
 Command hooks execute commands via child processes. Input JSON is passed through stdin, and output is returned via stdout.
 
+In a default Web Shell session with lazy Git isolation, a `SessionStart` command normally triggers a full checkout. If the command **does not need repository files**, set `requiresCheckout` on that command, for example:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "pwd", "requiresCheckout": false }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The hook still runs at session start in the isolated working directory. Only the boolean `false` lets it run before the full checkout. Do not use it for scripts stored in the repository or commands that read project files. Another hook or integration can still require checkout. Use `true` to require files before execution, or omit the field for the normal event-based behavior. Tool hooks already run after checkout. This setting does not change approvals or the stable disable key.
+
 **Configuration:**
 
-| Field           | Type                     | Required | Description                                                                                    |
-| :-------------- | :----------------------- | :------- | :--------------------------------------------------------------------------------------------- |
-| `type`          | `"command"`              | Yes      | Hook type                                                                                      |
-| `command`       | `string`                 | Yes      | Command to execute                                                                             |
-| `args`          | `string[]`               | No       | Arguments; runs `command` in exec form                                                         |
-| `name`          | `string`                 | No       | Hook name (for logging)                                                                        |
-| `description`   | `string`                 | No       | Hook description                                                                               |
-| `timeout`       | `number`                 | No       | Timeout in seconds, default 60                                                                 |
-| `async`         | `boolean`                | No       | Whether to run asynchronously in background                                                    |
-| `env`           | `Record<string, string>` | No       | Environment variables                                                                          |
-| `shell`         | `"bash" \| "powershell"` | No       | Shell to use; ignored with `args`                                                              |
-| `statusMessage` | `string`                 | No       | Status message displayed during execution                                                      |
-| `onFailure`     | `"continue" \| "block"`  | No       | Action on failure: `"continue"` (default) or `"block"` (synchronous hooks on supported events) |
-| `if`            | `string`                 | No       | Run only for matching tool calls                                                               |
+| Field              | Type                     | Required | Description                                                                                    |
+| :----------------- | :----------------------- | :------- | :--------------------------------------------------------------------------------------------- |
+| `type`             | `"command"`              | Yes      | Hook type                                                                                      |
+| `command`          | `string`                 | Yes      | Command to execute                                                                             |
+| `args`             | `string[]`               | No       | Arguments; runs `command` in exec form                                                         |
+| `name`             | `string`                 | No       | Hook name (for logging)                                                                        |
+| `description`      | `string`                 | No       | Hook description                                                                               |
+| `timeout`          | `number`                 | No       | Timeout in seconds, default 60                                                                 |
+| `async`            | `boolean`                | No       | Whether to run asynchronously in background                                                    |
+| `requiresCheckout` | `boolean`                | No       | Whether this command needs a fully populated isolated worktree before execution.               |
+| `env`              | `Record<string, string>` | No       | Environment variables                                                                          |
+| `shell`            | `"bash" \| "powershell"` | No       | Shell to use; ignored with `args`                                                              |
+| `statusMessage`    | `string`                 | No       | Status message displayed during execution                                                      |
+| `onFailure`        | `"continue" \| "block"`  | No       | Action on failure: `"continue"` (default) or `"block"` (synchronous hooks on supported events) |
+| `if`               | `string`                 | No       | Run only for matching tool calls                                                               |
 
 `timeout` is in seconds for command, HTTP and prompt hooks; SDK-registered function hooks keep milliseconds. Command hook timeouts used to be written in milliseconds, so for command hooks a value of `1000` or more is still read as milliseconds and existing settings keep working. To migrate, look for command hooks whose `timeout` is `1000` or more and rewrite the value in seconds, for example `10000` as `10`. To give a command hook a timeout of 1000 seconds or more, keep writing it in milliseconds, for example `1800000` for 30 minutes. A command hook `timeout` that is not a positive number, such as `"30s"`, is ignored and the 60 second default applies. With debug logging enabled (`QWEN_DEBUG_LOG_FILE=1`), each command hook with a millisecond or ignored `timeout` is named once per session in that session's debug log.
 
@@ -219,8 +238,9 @@ By default, HTTP hooks cannot target private or link-local IP ranges. In platfor
 ```
 
 - This setting is **only honored from User, System, and SystemDefaults settings scopes**. A value set in Workspace (project) settings is ignored and logged as a warning, so a cloned repository can never self-grant this bypass.
-- The flag relaxes only the general private/CGNAT/link-local **range** checks. Cloud metadata endpoints stay blocked in every configuration: the `BLOCKED_HOSTS` list is matched literally (`metadata.google.internal`, `metadata.azure.internal`, ...), and the metadata IPs `169.254.169.254` and `100.100.100.200` are blocked in all serialized forms (including IPv4-mapped IPv6 such as `::ffff:a9fe:a9fe`) and after DNS resolution.
+- The flag relaxes only the general private/CGNAT/link-local **range** checks. The best-known cloud metadata endpoints stay blocked in every configuration: the `BLOCKED_HOSTS` list is matched literally (`metadata.google.internal`, `metadata.azure.internal`, ...), and the metadata IPs `169.254.169.254` and `100.100.100.200` are blocked in all serialized forms (including IPv4-mapped IPv6 such as `::ffff:a9fe:a9fe`) and after DNS resolution. Other metadata addresses, such as `169.254.170.2` and `fd00:ec2::254` on AWS, are inside the ranges that the flag opens, and an address outside those ranges, such as `192.0.0.192` on Oracle Cloud, is never blocked. Block them in your network policy.
 - The `security.allowedHttpHookUrls` whitelist still applies independently. In managed environments, pair this flag with a whitelist so only the intended internal endpoints are reachable. A whitelist in Workspace (project) settings is honored only when no User, System, or SystemDefaults scope sets one; otherwise it is ignored and logged as a warning, so a repository can narrow where its hooks send data but never replace a whitelist you configured (an empty whitelist means "allow all").
+- Tool Workers of a hosted Managed Agent deployment do not load settings files. Start them with `QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK=true` instead. They also have no URL whitelist, so limit what they can reach with a network policy.
 - HTTP hooks never follow redirects. Like other non-2xx statuses, a 3xx response is a non-blocking hook failure by default. A hook with `"onFailure": "block"` can block the action. The redirect target is never contacted.
 
 > **Warning:** Enabling this flag lets hooks reach internal infrastructure on your network. Enable it only in trusted, managed settings — never in a repository you do not control.
@@ -472,7 +492,7 @@ Hooks fire at specific points during a Qwen Code session. Different events suppo
 | `PreCompact`          | Before conversation compaction                                               | Trigger (`manual`, `auto`)                                       |
 | `PostCompact`         | After conversation compaction succeeds                                       | Trigger (`manual`, `auto`)                                       |
 | `Notification`        | When notifications are sent                                                  | Type (`permission_prompt`, `idle_prompt`, `auth_success`)        |
-| `PermissionRequest`   | When permission dialog is shown                                              | Tool id                                                          |
+| `PermissionRequest`   | When a tool call needs approval                                              | Tool id                                                          |
 | `PermissionDenied`    | When AUTO-mode classification denies a tool call                             | Tool id                                                          |
 | `TodoCreated`         | When a new todo item is created                                              | None (always fires)                                              |
 | `TodoCompleted`       | When a todo item is marked as completed                                      | None (always fires)                                              |
@@ -1203,7 +1223,7 @@ The `context_usage`, `context_limit`, and `input_tokens` fields allow hook scrip
 
 #### StopFailure
 
-**Purpose**: Runs instead of `Stop` when an API error or a `loop_detected` stop ends the turn. A `loop_detected` stop is an explicit `model.maxToolCallsPerTurn` being exceeded or a provider replaying an answered tool call id. API errors fire it in the interactive UI, ACP sessions and headless (`-p`) runs. A `loop_detected` stop fires it in the interactive UI and in headless runs, but not in ACP sessions. This is a **fire-and-forget** event: Qwen does not wait for the hooks, and their output and exit codes are ignored.
+**Purpose**: Runs instead of `Stop` when an API error or a `loop_detected` stop ends the turn. A `loop_detected` stop is `model.maxToolCallsPerTurn` being exceeded or a provider replaying an answered tool call id. API errors fire it in the interactive UI, ACP sessions and headless (`-p`) runs. A `loop_detected` stop fires it in the interactive UI and in headless runs, but not in ACP sessions. This is a **fire-and-forget** event: Qwen does not wait for the hooks, and their output and exit codes are ignored.
 
 **Event-specific fields**:
 
@@ -1443,7 +1463,15 @@ To keep a session from being compacted while a long-running task is in progress:
 
 #### PermissionRequest
 
-**Purpose**: Executed when permission dialogs are displayed to automate decisions or update permissions.
+**Purpose**: Executed when a tool call needs approval, to automate the decision or update permissions. In an interactive session the hook runs before the permission dialog is shown.
+
+One-shot runs (`qwen -p`) cannot show a dialog. The hook runs at the same point, and a call that no hook approves is declined. The hook also decides about file edits that no allow rule covers, about writes inside a Shell command when rules allow the command but not the file tools, and about calls inside subagents. In a one-shot run the hook does not run for:
+
+- any call in AUTO mode, where the run declines what the classifier does not approve;
+- a call that a deny rule blocks;
+- a call that Plan mode blocks, such as a file edit or a command that it does not recognize as read-only, also when a subagent with its own approval mode makes the call;
+- a tool that the run does not offer, such as Shell without an allow rule;
+- calls inside a subagent that runs an external program, such as `codex`, because that program handles its own tool calls.
 
 **Event-specific fields**:
 
@@ -2123,7 +2151,7 @@ sys.exit(0)
 
 ### Example 4: A Repeated-Call Guard
 
-Qwen Code does not judge whether the model is looping. This `PreToolUse` hook reminds the model after three consecutive identical calls in a turn and requests a stop on the sixth. The [shared agent loop](#hook-output-structure) ends the turn after the batch. Legacy loops can continue. The hook keeps a separate count for each `prompt_id` and skips calls that lack one.
+Qwen Code does not judge whether the model is looping. This `PreToolUse` hook reminds the model after three consecutive identical calls in a turn and requests a stop on the sixth. The [shared agent loop](#hook-output-structure) ends the turn after the batch. The hook keeps a separate count for each `prompt_id` and skips calls that lack one.
 
 **repeat_guard.py**
 

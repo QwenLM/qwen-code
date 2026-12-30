@@ -28,6 +28,8 @@ const mocks = vi.hoisted(() => ({
     refusalMessage: undefined as string | undefined,
     healthStatus: 'ok' as 'ok' | 'warning' | 'error' | undefined,
     issueCount: 0,
+    issues:
+      [] as readonly import('@qwen-code/sdk/daemon').DaemonStatusReportIssue[],
     syncSummary: () => {},
   },
 }));
@@ -71,6 +73,7 @@ afterEach(() => {
   host?.remove();
   host = undefined;
   latest = undefined;
+  mocks.state.issues = [];
 });
 
 describe('useAppDaemonHealth', () => {
@@ -117,9 +120,16 @@ describe('useAppDaemonHealth', () => {
   });
 
   it('passes local resource snapshots through and derives the mobile alert outside managed mode', () => {
+    const issue = {
+      code: 'channel_restore_failed',
+      severity: 'error' as const,
+      message: 'GitHub rate limit exceeded',
+      section: 'channels' as const,
+    };
     mocks.state.loadAdmission = loadAdmission;
     mocks.state.hostMemory = hostMemory;
     mocks.state.diskSpace = diskSpace;
+    mocks.state.issues = [issue];
 
     renderHook(false);
     expect(latest?.activeLoadAdmission).toEqual(loadAdmission);
@@ -130,6 +140,7 @@ describe('useAppDaemonHealth', () => {
       hostMemory,
       diskSpace,
     });
+    expect(latest?.daemonIssues).toEqual([issue]);
     expect(latest?.mobileMenuAlert.severity).toBe('warning');
   });
 });

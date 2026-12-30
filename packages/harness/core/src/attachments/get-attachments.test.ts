@@ -9,17 +9,20 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { PlanStateManager } from '../plan/planStateManager.js';
+import { PlanStateManager } from '../plan/planStateManager.js';
 import { PermissionModes, type PermissionMode } from '../permissions/manager/decision/index.js';
-import type { TestPermissionManager } from '../test-utils/config.js';
+import { makeFakeConfig, type TestPermissionManager } from '../test-utils/config.js';
 import { WORKFLOW_TOOL_NAME } from '../tools/tool-names.js';
 import {
   ImageResizeError,
   maybeResizeAndDownsampleImageBuffer,
 } from '../utils/imageReader.js';
 import type { Config } from '../config/config.js';
+import { GoalStatus } from '../goal/types.js';
 import type { ImagePrepareRequest } from '../hooks/imagePrepare.js';
+import { HookEventName } from '../hooks/types.js';
 import type { ModelImageBlock } from '../provider/modelStreamRequest.js';
+import { normalizeMessagesForAPI } from '../protocol/provider/request-converter.js';
 const prepareImage = vi.fn<(block: ModelImageBlock, options?: { signal?: AbortSignal }) => Promise<ModelImageBlock>>();
 function imageConfig(enabled = true): Config {
   return {
@@ -36,8 +39,14 @@ function imageConfig(enabled = true): Config {
   } as unknown as Config;
 }
 import type { QueuedCommand } from './types.js';
+import { LanguageAttachment } from './models/language-attachment.js';
 import { McpLazyToolsDeltaAttachment } from './models/mcp-attachments.js';
 import { PlanModeAttachment } from './models/plan-attachments.js';
+import { createUserMessage } from '../protocol/transcript/conversions.js';
+import type { Message } from '../protocol/transcript/message.js';
+import { BackgroundTaskStatusAttachment } from './models/task-attachments.js';
+import { EVICT_GRACE_MS, TaskRegistry } from '../tasks/task-registry.js';
+import type { AgentUnifiedTask } from '../tasks/unified-task.js';
 import {
   createAttachmentContext,
   getAttachmentMessages,
@@ -67,6 +76,78 @@ function permissionInMode(mode: PermissionMode): TestPermissionManager {
 }
 
 describe('getAttachmentMessages', () => {
+  it('collects the language attachment after the hook and goal attachments', async () => {
+    const config = makeFakeConfig({ language: 'French' });
+    vi.spyOn(config.getGoalManager(), 'getGoal').mockReturnValue({
+      id: 'test-goal',
+      objective: 'Test attachment order',
+      status: GoalStatus.Active,
+      turnsUsed: 0,
+      timeUsedSeconds: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    const ctx = createAttachmentContext('/workspace', 'session', { config });
+    ctx.pendingHookOutputs.push({
+      hookEventName: HookEventName.UserPromptSubmit,
+      output: 'Hook output',
+      sourceType: 'stdout',
+    });
+
+    const messages = await getAttachmentMessages(null, ctx, [], null, {
+      skipSkillDiscovery: true,
+    });
+    const types = messages.map(({ attachment }) => attachment.type);
+    expect(
+      types.filter((type) =>
+        ['goal_state', 'language', 'hook_success'].includes(type),
+      ),
+    ).toEqual(['hook_success', 'goal_state', 'language']);
+  });
+
+  it('projects the reply language as a user message through Layer 2', async () => {
+    const config = makeFakeConfig({ language: 'French' });
+    const ctx = createAttachmentContext('/workspace', 'session', { config });
+    const options = { skipSkillDiscovery: true };
+    const messages = await getAttachmentMessages(null, ctx, [], null, options);
+
+    const reminders = messages.filter(({ attachment }) => attachment.type === 'language');
+    expect(reminders).toHaveLength(1);
+    expect(reminders[0]?.attachment).toEqual({
+      type: 'language',
+      language: 'French',
+    });
+    expect(normalizeMessagesForAPI(reminders)).toEqual([
+      expect.objectContaining({
+        role: 'user',
+        content: [
+          expect.objectContaining({
+            type: 'text',
+            text: expect.stringContaining(
+              '<system-reminder>\nAlways respond in French.',
+            ),
+          }),
+        ],
+      }),
+    ]);
+    const subagentCtx = createAttachmentContext('/workspace', 'session', {
+      config,
+      isMainAgent: false,
+    });
+    const subagentMessages = await getAttachmentMessages(
+        null,
+      subagentCtx,
+        [],
+        null,
+        { ...options, isMainThread: false },
+      );
+    expect(
+      subagentMessages
+        .map(({ attachment }) => attachment)
+        .filter(({ type }) => type === 'language'),
+    ).toEqual([{ type: 'language', language: 'French' }]);
+  });
+
   it('轮内真正用户输入清零 Goal 空闲额度，任务通知不清零', async () => {
     const noteGoalHumanInput = vi.fn();
     const config = { noteGoalHumanInput, getGoalManager: () => ({ getGoal: () => null }) } as unknown as Config;
@@ -185,48 +266,56 @@ describe('getAttachmentMessages', () => {
     });
   });
 
-  it('uses plan state, not permission mode, for inter-turn plan reminders', async () => {
+  it('shares plan history across tool rounds, human input, exit and reentry', async () => {
     const tempDir = mkdtempSync(path.join(tmpdir(), 'test-plan-interturn-'));
     try {
-      const planFilePath = path.join(tempDir, 'session-plan.md');
       const ctx = createAttachmentContext(tempDir);
-      ctx.currentPlanFilePath = planFilePath;
-      ctx.planModeJustEntered = true;
+      ctx.currentPlanFilePath = path.join(tempDir, 'session-plan.md');
+      const manager = new PlanStateManager();
+      manager.enableInterviewPhase();
+      manager.enter();
+      const history: Message[] = [];
+      const collect = async (input: string | null) => {
+        const messages = await getAttachmentMessages(
+          input,
+          ctx,
+          [],
+          null,
+          { skipSkillDiscovery: true },
+          undefined,
+          manager,
+          history,
+        );
+        history.push(...messages);
+        return messages
+          .map((message) => message.attachment)
+          .filter((a) => a.type.startsWith('plan_mode'));
+      };
 
-      const planStateManager = {
-        get isActive() {
-          return true;
-        },
-      } as unknown as PlanStateManager;
-
-      const messages = await getAttachmentMessages(
-        null,
-        ctx,
-        [],
-        [],
-        { isMainThread: true },
-        {
-          plansDir: tempDir,
-          sessionId: 'session-1',
-        },
-        planStateManager,
-      );
-
-      expect(messages).toEqual([
-        expect.objectContaining({
-          type: 'attachment',
-          attachment: {
-            type: 'plan_mode',
-            reminderType: 'full',
-            isActive: true,
-            isSubAgent: false,
-            planFilePath,
-            planExists: false,
-          },
-        }),
+      expect(await collect(null)).toMatchObject([
+        { type: 'plan_mode', reminderType: 'full', planExists: false },
       ]);
-      expect(ctx.planModeJustEntered).toBe(false);
-      expect(ctx.interTurnSparseEmittedThisTurn).toBe(true);
+      expect(await collect(null)).toEqual([]);
+      for (let i = 0; i < 4; i++) history.push(createUserMessage('continue'));
+      expect(await collect('next')).toEqual([]);
+      history.push(createUserMessage('next'));
+      expect(await collect(null)).toMatchObject([
+        { type: 'plan_mode', reminderType: 'sparse' },
+      ]);
+      expect(await collect(null)).toEqual([]);
+
+      writeFileSync(ctx.currentPlanFilePath, 'plan');
+      manager.exit();
+      expect(await collect(null)).toMatchObject([
+        { type: 'plan_mode_exit', planExists: true },
+      ]);
+      expect(await collect('next')).toEqual([]);
+      manager.enter();
+      expect(await collect(null)).toMatchObject([
+        { type: 'plan_mode_reentry' },
+        { type: 'plan_mode', reminderType: 'full', planExists: true },
+      ]);
+      expect(await collect('continue')).toEqual([]);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
@@ -399,6 +488,31 @@ describe('getAttachmentMessages', () => {
 });
 
 describe('deferred post-compact re-announcements', () => {
+  it.each([
+    { language: 'Chinese', expected: { type: 'language', language: 'Chinese' } },
+    {
+      language: 'French',
+      expected: { type: 'language', language: 'French', supersedesPrevious: true },
+    },
+    { language: undefined, expected: { type: 'language' } },
+  ])(
+    'replaces the deferred reply language when the current setting changes ($language)',
+    async ({ language, expected }) => {
+      const config = makeFakeConfig({ language });
+      const ctx = createAttachmentContext('/workspace', 'session', { config });
+      ctx.pendingPostCompactDeltaAttachments = [
+        new LanguageAttachment({ type: 'language', language: 'Chinese' }),
+      ];
+      const messages = await getAttachmentMessages(null, ctx, [], null, {
+        skipSkillDiscovery: true,
+      });
+      const reminders = messages
+        .map(({ attachment }) => attachment)
+        .filter(({ type }) => type === 'language');
+      expect(reminders).toEqual([expected]);
+    },
+  );
+
   function queuedCatalog(toolNames: string[]) {
     return new McpLazyToolsDeltaAttachment({
       type: 'mcp_lazy_tools_delta',
@@ -498,6 +612,27 @@ describe('deferred post-compact re-announcements', () => {
         addedNames: ['mcp__files__write'],
       }),
     ]);
+  });
+
+  it('discards a deferred plan reminder when the plan was exited during compaction', async () => {
+    const ctx = createAttachmentContext(tmpdir());
+    const manager = new PlanStateManager();
+    manager.enter();
+    ctx.pendingPostCompactDeltaAttachments = [
+      new PlanModeAttachment({
+        type: 'plan_mode',
+        reminderType: 'full',
+        isActive: true,
+        planFilePath: '',
+        planExists: false,
+      }),
+    ];
+    manager.exit();
+    const messages = await getAttachmentMessages(
+      null, ctx, [], null, { skipSkillDiscovery: true }, undefined, manager,
+    );
+    expect(messages.map((m) => m.attachment.type).filter((t) => t.startsWith('plan_mode')))
+      .toEqual(['plan_mode_exit']);
   });
 
   it('lets the human-turn plan generator replace a queued plan_mode reminder', async () => {
@@ -975,5 +1110,153 @@ describe('queued command SDK images', () => {
       { type: 'text', text: '分析这张图片' },
     ]);
     expect(JSON.stringify(attachment.prompt)).not.toContain(rawBase64);
+  });
+});
+
+describe('pendingBackgroundTaskStatusAttachments drain', () => {
+  it('drains only on main-thread inter-turn passes', async () => {
+    const ctx = createAttachmentContext('/workspace', 'session');
+    const stopped = new BackgroundTaskStatusAttachment({
+      type: 'background_task_status',
+      kind: 'agent',
+      taskId: 'agent-stopped-1',
+      description: 'Inspect auth module',
+      status: 'killed',
+    });
+    ctx.pendingBackgroundTaskStatusAttachments = [stopped];
+    const pick = (msgs: Awaited<ReturnType<typeof getAttachmentMessages>>) =>
+      msgs.filter((m) => m.attachment.type === 'background_task_status');
+
+    expect(pick(await getAttachmentMessages('continue', ctx, [], null, { skipSkillDiscovery: true, isMainThread: true }))).toEqual([]);
+    expect(pick(await getAttachmentMessages(null, ctx, [], null, { skipSkillDiscovery: true, isMainThread: false }))).toEqual([]);
+    expect(ctx.pendingBackgroundTaskStatusAttachments).toEqual([stopped]);
+
+    const mainInterTurn = pick(
+      await getAttachmentMessages(null, ctx, [], null, { skipSkillDiscovery: true, isMainThread: true }),
+    );
+    expect(mainInterTurn.map((m) => m.attachment)).toEqual([stopped]);
+    expect(ctx.pendingBackgroundTaskStatusAttachments).toEqual([]);
+  });
+
+  function makeKilledRegistryTask(endTime: number): AgentUnifiedTask {
+    return {
+      type: 'local_agent',
+      id: 'a-compact-stop',
+      agentId: 'agent-compact-stop',
+      taskId: 'run-compact-stop',
+      agentName: 'worker',
+      agentType: 'Explore',
+      sessionId: 'session',
+      description: 'Inspect auth module',
+      status: 'killed',
+      isBackgrounded: true,
+      startTime: endTime - 1000,
+      endTime,
+      executionId: 1,
+      notified: true,
+      completionBehavior: 'notify',
+      prompt: '',
+    };
+  }
+
+  it('deduplicates a queued killed status when deferred post-compact refresh already emits killed for the same task', async () => {
+    vi.useFakeTimers();
+    const now = new Date('2026-06-01T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+
+    const registry = new TaskRegistry();
+    registry.register(makeKilledRegistryTask(now - 5_000));
+    const config = {
+      taskRegistry: registry,
+      getSessionId: () => 'session',
+      isAsyncUserInteractionEnabled: () => false,
+      getGoalManager: () => undefined,
+    } as unknown as Config;
+    const ctx = createAttachmentContext('/workspace', 'session', {
+      config,
+      isMainAgent: true,
+    });
+    // 模拟压缩发生时任务仍为 running，随后在工具执行期间被 stop_task 终止。
+    ctx.pendingPostCompactDeltaAttachments = [
+      new BackgroundTaskStatusAttachment({
+        type: 'background_task_status',
+        kind: 'agent',
+        taskId: 'agent-compact-stop',
+        description: 'Inspect auth module',
+        status: 'running',
+      }),
+    ];
+    ctx.pendingBackgroundTaskStatusAttachments = [
+      new BackgroundTaskStatusAttachment({
+        type: 'background_task_status',
+        kind: 'agent',
+        taskId: 'agent-compact-stop',
+        description: 'Inspect auth module',
+        status: 'killed',
+      }),
+    ];
+
+    const msgs = await getAttachmentMessages(null, ctx, [], null, {
+      skipSkillDiscovery: true,
+      isMainThread: true,
+    });
+    const statusAttachments = msgs
+      .filter((m) => m.attachment.type === 'background_task_status')
+      .map((m) => m.attachment);
+
+    expect(statusAttachments).toHaveLength(1);
+    expect(statusAttachments[0]).toMatchObject({
+      kind: 'agent',
+      taskId: 'agent-compact-stop',
+      status: 'killed',
+    });
+    expect(ctx.pendingBackgroundTaskStatusAttachments).toEqual([]);
+  });
+
+  it('still delivers a queued killed status when deferred post-compact refresh skips the task past EVICT_GRACE_MS', async () => {
+    vi.useFakeTimers();
+    const now = new Date('2026-06-01T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+
+    const registry = new TaskRegistry();
+    registry.register(makeKilledRegistryTask(now - EVICT_GRACE_MS - 5_000));
+    const config = {
+      taskRegistry: registry,
+      getSessionId: () => 'session',
+      isAsyncUserInteractionEnabled: () => false,
+      getGoalManager: () => undefined,
+    } as unknown as Config;
+    const ctx = createAttachmentContext('/workspace', 'session', {
+      config,
+      isMainAgent: true,
+    });
+    const queuedStopped = new BackgroundTaskStatusAttachment({
+      type: 'background_task_status',
+      kind: 'agent',
+      taskId: 'agent-compact-stop',
+      description: 'Inspect auth module',
+      status: 'killed',
+    });
+    ctx.pendingPostCompactDeltaAttachments = [
+      new BackgroundTaskStatusAttachment({
+        type: 'background_task_status',
+        kind: 'agent',
+        taskId: 'agent-compact-stop',
+        description: 'Inspect auth module',
+        status: 'killed',
+      }),
+    ];
+    ctx.pendingBackgroundTaskStatusAttachments = [queuedStopped];
+
+    const msgs = await getAttachmentMessages(null, ctx, [], null, {
+      skipSkillDiscovery: true,
+      isMainThread: true,
+    });
+    const statusAttachments = msgs
+      .filter((m) => m.attachment.type === 'background_task_status')
+      .map((m) => m.attachment);
+
+    expect(statusAttachments).toEqual([queuedStopped]);
+    expect(ctx.pendingBackgroundTaskStatusAttachments).toEqual([]);
   });
 });

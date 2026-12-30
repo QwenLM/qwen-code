@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.AssistantTextReconci
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
+import com.alibaba.qwen.code.managedagent.persistence.ProjectedMessageParts.PreparedBatch;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -11,6 +12,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * Retraction and crash-tail text reconciliation for anchored ephemeral and
@@ -25,7 +27,18 @@ final class TurnDeltaReconciliation {
             String tenantId, String sessionId, String turnId,
             String sourcePrefix, String reconciliationKey,
             boolean bounded, long fromSourceId, Long throughSourceId,
-            String messageId, long now) {
+            String messageId, long now, PreparedBatch prepared) {
+        retractMatchingDeltas(jdbc, storeRows, eventJournal, messageProjection,
+                tenantId, sessionId, turnId, reconciliationKey,
+                event -> matchesRetraction(event.sourceKey(), sourcePrefix, messageId,
+                        bounded, fromSourceId, throughSourceId),
+                now, prepared);
+    }
+
+    static void retractMatchingDeltas(JdbcTemplate jdbc, AgentStoreRows storeRows,
+            AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
+            String tenantId, String sessionId, String turnId, String reconciliationKey,
+            Predicate<EventRecord> matcher, long now, PreparedBatch prepared) {
         if (eventJournal.hasSourceEvent(tenantId, sessionId, reconciliationKey)) {
             return;
         }
@@ -38,8 +51,7 @@ final class TurnDeltaReconciliation {
                 eventJournal.eventMapper, tenantId, sessionId, turnId);
         long firstRetracted = Long.MAX_VALUE;
         for (EventRecord event : deltas) {
-            if (!matchesRetraction(event.sourceKey(), sourcePrefix, messageId,
-                    bounded, fromSourceId, throughSourceId)) {
+            if (!matcher.test(event)) {
                 continue;
             }
             Map<String, Object> data = new LinkedHashMap<>(event.data());
@@ -54,12 +66,12 @@ final class TurnDeltaReconciliation {
         if (firstRetracted != Long.MAX_VALUE) {
             eventJournal.reassignIdentity(tenantId, sessionId, firstRetracted);
         }
-        messageProjection.rebuildTurnText(tenantId, sessionId, turnId, now);
+        messageProjection.rebuildTurnText(tenantId, sessionId, turnId, now, prepared);
         eventJournal.appendEvent(tenantId, sessionId, turnId, "stream.reconciled",
                 Map.of(), false, reconciliationKey, now);
     }
 
-    private static boolean matchesRetraction(String sourceKey, String sourcePrefix,
+    static boolean matchesRetraction(String sourceKey, String sourcePrefix,
             String messageId, boolean bounded, long fromSourceId,
             Long throughSourceId) {
         if (sourceKey == null || (!bounded && !sourceKey.startsWith(sourcePrefix))) {
@@ -111,7 +123,7 @@ final class TurnDeltaReconciliation {
             AgentStoreRows storeRows, AgentEventJournal eventJournal,
             AgentMessageProjection messageProjection,
             String tenantId, String sessionId, String turnId,
-            List<HarnessEvent> accepted, long now) {
+            List<HarnessEvent> accepted, long now, PreparedBatch prepared) {
         boolean anyReconciliation = false;
         for (HarnessEvent event : accepted) {
             AssistantTextReconciliation rec = event.textReconciliation();
@@ -146,7 +158,7 @@ final class TurnDeltaReconciliation {
             if (rec != null && rec.text() != null && !rec.text().isEmpty()) {
                 projected.addAll(reconcileOneMessage(jdbc, storeRows,
                         eventJournal, messageProjection, tenantId, sessionId,
-                        turnId, event.sourceId(), rec, deltasByMessageId, now));
+                        turnId, event.sourceId(), rec, deltasByMessageId, now, prepared));
             }
             if (event.projection() != null) {
                 projected.add(event);
@@ -160,7 +172,7 @@ final class TurnDeltaReconciliation {
             AgentMessageProjection messageProjection,
             String tenantId, String sessionId, String turnId,
             long sourceId, AssistantTextReconciliation rec,
-            Map<String, List<EventRecord>> deltasByMessageId, long now) {
+            Map<String, List<EventRecord>> deltasByMessageId, long now, PreparedBatch prepared) {
         String tailKey = "reconcile:tail:" + turnId + ":" + rec.messageId() + ":" + sourceId;
         if (eventJournal.hasSourceEvent(tenantId, sessionId, tailKey)) {
             return List.of();
@@ -196,7 +208,7 @@ final class TurnDeltaReconciliation {
             }
             if (firstBlanked != Long.MAX_VALUE) {
                 eventJournal.reassignIdentity(tenantId, sessionId, firstBlanked);
-                messageProjection.rebuildTurnText(tenantId, sessionId, turnId, now);
+                messageProjection.rebuildTurnText(tenantId, sessionId, turnId, now, prepared);
                 deltasByMessageId.remove(rec.messageId());
                 blankedDivergent = true;
             }

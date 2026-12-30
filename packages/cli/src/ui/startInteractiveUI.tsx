@@ -56,6 +56,7 @@ import {
   isInteractiveTerminal,
   shouldUseVirtualViewport,
 } from './utils/terminal-buffer.js';
+import { getWindowsUnsupportedMouseTrackingWarning } from './utils/mouse.js';
 import {
   ErrorBoundary,
   consumeLastRenderError,
@@ -202,6 +203,16 @@ export async function startInteractiveUI(
     publishPeerMessaging = resolve;
   });
 
+  const windowsMouseWarning =
+    process.stdout.isTTY &&
+    !config.getScreenReader() &&
+    settings.merged.ui?.mouseTracking !== false
+      ? getWindowsUnsupportedMouseTrackingWarning()
+      : null;
+  const effectiveStartupWarnings = windowsMouseWarning
+    ? [...startupWarnings, windowsMouseWarning]
+    : startupWarnings;
+
   // Create wrapper component to use hooks inside render
   const AppWrapper = () => {
     const kittyProtocolStatus = useKittyKeyboardProtocol();
@@ -278,7 +289,7 @@ export async function startInteractiveUI(
                           <AppContainer
                             config={config}
                             settings={settings}
-                            startupWarnings={startupWarnings}
+                            startupWarnings={effectiveStartupWarnings}
                             version={version}
                             initializationResult={initializationResult}
                             initialUseVirtualViewport={useVP}

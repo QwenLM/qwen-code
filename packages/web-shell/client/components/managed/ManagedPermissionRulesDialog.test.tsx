@@ -108,6 +108,42 @@ it('rejects unsupported path rules and duplicate rules before saving', async () 
   expect(save).not.toHaveBeenCalled();
 });
 
+it('accepts 35 and 64 short allow rules and rejects over-limit combinations before saving', async () => {
+  const cliRules = (count: number, prefix = 'example-cli read') =>
+    Array.from({ length: count }, (_, i) => `Bash(${prefix} ${i + 1})`);
+  await render();
+  await click('Permission rules');
+  for (const count of [35, 64]) {
+    const expected = cliRules(count);
+    await fill(0, expected.join('\n'));
+    await fill(1, '');
+    await fill(2, '');
+    await submit();
+    expect(save).toHaveBeenLastCalledWith({
+      allow: expected,
+      ask: [],
+      deny: [],
+    });
+  }
+  save.mockClear();
+  const invalidCases: Array<[string, string, string]> = [
+    [cliRules(65).join('\n'), '', ''],
+    [cliRules(64).join('\n'), 'Write', ''],
+    ['', cliRules(33, 'ask-cli').join('\n'), ''],
+    ['', '', cliRules(33, 'deny-cli').join('\n')],
+  ];
+  for (const [allowText, askText, denyText] of invalidCases) {
+    await fill(0, allowText);
+    await fill(1, askText);
+    await fill(2, denyText);
+    await submit();
+    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
+      'syntax',
+    );
+  }
+  expect(save).not.toHaveBeenCalled();
+});
+
 it('requires current rules after a concurrent revision and blocks a busy Session', async () => {
   await render();
   await click('Permission rules');

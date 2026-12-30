@@ -18,6 +18,7 @@ import {
 } from '../components/ui/select';
 import { useI18n } from '../i18n';
 import { useTheme, useThemePresets, usePresetId } from '../themeContext';
+import { Switch } from '../components/ui/switch';
 import { BrowserAppearanceContext } from './useBrowserAppearance';
 import {
   accents,
@@ -223,7 +224,7 @@ export function AppearanceSettings() {
   const edits = appearance.overrides?.[id];
   const colors = palette(id, edits);
   const adjust = (patch: ThemeEdits) => customize(id, { ...edits, ...patch });
-  const choice = browser.mode ?? mode;
+  const choice = browser.mode ?? 'system';
   const currentLabel = browser.mode
     ? t('appearance.current')
     : t('appearance.inherited');
@@ -330,6 +331,13 @@ export function AppearanceSettings() {
                 value === 'sans' ? undefined : (value as ThemeEdits['font']),
             })
           }
+        />
+      </Row>
+      <Row name="mobileBrandName">
+        <Switch
+          aria-label={t('appearance.mobileBrandName')}
+          checked={appearance.showMobileBrandName !== false}
+          onCheckedChange={browser.setShowMobileBrandName}
         />
       </Row>
       <details className={styles.advanced}>

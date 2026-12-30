@@ -6,11 +6,14 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceActor;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public interface ManagedWorkspaceRegistry {
     public static void requireSessionVisibility(
@@ -53,11 +56,29 @@ public interface ManagedWorkspaceRegistry {
 
     public boolean externalFilesAllowed(ContextBinding binding);
 
+    /** Storage ids among the given ones not backed by LOCAL or SSH_LOCAL storage. */
+    default Set<String> unsupportedFileStorageIds(String tenantId,
+            Collection<String> storageIds) {
+        return Set.of();
+    }
+
     /** Whether this binding still identifies a registered, shared external package Workspace. */
     default boolean isExternalPackageWorkspace(ContextBinding binding) { return false; }
 
     /** Includes the operator opt-in and the negotiated Harness contract for a new launch. */
     default boolean externalPackageChildrenAllowed(ContextBinding binding) { return false; }
+
+    /** Batch form of {@link #externalPackageChildrenAllowed(ContextBinding)} for one page. */
+    default Map<ContextBinding, Boolean> externalPackageChildrenAllowed(
+            Collection<ContextBinding> bindings) {
+        Map<ContextBinding, Boolean> allowed = new HashMap<>(bindings.size() * 2);
+        for (ContextBinding binding : bindings) {
+            if (binding != null) {
+                allowed.put(binding, externalPackageChildrenAllowed(binding));
+            }
+        }
+        return allowed;
+    }
 
     /** Whether the external foreground-Shell profile is negotiated and current. */
     public boolean externalShellAllowed(ContextBinding binding);
@@ -68,7 +89,17 @@ public interface ManagedWorkspaceRegistry {
     }
 
     public record WorkspaceSummary(String workspaceId, String displayName,
-            String state, boolean canCreateSession, String defaultCwdRelative, boolean canSelectDirectory) {
+            String state, boolean canCreateSession, String defaultCwdRelative, boolean canSelectDirectory,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> gitOperations) {
+        public WorkspaceSummary {
+            gitOperations = gitOperations == null ? List.of() : List.copyOf(gitOperations);
+        }
+
+        public WorkspaceSummary(String workspaceId, String displayName, String state, boolean canCreateSession,
+                String defaultCwdRelative, boolean canSelectDirectory) {
+            this(workspaceId, displayName, state, canCreateSession, defaultCwdRelative, canSelectDirectory, List.of());
+        }
+
         public WorkspaceSummary(String workspaceId, String displayName, String state, boolean canCreateSession) {
             this(workspaceId, displayName, state, canCreateSession, ".", false);
         }

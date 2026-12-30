@@ -397,6 +397,30 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     expect(hasExecutableGitAmend(inputs)).toBe(true);
   });
 
+  it('applies both deterministic guards to a command the tree hides', async () => {
+    const reset = await collectShellCommandHeads('ls\n\\git reset --hard');
+    expect(checkExecutableDestructiveCommand(reset, '')).toMatchObject({
+      blocked: true,
+    });
+    const amend = await collectShellCommandHeads(
+      'echo "$ $(git commit --amend)"',
+    );
+    expect(hasExecutableGitAmend(amend)).toBe(true);
+  });
+
+  it.each([
+    'git commit -m "$(cat <<\'EOF\'\nfix: x\n\n\\rm # y\nEOF\n)"',
+    'for f in a b; do\n  # note\n  echo "$f"\ndone',
+    'if [ -f a ]; then\n  cat a\nelse\n  ls\nfi',
+    'files=(\n  a\n  b\n)\nls "${files[@]}"',
+    'build() {\n  npm run build \\\n    --silent\n}\nbuild',
+    "python3 - <<'PY'\nprint('a')\nPY",
+    'while read -r l; do\n  echo "$l"\ndone < a.txt',
+    '(cd a &&\n  ls)\nX=1 npm test 2>&1 | tail -5',
+  ])('reads an ordinary multi-line command: %j', async (command) => {
+    expect((await collectShellCommandHeads(command)).parseFailed).toBe(false);
+  });
+
   it('collects interpreter input redirected to a compound statement', async () => {
     const shell = await collectShellCommandHeads(
       "{ printf ready; python3; } <<'FIXTURE'\nprint(1)\nFIXTURE",

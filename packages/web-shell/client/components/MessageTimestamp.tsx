@@ -1,4 +1,5 @@
 import {
+  isValidElement,
   useCallback,
   useEffect,
   useRef,
@@ -217,6 +218,9 @@ export function MessageTimestamp({
       ? `${styles.row} ${styles.toolGroupSpacing}`
       : styles.row;
   const showTimestamp = timestamp !== undefined && !hideTimestamp;
+  const hasActiveBookmark =
+    isValidElement<{ bookmarked?: boolean }>(trailingAction) &&
+    Boolean(trailingAction.props.bookmarked);
   if (chatMode && (showTimestamp || trailingAction)) {
     return (
       <div className={rowClassName} data-message-chat-row>
@@ -225,6 +229,7 @@ export function MessageTimestamp({
           className={styles.chatActions}
           data-message-chat-actions
           data-menu-open={menuOpen || undefined}
+          data-has-active-bookmark={hasActiveBookmark ? 'true' : undefined}
         >
           {showTimestamp && (
             <span className={styles.chatTip} aria-hidden="true">

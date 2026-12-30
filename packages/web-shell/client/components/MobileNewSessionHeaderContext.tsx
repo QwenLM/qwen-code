@@ -115,7 +115,11 @@ export function MobileNewSessionHeaderContext({
           existingFolderSupported={existingFolderWorkspaceSupported}
           standaloneSupported={standaloneTargetSupported}
           selectedStandalone={selectedStandaloneTarget}
-          className={styles.workspaceBtn}
+          className={
+            showGitMode
+              ? `${styles.workspaceBtn} ${styles.workspaceBtnPaired}`
+              : styles.workspaceBtn
+          }
           contentSide="bottom"
           open={activeContextMenu === 'workspace'}
           onOpenChange={(open) => setContextMenuOpen('workspace', open)}

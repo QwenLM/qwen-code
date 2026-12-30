@@ -77,8 +77,10 @@ export interface DialogCloseOptions {
   isBackgroundTasksDialogOpen: boolean;
   closeBackgroundTasksDialog: () => void;
 
-  // Diff dialog
+  // Artifact and diff dialogs
+  isArtifactsDialogOpen?: boolean;
   isDiffDialogOpen?: boolean;
+  closeArtifactsDialog?: () => void;
   closeDiffDialog?: () => void;
 
   isStatsDialogOpen?: boolean;
@@ -180,6 +182,10 @@ export function useDialogClose(options: DialogCloseOptions) {
       return true;
     }
 
+    if (options.isArtifactsDialogOpen && options.closeArtifactsDialog) {
+      options.closeArtifactsDialog();
+      return true;
+    }
     if (options.isDiffDialogOpen && options.closeDiffDialog) {
       // /diff dialog — same rationale as the background-tasks dialog:
       // Ctrl+C should dismiss the dialog rather than fall through to the

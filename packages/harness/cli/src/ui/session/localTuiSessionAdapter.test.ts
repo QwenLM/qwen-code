@@ -16,6 +16,9 @@ import {
   ToolConfirmationOutcome,
   switchModel,
   modelSwitchSaved,
+  enqueue as enqueueCommand,
+  getSessionCommandQueue,
+  _resetQueueForTest,
   type Model,
   type ModelProvider,
   type QueryEvent,
@@ -470,13 +473,20 @@ describe('local TUI session adapter', () => {
       });
     });
     try {
-      await binding.uiSession.submitMessage({
-        id: 'typed-original',
-        text: 'typed',
-        content: [{ type: 'text', text: 'typed' }],
-      });
+      const extraHeaders = { [Symbol('per-input metadata')]: 'model' };
+      await binding.uiSession.submitMessage(
+        {
+          id: 'typed-original',
+          text: 'typed',
+          content: [{ type: 'text', text: 'typed' }],
+        },
+        { extraHeaders },
+      );
       expect(history.mock.calls).toEqual([[{ type: 'user', text: 'typed' }]]);
-      expect(h.runtime.submitUserInput).toHaveBeenCalledOnce();
+      expect(h.runtime.submitUserInput).toHaveBeenCalledExactlyOnceWith(
+        'typed',
+        expect.objectContaining({ extraHeaders }),
+      );
       expect(h.runtime.submitQuery).not.toHaveBeenCalled();
     } finally {
       stop();
@@ -1575,5 +1585,113 @@ describe('local TUI session adapter', () => {
     } finally {
       finish();
     }
+  });
+
+  describe('enqueueBridgeMessage', () => {
+    afterEach(() => {
+      _resetQueueForTest();
+    });
+
+    it('enqueues into core with queued disposition and source_uuid even when idle', async () => {
+      const h = fixture();
+      vi.spyOn(h.config, 'getSessionId').mockReturnValue('sess-bridge-1');
+
+      const first = await h.adapter.enqueueBridgeMessage(
+        {
+          id: 'msg-1',
+          text: 'hello from mobile',
+          content: [{ type: 'text', text: 'hello from mobile' }],
+        },
+        { origin: { kind: 'bridge', sessionId: 'rc-1' } },
+      );
+      expect(first.disposition).toBe('queued');
+      expect(first.queueId).toBeTruthy();
+      expect(h.runtime.submitQuery).not.toHaveBeenCalled();
+
+      const second = await h.adapter.enqueueBridgeMessage(
+        {
+          id: 'msg-2',
+          text: 'follow-up',
+          content: [
+            { type: 'text', text: 'follow-up' },
+            {
+              type: 'image',
+              source: {
+                type: 'base64',
+                media_type: 'image/png',
+                data: 'iVBORw0KGgo=',
+              },
+            },
+          ],
+        },
+        { origin: { kind: 'bridge', sessionId: 'rc-1' } },
+      );
+      expect(second.disposition).toBe('queued');
+      expect(h.runtime.submitQuery).not.toHaveBeenCalled();
+
+      const queued = getSessionCommandQueue('sess-bridge-1');
+      expect(queued).toHaveLength(2);
+      expect(queued[0]).toMatchObject({
+        queueId: first.queueId,
+        uuid: 'msg-1',
+        source_uuid: 'msg-1',
+        sessionId: 'sess-bridge-1',
+        commandMode: 'prompt',
+        origin: { kind: 'bridge', sessionId: 'rc-1' },
+        bridgeOrigin: true,
+        skipSlashCommands: true,
+      });
+      expect(queued[1]).toMatchObject({
+        queueId: second.queueId,
+        uuid: 'msg-2',
+        source_uuid: 'msg-2',
+        sessionId: 'sess-bridge-1',
+        commandMode: 'prompt',
+        origin: { kind: 'bridge', sessionId: 'rc-1' },
+        bridgeOrigin: true,
+        skipSlashCommands: true,
+      });
+      expect(Array.isArray(queued[1]?.prompt)).toBe(true);
+    });
+
+    it('enqueues into core when the session is busy or already has queued commands', async () => {
+      const h = fixture();
+      vi.spyOn(h.config, 'getSessionId').mockReturnValue('sess-bridge-2');
+      enqueueCommand({
+        prompt: 'existing local prompt',
+        commandMode: 'prompt',
+        sessionId: 'sess-bridge-2',
+        origin: { kind: 'human' },
+      });
+
+      const result = await h.adapter.enqueueBridgeMessage(
+        {
+          id: 'msg-3',
+          text: 'behind local',
+          content: [{ type: 'text', text: 'behind local' }],
+        },
+        { origin: { kind: 'bridge' } },
+      );
+
+      expect(result.disposition).toBe('queued');
+      expect(h.runtime.submitQuery).not.toHaveBeenCalled();
+      expect(getSessionCommandQueue('sess-bridge-2')).toHaveLength(2);
+    });
+
+    it('rejects empty or unsupported content', async () => {
+      const h = fixture();
+      await expect(
+        h.adapter.enqueueBridgeMessage(
+          { id: 'empty', text: '', content: [] },
+          { origin: { kind: 'bridge' } },
+        ),
+      ).rejects.toThrow(TypeError);
+      await expect(
+        h.adapter.enqueueBridgeMessage(
+          { id: 'bad', text: '', content: [{ type: 'unknown_block' }] },
+          { origin: { kind: 'bridge' } },
+        ),
+      ).rejects.toThrow(TypeError);
+    });
   });
 });

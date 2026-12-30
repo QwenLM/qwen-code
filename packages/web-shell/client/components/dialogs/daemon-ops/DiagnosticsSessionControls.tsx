@@ -193,12 +193,18 @@ export function DiagnosticsSessionControls({
             <button
               key={key}
               type="button"
-              className={`${opsStyles.filterChip} ${active ? opsStyles.filterChipActive : ''}`}
+              className={`min-h-11 sm:min-h-7 ${opsStyles.filterChip} ${active ? opsStyles.filterChipActive : ''}`}
               aria-pressed={active}
               data-testid={`diagnostics-session-filter-${key}`}
               onClick={() => setFilter(key)}
             >
-              <span>{t(`daemonOps.sessions.filter.${key}`)}</span>
+              <span>
+                {t(
+                  key === 'background'
+                    ? 'tasks.title'
+                    : `daemonOps.sessions.filter.${key}`,
+                )}
+              </span>
               <span className={opsStyles.filterCount}>{counts[key]}</span>
             </button>
           );
@@ -212,6 +218,7 @@ export function DiagnosticsSessionControls({
       ) : (
         visibleEntries.map((entry) => {
           const { session } = entry;
+          const idle = !entry.isRunning && !session.hasRunningBackgroundTasks;
           const label = session.displayName || session.sessionId;
           const lastSeen =
             typeof session.lastSeenAt === 'number' &&
@@ -338,6 +345,9 @@ export function DiagnosticsSessionControls({
                     {t('daemon.full.session.prompting')}
                   </span>
                 )}
+                {session.hasRunningBackgroundTasks && (
+                  <span>{t('tasks.title')}</span>
+                )}
               </div>
 
               {hasDiagnosticMeta && (
@@ -416,7 +426,7 @@ export function DiagnosticsSessionControls({
                       </span>
                     </button>
                   )}
-                  {!entry.isRunning && onReleaseSession && (
+                  {idle && onReleaseSession && (
                     <button
                       type="button"
                       className={`${opsStyles.opButton} ${opsStyles.opButtonDanger}`}

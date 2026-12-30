@@ -8,7 +8,6 @@ import {
   acquireSessionScannerWorkerMode,
   hasActiveSessionScannerWorkerOwners,
   shutdownSessionScannerWorkers,
-  type SessionScannerWorkerConfig,
 } from './session-scanner-worker.js';
 
 /**
@@ -17,10 +16,8 @@ import {
  * shuts down workers once no active owner remains (even when
  * `QWEN_SESSION_SCAN_WORKER=1` forces worker mode).
  */
-export function acquireSessionScannerWorkerLifecycle(
-  config?: SessionScannerWorkerConfig,
-): () => Promise<void> {
-  const release = acquireSessionScannerWorkerMode(config);
+export function acquireSessionScannerWorkerLifecycle(): () => Promise<void> {
+  const release = acquireSessionScannerWorkerMode();
   let closing: Promise<void> | undefined;
   return () => {
     closing ??= (async () => {

@@ -21,8 +21,14 @@ export const MANAGED_LOCAL_ISSUE_CODES = [
   'managed_local_workers_unavailable',
   'managed_local_stale_workers',
   'managed_local_takeover_settling',
+  'managed_local_recovery_blocked',
+  'managed_local_claim_backlog',
+  'managed_local_datasource_pressure',
+  'managed_local_workload_unavailable',
   'managed_local_ops_fetch_failed',
 ] as const;
+
+export const CONTROL_PLANE_CLAIM_BACKLOG_WARN_MS = 15_000;
 
 export type ManagedLocalIssueCode = (typeof MANAGED_LOCAL_ISSUE_CODES)[number];
 
@@ -254,6 +260,7 @@ export function deriveManagedLocalOpsIssues(
   status: ManagedLocalOpsStatusResponse | null | undefined,
   error: string | null | undefined,
   hidden = false,
+  options: { takeoverRemainingMs?: number } = {},
 ): DaemonStatusReportIssue[] {
   if (hidden) return [];
   const issues: DaemonStatusReportIssue[] = [];
@@ -358,17 +365,83 @@ export function deriveManagedLocalOpsIssues(
       });
     }
 
-    if (takeover.phase === 'settling' && takeover.leaseTakeoverActive) {
-      const remainingSec = Math.max(
-        1,
-        Math.ceil(takeover.leaseTakeoverRemainingMs / 1000),
-      );
+    const takeoverRemainingMs =
+      options.takeoverRemainingMs ?? takeover.leaseTakeoverRemainingMs;
+    if (
+      takeover.phase === 'settling' &&
+      takeover.leaseTakeoverActive &&
+      takeoverRemainingMs > 0
+    ) {
+      const remainingSec = Math.max(1, Math.ceil(takeoverRemainingMs / 1000));
       issues.push({
         severity: 'warning',
         code: 'managed_local_takeover_settling',
         section: 'managed-local',
         message: `Local Managed SQL writer lease takeover settling (~${remainingSec}s remaining, ${takeover.adoptableWorkers} adoptable worker(s))`,
       });
+    }
+
+    const cp = status.controlPlane;
+    if (cp) {
+      if (cp.workloadUnavailable) {
+        issues.push({
+          severity: 'warning',
+          code: 'managed_local_workload_unavailable',
+          section: 'managed-local',
+          message:
+            'Local Managed control-plane workload query failed (JVM and DB pool metrics still reported)',
+        });
+      }
+      const blockedTurns = cp.turns?.recoveryBlocked ?? 0;
+      const blockedHeads = cp.recoveryBlockedHeads ?? 0;
+      if (blockedTurns > 0 || blockedHeads > 0) {
+        const parts = [
+          blockedTurns > 0 ? `${blockedTurns} turn(s)` : null,
+          blockedHeads > 0 ? `${blockedHeads} session head(s)` : null,
+        ].filter(Boolean);
+        issues.push({
+          severity: 'warning',
+          code: 'managed_local_recovery_blocked',
+          section: 'managed-local',
+          message: `Local Managed control plane has recovery-blocked work: ${parts.join(', ')}`,
+        });
+      }
+      if (
+        cp.claimBacklog &&
+        cp.claimBacklog.count > 0 &&
+        cp.claimBacklog.oldestAgeMs >= CONTROL_PLANE_CLAIM_BACKLOG_WARN_MS
+      ) {
+        const oldestSec = Math.max(
+          1,
+          Math.round(cp.claimBacklog.oldestAgeMs / 1000),
+        );
+        issues.push({
+          severity: 'warning',
+          code: 'managed_local_claim_backlog',
+          section: 'managed-local',
+          message: `Local Managed Harness claim queue has ${cp.claimBacklog.count} waiting session(s) (oldest ${oldestSec}s)`,
+        });
+      }
+      if (
+        cp.dataSource &&
+        (cp.dataSource.waitThreads > 0 || cp.dataSource.connectErrors > 0)
+      ) {
+        const parts = [
+          cp.dataSource.waitThreads > 0
+            ? `waitThreads=${cp.dataSource.waitThreads}`
+            : null,
+          cp.dataSource.connectErrors > 0
+            ? `connectErrors=${cp.dataSource.connectErrors}`
+            : null,
+          `active=${cp.dataSource.active}/${cp.dataSource.maxActive}`,
+        ].filter(Boolean);
+        issues.push({
+          severity: 'warning',
+          code: 'managed_local_datasource_pressure',
+          section: 'managed-local',
+          message: `Local Managed DB connection pool pressure (${parts.join(', ')})`,
+        });
+      }
     }
   }
 
@@ -500,6 +573,46 @@ export function formatManagedLocalOpsExportLines(
     lines.push(`  Java error: ${redact(java.error)}`);
   }
 
+  if (opsStatus.controlPlane) {
+    const cp = opsStatus.controlPlane;
+    if (cp.workloadUnavailable) {
+      lines.push('  Control plane workload: unavailable');
+    } else {
+      const wlParts = [
+        cp.sessions
+          ? `sessions=${cp.sessions.active} active (${cp.sessions.harnessPlaced} on harness)`
+          : null,
+        cp.turns
+          ? `turns=${cp.turns.active} active (parked=${cp.turns.actionParked}, recoveryBlocked=${cp.turns.recoveryBlocked})`
+          : null,
+        cp.pendingActions !== undefined
+          ? `pendingActions=${cp.pendingActions}`
+          : null,
+        cp.recoveryBlockedHeads !== undefined
+          ? `recoveryBlockedHeads=${cp.recoveryBlockedHeads}`
+          : null,
+        cp.claimBacklog
+          ? `claimBacklog=${cp.claimBacklog.count} (oldest=${Math.round(cp.claimBacklog.oldestAgeMs / 1000)}s)`
+          : null,
+      ].filter(Boolean);
+      if (wlParts.length > 0) {
+        lines.push(`  Control plane workload: ${wlParts.join(', ')}`);
+      }
+    }
+    if (cp.jvm) {
+      const jvm = cp.jvm;
+      lines.push(
+        `  Java JVM: heap=${formatManagedBytes(jvm.heapUsedBytes)}/${jvm.heapMaxBytes !== null ? formatManagedBytes(jvm.heapMaxBytes) : 'unbounded'} (committed=${formatManagedBytes(jvm.heapCommittedBytes)}), nonHeap=${formatManagedBytes(jvm.nonHeapUsedBytes)}, threads=${jvm.liveThreads}, gc=${jvm.gcCount} (${jvm.gcTimeMs}ms)`,
+      );
+    }
+    if (cp.dataSource) {
+      const ds = cp.dataSource;
+      lines.push(
+        `  DB pool: active=${ds.active}/${ds.maxActive}, idle=${ds.idle}, waitThreads=${ds.waitThreads}, connectErrors=${ds.connectErrors}`,
+      );
+    }
+  }
+
   const harnessParts = [
     `status=${harness.status}`,
     harness.state ? `state=${harness.state}` : null,
@@ -529,6 +642,10 @@ export function formatManagedLocalOpsExportLines(
 
   const storageParts = [
     `status=${storage.status}`,
+    storage.databaseEngine ? `databaseEngine=${storage.databaseEngine}` : null,
+    storage.databaseEngine === 'mysql' && storage.databaseTarget
+      ? `databaseTarget=${redact(storage.databaseTarget)}`
+      : null,
     storage.dataDirectoryBytes !== null
       ? `total=${formatManagedBytes(storage.dataDirectoryBytes)}${storage.dataDirectoryBytesTruncated ? ' (partial)' : ''}`
       : null,
@@ -552,7 +669,7 @@ export function formatManagedLocalOpsExportLines(
       : null,
   ].filter(Boolean);
   lines.push(`  Storage: ${storageParts.join(', ')}`);
-  if (storage.backupMeta) {
+  if (storage.backupMeta && storage.databaseEngine !== 'mysql') {
     const bm = storage.backupMeta;
     const bmParts = [
       `count=${bm.backupCount}`,

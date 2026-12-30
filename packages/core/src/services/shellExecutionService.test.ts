@@ -25,10 +25,12 @@ import type {
   ShellPostPromoteSettleInfo,
 } from './shellExecutionService.js';
 import {
+  FORCE_STOP_SHELL,
   getShellAbortReasonKind,
   ShellExecutionService,
 } from './shellExecutionService.js';
 import type { AnsiOutput } from '../utils/terminalSerializer.js';
+import { managedShellEnvironmentContext } from '../managed-runtime/managed-shell-environment.js';
 
 const { Terminal } = pkg;
 
@@ -2082,6 +2084,20 @@ describe('ShellExecutionService', () => {
       expectNormalizedWindowsPathEnv(mockPtySpawn.mock.calls[0][2].env);
     });
 
+    it('applies the Managed environment of the call below runtime-owned values', async () => {
+      vi.stubEnv('MANAGED_CLEARED', 'worker');
+      await managedShellEnvironmentContext.run(
+        { MANAGED_SET: 'session', MANAGED_CLEARED: null, TERM: 'dumb' },
+        () => runPty('env'),
+      );
+
+      const env = mockPtySpawn.mock.calls[0][2].env;
+      expect(env['MANAGED_SET']).toBe('session');
+      expect(env).not.toHaveProperty('MANAGED_CLEARED');
+      expect(env['TERM']).toBe('xterm-256color');
+      expect(process.env['MANAGED_CLEARED']).toBe('worker');
+    });
+
     it('does not inject Unix pager defaults into Windows pty env when unset', async () => {
       mockPlatform.mockReturnValue('win32');
       useShell(CMD_SHELL);
@@ -2286,6 +2302,17 @@ describe('ShellExecutionService child_process fallback', () => {
       config,
     );
   const groupKill = (signal?: string) => [-mockChildProcess.pid!, signal];
+
+  it('applies the Managed environment of the call', async () => {
+    vi.stubEnv('MANAGED_CLEARED', 'worker');
+    await managedShellEnvironmentContext.run(
+      { MANAGED_SET: 'session', MANAGED_CLEARED: null },
+      () => runChunks('env', []),
+    );
+    const env = mockCpSpawn.mock.calls[0][2].env;
+    expect(env['MANAGED_SET']).toBe('session');
+    expect(env).not.toHaveProperty('MANAGED_CLEARED');
+  });
   const dataChunksOf = (events: Array<{ type: string; chunk?: unknown }>) =>
     events.filter((e) => e.type === 'data').map((e) => e.chunk);
 
@@ -2794,10 +2821,15 @@ describe('ShellExecutionService child_process fallback', () => {
         });
         const settled = vi.fn();
         void handle.result.then(settled);
+        // Nothing is left in the command's group, so nothing can be stopped.
+        mockProcessKill.mockImplementation(() => {
+          throw new Error('ESRCH');
+        });
         try {
           mockChildProcess.emit('exit', 7, null);
           await vi.advanceTimersByTimeAsync(999);
           expect(settled).not.toHaveBeenCalled();
+          expect(mockProcessKill).not.toHaveBeenCalled();
           await vi.advanceTimersByTimeAsync(1);
           expect(settled).toHaveBeenCalledOnce();
           expect(await handle.result).toMatchObject({
@@ -2805,7 +2837,11 @@ describe('ShellExecutionService child_process fallback', () => {
             aborted: false,
             stdoutHeldAfterExit: true,
           });
+          expect(mockProcessKill).toHaveBeenCalledTimes(
+            mode === 'rawCapture' && process.platform !== 'win32' ? 1 : 0,
+          );
         } finally {
+          mockProcessKill.mockImplementation(() => true);
           mockChildProcess.emit('close', 7, null);
           vi.useRealTimers();
         }
@@ -3033,6 +3069,17 @@ describe('ShellExecutionService child_process fallback', () => {
           );
         }
       });
+    });
+
+    it('kills the process group directly at a forced stop', async () => {
+      const { result } = await simulateExecution('sleep 10', (_cp, ac) => {
+        ac.abort(FORCE_STOP_SHELL);
+        finish(null, 'SIGKILL');
+      });
+
+      expect(result.aborted).toBe(true);
+      expect(mockProcessKill).toHaveBeenCalledWith(...groupKill('SIGKILL'));
+      expect(mockProcessKill).not.toHaveBeenCalledWith(...groupKill('SIGTERM'));
     });
 
     // Cancel on win32 and check the aborted flag. performCancelKill's taskkill

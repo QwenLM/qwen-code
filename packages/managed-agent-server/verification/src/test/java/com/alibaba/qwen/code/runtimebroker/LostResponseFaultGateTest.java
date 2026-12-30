@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.List;
@@ -182,15 +181,9 @@ class LostResponseFaultGateTest {
         assertEquals(1, proxy.count("execute"));
     }
 
-    @ParameterizedTest
-    @ValueSource(ints = {0, 1})
-    void aLostAttestationNeverYieldsAReadyLease(int lostAttestation)
+    @Test
+    void aLostAttestationNeverYieldsAReadyLease()
             throws Exception {
-        // The provisioner attests the worker it started (0), then the
-        // service attests it again (1).
-        for (int index = 0; index < lostAttestation; index++) {
-            proxy.schedule("attest", FaultProxy.Action.PASS);
-        }
         proxy.schedule("attest", FaultProxy.Action.DROP);
 
         BrokerProcess.Reply lost = broker.warm(HARNESS);

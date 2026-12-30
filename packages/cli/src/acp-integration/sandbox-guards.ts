@@ -12,7 +12,9 @@ import {
   SERVE_STATUS_EXT_METHODS,
 } from '@qwen-code/acp-bridge/status';
 import {
+  executionSandboxPolicyBinding,
   InvalidExecutionSandboxConfigError,
+  SERVE_EXECUTION_SANDBOX_BINDING_ENV,
   type ExecutionSandboxSettings,
 } from '../config/execution-sandbox-settings.js';
 import type { Settings } from '../config/settings.js';
@@ -67,6 +69,29 @@ export function snapshotBootstrapExecutionSandbox(
     filesystem: policy.filesystem,
     network: policy.network,
   };
+}
+
+/**
+ * `qwen serve` pins the operator policy at boot and hands every spawned child
+ * that digest, but the child loads its own settings afterwards: a policy edited
+ * inside that window would run tools the daemon never advertised. Refuse the
+ * handshake rather than serve a mismatched child.
+ */
+export function assertBootstrapExecutionSandboxMatchesParent(
+  config: Pick<Config, 'getShellExecutionSandbox'>,
+): void {
+  const pinned = process.env[SERVE_EXECUTION_SANDBOX_BINDING_ENV];
+  if (pinned === undefined) return;
+  const effective = snapshotBootstrapExecutionSandbox(config);
+  if (
+    effective === undefined ||
+    executionSandboxPolicyBinding(effective) !== pinned
+  ) {
+    throw RequestError.invalidParams(
+      { errorKind: 'unsupported_operation' },
+      'tools.executionSandbox changed while qwen serve was running. Restart qwen serve to apply it.',
+    );
+  }
 }
 
 export function getSandboxMcpCapabilities(

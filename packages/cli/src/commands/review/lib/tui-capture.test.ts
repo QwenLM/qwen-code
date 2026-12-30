@@ -448,14 +448,66 @@ describe('tmuxPlan — every call is scoped to the private server', () => {
       readyFile: '/ready',
       sleepBin: '/bin/sleep',
     };
-    expect(tmuxPlan({ ...opts, captureTrailing: false }).capture).not.toContain(
+    const noTrailing = tmuxPlan({ ...opts, captureTrailing: false });
+    expect(noTrailing.capture).toEqual([
+      '-L',
+      'srv',
+      'capture-pane',
+      '-p',
+      '-e',
+      '-t',
+      '=cap:',
+    ]);
+    expect(noTrailing.captureText).toEqual([
+      '-L',
+      'srv',
+      'capture-pane',
+      '-p',
+      '-J',
+      '-t',
+      '=cap:',
+    ]);
+    const withTrailing = tmuxPlan({ ...opts, captureTrailing: true });
+    expect(withTrailing.capture).toEqual([
+      '-L',
+      'srv',
+      'capture-pane',
+      '-p',
+      '-e',
       '-N',
-    );
-    expect(tmuxPlan({ ...opts, captureTrailing: true }).capture).toContain(
-      '-N',
-    );
+      '-t',
+      '=cap:',
+    ]);
+    expect(withTrailing.captureText).toEqual([
+      '-L',
+      'srv',
+      'capture-pane',
+      '-p',
+      '-J',
+      '-t',
+      '=cap:',
+    ]);
     // Default stays -N: only the padding versions opt out.
-    expect(tmuxPlan(opts).capture).toContain('-N');
+    const defaultPlan = tmuxPlan(opts);
+    expect(defaultPlan.capture).toEqual([
+      '-L',
+      'srv',
+      'capture-pane',
+      '-p',
+      '-e',
+      '-N',
+      '-t',
+      '=cap:',
+    ]);
+    expect(defaultPlan.captureText).toEqual([
+      '-L',
+      'srv',
+      'capture-pane',
+      '-p',
+      '-J',
+      '-t',
+      '=cap:',
+    ]);
     expect(tmuxPadsWithCaptureN('tmux 3.2a')).toBe(true);
     expect(tmuxPadsWithCaptureN('tmux 3.1')).toBe(true);
     // The lettered 3.1 line — Debian 11 ships 3.1c — on the TRUE side,
@@ -496,13 +548,48 @@ describe('tmuxPlan — every call is scoped to the private server', () => {
       sleepBin: '/bin/sleep',
     };
     const trimmed = tmuxPlan({ ...opts, captureTrim: true });
-    expect(trimmed.capture).toContain('-T');
-    expect(trimmed.captureText).toContain('-T');
     // -N stays: the REAL trailing spaces are the evidence.
-    expect(trimmed.capture).toContain('-N');
+    expect(trimmed.capture).toEqual([
+      '-L',
+      'srv',
+      'capture-pane',
+      '-p',
+      '-e',
+      '-N',
+      '-T',
+      '-t',
+      '=cap:',
+    ]);
+    expect(trimmed.captureText).toEqual([
+      '-L',
+      'srv',
+      'capture-pane',
+      '-p',
+      '-J',
+      '-T',
+      '-t',
+      '=cap:',
+    ]);
     const old = tmuxPlan({ ...opts, captureTrim: false });
-    expect(old.capture).not.toContain('-T');
-    expect(old.captureText).not.toContain('-T');
+    expect(old.capture).toEqual([
+      '-L',
+      'srv',
+      'capture-pane',
+      '-p',
+      '-e',
+      '-N',
+      '-t',
+      '=cap:',
+    ]);
+    expect(old.captureText).toEqual([
+      '-L',
+      'srv',
+      'capture-pane',
+      '-p',
+      '-J',
+      '-t',
+      '=cap:',
+    ]);
     expect(tmuxSupportsCaptureT('tmux 3.4')).toBe(true);
     expect(tmuxSupportsCaptureT('tmux 3.5a')).toBe(true);
     expect(tmuxSupportsCaptureT('tmux 4.0')).toBe(true);

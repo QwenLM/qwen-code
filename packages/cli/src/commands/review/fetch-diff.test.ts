@@ -34,10 +34,16 @@ vi.mock('./lib/gh.js', async (importOriginal) => {
 });
 
 const ensureReviewTmpDirMock = vi.hoisted(() => vi.fn());
-vi.mock('./lib/paths.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./lib/paths.js')>();
-  return { ...actual, ensureReviewTmpDir: ensureReviewTmpDirMock };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/paths.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/review/lib/paths.js')
+      >();
+    return { ...actual, ensureReviewTmpDir: ensureReviewTmpDirMock };
+  },
+);
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;

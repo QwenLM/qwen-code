@@ -70,6 +70,9 @@ async function render(
     liveStateWorkspaceCwds?: readonly string[];
     refreshKey?: number;
     liveStateChangeToken?: number;
+    onStandaloneSessionsChange?: (
+      sessions: readonly DaemonSessionSummary[] | null,
+    ) => void;
   },
 ) {
   const client = (stableClient ??= {
@@ -107,6 +110,7 @@ async function render(
         liveStateChangeToken={extra?.liveStateChangeToken}
         refreshPaused={refreshPaused}
         sortBy={sortBy}
+        onStandaloneSessionsChange={extra?.onStandaloneSessionsChange}
         renderSession={
           renderSessionOverride ??
           ((entry) => (
@@ -154,6 +158,29 @@ afterEach(async () => {
 });
 
 describe('recent sessions', () => {
+  it('reports null rather than an empty list when the standalone fetch rejects', async () => {
+    const reports: Array<readonly DaemonSessionSummary[] | null> = [];
+    const onStandaloneSessionsChange = (
+      sessions: readonly DaemonSessionSummary[] | null,
+    ) => {
+      reports.push(sessions);
+    };
+    const extra = { onStandaloneSessionsChange };
+    listStandaloneSessionsPage.mockRejectedValue(new Error('unavailable'));
+    await render('standalone', false, undefined, undefined, undefined, extra);
+    expect(reports.length).toBeGreaterThan(0);
+    // An emptied cache from a rejected fetch must fall back to the other
+    // attention source, not overwrite it with a real-looking empty result.
+    expect(reports.at(-1)).toBeNull();
+
+    listStandaloneSessionsPage.mockResolvedValue({ sessions: [] });
+    await render('standalone', false, undefined, undefined, undefined, {
+      ...extra,
+      refreshKey: 1,
+    });
+    expect(reports.at(-1)).toEqual([]);
+  });
+
   it('merges independent workspace and standalone catalogs by activity and opens each scope', async () => {
     listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
       sessions: [
@@ -262,8 +289,12 @@ describe('recent sessions', () => {
     });
     await render();
     const row = buttons()[0];
+    listWorkspaceSessionsPage.mockClear();
+    listStandaloneSessionsPage.mockClear();
     listStandaloneSessionsPage.mockReturnValue(new Promise(() => {}));
     await render('another-chat');
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+    expect(listStandaloneSessionsPage).toHaveBeenCalledTimes(1);
     expect(buttons()[0]).toBe(row);
     expect(container.querySelector('[role="status"]')).toBeNull();
   });
@@ -425,7 +456,9 @@ describe('recent sessions', () => {
       sessions: [session('newest', '2026-10-26', { sourceType: 'standalone' })],
     });
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    expect(buttons()[0].title).toBe('newest · sidebar.noWorkspace');
+    expect(buttons().map((button) => button.title)).toEqual([
+      'newest · sidebar.noWorkspace',
+    ]);
   });
 
   it('resets the expansion when the Recent section collapses', async () => {

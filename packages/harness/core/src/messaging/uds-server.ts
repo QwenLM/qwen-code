@@ -35,15 +35,7 @@ import {
   buildCrossSessionEnvelope,
   parseCrossSessionEnvelope,
 } from './cross-session-envelope.js';
-import {
-  applyInboundPolicy,
-  decideInboundPolicy,
-  currentModeClass,
-  reportInboundDrop,
-  setPeerReceiptSink,
-  HOLD_SETTLEMENT_BUDGET_MS,
-  type PeerMessageStatus,
-} from './inbound-policy.js';
+import { applyInboundPolicy, decideInboundPolicy, currentModeClass, setPeerReceiptSink, HOLD_SETTLEMENT_BUDGET_MS, type PeerMessageStatus } from './inbound-policy.js';
 import {
   UDS_ADDRESS_PREFIX,
   hopChainContains,
@@ -190,17 +182,8 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-/**
- * Drops a frame the gate will never see, and counts it once.
- *
- * The telemetry rides the drop reporter's suppression window deliberately: a
- * looping or hostile peer produces these as fast as it can write, and this
- * counter is read as a rate against accept/held/refused rather than as an exact
- * total. `refused` is not routed through here — the gate already reports that
- * one, and counting it twice would put the same message in two buckets.
- */
 function dropInbound(from: string, reason: PeerDropReason): void {
-  if (peerDropReporter.report({ from, reason })) reportInboundDrop(reason);
+  peerDropReporter.report({ from, reason });
 }
 
 function asPriority(value: unknown): QueuePriority {

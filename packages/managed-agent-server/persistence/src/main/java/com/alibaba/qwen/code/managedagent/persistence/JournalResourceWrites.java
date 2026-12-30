@@ -11,11 +11,14 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
@@ -23,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -253,6 +257,7 @@ final class JournalResourceWrites {
         // one plain read; lock only a row that exists (a record lock), and let
         // the unique key decide a racing insert.
         Set<String> present = presentResourceIds(tenantId, sessionId, resources);
+        Map<String, JournalStoreRows.ResourceRow> locked = lockPresent(tenantId, sessionId, resources, present);
         Map<String, JournalStoreRows.ResourceRow> held = new HashMap<>();
         for (ValidatedResource input : resources) {
             CommitResource resource = input.resource();
@@ -262,7 +267,8 @@ final class JournalResourceWrites {
             JournalStoreRows.ResourceRow existing = null;
             if (present.contains(resource.resourceId()) || input.bytes() == null) {
                 // A miss without bytes fails below and inserts nothing.
-                existing = storeRows.findResource(tenantId, sessionId, resource.resourceId());
+                existing = present.contains(resource.resourceId()) ? locked.get(resource.resourceId())
+                        : storeRows.findResource(tenantId, sessionId, resource.resourceId());
             }
             if (existing == null) {
                 if (input.bytes() == null) {
@@ -305,6 +311,28 @@ final class JournalResourceWrites {
                             "A resourceId was reused with different"
                                     + " content metadata.");
                 }
+                if ("OSS_OBJECT".equals(existing.storageKind())
+                        && "PUBLISHED".equals(existing.state())) {
+                    int promoted = jdbc.update(
+                            "UPDATE ma_resource SET state = 'REFERENCED', publish_command_id = ?,"
+                                    + " last_verified_at = ? WHERE tenant_id = ? AND session_id = ?"
+                                    + " AND resource_id = ? AND storage_kind = 'OSS_OBJECT'"
+                                    + " AND state = 'PUBLISHED'",
+                            request.commandId(), now.getTime(), tenantId, sessionId,
+                            resource.resourceId());
+                    if (promoted != 1) {
+                        throw JournalStoreRows.conflict(
+                                ManagedSessionStoreModels.ERROR_RESOURCE_MISSING,
+                                "A referenced Managed Session resource is missing.");
+                    }
+                    existing = new JournalStoreRows.ResourceRow(existing.tenantId(),
+                            existing.workspaceId(), existing.sessionId(), existing.resourceId(),
+                            existing.kind(), existing.schemaVersion(), existing.byteLength(),
+                            existing.digest(), existing.storageKind(), existing.bytes(),
+                            existing.objectKey(), existing.objectVersionId(),
+                            existing.encryptionKeyId(), "REFERENCED", existing.captureState(),
+                            existing.deletionOperation());
+                }
                 held.put(resource.resourceId(), existing);
             }
         }
@@ -333,6 +361,32 @@ final class JournalResourceWrites {
         return new HashSet<>(jdbc.queryForList("SELECT resource_id FROM ma_resource WHERE tenant_id = ?"
                 + " AND session_id = ? AND resource_id IN (" + AgentStoreRows.placeholders(resources.size()) + ")",
                 String.class, arguments.toArray()));
+    }
+
+    // Locks the present rows in one read instead of one read per row; like those
+    // reads, it names only keys the probe found.
+    private Map<String, JournalStoreRows.ResourceRow> lockPresent(String tenantId, String sessionId,
+            List<ValidatedResource> resources, Set<String> present) {
+        Set<String> ids = new LinkedHashSet<>();
+        resources.forEach(input -> {
+            if (present.contains(input.resource().resourceId())) {
+                ids.add(input.resource().resourceId());
+            }
+        });
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        List<Object> arguments = new ArrayList<>(List.of(tenantId, sessionId));
+        arguments.addAll(ids);
+        Map<String, JournalStoreRows.ResourceRow> rows = new HashMap<>();
+        jdbc.query("SELECT " + ManagedSchemaProjection.RESOURCE.columns() + " FROM ma_resource WHERE tenant_id = ?"
+                        + " AND session_id = ? AND resource_id IN (" + AgentStoreRows.placeholders(ids.size()) + ")"
+                        + JdbcLockClauses.clause(jdbc, LockMode.UPDATE),
+                (RowCallbackHandler) result -> {
+                    JournalStoreRows.ResourceRow row = JournalStoreRows.resourceRow(result);
+                    rows.put(row.resourceId(), row);
+                }, arguments.toArray());
+        return rows;
     }
 
     // Inserts the row and answers null, or, when another writer committed the

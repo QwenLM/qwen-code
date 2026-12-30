@@ -25,6 +25,7 @@
 // the result; the exit code distinguishes "review completed" from "review never
 // reached a verdict" from "blocking verdict" (opt-in via --fail-on).
 
+import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import type { CommandModule } from 'yargs';
 import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { isUnusableScriptEntry } from '@qwen-code/qwen-code-core/services/shellContextEnv.js';
@@ -583,6 +584,16 @@ function childEnv(
   // share the path, and the epoch fence separates earlier runs, not
   // concurrent ones. A nonce is what a name cannot be.
   env['QWEN_REVIEW_RUN_ID'] = runId;
+  const aot = aotBundleDir();
+  if (aot) {
+    // An archive is accepted without the installer's launcher, so stamp only a
+    // path a shell can exec; the compiled application always is one.
+    const launcher = resolve(aot, '..', 'bin', 'qwen');
+    env['QWEN_CODE_CLI'] = isUnusableScriptEntry(launcher)
+      ? process.execPath
+      : launcher;
+    return env;
+  }
   const inherited = env['QWEN_CODE_CLI'];
   const ownEntry = process.argv[1];
   if (!ownEntry) {
@@ -642,8 +653,7 @@ async function runReview(args: RunReviewArgs): Promise<void> {
   const child = spawn(
     process.execPath,
     [
-      '--expose-gc',
-      process.argv[1],
+      ...(aotBundleDir() ? [] : ['--expose-gc', process.argv[1]]),
       '--prompt',
       prompt,
       '--approval-mode',

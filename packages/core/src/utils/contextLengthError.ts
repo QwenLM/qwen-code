@@ -52,6 +52,12 @@ const CONTEXT_LENGTH_PATTERNS = [
   // Kimi / OpenAI-compatible servers: "The input (1347344 tokens) is longer
   // than the model's context length (1048576 tokens)."
   /\bis\s+longer\s+than\s+(?:the\s+)?(?:model['’]s\s+)?context\s+length\b/i,
+  // LM Studio: "Trying to keep the first 111490 tokens when context the
+  // overflows. However, the model is loaded with context length of only 32768
+  // tokens, which is not enough." and "The number of tokens to keep from the
+  // initial prompt is greater than the context length."
+  /\btokens when context (?:the\s+)?overflows\b/i,
+  /\btokens to keep from the initial prompt is greater than the context length\b/i,
 ];
 
 function parseInteger(value: string): number {
@@ -169,6 +175,17 @@ function parseTokenCounts(text: string): {
     return {
       actualTokens: parseInteger(longerThanContextMatch[1]!),
       limitTokens: parseInteger(longerThanContextMatch[2]!),
+      limitKind: 'total',
+    };
+  }
+
+  const lmStudioMatch = text.match(
+    /keep the first\s+(\d[\d,]{0,31})\s+tokens when context (?:the\s+)?overflows[\s\S]{0,200}?context length of only\s+(\d[\d,]{0,31})\s+tokens/i,
+  );
+  if (lmStudioMatch) {
+    return {
+      actualTokens: parseInteger(lmStudioMatch[1]!),
+      limitTokens: parseInteger(lmStudioMatch[2]!),
       limitKind: 'total',
     };
   }

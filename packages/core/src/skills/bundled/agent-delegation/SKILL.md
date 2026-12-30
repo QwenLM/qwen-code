@@ -1,6 +1,6 @@
 ---
 name: agent-delegation
-description: Reference for briefing a subagent or a fork — what to put in the prompt, what not to delegate, and a worked example. Load before writing a delegation prompt; the Agent tool's own description carries the launch rules and the background-agent rules.
+description: Load before writing a delegation prompt for a subagent or fork; follow the Agent tool's own description for launch rules.
 ---
 
 # Delegation prompt reference

@@ -276,14 +276,15 @@ describe('shell result persistence', () => {
     expect(await fsPromises.readFile(sourcePath, 'utf8')).toBe('new');
   });
 
-  it('keeps a failed exit status before a persisted output preview', () => {
+  it('keeps the real persisted preview, path and interpretation after a failed exit', () => {
     const content = formatCompletedShellModelContent({
       kind: 'completed',
-      stdout: '',
+      stdout: 'bounded intermediate output',
       stderr: '',
       exitCode: 7,
       signal: null,
       isError: true,
+      returnCodeInterpretation: 'Command failed with exit code 7.',
       persistedOutput: {
         path: '/tmp/shell-output.txt',
         originalSizeBytes: 40_000,
@@ -295,5 +296,8 @@ describe('shell result persistence', () => {
 
     expect(content).toMatch(/^Exit code 7\n/);
     expect(content).toContain('/tmp/shell-output.txt');
+    expect(content).toContain('large output preview');
+    expect(content).toContain('Command failed with exit code 7.');
+    expect(content).not.toContain('bounded intermediate output');
   });
 });

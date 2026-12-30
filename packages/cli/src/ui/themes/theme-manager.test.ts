@@ -63,6 +63,8 @@ describe('ThemeManager', () => {
     (
       themeManager as unknown as { cachedAutoDetection: unknown }
     ).cachedAutoDetection = undefined;
+    (themeManager as unknown as { terminalThemes: unknown }).terminalThemes =
+      undefined;
   });
 
   afterEach(() => {
@@ -147,11 +149,82 @@ describe('ThemeManager', () => {
       expect(themeManager.setActiveTheme(AUTO_THEME_NAME)).toBe(true);
     });
 
+    it.each(['light', 'dark'] as const)(
+      'resolves built-ins for a %s terminal without mutating the catalog',
+      async (background) => {
+        vi.mocked(detectModule.detectTerminalThemeAsync).mockResolvedValue(
+          background,
+        );
+        await themeManager.initializeTerminalTheme();
+        for (const { name } of themeManager.getAvailableThemes()) {
+          const original = themeManager.getTheme(name)!;
+          themeManager.setActiveTheme(name);
+          const active = themeManager.getActiveTheme();
+          expect(active.name).toBe(name);
+          expect(active.type).toBe(background);
+          expect(themeManager.getActiveTheme()).toBe(active);
+          expect(themeManager.getTheme(name)).toBe(original);
+          if (original.type === background) {
+            expect(active).toBe(original);
+          } else {
+            expect(active.semanticColors.background.surface).toBeUndefined();
+            expect(active.semanticColors.background.code).toBeUndefined();
+            expect(active.semanticColors.text.primary).toBe('');
+          }
+        }
+      },
+    );
+
+    it('keeps explicit custom themes and uncolored output intact after a timeout', async () => {
+      vi.mocked(detectModule.detectTerminalThemeAsync).mockResolvedValue(
+        undefined,
+      );
+      await themeManager.initializeTerminalTheme();
+      expect(themeManager.getActiveTheme().defaultColor).toBe('');
+      expect(themeManager.getSemanticColors().background.diff).toEqual({
+        added: '',
+        removed: '',
+      });
+      themeManager.loadCustomThemes({ MyCustomTheme: validCustomTheme });
+      themeManager.setActiveTheme('MyCustomTheme');
+      expect(themeManager.getActiveTheme()).toBe(
+        themeManager.getTheme('MyCustomTheme'),
+      );
+      vi.stubEnv('NO_COLOR', '1');
+      try {
+        expect(themeManager.getActiveTheme().name).toBe('NoColor');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('keeps a fixed theme while probing the real terminal for contrast', async () => {
+      themeManager.setActiveTheme('Qwen Light');
+      vi.mocked(detectModule.detectTerminalThemeAsync).mockResolvedValue(
+        'dark',
+      );
+      await themeManager.initializeTerminalTheme('Qwen Light');
+      expect(themeManager.getActiveTheme().name).toBe('Qwen Light');
+      expect(themeManager.getDetectedTerminalBackground()).toBe('dark');
+      themeManager.setActiveTheme(AUTO_THEME_NAME);
+      expect(themeManager.getActiveTheme().name).toBe('Qwen Dark');
+    });
+
+    it('keeps the automatic palette fallback separate from terminal evidence', async () => {
+      vi.mocked(detectModule.detectTerminalThemeAsync).mockResolvedValue(
+        undefined,
+      );
+      vi.mocked(detectModule.detectTerminalTheme).mockReturnValue('dark');
+      await themeManager.initializeTerminalTheme(AUTO_THEME_NAME);
+      expect(themeManager.getDetectedTerminalBackground()).toBeUndefined();
+      expect(themeManager.getActiveTheme().name).toBe('Qwen Dark');
+    });
+
     it('should resolve async auto theme with Qwen Dark for dark', async () => {
       vi.mocked(detectModule.detectTerminalThemeAsync).mockResolvedValue(
         'dark',
       );
-      await themeManager.resolveAutoThemeAsync();
+      await themeManager.initializeTerminalTheme();
       expect(themeManager.getActiveTheme().name).toBe('Qwen Dark');
     });
 
@@ -160,7 +233,7 @@ describe('ThemeManager', () => {
       vi.mocked(detectModule.detectTerminalThemeAsync).mockResolvedValue(
         'light',
       );
-      await themeManager.resolveAutoThemeAsync();
+      await themeManager.initializeTerminalTheme();
       expect(themeManager.getActiveTheme().name).toBe('Qwen Light');
 
       // User switches to another theme via /theme.

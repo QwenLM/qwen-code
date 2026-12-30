@@ -282,9 +282,9 @@ The record schema, wire format and receipt states are documented in
 
 ## Permission Modes
 
-The SDK supports different permission modes for controlling tool execution:
+The SDK supports different permission modes for controlling tool execution. On supported CLI versions, a session without a `permissionMode` uses `tools.approvalMode` from the settings files, then falls back to `default`.
 
-- **`default`**: Write tools are denied unless approved via `canUseTool` callback or in `allowedTools`. Read-only tools execute without confirmation.
+- **`default`**: Read-only tools execute without confirmation. Calls that need approval, such as file edits or web access, go to `canUseTool` unless an allow rule already approves them. When the SDK selects this mode by default, embedded MCP tools follow the same approval rules.
 - **`plan`**: Blocks all write tools, instructing AI to present a plan first.
 - **`auto-edit`**: Auto-approve edit tools (`edit`, `write_file`, `notebook_edit`) while other tools require confirmation.
 - **`auto`**: Uses the built-in classifier to auto-approve safe tool calls and block risky ones, with manual-approval fallback after repeated policy blocks or classifier outages.
@@ -303,7 +303,7 @@ The first matching rule wins.
 5. `allowedTools` / `permissions.allow` - Auto-approves matching tools
 6. `permissionMode: 'auto'` - Classifier-mediated approval for remaining tools
 7. `canUseTool` callback - Custom approval logic (if provided, not called for allowed tools)
-8. Default behavior - Auto-deny in SDK mode (write tools require explicit approval)
+8. Default behavior - Auto-deny in SDK mode (calls that need approval require it explicitly)
 
 ## Examples
 
@@ -370,6 +370,8 @@ const result = query({
 });
 ```
 
+`updatedInput` replaces the whole input of the call, so return every field that the tool needs. Return `input` or an empty object to run the call as it is. A changed input is validated and checked against the deny rules before it runs; if it fails, the call fails and neither version runs. In Plan mode, a shell command whose input was changed is declined. For `ask_user_question`, only the `answers` in `updatedInput` are used.
+
 ### With External MCP Servers
 
 ```typescript
@@ -385,6 +387,7 @@ const result = query({
         env: { PORT: '3000' },
       },
     },
+    allowedTools: ['mcp__my-server'],
   },
 });
 ```

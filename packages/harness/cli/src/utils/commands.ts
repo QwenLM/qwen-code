@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { type SlashCommand } from '../ui/commands/types.js';
+import { CommandKind, type SlashCommand } from '../ui/commands/types.js';
 import { findCommandByPart } from './commandMatching.js';
 import { CommandService } from '../services/CommandService.js';
 
@@ -36,39 +36,52 @@ export const parseSlashCommand = (
     return { commandToExecute: undefined, args: '', canonicalPath: [], isAlias: false };
   }
 
-  const parts = trimmed.substring(1).trim().split(/\s+/);
+  const invocation = trimmed.slice(1).trim();
+  const parts = invocation.split(/\s+/);
+  const catalog = CommandService.readCurrentCommands(commands);
+  // Resolve the first token once. A registered command or alias owns its arguments.
+  let match = invocation ? findCommandByPart(catalog, parts[0]) : undefined;
+  if (!match && parts.length > 1 && invocation.includes(':')) {
+    const scoped = catalog.find(
+      ({ name, kind }) =>
+        kind === CommandKind.SKILL &&
+        name.includes(' ') &&
+        name.includes(':') &&
+        invocation.startsWith(name) &&
+        (invocation.length === name.length ||
+          /\s/.test(invocation[name.length])),
+    );
+    if (scoped) {
+      return {
+        commandToExecute: scoped,
+        args: invocation.slice(scoped.name.length).trimStart(),
+        canonicalPath: [scoped.name],
+        isAlias: false,
+      };
+    }
+  }
   // MCP prompt display names contain a space + "(MCP)" suffix (e.g.
   // "server:prompt (MCP)"). Re-merge the marker into the command token so the
   // display name can be matched as a single part.
   if (parts.length >= 2 && parts[1] === MCP_PROMPT_MARKER) {
     parts.splice(0, 2, `${parts[0]} ${MCP_PROMPT_MARKER}`);
+    match = findCommandByPart(catalog, parts[0]);
   }
-  const commandPath = parts.filter((p) => p); // The parts of the command, e.g., ['memory', 'add']
 
-  let currentCommands = CommandService.readCurrentCommands(commands);
   let commandToExecute: SlashCommand | undefined;
   let pathIndex = 0;
   const canonicalPath: string[] = [];
   const aliasMatches: boolean[] = [];
   let parentCommand: SlashCommand | undefined;
 
-  for (const part of commandPath) {
-    const match = findCommandByPart(currentCommands, part);
-
-    if (match) {
-      parentCommand = commandToExecute;
-      commandToExecute = match.cmd;
-      canonicalPath.push(match.cmd.name);
-      aliasMatches.push(match.matchedAs !== 'name');
-      pathIndex++;
-      if (match.cmd.subCommands) {
-        currentCommands = match.cmd.subCommands;
-      } else {
-        break;
-      }
-    } else {
-      break;
-    }
+  while (match) {
+    parentCommand = commandToExecute;
+    commandToExecute = match.cmd;
+    canonicalPath.push(match.cmd.name);
+    aliasMatches.push(match.matchedAs !== 'name');
+    pathIndex++;
+    if (!commandToExecute.subCommands || pathIndex === parts.length) break;
+    match = findCommandByPart(commandToExecute.subCommands, parts[pathIndex]);
   }
 
   const args = parts.slice(pathIndex).join(' ');

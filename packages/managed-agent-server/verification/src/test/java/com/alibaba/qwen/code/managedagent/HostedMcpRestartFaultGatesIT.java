@@ -70,9 +70,20 @@ import static org.awaitility.Awaitility.await;
 // the first configuration's same-id retry to release it before the second.
 // Its R1-1 cell refuses the owner release after `drained` and replaces
 // Spring, and with it the embedded Broker, before the retry.
+// Its idle and pre-drained Spring-restart cells restart Spring/Broker while
+// the Session is idle or while a release is still `releasing` before
+// `drained`, proving the original owner generation survives and completes
+// without minting a replacement.
+// Its post-drained Harness-kill cell SIGKILLs the Harness after `drained`
+// is committed and the first owner release is refused, proving the
+// replacement Harness sends only the owner release.
 // Its stopped-worker cell kills the durable worker after `drained` and
 // requires the close to retire the binding through the coordinator's
 // stop-proof recovery and the persisted drain receipt.
+// Its inherited-stdout drain cell spawns a detached grandchild holding
+// stdout open past the 5 s drain window, proving release stays `releasing`
+// under `managed_mcp_drain_unknown` until the physical pipe closes and the
+// original `${configurationId}:release` settles.
 // Its parking cells suspend an idle Session with MCP parking enabled: the
 // reopen reuses the original connection, idle reclamation closes it for a
 // replacement, and a killed worker stays recovery-required.
@@ -93,8 +104,14 @@ class HostedMcpRestartFaultGatesIT {
                     "fg12c"),
             Map.entry("stdioKillDuringRequestSettlesOutcomeUnknownOnMySql",
                     "fg12c"),
+            Map.entry("springRestartWhileIdleKeepsOriginalOwnerAndServes"
+                    + "OperationsOnMySql", "fg12c"),
+            Map.entry("springRestartDuringReleaseBeforeDrainedCompletesOnce"
+                    + "OnMySql", "fg12c"),
             Map.entry("detachRefusedWhileToolResultUnknownOnMySql", "fg12d"),
             Map.entry("harnessKillDuringReleaseResumesTheOriginalReleaseOnMySql",
+                    "fg12d"),
+            Map.entry("harnessKillAfterDrainedResumesOwnerReleaseOnceOnMySql",
                     "fg12d"),
             Map.entry("firstReleaseRefusedBeforeForwardingResumesUnderTheSameId",
                     "fg12d"),
@@ -106,6 +123,8 @@ class HostedMcpRestartFaultGatesIT {
                     "fg12d"),
             Map.entry("closeWithStoppedWorkerReleasesThroughTheStopProofOnMySql",
                     "fg12d"),
+            Map.entry("serverHoldingInheritedStdoutPastDrainSettlesAfter"
+                    + "PhysicalCloseOnMySql", "fg12d"),
             Map.entry("parkedSessionReopensOnItsOriginalConnectionOnMySql",
                     "parking"),
             Map.entry("idleReclamationClosesAParkedConnectionForAReplacementOnMySql",
@@ -1498,6 +1517,531 @@ class HostedMcpRestartFaultGatesIT {
                 .hasSize(1);
     }
 
+    // FG12c (issue #15750): Spring and its embedded Broker restart while an
+    // active MCP Session is idle. The durable worker and stdio server stay
+    // alive across the restart; a subsequent operation runs on the original
+    // binding and generation without reconfiguring or starting a second
+    // server, and a lifecycle v2 close releases the owner once.
+    @Test
+    @Timeout(600)
+    void springRestartWhileIdleKeepsOriginalOwnerAndServesOperationsOnMySql()
+            throws Exception {
+        SessionRef session = createSession();
+        baseline(session);
+        JsonNode before = configuration(session.id());
+        JsonNode identity = before.path("run").path("runtime");
+        assertThat(identity.isObject()).isTrue();
+        assertThat(before.path("releaseState").asText()).isEqualTo("active");
+        List<Map<String, Object>> runtimeBefore = runtimeState(session);
+        assertThat(runtimeBefore).extracting(row -> row.get("session_state"))
+                .containsExactly("READY");
+        assertThat(storageHolders(session)).isEqualTo(1);
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).isEmpty();
+
+        restartSpring();
+        assertThat(runtimeState(session))
+                .as("restarting Spring while idle changes no Runtime rows")
+                .isEqualTo(runtimeBefore);
+        assertThat(storageHolders(session)).isEqualTo(1);
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .isEqualTo("active");
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).isEmpty();
+
+        String operationId = uuid();
+        JsonNode answer = privateRequest("POST", "/session/" + session.id()
+                + "/mcp/operations", Map.of("operationId", operationId,
+                        "serverId", "fixture", "request", Map.of("kind",
+                                "resource_read", "uri", "ext://proof")),
+                session, 202);
+        assertThat(answer.path("state").asText()).isEqualTo("settled");
+        assertThat(answer.at("/response/contents/0/text").asText())
+                .isEqualTo("EXT_RESOURCE_1");
+        assertThat(operations(session.id())).hasSize(1);
+        assertThat(operations(session.id()).getLast().at("/run/state").asText())
+                .isEqualTo("settled");
+        assertThat(operations(session.id()).getLast().path("run")
+                .path("runtime"))
+                .as("the operation runs on the original generation")
+                .isEqualTo(identity);
+        assertThat(runtimeState(session))
+                .as("the restarted Broker adopts the original binding")
+                .isEqualTo(runtimeBefore);
+        assertThat(controls("mcp-configure")).isEmpty();
+        assertThat(controls("mcp-invoke")).hasSize(1);
+        assertThat(effects("resource_read")).containsExactly("ext://proof");
+        assertThat(fixtureEvents("mcp.start"))
+                .as("no second stdio server starts after the idle restart")
+                .hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).isEmpty();
+
+        jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE tenant_id ="
+                + " ? AND session_id = ?", PROFILE, tenant, session.id());
+        OperationRecord close = admitClose(session);
+        String closeId = close.operationId();
+        long claimGeneration = close.claimGeneration();
+        driveLifecycle(session, closeId, claimGeneration, "effects");
+        jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING' WHERE"
+                + " tenant_id = ? AND harness_session_id = ? AND"
+                + " operation_id = ?", tenant, session.id(), closeId);
+        driveLifecycle(session, closeId, claimGeneration,
+                "prepare_resources");
+        driveLifecycle(session, closeId, claimGeneration, "settle_resources");
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .isEqualTo("released");
+        assertThat(storageHolders(session)).isZero();
+        assertThat(runtimeState(session)).extracting(
+                row -> row.get("session_state")).containsExactly("RELEASED");
+        assertThat(runtimeState(session))
+                .as("close retires the original binding and generation")
+                .singleElement()
+                .satisfies(row -> {
+                    assertThat(row.get("binding_id"))
+                            .isEqualTo(runtimeBefore.getFirst()
+                                    .get("binding_id"));
+                    assertThat(row.get("binding_generation"))
+                            .isEqualTo(runtimeBefore.getFirst()
+                                    .get("binding_generation"));
+                });
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).hasSize(1);
+    }
+
+    // FG12c (issue #15750): Spring and its embedded Broker restart during a
+    // lifecycle v2 release before `drained` is committed. The first
+    // `mcp-release` is refused before forwarding so `releaseState` commits
+    // `releasing`; after the Spring restart the retry resolves and completes
+    // the original `${configurationId}:release` on the original generation,
+    // exits the stdio server once, and clears the storage holder.
+    @Test
+    @Timeout(600)
+    void springRestartDuringReleaseBeforeDrainedCompletesOnceOnMySql()
+            throws Exception {
+        SessionRef session = createSession();
+        baseline(session);
+        JsonNode before = configuration(session.id());
+        String configurationId = before.path("configurationId").asText();
+        String releaseId = configurationId + ":release";
+        JsonNode identity = before.path("run").path("runtime");
+        assertThat(identity.isObject()).isTrue();
+        List<Map<String, Object>> runtimeBefore = runtimeState(session);
+        assertThat(runtimeBefore).extracting(row -> row.get("session_state"))
+                .containsExactly("READY");
+        jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE tenant_id ="
+                + " ? AND session_id = ?", PROFILE, tenant, session.id());
+        OperationRecord close = admitClose(session);
+        String closeId = close.operationId();
+        long claimGeneration = close.claimGeneration();
+        driveLifecycle(session, closeId, claimGeneration, "effects");
+        jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING' WHERE"
+                + " tenant_id = ? AND harness_session_id = ? AND"
+                + " operation_id = ?", tenant, session.id(), closeId);
+        driveLifecycle(session, closeId, claimGeneration,
+                "prepare_resources");
+
+        refuseNextControl("mcp-release");
+        HttpResponse<String> refused = rawLifecycle(session, closeId,
+                claimGeneration, "settle_resources");
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(503);
+        assertThat(json.readTree(refused.body()).path("code").asText())
+                .isEqualTo("workspace_lifecycle_resources_unsettled");
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .as("release must stay before drained when mcp-release fails")
+                .isEqualTo("releasing");
+        assertThat(controls("mcp-release")).singleElement().satisfies(call -> {
+            assertThat(call.operationId()).isEqualTo(releaseId);
+            assertThat(call.status()).isEqualTo(503);
+        });
+        assertThat(ownerReleaseCalls()).isEmpty();
+        assertThat(storageHolders(session)).isEqualTo(1);
+        assertThat(fixtureEvents("mcp.exit")).isEmpty();
+
+        restartSpring();
+        int restartSeq = proxySequence.get();
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .as("restarting Spring leaves the configuration releasing")
+                .isEqualTo("releasing");
+        assertThat(runtimeState(session)).isEqualTo(runtimeBefore);
+        assertThat(storageHolders(session)).isEqualTo(1);
+        assertThat(fixtureEvents("mcp.exit")).isEmpty();
+
+        HttpResponse<String> settled = null;
+        for (int attempt = 0; attempt < 30 && settled == null; attempt++) {
+            HttpResponse<String> response = rawLifecycle(session, closeId,
+                    claimGeneration, "settle_resources");
+            if (response.statusCode() == 200) {
+                settled = response;
+                break;
+            }
+            String code = json.readTree(response.body()).path("code")
+                    .asText();
+            assertThat(code).as("settle: %s", response.body())
+                    .isIn("workspace_lifecycle_resources_unsettled",
+                            "hosted_turn_active");
+            Thread.sleep(1_000);
+        }
+        assertThat(settled)
+                .as("release settles after the pre-drained Spring restart")
+                .isNotNull();
+
+        List<ProxyCall> releases = controls("mcp-release");
+        assertThat(releases).hasSize(2);
+        assertThat(releases)
+                .allMatch(call -> releaseId.equals(call.operationId()));
+        assertThat(releases).extracting(ProxyCall::status)
+                .containsExactly(503, 200);
+        List<ProxyCall> afterRestart = proxyCalls.stream()
+                .filter(call -> call.seq() > restartSeq).toList();
+        ProxyCall retriedRelease = releases.getLast();
+        assertThat(afterRestart)
+                .as("retrying a releasing row checks status before resending")
+                .anySatisfy(call -> {
+                    assertThat(call.kind()).isEqualTo("mcp-status");
+                    assertThat(call.operationId()).isEqualTo(releaseId);
+                    assertThat(call.seq()).isLessThan(retriedRelease.seq());
+                });
+        assertThat(ownerReleaseCalls()).extracting(ProxyCall::status)
+                .containsExactly(200);
+        assertThat(controls("mcp-configure")).isEmpty();
+        assertThat(controls("mcp-invoke")).isEmpty();
+        JsonNode released = configuration(session.id());
+        assertThat(released.path("releaseState").asText())
+                .isEqualTo("released");
+        assertThat(released.path("run").path("runtime"))
+                .as("the retried release keeps the original generation")
+                .isEqualTo(identity);
+        assertThat(storageHolders(session)).isZero();
+        assertThat(runtimeState(session))
+                .singleElement()
+                .satisfies(row -> {
+                    assertThat(row.get("session_state")).isEqualTo("RELEASED");
+                    assertThat(row.get("binding_id"))
+                            .isEqualTo(runtimeBefore.getFirst()
+                                    .get("binding_id"));
+                    assertThat(row.get("binding_generation"))
+                            .isEqualTo(runtimeBefore.getFirst()
+                                    .get("binding_generation"));
+                });
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).hasSize(1);
+        ProcessHandle.of(fixturePid()).ifPresent(handle -> {
+            try {
+                handle.onExit().get(10, TimeUnit.SECONDS);
+            } catch (Exception ignored) {
+                // The fixture records mcp.exit just before it exits.
+            }
+        });
+        assertThat(ProcessHandle.of(fixturePid()).map(
+                ProcessHandle::isAlive).orElse(false))
+                .as("the released stdio server is gone")
+                .isFalse();
+    }
+
+    // FG12c/d (issue #15750): SIGKILL the Harness after `drained` is committed
+    // and the first owner release is refused, while Spring and its embedded
+    // Broker stay up. The replacement Harness loads under the same lifecycle
+    // close claim and sends only the owner release: no acquire, no MCP
+    // control, and no second release dispatch.
+    @Test
+    @Timeout(600)
+    void harnessKillAfterDrainedResumesOwnerReleaseOnceOnMySql()
+            throws Exception {
+        SessionRef session = createSession();
+        baseline(session);
+        JsonNode before = configuration(session.id());
+        JsonNode identity = before.path("run").path("runtime");
+        assertThat(identity.isObject()).isTrue();
+        jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE tenant_id ="
+                + " ? AND session_id = ?", PROFILE, tenant, session.id());
+        OperationRecord close = admitClose(session);
+        String closeId = close.operationId();
+        long claimGeneration = close.claimGeneration();
+        driveLifecycle(session, closeId, claimGeneration, "effects");
+        jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING' WHERE"
+                + " tenant_id = ? AND harness_session_id = ? AND"
+                + " operation_id = ?", tenant, session.id(), closeId);
+        driveLifecycle(session, closeId, claimGeneration,
+                "prepare_resources");
+
+        refuseNextOwnerRelease();
+        HttpResponse<String> refused = rawLifecycle(session, closeId,
+                claimGeneration, "settle_resources");
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(503);
+        assertThat(json.readTree(refused.body()).path("code").asText())
+                .isEqualTo("workspace_lifecycle_resources_unsettled");
+        assertThat(ownerReleaseCalls()).extracting(ProxyCall::status)
+                .containsExactly(503);
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .as("the drain receipt is committed before the owner release")
+                .isEqualTo("drained");
+        assertThat(storageHolders(session)).isEqualTo(1);
+        List<Map<String, Object>> runtimeBefore = runtimeState(session);
+        assertThat(runtimeBefore).extracting(row -> row.get("session_state"))
+                .containsExactly("READY");
+        assertThat(controls("mcp-release")).hasSize(1);
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).hasSize(1);
+
+        killHarness();
+        int killSeq = proxySequence.get();
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .as("killing the Harness leaves the record drained")
+                .isEqualTo("drained");
+        assertThat(storageHolders(session)).isEqualTo(1);
+        assertThat(runtimeState(session)).isEqualTo(runtimeBefore);
+
+        SessionRef reloaded = reload(session, closeId, claimGeneration);
+        HttpResponse<String> settled = null;
+        for (int attempt = 0; attempt < 30 && settled == null; attempt++) {
+            HttpResponse<String> response = rawLifecycle(reloaded, closeId,
+                    claimGeneration, "settle_resources");
+            if (response.statusCode() == 200) {
+                settled = response;
+                break;
+            }
+            String code = json.readTree(response.body()).path("code")
+                    .asText();
+            assertThat(code).as("settle: %s", response.body())
+                    .isIn("workspace_lifecycle_resources_unsettled",
+                            "hosted_turn_active");
+            Thread.sleep(1_000);
+        }
+        assertThat(settled)
+                .as("the replacement Harness finishes the owner release")
+                .isNotNull();
+
+        assertThat(proxyCalls.stream()
+                .filter(call -> call.seq() > killSeq).toList())
+                .as("after the kill the replacement sends only the owner"
+                        + " release: no acquire and no MCP control")
+                .singleElement()
+                .satisfies(call -> {
+                    assertThat(call.path()).endsWith(":release");
+                    assertThat(call.kind()).isNull();
+                    assertThat(call.status()).isEqualTo(200);
+                });
+        assertThat(ownerReleaseCalls()).extracting(ProxyCall::status)
+                .containsExactly(503, 200);
+        assertThat(storageHolders(session)).isZero();
+        JsonNode released = configuration(session.id());
+        assertThat(released.path("releaseState").asText())
+                .isEqualTo("released");
+        assertThat(released.path("run").path("runtime"))
+                .as("the replacement keeps the original generation")
+                .isEqualTo(identity);
+        assertThat(runtimeState(session))
+                .singleElement()
+                .satisfies(row -> {
+                    assertThat(row.get("session_state")).isEqualTo("RELEASED");
+                    assertThat(row.get("binding_id"))
+                            .isEqualTo(runtimeBefore.getFirst()
+                                    .get("binding_id"));
+                    assertThat(row.get("binding_generation"))
+                            .isEqualTo(runtimeBefore.getFirst()
+                                    .get("binding_generation"));
+                });
+        assertThat(controls("mcp-configure")).isEmpty();
+        assertThat(controls("mcp-invoke")).isEmpty();
+        assertThat(controls("mcp-release"))
+                .as("the release was dispatched once, before the kill")
+                .hasSize(1);
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).hasSize(1);
+    }
+
+    // FG12d (issue #15750): a stdio MCP server spawns a detached grandchild
+    // that inherits stdout and holds it open past the Runtime's 5 s drain
+    // timeout. Even after the server itself exits, `mcp-release` answers
+    // `outcome_unknown` (`managed_mcp_drain_unknown`), `settle_resources`
+    // refuses while keeping `releaseState: releasing`, the Runtime binding
+    // `READY`, the storage holder booked, and zero owner release calls. Once
+    // the grandchild closes stdout and exits, the original
+    // `${configurationId}:release` transitions to `settled` and retrying
+    // `settle_resources` finishes the close once through status lookup.
+    @Test
+    @Timeout(600)
+    void serverHoldingInheritedStdoutPastDrainSettlesAfterPhysicalCloseOnMySql()
+            throws Exception {
+        SessionRef session = createSession();
+        baseline(session);
+        JsonNode before = configuration(session.id());
+        String configurationId = before.path("configurationId").asText();
+        String releaseId = configurationId + ":release";
+        JsonNode identity = before.path("run").path("runtime");
+        assertThat(identity.isObject()).isTrue();
+        assertThat(before.path("releaseState").asText()).isEqualTo("active");
+        List<Map<String, Object>> runtimeBefore = runtimeState(session);
+        assertThat(runtimeBefore).extracting(row -> row.get("session_state"))
+                .containsExactly("READY");
+        assertThat(storageHolders(session)).isEqualTo(1);
+
+        JsonNode heldRead = privateRequest("POST",
+                "/session/" + session.id() + "/mcp/operations",
+                Map.of("operationId", uuid(), "serverId", "fixture",
+                        "request", Map.of("kind", "resource_read",
+                                "uri", "ext://hold-stdout")),
+                session, 202);
+        assertThat(heldRead.path("state").asText()).isEqualTo("settled");
+        assertThat(heldRead.at("/response/contents/0/text").asText())
+                .isEqualTo("EXT_STDOUT_HELD");
+        waitFor(() -> assertThat(fixtureEvents("mcp.stdout_holder"))
+                .hasSize(1));
+        long holderPid = fixtureEvents("mcp.stdout_holder").getFirst()
+                .path("pid").asLong();
+        assertThat(ProcessHandle.of(holderPid)
+                .map(ProcessHandle::isAlive).orElse(false))
+                .as("detached stdout holder must be alive before close")
+                .isTrue();
+
+        int closeControlSeq = proxySequence.get();
+        jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE tenant_id ="
+                + " ? AND session_id = ?", PROFILE, tenant, session.id());
+        OperationRecord close = admitClose(session);
+        String closeId = close.operationId();
+        long claimGeneration = close.claimGeneration();
+        driveLifecycle(session, closeId, claimGeneration, "effects");
+        jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING' WHERE"
+                + " tenant_id = ? AND harness_session_id = ? AND"
+                + " operation_id = ?", tenant, session.id(), closeId);
+        driveLifecycle(session, closeId, claimGeneration,
+                "prepare_resources");
+
+        HttpResponse<String> firstRefused = rawLifecycle(session, closeId,
+                claimGeneration, "settle_resources");
+        assertThat(firstRefused.statusCode())
+                .as("first settle while stdout is held: %s",
+                        firstRefused.body())
+                .isEqualTo(503);
+        assertThat(json.readTree(firstRefused.body()).path("code").asText())
+                .isEqualTo("workspace_lifecycle_resources_unsettled");
+        waitFor(() -> assertThat(fixtureEvents("mcp.exit"))
+                .as("the stdio server exited even while stdout stayed open")
+                .hasSize(1));
+        assertThat(ProcessHandle.of(holderPid)
+                .map(ProcessHandle::isAlive).orElse(false))
+                .as("the detached grandchild still holds inherited stdout")
+                .isTrue();
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .as("timed-out drain must keep releaseState releasing")
+                .isEqualTo("releasing");
+        assertThat(ownerReleaseCalls())
+                .as("owner release must not run before physical close")
+                .isEmpty();
+        assertThat(storageHolders(session)).isEqualTo(1);
+        assertThat(runtimeState(session)).isEqualTo(runtimeBefore);
+        assertThat(controls("mcp-release"))
+                .extracting(ProxyCall::operationId)
+                .containsExactly(releaseId);
+        assertThat(wire.stream()
+                .filter(entry -> ((Number) entry.get("seq")).intValue()
+                        > wireBaseline)
+                .anyMatch(entry -> {
+                    JsonNode answer = (JsonNode) entry.get("answer");
+                    return answer != null
+                            && releaseId.equals(answer
+                                    .at("/result/operationId").asText())
+                            && "outcome_unknown".equals(answer
+                                    .at("/result/state").asText())
+                            && "managed_mcp_drain_unknown".equals(answer
+                                    .at("/result/error/code").asText());
+                }))
+                .as("wire must record managed_mcp_drain_unknown for %s",
+                        releaseId)
+                .isTrue();
+
+        // A retry while inherited stdout is still open must stay refused on
+        // the same release operation id without releasing the owner.
+        HttpResponse<String> secondRefused = rawLifecycle(session, closeId,
+                claimGeneration, "settle_resources");
+        assertThat(secondRefused.statusCode())
+                .as("second settle while stdout is still held: %s",
+                        secondRefused.body())
+                .isEqualTo(503);
+        assertThat(json.readTree(secondRefused.body()).path("code").asText())
+                .isEqualTo("workspace_lifecycle_resources_unsettled");
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .isEqualTo("releasing");
+        assertThat(ownerReleaseCalls()).isEmpty();
+        assertThat(storageHolders(session)).isEqualTo(1);
+        assertThat(runtimeState(session)).isEqualTo(runtimeBefore);
+        assertThat(controls("mcp-release"))
+                .allMatch(call -> releaseId.equals(call.operationId()));
+
+        // Releasing the grandchild closes the inherited stdout pipe; the
+        // Runtime settles the original release operation on `closeDone` and
+        // the next settle finishes via `mcp-status` without a new release id.
+        Files.createFile(Path.of(evidence + ".release-stdout"));
+        waitFor(() -> assertThat(fixtureEvents("mcp.stdout_holder_exit"))
+                .hasSize(1));
+        ProcessHandle.of(holderPid).ifPresent(handle -> {
+            try {
+                handle.onExit().get(10, TimeUnit.SECONDS);
+            } catch (Exception ignored) {
+                // The holder recorded its exit event right before exiting.
+            }
+        });
+        assertThat(ProcessHandle.of(holderPid)
+                .map(ProcessHandle::isAlive).orElse(false))
+                .as("the stdout holder must have exited")
+                .isFalse();
+        int releasesBeforeClose = controls("mcp-release").size();
+
+        HttpResponse<String> settled = null;
+        for (int attempt = 0; attempt < 30 && settled == null; attempt++) {
+            HttpResponse<String> response = rawLifecycle(session, closeId,
+                    claimGeneration, "settle_resources");
+            if (response.statusCode() == 200) {
+                settled = response;
+                break;
+            }
+            String code = json.readTree(response.body()).path("code")
+                    .asText();
+            assertThat(code).as("settle: %s", response.body())
+                    .isIn("workspace_lifecycle_resources_unsettled",
+                            "hosted_turn_active");
+            Thread.sleep(500);
+        }
+        assertThat(settled)
+                .as("settle must complete once inherited stdout closes")
+                .isNotNull();
+
+        assertThat(controls("mcp-release"))
+                .as("post-close settle resolves via status without another"
+                        + " mcp-release dispatch")
+                .hasSize(releasesBeforeClose)
+                .allMatch(call -> releaseId.equals(call.operationId()));
+        assertThat(ownerReleaseCalls()).extracting(ProxyCall::status)
+                .containsExactly(200);
+        assertThat(storageHolders(session)).isZero();
+        JsonNode released = configuration(session.id());
+        assertThat(released.path("releaseState").asText())
+                .isEqualTo("released");
+        assertThat(released.path("run").path("runtime"))
+                .as("the close keeps the original Runtime generation")
+                .isEqualTo(identity);
+        assertThat(runtimeState(session))
+                .singleElement()
+                .satisfies(row -> {
+                    assertThat(row.get("session_state")).isEqualTo("RELEASED");
+                    assertThat(row.get("binding_id"))
+                            .isEqualTo(runtimeBefore.getFirst()
+                                    .get("binding_id"));
+                    assertThat(row.get("binding_generation"))
+                            .isEqualTo(runtimeBefore.getFirst()
+                                    .get("binding_generation"));
+                });
+        assertThat(proxyCalls.stream()
+                .filter(call -> call.seq() > closeControlSeq)
+                .filter(call -> "mcp-configure".equals(call.kind())
+                        || "mcp-invoke".equals(call.kind()))
+                .toList())
+                .as("no configure or invoke after close began")
+                .isEmpty();
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).hasSize(1);
+    }
+
     private void refuseNextOwnerRelease() {
         ownerReleaseRefuseArmed.set(true);
     }
@@ -2366,20 +2910,24 @@ class HostedMcpRestartFaultGatesIT {
                 // Best-effort teardown.
             }
             try {
-                for (JsonNode event : fixtureEvents("mcp.start")) {
-                    ProcessHandle.of(event.path("pid").asLong())
-                            .filter(handle -> handle.info().commandLine()
-                                    .map(command -> command
-                                            .contains("mcp-fault.mjs"))
-                                    .orElse(false))
-                            .ifPresent(handle -> {
-                                handle.destroyForcibly();
-                                try {
-                                    handle.onExit().get(10, TimeUnit.SECONDS);
-                                } catch (Exception ignored) {
-                                    // Best-effort teardown.
-                                }
-                            });
+                for (String eventKind : List.of("mcp.start",
+                        "mcp.stdout_holder")) {
+                    for (JsonNode event : fixtureEvents(eventKind)) {
+                        ProcessHandle.of(event.path("pid").asLong())
+                                .filter(handle -> handle.info().commandLine()
+                                        .map(command -> command
+                                                .contains("mcp-fault.mjs"))
+                                        .orElse(false))
+                                .ifPresent(handle -> {
+                                    handle.destroyForcibly();
+                                    try {
+                                        handle.onExit().get(10,
+                                                TimeUnit.SECONDS);
+                                    } catch (Exception ignored) {
+                                        // Best-effort teardown.
+                                    }
+                                });
+                    }
                 }
             } catch (Exception ignored) {
                 // Best-effort teardown for the stdio fixture.

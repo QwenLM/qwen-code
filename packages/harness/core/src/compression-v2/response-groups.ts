@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isReplayableUserMessage } from '../protocol/transcript/message-utils.js';
 import {
   getContentBlocks,
   type AssistantMessage,
@@ -23,6 +24,34 @@ function isResponse(message: Message): message is AssistantMessage {
     !message.isVirtual &&
     !message.isApiErrorMessage
   );
+}
+
+function isQueuedUserPrompt(message: Message): boolean {
+  if (message.type !== 'attachment') return false;
+  const { type, commandMode, isMeta, origin } = message.attachment;
+  if (type !== 'queued_command' || commandMode !== 'prompt' || isMeta)
+    return false;
+  const kind =
+    origin && typeof origin === 'object' && 'kind' in origin
+      ? origin.kind
+      : origin;
+  return kind === undefined || kind === 'human' || kind === 'bridge';
+}
+
+/**
+ * Hosts may already have committed the latest prompt or a mid-turn command.
+ * Returns where that input starts after the last response, or
+ * `history.length` when no such input follows it or there is no response yet.
+ */
+export function findUnansweredPrompt(history: readonly Message[]): number {
+  const lastResponse = history.findLastIndex(isResponse);
+  if (lastResponse < 0) return history.length;
+  const index = history.findIndex(
+    (message, at) =>
+      at > lastResponse &&
+      (isReplayableUserMessage(message) || isQueuedUserPrompt(message)),
+  );
+  return index < 0 ? history.length : index;
 }
 
 function responseKey(message: AssistantMessage): string | undefined {

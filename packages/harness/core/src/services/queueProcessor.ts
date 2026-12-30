@@ -103,14 +103,30 @@ export function processQueueIfReady({
     return dispatch([cmd]);
   }
 
-  // Drain all non-slash-command items with the same mode at once.
+  // Drain compatible non-slash items with the same mode, stopping before any
+  // subsequent command carrying explicit selectedSkills (which must lead its
+  // own batch in executeUserInput).
   const targetMode = next.commandMode;
-  const commands = dequeueAllMatching(
-    (cmd) =>
-      isMainThread(cmd) &&
-      !isSlashCommand(cmd) &&
-      cmd.commandMode === targetMode,
-  );
+  let batchCount = 0;
+  let stopBatching = false;
+  const commands = dequeueAllMatching((cmd) => {
+    if (stopBatching) {
+      return false;
+    }
+    if (
+      !isMainThread(cmd) ||
+      isSlashCommand(cmd) ||
+      cmd.commandMode !== targetMode
+    ) {
+      return false;
+    }
+    if (batchCount > 0 && cmd.selectedSkills && cmd.selectedSkills.length > 0) {
+      stopBatching = true;
+      return false;
+    }
+    batchCount += 1;
+    return true;
+  });
   if (commands.length === 0) {
     return cancelReservation();
   }

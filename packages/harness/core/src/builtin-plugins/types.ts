@@ -182,8 +182,6 @@ export interface BuiltinRuntimeToolUseFacts {
   tool_input?: Record<string, unknown>;
   tool_response?: unknown;
   mcp_context?: McpToolContext;
-  skill_context?: SkillHookContext;
-  subagent_context?: SubagentHookContext;
   original_request_name?: string;
 }
 
@@ -282,6 +280,8 @@ export interface BuiltinSessionContext {
  * without a mock) must not fall back to enabling policy-sensitive behavior.
  */
 export interface BuiltinRuntimeExecutionContext {
+  readonly skillContext?: SkillHookContext;
+  readonly subagentContext?: SubagentHookContext;
   readonly observedAtMs?: number;
   readonly conversationFeatures?: Readonly<Record<string, unknown>>;
   /** Selected business model's display name collected from the session catalog. */

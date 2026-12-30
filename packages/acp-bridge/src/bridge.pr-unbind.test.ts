@@ -6,11 +6,11 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { AgentSideConnection } from '@agentclientprotocol/sdk';
-import type { ChannelFactory } from './channel.js';
-import { createInMemoryChannel } from './inMemoryChannel.js';
+import type { ChannelFactory } from './channel/channel.js';
+import { createInMemoryChannel } from './channel/inMemoryChannel.js';
 import { FakeAgent, makeBridge, WS_A } from './internal/testUtils.js';
 
-vi.mock('./channel-process-sample.js', () => ({
+vi.mock('./channel/channel-process-sample.js', () => ({
   sampleChannelProcess: vi.fn(() => undefined),
 }));
 
@@ -101,7 +101,7 @@ describe('AcpSessionBridge PR unbind', () => {
     void capturedConn!.extNotification('qwen/notify/session/pr-binding', {
       v: 1,
       sessionId: session.sessionId,
-      pr: { number: 102, url: url2 },
+      pr: { number: 102, url: `${url2}/files` },
       action: 'unbind',
     });
     await new Promise((r) => setTimeout(r, 30));

@@ -41,6 +41,7 @@ export function useDaemonOverloadPause(options: {
   const {
     status: healthStatus,
     issueCount,
+    issues,
     loadAdmission,
     hostMemory,
     diskSpace,
@@ -67,6 +68,7 @@ export function useDaemonOverloadPause(options: {
     refusalMessage: refusal?.message,
     healthStatus,
     issueCount,
+    issues,
     syncSummary,
   };
 }

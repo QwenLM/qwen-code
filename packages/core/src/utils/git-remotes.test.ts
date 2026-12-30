@@ -549,7 +549,9 @@ describe('fetchGitRemotes', () => {
       '[url "https://rewritten.example/"]\n\tinsteadOf = https://example.com/\n',
     );
     addRemotes(dir, 'origin');
-    expect((await listRemotes(dir))[0]?.fetchUrl).toBe(ORIGIN_URL);
+    const remote = (await listRemotes(dir))[0];
+    expect(remote?.fetchUrl).toBe(ORIGIN_URL);
+    expect(remote?.effectiveFetchUrl).toBe('https://rewritten.example/o/r.git');
   });
 
   it('survives an invalid configured fetch refspec on a sibling remote', async () => {

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { SendMessageType } from '../core/client.js';
+import { SendMessageType } from '../core/send-message-type.js';
 import type { AgentLoopResult } from '../core/agent-loop.js';
 import type { LoopEventBus } from './bus.js';
 import type { AnyBusEvent } from './events.js';
@@ -22,9 +22,8 @@ export const CANCEL_SETTLEMENT_CAP_MS = 10_000;
  * The loop's only decision maker and the only owner of the boundary
  * callbacks. It fires `onRoundStart`/`onRoundEnd` in its own serial delivery
  * chain before publishing the request that starts the next piece of work, so
- * the host observes the same callback order as the procedural loop. The
- * model-round and tool-batch work itself stays in the unchanged
- * `runModelRound`/`runToolBatch`.
+ * the host observes each round's callbacks in order. The model-round and
+ * tool-batch work itself stays in `runModelRound`/`runToolBatch`.
  */
 export class ConversationHandler {
   constructor(

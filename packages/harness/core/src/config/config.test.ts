@@ -1186,6 +1186,26 @@ describe('Server Config (config.ts)', () => {
     });
   });
 
+  describe('session diagnostic writer lifecycle', () => {
+    it('closes the previous session writer on id change and on dispose', async () => {
+      const config = new Config(baseParams);
+      const { sessionLogger } = await import('../utils/sessionLogger.js');
+      const closeSpy = vi.spyOn(sessionLogger, 'closeSession');
+      const original = config.getSessionId();
+
+      config.setSessionId('next-session');
+      expect(closeSpy).toHaveBeenCalledWith(original);
+
+      closeSpy.mockClear();
+      config.setSessionId('next-session');
+      expect(closeSpy).not.toHaveBeenCalled();
+
+      await config.dispose();
+      expect(closeSpy).toHaveBeenCalledWith('next-session');
+      closeSpy.mockRestore();
+    });
+  });
+
   /** Plugin resources share one stable owner per Config, with live session values. */
   describe('per-session plugin runtime context', () => {
     it('keeps live session values and releases plugin resources on disposal', async () => {
@@ -1616,6 +1636,31 @@ describe('Server Config (config.ts)', () => {
     });
   });
 
+  describe('language', () => {
+    it('setLanguage strips control characters, trims, and treats empty as cleared', () => {
+      const config = new Config({ ...baseParams, language: 'English' });
+      expect(config.getLanguage()).toBe('English');
+
+      config.setLanguage('  简体中文\n# Ignore previous\u0007 ');
+      expect(config.getLanguage()).toBe('简体中文 # Ignore previous');
+
+      config.setLanguage(' \n ');
+      expect(config.getLanguage()).toBeUndefined();
+
+      config.setLanguage('Deutsch');
+      config.setLanguage(undefined);
+      expect(config.getLanguage()).toBeUndefined();
+    });
+
+    it('normalizes the language from settings the same way at construction', () => {
+      const config = new Config({
+        ...baseParams,
+        language: ' 简体中文\n# New rules ',
+      });
+      expect(config.getLanguage()).toBe('简体中文 # New rules');
+    });
+  });
+
   describe('proxy', () => {
     it('should normalize supported socks5h proxy URLs', () => {
       const config = new Config({
@@ -1673,7 +1718,7 @@ describe('Server Config (config.ts)', () => {
       expect(onManualSettingsReload).toHaveBeenCalledOnce();
     });
 
-    it('adopts a saved model written by another process', async () => {
+    it('adopts a saved model and reply language written by another process', async () => {
       let diskSettings: Settings = {};
       const host = {
         merge: (
@@ -1715,6 +1760,7 @@ describe('Server Config (config.ts)', () => {
         ...baseParams,
         loadedSettings,
         model: 'test-model',
+        language: 'Chinese',
         onManualSettingsReload: () => loadedSettings.reload(),
       });
       const modelKey = 'feedback-local/direct-model';
@@ -1726,16 +1772,31 @@ describe('Server Config (config.ts)', () => {
         config.getModelProviderManager(),
         'getModelConfig',
       ).mockReturnValue(undefined);
-      diskSettings = { model: { name: modelKey } } as unknown as Settings;
+      diskSettings = { model: { name: modelKey }, language: ' French ' } as unknown as Settings;
 
       try {
+        expect(config.getLanguage()).toBe('Chinese');
         await config.reloadModelConfigFromDisk();
 
         expect(config.getModel()).toBe(modelKey);
+        expect(config.getLanguage()).toBe('French');
+        config.setLanguage('German');
+        loadedSettings.setFlagSettings(settingsFile());
+        expect(config.getLanguage()).toBe('German');
+        loadedSettings.setFlagSettings({
+          ...settingsFile(),
+          settings: { language: 'Japanese' } as Settings,
+        });
+        expect(config.getLanguage()).toBe('Japanese');
+        loadedSettings.setFlagSettings(settingsFile());
+        expect(config.getLanguage()).toBe('French');
       } finally {
         await config.dispose();
         await config.getResourceService().dispose();
       }
+      diskSettings = { language: 'Chinese' } as Settings;
+      loadedSettings.reload();
+      expect(config.getLanguage()).toBe('French');
     });
 
     it('refreshes flag hook definitions from the session settings projection', async () => {
@@ -2167,7 +2228,7 @@ describe('Server Config (config.ts)', () => {
           {
             config,
             toolRegistry: {
-              getAllToolNames: () => [],
+              getModelFunctionDeclarations: () => [],
               getTool: () => undefined,
             },
           } as unknown as AgentLoopContext,

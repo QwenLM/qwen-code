@@ -1,8 +1,7 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.ArtifactResponse;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicEvent;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItem;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTask;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
@@ -10,6 +9,8 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.UserShellCommandResult
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionModels;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemRecord;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -792,9 +793,37 @@ final class ManagedAcpFrames {
         return update(sessionId, body);
     }
 
-    static void event(PublicEvent event, boolean notices, Set<String> seenTools,
-            ObjectMapper mapper, Consumer<JsonNode> send) {
+    private static ObjectNode meta(JsonNode frame) {
+        ObjectNode update = (ObjectNode) frame.path("params").path("update");
+        return update.get("_meta") instanceof ObjectNode meta ? meta : update.putObject("_meta");
+    }
+
+    /** Stamps when the content was recorded, which clients time a Turn from. */
+    static JsonNode at(JsonNode frame, long epochMillis) {
+        meta(frame).put("timestamp", epochMillis);
+        return frame;
+    }
+
+    private static void putUsage(JsonNode frame, Map<?, ?> usage) {
+        ObjectNode target = meta(frame).putObject("usage");
+        usage.forEach((field, count) -> target.put(String.valueOf(field), ((Number) count).longValue()));
+    }
+
+    /** Clients add a Turn's usage to its reply, so each Turn sends it once. */
+    static JsonNode turnUsage(EventRecord event) {
+        if (!(event.data().get("usage") instanceof Map<?, ?> usage)) {
+            return null;
+        }
+        JsonNode frame = chunk(event.sessionId(), "agent_message_chunk",
+                EventIdentity.assistantItemId(event.turnId()), "");
+        putUsage(frame, usage);
+        return frame;
+    }
+
+    static void event(EventRecord event, boolean notices, Set<String> seenTools,
+            ObjectMapper mapper, Consumer<JsonNode> sink) {
         String sessionId = event.sessionId();
+        Consumer<JsonNode> send = frame -> sink.accept(at(frame, event.createdAt()));
         switch (event.type()) {
             case "item.output_text.delta", "item.reasoning.delta" -> {
                 if (event.itemId() != null && event.data().get("text") instanceof String text && !text.isEmpty()) {
@@ -827,11 +856,14 @@ final class ManagedAcpFrames {
         }
     }
 
-    static void item(PublicItem item, Set<String> seenTools, ObjectMapper mapper, Consumer<JsonNode> send) {
+    static void item(ItemRecord item, Map<String, Object> usage, Set<String> seenTools,
+            ObjectMapper mapper, Consumer<JsonNode> send) {
         if ("tool_call".equals(item.type())) {
-            tool(item.sessionId(), item.id(), item.attributes(), item.status(), false, seenTools, mapper, send);
+            tool(item.sessionId(), item.itemId(), item.attributes(), item.status(), false, seenTools, mapper,
+                    frame -> send.accept(at(frame, item.createdAt())));
             return;
         }
+        Map<String, Object> pendingUsage = usage;
         for (var part : item.content()) {
             if (part.text() == null || part.text().isEmpty()) {
                 continue;
@@ -843,7 +875,12 @@ final class ManagedAcpFrames {
                 default -> null;
             };
             if (kind != null) {
-                send.accept(chunk(item.sessionId(), kind, item.id(), part.text()));
+                JsonNode frame = at(chunk(item.sessionId(), kind, item.itemId(), part.text()), part.updatedAt());
+                if (pendingUsage != null && "agent_message_chunk".equals(kind)) {
+                    putUsage(frame, pendingUsage);
+                    pendingUsage = null;
+                }
+                send.accept(frame);
             }
         }
     }

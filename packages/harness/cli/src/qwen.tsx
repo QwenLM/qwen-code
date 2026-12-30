@@ -5,31 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  traceStartupStep,
-  traceStartupStepAsync,
-  configureDefaultCertificateStore,
-  ensureLocalFilesGitignored,
-  ExitCodes,
-  type ExitContext,
-  getConfigHomeDir,
-  isAbortError,
-  isAbortErrorDeep,
-  isNodeError,
-  isRetryableNetworkError,
-  markStartupMainEntry,
-  patchStdio,
-  recordAbnormalExitErrorHint,
-  runLogger,
-  sessionLogger,
-  setCwd,
-  setOriginalCwd,
-  setShellCwd,
-  setDefaultAuthType,
-  type AuthType,
-  startOomDiagnostics,
-  writeToStderr,
-} from '@qwen-code/core';
+import { traceStartupStep, traceStartupStepAsync, configureDefaultCertificateStore, ensureLocalFilesGitignored, ExitCodes, type ExitContext, getConfigHomeDir, isAbortError, isAbortErrorDeep, isNodeError, isRetryableNetworkError, patchStdio, recordAbnormalExitErrorHint, runLogger, sessionLogger, setCwd, setOriginalCwd, setShellCwd, setDefaultAuthType, type AuthType, startOomDiagnostics, writeToStderr } from '@qwen-code/core';
 
 import { CommanderError } from '@commander-js/extra-typings';
 
@@ -66,11 +42,17 @@ import {
 import { prefetchStartupWarnings } from './utils/startupWarnings.js';
 import { initializeOutputListenersAndFlush } from './utils/outputListeners.js';
 import {
+  handleTtyLossShutdown,
   registerCleanup,
   registerSyncCleanup,
   runExitCleanupWithTimeout,
   setupSignalHandlers,
 } from './utils/cleanup.js';
+import {
+  isStdioTerminalDisconnectError,
+  isTerminalDisconnectError,
+} from './ink/terminal.js';
+import { captureProgramResumeToken } from './ink/program-resume.js';
 
 import { SlashCommandConflictHandler } from './services/SlashCommandConflictHandler.js';
 
@@ -182,8 +164,82 @@ function isKnownWindowsPtyResizeRace(error: unknown): boolean {
   );
 }
 
+type StdioDisconnectStream = {
+  destroyed?: boolean;
+  on(event: 'error', listener: (err: NodeJS.ErrnoException) => void): unknown;
+  removeListener(
+    event: 'error',
+    listener: (err: NodeJS.ErrnoException) => void,
+  ): unknown;
+  destroy?: () => unknown;
+};
+
+/**
+ * Attach terminal/pipe disconnect error listeners (`EIO`, `EPIPE`, `EBADF`,
+ * `ENXIO`) across stdin, stdout, and stderr. On disconnect, destroys the
+ * broken stream and triggers the normal TTY-loss shutdown flow once.
+ */
+export function attachStdioDisconnectHandlers(
+  streams: {
+    stdin: StdioDisconnectStream;
+    stdout: StdioDisconnectStream;
+    stderr: StdioDisconnectStream;
+  },
+  onDisconnect: () => void,
+): () => void {
+  let triggered = false;
+  const entries: Array<[string, StdioDisconnectStream]> = [
+    ['stdin', streams.stdin],
+    ['stdout', streams.stdout],
+    ['stderr', streams.stderr],
+  ];
+  const listeners = new Map<
+    StdioDisconnectStream,
+    (err: NodeJS.ErrnoException) => void
+  >();
+
+  for (const [name, stream] of entries) {
+    const handler = (err: NodeJS.ErrnoException) => {
+      if (isTerminalDisconnectError(err)) {
+        try {
+          if (!stream.destroyed && typeof stream.destroy === 'function') {
+            stream.destroy();
+          }
+        } catch {
+          // Best-effort cleanup of revoked PTY/pipe stream.
+        }
+        if (!triggered) {
+          triggered = true;
+          runLogger.warn(
+            `[stdio] ${name} disconnected (${err.code ?? err.message}); initiating TTY loss shutdown`,
+          );
+          onDisconnect();
+        }
+        return;
+      }
+      runLogger.warn(`Unexpected ${name} error: ${err.message}`);
+    };
+    listeners.set(stream, handler);
+    stream.on('error', handler);
+  }
+
+  return () => {
+    for (const [stream, handler] of listeners) {
+      stream.removeListener('error', handler);
+    }
+  };
+}
+
 export function setupUnhandledRejectionHandler() {
   process.on('uncaughtException', (error) => {
+    if (isStdioTerminalDisconnectError(error)) {
+      runLogger.warn(
+        `[uncaughtException] Terminal disconnected (${(error as NodeJS.ErrnoException).code ?? error.message}); initiating TTY loss shutdown`,
+      );
+      void handleTtyLossShutdown();
+      return;
+    }
+
     // A response-body cancellation can surface as an AbortError if a transport
     // loses its error listener while being destroyed. Keep that cancellation
     // non-fatal, but do not infer that other uncaught network errors are safe:
@@ -219,6 +275,14 @@ export function setupUnhandledRejectionHandler() {
     });
   });
   process.on('unhandledRejection', (reason, _promise) => {
+    if (isStdioTerminalDisconnectError(reason)) {
+      runLogger.warn(
+        `[unhandledRejection] Terminal disconnected (${(reason as NodeJS.ErrnoException).code ?? (reason instanceof Error ? reason.message : String(reason))}); initiating TTY loss shutdown`,
+      );
+      void handleTtyLossShutdown();
+      return;
+    }
+
     // Network errors and cancellations from background fetches are non-fatal —
     // log as warning without scaring the user or opening debug console.
     if (isBenignBackgroundRejection(reason)) {
@@ -251,7 +315,10 @@ export function setupUnhandledRejectionHandler() {
 }
 
 export async function main(options: CliOptions = {}): Promise<void> {
-  markStartupMainEntry();
+  // Capture and immediately scrub OSC7577_TOKEN from process.env before any
+  // plugins, MCP servers, hooks, or shell tools can spawn and inherit it.
+  captureProgramResumeToken();
+
   // The CLI entry defaults to Qoder OAuth; commercial entries keep the
   // built-in Qoder browser/PAT fallback.
   if (options.defaultAuthType) {
@@ -314,16 +381,19 @@ export async function main(options: CliOptions = {}): Promise<void> {
     type: 'cli.main.started',
   });
 
-  // Without an error listener, a detached/revoked terminal emits EIO and Node
-  // throws it as an unhandled 'error' event, crashing the process.
-  const stdinErrorHandler = (err: NodeJS.ErrnoException) => {
-    if (err.code === 'EIO' || err.code === 'EBADF') return;
-    runLogger.warn(`Unexpected stdin error: ${err.message}`);
-  };
-  process.stdin.on('error', stdinErrorHandler);
-  registerSyncCleanup(() =>
-    process.stdin.removeListener('error', stdinErrorHandler),
+  // Without error listeners on stdin/stdout/stderr, a detached/revoked terminal
+  // or broken pipe emits EIO/EPIPE/EBADF/ENXIO and crashes the process.
+  const detachStdioHandlers = attachStdioDisconnectHandlers(
+    {
+      stdin: process.stdin,
+      stdout: process.stdout,
+      stderr: process.stderr,
+    },
+    () => {
+      void handleTtyLossShutdown();
+    },
   );
+  registerSyncCleanup(detachStdioHandlers);
 
   const cleanupStdio = patchStdio();
   registerSyncCleanup(() => {

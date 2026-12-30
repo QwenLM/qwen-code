@@ -8,7 +8,7 @@
 
 普通本地 Workspace 已允许多个执行成员，共享目录不天然使兄弟会话串行。实际缺口是 public child 问题准入、WebShell 自动选中单个 Action，以及等待期间不必要的执行成员占用。
 
-支持普通本地 files/Shell 根会话和 depth 1 内置 public child，多个问题可同时待答，用户任选先答。后台命令不禁止提问；保留真实占用而不停止后台工作。SSH、resident、MCP、Hooks、Team 成员、workflow、snapshot、扩展定义及更深层 child 仍排除。
+支持普通本地 files/Shell 根会话和 depth 1 内置 public child，多个问题可同时待答，用户任选先答。后台命令不禁止提问；保留真实占用而不停止后台工作。SSH、resident、MCP、Hooks、Team 成员、workflow、snapshot、扩展定义及更深层 child 仍排除。带 MCP 或 Hook 的根会话已于 [2026-12-25 加入](2026-11-06-managed-user-questions.zh-CN.md#带-hook-或-mcp-的-session)。
 
 保留每工具批一个问题、profile 白名单、绝对过期时间／Turn deadline、depth 1、4 个活跃 child 和生命周期 64 次 launch。等待计入活跃额度，根 Plan 保持原准入。问题、答案和结果属于原 Session；父页面聚合，父模型不能代答。
 

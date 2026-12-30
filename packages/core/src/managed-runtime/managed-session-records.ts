@@ -200,18 +200,19 @@ export const MANAGED_SESSION_ENABLED_CHILD_RUN_KINDS = Object.freeze([
 ] as const);
 
 /**
- * The input sources a child run's completion notification carries — the
- * child Session kinds of the gate above. A background `shell` run is not a
- * child Session and never posts an acceptance notification, so it stays
- * off this list. Consumers spread this constant instead of re-listing
- * `'child_agent', 'workflow'` by hand.
+ * The input sources a child run's completion notification carries: the
+ * child Session kinds of the gate above and `session_delegation`, which is
+ * not enabled for submission yet. A background `shell` run never posts an
+ * acceptance notification, so it stays off this list. Consumers spread this
+ * constant instead of re-listing the kinds by hand.
  */
 export const CHILD_NOTIFICATION_SOURCES = Object.freeze([
   'child_agent',
   'workflow',
+  'session_delegation',
 ] as const);
 
-/** True when an input's source names one of the child Session kinds. */
+/** True when an input's source names a run that returns an accepted result. */
 export function isChildNotificationSource(source: unknown): boolean {
   return (
     typeof source === 'string' &&
@@ -264,6 +265,14 @@ export const MANAGED_SESSION_ENABLED_CHANNEL_ADAPTERS = Object.freeze([
   'dingtalk',
   'github',
   'wecom',
+  'feishu',
+  'weixin',
+  'qq',
+  'aone',
+  'msteams',
+  'gitlab',
+  'dws',
+  'telegram',
 ] as const);
 
 /**
@@ -2061,12 +2070,14 @@ export function managedSessionEventsDigest(
 }
 
 /**
- * `managedSessionEventsDigest` for events a journal reader decoded from record
- * text. They hold only values `JSON.parse` built, and the only objects they
- * share are interned session keys and subjects with nothing shared inside, so
- * the walk that bounds non-JSON values and shared expansion is skipped.
+ * `managedSessionEventsDigest` for events the record parser built, so the walk
+ * that bounds non-JSON values and shared expansion is skipped. Events a
+ * journal reader decoded hold only values `JSON.parse` built and share only
+ * interned session keys and subjects with nothing shared inside. The
+ * authority's own events were walked when it parsed them, and a commit checks
+ * their exact encoded size before digesting them.
  */
-export function decodedManagedSessionEventsDigest(
+export function parsedManagedSessionEventsDigest(
   events: readonly ManagedSessionEvent[],
 ): string {
   return eventsDigest(events, false);
@@ -2078,7 +2089,7 @@ export function decodedManagedSessionEventsDigest(
  * integers and null alike. Its bounded fields keep it far below the commit
  * marker size cap, so the tool form's checks have nothing to find.
  */
-export function decodedManagedSessionCommitDigest(
+export function parsedManagedSessionCommitDigest(
   marker: ManagedSessionCommitMarker,
 ): string {
   return createHash('sha256')

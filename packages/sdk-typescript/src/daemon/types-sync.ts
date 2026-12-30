@@ -8,6 +8,32 @@ import type {
   HookLifecycleEvent as CoreHookLifecycleEvent,
   HookTurnPage as CoreHookTurnPage,
 } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
+import type {
+  GitHubPrDiscussionReviewDecision as CoreGitHubPrDiscussionReviewDecision,
+  GitHubPrDiscussionState as CoreGitHubPrDiscussionState,
+  GitHubPrRecentComment as CoreGitHubPrRecentComment,
+  GitHubPrRecentCommentKind as CoreGitHubPrRecentCommentKind,
+  GitHubPrThreadComment as CoreGitHubPrThreadComment,
+  GitHubPrThreadSeverity as CoreGitHubPrThreadSeverity,
+  GitHubPrUnresolvedThread as CoreGitHubPrUnresolvedThread,
+  GitHubPrVerificationReason as CoreGitHubPrVerificationReason,
+  GitHubPrVerificationReport as CoreGitHubPrVerificationReport,
+  GitHubPrVerificationStatus as CoreGitHubPrVerificationStatus,
+  GitHubPullRequestDiscussionSummary as CoreGitHubPullRequestDiscussionSummary,
+} from '@qwen-code/qwen-code-core/utils/github-pr-discussion-summary.js';
+import type {
+  DaemonGitHubPrDiscussionReviewDecision,
+  DaemonGitHubPrDiscussionState,
+  DaemonGitHubPrSummaryRecentComment,
+  DaemonGitHubPrRecentCommentKind,
+  DaemonGitHubPrThreadComment,
+  DaemonGitHubPrThreadSeverity,
+  DaemonGitHubPrUnresolvedThread,
+  DaemonGitHubPrVerificationReason,
+  DaemonGitHubPrVerificationReport,
+  DaemonGitHubPrVerificationStatus,
+  DaemonGitHubPullRequestDiscussion,
+} from './github-pr-discussion-summary.js';
 import type { HookLifecycleEvent, HookTurnPage } from './ui/hook-lifecycle.js';
 
 import type {
@@ -18,6 +44,7 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type {
   ServeHookEntry,
+  ServeWorkspaceMcpServerStatus,
   ServeWorkspaceSkillsStatus,
 } from '@qwen-code/acp-bridge/status';
 import type { TranscriptTimingMeta as BridgeTranscriptTimingMeta } from '@qwen-code/acp-bridge/transcriptReplay';
@@ -39,6 +66,7 @@ import type {
   DaemonPendingPermissionInteraction,
   DaemonPendingUserQuestion,
   DaemonPendingUserQuestionInteraction,
+  DaemonWorkspaceMcpServerStatus,
   DaemonWorkspaceSkillsStatus,
 } from './types.js';
 
@@ -167,3 +195,61 @@ export const transcriptTimingWireTypesInSync: [
   BridgeTimingMetaAssignableToProtocol,
   TimingMetaLegacyFieldsMatchBridge,
 ] = [true, true, true, true, true, true];
+
+type McpServerStatusObservabilityInSync = Assert<
+  Equal<
+    Pick<
+      ServeWorkspaceMcpServerStatus,
+      | 'configOrigin'
+      | 'source'
+      | 'removable'
+      | 'transportState'
+      | 'entryCount'
+      | 'entrySummary'
+    >,
+    Pick<
+      DaemonWorkspaceMcpServerStatus,
+      | 'configOrigin'
+      | 'source'
+      | 'removable'
+      | 'transportState'
+      | 'entryCount'
+      | 'entrySummary'
+    >
+  >
+>;
+
+export const mcpServerStatusWireTypesInSync: [
+  McpServerStatusObservabilityInSync,
+] = [true];
+
+/** Compile-time assertion pinning SDK PR discussion wire types and closed enums to Core. */
+export const githubPrDiscussionWireTypesInSync: [
+  Assert<
+    Equal<CoreGitHubPrVerificationStatus, DaemonGitHubPrVerificationStatus>
+  >,
+  Assert<
+    Equal<CoreGitHubPrVerificationReason, DaemonGitHubPrVerificationReason>
+  >,
+  Assert<Equal<CoreGitHubPrThreadSeverity, DaemonGitHubPrThreadSeverity>>,
+  Assert<Equal<CoreGitHubPrRecentCommentKind, DaemonGitHubPrRecentCommentKind>>,
+  Assert<Equal<CoreGitHubPrDiscussionState, DaemonGitHubPrDiscussionState>>,
+  Assert<
+    Equal<
+      CoreGitHubPrDiscussionReviewDecision,
+      DaemonGitHubPrDiscussionReviewDecision
+    >
+  >,
+  Assert<
+    Equal<CoreGitHubPrVerificationReport, DaemonGitHubPrVerificationReport>
+  >,
+  Assert<Equal<CoreGitHubPrThreadComment, DaemonGitHubPrThreadComment>>,
+  Assert<Equal<CoreGitHubPrUnresolvedThread, DaemonGitHubPrUnresolvedThread>>,
+  Assert<Equal<CoreGitHubPrRecentComment, DaemonGitHubPrSummaryRecentComment>>,
+  Assert<
+    Equal<
+      CoreGitHubPullRequestDiscussionSummary,
+      DaemonGitHubPullRequestDiscussion
+    >
+  >,
+] = [true, true, true, true, true, true, true, true, true, true, true];

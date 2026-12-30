@@ -4,6 +4,8 @@ import { act, useContext, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getManagedClientId } from './managed-session-storage';
+import { sideQueryContext } from './managed-side-query.test-fixtures';
+import { getSlashCommandCompletionResult } from '../../completions/slashCompletion';
 import * as pendingStorage from './managed-pending-storage';
 import { I18nProvider } from '../../i18n';
 import {
@@ -411,6 +413,40 @@ describe('ManagedSessionsPage host integration', () => {
     });
   }
 
+  it('keeps Managed slash suggestions independent of the host hidden commands', async () => {
+    provider = {
+      ...provider,
+      sideQueries: {
+        context: vi.fn().mockResolvedValue(sideQueryContext),
+        list: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
+        create: vi.fn(),
+        get: vi.fn(),
+        stream: vi.fn(),
+        cancel: vi.fn(),
+      },
+    };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        capabilities: {
+          canSend: true,
+          canCancel: false,
+          btw: true,
+          recap: true,
+        },
+      }),
+    );
+    const customization = { hiddenCommands: new Set(['btw']) };
+    await render('s1', 'en', provider, undefined, true, {}, customization);
+    const menu = getSlashCommandCompletionResult(
+      '/',
+      1,
+      mocks.editorProps?.commands ?? [],
+    );
+    expect(menu?.items.map((item) => item.label)).toEqual(
+      expect.arrayContaining(['/btw', '/recap']),
+    );
+  });
+
   it.each([true, false])(
     'renders both host lists in the supplied slots (custom renderers=%s)',
     async (custom) => {
@@ -446,6 +482,52 @@ describe('ManagedSessionsPage host integration', () => {
           : archive
         )?.querySelector('[data-managed-archived-sessions]'),
       ).toBeTruthy();
+    },
+  );
+
+  it.each([false, true])(
+    'shows list attention for the last session when navigation becomes inactive (grouped=%s)',
+    async (grouped) => {
+      if (grouped) {
+        provider = {
+          ...provider,
+          workspaceBinding: {
+            agentId: 'agent',
+            list: vi.fn().mockResolvedValue({ supported: true, data: [] }),
+            get: vi.fn(),
+            createEmpty: vi.fn(),
+          },
+        };
+      }
+      const detail = summary('s1', {
+        phase: 'agent_running',
+        workspace: { workspaceId: 'ws-a', cwdRelative: '.' },
+      });
+      const pending = {
+        ...detail,
+        pendingApproval: true,
+        pendingQuestion: true,
+      };
+      mocks.client.listSessions.mockResolvedValue({
+        sessions: [pending, { ...pending, sessionId: 's2', title: 'Task s2' }],
+      });
+      mocks.client.getSession.mockResolvedValue({
+        ...detail,
+        title: 'Updated title',
+      });
+      const nav = document.createElement('aside');
+      const row = (id: string) =>
+        nav.querySelector(`[data-managed-session-id="${id}"]`)!;
+      const reasons = 'Waiting for approval · User input needed';
+      for (const navigationActive of [true, false, true]) {
+        await render('s1', 'en', provider, nav, true, { navigationActive });
+        expect(row('s1').hasAttribute('aria-current')).toBe(navigationActive);
+        expect(row('s1').textContent).toBe(
+          navigationActive ? 'Updated title' : `Updated title${reasons}`,
+        );
+        expect(row('s2').textContent).toContain(reasons);
+      }
+      expect(mocks.client.listSessions).toHaveBeenCalledOnce();
     },
   );
 
@@ -611,5 +693,56 @@ describe('ManagedSessionsPage host integration', () => {
     expect(
       container.querySelector('textarea')?.getAttribute('aria-label'),
     ).toBe('Message the managed agent');
+  });
+
+  it('keeps Escape from arming cancellation while conversation search is open and mirrors dialogOpen', async () => {
+    mocks.client.getSession.mockImplementation(async () =>
+      summary('s1', {
+        phase: 'agent_running',
+        capabilities: { canSend: false, canCancel: true },
+      }),
+    );
+    await render('s1', 'en', provider, null);
+    expect(mocks.editorProps?.dialogOpen).toBe(false);
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[data-managed-conversation-search-trigger]',
+    );
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      trigger!.click();
+      await flush();
+    });
+    expect(document.querySelector('[data-conversation-search]')).not.toBeNull();
+    expect(mocks.editorProps?.dialogOpen).toBe(true);
+
+    const searchInput = document.querySelector<HTMLInputElement>(
+      '[data-conversation-search] input[type="search"]',
+    )!;
+    await act(async () => {
+      searchInput.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flush();
+    });
+    expect(document.querySelector('[data-conversation-search]')).toBeNull();
+    expect(mocks.editorProps?.dialogOpen).toBe(false);
+    expect(mocks.client.cancel).not.toHaveBeenCalled();
+    // A subsequent single Escape only arms the confirmation window; it does
+    // not cancel, proving the search-close Escape did not arm it either.
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flush();
+    });
+    expect(mocks.client.cancel).not.toHaveBeenCalled();
   });
 });

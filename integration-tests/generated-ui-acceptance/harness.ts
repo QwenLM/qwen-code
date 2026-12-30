@@ -598,10 +598,11 @@ export async function waitForCardOn(
 }
 
 /**
- * Observe the host's save bar before making a change and require a fresh,
- * visible outcome for a receipt. A pending write can delay the next change
- * even when the bar is hidden. A change can return false to stop without
- * waiting for a new outcome.
+ * Observe the host's save status before making a change and require a fresh
+ * outcome for a receipt. The host shows failures in its bar and only announces
+ * a working save to assistive technology. A pending write can delay the next
+ * change even when the status is hidden. A change can return false to stop
+ * without waiting for a new outcome.
  */
 export async function saveOutcome(
   card: Card,

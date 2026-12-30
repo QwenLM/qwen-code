@@ -111,7 +111,8 @@ public interface HarnessPlacementStore {
 
     /**
      * Takes over the placement, or places a Session never placed, for a poller and reserves the new pull-held
-     * placement for that poller alone.
+     * placement for that poller alone. Refused once the Session's claim demand is gone. Null when a Session with no
+     * journal and no active Turn already let a whole reservation lapse; its demand is dropped instead.
      */
     public Claim claim(String tenant, String session, Placement expected, String instance, String boot);
 
@@ -123,9 +124,9 @@ public interface HarnessPlacementStore {
     public boolean abandonClaim(String tenant, String session, String instance, String boot, long epoch);
 
     /**
-     * Sessions with claim demand, no live reservation and no live writer, oldest demand first: placed Sessions
-     * ready for takeover, Sessions never placed, and Sessions pending close, archive or delete while their
-     * operation's claim lasts.
+     * Sessions with claim demand, no live reservation and no live writer: placed Sessions ready for takeover,
+     * Sessions never placed, and Sessions pending close, archive or delete while their operation's claim lasts.
+     * Every tenant's oldest demand comes first, then every tenant's second oldest, and so on.
      */
     public List<Candidate> findClaimCandidates(int limit);
 
@@ -135,7 +136,10 @@ public interface HarnessPlacementStore {
      */
     public Claim claimForLifecycle(Placement expected, LifecycleClaim lifecycle, String instance, String boot);
 
-    /** Live claims that this instance and boot have not yet consumed by acquiring a writer. */
+    /**
+     * Live claims that this instance and boot have not yet consumed by acquiring a writer, without those whose demand
+     * was withdrawn.
+     */
     public List<Claim> findReservedClaims(String instance, String boot, int limit);
 
     /** Those of the given Sessions that {@link #holder} would report as pull-held and live. */

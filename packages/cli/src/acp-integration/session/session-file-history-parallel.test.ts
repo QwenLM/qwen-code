@@ -80,8 +80,6 @@ describe('Session parallel file-history snapshot', () => {
     const snapshotDeferred = createDeferred();
     const snapshots: core.FileHistorySnapshot[] = [];
 
-    mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
-    mockConfig.isEventBusAgentLoopEnabled = vi.fn().mockReturnValue(false);
     agentTelemetry.getActiveInteractionSpan.mockReturnValue(
       agentTelemetry.span,
     );
@@ -207,7 +205,6 @@ describe('Session parallel file-history snapshot', () => {
   });
 
   it('passes beforeStopHooks on the shared agent loop so Stop hooks wait for an in-flight makeSnapshot', async () => {
-    vi.mocked(mockConfig.isUnifiedAgentLoopEnabled).mockReturnValue(true);
     const snapshotDeferred = createDeferred();
     const stopHookEntered = createDeferred();
     const snapshots: core.FileHistorySnapshot[] = [];

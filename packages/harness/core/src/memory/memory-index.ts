@@ -23,6 +23,7 @@
  */
 
 import * as fs from 'node:fs/promises';
+import type { ContextMemoryEntry } from '../context-usage/types.js';
 import {
   getMemoryIndexPath,
   type MemoryScope,
@@ -133,7 +134,21 @@ function toScopedMemoryIndexes(
 export function renderScopedMemoryIndexFileStates(
   states: readonly ScopedMemoryIndexFileState[],
 ): string {
-  return renderScopedMemoryIndexes(toScopedMemoryIndexes(states));
+  return renderScopedMemoryIndexEntries(states)
+    .map((entry) => entry.renderedText)
+    .join('\n\n');
+}
+
+export function renderScopedMemoryIndexEntries(
+  states: readonly ScopedMemoryIndexFileState[],
+): ContextMemoryEntry[] {
+  return toScopedMemoryIndexes(states).map((index) => ({
+    label: 'MEMORY.md',
+    path: index.indexPath,
+    fileType: 'auto_memory',
+    scope: index.scope,
+    renderedText: renderScopedMemoryIndexes([index]),
+  }));
 }
 
 /**

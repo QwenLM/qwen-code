@@ -61,7 +61,11 @@ for Session creation when the external Files provider and lifecycle are ready.
 The owner can still see a registered Workspace when that capability is unavailable.
 Both the public and WebShell create routes normalize the selected cwd and
 reject parent directory segments before creating a Session. The root selection
-`.` and existing directories below the mount are valid. The Broker keys its binding on the canonical mount
+`.` and validated subdirectories below the mount are valid; on a `workspace`-isolated
+external Worker, missing subdirectories under `mountRoot` are initialized on demand
+during `installContext` with strict containment and no-symlink traversal checks
+([shared external subdirectories design](2026-12-21-external-workspace-shared-subdirectories.md)).
+The Broker keys its binding on the canonical mount
 root and the Workspace's generation and capability digest. Sessions selecting
 different directories can therefore hold the same Worker. The Worker validates
 the directory on the live mount when installing the Session context. Closing
