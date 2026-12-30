@@ -47,6 +47,8 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsLiveApprovalSelection() { return false; }
 
+    public default boolean supportsCrossWorkspaceDelegation() { return false; }
+
     public default boolean supportsAutoApproval() { return false; }
 
     public default boolean supportsPermissionRules() { return false; }
