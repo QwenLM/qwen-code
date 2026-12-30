@@ -125,6 +125,8 @@ export function ManagedSessionNavigationRow({
       </SessionRow>
     </SessionDetailsTooltip>
   );
+  // `folder` is display text, not a local path: keep read-only PR links on
+  // GitHub instead of routing them through the local console opener.
   return (
     <PrConsoleOpenerContext.Provider value={undefined}>
       {content}
