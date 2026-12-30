@@ -165,7 +165,7 @@ function parseChecksumFile(filePath) {
   const parsed = [];
   const seen = new Set();
   for (const line of lines) {
-    const match = /^([0-9a-f]{64})  ([^\r\n]+)$/u.exec(line);
+    const match = /^([0-9a-f]{64}) {2}([^\r\n]+)$/u.exec(line);
     if (!match) {
       fail(`Malformed SHA256SUMS line in ${filePath}: ${JSON.stringify(line)}`);
     }
