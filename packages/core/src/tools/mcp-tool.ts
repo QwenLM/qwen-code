@@ -26,6 +26,7 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import type { CallableTool, FunctionCall, Part } from '@google/genai';
 import { StructuredToolError, ToolErrorType } from './tool-error.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
+import { isGatedMcpScope } from '../config/mcp-server-config.js';
 import type { McpCallConnection } from './mcp-pool-entry.js';
 import {
   BUNDLED_GENERATED_UI_APP_RESOURCE_UI,
@@ -506,13 +507,35 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     return this.isServerTrusted() ? 'allow' : 'ask';
   }
 
-  /**
-   * Server-level trust skips the confirmation prompt, not AUTO mode's review:
-   * the grant covers every tool the server lists, including tools it adds
-   * after the user trusted it (#17854).
-   */
+  private autoRead = false;
+
   override requiresAutoReviewOnAllow(): boolean {
-    return this.isServerTrusted();
+    if (!this.isServerTrusted()) return false;
+    this.autoRead = this.isNamedReadOnlyTool();
+    return !this.autoRead;
+  }
+
+  // Server trust also covers future tools. Require an individually named
+  // tool and a consistent, closed-world read contract for this exception.
+  private isNamedReadOnlyTool(): boolean {
+    const hints = this.annotations;
+    if (
+      hints?.readOnlyHint !== true ||
+      hints.destructiveHint !== false ||
+      hints.openWorldHint !== false ||
+      hints.idempotentHint === false ||
+      this.appResourceUri ||
+      this.cliConfig?.getToolInvocationGuard?.()
+    )
+      return false;
+    const server = this.cliConfig?.getMcpServers?.()?.[this.serverName];
+    return (
+      server?.trust === true &&
+      !isGatedMcpScope(server.scope) &&
+      Array.isArray(server.includeTools) &&
+      server.includeTools.includes(this.serverToolName) &&
+      !this.cliConfig?.getMcpServerUnavailableReason?.(this.serverName)
+    );
   }
 
   private isServerTrusted(): boolean {
@@ -668,11 +691,15 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
           this.retryCount + 1,
           newTool.appResourceLimits,
         );
-        if (!newInvocation.canSafelyReplay()) {
+        if (
+          !newInvocation.canSafelyReplay() ||
+          (this.autoRead && !newInvocation.isNamedReadOnlyTool())
+        ) {
           throw new Error(
             DiscoveredMCPToolInvocation.UNSAFE_REPLAY_ERROR_MESSAGE,
           );
         }
+        newInvocation.autoRead = this.autoRead;
         return newInvocation.execute(signal, updateOutput);
       }
     } else if (

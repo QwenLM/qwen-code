@@ -5,6 +5,7 @@
  */
 
 import { attachVideoTasks, hasLiveVideoTasks } from './session-video-tasks.js';
+import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import { notificationForModel } from './session-notification-delay.js';
 import {
   type MovedShellMoveState,
@@ -7064,6 +7065,10 @@ export class Session implements SessionContext {
               // interruption branches assign a concrete part list.
               parts = continuationParts!;
             } else if (isSlashInput) {
+              await materializeLazyWorktree(
+                this.config.getWorkingDir(),
+                pendingSend.signal,
+              );
               const outgoingSessionId = this.config.getSessionId();
               // Handle slash command in ACP mode using capability-based filtering
               const slashCommandResult = await handleSlashCommand(
@@ -13444,6 +13449,7 @@ export class Session implements SessionContext {
     ...args: Parameters<Session['runSharedToolBatchUntracked']>
   ): Promise<RunToolResult> {
     try {
+      await materializeLazyWorktree(this.config.getWorkingDir(), args[0]);
       return await this.runSharedToolBatchUntracked(...args);
     } finally {
       if (this.midTurnToolPhaseFor === args[0]) {
@@ -13588,6 +13594,7 @@ export class Session implements SessionContext {
     ...args: Parameters<Session['runToolCallsUntracked']>
   ): Promise<RunToolResult> {
     try {
+      await materializeLazyWorktree(this.config.getWorkingDir(), args[0]);
       return await this.runToolCallsUntracked(...args);
     } finally {
       if (this.midTurnToolPhaseFor === args[0]) {
@@ -18212,6 +18219,16 @@ export class Session implements SessionContext {
             options.onFullTurnModel,
           );
 
+    if (
+      !sshWorkspace &&
+      message.some(
+        (part) =>
+          part.type === 'resource_link' ||
+          (part.type === 'text' && extractAtPathCommands(part.text).length > 0),
+      )
+    ) {
+      await materializeLazyWorktree(this.config.getWorkingDir(), abortSignal);
+    }
     const parts = message.map((part) => {
       const attachmentContext =
         part._meta?.[DAEMON_ATTACHMENT_CONTEXT_META_KEY];

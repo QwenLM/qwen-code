@@ -203,6 +203,15 @@ function renderScheduler({
   );
 }
 
+function openLearningSettings() {
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'Sessions and limits' }));
+  const summary = screen.getByText('Behavior learning', {
+    selector: 'summary',
+  });
+  if (!summary.closest('details')?.open) fireEvent.click(summary);
+}
+
 async function approveCase(client: ReturnType<typeof makeClient>) {
   fireEvent.click(await screen.findByRole('button', { name: /Case 1/ }));
   fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
@@ -277,7 +286,7 @@ describe('InboxScheduler learning-gated preference suggestions', () => {
     expect(client.requestRest).toHaveBeenCalledTimes(1);
     expect(storedEvents()).toEqual([]);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    openLearningSettings();
     const checkbox = screen.getByRole('checkbox', {
       name: 'Enable behavior learning',
     });
@@ -297,7 +306,7 @@ describe('InboxScheduler learning-gated preference suggestions', () => {
     await waitFor(() =>
       expect(client.getInboxAgentStatus).toHaveBeenCalledTimes(3),
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    openLearningSettings();
     expect(
       screen
         .getByRole('checkbox', { name: 'Enable behavior learning' })

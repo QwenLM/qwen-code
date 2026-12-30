@@ -486,7 +486,12 @@ function serializedAgents(agents: AgentTask[]): ServeSessionAgentTaskStatus[] {
   );
 }
 
-describe('buildSessionTasksStatus agent lineage', () => {
+describe('buildSessionTasksStatus agent metadata', () => {
+  it('reports active background agents explicitly', () => {
+    const [task] = serializedAgents([agentTask({ isBackgrounded: true })]);
+    expect(task).toMatchObject({ isBackgrounded: true, isIdle: false });
+  });
+
   it('carries parentAgentId, parentName and depth for a nested agent', () => {
     const [parent, child] = serializedAgents([
       agentTask({ id: 'parent-1', agentId: 'parent-1' }),
@@ -1285,6 +1290,7 @@ describe('buildSessionTasksStatus shell identity', () => {
       expect.objectContaining({
         kind: 'shell',
         id: 'bg_stage20',
+        isBackgrounded: true,
         status: 'failed',
         exitCode: 143,
         signal: 15,
