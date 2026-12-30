@@ -5691,6 +5691,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
+        'tool.skill.invalidQuery': 'Enter a non-empty search term.',
+        'tool.skill.conflict':
+          'Search cannot include a skill name or arguments.',
+        'tool.skill.invalidName': 'Enter a non-empty skill name.',
+        'tool.skill.invalidArgs': 'Skill arguments must be text.',
+        'tool.skill.edit': 'Edit invocation',
+        'tool.skill.manage': 'Manage skills',
         'tool.skill.loaded': 'Loaded',
         'tool.skill.reused': 'Reused',
         'tool.skill.command': 'Delegated to command',

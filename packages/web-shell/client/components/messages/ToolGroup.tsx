@@ -140,6 +140,7 @@ import {
 } from '../../mcpAppHostContext';
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import { ToolFilePreviewButton } from './ToolFilePreviewButton';
+import { SkillFailure } from './SkillFailure';
 import { ManagedToolResultSummary } from '../managed/ManagedToolResultSummary';
 import { ToolDetailsContext } from './tools/ToolDetailsContext';
 import { acpDataResult } from './data-result';
@@ -2185,6 +2186,11 @@ export const ToolLine = memo(function ToolLine({
           )}
         </div>
       )}
+      {import.meta.env.MODE !== 'transcript' &&
+        transcriptRenderMode === 'interactive' &&
+        skill &&
+        tool.status === 'failed' &&
+        !cancelled && <SkillFailure tool={tool} />}
       {mcpApp &&
         (!summaryOnly || expanded) &&
         (import.meta.env.MODE !== 'transcript' && replacedBy ? (

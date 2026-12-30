@@ -231,6 +231,8 @@ export interface DaemonConnectionState {
   loadingTranscript?: boolean;
   /** True while replaying buffered events after a reconnect. */
   catchingUp?: boolean;
+  /** Undefined until this attachment has flushed its replay. */
+  replayCursor?: number;
   /**
    * True when the active session was freshly created by this client
    * (`attached === false`, empty replay snapshot, no active prompt or

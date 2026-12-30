@@ -5571,6 +5571,12 @@ ${v?.facts ?? ''}`,
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
+        'tool.skill.invalidQuery': '検索語を入力してください。',
+        'tool.skill.conflict': '検索時はスキル名や引数を指定できません。',
+        'tool.skill.invalidName': 'スキル名を入力してください。',
+        'tool.skill.invalidArgs': '引数はテキストで指定してください。',
+        'tool.skill.edit': '呼び出しを編集',
+        'tool.skill.manage': 'スキルを管理',
         'tool.skill.loaded': '読み込み済み',
         'tool.skill.reused': '再利用',
         'tool.skill.command': 'コマンドに委任',
