@@ -433,4 +433,137 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
       container.remove();
     }
   });
+
+  it('keeps visible PR order and focus when the first active PR merges', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    type Pr = { number: number; url: string; state: 'open' | 'merged' };
+    const olderOpenPr: Pr = {
+      number: 301,
+      url: 'https://github.com/QwenLM/qwen-code/pull/301',
+      state: 'open',
+    };
+    const newerOpenPr: Pr = {
+      number: 302,
+      url: 'https://github.com/QwenLM/qwen-code/pull/302',
+      state: 'open',
+    };
+    const render = (prs: Pr[]) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 'stable-visible-order',
+                workspaceCwd: '/workspace',
+                prs,
+              }}
+              variant="sidebar"
+              label="Stable order"
+              time=""
+              completedUnread={false}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    const groupNumbers = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-web-shell-session-pr-group]',
+        ),
+      ).map((element) =>
+        element.getAttribute('data-web-shell-session-pr-group'),
+      );
+    try {
+      render([olderOpenPr, newerOpenPr]);
+      expect(groupNumbers()).toEqual(['302', '301']);
+      const link = container.querySelector<HTMLAnchorElement>(
+        '[data-web-shell-session-pr-group="302"] a',
+      )!;
+      act(() => {
+        link.focus();
+      });
+      expect(document.activeElement).toBe(link);
+
+      render([olderOpenPr, { ...newerOpenPr, state: 'merged' }]);
+      expect(groupNumbers()).toEqual(['302', '301']);
+      expect(
+        container.querySelector('[data-web-shell-session-pr-group="302"] a'),
+      ).toBe(link);
+      expect(document.activeElement).toBe(link);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('returns focus to the badge on Escape after a hover-open preview', async () => {
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const pr = {
+      number: 401,
+      url: 'https://github.com/QwenLM/qwen-code/pull/401',
+      state: 'open' as const,
+    };
+    try {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              sidebarRow
+              session={{
+                sessionId: 'hover-escape',
+                workspaceCwd: '/workspace',
+                prs: [pr],
+              }}
+              label="Hover escape"
+              time=""
+              completedUnread={false}
+            >
+              <div>
+                <span data-test-title="">Hover escape</span>
+                <SessionPrBadge sessionId="hover-escape" prs={[pr]} compact />
+              </div>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      const title = container.querySelector('[data-test-title]')!;
+      const badge = container.querySelector<HTMLAnchorElement>(
+        '[data-web-shell-pr-badge]',
+      )!;
+      act(() => {
+        title.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+      });
+      const dialog = document.querySelector('[role="dialog"]');
+      expect(dialog).not.toBeNull();
+      const link = dialog!.querySelector<HTMLAnchorElement>(
+        '[data-web-shell-session-pr-group] a',
+      )!;
+      act(() => {
+        link.focus();
+      });
+      expect(document.activeElement).toBe(link);
+      act(() => {
+        link.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(badge);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      vi.useRealTimers();
+    }
+  });
 });

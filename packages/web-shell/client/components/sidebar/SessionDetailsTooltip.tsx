@@ -787,18 +787,38 @@ export function SessionDetailsContent({
         fallbackTerminalEntries.includes(entry)
       : !activeEntries.length || terminalEntries.length < 2,
   );
+  const visibleEntries = [...activeEntries, ...visibleTerminalEntries];
+  const visibleByUrl = new Map(
+    visibleEntries.map((entry) => [entry.catalogPr.url, entry]),
+  );
+  const retainedVisibleEntries = retainedUrls.flatMap((url) => {
+    const entry = visibleByUrl.get(url);
+    return entry ? [entry] : [];
+  });
+  const newActiveEntries = activeEntries.filter(
+    ({ catalogPr }) => !retainedUrls.includes(catalogPr.url),
+  );
+  const newActiveUrls = new Set(
+    newActiveEntries.map(({ catalogPr }) => catalogPr.url),
+  );
+  const newlyVisibleEntries = visibleEntries.filter(
+    ({ catalogPr }) =>
+      !retainedUrls.includes(catalogPr.url) &&
+      !newActiveUrls.has(catalogPr.url),
+  );
+  const visible = sidebarPreview
+    ? [...newActiveEntries, ...retainedVisibleEntries, ...newlyVisibleEntries]
+    : visibleEntries;
   const nextRetainedUrls = sidebarPreview
-    ? Array.from(
-        new Set([
-          ...retainedUrls,
-          ...activeEntries.map(({ catalogPr }) => catalogPr.url),
-          ...visibleTerminalEntries.map(({ catalogPr }) => catalogPr.url),
-        ]),
-      )
+    ? visible.map(({ catalogPr }) => catalogPr.url)
     : [];
   if (
     previewReset ||
-    (sidebarPreview && nextRetainedUrls.length !== preview.retainedUrls.length)
+    (sidebarPreview &&
+      (nextRetainedUrls.length !== preview.retainedUrls.length ||
+        nextRetainedUrls.some(
+          (url, index) => url !== preview.retainedUrls[index],
+        )))
   ) {
     setPreview({
       sessionId: session.sessionId,
@@ -806,9 +826,9 @@ export function SessionDetailsContent({
       retainedUrls: nextRetainedUrls,
     });
   }
-  const visible = [...activeEntries, ...visibleTerminalEntries];
+  const visibleUrlSet = new Set(visible.map(({ catalogPr }) => catalogPr.url));
   const history = terminalEntries.filter(
-    (entry) => !visibleTerminalEntries.includes(entry),
+    (entry) => !visibleUrlSet.has(entry.catalogPr.url),
   );
   useSyncExternalStore(
     subscribePrAttentionAck,
@@ -1756,9 +1776,11 @@ export function SessionDetailsTooltip({
             !contentRef.current?.contains(event.target as Node)
           )
             return;
+          event.preventDefault();
           anchorRef.current
             ?.querySelector<HTMLElement>('[data-web-shell-pr-badge]')
             ?.focus({ preventScroll: true });
+          dismissForNavigation();
         }}
         onCloseAutoFocus={(event) => {
           if (!restoreFocusRef.current) event.preventDefault();
