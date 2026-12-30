@@ -113,8 +113,9 @@ export async function applyMicrocompactionResult(
       .getChatRecordingService()
       ?.recordMicrocompaction(historyBefore, historyAfter);
   }
-  // setHistory conservatively clears loaded-skill tracking.
-  targetChat.setHistory(historyAfter, targetChat.getCompletedToolCallIds());
+  targetChat.setHistory(historyAfter, targetChat.getCompletedToolCallIds(), {
+    reconcileSkills: true,
+  });
   await disarmFileReadCacheAfterEviction(config, meta, logTag);
   const memoryManager = config.getMemoryManager();
   if (meta.unresolvedEvictedMemoryBodies > 0) {

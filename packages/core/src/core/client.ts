@@ -2642,6 +2642,7 @@ export class LlmClient {
       this.getChat().setHistory(
         [startupContext, ...currentHistory],
         this.getChat().getCompletedToolCallIds(),
+        { reconcileSkills: true },
       );
     }
   }
