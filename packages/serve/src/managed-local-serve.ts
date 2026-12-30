@@ -49,8 +49,10 @@ import {
 } from '@qwen-code/settings/config/managed-env-exclusions.js';
 import {
   buildFrontDoorRunQwenServeOptions,
+  MANAGED_SECURITY_PROFILE_KEY,
   parseManagedLocalApprovalMode,
   resolveManagedLocalFrontDoorToken,
+  resolveManagedLocalSecurityProfile,
   validateManagedLocalFrontDoorConfig,
   type ManagedLocalApprovalMode,
   type ManagedLocalServeOptions,
@@ -558,36 +560,12 @@ export async function runManagedLocalServe(
   const fallbackCwd = process.cwd();
   const validated = validateManagedLocalFrontDoorConfig(options, fallbackCwd);
   const { approvalMode } = validated;
-  const profileKey = 'QWEN_MANAGED_AGENT_SECURITY_PROFILE';
-  const profile = process.env[profileKey];
-  if (
-    Object.keys(process.env).some(
-      (key) =>
-        key !== profileKey &&
-        key.replace(/[._-]/g, '').toUpperCase() ===
-          'QWENMANAGEDAGENTSECURITYPROFILE',
-    )
-  ) {
-    throw new Error(
-      'Use only QWEN_MANAGED_AGENT_SECURITY_PROFILE for Managed startup.',
-    );
-  }
-  if (profile !== undefined) {
-    if (profile === 'enterprise' || profile === 'untrusted-saas') {
-      throw new Error('Shared Managed security profiles are not supported.');
-    }
-    if (profile !== 'trusted-local') {
-      throw new Error('Unknown Managed security profile.');
-    }
-    if (
-      !['127.0.0.1', '::1', '[::1]'].includes(validated.hostname) ||
-      options.channelSelection !== undefined
-    ) {
-      throw new Error(
-        'trusted-local requires a literal loopback front door without Channels.',
-      );
-    }
-  }
+  const profile = resolveManagedLocalSecurityProfile(
+    process.env,
+    validated.hostname,
+    options.team,
+    options.channelSelection !== undefined,
+  );
   const expectedLoopbackAddress =
     profile === undefined
       ? undefined
@@ -654,6 +632,7 @@ export async function runManagedLocalServe(
   // directory.
   const dataDirectoryForPreflight = resolveManagedLocalStateDirectory(
     validated.dataDirectory,
+    options.team,
   );
   const workerGatewayPreflight = resolveManagedLocalWorkerGatewayConfig(
     { dataDirectory: dataDirectoryForPreflight },
@@ -716,6 +695,7 @@ export async function runManagedLocalServe(
     managedLocalDatabaseEnvExclusionSpec(database),
   );
   const local = await openManagedLocalState(validated.dataDirectory, {
+    ...(options.team ? { team: true } : {}),
     serverJarPath: runtime.serverJar,
     ...(channelsRequested ? { requireInternalPort: true } : {}),
     ...(database.engine === 'mysql'
@@ -1275,7 +1255,7 @@ export async function runManagedLocalServe(
       // A mandatory import also refuses cached servers predating admission.
       javaEnv['SPRING_CONFIG_IMPORT'] =
         'classpath:managed-s1-admission.properties';
-      javaEnv[profileKey] = profile;
+      javaEnv[MANAGED_SECURITY_PROFILE_KEY] = profile;
       javaEnv['QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION'] = 'v1';
     }
     const aotEnabled = shouldEnableManagedLocalAot(
@@ -1406,7 +1386,8 @@ export async function runManagedLocalServe(
       }
     }
     const tenantId = resolveManagedLocalTenantId(state);
-    const actorId = 'local-user';
+    const actorId =
+      state.schemaVersion === 2 ? state.team.adminActorId : 'local-user';
     const modelPresets: Array<{
       agentId: string;
       label: string;
@@ -1799,6 +1780,7 @@ export async function runManagedLocalServe(
     frontDoor = options.managedOnly
       ? await startManagedLocalGateway({
           managedOnlyWorkspaces: imports,
+          team: state.schemaVersion === 2,
           port: options.port,
           hostname: validated.hostname,
           token: frontDoorToken,
@@ -1906,9 +1888,18 @@ export async function runManagedLocalServe(
     writeStdoutLine(
       `Managed workspaces: ${path.join(directory, 'workspaces')}`,
     );
-    writeStdoutLine(
-      `WebShell: ${frontDoor.url}/#token=${encodeURIComponent(frontDoorToken)}`,
-    );
+    if (options.team) {
+      writeStdoutLine(
+        'Team preview: single administrator only. Do not share the token.',
+      );
+      writeStdoutLine(
+        `WebShell: ${frontDoor.url} (use --open-with-auth to sign in)`,
+      );
+    } else {
+      writeStdoutLine(
+        `WebShell: ${frontDoor.url}/#token=${encodeURIComponent(frontDoorToken)}`,
+      );
+    }
     return {
       url: frontDoor.url,
       resolvedToken: frontDoorToken,

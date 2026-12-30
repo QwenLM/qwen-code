@@ -259,6 +259,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Start the daemon and Managed Agent with shared WebShell and embedded storage; downloads the server on first use and requires Java 21.',
       })
+      .option('team', {
+        type: 'boolean',
+        description:
+          'Preview: use a separate local team administrator identity (requires --managed, implies --managed-only). Loopback only; the token grants admin access. Do not share it.',
+      })
       .option('managed-only', {
         type: 'boolean',
         default: false,
@@ -945,6 +950,10 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           '"idle" (replenish only when no bound child is live), "always", or "never".',
       }) as unknown as Argv<ServeArgs>,
   handler: async (argv) => {
+    if (argv.team && !argv.managed) {
+      writeStderrLine('qwen serve: --team requires --managed.');
+      process.exit(1);
+    }
     const backupConfigFile = argv['backup-config'];
     const launchDeps = {
       updateRestartArgv: stripBackupConfigArgs(process.argv.slice(2)),

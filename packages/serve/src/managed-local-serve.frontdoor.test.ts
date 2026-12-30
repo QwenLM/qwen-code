@@ -572,10 +572,16 @@ describe('runManagedLocalServe front-door parity', () => {
     },
   );
 
-  it.each(['127.0.0.1', '::1', '[::1]'])(
+  it.each(['127.0.0.1', '::1', '[::1]', 'team'])(
     'accepts trusted-local literal loopback host %s',
-    async (hostname) => {
-      vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', 'trusted-local');
+    async (scenario) => {
+      const team = scenario === 'team';
+      const hostname = team ? '127.0.0.1' : scenario;
+      const actorId = '57d801aa-007f-45ad-bfbf-5d8131d417da';
+      vi.stubEnv(
+        'QWEN_MANAGED_AGENT_SECURITY_PROFILE',
+        team ? undefined : 'trusted-local',
+      );
       const directory = await realpath(
         await mkdtemp(path.join(os.tmpdir(), 'managed-admission-address-')),
       );
@@ -588,7 +594,23 @@ describe('runManagedLocalServe front-door parity', () => {
         });
         mocks.loadModels.mockReturnValue({ models: [] });
         mocks.openState.mockResolvedValue({
-          state: sampleState(),
+          state: team
+            ? {
+                ...sampleState(),
+                schemaVersion: 2,
+                team: {
+                  adminActorId: actorId,
+                  users: [
+                    {
+                      actorId,
+                      username: 'admin',
+                      role: 'ADMIN',
+                      enabled: true,
+                    },
+                  ],
+                },
+              }
+            : sampleState(),
           directory,
           release: vi.fn(),
         });
@@ -606,10 +628,24 @@ describe('runManagedLocalServe front-door parity', () => {
         const handle = await runManagedLocalServe({
           port: 0,
           hostname,
+          team,
           managedOnly: true,
           dataDirectory: directory,
         });
+        if (team) {
+          expect(mocks.openState.mock.calls[0]?.[1]).toMatchObject({
+            team: true,
+          });
+          expect(mocks.stdout).toHaveBeenCalledWith(
+            expect.stringContaining('Team preview'),
+          );
+          expect(mocks.stdout).not.toHaveBeenCalledWith(
+            expect.stringContaining('#token='),
+          );
+        }
         expect(mocks.startWeb.mock.calls[0]?.[0]).toMatchObject({
+          team,
+          managedLocalWeb: { actorId: team ? actorId : 'local-user' },
           expectedBoundAddress: boundAddress,
         });
         await handle.close();
