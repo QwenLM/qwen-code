@@ -1065,12 +1065,23 @@ function sanitizeBaseUrl(raw: string | undefined): string | undefined {
     parsed.search = '';
     parsed.hash = '';
     const pathname = parsed.pathname.replace(/\/+$/, '');
-    return `${parsed.origin}${pathname}`;
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return `${parsed.origin}${pathname}`;
+    }
+    if (parsed.host) {
+      return `${parsed.protocol}//${parsed.host}${pathname}`;
+    }
+    // Opaque schemes (e.g. "user:secret@host") put credential-shaped text in
+    // pathname with origin "null"; expose only the scheme, never the path.
+    return parsed.protocol;
   } catch {
-    return trimmed
-      .replace(/[?#].*$/, '')
-      .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@]+@/i, '$1')
-      .replace(/\/+$/, '');
+    return (
+      trimmed
+        .replace(/[?#].*$/, '')
+        .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@]+@/i, '$1')
+        .replace(/^[^/?#]*@/, '')
+        .replace(/\/+$/, '') || undefined
+    );
   }
 }
 

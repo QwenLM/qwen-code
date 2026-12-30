@@ -245,6 +245,18 @@ describe('diagnoseAutoModeConfig', () => {
     expect(JSON.stringify(report)).not.toContain('leak');
   });
 
+  it('does not leak credential-shaped opaque schemes in baseUrl diagnostics', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        baseUrl: 'user:sekret@api.example.com/v1',
+        fastModel: 'qwen-turbo',
+      }),
+    );
+
+    expect(report.stages.stage1.baseUrl).toBe('user:');
+    expect(JSON.stringify(report)).not.toContain('sekret');
+  });
+
   it('warns when stage 1 resolves to the main model so timeout fallback is disabled', () => {
     const config = makeMockConfig({
       model: 'qwen-max',
