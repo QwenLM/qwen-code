@@ -12,6 +12,7 @@ import { enforceFunctionResponseBudget } from '../tools/tool-response-finalizer.
 import { buildTranscriptMarker } from '../tools/agent/transcript-marker.js';
 import * as outputTruncation from '../tools/truncation.js';
 import * as sizeLoggers from '../telemetry/loggers.js';
+import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import {
   PROMPT_HOOK_ID,
   recordPromptHookTiming,
@@ -10092,6 +10093,7 @@ describe('CoreToolScheduler request queueing', () => {
       disableHooks?: boolean;
       failPermissionDeniedHook?: boolean;
       retryPermissionDenied?: boolean;
+      getSessionId?: () => string;
     },
     signal = new AbortController().signal,
   ) {
@@ -10125,7 +10127,7 @@ describe('CoreToolScheduler request queueing', () => {
       getTool: vi.fn().mockReturnValue(undefined),
     } as unknown as ToolRegistry;
     const mockConfig = {
-      getSessionId: () => 'test-session-id',
+      getSessionId: options?.getSessionId ?? (() => 'test-session-id'),
       getUsageStatisticsEnabled: () => true,
       getDebugMode: () => false,
       getApprovalMode: () => ApprovalMode.AUTO,
@@ -10213,6 +10215,34 @@ describe('CoreToolScheduler request queueing', () => {
     });
     expect(lastBatch(onToolCallsUpdate)[0]?.status).toBe('scheduled');
   });
+
+  it.each(['approved', 'cancelled'])(
+    'keeps pending AUTO stats in the original session after /clear (%s)',
+    async (result) => {
+      const controller = new AbortController();
+      const original = `original-${result}`;
+      let sessionId = original;
+      runSideQueryMock.mockImplementationOnce(async () => {
+        sessionId = `new-${result}`;
+        if (result === 'cancelled') controller.abort();
+        return { shouldBlock: false };
+      });
+      await autoApprovePendingProtectedWrite(
+        { getSessionId: () => sessionId },
+        controller.signal,
+      );
+      const stats = uiTelemetryService.getAutoApprovalStatsForSession(original);
+      expect(stats).toMatchObject({
+        reviewCount: 1,
+        reviewingCount: 0,
+        [`${result}Count`]: 1,
+      });
+      expect(
+        uiTelemetryService.getAutoApprovalStatsForSession(sessionId)
+          .reviewCount,
+      ).toBe(0);
+    },
+  );
 
   it('fires PermissionDenied hooks for pending AUTO classifier blocks', async () => {
     queueProtectedWriteBlock();
