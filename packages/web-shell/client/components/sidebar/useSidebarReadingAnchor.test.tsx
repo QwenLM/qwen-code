@@ -9,6 +9,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useSidebarReadingAnchor } from './useSidebarReadingAnchor';
+import workspaceStyles from './WorkspaceSection.module.css';
 import styles from './WebShellSidebar.module.css';
 
 function Sidebar({ scope }: { scope: string | null }) {
@@ -20,6 +21,17 @@ function Sidebar({ scope }: { scope: string | null }) {
       </div>
       <div className={styles.sessionRow}>
         <button>Other</button>
+      </div>
+    </div>
+  );
+}
+
+function ReadOnlySidebar({ scope }: { scope: string | null }) {
+  const ref = useSidebarReadingAnchor(scope);
+  return (
+    <div ref={ref}>
+      <div className={workspaceStyles.sessionItemReadOnly}>
+        <button>Read-only</button>
       </div>
     </div>
   );
@@ -143,6 +155,39 @@ describe('useSidebarReadingAnchor', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('anchors read-only workspace rows as well', async () => {
+    const view = render(<ReadOnlySidebar scope="recent" />);
+    const body = view.container.firstElementChild as HTMLElement;
+    const button = view.getByText('Read-only');
+    const row = button.parentElement!;
+    let position = 48;
+    body.getBoundingClientRect = () => new DOMRect(0, 20, 240, 300);
+    row.getBoundingClientRect = () =>
+      new DOMRect(0, 20 + position - body.scrollTop, 240, 36);
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: vi.fn(() => row),
+    });
+    position += 100;
+    body.scrollTop = 100;
+    fireEvent.scroll(body);
+    position += 37;
+    body.prepend(document.createElement('div'));
+    await Promise.resolve();
+    expect(body.scrollTop).toBe(137);
+  });
+
+  it('clears a drag when its source is removed before dragend', async () => {
+    const { button, row, body, move } = setup();
+    const handle = document.createElement('span');
+    row.appendChild(handle);
+    fireEvent.dragStart(handle);
+    handle.remove();
+    fireEvent.pointerOver(button);
+    await move(20);
+    expect(body.scrollTop).toBe(20);
   });
 
   it('tracks rows through the shadow root that owns the sidebar', async () => {

@@ -137,6 +137,7 @@ export function WorkingSessionsFold({
         <button
           type="button"
           className={`${styles.sessionGroupHeader} ${styles.workingFoldHeader}`}
+          data-focus-key="working-fold"
           aria-expanded={effectiveExpanded}
           disabled={forceExpanded}
           onClick={handleToggle}
@@ -167,6 +168,7 @@ export function WorkingSessionsFold({
             <button
               type="button"
               className={styles.showAllSessions}
+              data-focus-key="working-show-more"
               onClick={handleShowMore}
             >
               {t('sidebar.showMoreSessions', {

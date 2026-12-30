@@ -5838,8 +5838,7 @@ export function WebShellSidebar({
               succeeded = true;
             }
           } else if (scope.kind === 'primary') {
-            await unarchiveSession(sessionId);
-            succeeded = true;
+            succeeded = await unarchiveSession(sessionId);
           } else {
             return;
           }

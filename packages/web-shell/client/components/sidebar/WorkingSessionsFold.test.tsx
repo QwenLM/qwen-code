@@ -184,10 +184,12 @@ describe('WorkingSessionsFold', () => {
       count: total,
       children: rows,
     });
+    const header = container.querySelector(
+      '[data-web-shell-working-fold] button',
+    );
+    expect(header?.getAttribute('data-focus-key')).toBe('working-fold');
     act(() => {
-      container
-        .querySelector('[data-web-shell-working-fold] button')
-        ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      header?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(
       container.querySelectorAll('[data-testid="working-row"]'),
@@ -195,7 +197,7 @@ describe('WorkingSessionsFold', () => {
 
     const buttons = Array.from(container.querySelectorAll('button'));
     const showMore = buttons.find((b) => b.textContent?.includes('4'));
-    expect(showMore).toBeDefined();
+    expect(showMore?.getAttribute('data-focus-key')).toBe('working-show-more');
     act(() => {
       showMore?.click();
     });

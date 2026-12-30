@@ -10,6 +10,7 @@ import {
   type DaemonStandaloneSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { createSidebarMocks } from '../../test/sidebarHarness';
+import { markSessionCatalogArchived } from '../../session-catalog/session-catalog-store';
 
 const mocks = createSidebarMocks({
   workspaceCapabilities: {
@@ -1620,5 +1621,25 @@ describe('StandaloneRecents', () => {
     expect(
       container.querySelectorAll('[data-testid="standalone-row"]'),
     ).toHaveLength(1);
+  });
+
+  it('reconciles stale archive marks on pages appended by loadMore', async () => {
+    markSessionCatalogArchived(workspace.client, ['page2']);
+    list
+      .mockResolvedValueOnce({
+        sessions: [summary('active', 'Active chat')],
+        nextCursor: 'next',
+      })
+      .mockResolvedValueOnce({
+        sessions: [summary('page2', 'Page two chat')],
+      });
+    await render();
+    expect(container.textContent).not.toContain('Page two chat');
+    const loadMore = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'sidebar.showAllSessions',
+    );
+    expect(loadMore).toBeDefined();
+    await act(async () => loadMore!.click());
+    expect(container.textContent).toContain('Page two chat');
   });
 });

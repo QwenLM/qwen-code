@@ -444,6 +444,8 @@ export function StandaloneRecents({
   const loadMore = useCallback(async () => {
     if (!cursor || loadingMore || loading) return;
     const generation = loadGenerationRef.current;
+    const catalogStore = getSessionCatalogStore(workspace.client);
+    const archiveRevisionAtStart = catalogStore.getArchiveMarkRevision();
     setLoadingMore(true);
     try {
       const page = await workspace.client.listStandaloneSessionsPage({
@@ -453,6 +455,16 @@ export function StandaloneRecents({
         pageSize: PAGE_SIZE,
       });
       if (loadGenerationRef.current !== generation) return;
+      if (archiveState === 'active') {
+        for (const session of page.sessions) {
+          if (
+            catalogStore.getSessionArchivedRevision(session.sessionId) <=
+            archiveRevisionAtStart
+          ) {
+            catalogStore.unmarkSessionsArchived([session.sessionId]);
+          }
+        }
+      }
       const appended = withoutChildren(page.sessions);
       rememberSessionDisplayNames(workspace.client, appended);
       rawSessionsRef.current = appendUnique(

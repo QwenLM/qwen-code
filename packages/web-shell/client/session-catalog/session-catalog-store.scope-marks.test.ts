@@ -4,9 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
-import { SessionCatalogStore } from './session-catalog-store';
+import {
+  SessionCatalogStore,
+  type SessionCatalogQuery,
+} from './session-catalog-store';
 
 it('isolates standalone deletion marks from workspace session ids', () => {
   const store = new SessionCatalogStore({} as DaemonClient);
@@ -31,4 +34,39 @@ it('scopes archived marks by workspace and standalone and clears them explicitly
   store.unmarkSessionsArchived(['standalone']);
   expect(store.isSessionArchived('chat', '/ws-a')).toBe(false);
   expect(store.isSessionArchived('standalone')).toBe(false);
+});
+
+it('clears cached page archive state when an archive mark is removed', async () => {
+  const list = vi.fn().mockResolvedValue({
+    sessions: [
+      {
+        sessionId: 'chat',
+        workspaceCwd: '/ws-a',
+        displayName: 'Chat',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+        clientCount: 0,
+        hasActivePrompt: false,
+        isArchived: false,
+        isPinned: false,
+      },
+    ],
+  });
+  const store = new SessionCatalogStore({
+    listWorkspaceSessionsPage: list,
+  } as unknown as DaemonClient);
+  const query: SessionCatalogQuery = {
+    routeKind: 'legacy',
+    workspaceCwd: '/ws-a',
+    options: { pageSize: 1000, archiveState: 'active' },
+  };
+  const unsubscribe = store.subscribe(query, vi.fn(), { autoLoad: true });
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+  expect(store.peekSessionSummary('chat', '/ws-a')?.isArchived).toBe(false);
+  store.markSessionsArchived(['chat'], '/ws-a');
+  expect(store.peekSessionSummary('chat', '/ws-a')?.isArchived).toBe(true);
+  store.unmarkSessionsArchived(['chat'], '/ws-a');
+  expect(store.peekSessionSummary('chat', '/ws-a')?.isArchived).toBe(false);
+  unsubscribe();
+  store.dispose();
 });

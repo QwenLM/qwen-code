@@ -752,6 +752,9 @@ export class SessionCatalogStore {
             `${workspaceCwd}\0${sessionId}`,
           )
         : this.archivedSessionIds.delete(sessionId);
+      if (workspaceCwd) {
+        this.patchSession(workspaceCwd, sessionId, { isArchived: false });
+      }
       changed = removed || changed;
     }
     if (changed) this.notifySessionVisibilityChanged(workspaceCwd);

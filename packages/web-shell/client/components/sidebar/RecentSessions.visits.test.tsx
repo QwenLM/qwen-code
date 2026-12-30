@@ -36,6 +36,7 @@ let refreshKey: number;
 interface SidebarOptions {
   sortBy?: SessionSort;
   groupByParent?: boolean;
+  editingRecent?: boolean;
   includeStandalone?: boolean;
   liveStateEnabled?: boolean;
   liveStateChangeToken?: number;
@@ -50,6 +51,7 @@ function Sidebar({
   trusted = true,
   sortBy,
   groupByParent,
+  editingRecent,
   includeStandalone = true,
   liveStateEnabled,
   liveStateChangeToken,
@@ -91,6 +93,7 @@ function Sidebar({
         visitSlot={withVisitSlot ? visitSlot : undefined}
         sortBy={sortBy}
         groupByParent={groupByParent}
+        editingRecent={editingRecent}
         selectionMode={selection}
         workspaces={workspaces}
         includeStandalone={includeStandalone}
@@ -238,6 +241,34 @@ it('restores focus when a newly renderable visit relocates the section', async (
   );
 });
 
+it('restores focus after relocation inside a ShadowRoot', async () => {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const shadow = host.attachShadow({ mode: 'open' });
+  const mount = document.createElement('div');
+  shadow.appendChild(mount);
+  const shadowRoot = createRoot(mount);
+  await act(async () =>
+    shadowRoot.render(<Sidebar visit={undefined} withVisitSlot />),
+  );
+  const toggle = shadow.querySelector<HTMLButtonElement>(
+    '[data-focus-key="toggle"]',
+  )!;
+  toggle.focus();
+  expect(shadow.activeElement).toBe(toggle);
+  await act(async () =>
+    shadowRoot.render(<Sidebar visit={one} withVisitSlot />),
+  );
+  expect(shadow.querySelector('[data-visit-slot]')?.textContent).toContain(
+    '/one:0',
+  );
+  expect((shadow.activeElement as HTMLElement | null)?.dataset.focusKey).toBe(
+    'toggle',
+  );
+  await act(async () => shadowRoot.unmount());
+  host.remove();
+});
+
 it('falls back to the header toggle when a focused switch disappears', async () => {
   document.body.appendChild(container);
   await render(one);
@@ -263,9 +294,17 @@ it('does not steal focus that moved outside the section during relocation', asyn
   const outside = document.createElement('button');
   document.body.appendChild(outside);
   await render(undefined, false, true, { withVisitSlot: true });
+  const toggle = container.querySelector<HTMLButtonElement>(
+    '[data-focus-key="toggle"]',
+  )!;
+  toggle.focus();
+  expect(document.activeElement).toBe(toggle);
   outside.focus();
   expect(document.activeElement).toBe(outside);
   await render(one);
+  expect(container.querySelector('[data-visit-slot]')?.textContent).toContain(
+    '/one:0',
+  );
   expect(document.activeElement).toBe(outside);
   outside.remove();
 });
@@ -325,6 +364,18 @@ it('keeps the section name and view switch state synchronized with the rendered 
   const next = findSwitcher();
   expect(next.hasAttribute('aria-pressed')).toBe(false);
   expect(next.textContent?.trim()).toBe('sidebar.continueWork');
+});
+
+it('styles the view switch as disabled while a Recent row is being edited', async () => {
+  await render(one, false, true, { editingRecent: true });
+  const switcher = container.querySelector<HTMLButtonElement>(
+    'button[aria-controls]',
+  )!;
+  expect(switcher.disabled).toBe(true);
+  expect(switcher.className).toContain('disabled:cursor-default');
+  expect(switcher.className).toContain('disabled:opacity-50');
+  expect(switcher.className).toContain('disabled:hover:bg-transparent');
+  expect(switcher.className).toContain('disabled:hover:text-muted-foreground');
 });
 
 it('keeps last-known rows and visits when a targeted reload fails', async () => {

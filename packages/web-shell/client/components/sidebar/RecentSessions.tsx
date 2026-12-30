@@ -1223,7 +1223,6 @@ export function RecentSessions({
   const inScope = ({ workspaceCwd, session, stale }: RecentSessionEntry) => {
     if (
       catalog.client !== client ||
-      !daemonAvailable ||
       (workspaceCwd === undefined
         ? !includeStandalone
         : !workspaceCwds.has(workspaceCwd))
@@ -1370,7 +1369,8 @@ export function RecentSessions({
     const focusOutside =
       root instanceof ShadowRoot
         ? active === null
-          ? document.activeElement !== root.host
+          ? document.activeElement !== root.host &&
+            document.activeElement !== document.body
           : active !== root.host
         : Boolean(active && active !== document.body);
     if (focused.element.isConnected || focusOutside) {
@@ -1455,7 +1455,7 @@ export function RecentSessions({
         {hasRenderableVisits && (
           <button
             type="button"
-            className="min-h-8 max-w-[45%] shrink-0 cursor-pointer rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-10"
+            className="min-h-8 max-w-[45%] shrink-0 cursor-pointer rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-10 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
             data-focus-key="switch"
             aria-controls={expanded && !selectionMode ? listId : undefined}
             disabled={editingRecent}

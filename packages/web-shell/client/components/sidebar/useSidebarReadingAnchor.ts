@@ -5,15 +5,24 @@
  */
 import { useCallback, useRef } from 'react';
 import { getShadowAwareActiveElement } from '../../utils/dom';
+import workspaceStyles from './WorkspaceSection.module.css';
 import styles from './WebShellSidebar.module.css';
 
 function watchReadingPosition(body: HTMLDivElement) {
   const doc = body.ownerDocument;
   let anchor: { row: HTMLElement; top: number; scroll: number } | undefined;
   let dragging = false;
+  let dragSource: Element | null = null;
   const activeElement = () => getShadowAwareActiveElement(body);
+  const clearStaleDrag = () => {
+    if (dragging && dragSource && !dragSource.isConnected) {
+      dragging = false;
+      dragSource = null;
+    }
+  };
 
   function capture(target?: EventTarget | null) {
+    clearStaleDrag();
     anchor = undefined;
     if (dragging) return;
     const bounds = body.getBoundingClientRect();
@@ -24,7 +33,9 @@ function watchReadingPosition(body: HTMLDivElement) {
         : doc.elementFromPoint?.(x, y);
     function remember(element: EventTarget | null) {
       if (!(element instanceof Element)) return false;
-      const row = element.closest<HTMLElement>(`.${styles.sessionRow}`);
+      const row = element.closest<HTMLElement>(
+        `.${styles.sessionRow}, .${workspaceStyles.sessionItemReadOnly}`,
+      );
       if (!row || !body.contains(row)) return false;
       const rect = row.getBoundingClientRect();
       if (
@@ -50,6 +61,7 @@ function watchReadingPosition(body: HTMLDivElement) {
 
   // Secondary workspace lists can commit independently of WebShellSidebar.
   const observer = new MutationObserver(() => {
+    clearStaleDrag();
     if (!anchor) return;
     const { row, top, scroll } = anchor;
     if (body.scrollTop !== scroll || !body.contains(row)) {
@@ -124,7 +136,8 @@ function watchReadingPosition(body: HTMLDivElement) {
   body.addEventListener('focusout', () => capture(), options);
   body.addEventListener(
     'dragstart',
-    () => {
+    (event) => {
+      dragSource = event.target instanceof Element ? event.target : null;
       dragging = true;
       anchor = undefined;
     },
@@ -134,6 +147,7 @@ function watchReadingPosition(body: HTMLDivElement) {
     'dragend',
     () => {
       dragging = false;
+      dragSource = null;
       capture();
     },
     options,

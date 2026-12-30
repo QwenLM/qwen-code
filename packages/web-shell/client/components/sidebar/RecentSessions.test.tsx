@@ -2403,11 +2403,13 @@ describe('recent sessions', () => {
       ),
     );
     expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+    expect(buttons().map((button) => button.title)).toEqual(['p1 · project']);
 
-    // Outage pauses polling even past the 60s cadence.
+    // Outage pauses polling even past the 60s cadence and keeps last-known rows.
     await setAvailability('unavailable');
     await act(async () => vi.advanceTimersByTimeAsync(120_000));
     expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+    expect(buttons().map((button) => button.title)).toEqual(['p1 · project']);
 
     // Recovery refreshes immediately without waiting 60s.
     await setAvailability('available');

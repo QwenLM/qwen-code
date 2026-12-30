@@ -76,11 +76,10 @@ it('keeps equal ids in different workspaces and navigates only to the chosen ses
   expect(onOpen.mock.calls).toEqual([[b]]);
 });
 
-it('hides inactive, ambiguous, retrying and inaccessible rows', () => {
+it('hides inactive, retrying and inaccessible rows', () => {
   const wait = { isWaitingForPermission: true };
   mount([
     makeSidebarSession('ordinary'),
-    makeSidebarSession('ambiguous', { hasTurnError: true }),
     makeSidebarSession('busy', {
       needsContinuation: true,
       hasActivePrompt: true,
@@ -112,6 +111,64 @@ it('keeps persisted continuation rows while live-state errors clear only volatil
   act(() => store.clearLiveStateError(cwd));
   expect(host.textContent).toContain('Continue');
   act(() => release());
+});
+
+it('uses live updatedAt to decide whether a healthy snapshot supersedes continuation', () => {
+  const cwd = '/tmp/project';
+  const { store } = mount([
+    makeSidebarSession('cont', { needsContinuation: true }),
+  ]);
+  expect(host.textContent).toContain('Continue');
+  let release: () => void;
+  act(() => {
+    release = store.retainWorkspaceLiveState(cwd);
+  });
+  act(() =>
+    store.applyLiveState(cwd, [
+      {
+        sessionId: 'cont',
+        clientCount: 1,
+        hasActivePrompt: false,
+        isWaitingForPermission: false,
+        isWaitingForUserQuestion: false,
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      },
+    ]),
+  );
+  expect(host.childElementCount).toBe(0);
+  act(() =>
+    store.applyLiveState(cwd, [
+      {
+        sessionId: 'cont',
+        clientCount: 1,
+        hasActivePrompt: false,
+        isWaitingForPermission: false,
+        isWaitingForUserQuestion: false,
+        updatedAt: '2025-12-31T00:00:00.000Z',
+      },
+    ]),
+  );
+  expect(host.textContent).toContain('Continue');
+  act(() => release());
+});
+
+it('drops non-web-shell sources and store-archived cached rows', () => {
+  const cached = makeSidebarSession('cached-archived', {
+    needsContinuation: true,
+  });
+  const { store } = mount(
+    [
+      makeSidebarSession('channel', {
+        sourceType: 'channel',
+        isWaitingForPermission: true,
+      }),
+    ],
+    [cached],
+  );
+  expect(host.textContent).toContain('Continue');
+  expect(host.textContent).not.toContain('Approval');
+  act(() => store.markSessionsArchived(['cached-archived'], '/tmp/project'));
+  expect(host.childElementCount).toBe(0);
 });
 
 it('keeps persisted continuation when the live snapshot is missing or stale after an error', () => {
