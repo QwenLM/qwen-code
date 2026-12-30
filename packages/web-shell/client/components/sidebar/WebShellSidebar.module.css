@@ -1822,6 +1822,18 @@ button.livePendingSession:hover {
   line-height: 1.66667;
 }
 
+/* When the trigger overhangs the row edge, keep the details card clear of
+   it: clamp width without a layout transition and skip lateral entry slide
+   so the arrow does not cross the trigger hit area while it animates in. */
+.sessionDetailsTooltip[data-trigger-overhang] {
+  transition-property: none;
+}
+
+.sessionDetailsTooltip[data-trigger-overhang][data-side='left'],
+.sessionDetailsTooltip[data-trigger-overhang][data-side='right'] {
+  --tw-enter-translate-x: 0px;
+}
+
 .sessionDetailsHeader,
 .sessionDetailsRow {
   min-width: 0;
@@ -2642,21 +2654,42 @@ button.livePendingSession:hover {
     min-width: var(--session-actions-width, 78px);
   }
 
-  /* A lone trigger fits the 6px title gap, 10px slot and 8px of the
-     scrollport gutter, leaving 4px clear of the resize handle. */
-  .sessionRow:has([data-desktop-title])
+  /* A lone trigger fits the 6px title gap, 10px slot and an 8px trailing
+     gutter. Managed's navigation scrollport has no gutter, so its row
+     reserves the 8px itself. Containers without a gutter keep the old
+     expansion instead of clipping the trigger. */
+  .sessionRow[data-managed-session-id]:has([data-desktop-title]):has(
+      > .sessionMetaSlot:not(.sessionMetaSlotReserved)
+        > .sessionActions:only-child
+        > button:only-child
+    ) {
+    padding-inline-end: 8px;
+  }
+
+  :is(.sidebar, .collapsedSessionPopover)
+    .sessionRow:has([data-desktop-title])
+    .sessionMetaSlot:not(.sessionMetaSlotReserved):has(
+      > .sessionActions:only-child > button:only-child
+    ),
+  .sessionRow[data-managed-session-id]:has([data-desktop-title])
     .sessionMetaSlot:not(.sessionMetaSlotReserved):has(
       > .sessionActions:only-child > button:only-child
     ) {
     min-width: 0;
   }
 
-  .sessionRow:has([data-desktop-title])
+  :is(.sidebar, .collapsedSessionPopover)
+    .sessionRow:has([data-desktop-title])
     .sessionMetaSlot:not(.sessionMetaSlotReserved)
     > .sessionActions:only-child
     > button:only-child,
-  .compactTreeRow
+  :is(.sidebar, .collapsedSessionPopover)
+    .compactTreeRow
     .sessionMetaSlotReserved
+    > .sessionActions:only-child
+    > button:only-child,
+  .sessionRow[data-managed-session-id]:has([data-desktop-title])
+    .sessionMetaSlot:not(.sessionMetaSlotReserved)
     > .sessionActions:only-child
     > button:only-child {
     flex-basis: 24px;

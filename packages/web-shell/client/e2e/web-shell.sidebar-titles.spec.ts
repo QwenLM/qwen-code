@@ -58,10 +58,31 @@ test('desktop session menu leaves the title and suffix in place @smoke', async (
   };
   await checkLayout();
   await title.hover();
-  await checkLayout();
-  await page.mouse.move(0, 0);
   const details = page.getByRole('dialog', { name: displayName });
+  await expect(details).toBeVisible();
+  const actionBox = (await button.boundingBox())!;
+  const clickPoint: [number, number] = [
+    actionBox.x + actionBox.width - 4,
+    actionBox.y + actionBox.height / 2,
+  ];
+  expect(
+    await page.evaluate(([x, y]) => {
+      const el = document.elementFromPoint(x, y);
+      return el?.closest('button[aria-haspopup="menu"]') !== null;
+    }, clickPoint),
+  ).toBe(true);
+  await page.mouse.click(...clickPoint);
+  await expect(page.getByRole('menu')).toBeVisible();
+  await checkLayout();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toBeHidden();
+  await page.mouse.move(0, 0);
   await expect(details).toBeHidden();
+  expect(
+    await page
+      .locator('aside [data-web-shell-sidebar-body]')
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
   await button.focus();
   await page.keyboard.press('Shift+Tab');
   await expect(row).toBeFocused();
@@ -96,4 +117,50 @@ test('desktop session menu leaves the title and suffix in place @smoke', async (
     .locator('button[aria-haspopup="menu"]')
     .boundingBox())!;
   expect(status.x + status.width).toBeLessThanOrEqual(menu.x);
+});
+
+test('flipped RTL details card clears the overhanging trigger @smoke', async ({
+  page,
+}, testInfo) => {
+  const prefix = '修复工作区切换后会话列表丢失的问题并核对所有项目的历史会话';
+  const displayName = `${prefix} · 桌面端`;
+  const scenario = createWebShellDaemonScenario({ displayName });
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'light');
+  await page.evaluate(() => {
+    document.querySelector('[data-web-shell-root]')?.setAttribute('dir', 'rtl');
+    document.documentElement.dir = 'rtl';
+  });
+  const root = page.locator('[data-web-shell-root]').first();
+  await expect(root).toHaveAttribute('dir', 'rtl');
+  const title = page
+    .locator('aside [data-web-shell-session-title]')
+    .filter({ hasText: displayName })
+    .first();
+  const row = title.locator('..');
+  const button = row.locator('button[aria-haspopup="menu"]');
+  await expect(title).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  const sidebar = (await page.locator('aside').first().boundingBox())!;
+  expect(sidebar.x).toBeGreaterThan(page.viewportSize()!.width / 2);
+  await title.hover();
+  const details = page.getByRole('dialog', { name: displayName });
+  await expect(details).toBeVisible();
+  expect(await details.getAttribute('data-side')).toBe('left');
+  const box = (await button.boundingBox())!;
+  const rowBox = (await row.boundingBox())!;
+  expect(box.x).toBeLessThan(rowBox.x);
+  const clickPoint: [number, number] = [box.x + 4, box.y + box.height / 2];
+  expect(
+    await page.evaluate(([x, y]) => {
+      const el = document.elementFromPoint(x, y);
+      return el?.closest('button[aria-haspopup="menu"]') !== null;
+    }, clickPoint),
+  ).toBe(true);
+  await page.mouse.click(...clickPoint);
+  await expect(page.getByRole('menu')).toBeVisible();
 });

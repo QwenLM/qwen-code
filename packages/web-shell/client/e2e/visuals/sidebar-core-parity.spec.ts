@@ -513,12 +513,55 @@ for (const theme of THEMES) {
           '[data-web-shell-session-title]',
         );
         if (!mobile) {
+          const scrollport = nav.locator('nav');
+          const runningMenu = runningRow.locator(
+            'button[aria-haspopup="menu"]',
+          );
+          const restingTitleWidth = await runningTitle.evaluate(
+            (el) => el.clientWidth,
+          );
+          const expectTriggerInBounds = async () => {
+            expect(await runningTitle.evaluate((el) => el.clientWidth)).toBe(
+              restingTitleWidth,
+            );
+            const bounds = await scrollport.evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              return {
+                clientWidth: el.clientWidth,
+                scrollWidth: el.scrollWidth,
+                left: rect.left,
+                right: rect.right,
+              };
+            });
+            expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.clientWidth);
+            const box = (await runningMenu.boundingBox())!;
+            expect(box.x).toBeGreaterThanOrEqual(bounds.left);
+            expect(box.x + box.width).toBeLessThanOrEqual(bounds.right + 0.01);
+            expect(
+              await page.evaluate(
+                ([x, y]) => {
+                  const el = document.elementFromPoint(x, y);
+                  return el?.closest('button[aria-haspopup="menu"]') !== null;
+                },
+                [box.x + box.width - 2, box.y + box.height / 2] as [
+                  number,
+                  number,
+                ],
+              ),
+            ).toBe(true);
+          };
           await runningRow.hover();
           await expectStaticDesktopTitle(runningTitle);
           const tooltip = page
             .getByRole('dialog')
             .filter({ hasText: PARITY_TITLE });
           await expect(tooltip.first()).toBeVisible();
+          await runningRow.locator('[class*="sessionMetaSlot"]').hover();
+          await expectTriggerInBounds();
+          await page.mouse.move(0, 0);
+          await runningMenu.focus();
+          await expect(runningMenu).toBeFocused();
+          await expectTriggerInBounds();
         } else {
           // The inline Managed mobile row measures on focus (D3 counterpart).
           await runningRow.focus();

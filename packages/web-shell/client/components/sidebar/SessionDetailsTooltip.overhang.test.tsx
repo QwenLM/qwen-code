@@ -1,0 +1,109 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// @vitest-environment jsdom
+
+import { act, forwardRef, type ComponentProps } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { SessionDetailsTooltip } from './SessionDetailsTooltip';
+
+const popoverContentProps = vi.hoisted(() => vi.fn());
+vi.mock('../ui/popover', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../ui/popover')>();
+  return {
+    ...actual,
+    PopoverContent: forwardRef<
+      HTMLDivElement,
+      ComponentProps<typeof actual.PopoverContent>
+    >(function ObservedPopoverContent(props, ref) {
+      popoverContentProps(props);
+      return <actual.PopoverContent {...props} ref={ref} />;
+    }),
+  };
+});
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+function mockRect(left: number, right: number): DOMRect {
+  return {
+    left,
+    right,
+    top: 0,
+    bottom: 34,
+    width: right - left,
+    height: 34,
+    x: left,
+    y: 0,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
+
+async function openHover(container: HTMLElement) {
+  const trigger = container.querySelector('button');
+  if (!trigger) throw new Error('trigger was not rendered');
+  await act(async () => {
+    trigger.dispatchEvent(new Event('pointerover', { bubbles: true }));
+    vi.advanceTimersByTime(300);
+    await Promise.resolve();
+  });
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  popoverContentProps.mockClear();
+  document.body.replaceChildren();
+});
+
+describe('SessionDetailsTooltip trigger overhang', () => {
+  it.each([
+    ['right overhang', [317, 341], 8],
+    ['left overhang', [60, 84], 8],
+    ['contained trigger', [309, 333], 0],
+    ['zero-size hidden trigger', [0, 0], 0],
+  ])('sets the side gap for %s', async (_name, [left, right], expected) => {
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{ sessionId: 'overhang', workspaceCwd: '/work/repo' }}
+              label="Overhanging row"
+              time=""
+              completedUnread={false}
+            >
+              <div role="button" tabIndex={0} data-test-row>
+                <span data-desktop-title="">Overhanging row</span>
+                <button type="button" aria-haspopup="menu">
+                  More actions
+                </button>
+              </div>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        );
+      });
+      const row = container.querySelector<HTMLElement>('[data-test-row]')!;
+      const menu = row.querySelector('button')!;
+      vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(mockRect(68, 333));
+      vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue(
+        mockRect(left, right),
+      );
+
+      await openHover(container);
+
+      expect(popoverContentProps).toHaveBeenLastCalledWith(
+        expect.objectContaining({ side: 'right', sideOffset: expected }),
+      );
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+});

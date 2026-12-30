@@ -1228,6 +1228,22 @@ export function SessionDetailsContent({
   );
 }
 
+function getTriggerOverhang(anchor: HTMLElement | null): number {
+  if (!anchor) return 0;
+  const anchorRect = anchor.getBoundingClientRect();
+  let overhang = 0;
+  for (const button of anchor.querySelectorAll('button')) {
+    const rect = button.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    overhang = Math.max(
+      overhang,
+      rect.right - anchorRect.right,
+      anchorRect.left - rect.left,
+    );
+  }
+  return overhang > 0 ? Math.ceil(overhang) : 0;
+}
+
 interface SessionDetailsTooltipProps {
   session: DaemonSessionSummary;
   label: string;
@@ -1276,6 +1292,7 @@ export function SessionDetailsTooltip({
   children,
 }: SessionDetailsTooltipProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const [popoverSideOffset, setPopoverSideOffset] = useState(0);
   const open = controlledOpen ?? uncontrolledOpen;
   const setOpen = onOpenChange ?? setUncontrolledOpen;
   const openTimerRef = useRef<number | undefined>(undefined);
@@ -1375,6 +1392,7 @@ export function SessionDetailsTooltip({
       if (anchor?.querySelector('[data-desktop-title]')) {
         dismissSessionDetailsHover();
       }
+      setPopoverSideOffset(getTriggerOverhang(anchor));
       setOpen(true);
     }, 300);
   };
@@ -1603,7 +1621,7 @@ export function SessionDetailsTooltip({
         ref={setPopoverContentRef}
         side={side}
         align="start"
-        sideOffset={0}
+        sideOffset={popoverSideOffset}
         collisionBoundary={collisionBoundary ?? undefined}
         collisionPadding={8}
         updatePositionStrategy="always"
@@ -1644,6 +1662,7 @@ export function SessionDetailsTooltip({
               }
         }
         onClick={(event) => event.stopPropagation()}
+        data-trigger-overhang={popoverSideOffset ? '' : undefined}
         className={`${styles.sessionDetailsTooltip} max-h-(--radix-popover-content-available-height)`}
       >
         <SessionDetailsContent
