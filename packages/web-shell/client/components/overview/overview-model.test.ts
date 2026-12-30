@@ -1094,7 +1094,13 @@ describe('overview-model stack grouping', () => {
       [
         makeSession('s', {
           displayName: 'Session',
-          prs: [makePr(71), makePr(72), makePr(73, { source: 'review' })],
+          prs: [
+            makePr(71),
+            makePr(72),
+            makePr(73, { source: 'review' }),
+            makePr(74, { role: 'review' }),
+            makePr(75, { role: 'verify' }),
+          ],
         }),
       ],
       undefined,
@@ -1110,6 +1116,12 @@ describe('overview-model stack grouping', () => {
       undefined,
     )[0]!;
     expect(getStackMemberLabel(reviewOnly, 'r')).toBe('Review');
+    expect(
+      getStackMemberLabel(
+        { ...card, prs: [makePr(77, { role: 'verify' })] },
+        's',
+      ),
+    ).toBe('Session');
     expect(getStackMemberLabel(undefined, 'abcdef123456')).toBe('abcdef12');
   });
 
