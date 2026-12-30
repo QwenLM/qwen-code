@@ -44,6 +44,7 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_ZH } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_ZH } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
@@ -71,6 +72,7 @@ import { NEW_SESSION_POLICY_MESSAGES_ZH } from './components/new-session-policy-
 import { PORTABLE_SESSION_MESSAGES_ZH } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_ZH } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_ZH } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_ZH } from './components/swarm/swarm-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_ZH } from './components/workspaces/workspace-removal-messages.js';
@@ -708,6 +710,61 @@ export const ZH: Messages = {
   'branchSelect.local': '本地',
   'gitDiff.title': '变更',
   'managed.gitChanges.title': '会话变更',
+  'managed.gitIndex': '暂存与提交',
+  'managed.gitRefs': '分支与远端',
+  'managed.gitIndex.commitAria': '暂存与提交面板',
+  'managed.gitIndex.changes': '变更',
+  'managed.gitIndex.updating': '正在更新变更…',
+  'managed.gitIndex.verifyFailed': '无法核对变更，请刷新后查看当前状态。',
+  'managed.gitRetry': '重试请求',
+  'managed.gitIndex.empty': '没有变更。',
+  'managed.gitIndex.stage': '暂存',
+  'managed.gitIndex.unstage': '取消暂存',
+  'managed.gitIndex.allStaged': '全部暂存变更',
+  'managed.gitIndex.previewRequired': '需要完整的文本预览才能提交。',
+  'managed.gitIndex.authorName': '作者与提交者姓名',
+  'managed.gitIndex.email': '本次提交邮箱',
+  'managed.gitIndex.message': '提交说明',
+  'managed.gitIndex.confirm': '我确认全部暂存变更和这次使用的身份。',
+  'managed.gitIndex.commitButton': '提交暂存变更',
+  'managed.gitRefs.branches': '分支',
+  'managed.gitRefs.updating': '正在更新…',
+  'managed.gitRefs.verifyFailed': '无法核对仓库状态，请先刷新再继续。',
+  'managed.gitRefs.noAttachedHead': '没有关联的 HEAD，无法修改分支。',
+  'managed.gitRefs.ahead': '领先',
+  'managed.gitRefs.behind': '落后',
+  'managed.gitRefs.noUpstream': '无上游分支',
+  'managed.gitRefs.current': '当前分支',
+  'managed.gitRefs.inUse': '使用中',
+  'managed.gitRefs.switch': '切换',
+  'managed.gitRefs.switchTo': '切换到',
+  'managed.gitRefs.createBranch': '创建分支',
+  'managed.gitRefs.newBranchAria': '新分支',
+  'managed.gitRefs.branchNamePlaceholder': '分支名称',
+  'managed.gitRefs.remotes': '远端',
+  'managed.gitRefs.noRemotes': '没有远端',
+  'managed.gitRefs.removeRemote': '移除远端',
+  'managed.gitRefs.urlHidden': '地址已隐藏',
+  'managed.gitRefs.remoteName': '远端名称',
+  'managed.gitRefs.remoteNamePlaceholder': '新建或已有远端名称',
+  'managed.gitRefs.githubUrl': 'GitHub 地址',
+  'managed.gitRefs.updateRemote': '更新远端',
+  'managed.gitRefs.addRemote': '添加远端',
+  'managed.gitCancel': '取消',
+  'managed.gitConfirm': '确认',
+  'managed.gitIndex.nameHelp':
+    '1–128 个字符；首尾不含空格、点、引号、逗号、冒号、分号或反斜杠，且不含尖括号、控制或双向字符。',
+  'managed.gitIndex.emailHelp':
+    '有效的邮箱地址，最长 254 个字符，不含显示名或空白。',
+  'managed.gitIndex.messageConfirmHelp':
+    '请输入非空提交说明（最长 8192 个字符），并勾选确认框后再提交。',
+  'managed.gitRefs.nameUnsupported':
+    '此名称超出受管 Git API 的格式规则，无法在此处变更。',
+  'managed.gitRevoked':
+    '服务器拒绝了部分写入控件权限。未获允许的控制项已隐藏，草稿与重试状态仍保留。',
+  'managed.gitRecheck': '重新检查权限',
+  'managed.gitRefs.urlHelp':
+    '使用类似 https://github.com/owner/repo 的 GitHub HTTPS 地址（不含凭据、查询串或片段）。',
   'managed.gitChanges.download': '下载补丁',
   'managed.gitChanges.preparing': '正在准备补丁…',
   'managed.gitChanges.summary': (v) =>
@@ -778,7 +835,6 @@ export const ZH: Messages = {
   'gitWorktrees.unavailable': '此工作区不可用 Git',
   'gitWorktrees.empty': '没有 worktree',
   'gitWorktrees.noMatches': '没有匹配的 worktree',
-  'gitWorktrees.filter': '按路径或分支过滤',
   'gitWorktrees.newSession': '新建 worktree 会话…',
   'gitWorktrees.main': '主工作树',
   'gitWorktrees.current': '当前工作区',
@@ -3680,11 +3736,12 @@ export const ZH: Messages = {
   'localCommand.logNoWorkspace': '当前还没有可用于查看历史的工作区。',
   'localCommand.prsNoWorkspace': '当前还没有可用于查看拉取请求的工作区。',
   'localCommand.prsUnsupported': '当前 daemon 不支持查看拉取请求。',
-  'prCommand.usage': '用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
+  'prCommand.usage':
+    '用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': '本会话尚未绑定 PR。',
   'prCommand.boundList': (v) => `已绑定 PR：${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
+    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `无法通过 gh 解析 PR #${v?.number ?? ''}。请改用完整 PR URL。`,
   'prCommand.ghUnavailable':
@@ -5623,6 +5680,8 @@ export const ZH: Messages = {
   'channels.editor.section.access': '访问控制',
   'channels.editor.section.access.description':
     '分别设置谁可以私聊，以及哪些群聊可以使用此频道。',
+  'channels.editor.draftPreview': '草稿预览',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks': '与命名任务冲突',
   'channels.editor.section.advanced': '高级设置',
   'channels.editor.section.advanced.description':
     '连接、路由与会话行为的少改调优项。',
@@ -6074,6 +6133,10 @@ export const ZH: Messages = {
   'channels.editor.validation.invalidGroupEntry': (v) =>
     `该渠道把以下群组条目存成了非对象：${v?.repositories ?? ''}。只要它还在，daemon 就会拒绝每次保存，而表单里没有对应的行。请在 settings.json 里修正或删除该条目，然后重新加载渠道。`,
   'channels.editor.validation.invalidOption': '请移除不在允许列表中的值。',
+  'channels.editor.validation.requiresUserScope':
+    '请选择「按用户隔离」或关闭「命名任务」。',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    '请开启「投递到 PR 绑定会话」或移除操作模板。',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     '需开启「投递到 PR 绑定会话」才能要求活跃监视。',
   'channels.editor.validation.repoFilterRequired':
@@ -6169,6 +6232,7 @@ export const ZH: Messages = {
   ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
   ...DAEMON_CLEANUP_MESSAGES_ZH,
+  ...DAEMON_LOGS_MESSAGES_ZH,
   ...FONT_SCALE_MESSAGES_ZH,
   ...CHAT_NOISE_MODE_MESSAGES_ZH,
   ...WORKSPACE_HOOKS_MESSAGES_ZH,
@@ -6196,6 +6260,7 @@ export const ZH: Messages = {
   ...PORTABLE_SESSION_MESSAGES_ZH,
   ...GOAL_STAGES_MESSAGES_ZH,
   ...TEAM_PANEL_MESSAGES_ZH,
+  ...SWARM_PANEL_MESSAGES_ZH,
   ...EVENT_INBOX_MESSAGES_ZH,
   ...CHANNELS_HUB_MESSAGES_ZH,
   ...WORKSPACE_REMOVAL_MESSAGES_ZH,

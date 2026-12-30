@@ -1013,21 +1013,22 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
   });
 
   it('does not record successful SSE connection lifetime as HTTP request latency', () => {
-    const recordRequest = vi.fn();
-    const mw = daemonTelemetryMiddleware(() => '/ws', recordRequest);
-    const res = mockRes(200);
+    // Both long-lived subscription streams: a swarm stream left open for hours
+    // must not land in the latency histogram as one request sample.
+    for (const url of ['/session/abc/events', '/session/abc/swarm/events']) {
+      vi.clearAllMocks();
+      const recordRequest = vi.fn();
+      const mw = daemonTelemetryMiddleware(() => '/ws', recordRequest);
+      const res = mockRes(200);
 
-    mw(
-      mockReq('GET', '/session/abc/events'),
-      res,
-      vi.fn() as unknown as NextFunction,
-    );
-    setDaemonTelemetryWorkspace(res, '/ws');
-    res.emit('close');
+      mw(mockReq('GET', url), res, vi.fn() as unknown as NextFunction);
+      setDaemonTelemetryWorkspace(res, '/ws');
+      res.emit('close');
 
-    expect(coreMocks.recordDaemonHttpResponse).toHaveBeenCalledTimes(1);
-    expect(coreMocks.recordDaemonHttpRequest).not.toHaveBeenCalled();
-    expect(recordRequest).not.toHaveBeenCalled();
+      expect(coreMocks.recordDaemonHttpResponse).toHaveBeenCalledTimes(1);
+      expect(coreMocks.recordDaemonHttpRequest).not.toHaveBeenCalled();
+      expect(recordRequest).not.toHaveBeenCalled();
+    }
   });
 
   it('records bounded request-scoped GET text/event-stream routes such as artifact-library in recordRequest and OTel (R3-3)', () => {
@@ -1448,17 +1449,17 @@ describe('legacy session telemetry route catalog', () => {
   // streaming search, title suggestion, chapter titles, turn bookmarks, and
   // Generated UI state and retirement routes resolve ownership in the handler,
   // preserving two pre-resolved routes.
-  it('contains 114 unique routes with the audited 112/2 attribution split', () => {
+  it('contains 120 unique routes with the audited 118/2 attribution split', () => {
     const keys = legacySessionTelemetryRoutes.map(
       ({ method, path }) => `${method} ${path}`,
     );
-    expect(keys).toHaveLength(114);
-    expect(new Set(keys).size).toBe(114);
+    expect(keys).toHaveLength(120);
+    expect(new Set(keys).size).toBe(120);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'handler_resolved',
       ),
-    ).toHaveLength(112);
+    ).toHaveLength(118);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'pre_resolved',
@@ -1848,6 +1849,7 @@ describe('Hosted Harness telemetry routes', () => {
       'POST /side-queries/:id/cancel',
       undefined,
     ],
+    ['GET', '/daemon/logs', 'GET /daemon/logs', undefined],
     ['GET', '/daemon/cleanup', 'GET /daemon/cleanup', undefined],
     ['POST', '/daemon/cleanup', 'POST /daemon/cleanup', undefined],
     [

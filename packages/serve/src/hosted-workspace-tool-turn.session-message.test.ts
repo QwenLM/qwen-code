@@ -14,6 +14,7 @@ import {
   openManagedSession,
   type ManagedSession,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import { decodeChildLaunchEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
@@ -103,6 +104,7 @@ function createTurn(
   promptName = 'prompt',
   teams?: HostedTeamSession,
   messagesSession?: HostedSessionMessageSession,
+  shellEnvironment?: Record<string, string | null>,
 ): HostedWorkspaceToolTurn {
   return new HostedWorkspaceToolTurn(
     { baseUrl: 'http://127.0.0.1:1', token: 'test' },
@@ -137,6 +139,7 @@ function createTurn(
     undefined,
     {
       profile: 'hosted-workspace-shell/1',
+      shellEnvironment,
       childAgents: {
         funnel: children,
         depth,
@@ -331,10 +334,17 @@ it('continues a completed child and answers the new task id', async () => {
     result: Buffer.from('clean'),
     receipt: Buffer.from('{}'),
   });
+  const shellEnvironment = { PROJECT_ID: 'beta', REGION: null };
   const responses = await execute(
-    createTurn(),
+    createTurn(0, undefined, 'prompt', undefined, undefined, shellEnvironment),
     call({ task_id: taskId, message: 'now fix the tests' }),
   );
+  // A continuation is a launch: it takes the values of the Turn that sends it.
+  expect(
+    decodeChildLaunchEnvelope(
+      await session.resources.read(children.record('prompt:call-1')!.inputRef),
+    ),
+  ).toMatchObject({ prompt: 'now fix the tests', shellEnvironment });
   const continued = children.taskIdOf('prompt:call-1');
   expect(JSON.stringify(responses)).toContain(`continued it as ${continued}`);
   expect(children.record('prompt:call-1')).toMatchObject({

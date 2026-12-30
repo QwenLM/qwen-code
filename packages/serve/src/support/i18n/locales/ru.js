@@ -1219,12 +1219,12 @@ export default {
     'Не найдено совпадающих записей автопамяти: {{query}}',
   'Bind a GitHub pull request to this session':
     'Привязать pull request GitHub к этой сессии',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Использование: /pr [номер | url | ~номер | unbind <номер | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': 'К этой сессии не привязан ни один PR.',
   'Bound PRs: {{list}}': 'Привязанные PR: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Не удалось определить PR #{{number}} через gh. Укажите полный URL PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2587,6 +2587,15 @@ export default {
   'Claude plugin marketplace': 'Маркетплейс плагинов Claude',
   Commands: 'Команды',
   'Components:': 'Компоненты:',
+  'Mod:': 'Мод:',
+  'not running: {{reason}}': 'не работает: {{reason}}',
+  'Skipped:': 'Пропуск:',
+  'hooks for {{events}}': 'хуки для {{events}}',
+  'Failures:': 'Сбои:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} в этом сеансе, последний: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'другой мод отключён или удалён; перезапустите, чтобы работали остальные',
   'Could not load this marketplace.': 'Не удалось загрузить этот маркетплейс.',
   'Current: {{scope}}': 'Текущая: {{scope}}',
   Disabled: 'Отключено',
@@ -3407,4 +3416,17 @@ export default {
     'Записи памяти — это рекомендательный контекст, а не обязательные правила. Для правил, которые должны строго соблюдаться, используйте /permissions.',
   'advisory context only; use /permissions for enforced rules':
     'только рекомендательный контекст; для обязательных правил используйте /permissions',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'Зависимость PR установлена: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'Зависимость PR очищена: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'Зависимости PR поддерживаются только для HTTPS URL pull request GitHub.',
+  'A PR cannot depend on itself.': 'PR не может зависеть от самой себя.',
+  'Cannot set a dependency on a review or verify PR.':
+    'Нельзя установить зависимость для PR на ревью или проверке.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Нескольким привязкам соответствует PR #{{number}}; нельзя выбрать цель зависимости.',
+  'Failed to update PR dependency: {{message}}':
+    'Не удалось обновить зависимость PR: {{message}}',
+  'Failed to update PR dependency.': 'Не удалось обновить зависимость PR.',
 };

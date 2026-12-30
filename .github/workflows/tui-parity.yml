@@ -47,6 +47,9 @@ concurrency:
   group: '${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}'
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
+env:
+  QWEN_USAGE_STATISTICS_ENABLED: 'false'
+
 jobs:
   changes:
     name: 'Check TUI impact'
@@ -114,7 +117,7 @@ jobs:
               /^\.github\/(actions\/(pnpm-store-cache|self-hosted-node)\/|scripts\/(check-disk-floor|tui-parity-acceptance)\.sh$|workflows\/tui-parity\.yml$)/,
               /^scripts\/(tui-parity\/|tests\/(e2e-workflow|tui-impact)\.test\.js$|build|prepare|copy_|generate-git|cli-entry)/,
               /^packages\/core\/src\/config\/config\./,
-              /^packages\/cli\/(scripts\/|src\/(utils\/(tui-runtime|npm-runtime)\.|index\.|cli\.|llm\.|config\/(config|settings)\.|ui\/(App[./]|AppContainer[./]|startInteractiveUI\.|opentui\/(opentui-(runtime|host|app-shell|assets)|renderer-selection|start-opentui-ui))))/,
+              /^packages\/cli\/(scripts\/|src\/(utils\/(tui-runtime|npm-runtime|opentui-assets)\.|index\.|cli\.|llm\.|config\/(config|settings)\.|ui\/(App[./]|AppContainer[./]|startInteractiveUI\.|opentui\/(opentui-(runtime|host|app-shell|assets)|renderer-selection|start-opentui-ui))))/,
               /^packages\/settings\/src\/config\/settings\./,
               /^packages\/serve\/src\/support\/config\/config\./,
               /^integration-tests\/(test-helper|interactive\/interactive-session\.|vitest|installed\/)/,
