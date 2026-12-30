@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDownIcon, ChevronRightIcon, SquarePenIcon } from 'lucide-react';
 import type {
   DaemonClient,
@@ -537,6 +538,7 @@ async function readBatchedWorkspacePages(
 
 interface RecentSessionsProps {
   visits?: readonly SessionVisit[];
+  visitSlot?: HTMLDivElement | null;
   sortBy?: SessionSort;
   groupByParent?: boolean;
   client: DaemonClient;
@@ -597,6 +599,7 @@ interface RecentSessionsProps {
 
 export function RecentSessions({
   visits = [],
+  visitSlot,
   sortBy,
   groupByParent = false,
   client,
@@ -1260,7 +1263,7 @@ export function RecentSessions({
   }, [onVisibleRowsChange, visibleKeys]);
   useEffect(() => () => onVisibleRowsChange?.('[]'), [onVisibleRowsChange]);
 
-  return (
+  const section = (
     <section
       aria-label={t('sidebar.recentSessions')}
       data-testid="recent-sessions"
@@ -1386,4 +1389,7 @@ export function RecentSessions({
       )}
     </section>
   );
+  return visitSlot && visits.length && !selectionMode
+    ? createPortal(section, visitSlot)
+    : section;
 }

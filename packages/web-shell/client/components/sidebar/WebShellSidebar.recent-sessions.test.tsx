@@ -261,6 +261,11 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
 
     const recent = container.querySelector('[data-testid="recent-sessions"]')!;
     expect(recent.textContent).toContain('Continue working');
+    const project = container.querySelector('[data-sidebar-workspace]')!;
+    expect(
+      recent.compareDocumentPosition(project) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(recent.textContent).not.toContain('Second workspace chat');
     const activity = [...recent.querySelectorAll('button')].find(
       (button) => button.textContent === 'Recent activity',

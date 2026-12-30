@@ -8250,6 +8250,7 @@ export function WebShellSidebar({
     primaryWorkspaceCwd,
     includeStandalone: standaloneSessionsVisible,
   });
+  const [visitSlot, setVisitSlot] = useState<HTMLDivElement | null>(null);
   const renderRecent = (
     adapter?: (session: DaemonSessionSummary) => StandaloneSessionRowAdapter,
   ) =>
@@ -8258,6 +8259,7 @@ export function WebShellSidebar({
     workspaceQualifiedRestCoreEnabled && (
       <RecentSessions
         visits={visits}
+        visitSlot={visitSlot}
         sortBy={requestSort}
         groupByParent={groupByParent}
         client={workspace.client}
@@ -10583,6 +10585,7 @@ export function WebShellSidebar({
                     }}
                   />
                 )}
+              <div ref={setVisitSlot} className="contents" />
               {!channelNavigationEnabled &&
                 !liveView &&
                 showSessionSourceSwitch &&
