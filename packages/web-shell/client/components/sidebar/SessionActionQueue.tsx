@@ -112,7 +112,7 @@ export function SessionActionQueue({
     ).join(' · ');
     return (
       <span
-        className="min-w-0 truncate font-medium pointer-coarse:whitespace-normal"
+        className="min-w-0 truncate font-medium pointer-coarse:whitespace-normal group-focus-visible:whitespace-normal"
         title={label}
       >
         {label}
@@ -287,18 +287,18 @@ export function SessionActionQueue({
               <li key={JSON.stringify([row.workspaceCwd, row.sessionId])}>
                 <button
                   type="button"
-                  className="grid min-h-11 w-full grid-cols-[minmax(0,1fr)_fit-content(50%)] items-center gap-x-2 gap-y-0.5 rounded-md px-2 py-1.5 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-accent"
+                  className="group grid min-h-11 w-full grid-cols-[minmax(0,1fr)_fit-content(50%)] items-center gap-x-2 gap-y-0.5 rounded-md px-2 py-1.5 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-accent"
                   aria-current={row.current ? 'page' : undefined}
                   onClick={() => onSelect(row)}
                 >
                   <bdi
-                    className="truncate text-sm font-medium"
+                    className="truncate text-sm font-medium pointer-coarse:whitespace-normal group-focus-visible:whitespace-normal"
                     title={row.title || row.sessionId}
                   >
                     {row.title || row.sessionId}
                   </bdi>
                   {row.reasons.length > 0 && reasonLabel(row)}
-                  <span className="col-span-2 truncate text-muted-foreground">
+                  <span className="col-span-2 text-muted-foreground">
                     <bdi>{row.workspaceLabel || row.workspaceCwd}</bdi>
                     {row.pullRequests?.map((pr) => (
                       <span key={pr}>

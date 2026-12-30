@@ -55,6 +55,18 @@ it('keeps every action and PR accessible in the manual filter and selects the or
   expect(
     screen.getByRole('button', { name: /未知 人工介入 · CI 失败/ }),
   ).toBeTruthy();
+  const [title, reason, detail] = Array.from(button.children);
+  expect(button.className).toContain('group');
+  expect(title.className).toContain('pointer-coarse:whitespace-normal');
+  expect(title.className).toContain('group-focus-visible:whitespace-normal');
+  expect(title.getAttribute('title')).toBe('检查构建');
+  expect(reason.className).toContain('pointer-coarse:whitespace-normal');
+  expect(reason.className).toContain('group-focus-visible:whitespace-normal');
+  expect(reason.getAttribute('title')).toBe(
+    '待批准 · 需输入 · 人工介入 · CI 失败',
+  );
+  expect(detail.className).not.toContain('truncate');
+  expect(detail.textContent).toBe('项目 · app#1 · lib#2');
   fireEvent.click(button);
   expect(onSelect.mock.calls[0][0]).toBe(row);
 });

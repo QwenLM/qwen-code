@@ -280,7 +280,20 @@ it.each([false, true])(
         );
         await tick();
         expect(queue().textContent).toContain(fallback);
+        expect(queue().textContent).not.toContain('Approval');
+        expect(queue().textContent).not.toContain('Input');
       }
+      await tick({
+        hasActivePrompt: true,
+        isWaitingForPermission: true,
+        isWaitingForUserQuestion: true,
+      });
+      expect(queue().textContent).toContain('Secondary');
+      expect(queue().textContent).toContain('Approval · Input');
+      await tick();
+      expect(queue().textContent).toContain(fallback);
+      expect(queue().textContent).not.toContain('Approval');
+      expect(queue().textContent).not.toContain('Input');
       await tick({ hasTurnError: true });
       expect(queue().textContent).toContain('Secondary');
       expect(queue().textContent).not.toContain('Primary');
