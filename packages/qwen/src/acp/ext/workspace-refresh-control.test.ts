@@ -57,10 +57,20 @@ describe('handleWorkspaceSkillsRefresh', () => {
     };
 
     await expect(
-      handleWorkspaceSkillsRefresh({ includeUserSettings: 'yes' }, host),
+      handleWorkspaceSkillsRefresh(
+        { includeUserSettings: 'yes' } as unknown as Parameters<
+          typeof handleWorkspaceSkillsRefresh
+        >[0],
+        host,
+      ),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
-      handleWorkspaceSkillsRefresh({ reason: 'invalid' }, host),
+      handleWorkspaceSkillsRefresh(
+        { reason: 'invalid' } as unknown as Parameters<
+          typeof handleWorkspaceSkillsRefresh
+        >[0],
+        host,
+      ),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
       handleWorkspaceSkillsRefresh(
@@ -142,10 +152,20 @@ describe('handleWorkspaceExtensionsRefresh', () => {
     };
 
     await expect(
-      handleWorkspaceExtensionsRefresh({ skillsOnly: 'true' }, host),
+      handleWorkspaceExtensionsRefresh(
+        { skillsOnly: 'true' } as unknown as Parameters<
+          typeof handleWorkspaceExtensionsRefresh
+        >[0],
+        host,
+      ),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
-      handleWorkspaceExtensionsRefresh({ refreshBootstrap: 1 }, host),
+      handleWorkspaceExtensionsRefresh(
+        { refreshBootstrap: 1 } as unknown as Parameters<
+          typeof handleWorkspaceExtensionsRefresh
+        >[0],
+        host,
+      ),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
       handleWorkspaceExtensionsRefresh({ sessionId: '' }, host),
@@ -220,7 +240,10 @@ describe('handleWorkspaceExtensionsRefresh', () => {
     };
 
     await expect(
-      handleWorkspaceExtensionsRefresh({} as { sessionId: string }, host),
+      handleWorkspaceExtensionsRefresh(
+        {} as Parameters<typeof handleWorkspaceExtensionsRefresh>[0],
+        host,
+      ),
     ).rejects.toMatchObject({ code: -32602 });
     expect(reloadPlugins).not.toHaveBeenCalled();
     expect(reloadSkills).not.toHaveBeenCalled();
@@ -305,10 +328,20 @@ describe('workspace hooks approve and reload', () => {
     };
 
     await expect(
-      handleProjectHooksApprove({ decision: 'maybe' }, host),
+      handleProjectHooksApprove(
+        { decision: 'maybe' } as unknown as Parameters<
+          typeof handleProjectHooksApprove
+        >[0],
+        host,
+      ),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
-      handleProjectHooksApprove({ decision: 'approve', hash: 123 }, host),
+      handleProjectHooksApprove(
+        { decision: 'approve', hash: 123 } as unknown as Parameters<
+          typeof handleProjectHooksApprove
+        >[0],
+        host,
+      ),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
       handleProjectHooksApprove({ decision: 'approve', hash: '' }, host),

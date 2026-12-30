@@ -921,7 +921,10 @@ export function createRuntimeMcpControl(
   }
 
   async function handleWorkspaceRuntimeAdd(
-    rawParams: RuntimeMcpServerAddParams,
+    rawParams: RuntimeMcpServerAddParams & {
+      cwd?: string;
+      firstParty?: boolean;
+    },
   ): Promise<RuntimeMcpServerAddResult> {
     const params = asWireRecord(rawParams);
     const request = readRuntimeMcpAddRequest(params);
@@ -1023,7 +1026,10 @@ export function createRuntimeMcpControl(
   }
 
   async function handleWorkspaceRuntimeRemove(
-    rawParams: RuntimeMcpServerRemoveParams,
+    rawParams: RuntimeMcpServerRemoveParams & {
+      cwd?: string;
+      firstParty?: boolean;
+    },
   ): Promise<RuntimeMcpServerRemoveResult> {
     const params = asWireRecord(rawParams);
     const request = readRuntimeMcpRequest(params);

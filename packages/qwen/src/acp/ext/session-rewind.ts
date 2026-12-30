@@ -10,16 +10,21 @@ import type {
   SessionRewindResult as WireSessionRewindResult,
 } from '@qwen-code/acp-protocol/child/families/history.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
-import {
-  asWireRecord,
-  type ProtocolHandler,
-  type ProtocolHandlerEntry,
-} from '../child-protocol.js';
+import { asWireRecord, type ProtocolHandlerEntry } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
-export type SessionRewindExtHandler = ProtocolHandler<
-  typeof SERVE_CONTROL_EXT_METHODS.sessionRewind
->;
+export type SessionRewindRequest =
+  | SessionRewindParams
+  | {
+      sessionId: string;
+      promptId?: string;
+      targetTurnIndex: number;
+      rewindFiles?: boolean;
+    };
+
+export type SessionRewindExtHandler = (
+  params: SessionRewindRequest,
+) => Promise<WireSessionRewindResult>;
 
 export interface RewindFileFailure {
   readonly path: string;
@@ -90,7 +95,7 @@ export function createSessionRewindController(
   };
 
   const handleSessionRewind: SessionRewindExtHandler = async (
-    params: SessionRewindParams,
+    params: SessionRewindRequest,
   ): Promise<WireSessionRewindResult> => {
     const raw = asWireRecord(params);
     const rawSessionId = raw['sessionId'];

@@ -7,7 +7,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
-import type { SessionRewindParams } from '@qwen-code/acp-protocol/child/families/history.js';
 import {
   QWEN_SUBSCRIPTION_BASE_URL,
   QWEN_SUBSCRIPTION_PROVIDER_ID,
@@ -30,7 +29,10 @@ import {
   sanitizeProviderBaseUrl,
   type SessionContextConfig,
 } from './session-context.js';
-import type { SessionRewindExtHandler } from './session-rewind.js';
+import type {
+  SessionRewindExtHandler,
+  SessionRewindRequest,
+} from './session-rewind.js';
 import { SESSION_TITLE_MAX_LENGTH } from './session-title.js';
 import {
   stripProviderPrefix,
@@ -368,7 +370,7 @@ export function createVscodeDirectHandlers(
   // restoreSessionHistory (which intentionally returns -32601).
   const handleRewindSession: VscodeDirectExtHandler = async (params) => {
     const result = await host.rewindSession(
-      params as unknown as SessionRewindParams,
+      params as unknown as SessionRewindRequest,
     );
     return { ...result, success: true };
   };
