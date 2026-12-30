@@ -107,6 +107,7 @@ let latestMonitorDetailsOnOpen:
 let sendPromptAdmit: (() => void) | undefined;
 const clearFollowup = vi.fn();
 const insertText = vi.fn();
+const addTags = vi.fn();
 const editorFocus = vi.fn();
 const transcriptDispatch = vi.fn();
 const appendLocalUserMessage = vi.fn();
@@ -504,6 +505,7 @@ vi.mock('./ChatEditor', () => ({
     latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText,
+      addTags,
       getText: () => '',
       isShellMode: () => false,
       selectFollowupChip: (text: string, commitAccepted: () => void) =>
@@ -725,6 +727,7 @@ beforeEach(() => {
   });
   clearFollowup.mockClear();
   insertText.mockClear();
+  addTags.mockClear();
   editorFocus.mockClear();
   submitPermission.mockClear();
   respondToPermission.mockClear();
@@ -2549,6 +2552,33 @@ describe('ChatPane', () => {
     expect(onPaneArtifactsChange).toHaveBeenLastCalledWith('sess-1', [
       artifact,
     ]);
+  });
+
+  it('wires continue editing into pane transcript cards', async () => {
+    connectionState.capabilities = {
+      workspaceCwd: '/w',
+      features: ['session_artifacts'],
+    };
+    connectionState.sessionContext = { kind: 'workspace', cwd: '/w' };
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => cb(0));
+    try {
+      render({});
+      await act(async () => await Promise.resolve());
+      await act(async () => await Promise.resolve());
+      const onEdit = latestTranscriptViewportProps.onEditArtifact as (
+        path: string,
+      ) => void;
+      act(() => onEdit('reports/a.html'));
+      expect(addTags).toHaveBeenCalledWith(
+        [expect.objectContaining({ id: 'file:@reports/a.html', kind: 'file' })],
+        { placement: 'top', position: 'end' },
+      );
+      ownerVersion += 1;
+      act(() => onEdit('reports/stale.html'));
+      expect(addTags).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('stamps its session identity on turn-output open requests', () => {

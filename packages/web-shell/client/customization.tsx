@@ -513,7 +513,11 @@ export interface ArtifactActionsRenderInfo {
   defaultDownloadAction: ReactNode | null;
   /** Built-in open/preview action node (anchor for external URLs, button otherwise), or null when no open action is rendered. */
   defaultOpenAction: ReactNode | null;
-  /** Combined built-in actions node (defaultDownloadAction + defaultOpenAction). */
+  /** Built-in copy-path button node, or null when the artifact has no copyable registered path. */
+  defaultCopyAction: ReactNode | null;
+  /** Built-in continue-editing button node, or null when editing is unavailable. */
+  defaultEditAction: ReactNode | null;
+  /** Combined built-in actions node (download, open/preview, copy path, edit). */
   defaultActions: ReactNode;
 }
 
@@ -521,7 +525,8 @@ export interface ArtifactActionsRenderInfo {
  * Customizes the right-side action area of a turn-tail artifact card.
  * Return `undefined` to keep the built-in actions, `null` or `false` to hide
  * the action area completely, or a custom React node (which may compose
- * `defaultActions`, `defaultDownloadAction`, or `defaultOpenAction`).
+ * `defaultActions`, `defaultDownloadAction`, `defaultOpenAction`,
+ * `defaultCopyAction`, or `defaultEditAction`).
  */
 export type ArtifactActionsRenderer = (
   info: ArtifactActionsRenderInfo,

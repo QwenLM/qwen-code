@@ -1,3 +1,8 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { expect, test } from './utils/test';
 import {
   assistantTextEvent,
@@ -16,7 +21,7 @@ for (const touch of [false, true]) {
       viewport: { width: touch ? 375 : 1500, height: 850 },
       colorScheme: touch ? 'dark' : 'light',
     });
-    test('continue editing from a card and saved preview without sending', async ({
+    test('continue editing from a card and saved preview without sending @smoke', async ({
       page,
     }, testInfo) => {
       const common = {
@@ -102,7 +107,9 @@ for (const touch of [false, true]) {
         return true;
       });
       expect(copied).toBe(true);
-      await notesCard.getByRole('button', { name: 'Copy path' }).click();
+      await notesCard
+        .getByRole('button', { name: /^Copy path: my notes\.md$/ })
+        .click();
       await expect
         .poll(() =>
           page.evaluate(
@@ -122,9 +129,11 @@ for (const touch of [false, true]) {
         )
         .first();
       await editor.fill('Keep this draft');
-      await edit.press('Enter');
-      await edit.click();
       const tags = page.locator('[data-web-shell-composer-tag]');
+      await edit.press('Enter');
+      await expect(tags).toHaveCount(1);
+      await expect(tags).toContainText(['my notes.md']);
+      await edit.click();
       await expect(tags).toHaveCount(1);
       await expect(tags).toContainText(['my notes.md']);
       const snapshot = chat

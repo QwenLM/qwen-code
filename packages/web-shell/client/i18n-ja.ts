@@ -12,6 +12,7 @@ import { TURN_BOOKMARKS_MESSAGES_JA } from './components/turn-bookmarks-messages
 import { REPLY_QUOTE_MESSAGES_JA } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_JA } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_JA } from './components/artifacts/files-messages.js';
+import { ARTIFACT_EDIT_MESSAGES_JA } from './components/artifacts/artifact-edit-messages.js';
 import { TOKEN_USAGE_MESSAGES_JA } from './components/artifacts/token-usage-messages.js';
 import { COMPOSER_COMPRESSION_STRIP_MESSAGES_JA } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_JA } from './components/composer/context-compression-modes-messages.js';
@@ -3000,6 +3001,7 @@ ${v.url}`
       ? `ローカルディレクトリ "${v.name}" を再接続する必要があります。ローカルファイルを開いて、再度アクセスを許可してください。`
       : 'ローカルファイルを再接続する必要があります。「ローカルファイル」を開いて、再度アクセスを許可してください。',
   ...FILES_MESSAGES_JA,
+  ...ARTIFACT_EDIT_MESSAGES_JA,
   ...ACTIVITY_MESSAGES_JA,
   ...(import.meta.env.MODE === 'transcript'
     ? {}
@@ -3054,8 +3056,6 @@ ${v.url}`
     v?.path
       ? `ワークスペースにファイルが見つかりません · ${v.path}`
       : 'ワークスペースにファイルが見つかりません',
-  'turnOutputs.continueEditing': '編集を続ける',
-  'turnOutputs.editCurrentSource': '現在のソースを編集',
   'sidebar.label': 'ワークスペースサイドバー',
   'sidebar.home': 'ホーム',
   'sidebar.channelSettings': '設定',

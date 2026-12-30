@@ -9,6 +9,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getTranslator } from '../../i18n';
 import type { EditorHandle } from '../../hooks/useComposerCore';
+import * as artifactEditMessages from './artifact-edit-messages';
+import * as artifactEditTranscriptStub from './artifact-edit-messages.transcript-stub';
+import type { DaemonFileScope } from './daemon-workspace-files';
 import {
   resolveArtifactEditHandler,
   useArtifactComposerReveal,
@@ -164,8 +167,55 @@ describe('artifact-composer', () => {
     expect(focus).toHaveBeenCalledTimes(1);
   });
 
+  it('still adds an inline file reference when the same file is already inline', () => {
+    const focus = vi.fn();
+    const addTags = vi.fn();
+    const editor = {
+      addTags,
+      focus,
+      getInlineTags: () => [
+        { id: 'file:@docs/plan.md', value: '@docs/plan.md' },
+      ],
+    } as unknown as EditorHandle;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      callback(0);
+      return 1;
+    });
+
+    const getApi = mountHook(() =>
+      useArtifactFileReference({
+        editorRef: { current: editor },
+        revealPanelComposer: () => false,
+        sessionAttachmentsOwner: { isCurrent: () => true },
+      }),
+    );
+
+    act(() => {
+      getApi().referenceFile('docs/plan.md', 'inline');
+    });
+
+    expect(addTags).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          id: 'file:@docs/plan.md',
+          kind: 'file',
+          value: 'docs/plan.md',
+          metadata: { fileKind: 'file', filePath: 'docs/plan.md' },
+        }),
+      ],
+      { placement: 'inline', position: 'end' },
+    );
+  });
+
   it('requires ready hydrated workspace ownership in resolveArtifactEditHandler', () => {
     const editArtifact = vi.fn();
+    const fileScope: DaemonFileScope = {
+      id: 'files:ws-1',
+      workspaceId: 'ws-1',
+      workspaceCwd: '/repo',
+      cwd: '/repo',
+      writable: false,
+    };
     const base = {
       artifactsError: null,
       artifactsHydrated: true,
@@ -175,11 +225,7 @@ describe('artifact-composer', () => {
       composerWorkspaceCwd: '/repo',
       dialogOpen: false,
       editArtifact,
-      fileScope: {
-        id: 'files:/repo',
-        cwd: '/repo',
-        workspaceId: 'ws-1',
-      },
+      fileScope,
       filterArtifact: undefined,
       hostOwnsArtifactPreview: false,
       sessionId: 'session-1',
@@ -203,6 +249,32 @@ describe('artifact-composer', () => {
     expect(
       resolveArtifactEditHandler({ ...base, dialogOpen: true }),
     ).toBeUndefined();
+
+    const worktreeScope: DaemonFileScope = {
+      ...fileScope,
+      id: 'files:["ws-1","session-1","/repo-wt"]',
+      cwd: '/repo-wt',
+      writable: true,
+    };
+    expect(
+      resolveArtifactEditHandler({
+        ...base,
+        fileScope: worktreeScope,
+        composerWorkspaceCwd: '/repo-wt',
+        artifactWorkspaceTarget: {
+          workspaceCwd: '/repo-wt',
+          workspaceId: 'ws-1',
+        },
+      }),
+    ).toBe(editArtifact);
+    expect(
+      resolveArtifactEditHandler({
+        ...base,
+        fileScope: worktreeScope,
+        composerWorkspaceCwd: '/repo-wt',
+        artifactWorkspaceTarget: { workspaceCwd: '/repo', workspaceId: 'ws-1' },
+      }),
+    ).toBeUndefined();
   });
 
   it('localizes continue-editing labels across every shipped language', () => {
@@ -217,6 +289,15 @@ describe('artifact-composer', () => {
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
       }
+    }
+  });
+
+  it('keeps the interactive artifact-edit transcript stub exports aligned and empty', () => {
+    expect(Object.keys(artifactEditTranscriptStub).sort()).toEqual(
+      Object.keys(artifactEditMessages).sort(),
+    );
+    for (const value of Object.values(artifactEditTranscriptStub)) {
+      expect(value).toEqual({});
     }
   });
 });

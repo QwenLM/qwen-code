@@ -1700,7 +1700,29 @@ describe('custom artifact card actions', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
-    const renderActions = vi.fn(() => undefined);
+    const renderActions = vi.fn(
+      (_info: ArtifactActionsRenderInfo) => undefined,
+    );
+    const relativeArtifact = {
+      ...workspaceTextArtifact,
+      workspacePath: 'notes.txt',
+    };
+
+    const expectBuiltIn = () => {
+      const buttons = Array.from(
+        container.querySelectorAll(`.${styles.actions} button`),
+      );
+      expect(
+        buttons.map(
+          (btn) => btn.textContent?.trim() || btn.getAttribute('aria-label'),
+        ),
+      ).toEqual([
+        'Download',
+        'Open',
+        'Copy path: notes.txt',
+        'Continue editing',
+      ]);
+    };
 
     const renderWith = (useCustom: boolean) => {
       act(() => {
@@ -1711,12 +1733,14 @@ describe('custom artifact card actions', () => {
             >
               <TurnOutputs
                 turnId="turn-1"
+                sourceSessionId="sess-1"
                 workspaceCwd="/primary"
                 changes={[]}
-                artifacts={[workspaceTextArtifact]}
+                artifacts={[relativeArtifact]}
                 scheduledTasks={[]}
                 onReviewChanges={() => {}}
                 onOpenArtifact={() => {}}
+                onEditArtifact={() => {}}
                 onOpenScheduledTask={() => {}}
               />
             </WebShellCustomizationProvider>
@@ -1727,17 +1751,15 @@ describe('custom artifact card actions', () => {
 
     try {
       renderWith(false);
-      const baselineButtons = Array.from(
-        container.querySelectorAll(`.${styles.actions} button`),
-      ).map((btn) => btn.textContent?.trim());
-      expect(baselineButtons).toEqual(['Download', 'Open']);
+      expectBuiltIn();
 
       renderWith(true);
       expect(renderActions).toHaveBeenCalledTimes(1);
-      const fallbackButtons = Array.from(
-        container.querySelectorAll(`.${styles.actions} button`),
-      ).map((btn) => btn.textContent?.trim());
-      expect(fallbackButtons).toEqual(['Download', 'Open']);
+      const info = renderActions.mock.calls[0]![0];
+      expect(info.defaultCopyAction).not.toBeNull();
+      expect(info.defaultEditAction).not.toBeNull();
+      expect(info.defaultActions).not.toBeNull();
+      expectBuiltIn();
     } finally {
       act(() => root.unmount());
     }
@@ -1797,6 +1819,13 @@ describe('custom artifact card actions', () => {
     document.body.appendChild(container);
     const root = createRoot(container);
     let capturedLinkInfo: ArtifactActionsRenderInfo | undefined;
+    let capturedRelativeInfo: ArtifactActionsRenderInfo | undefined;
+    const relativeArtifact = {
+      ...workspaceTextArtifact,
+      id: 'art-relative',
+      title: 'relative.txt',
+      workspacePath: 'notes.txt',
+    };
 
     try {
       act(() => {
@@ -1844,6 +1873,20 @@ describe('custom artifact card actions', () => {
                         </>
                       );
                     }
+                    if (info.artifact.id === 'art-relative') {
+                      capturedRelativeInfo = info;
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            data-testid="relative-extra-btn"
+                          >
+                            Host
+                          </button>
+                          {info.defaultActions}
+                        </>
+                      );
+                    }
                     return undefined;
                   },
                 },
@@ -1851,16 +1894,19 @@ describe('custom artifact card actions', () => {
             >
               <TurnOutputs
                 turnId="turn-compose"
+                sourceSessionId="sess-1"
                 workspaceCwd="/primary"
                 changes={[]}
                 artifacts={[
                   workspaceTextArtifact,
                   workspaceHtmlArtifact,
                   linkArtifact,
+                  relativeArtifact,
                 ]}
                 scheduledTasks={[]}
                 onReviewChanges={() => {}}
                 onOpenArtifact={() => {}}
+                onEditArtifact={() => {}}
                 onOpenScheduledTask={() => {}}
               />
             </WebShellCustomizationProvider>
@@ -1868,8 +1914,15 @@ describe('custom artifact card actions', () => {
         );
       });
 
+      const showMore = Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent?.includes('more artifacts'),
+      );
+      expect(showMore).toBeTruthy();
+      act(() =>
+        showMore!.dispatchEvent(new MouseEvent('click', { bubbles: true })),
+      );
       const cards = Array.from(container.querySelectorAll(`.${styles.card}`));
-      expect(cards).toHaveLength(3);
+      expect(cards).toHaveLength(4);
 
       const textActions = Array.from(
         cards[0]!.querySelectorAll(`.${styles.actions} button`),
@@ -1888,6 +1941,25 @@ describe('custom artifact card actions', () => {
         ),
       ).map((el) => el.textContent?.trim());
       expect(linkActions).toEqual(['Copy Link', 'Open']);
+
+      expect(capturedRelativeInfo?.defaultCopyAction).not.toBeNull();
+      expect(capturedRelativeInfo?.defaultEditAction).not.toBeNull();
+      const relativeActions = cards[3]!;
+      expect(
+        relativeActions.querySelector<HTMLElement>(
+          '[data-testid="relative-extra-btn"]',
+        )?.textContent,
+      ).toBe('Host');
+      expect(
+        relativeActions.querySelector(
+          'button[aria-label="Copy path: notes.txt"]',
+        ),
+      ).not.toBeNull();
+      expect(
+        Array.from(relativeActions.querySelectorAll('button')).some(
+          (button) => button.textContent?.trim() === 'Continue editing',
+        ),
+      ).toBe(true);
     } finally {
       act(() => root.unmount());
     }

@@ -132,6 +132,12 @@ function renderOutputs(
   return container;
 }
 
+function findCopyButton(root: HTMLElement) {
+  return root.querySelector<HTMLButtonElement>(
+    'button[aria-label^="Copy path: "]',
+  );
+}
+
 const sourceHtmlArtifact: WebShellSessionArtifact = {
   id: 'ws-report',
   title: 'report.html',
@@ -218,6 +224,19 @@ describe('Continue editing', () => {
     expect(readSessionArtifactContent).not.toHaveBeenCalled();
   });
 
+  it('offers Continue editing on a plain workspace card and references its path', () => {
+    const onEditArtifact = vi.fn();
+    const card = renderOutputs([sourceHtmlArtifact], { onEditArtifact });
+    const edit = Array.from(card.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Continue editing',
+    );
+    expect(edit).toBeDefined();
+    act(() => edit!.click());
+    expect(onEditArtifact).toHaveBeenCalledWith('reports/report.html');
+    expect(stat).not.toHaveBeenCalled();
+    expect(readFileBytes).not.toHaveBeenCalled();
+  });
+
   it('requires a readable same-session file and workspace authority', () => {
     const onEditArtifact = vi.fn();
     const current = makeLinkedCard('current', sourceHtmlArtifact);
@@ -265,9 +284,10 @@ describe('TurnOutputs artifact summaries', () => {
     expect(
       card.querySelector('img:not([data-artifact-icon]), iframe'),
     ).toBeNull();
-    const copy = card.querySelector<HTMLButtonElement>(
-      '[aria-label="Copy path"]',
-    )!;
+    const copy = findCopyButton(card)!;
+    expect(copy.getAttribute('aria-label')).toBe(
+      'Copy path: reports/report.html',
+    );
     const feedback = vi.fn();
     card.setAttribute('data-web-shell-root', '');
     card.addEventListener('qwen:toast-request', feedback);
@@ -293,15 +313,13 @@ describe('TurnOutputs artifact summaries', () => {
     'https://example.org',
   ])('rejects ambiguous paths: %j', (workspacePath) => {
     const card = renderOutputs([{ ...sourceHtmlArtifact, workspacePath }]);
-    expect(card.querySelector('[aria-label="Copy path"]')).toBeNull();
+    expect(findCopyButton(card)).toBeNull();
   });
 
   it('never copies a snapshot hint, missing source or denied source', () => {
     const current = makeLinkedCard('current', sourceHtmlArtifact);
     expect(
-      renderOutputs([current])
-        .querySelector('[aria-label="Copy path"]')
-        ?.getAttribute('title'),
+      findCopyButton(renderOutputs([current]))?.getAttribute('title'),
     ).toContain('reports/report.html');
     for (const artifact of [
       { ...current, linkedSource: undefined },
@@ -315,9 +333,7 @@ describe('TurnOutputs artifact summaries', () => {
       { ...sourceHtmlArtifact, storage: 'managed' },
       { ...sourceHtmlArtifact, status: 'missing' },
     ] as WebShellSessionArtifact[]) {
-      expect(
-        renderOutputs([artifact]).querySelector('[aria-label="Copy path"]'),
-      ).toBeNull();
+      expect(findCopyButton(renderOutputs([artifact]))).toBeNull();
     }
   });
 });

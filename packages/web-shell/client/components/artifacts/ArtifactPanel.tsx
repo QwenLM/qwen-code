@@ -97,6 +97,10 @@ import {
   PreviewInsertScope,
 } from './MarkdownSelectionPrompt';
 import { BtwMessage } from '../messages/BtwMessage';
+import {
+  resolveArtifactPanelEditTarget,
+  type ArtifactEditOptions,
+} from './artifact-composer';
 import { ArtifactPanelHeaderLeading } from './ArtifactPanelHeaderLeading';
 import {
   DropdownMenu,
@@ -611,10 +615,7 @@ interface ArtifactPanelProps {
   trajectoryNavigation?: TrajectoryNavigation;
   onOpenFiles?: () => void;
   onReferenceFile?: (path: string) => void;
-  artifactEdit?: {
-    byTurn: ReadonlyMap<string, readonly WebShellSessionArtifact[]>;
-    onEdit: (path: string) => void;
-  };
+  artifactEdit?: ArtifactEditOptions;
   tableComposer?: TableComposer;
   onOpenWebPreview?: () => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
@@ -1508,27 +1509,13 @@ export function ArtifactPanel({
     (activeTab?.kind === 'files' || activeWorkspaceActions)
       ? tableComposer
       : undefined;
-  let editTarget: WebShellSessionArtifact | undefined;
-  if (
-    artifactEdit &&
-    panelComposer?.enabled &&
-    activeTab?.kind === 'artifact' &&
-    activeTabArtifact &&
-    sessionArtifacts?.includes(activeTabArtifact)
-  ) {
-    editTarget = activeTabArtifact;
-    if (activeTabArtifact.storage === 'published') {
-      for (const group of artifactEdit.byTurn.values()) {
-        const snapshot = group.find(
-          (item) => item.id === activeTab.artifactId && item.linkedSource,
-        );
-        if (snapshot) {
-          editTarget = snapshot;
-          break;
-        }
-      }
-    }
-  }
+  const editTarget = resolveArtifactPanelEditTarget(
+    artifactEdit,
+    panelComposer?.enabled,
+    activeTab,
+    activeTabArtifact,
+    sessionArtifacts,
+  );
   const panel = (
     <RightPanelShell
       tabs={tabDescriptors}

@@ -1,7 +1,13 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import type { DaemonSessionTaskWithWorkflowStatus } from '@qwen-code/sdk/daemon';
 import { CircleHelpIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { explainDisplayLabel } from '../../utils/composerTasks';
+import type { ArtifactEditOptions } from './artifact-composer';
 import { ArtifactEditButton } from './TurnOutputs';
 import type { WebShellSessionArtifact } from './session-artifact-contract';
 import styles from './ArtifactPanel.module.css';
@@ -13,10 +19,7 @@ export function ArtifactPanelHeaderLeading({
   explainTask,
   onExplainTask,
 }: {
-  artifactEdit?: {
-    byTurn: ReadonlyMap<string, readonly WebShellSessionArtifact[]>;
-    onEdit: (path: string) => void;
-  };
+  artifactEdit?: ArtifactEditOptions;
   currentSessionId?: string;
   editTarget?: WebShellSessionArtifact;
   explainTask?: DaemonSessionTaskWithWorkflowStatus | null;

@@ -807,7 +807,7 @@ const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
       <button
         type="button"
         className={styles.reviewButton}
-        aria-label={t('sidebar.copyWorkspacePath')}
+        aria-label={`${t('sidebar.copyWorkspacePath')}: ${path}`}
         title={`${t('sidebar.copyWorkspacePath')}: ${path}`}
         onClick={({ currentTarget }) => {
           const scope = currentTarget.closest('[data-web-shell-root]');
@@ -825,14 +825,24 @@ const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
         <CopyIcon size={16} strokeWidth={1.8} aria-hidden="true" />
       </button>
     ) : null;
+  const editAction =
+    onEditArtifact && downloadable && workspaceActions ? (
+      <ArtifactEditButton
+        artifact={artifact}
+        sessionId={sourceSessionId}
+        onEdit={onEditArtifact}
+      />
+    ) : null;
+  const defaultActions = (
+    <>
+      {defaultDownloadAction}
+      {defaultOpenAction}
+      {copyAction}
+      {editAction}
+    </>
+  );
   let actionsContent: ReactNode;
   if (renderActions) {
-    const defaultActions = (
-      <>
-        {defaultDownloadAction}
-        {defaultOpenAction}
-      </>
-    );
     actionsContent = renderActions({
       artifact,
       turnId,
@@ -848,25 +858,16 @@ const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
       download: downloadable ? handleDownload : undefined,
       defaultDownloadAction,
       defaultOpenAction,
+      defaultCopyAction: copyAction,
+      defaultEditAction: editAction,
       defaultActions,
     });
   }
   if (actionsContent === undefined) {
     actionsContent =
-      defaultDownloadAction || defaultOpenAction || copyAction ? (
-        <>
-          {defaultDownloadAction}
-          {defaultOpenAction}
-          {copyAction}
-          {onEditArtifact && downloadable && workspaceActions && (
-            <ArtifactEditButton
-              artifact={artifact}
-              sessionId={sourceSessionId}
-              onEdit={onEditArtifact}
-            />
-          )}
-        </>
-      ) : null;
+      defaultDownloadAction || defaultOpenAction || copyAction || editAction
+        ? defaultActions
+        : null;
   }
   const showActions =
     actionsContent !== null &&

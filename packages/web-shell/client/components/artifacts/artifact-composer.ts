@@ -1,3 +1,8 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { useCallback, type MutableRefObject, type RefObject } from 'react';
 import {
   createComposerTagForItem,
@@ -7,8 +12,40 @@ import {
 } from '../../hooks/useAtMentionSources';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import type { DaemonFileScope } from './daemon-workspace-files';
+import type { WebShellSessionArtifact } from './session-artifact-contract';
 
 export type ArtifactComposerReveal = (focus?: () => void) => boolean;
+
+export interface ArtifactEditOptions {
+  byTurn: ReadonlyMap<string, readonly WebShellSessionArtifact[]>;
+  onEdit: (path: string) => void;
+}
+
+export function resolveArtifactPanelEditTarget(
+  artifactEdit: ArtifactEditOptions | undefined,
+  composerEnabled: boolean | undefined,
+  activeTab: { kind?: string; artifactId?: string } | undefined,
+  activeArtifact: WebShellSessionArtifact | undefined,
+  sessionArtifacts: readonly WebShellSessionArtifact[] | undefined,
+): WebShellSessionArtifact | undefined {
+  if (
+    !artifactEdit ||
+    !composerEnabled ||
+    activeTab?.kind !== 'artifact' ||
+    !activeArtifact ||
+    !sessionArtifacts?.includes(activeArtifact)
+  ) {
+    return undefined;
+  }
+  if (activeArtifact.storage !== 'published') return activeArtifact;
+  for (const group of artifactEdit.byTurn.values()) {
+    const snapshot = group.find(
+      (item) => item.id === activeTab.artifactId && item.linkedSource,
+    );
+    if (snapshot) return snapshot;
+  }
+  return activeArtifact;
+}
 
 export function useArtifactComposerReveal({
   artifactPanelOpenRef,
