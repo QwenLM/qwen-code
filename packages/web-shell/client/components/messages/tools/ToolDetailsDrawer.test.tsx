@@ -14,6 +14,7 @@ import { MODEL_SHEET_QUERY } from '../../../hooks/useIsTouchComposer';
 import { registerOverlay } from '../../overlays/overlay-stack';
 import { WebShellPortalRootContext } from '../../../portalRoot';
 import { OpenTrajectory } from '../../../trajectory/TrajectoryLink';
+import { ShellDetailsProvider } from '../../../shellDetailsContext';
 import {
   ToolDetailsContext,
   type ToolDetailsLoader,
@@ -333,6 +334,44 @@ it('shows the display path and read content, not hidden payload fields', () => {
   expect(dialog()?.textContent?.match(/notes\.txt/g)).toHaveLength(1);
   expect(dialog()?.textContent).toContain('visible content');
   expect(dialog()?.textContent).not.toMatch(/outside|hidden/);
+});
+
+it('only dismisses the drawer when the background shell handoff succeeds', async () => {
+  const onOpen = vi
+    .fn()
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  const shell = {
+    ...tool,
+    toolName: 'run_shell_command',
+    args: { command: 'watch' },
+    rawOutput: 'Background shell bg_demo started.',
+  };
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <WebShellPortalRootContext.Provider value={portal}>
+          <ShellDetailsProvider onOpen={onOpen} getTask={() => undefined}>
+            <ToolDetailsDrawerScope sessionId="one">
+              <MessageItem
+                message={{ role: 'tool_group', id: 'group', tools: [shell] }}
+              />
+            </ToolDetailsDrawerScope>
+          </ShellDetailsProvider>
+        </WebShellPortalRootContext.Provider>
+      </I18nProvider>,
+    ),
+  );
+  act(() => details()!.click());
+  const open = dialog()!.querySelector<HTMLButtonElement>(
+    '[data-testid="bg-shell-card"] button',
+  )!;
+  await act(async () => open.click());
+  expect(onOpen).toHaveBeenCalledWith({ taskId: 'bg_demo' });
+  expect(dialog()).not.toBeNull();
+  await act(async () => open.click());
+  expect(onOpen).toHaveBeenCalledTimes(2);
+  expect(dialog()).toBeNull();
 });
 
 it('retains the workspace-relative edit path', () => {

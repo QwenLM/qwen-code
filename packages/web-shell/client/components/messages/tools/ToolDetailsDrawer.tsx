@@ -29,6 +29,10 @@ import { Drawer, DrawerContent, DrawerTitle } from '../../ui/drawer';
 import { getMcpAppDisplay } from '../McpApp';
 import { ToolFilePreviewButton } from '../ToolFilePreviewButton';
 import {
+  OptionalShellDetailsProvider,
+  useShellDetails,
+} from '../../../shellDetailsContext';
+import {
   GenericToolDetails,
   getToolHeaderKind,
   hasDetailView,
@@ -143,6 +147,8 @@ function ToolDetailsDrawer({
   const scope = useContext(ToolDetailsActionContext);
   const turnId = useContext(ToolTurnContext);
   const layer = useOverlayLayer({ band: 'drawer', preserveImeEscape: true });
+  const shell = useShellDetails();
+  const drawer = useRef<HTMLDivElement>(null);
   const specialized = hasDetailView(tool);
   const raw = tool.rawOutput;
   // Cancelled daemon calls may repeat the input dump in reason and text.
@@ -210,6 +216,7 @@ function ToolDetailsDrawer({
           </Button>
         </div>
         <div
+          ref={drawer}
           className="min-h-0 space-y-4 overflow-auto p-4 [overflow-wrap:anywhere]"
           data-vaul-no-drag=""
         >
@@ -233,13 +240,29 @@ function ToolDetailsDrawer({
             </bdi>
           )}
           {specialized ? (
-            <ToolLine
-              tool={tool}
-              forceExpanded
-              hideHeader
-              workspaceCwd={scope?.workspaceCwd}
-              onTurnOutputOpen={openOutput}
-            />
+            <OptionalShellDetailsProvider
+              value={
+                shell && {
+                  ...shell,
+                  onOpen: async (request) => {
+                    const opened = await shell.onOpen(request);
+                    if (opened && drawer.current) {
+                      navigating.current = true;
+                      close();
+                    }
+                    return opened;
+                  },
+                }
+              }
+            >
+              <ToolLine
+                tool={tool}
+                forceExpanded
+                hideHeader
+                workspaceCwd={scope?.workspaceCwd}
+                onTurnOutputOpen={openOutput}
+              />
+            </OptionalShellDetailsProvider>
           ) : (
             <>
               {['display_image', 'zoom_image'].includes(
