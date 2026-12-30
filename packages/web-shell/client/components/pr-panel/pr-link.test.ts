@@ -56,6 +56,12 @@ describe('pr-link', () => {
       ),
     ).toMatchObject({ section: 'summary' });
     expect(
+      parseGitHubPrUrl('https://github.com/QwenLM/qwen-code/PULL/21419/FILES/'),
+    ).toMatchObject({
+      section: 'changes',
+      url: 'https://github.com/QwenLM/qwen-code/pull/21419',
+    });
+    expect(
       parseGitHubPrUrl('https://GHES.Corp.Example:8443/org/repo.git/pull/7'),
     ).toMatchObject({
       host: 'ghes.corp.example:8443',

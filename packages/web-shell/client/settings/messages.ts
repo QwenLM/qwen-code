@@ -94,6 +94,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.experimental.goalStages': 'Goal Stages Workflow',
   'settings.description.experimental.goalStages':
     'Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow. Applies to new Web Shell sessions immediately; running sessions and the CLI need a restart.',
+  'settings.label.experimental.swarm': 'Swarm',
+  'settings.description.experimental.swarm':
+    'Enable daemon-managed Swarm multi-session orchestration (/swarm) and the Swarm panel in Web Shell. Disabled by default; takes effect immediately without restarting.',
   'settings.description.general.showSessionRecap':
     'Auto-show an expandable two-line "where you left off" recap above the composer after returning from time away. Off by default. Use /recap to trigger manually regardless of this setting.',
 
@@ -1019,6 +1022,8 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
     '永続化された ACP および daemon セッションに、プロセス間の書き込みフェンスを有効にします。有効値は ACP または daemon プロセスの起動時に固定されます。同時に書き込む ACP または daemon はすべてこの設定をオンにする必要があります。対話型および headless の書き込み側はこのプロトコルに参加しません。',
   'settings.description.experimental.streamingToolDispatch':
     'イベントバス上で、OpenAI Responses が単一のツール呼び出し完了（response.output_item.done）を通知した時点で、条件を満たすローカル読み取り専用ツール（read_file、grep_search、glob、list_directory）を直ちに開始し、モデルストリーム全体の終了を待ちません。ツールライフサイクル Hook、Mod ツール Hook、マネージドなリモート実行、または制限付き headless ツール予算がある場合は、標準のバッチ経路に戻ります。QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 または =0 で上書きできます。プロジェクトの `.env` や `settings.env` ではこの変数を設定できません。',
+  'settings.description.experimental.swarm':
+    'Daemon 管理の Swarm マルチセッションオーケストレーション（/swarm）と Web Shell の Swarm パネルを有効にします。デフォルトはオフで、再起動せずに即座に反映されます。',
   'settings.description.fastModel':
     'プロンプト提案と投機実行に使うモデルです。空欄の場合はメインモデルを使います。より小さく速いモデル（例: qwen3-coder-flash）は遅延とコストを下げられます。',
   'settings.description.general.cleanupPeriodDays':
@@ -1166,6 +1171,7 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
     'ACP セッション書き込みリースを有効化',
   'settings.label.experimental.streamingToolDispatch':
     'ストリーミング中のツール先行実行',
+  'settings.label.experimental.swarm': 'Swarm を有効化',
   'settings.label.general.cleanupPeriodDays': 'クリーンアップ周期（日）',
   'settings.label.general.displayLanguage': '言語: 表示翻訳',
   'settings.label.general.enableAutoUpdate': '自動更新を有効化',
@@ -1939,6 +1945,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.experimental.goalStages': 'Goal 阶段化工作流',
   'settings.description.experimental.goalStages':
     '为长周期 Goal 启用持久化的会话级阶段追踪（task_create / task_update / task_list），并在 Web Shell 工作流面板展示阶段进度、阶段结论、交付物与继续执行控制。默认关闭；可与 experimental.sessionWorkflow 共存。对新的 Web Shell 会话立即生效；运行中的会话和 CLI 需要重启。',
+  'settings.label.experimental.swarm': '启用 Swarm 蜂群协作',
+  'settings.description.experimental.swarm':
+    '启用由 Daemon 托管的 Swarm 多会话协同编排（/swarm）及 Web Shell Swarm 面板。默认关闭；修改后立即生效，无需重启。',
   'settings.label.experimental.emitToolUseSummaries': '工具使用摘要',
   'settings.description.experimental.emitToolUseSummaries':
     '每个工具批次完成后生成一个简短的 LLM 标签。已完成工具组的标签会替代通用的 Tool × N 标题；强制展开的工具组下方显示弱化的 ● <label> 行。需要配置快速模型。',
@@ -2748,6 +2757,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.experimental.goalStages': 'Поэтапный воркфлоу Goal',
   'settings.description.experimental.goalStages':
     'Включить сохраняемое отслеживание этапов в рамках сессии (task_create/task_update/task_list) для длительных Goal и отображать прогресс этапов, сводки, результаты и управление продолжением на панели воркфлоу Web Shell. По умолчанию выключено; совместимо с experimental.sessionWorkflow. Применяется к новым сессиям Web Shell сразу; запущенным сессиям и CLI нужен перезапуск.',
+  'settings.label.experimental.swarm': 'Включить Swarm',
+  'settings.description.experimental.swarm':
+    'Включить управляемую демоном многосессионную оркестрацию Swarm (/swarm) и панель Swarm в Web Shell. По умолчанию выключено; применяется сразу без перезапуска.',
   'settings.label.experimental.emitToolUseSummaries':
     'Сводки использования инструментов',
   'settings.description.experimental.emitToolUseSummaries':
@@ -3508,6 +3520,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.experimental.goalStages': 'سير عمل مراحل الهدف',
   'settings.description.experimental.goalStages':
     'تفعيل تتبع المراحل الدائم على مستوى الجلسة (task_create وtask_update وtask_list) للأهداف طويلة الأمد وعرض تقدم المراحل والملخصات والمخرجات وعناصر التحكم في المتابعة داخل لوحة سير العمل في Web Shell. معطل افتراضيًا؛ يعمل جنبًا إلى جنب مع experimental.sessionWorkflow. يسري على جلسات Web Shell الجديدة فورًا؛ أما الجلسات قيد التشغيل وواجهة CLI فتحتاج إلى إعادة تشغيل.',
+  'settings.label.experimental.swarm': 'تفعيل Swarm',
+  'settings.description.experimental.swarm':
+    'تفعيل تنسيق الجلسات المتعددة Swarm المُدار عبر daemon (/swarm) ولوحة Swarm في Web Shell. معطل افتراضيًا ويسري فورًا دون إعادة تشغيل.',
   'settings.label.experimental.emitToolUseSummaries': 'ملخصات استخدام الأدوات',
   'settings.description.experimental.emitToolUseSummaries':
     'توليد وسم مختصر بالذكاء الاصطناعي بعد كل دفعة أدوات. يتطلب تهيئة نموذج سريع.',

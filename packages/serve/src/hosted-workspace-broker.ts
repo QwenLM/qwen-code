@@ -5,6 +5,7 @@
  */
 
 import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
+import { workerLabels } from './hosted-worker-environment.js';
 import {
   parseManagedDeliveryEntry,
   type ManagedDeliveryEntry,
@@ -143,6 +144,19 @@ export function isBrokerContention(cause: unknown): boolean {
     cause.status === 503 &&
     (cause.code === 'tenant_guard_contended' ||
       cause.code === 'runtime_reconcile_in_progress')
+  );
+}
+
+/**
+ * Whether the provider confirmed that the Runtime of this request is gone for
+ * good, so that nothing of it runs any more. Without the confirmation the same
+ * code only means that the Worker is lost, and it may still run.
+ */
+export function isRuntimeTerminated(cause: unknown): boolean {
+  return (
+    cause instanceof HostedWorkspaceBrokerRejection &&
+    cause.code === 'runtime_broker_runtime_lost' &&
+    cause.details?.['terminated'] === true
   );
 }
 
@@ -456,11 +470,15 @@ export class HostedWorkspaceBroker {
   /** The binding the latest warm selected; each warm replaces it. */
   warmedRuntime?: { initialBindingId: string; initialGeneration: string };
 
+  workerEnvironment?: ReturnType<typeof workerLabels>;
+
   async warm(): Promise<void> {
     this.warmedRuntime = undefined;
+    this.workerEnvironment = undefined;
     const response = await this.harnessRequest('/runtimes:warm', {});
     if (response['runtime'] === undefined) return;
     this.readRuntime(response);
+    this.workerEnvironment = workerLabels(response['workerEnvironment']);
     this.warmedRuntime = {
       initialBindingId: this.runtime!.bindingId,
       initialGeneration: this.runtime!.generation,
@@ -647,6 +665,12 @@ export class HostedWorkspaceBroker {
         !/^[1-9][0-9]{0,18}$/u.test(workspaceGeneration)
       )
         throw new Error('Runtime Broker binding is invalid.');
+      if (
+        this.runtime?.bindingId !== binding['bindingId'] ||
+        this.runtime.generation !== generation ||
+        this.runtime.workspaceGeneration !== workspaceGeneration
+      )
+        this.workerEnvironment = undefined;
       this.runtime = {
         bindingId: binding['bindingId'],
         generation,

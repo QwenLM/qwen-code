@@ -517,7 +517,7 @@ public class JdbcManagedUserMessageStore
     private String lockSession(String tenant, String session) {
         var status = jdbc.query("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
                 (row, index) -> row.getString(1), tenant, session);
-        if (status.isEmpty()) {
+        if (status.isEmpty() || "IMPORTING".equals(status.getFirst())) {
             throw new ManagedAgentException(404, "session_not_found", "Session not found.");
         }
         return status.getFirst();
@@ -531,7 +531,7 @@ public class JdbcManagedUserMessageStore
                         + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
                 (row, index) -> new LockedSession(row.getString(1), row.getObject(2, Long.class), row.getString(3)),
                 tenant, session);
-        if (rows.isEmpty()) {
+        if (rows.isEmpty() || "IMPORTING".equals(rows.getFirst().status())) {
             throw new ManagedAgentException(404, "session_not_found", "Session not found.");
         }
         return rows.getFirst();
@@ -579,7 +579,7 @@ public class JdbcManagedUserMessageStore
     private Snapshot tryReadSnapshot(String tenant, String session) {
         var status = jdbc.query("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                 (row, index) -> row.getString(1), tenant, session);
-        if (status.isEmpty()) {
+        if (status.isEmpty() || "IMPORTING".equals(status.getFirst())) {
             throw new ManagedAgentException(404, "session_not_found", "Session not found.");
         }
         if (!"ACTIVE".equals(status.getFirst())) {

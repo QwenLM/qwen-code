@@ -618,7 +618,7 @@ describe('session status cache invalidation boundaries', () => {
       // so its warm snapshot must survive.
       await bridge.invokeWorkspaceCommand(
         SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan,
-        {},
+        { scope: 'project', sources: [], existing: [] },
       );
       await bridge.getSessionContextStatus(b.sessionId);
       expect(siblingCalls()).toBe(1);

@@ -47,6 +47,7 @@ import type * as Cleanup from './cleanup-types.js';
 import type * as Logs from './logs-types.js';
 import * as Inbox from './inbox-agent.js';
 import { makeInboxLearning } from './inbox-learning-requests.js';
+import { makeSessionSwarmRequests } from './session-swarm-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
 import * as ConflictPreflight from './git-conflict-preflight.js';
@@ -274,6 +275,8 @@ import type {
   DaemonGitCheckoutResult,
   DaemonGitWorktreesResult,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeArtifactReleasePreviewResult,
+  DaemonGitWorktreeArtifactReleaseResult,
   DaemonGitWorktreeStatusesResult,
   DaemonGitWorktreeRemoveResult,
   DaemonGitPushResult,
@@ -843,6 +846,8 @@ export interface CreateSessionRequest {
     baseRef?: string;
     /** Optional new branch name; defaults to a detached checkout. */
     branch?: string;
+    /** Internal hint to defer checkout for eligible default Web Shell sessions. */
+    lazy?: boolean;
   };
   /**
    * Create a new git branch and check it out before starting the
@@ -4612,15 +4617,21 @@ export class DaemonClient {
    * Transfer a worktree session's checkout ownership to a fresh replacement
    * session (`POST /session/:id/worktree-reset`, capability
    * `session_worktree_reset_v1`). Resolves 200 with the replacement
-   * session's create-shape response. The route never reads a caller-supplied
-   * client id, so this method takes none — but the response is not
-   * registration-free: a fresh transfer mints an owner-style `clientId` for
-   * the spawn it performs, registers it on the replacement, and returns it in
-   * the body, while an idempotent resume of a committed transfer returns
-   * none. That registration is not an attachment (the replacement's attach
-   * count is unaffected), and nothing detaches it for you — pass a minted id
-   * you do not keep using to `detachSession`, or the replacement never
-   * reaches the daemon's idle cleanup. Typed 409 bodies carry the reset
+   * session's create-shape response. The route accepts an optional
+   * `X-Qwen-Client-Id` client-id hint; the hint is not registered itself. A
+   * fresh transfer always mints an owner-style `clientId` for the replacement
+   * and returns that minted id in the body (an idempotent resume of a
+   * committed transfer returns none). Pass a `qwen-channel-worker:<pid>` hint
+   * to mark the minted registration with the channel-worker role, and set
+   * `sourceType: "channel"` in `req` as well — source metadata is not
+   * inherited from the superseded session — for the replacement to be treated
+   * as a channel session and qualify for worker-only capacity eviction and
+   * idle-TTL reaping. The minted registration is not an
+   * attachment (the replacement's attach count is unaffected), but it holds
+   * immediate idle cleanup off: detach the response's minted `clientId` if
+   * you do not keep using it (detaching the hint is a no-op). A channel
+   * replacement may still be reclaimed at the idle TTL even with its pump
+   * attached. Typed 409 bodies carry the reset
    * taxonomy: `worktree_reset_unsupported` (not a worktree session),
    * `worktree_reset_active` (a session involved is busy), and
    * `worktree_reset_invalid_state` (corrupt or ambiguous ownership state; a
@@ -4645,12 +4656,13 @@ export class DaemonClient {
   async resetWorktreeSession(
     sessionId: string,
     req: WorktreeResetSessionRequest = {},
+    clientId?: string,
   ): Promise<DaemonSession> {
     return await this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/worktree-reset`,
       {
         method: 'POST',
-        headers: this.headers({ 'Content-Type': 'application/json' }),
+        headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
         body: JSON.stringify({
           ...(req.workspaceCwd !== undefined ? { cwd: req.workspaceCwd } : {}),
           ...(req.modelServiceId !== undefined
@@ -5335,6 +5347,25 @@ export class DaemonClient {
       { clientId },
     );
   }
+
+  private readonly swarmRequests = makeSessionSwarmRequests(
+    this.jsonRequest.bind(this),
+    async (path, label, opts) => {
+      const res = await this._fetch(this.baseUrl + path, {
+        headers: this.headers({ Accept: 'text/event-stream' }, opts.clientId),
+        signal: opts.signal,
+      });
+      if (!res.ok) throw await this.failOnError(res, label);
+      return res;
+    },
+  );
+  readonly sessionSwarm = this.swarmRequests.sessionSwarm;
+  readonly activateSessionSwarm = this.swarmRequests.activateSessionSwarm;
+  readonly stopSessionSwarm = this.swarmRequests.stopSessionSwarm;
+  readonly postSessionSwarmMessage = this.swarmRequests.postSessionSwarmMessage;
+  readonly sendSessionSwarmDirectMessage =
+    this.swarmRequests.sendSessionSwarmDirectMessage;
+  readonly sessionSwarmEvents = this.swarmRequests.sessionSwarmEvents;
 
   acknowledgeSessionGoalStage(
     sessionId: string,
@@ -10166,6 +10197,28 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
+  workspaceGitWorktreeArtifactReleasePreview(
+    path: string,
+  ): Promise<DaemonGitWorktreeArtifactReleasePreviewResult> {
+    return this.client.workspaceJsonRequest<DaemonGitWorktreeArtifactReleasePreviewResult>(
+      this.workspaceSelector,
+      '/git/worktrees/artifacts/release/preview',
+      'POST /workspaces/:workspace/git/worktrees/artifacts/release/preview',
+      { method: 'POST', body: { path }, mode: 'rest' },
+    );
+  }
+
+  workspaceGitWorktreeArtifactRelease(
+    path: string,
+    planId: string,
+  ): Promise<DaemonGitWorktreeArtifactReleaseResult> {
+    return this.client.workspaceJsonRequest<DaemonGitWorktreeArtifactReleaseResult>(
+      this.workspaceSelector,
+      '/git/worktrees/artifacts/release',
+      'POST /workspaces/:workspace/git/worktrees/artifacts/release',
+      { method: 'POST', body: { path, planId }, mode: 'rest' },
+    );
+  }
   workspaceGitWorktreeStatuses(
     paths: string[],
   ): Promise<DaemonGitWorktreeStatusesResult> {
