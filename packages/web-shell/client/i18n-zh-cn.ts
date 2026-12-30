@@ -569,7 +569,6 @@ export const ZH: Messages = {
   'managed.phase.admitted': '已接收',
   'managed.phase.runtime_starting': '环境准备中',
   'managed.phase.agent_running': '思考／生成中',
-  'managed.workspaceBusy': '工作区正忙，等待可用',
   'managed.phase.waiting_runtime': '等待执行环境',
   'managed.phase.tool_running': '执行工具中',
   'managed.phase.cancelling': '取消中',

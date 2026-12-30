@@ -7,6 +7,7 @@ import { useSharedNow } from '../../hooks/useSharedNow';
 import { useI18n } from '../../i18n';
 import { Spinner } from '../ui/spinner';
 import styles from '../StreamingStatus.module.css';
+import { useManagedSessionProgressWaitText } from './managed-session-progress-messages';
 
 function waitingForWorkspace(
   summary: ManagedAgentSessionSummary,
@@ -35,6 +36,7 @@ export function ManagedSessionProgress({
   loading: boolean;
 }) {
   const { t } = useI18n();
+  const waitText = useManagedSessionProgressWaitText();
   const active = summary && isManagedSessionRunning(summary.phase);
   const now = useSharedNow(Boolean(active));
   if (!submitting && !loading && !active) return null;
@@ -48,7 +50,7 @@ export function ManagedSessionProgress({
           : loading
             ? t('managed.loading')
             : waitingForWorkspace(summary!, events)
-              ? t('managed.workspaceBusy')
+              ? waitText
               : t(`managed.phase.${summary!.phase}`)}
       </span>
       {active && !submitting && !loading && (

@@ -603,7 +603,6 @@ const EN: Messages = {
   'managed.phase.admitted': 'Accepted',
   'managed.phase.runtime_starting': 'Preparing environment',
   'managed.phase.agent_running': 'Thinking / responding',
-  'managed.workspaceBusy': 'Waiting for workspace access',
   'managed.phase.waiting_runtime': 'Waiting for environment',
   'managed.phase.tool_running': 'Executing tool',
   'managed.phase.cancelling': 'Cancelling',
