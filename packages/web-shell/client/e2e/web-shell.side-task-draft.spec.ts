@@ -59,7 +59,9 @@ test('manual side task creates on send and retries only on the allocated child',
   const editor = draft.locator('.cm-content');
   for (let i = 0; i < 2; i++) {
     await add.click();
-    await page.getByText('New side task', { exact: true }).click();
+    const newTask = page.getByText('New side task', { exact: true });
+    await newTask.click();
+    await expect(newTask).not.toBeAttached();
     await expect(editor).toBeFocused();
     await expect(page.getByRole('tab', { name: /Side task/ })).toHaveCount(1);
   }
