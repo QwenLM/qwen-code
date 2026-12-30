@@ -95,6 +95,17 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
     return null;
   }
 
+  if (presentation === 'turn-receipt') {
+    return (
+      <Box flexDirection="row">
+        <Text color={theme.status.success}>{'✓ '}</Text>
+        <Text color={theme.ui.comment} dimColor>
+          {text}
+        </Text>
+      </Box>
+    );
+  }
+
   if (presentation === 'subscription-success') {
     return (
       <Box flexDirection="column">

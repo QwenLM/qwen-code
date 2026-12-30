@@ -462,7 +462,16 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   const { width: terminalWidth, height: terminalHeight } =
     useTerminalDimensions();
   const modBand = useModBand(config);
-  const turnReceipt = useTurnReceipt(Boolean(streaming), config);
+  useTurnReceipt(Boolean(streaming), config, (receipt) => {
+    host.addItem(
+      {
+        type: MessageType.INFO,
+        text: receipt,
+        presentation: 'turn-receipt',
+      },
+      Date.now(),
+    );
+  });
   const toggleShellMode = useCallback(
     () => setShellModeActive((active) => !active),
     [],
@@ -2187,9 +2196,6 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
                       addItem: (item, at) => host.addItem(item, at),
                     }}
                     preferredEditor={settings.merged.general?.preferredEditor}
-                    topLeftReceipt={
-                      !props.screenReader && !dialog ? turnReceipt : null
-                    }
                     topRightLabel={host.sessionName ?? undefined}
                     userMessages={userMessages}
                     config={config}

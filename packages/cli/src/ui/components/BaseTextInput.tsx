@@ -79,10 +79,6 @@ export interface BaseTextInputProps {
   prefixWidth?: number;
   /** Border color for the input box. */
   borderColor?: string;
-  /** Label rendered on the top border line (left-aligned, e.g. turn telemetry receipt). */
-  topLeftLabel?: string;
-  topLeftPrefix?: string;
-  topLeftPrefixColor?: string;
   /** Label rendered on the top border line (right-aligned). Plain string for width calculation. */
   topRightLabel?: string;
   /** Label rendered on the bottom border line without adding an input row. */
@@ -215,9 +211,6 @@ export const BaseTextInput = ({
   prefix,
   prefixWidth = 2,
   borderColor,
-  topLeftLabel,
-  topLeftPrefix,
-  topLeftPrefixColor,
   topRightLabel,
   bottomRightLabel,
   bottomRightLabelColor,
@@ -370,49 +363,15 @@ export const BaseTextInput = ({
   const columns = Math.max(4, terminalWidth - horizontalMargin * 2);
   const labelBudget =
     columns - BORDER_LABEL_DECORATION_WIDTH - BORDER_MIN_LEADING_DASHES;
-  const renderBorder = (
-    label?: string,
-    labelColor?: string,
-    leftLabel?: string,
-    leftPrefix?: string,
-    leftPrefixColor?: string,
-  ) => {
+  const renderBorder = (label?: string, labelColor?: string) => {
     const renderedLabel =
       label && labelBudget > 0 ? truncateToWidth(label, labelBudget) : '';
     const labelWidth = renderedLabel
       ? stringWidth(renderedLabel) + BORDER_LABEL_DECORATION_WIDTH
       : 0;
-    const leftPrefixWidth = leftPrefix ? stringWidth(leftPrefix) + 1 : 0;
-    const leftMaxBudget = Math.max(
-      0,
-      columns -
-        labelWidth -
-        BORDER_LABEL_DECORATION_WIDTH -
-        BORDER_MIN_LEADING_DASHES -
-        leftPrefixWidth,
-    );
-    const renderedLeft =
-      leftLabel && leftMaxBudget >= 6
-        ? truncateToWidth(leftLabel, leftMaxBudget)
-        : '';
-    const leftTotalWidth = renderedLeft
-      ? 2 + 1 + leftPrefixWidth + stringWidth(renderedLeft) + 1
-      : 0;
-    const fillDashes = Math.max(0, columns - labelWidth - leftTotalWidth);
     return (
       <Text color={resolvedBorderColor} wrap="truncate-end">
-        {renderedLeft && (
-          <>
-            {'── '}
-            {leftPrefix && (
-              <>
-                <Text color={leftPrefixColor}>{leftPrefix}</Text>{' '}
-              </>
-            )}
-            <Text color={theme.ui.comment}>{renderedLeft}</Text>{' '}
-          </>
-        )}
-        {'─'.repeat(fillDashes)}
+        {'─'.repeat(Math.max(0, columns - labelWidth))}
         {renderedLabel && (
           <>
             {' '}
@@ -435,13 +394,7 @@ export const BaseTextInput = ({
           visibleLineCount={linesToRender.length}
         />
       )}
-      {renderBorder(
-        topRightLabel,
-        undefined,
-        topLeftLabel,
-        topLeftPrefix,
-        topLeftPrefixColor,
-      )}
+      {renderBorder(topRightLabel)}
       <Box
         borderStyle="single"
         borderTop={false}

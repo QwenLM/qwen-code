@@ -473,6 +473,9 @@ function getHistoryItemMarginTop(
   followsBanner = false,
 ): number {
   if (item.type === 'info') {
+    if (item.presentation === 'turn-receipt') {
+      return 0;
+    }
     const group = getSystemNoticeGroup(item.text);
     if (previousItem) {
       if (previousItem.type === 'info') {

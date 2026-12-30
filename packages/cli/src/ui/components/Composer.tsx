@@ -20,7 +20,6 @@ import { StreamingState } from '../types.js';
 import { FeedbackDialog } from '../FeedbackDialog.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { useModBand } from '../hooks/use-mod-band.js';
-import { useTurnReceipt } from '../hooks/use-turn-receipt.js';
 import { ModBand } from './ModBand.js';
 import { modBandMaxRows } from '../utils/mod-band-tree.js';
 import { t } from '../../i18n/index.js';
@@ -39,10 +38,6 @@ export const Composer = ({ footerRef }: ComposerProps) => {
   const showInput = uiState.isInputActive || uiState.isStatusLineDialogOpen;
   const { vimEnabled } = useVimModeState();
   const modBand = useModBand(config);
-  const turnReceipt = useTurnReceipt(
-    uiState.streamingState === StreamingState.Responding,
-    config,
-  );
 
   const {
     showAutoAcceptIndicator,
@@ -173,7 +168,6 @@ export const Composer = ({ footerRef }: ComposerProps) => {
           promptSuggestion={uiState.promptSuggestion}
           onPromptSuggestionDismiss={uiState.abortPromptSuggestion}
           clipboardUnavailableShownRef={clipboardUnavailableShownRef}
-          turnReceipt={!isScreenReaderEnabled ? turnReceipt : null}
           voiceMicWarnedStatusRef={uiState.voiceMicWarnedStatusRef}
         />
       )}

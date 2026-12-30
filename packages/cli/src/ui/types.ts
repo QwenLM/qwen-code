@@ -262,7 +262,7 @@ export type HistoryItemLlmThoughtContent = HistoryItemBase & {
 export type HistoryItemInfo = HistoryItemBase & {
   type: 'info';
   text: string;
-  presentation?: 'subscription-success';
+  presentation?: 'subscription-success' | 'turn-receipt';
   linkUrl?: string;
   linkText?: string;
 };

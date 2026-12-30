@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import { computeGenerationRates } from '../utils/computeStats.js';
@@ -19,9 +19,9 @@ export interface TurnReceiptInput {
 const MIN_RECEIPT_DURATION_MS = 400;
 
 /**
- * Formats a compact, whisper-quiet telemetry receipt embedded into the
- * composer's top hairline bezel once a turn settles. Returns `null` for
- * instantaneous local commands so slash commands never clutter the bezel.
+ * Formats a compact, quiet completion receipt shown beneath an assistant reply
+ * in the chat transcript (`5.1s · 2 tools · 37.9 tok/s`). Returns `null` for
+ * instantaneous local commands so slash commands never clutter the transcript.
  */
 export function formatTurnReceipt({
   durationMs,
@@ -50,15 +50,17 @@ export function formatTurnReceipt({
 }
 
 /**
- * Tracks a real agent turn's `Responding → Idle` transition and produces a
- * crisp bezel telemetry readout (`4.2s · 2 tools · 21.9 tok/s`) with zero
- * extra timers and zero extra rows.
+ * Watches a real agent turn's active → idle transition and invokes `onReceipt`
+ * once the reply settles (only when actual model generation or tool execution
+ * occurred, never for local slash commands or empty cancelled turns).
  */
 export function useTurnReceipt(
-  isResponding: boolean,
-  config?: Config | null,
-): string | null {
-  const [receipt, setReceipt] = useState<string | null>(null);
+  isTurnActive: boolean,
+  config: Config | null | undefined,
+  onReceipt: (receipt: string) => void,
+): void {
+  const onReceiptRef = useRef(onReceipt);
+  onReceiptRef.current = onReceipt;
   const turnStartRef = useRef<{
     startedAt: number;
     toolCalls: number;
@@ -73,7 +75,7 @@ export function useTurnReceipt(
         : uiTelemetryService.getMetrics();
     };
 
-    if (isResponding) {
+    if (isTurnActive) {
       if (!turnStartRef.current) {
         const metrics = readMetrics();
         turnStartRef.current = {
@@ -81,7 +83,6 @@ export function useTurnReceipt(
           toolCalls: metrics.tools.totalCalls,
           timedRequests: metrics.generation?.timedRequests ?? 0,
         };
-        setReceipt(null);
       }
       return;
     }
@@ -94,18 +95,19 @@ export function useTurnReceipt(
     const durationMs = Math.max(0, Date.now() - start.startedAt);
     const toolCalls = Math.max(0, metrics.tools.totalCalls - start.toolCalls);
     const timedRequests = metrics.generation?.timedRequests ?? 0;
+    const hasNewGeneration = timedRequests > start.timedRequests;
+    if (!hasNewGeneration && toolCalls <= 0) {
+      return;
+    }
+
     const { lastTps } = computeGenerationRates(metrics.generation);
-    const tokensPerSecond =
-      timedRequests > start.timedRequests ? lastTps : undefined;
-
-    setReceipt(
-      formatTurnReceipt({
-        durationMs,
-        toolCalls,
-        tokensPerSecond,
-      }),
-    );
-  }, [isResponding, config]);
-
-  return receipt;
+    const receipt = formatTurnReceipt({
+      durationMs,
+      toolCalls,
+      tokensPerSecond: hasNewGeneration ? lastTps : undefined,
+    });
+    if (receipt) {
+      onReceiptRef.current(receipt);
+    }
+  }, [isTurnActive, config]);
 }

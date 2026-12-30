@@ -4,22 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export const ENTRANCE_FRAME_MS = 28;
-export const ENTRANCE_STEPS = 11;
+export const ENTRANCE_FRAME_MS = 30;
+export const ENTRANCE_STEPS = 20;
 
 let entrancePlayed = false;
 
 /**
- * Gates the one-shot ~300ms launch specular sweep so it runs only once per
+ * Gates the one-shot ~600ms launch specular sweep so it runs only once per
  * interactive TTY session and silently degrades to the final settled frame in
- * CI, tests, non-TTY pipes, and NO_COLOR environments.
+ * CI, tests, non-TTY pipes, non-VP static mode, and NO_COLOR environments.
  */
 export function shouldPlayLaunchEntrance(options?: {
   screenReader?: boolean;
   noColor?: boolean;
+  isStaticFallback?: boolean;
 }): boolean {
   if (entrancePlayed) return false;
-  if (options?.screenReader || options?.noColor) return false;
+  if (options?.screenReader || options?.noColor || options?.isStaticFallback) {
+    return false;
+  }
   if (process.env['NO_COLOR'] !== undefined) return false;
   if (process.env['CI']) return false;
   if (process.env['VITEST'] || process.env['NODE_ENV'] === 'test') return false;
@@ -34,6 +37,54 @@ export function markLaunchEntrancePlayed(): void {
 /** Test-only reset for deterministic unit testing. */
 export function resetLaunchEntranceForTest(): void {
   entrancePlayed = false;
+}
+
+const USER_INTERRUPT_KEY_NAMES = new Set([
+  'return',
+  'enter',
+  'escape',
+  'tab',
+  'backspace',
+  'delete',
+  'space',
+  'up',
+  'down',
+  'left',
+  'right',
+  'home',
+  'end',
+  'pageup',
+  'pagedown',
+]);
+
+/**
+ * Returns true only for genuine user keyboard input, ignoring terminal startup
+ * noise such as focus-in/out reports, OSC color replies, or mouse events.
+ */
+export function isUserKeyInterrupt(key?: {
+  name?: string;
+  sequence?: string;
+  ctrl?: boolean;
+  meta?: boolean;
+}): boolean {
+  if (!key) return false;
+  const name = key.name?.toLowerCase();
+  if (name && USER_INTERRUPT_KEY_NAMES.has(name)) {
+    return true;
+  }
+  if (key.ctrl && name && /^[a-z]$/.test(name)) {
+    return true;
+  }
+  const seq = key.sequence;
+  if (typeof seq === 'string' && seq.length > 0) {
+    // Reject ESC/CSI/OSC control sequences and control bytes (< 0x20, 0x7f).
+    if (seq.startsWith('\x1b')) return false;
+    const code = seq.codePointAt(0) ?? 0;
+    if (code >= 0x20 && code !== 0x7f) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -77,8 +128,11 @@ function sampleStops(
 /**
  * Computes per-character hex colors for one row of the QWEN ASCII wordmark
  * during the diagonal specular light sweep (`0 <= progress < 1`).
- * Returns `null` once settled (`progress >= 1`) so callers drop straight back
- * to the standard static gradient logo.
+ *
+ * Before the wavefront arrives, glyphs rest in muted deep slate-violet
+ * (`#4C456E`); the diagonal optical front flashes bright white (`#FFFFFF`) as
+ * it glides across, settling cleanly into the official lavender ramp.
+ * Returns `null` once settled (`progress >= 1`).
  */
 export function computeSpecularLogoRowColors(
   baseStops: readonly string[],
@@ -92,14 +146,14 @@ export function computeSpecularLogoRowColors(
   }
   const rgbStops = baseStops.map(hexToRgb);
   const peakRgb: [number, number, number] = isLight
-    ? [233, 213, 255] // crisp light lavender highlight
-    : [245, 243, 255]; // crisp metallic lavender-white sheen
+    ? [245, 243, 255] // bright lavender-white highlight on light bg
+    : [255, 255, 255]; // crisp optical white specular peak on dark bg
   const preWakeRgb: [number, number, number] = isLight
-    ? [188, 178, 214]
-    : [76, 70, 100];
+    ? [201, 194, 220]
+    : [76, 69, 110]; // #4C456E muted deep slate-violet before wave arrives
 
-  const front = progress * (lineLength + 14) - 5;
-  const rowFront = front - rowIndex * 1.4;
+  const front = progress * (lineLength + 18) - 6;
+  const rowFront = front - rowIndex * 1.5;
   const denom = Math.max(1, lineLength - 1);
   const colors: string[] = [];
 
@@ -108,15 +162,15 @@ export function computeSpecularLogoRowColors(
     const delta = ci - rowFront;
     let rgb = base;
 
-    if (delta > 3.5) {
-      // Slightly muted before the light wave reaches this column.
-      const muteAmount = Math.min(1, (delta - 3.5) / 6) * 0.42;
+    if (delta > 2) {
+      // Muted slate-violet ahead of the light wave so illumination is crisp.
+      const muteAmount = Math.min(1, (delta - 2) / 5) * 0.82;
       rgb = blendRgb(base, preWakeRgb, muteAmount);
     }
 
     const absD = Math.abs(delta);
-    if (absD < 6) {
-      const sheen = Math.exp(-(absD * absD) / 6.5) * 0.72;
+    if (absD < 5.5) {
+      const sheen = Math.exp(-(absD * absD) / 5.5) * 0.92;
       rgb = blendRgb(rgb, peakRgb, sheen);
     }
 

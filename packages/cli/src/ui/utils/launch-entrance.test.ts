@@ -8,6 +8,7 @@ import { describe, expect, it, afterEach } from 'vitest';
 import {
   computeHairlineReveal,
   computeSpecularLogoRowColors,
+  isUserKeyInterrupt,
   markLaunchEntrancePlayed,
   resetLaunchEntranceForTest,
   shouldPlayLaunchEntrance,
@@ -18,12 +19,32 @@ describe('launch-entrance', () => {
     resetLaunchEntranceForTest();
   });
 
-  it('degrades silently to static in test / CI / screen-reader / noColor environments', () => {
+  it('degrades silently to static in test / CI / static-fallback / screen-reader / noColor environments', () => {
     expect(shouldPlayLaunchEntrance()).toBe(false);
     expect(shouldPlayLaunchEntrance({ screenReader: true })).toBe(false);
     expect(shouldPlayLaunchEntrance({ noColor: true })).toBe(false);
+    expect(shouldPlayLaunchEntrance({ isStaticFallback: true })).toBe(false);
     markLaunchEntrancePlayed();
     expect(shouldPlayLaunchEntrance()).toBe(false);
+  });
+
+  it('accepts genuine user keypresses and ignores terminal startup control noise', () => {
+    expect(isUserKeyInterrupt({ name: 'a', sequence: 'a' })).toBe(true);
+    expect(isUserKeyInterrupt({ name: 'return', sequence: '\r' })).toBe(true);
+    expect(isUserKeyInterrupt({ name: 'escape', sequence: '\x1b' })).toBe(true);
+    expect(isUserKeyInterrupt({ name: 'c', ctrl: true })).toBe(true);
+    expect(isUserKeyInterrupt({ sequence: '/' })).toBe(true);
+    // Focus-in, OSC replies, and unknown CSI sequences must NOT abort the sweep.
+    expect(isUserKeyInterrupt({ name: 'focus', sequence: '\x1b[I' })).toBe(
+      false,
+    );
+    expect(
+      isUserKeyInterrupt({ sequence: '\x1b]11;rgb:1212/1212/1414\x07' }),
+    ).toBe(false);
+    expect(
+      isUserKeyInterrupt({ name: 'mouse', sequence: '\x1b[<35;1;1M' }),
+    ).toBe(false);
+    expect(isUserKeyInterrupt({})).toBe(false);
   });
 
   it('computes diagonal specular highlight colors while animating and returns null when settled', () => {

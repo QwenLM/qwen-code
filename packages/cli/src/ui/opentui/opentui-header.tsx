@@ -41,6 +41,7 @@ import {
   computeSpecularLogoRowColors,
   ENTRANCE_FRAME_MS,
   ENTRANCE_STEPS,
+  isUserKeyInterrupt,
   markLaunchEntrancePlayed,
   shouldPlayLaunchEntrance,
 } from '../utils/launch-entrance.js';
@@ -129,10 +130,13 @@ function GradientLogo({
   );
 }
 
-/** Mounted only during the ~300ms launch sweep so any keypress skips it with 0ms lag. */
+/** Mounted only during the ~600ms launch sweep so genuine user keypresses skip it with 0ms lag. */
 function EntranceSkipListener({ onSkip }: { onSkip: () => void }) {
-  useKeyboard(() => {
-    onSkip();
+  useKeyboard((event) => {
+    if (isUserKeyInterrupt(event)) {
+      markLaunchEntrancePlayed();
+      onSkip();
+    }
   });
   return null;
 }
@@ -168,11 +172,11 @@ export function OpenTuiBanner({
 
   useEffect(() => {
     if (!isAnimatingEntrance) return;
-    markLaunchEntrancePlayed();
     const timer = setInterval(() => {
       setEntranceStep((step) => {
         if (step + 1 >= ENTRANCE_STEPS) {
           clearInterval(timer);
+          markLaunchEntrancePlayed();
           return ENTRANCE_STEPS;
         }
         return step + 1;

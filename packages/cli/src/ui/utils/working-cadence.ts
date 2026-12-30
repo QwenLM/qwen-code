@@ -7,33 +7,36 @@
 export type WorkingPhase = 'thinking' | 'streaming' | 'waiting';
 
 const THINKING_DARK_RAMP = [
-  '#71717A',
+  '#6D5BD0',
   '#8B7CF6',
-  '#A5B4FC',
+  '#C4B5FD',
   '#8B7CF6',
 ] as const;
 const STREAMING_DARK_RAMP = [
+  '#38BDF8',
   '#7CC4FA',
-  '#82AAFF',
-  '#A5B4FC',
-  '#82AAFF',
+  '#BAE6FD',
+  '#7CC4FA',
 ] as const;
 const THINKING_LIGHT_RAMP = [
-  '#71717A',
-  '#6351D4',
-  '#4F46E5',
-  '#6351D4',
+  '#5B21B6',
+  '#6D28D9',
+  '#8B5CF6',
+  '#6D28D9',
 ] as const;
 const STREAMING_LIGHT_RAMP = [
-  '#0E7490',
-  '#1D4ED8',
-  '#3B4FC4',
-  '#1D4ED8',
+  '#0369A1',
+  '#0284C7',
+  '#0EA5E9',
+  '#0284C7',
 ] as const;
 
 /**
  * Harmonic 4-step breathing luminance color synchronized to the existing
- * spinner frame index (zero extra timers, zero layout shift).
+ * spinner frame index (zero extra timers, zero layout shift):
+ * - thinking: soft brand violet
+ * - streaming: crisp ice-blue
+ * - waiting: steady warm amber
  */
 export function getWorkingPulseColor(
   frameIndex: number,
@@ -45,7 +48,6 @@ export function getWorkingPulseColor(
   if (phase === 'waiting') {
     return isLight ? '#A16207' : '#C9A24B';
   }
-  // Advance one luminance stop every 2 spinner ticks for a calm instrument cadence.
   const step = Math.floor(Math.max(0, frameIndex) / 2) % 4;
   if (phase === 'streaming') {
     return isLight ? STREAMING_LIGHT_RAMP[step] : STREAMING_DARK_RAMP[step];

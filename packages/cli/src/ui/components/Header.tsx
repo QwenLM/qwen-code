@@ -22,6 +22,7 @@ import {
 } from '../utils/textUtils.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { useOptionalKeypressContext } from '../contexts/KeypressContext.js';
+import { useVirtualViewport } from '../contexts/VirtualViewportContext.js';
 import { getRenderableGradientColors } from '../utils/gradientUtils.js';
 import { pickAsciiArtTier } from '../utils/customBanner.js';
 import { formatShortContextFileLabel } from '../utils/system-notice.js';
@@ -30,6 +31,7 @@ import {
   computeSpecularLogoRowColors,
   ENTRANCE_FRAME_MS,
   ENTRANCE_STEPS,
+  isUserKeyInterrupt,
   markLaunchEntrancePlayed,
   shouldPlayLaunchEntrance,
 } from '../utils/launch-entrance.js';
@@ -160,6 +162,7 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const { columns: terminalWidth } = useTerminalSize();
   const isScreenReaderEnabled = useIsScreenReaderEnabled();
+  const isVpMode = useVirtualViewport();
   const keypressContext = useOptionalKeypressContext();
   const [contextExpanded, setContextExpanded] = useState(false);
   const [entranceStep, setEntranceStep] = useState<number>(() => {
@@ -167,6 +170,7 @@ export const Header: React.FC<HeaderProps> = ({
     return shouldPlayLaunchEntrance({
       screenReader: isScreenReaderEnabled,
       noColor: activeTheme.name === 'NoColor',
+      isStaticFallback: !isVpMode,
     })
       ? 0
       : ENTRANCE_STEPS;
@@ -176,11 +180,11 @@ export const Header: React.FC<HeaderProps> = ({
 
   useEffect(() => {
     if (!isAnimatingEntrance) return;
-    markLaunchEntrancePlayed();
     const timer = setInterval(() => {
       setEntranceStep((step) => {
         if (step + 1 >= ENTRANCE_STEPS) {
           clearInterval(timer);
+          markLaunchEntrancePlayed();
           return ENTRANCE_STEPS;
         }
         return step + 1;
@@ -191,11 +195,13 @@ export const Header: React.FC<HeaderProps> = ({
 
   useEffect(() => {
     if (!isAnimatingEntrance || !keypressContext) return;
-    const onAnyKey = () => {
+    const onKey = (key: Parameters<typeof isUserKeyInterrupt>[0]) => {
+      if (!isUserKeyInterrupt(key)) return;
+      markLaunchEntrancePlayed();
       setEntranceStep(ENTRANCE_STEPS);
     };
-    keypressContext.subscribe(onAnyKey);
-    return () => keypressContext.unsubscribe(onAnyKey);
+    keypressContext.subscribe(onKey);
+    return () => keypressContext.unsubscribe(onKey);
   }, [isAnimatingEntrance, keypressContext]);
 
   const formattedAuthType = formatAuthDisplayType(authDisplayType);
