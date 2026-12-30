@@ -122,6 +122,7 @@ class CloneAuthorizationTest {
     }
 
     @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
     void reentrantCloseReleasesEachHandleOnce() {
         int[] closes = new int[2];
         CloneAuthorization[] holder = new CloneAuthorization[1];
@@ -143,6 +144,7 @@ class CloneAuthorizationTest {
     }
 
     @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
     void incompleteSubscriptionCannotHotEnable() {
         assertThat(connect(settings, launcher, fence, (binding, update, revoke) -> {
             renew = update;
@@ -157,6 +159,7 @@ class CloneAuthorizationTest {
     }
 
     @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
     void renewalCannotUndoEitherRevocation() {
         for (boolean managerLoss : List.of(true, false)) {
             try (var authorization = connect(settings, launcher, fence, manager)) {
@@ -170,6 +173,7 @@ class CloneAuthorizationTest {
     }
 
     @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
     void bindsSupervisorAndRechecksAfterCapacityRead() throws Exception {
         var supervisor = mock(LocalGitCloneSupervisor.class);
         var factory = mock(LocalGitCloneSupervisor.Factory.class);
@@ -193,6 +197,7 @@ class CloneAuthorizationTest {
     }
 
     @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
     void lossDuringSupervisorCheckDeniesCurrentDecision() {
         try (var authorization = connect(settings, launcher, fence, manager)) {
             var supervisor = mock(LocalGitCloneSupervisor.class);
@@ -207,6 +212,76 @@ class CloneAuthorizationTest {
     }
 
     @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void matchesRequiresLiveLeaseAndExactHostAndBoot() {
+        var supervisor = mock(LocalGitCloneSupervisor.class);
+        when(supervisor.hostId()).thenReturn("other-host");
+        when(supervisor.bootId()).thenReturn(BOOT.toString());
+        try (var authorization = connect(settings, launcher, fence, manager)) {
+            assertThat(authorization.matches(supervisor)).isFalse();
+            when(supervisor.hostId()).thenReturn(PIN.hostId());
+            when(supervisor.bootId()).thenReturn(UUID.randomUUID().toString());
+            assertThat(authorization.matches(supervisor)).isFalse();
+            when(supervisor.bootId()).thenReturn(BOOT.toString());
+            assertThat(authorization.matches(supervisor)).isTrue();
+            loseOwnership.run();
+            assertThat(authorization.matches(supervisor)).isFalse();
+        }
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void distinctCapacityWithRealEgressCannotAuthorize() {
+        try (var authorization = connect(settings, launcher, fence, manager)) {
+            assertThat(new ManagedGitCloneConfiguration().workspaceGitCloneGrant(settings, authorization,
+                    (root, bytes) -> true)).isNull();
+            assertThat(live(authorization)).isTrue();
+        }
+    }
+
+    @Test
+    void invalidGenerationBindingNeverStarts() {
+        var bad = new Binding(PIN.tenant(), PIN.actor(), PIN.version(), PIN.workerSha256(), PIN.socket(),
+                PIN.identity(), PIN.hostId(), PIN.bootId(), PIN.instanceId(), PIN.policySha256(), 0);
+        var feed = mock(AuthenticatedManager.class);
+        assertThat(connect(settings, () -> new Inventory(bad, DISK), fence, feed)).isNull();
+        verifyNoInteractions(feed);
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void failedGrantCreationClosesAuthorizationBeforeReturn() {
+        brokerRootInvalid(settings);
+        try (var disks = mockConstruction(LinuxExt4CloneCapacity.class, (disk, context) ->
+                when(disk.hardLimit(Path.of("/nonexistent-d48-root"), 1024)).thenReturn(true));
+                var authorization = connect(settings, launcher, fence, manager)) {
+            assertThat(authorization).isNotNull();
+            var config = new ManagedGitCloneConfiguration();
+            assertThat(config.workspaceGitCloneGrant(settings, authorization, authorization)).isNull();
+            assertThat(live(authorization)).isFalse();
+            assertThat(events).containsExactly("acquire", "subscribe", "unsubscribe", "release");
+        }
+    }
+
+    private static void brokerRootInvalid(ManagedAgentProperties properties) {
+        var broker = properties.getRuntimeBroker();
+        broker.setWorkspaceCreationRoot("/nonexistent-d48-root");
+        broker.setNodeExecutable("/nonexistent-d48-node");
+        broker.setWorkerEntry("/nonexistent-d48-worker");
+        broker.setStateDirectory("/nonexistent-d48-state");
+        broker.setVerifiedWorkspaceRecoveryEnabled(true);
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        var options = new java.util.HashMap<String, String>(broker.getProviderOptions());
+        options.put("private-rootfs", "/nonexistent-d48-image");
+        options.put("git-cgroup-root", "/nonexistent-d48-git-cg");
+        options.put("cgroup-root", "/nonexistent-d48-cg");
+        options.put("git-clone-max-bytes", "1024");
+        broker.setProviderOptions(options);
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
     void failedCapacityLocksOutRenewals() {
         try (var authorization = connect(settings, launcher, fence, manager)) {
             assertThat(live(authorization)).isTrue();
@@ -237,6 +312,7 @@ class CloneAuthorizationTest {
     }
 
     @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
     void springChannelRefusalClosesAuthorizationBeforeContextShutdown() throws Exception {
         var supervisor = mock(LocalGitCloneSupervisor.class);
         var factory = mock(LocalGitCloneSupervisor.Factory.class);
