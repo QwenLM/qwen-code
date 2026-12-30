@@ -1286,7 +1286,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     || !record.getExecutionCallId().equals(savedReceipt.get("executionCallId"))) {
                 throw conflict("runtime_execution_conflict", "Only the original settled Tool v3 result can be acknowledged");
             }
-            Map<String, Object> noStart = sshNoStartReceipt(context.binding(), record);
+            Map<String, Object> noStart = RuntimeToolMeasurements.locallySettledWithoutDiagnostics(
+                    record.getReference(), record.getResult())
+                    ? null : sshNoStartReceipt(context.binding(), record);
             if (noStart != null && !sameReceipt(noStart, savedReceipt)) {
                 throw conflict("runtime_execution_conflict", "Session receipt conflicts with the durable no-start result");
             }
@@ -1326,7 +1328,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         if (!execution.isSettled()
                                 || !execution.getBindingId().equals(context.binding().getBindingId())
                                 || execution.getRuntimeGeneration() != context.binding().getGeneration()
-                                || publicationVerifier == null && sshNoStartReceipt(context.binding(), execution) == null) {
+                                || publicationVerifier == null && sshNoStartReceipt(context.binding(), execution) == null
+                                        && !RuntimeToolMeasurements.locallySettledWithoutDiagnostics(
+                                                execution.getReference(), execution.getResult())) {
                             throw conflict("runtime_execution_conflict", "Original Tool v3 execution is unavailable");
                         }
                         context.beginControl();
@@ -1361,6 +1365,11 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                             .whenComplete((ignored, error) -> context.endControl());
                     }
                     return mapFailure(safeStage(() -> {
+                        if (RuntimeToolMeasurements.locallySettledWithoutDiagnostics(
+                                original.getReference(), original.getResult())) {
+                            bindingRegistry.requireUsableLease(context);
+                            return CompletableFuture.completedFuture(Map.<String, Object>of("state", "settled"));
+                        }
                         Map<String, Object> saved = sshNoStartReceipt(context.binding(), original);
                         if (saved == null) {
                             saved = publicationVerifier.receipt(original);
