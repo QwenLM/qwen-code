@@ -4,6 +4,8 @@
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
 
+@source not '../e2e/**/*.spec.ts';
+
 @custom-variant dark (&:is(:where([data-web-shell-root], [data-web-shell-portal-root]).dark *));
 
 @theme inline {

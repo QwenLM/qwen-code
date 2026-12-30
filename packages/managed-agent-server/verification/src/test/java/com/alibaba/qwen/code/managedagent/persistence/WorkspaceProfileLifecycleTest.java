@@ -13,10 +13,17 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryContract;
+import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
+import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import org.junit.jupiter.api.Test;
@@ -24,6 +31,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
@@ -388,6 +396,73 @@ class WorkspaceProfileLifecycleTest {
         assertThatThrownBy(() -> f.transactions.executeWithoutResult(ignored -> f.lifecycle.requireSettledExecutions(op)))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_close_execution_unsettled"));
         assertThat(f.jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE retired_at IS NOT NULL", Integer.class)).isZero();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"stopped,true", "fenced,true", "fenced_then_lost,true", "lost,false", "unknown,false"})
+    void aCallWithoutAnOutcomeClosesOnlyOnProofThatItStopped(String mode, boolean closes) {
+        var f = fixture();
+        var now = java.time.Instant.now();
+        var created = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session, "test-supervisor"));
+        var claimed = f.bindings.claimOperation(created.getBindingId(), "recovery", Duration.ofMinutes(5));
+        var seed = claimed.getProvisionSeed();
+        var ready = f.bindings.compareAndSet(claimed, claimed.withAttestation(
+                new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:1"), seed.getToken(),
+                        seed.getLeaseId(), seed.getEpoch()),
+                new RuntimeResourceHandle("test-supervisor", 1, Map.of("resource", "worker")), now, now));
+        var ledger = new JdbcToolExecutionRepository(f.jdbc.getDataSource());
+        var sent = dispatch(f, ledger, ready, "call-1");
+        var unknown = ledger.compareAndSet(sent, sent.withUnknown(), "dispatcher", sent.getDispatchGeneration());
+        if (mode.startsWith("fenced")) {
+            ledger.abandonFenced(unknown, "external-worker-restart:1", now);
+        }
+        if (mode.endsWith("lost") || "stopped".equals(mode)) {
+            var lost = f.bindings.compareAndSet(ready, ready.withRecoveryEvidence(
+                    RuntimeRecoveryContract.evidence(ready, RuntimeRecoveryEvidence.Fact.JOURNAL_LOST),
+                    "stopped".equals(mode) ? RuntimeRecoveryContract.evidence(ready, RuntimeRecoveryEvidence.Fact.WRITERS_STOPPED) : null,
+                    now));
+            f.bindings.recoverLost(new JdbcRuntimeSessionRepository(f.jdbc.getDataSource()), ledger, lost);
+        }
+        String state = "unknown".equals(mode) ? "UNKNOWN" : "ABANDONED";
+        assertThat(ledger.findByExecutionCallId("call-1").getState()).hasToString(state);
+
+        var op = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.CLOSE);
+        f.jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING'");
+        Runnable executions = () -> f.transactions.executeWithoutResult(ignored -> f.lifecycle.requireSettledExecutions(op));
+        Runnable outputs = () -> f.transactions.executeWithoutResult(ignored -> f.lifecycle.verifyOutputContents(op));
+        Runnable resources = () -> f.transactions.executeWithoutResult(ignored -> f.lifecycle.verifyResources(op));
+        if (!closes) {
+            assertThatThrownBy(executions::run).isInstanceOfSatisfying(ManagedAgentException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("workspace_close_execution_unsettled"));
+            assertThatThrownBy(resources::run).isInstanceOfSatisfying(RuntimeBrokerException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("workspace_lifecycle_resources_unsettled"));
+            return;
+        }
+        executions.run();
+        outputs.run();
+        resources.run();
+        assertThat(ledger.findByExecutionCallId("call-1")).satisfies(call -> {
+            assertThat(call.getState()).isEqualTo(ToolExecutionRecord.State.ABANDONED);
+            assertThat(call.getResult()).isNull();
+        });
+
+        // A settled call of the same Session still owes its receipt.
+        var settled = dispatch(f, ledger, ready, "call-2");
+        ledger.compareAndSet(settled, settled.withResult(Map.of("executionStatus", "success"), 0, now), "dispatcher",
+                settled.getDispatchGeneration());
+        executions.run();
+        for (Runnable check : List.of(outputs, resources)) {
+            assertThatThrownBy(check::run).isInstanceOfSatisfying(ManagedAgentException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("workspace_lifecycle_resources_unsettled"));
+        }
+    }
+
+    private static ToolExecutionRecord dispatch(WorkspaceLifecycleStoreTest.Fixture f, JdbcToolExecutionRepository ledger,
+            RuntimeBindingRecord binding, String call) {
+        ledger.findOrCreate(ToolExecutionRecord.prepared(call, call, binding.getBindingId(), binding.getGeneration(),
+                f.session, "original-owner", "turn-1", call, "a".repeat(64), Map.of("sessionId", "original-owner",
+                        "promptId", "turn-1", "callId", call, "argsDigest", "a".repeat(64), "publicationId", call)));
+        return ledger.claimDispatch(call, "dispatcher", Duration.ofMinutes(5));
     }
 
     @Test
