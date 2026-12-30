@@ -132,6 +132,7 @@ export type {
   DaemonScheduledTask,
   DaemonScheduledTaskGateStatus,
   DaemonScheduledTaskRun,
+  DaemonLoopWakeup,
   DaemonScheduledTaskWebhookAuthMode,
   DaemonScheduledTaskWebhookConfig,
   DaemonScheduledTaskWebhookDeliveriesResponse,

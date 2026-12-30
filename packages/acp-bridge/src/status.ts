@@ -347,6 +347,23 @@ export interface ServeSessionContextStatus extends SessionContextResult {
   unavailable?: true;
 }
 
+export interface ServeSessionWakeupStatus {
+  v: typeof STATUS_SCHEMA_VERSION;
+  sessionId: string;
+  /**
+   * The session's single pending loop wakeup (`/loop`), or null when none is
+   * armed. Session-only state: lost when the session (or its ACP child) ends.
+   * `prompt` is truncated to its first 200 characters.
+   */
+  pendingWakeup: null | {
+    id: string;
+    fireAtMs: number;
+    createdAt: number;
+    prompt: string;
+    todoWorkChainId?: string;
+  };
+}
+
 export interface ServeSessionSupportedCommandsStatus
   extends SessionSupportedCommandsResult {
   /** True when the live ACP engine does not implement this status method (`-32601`). */

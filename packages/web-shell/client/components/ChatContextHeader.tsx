@@ -11,10 +11,12 @@ import {
   PackageIcon,
   PanelRightIcon,
   QrCodeIcon,
+  TimerIcon,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { formatCountdown } from './dialogs/scheduledTasksSchedule';
+import { formatClockTime } from '../utils/formatDateTime';
 import styles from './ChatContextHeader.module.css';
 import {
   DropdownMenu,
@@ -148,6 +150,8 @@ interface ChatContextHeaderProps {
   ) => ReactNode;
   /** Renders an optional leading action button ahead of header actions. */
   renderLeadingAction?: (actionClassName: string) => ReactNode;
+  /** Pending one-shot wakeup for this session, in epoch milliseconds. */
+  loopNextTickAt?: number;
 }
 
 export function ChatContextHeader({
@@ -180,6 +184,7 @@ export function ChatContextHeader({
   compactActions,
   renderMobileAccess,
   renderLeadingAction,
+  loopNextTickAt,
 }: ChatContextHeaderProps) {
   const { t } = useI18n();
   const header = useRef<HTMLElement>(null);
@@ -220,7 +225,11 @@ export function ChatContextHeader({
     (scheduledTaskCount ?? 0) > 0 &&
     (scheduledTaskActiveCount ?? 0) > 0 &&
     scheduledTaskNextRunAt != null;
-  const now = useSharedNow(hasActiveScheduledCountdown);
+  // Keep the shared clock subscribed through the first tick after firing.
+  // A Date.now() gate could unsubscribe during a render between ticks.
+  const now = useSharedNow(
+    hasActiveScheduledCountdown || loopNextTickAt !== undefined,
+  );
   const scheduledCountdown =
     hasActiveScheduledCountdown && scheduledTaskNextRunAt != null
       ? formatCountdown(scheduledTaskNextRunAt - now, t)
@@ -236,6 +245,12 @@ export function ChatContextHeader({
             ? `${t('chatHeader.openScheduledTasks', { count: scheduledTaskCount })} · ${scheduledCountdown}`
             : `${t('chatHeader.openScheduledTasks', { count: scheduledTaskCount })} · ${t('environment.scheduledTasks.nextRun', { when: scheduledCountdown })}`
           : t('chatHeader.openScheduledTasks', { count: scheduledTaskCount })
+      : undefined;
+  const loopLabel =
+    loopNextTickAt !== undefined && loopNextTickAt > now
+      ? t('chatHeader.loopNextTick', {
+          time: formatClockTime(loopNextTickAt, now),
+        })
       : undefined;
   const showArtifacts =
     onOpenArtifacts &&
@@ -394,6 +409,16 @@ export function ChatContextHeader({
           <div className={styles.secondaryContent}>{secondaryContent}</div>
         ) : null}
       </div>
+      {loopLabel && (
+        <span
+          className={styles.loopChip}
+          data-testid="chat-header-loop-wakeup"
+          title={loopLabel}
+        >
+          <TimerIcon aria-hidden="true" />
+          <span className={styles.loopChipLabel}>{loopLabel}</span>
+        </span>
+      )}
       {location && (
         <div className={styles.location} data-testid="chat-header-location">
           {location}

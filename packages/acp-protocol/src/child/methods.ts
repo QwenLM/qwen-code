@@ -19,6 +19,11 @@ export const SERVE_STATUS_EXT_METHODS = {
   workspacePreflight: 'qwen/status/workspace/preflight',
   sessionContext: 'qwen/status/session/context',
   sessionContextUsage: 'qwen/status/session/context_usage',
+  /**
+   * The session's single pending loop wakeup (`/loop`), or null. Session-only
+   * state — lost when the session ends; `prompt` is truncated to 200 chars.
+   */
+  sessionWakeupStatus: 'qwen/status/session/wakeup_status',
   sessionSupportedCommands: 'qwen/status/session/supported_commands',
   sessionTasks: 'qwen/status/session/tasks',
   sessionTaskRuntime: 'qwen/status/session/task_runtime',

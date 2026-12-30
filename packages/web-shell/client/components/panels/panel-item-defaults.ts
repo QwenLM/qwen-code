@@ -16,6 +16,7 @@ export const DEFAULT_CHAT_HEADER_ITEMS: readonly WebShellChatHeaderItem[] = [
   'environment',
   'rightPanel',
   'scheduledTasks',
+  'loopWakeup',
   'artifacts',
 ];
 export const DEFAULT_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [

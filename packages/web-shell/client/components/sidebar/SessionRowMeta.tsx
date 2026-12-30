@@ -15,6 +15,7 @@ export interface SessionRowMetaProps {
   prBadge: ReactNode;
   goalMarker: ReactNode;
   scheduledTaskMarker: ReactNode;
+  loopWakeupMarker?: ReactNode;
   attention?: { short: string; full: string } | null;
   needsUserInput: boolean;
   retryingBadge?: { short: string; full: string } | null;
@@ -68,6 +69,7 @@ export function SessionRowMeta({
   prBadge,
   goalMarker,
   scheduledTaskMarker,
+  loopWakeupMarker,
   attention,
   needsUserInput,
   retryingBadge,
@@ -173,6 +175,7 @@ export function SessionRowMeta({
           style={metaStyle}
         >
           {scheduledTaskMarker}
+          {loopWakeupMarker}
           {attentionNode}
           {retryingNode}
           {continuationNode}
@@ -218,6 +221,7 @@ export function SessionRowMeta({
       >
         {!showSecondary && (
           <>
+            {loopWakeupMarker}
             {attentionNode}
             {retryingNode}
             {inlineErrorNode}
@@ -259,6 +263,7 @@ export function SessionRowMeta({
           )}
           {goalMarker}
           {scheduledTaskMarker}
+          {loopWakeupMarker}
           {attentionNode}
           {retryingNode}
           {secondaryStatusNode}
