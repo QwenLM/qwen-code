@@ -111,6 +111,8 @@ for (const touch of [false, true]) {
       expect(
         await requests.evaluate((el) => el.scrollWidth <= el.clientWidth),
       ).toBe(true);
+      const lastRequest = requests.getByText('skill-31', { exact: true });
+      await expect(lastRequest).not.toBeInViewport();
       await page.screenshot({ path: test.info().outputPath('requests.png') });
       if (touch) {
         const box = await requests.boundingBox();
@@ -134,11 +136,12 @@ for (const touch of [false, true]) {
         });
         await cdp.detach();
       } else {
-        await requests.press('End');
+        await page.getByRole('button', { name: 'Toggle right panel' }).focus();
+        await page.keyboard.press('Tab');
+        await expect(requests).toBeFocused();
+        await page.keyboard.press('End');
       }
-      await expect(
-        requests.getByText('skill-31', { exact: true }),
-      ).toBeInViewport();
+      await expect(lastRequest).toBeInViewport();
     });
   });
 }

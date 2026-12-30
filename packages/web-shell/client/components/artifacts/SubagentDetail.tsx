@@ -358,7 +358,11 @@ function SubagentDetailContent({
           </TaskStatusActions>
         </div>
         {requestedSkills.length > 0 && (
-          <section className={styles.skillRequests} aria-label={requestsLabel}>
+          <section
+            className={styles.skillRequests}
+            aria-label={requestsLabel}
+            tabIndex={0}
+          >
             {requestsLabel}:{' '}
             {requestedSkills.map((skill, index) => (
               <span key={skill}>

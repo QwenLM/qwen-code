@@ -270,6 +270,7 @@ describe('SubagentDetail overview host integration', () => {
     const view = await renderDetail({ parent });
     const requests = () =>
       view.querySelector('[aria-label="Recorded skill requests"]');
+    expect(requests()?.getAttribute('tabindex')).toBe('0');
     expect(requests()?.textContent).toBe(
       'Recorded skill requests: review · lint',
     );
