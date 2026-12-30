@@ -595,7 +595,7 @@ export class SkillManager {
       : undefined;
     this.activationRegistry = new SkillActivationRegistry(
       conditional,
-      this.config.getProjectRoot(),
+      this.getWorkspaceProjectRoot(),
       (skill, pattern, error) => {
         this.parseErrors.set(
           `${skill.filePath}#paths[${pattern}]`,
@@ -1133,6 +1133,14 @@ export class SkillManager {
     };
   }
 
+  private getWorkspaceProjectRoot(): string {
+    const storageRoot = this.config.storage?.getProjectRoot?.();
+    if (storageRoot && storageRoot !== this.config.getTargetDir?.()) {
+      return storageRoot;
+    }
+    return this.config.getProjectRoot();
+  }
+
   /**
    * Gets the base directory for skills at a specific level.
    *
@@ -1143,7 +1151,7 @@ export class SkillManager {
     switch (level) {
       case 'project':
         return SKILL_PROVIDER_CONFIG_DIRS.map((v) =>
-          path.join(this.config.getProjectRoot(), v, SKILLS_CONFIG_DIR),
+          path.join(this.getWorkspaceProjectRoot(), v, SKILLS_CONFIG_DIR),
         );
       case 'user': {
         // Resolve the defaults so they compare byte-equal to the path.resolve'd
@@ -1203,7 +1211,7 @@ export class SkillManager {
       return [];
     }
 
-    const projectRoot = this.config.getProjectRoot();
+    const projectRoot = this.getWorkspaceProjectRoot();
     const homeDir = os.homedir();
     const isHomeDirectory = path.resolve(projectRoot) === path.resolve(homeDir);
 
