@@ -301,7 +301,7 @@ test('new slot records are scoped before the JIT request', async (t) => {
 
 test('rejects malformed repository and pool identifiers', async (t) => {
   const f = await managerFixture(t);
-  for (const repo of ['owner/..', '../repo', './repo'])
+  for (const repo of ['owner/..', '../repo', './repo', ['owner/repo'], null])
     assert.throws(
       () => createManager({ ...f.config, repo }),
       /Invalid manager configuration/,
