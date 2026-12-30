@@ -373,6 +373,8 @@ describe('qwen serve — capabilities envelope', () => {
     // was spawned rather than a fresh probe at assertion time.
     // `git_workspace_clone` is host-conditional too (the daemon host's
     // `git` binary) and is spliced the same way.
+    // `workspace_git_worktree_artifact_release` is Linux-only (owner-process
+    // verification relies on `/proc`) and is filtered out off-Linux.
     // Pool tags (`mcp_workspace_pool`, `mcp_pool_restart`) ARE present
     // because the workspace MCP pool is on by default, as are
     // `workspace_settings`, `workspace_permissions`, `workspace_voice`,
@@ -397,7 +399,9 @@ describe('qwen serve — capabilities envelope', () => {
           feature !== 'channel_reload' &&
           feature !== 'turn_extension_lease_only' &&
           feature !== 'turn_extension_store_lease' &&
-          feature !== 'session_retire_if_idle',
+          feature !== 'session_retire_if_idle' &&
+          (process.platform === 'linux' ||
+            feature !== 'workspace_git_worktree_artifact_release'),
       ),
     ).toEqual([
       'health',
@@ -550,6 +554,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_github_pr_review_guide',
       'workspace_git_log_exclude_refs',
       'workspace_git_worktrees',
+      'workspace_git_worktree_artifact_release',
       'workspace_git_check_ignore',
       'workspace_input_history',
       'workspace_input_history_metadata',
