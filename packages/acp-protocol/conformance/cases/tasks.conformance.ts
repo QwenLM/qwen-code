@@ -19,6 +19,7 @@ import {
   WORKFLOW_ANCESTOR_TRUST_METHOD,
 } from '../../src/child/methods.js';
 import type {
+  ServeSessionSavedWorkflowStatus,
   ServeSessionTaskStatus,
   ServeSessionTasksStatus,
 } from '../../src/child/families/tasks.js';
@@ -297,8 +298,13 @@ conformance.daemonToChildRequest(
   sessionSavedWorkflow,
   async ({ daemon, project }) => {
     const sessionId = await daemon.newSession();
-    const saved = (name?: string) =>
-      daemon.request(sessionSavedWorkflow, { sessionId, name });
+    const saved = async (
+      name?: string,
+    ): Promise<ServeSessionSavedWorkflowStatus> =>
+      (await daemon.request(sessionSavedWorkflow, {
+        sessionId,
+        name,
+      })) as unknown as ServeSessionSavedWorkflowStatus;
     expect(await saved('none')).toEqual({
       v: 1,
       sessionId,
@@ -308,7 +314,8 @@ conformance.daemonToChildRequest(
 
     const name = 'saved';
     const scriptPath = await saveWorkflow(project, name);
-    expect(await saved(name)).toEqual({
+    const result = await saved(name);
+    expect(result).toEqual({
       v: 1,
       sessionId,
       name,
@@ -319,6 +326,14 @@ conformance.daemonToChildRequest(
         source: 'project',
         scriptPath,
         script: workflow(name),
+        ...(result.workflow?.preview !== undefined && {
+          preview: {
+            agentCallSites: 0,
+            argsMaxDepth: 64,
+            warningAgents: 15,
+            warningTokens: 1_500_000,
+          },
+        }),
         meta: {
           name,
           description: 'Logs what it was given',

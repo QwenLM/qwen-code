@@ -1,4 +1,7 @@
-import { openPrDetailsByHover } from './utils/prDetailsHover';
+import {
+  closePrDetailsByMovingAway,
+  openPrDetailsByHover,
+} from './utils/prDetailsHover';
 import { expect, type Locator, test } from '@playwright/test';
 import {
   createWebShellDaemonScenario,
@@ -259,8 +262,16 @@ for (const mobile of [false, true]) {
           page.getByRole('dialog', { name: 'Workspace sidebar' }),
         ).toHaveCount(0);
       } else {
-        await badge.hover();
-        await expect(page.getByRole('tooltip')).toContainText('Watching');
+        const details = await openPrDetailsByHover(page, badge);
+        await expect(
+          details.locator('[data-web-shell-session-pr-group="12346"]'),
+        ).toContainText('Watching', { useInnerText: true });
+        await expect(
+          details
+            .getByText('Watching', { exact: true })
+            .filter({ visible: true }),
+        ).toHaveCount(1);
+        await closePrDetailsByMovingAway(page);
       }
       if (mobile) {
         await summary.click();

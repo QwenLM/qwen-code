@@ -468,6 +468,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // admin directory and with it that worktree's HEAD, reflog and any
   // submodule repository.
   workspace_git_worktrees: { since: 'v1' },
+  // Preview-then-confirm release of disposable build outputs in a linked
+  // worktree (`POST /workspaces/:workspace/git/worktrees/artifacts/release/preview`
+  // and `POST /workspaces/:workspace/git/worktrees/artifacts/release`).
+  // Linux-only (requires `/proc` owner-process probing) and suppressed under
+  // execution sandbox; non-Linux hosts omit this tag and fail closed.
+  workspace_git_worktree_artifact_release: { since: 'v1' },
   // Read-only, bounded Git ignore classification for per-turn file summaries.
   workspace_git_check_ignore: { since: 'v1' },
   // Workspace-scoped composer prompt and shell input history (`GET`/`POST`
