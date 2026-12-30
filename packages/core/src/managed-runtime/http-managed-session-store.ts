@@ -1805,7 +1805,9 @@ class ManagedSessionStoreHttpClient {
   async turnSettings(inputId: string): Promise<ManagedTurnSettings> {
     if (!this.grant?.turnSettings && !this.grant?.shellEnvironment) return {};
     await this.assertWritable();
-    const { turnSettings, writerGeneration } = this.requireGrant();
+    const { turnSettings, shellEnvironment, writerGeneration } =
+      this.requireGrant();
+    if (!turnSettings && !shellEnvironment) return {};
     const value = await this.json(
       // A Store from before the shared query answers the environment alone.
       turnSettings ? '/turn-settings:query' : '/shell-environment:query',

@@ -160,5 +160,12 @@ describe('HTTP Managed Session store Turn settings', () => {
     } finally {
       await stores.stopLocal();
     }
+    const dropped = await openStores({ turnSettings: true }, {}, {});
+    try {
+      await expect(dropped.stores.turnSettings('loop:1')).resolves.toEqual({});
+      expect(dropped.queries).toHaveLength(0);
+    } finally {
+      await dropped.stores.stopLocal();
+    }
   });
 });
