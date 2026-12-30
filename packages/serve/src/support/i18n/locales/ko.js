@@ -1184,6 +1184,9 @@ export default {
     '이 워크스페이스에서 활성화된 확장 기능이 없습니다. 설치된 모든 버전을 보려면 --all을 사용하세요.',
   'Removes unreferenced versioned extensions.':
     '참조되지 않은 버전 지정 확장 기능을 제거합니다.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    '로컬 확장의 Mod를 검사하고 Qwen Code에서 실행되는 항목을 나열합니다.',
+  'The directory of the extension.': '확장의 디렉터리입니다.',
   'Show what would be pruned without modifying disk or store state.':
     '디스크나 저장소 상태를 변경하지 않고 정리될 항목을 표시합니다.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
