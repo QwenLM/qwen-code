@@ -426,8 +426,6 @@ ${v.url}`
   'managed.approval.retry': 'リクエストの読み込みを再試行',
   'managed.approval.forbidden':
     'この承認に応答できるのは、セッションの所有者またはワークスペースのオペレーターのみです。',
-  'managed.approval.delegation':
-    '結果は、このセッションを閲覧できるすべてのユーザーが読めます。宛先ワークスペースへのアクセス権は、承認後に確認されます。',
   'managed.approval.argumentsUnavailable':
     'この承認ではツール引数を利用できません。',
   'managed.approval.previewComplete': (v) =>

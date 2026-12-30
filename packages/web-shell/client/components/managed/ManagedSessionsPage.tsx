@@ -4196,7 +4196,7 @@ function ManagedSessionsContent({
                         id={delegationNoticeId}
                         className="text-sm text-muted-foreground"
                       >
-                        {t('managed.approval.delegation')}
+                        {t('managed.tasks.delegationApproval')}
                       </p>
                     )}
                     {approvals.action?.kind !== 'question' &&

@@ -420,8 +420,6 @@ export const ZH: Messages = {
   'managed.approval.retry': '重新读取请求',
   'managed.approval.forbidden':
     '只有此会话的拥有者或所属 Workspace 的操作者可以回答这项审批。',
-  'managed.approval.delegation':
-    '所有能查看此会话的人都能看到返回的结果。对目标工作区的访问权限在您批准之后才检查。',
   'managed.approval.argumentsUnavailable': '此项审批的工具参数暂不可见。',
   'managed.approval.previewComplete': (v) =>
     `输入预览：${v?.bytes ?? 0} 字节。`,

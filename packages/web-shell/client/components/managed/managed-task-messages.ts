@@ -15,6 +15,8 @@ export const MANAGED_TASK_MESSAGES_EN: Record<string, ManagedTaskMessage> = {
   'managed.tasks.awaitingApproval': 'Awaiting approval',
   'managed.tasks.approvalMode': 'Approval mode',
   'managed.tasks.childApproval': 'Child Agent approval',
+  'managed.tasks.delegationApproval':
+    'The result will be readable by everyone who can read this Session. Access to the destination Workspace is checked only after you approve.',
   'managed.tasks.viewChild': 'View child Session',
   'managed.tasks.viewTarget': 'View delegated Session',
   'managed.tasks.targetWorkspace': 'Destination Workspace',
@@ -99,6 +101,8 @@ export const MANAGED_TASK_MESSAGES_JA: Record<string, ManagedTaskMessage> = {
   'managed.tasks.awaitingApproval': '承認待ち',
   'managed.tasks.approvalMode': '承認モード',
   'managed.tasks.childApproval': '子エージェントの承認',
+  'managed.tasks.delegationApproval':
+    '結果は、このセッションを閲覧できるすべてのユーザーが読めます。宛先ワークスペースへのアクセス権は、承認後に確認されます。',
   'managed.tasks.viewChild': '子セッションを表示',
   'managed.tasks.viewTarget': '委任先セッションを表示',
   'managed.tasks.targetWorkspace': '宛先ワークスペース',
@@ -182,6 +186,8 @@ export const MANAGED_TASK_MESSAGES_ZH: Record<string, ManagedTaskMessage> = {
   'managed.tasks.awaitingApproval': '等待审批',
   'managed.tasks.approvalMode': '审批模式',
   'managed.tasks.childApproval': '子 Agent 审批',
+  'managed.tasks.delegationApproval':
+    '所有能查看此会话的人都能看到返回的结果。对目标工作区的访问权限在您批准之后才检查。',
   'managed.tasks.viewChild': '查看子会话',
   'managed.tasks.viewTarget': '查看受委派会话',
   'managed.tasks.targetWorkspace': '目标工作区',
@@ -256,6 +262,8 @@ export const MANAGED_TASK_MESSAGES_RU: Record<string, ManagedTaskMessage> = {
   'managed.tasks.awaitingApproval': 'Ожидает подтверждения',
   'managed.tasks.approvalMode': 'Режим подтверждения',
   'managed.tasks.childApproval': 'Подтверждение дочернего Agent',
+  'managed.tasks.delegationApproval':
+    'Результат смогут прочитать все, у кого есть доступ к этой сессии. Доступ к целевому Workspace проверяется только после одобрения.',
   'managed.tasks.viewChild': 'Открыть дочернюю сессию',
   'managed.tasks.viewTarget': 'Открыть делегированную сессию',
   'managed.tasks.targetWorkspace': 'Целевой Workspace',
@@ -341,6 +349,8 @@ export const MANAGED_TASK_MESSAGES_AR: Record<string, ManagedTaskMessage> = {
   'managed.tasks.awaitingApproval': 'بانتظار الموافقة',
   'managed.tasks.approvalMode': 'وضع الموافقة',
   'managed.tasks.childApproval': 'موافقة الوكيل الفرعي',
+  'managed.tasks.delegationApproval':
+    'سيتمكن كل من يستطيع قراءة هذه الجلسة من قراءة النتيجة. لا يُتحقق من الوصول إلى مساحة العمل الوجهة إلا بعد موافقتك.',
   'managed.tasks.viewChild': 'عرض الجلسة الفرعية',
   'managed.tasks.viewTarget': 'عرض الجلسة المفوَّضة',
   'managed.tasks.targetWorkspace': 'مساحة العمل الوجهة',
