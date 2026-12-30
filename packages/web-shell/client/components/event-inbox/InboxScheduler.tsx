@@ -52,6 +52,7 @@ import { isInboxDeliveryBoundary } from './inbox-case-outcome';
 import { InboxCaseLayout } from './InboxCaseLayout';
 import { InboxCaseOutcomeCard } from './InboxCaseOutcomeCard';
 import { InboxCaseProgress } from './InboxCaseProgress';
+import { InboxCaseRouting } from './InboxCaseRouting';
 import { InboxCaseWakePicker } from './InboxCaseWakePicker';
 import { InboxDecisionCard } from './InboxDecisionCard';
 import { InboxPreferenceSuggestionBar } from './InboxPreferenceSuggestionBar';
@@ -1403,6 +1404,10 @@ export function InboxScheduler({
         onRecheck={() => recheckCase(detail.case.workspaceId, detail.case.id)}
         onOpenSession={onOpenSession}
         resolveOpenSessionCwd={resolveOpenSessionCwd}
+      />
+      <InboxCaseRouting
+        key={`${detail.case.workspaceId}:${detail.case.id}`}
+        routing={detail.case.modelRouting}
       />
       <InboxCaseProgress item={detail.case} history={detail.history} />
     </div>
