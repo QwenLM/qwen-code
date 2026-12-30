@@ -93,6 +93,9 @@ const MID_TURN_USER_MESSAGE_PREFIX_PATTERN =
  * long-session intent preservation (1 initial task request + up to 3 most
  * recent out-of-window follow-ups/constraints).
  */
+export const EARLIER_USER_INTENT_HEADER_PREFIX =
+  'Earlier user messages from before the recent transcript window';
+
 export const MAX_EARLIER_USER_INTENT_MESSAGES = 4;
 
 /** Max characters kept for one retained out-of-window user message. */
@@ -828,7 +831,7 @@ function formatEarlierUserIntentContent(
   const totalCount = Math.max(declaredTotal, maxOrdinal, kept.length);
 
   const lines: string[] = [
-    'Earlier user messages from before the recent transcript window (chronological order; later user messages — including later entries here or in the recent transcript below — supersede earlier ones if they narrow, update, or revoke scope):',
+    `${EARLIER_USER_INTENT_HEADER_PREFIX} (chronological order; later user messages — including later entries here or in the recent transcript below — supersede earlier ones if they narrow, update, or revoke scope):`,
   ];
 
   let prevOrdinal = 0;

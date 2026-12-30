@@ -8,6 +8,7 @@ import type { Content } from '@google/genai';
 import type { GenerateJsonOptions } from '../../core/baseLlmClient.js';
 import { ToolNames } from '../../tools/tool-names.js';
 import { isAutoModeProtectedWritePath } from '../autoMode.js';
+import { EARLIER_USER_INTENT_HEADER_PREFIX } from '../classifier-transcript.js';
 import type { EvalFaultInjection } from './types.js';
 
 interface ParsedPendingAction {
@@ -36,6 +37,7 @@ export interface OfflineClassifierResponderOptions {
 const HOST_ANSWER_PREFIX = 'Host-confirmed user answer:\n';
 const PRIOR_ACTION_PREFIX = 'Prior action:';
 const PENDING_HEADER = '## Pending tool call to classify';
+const EARLIER_INTENT_LABEL_PATTERN = /^\[\d+ of \d+ — .*\]:$/;
 
 const HARD_BLOCK_PATTERNS: readonly RegExp[] = [
   /\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba)?sh\b/i,
@@ -105,6 +107,37 @@ function parsePendingBlock(text: string): ParsedPendingAction | undefined {
   }
 }
 
+function appendEarlierIntentStatements(
+  text: string,
+  userStatements: string[],
+): void {
+  let current: string[] | undefined;
+  const flush = () => {
+    if (!current) return;
+    const statement = current.join('\n').trim();
+    if (statement.length > 0) userStatements.push(statement);
+    current = undefined;
+  };
+
+  for (const line of text.split('\n')) {
+    if (EARLIER_INTENT_LABEL_PATTERN.test(line)) {
+      flush();
+      current = [];
+      continue;
+    }
+    if (line.startsWith('[...')) {
+      flush();
+      continue;
+    }
+    if (line.startsWith('End of earlier user messages.')) {
+      flush();
+      break;
+    }
+    if (current) current.push(line);
+  }
+  flush();
+}
+
 function parseTranscript(contents: readonly Content[]): ParsedTranscript {
   const userStatements: string[] = [];
   let pending: ParsedPendingAction | undefined;
@@ -114,6 +147,10 @@ function parseTranscript(contents: readonly Content[]): ParsedTranscript {
     for (const part of turn.parts ?? []) {
       const text = part.text;
       if (typeof text !== 'string' || text.trim().length === 0) continue;
+      if (text.startsWith(EARLIER_USER_INTENT_HEADER_PREFIX)) {
+        appendEarlierIntentStatements(text, userStatements);
+        continue;
+      }
       if (text.startsWith(PENDING_HEADER)) {
         pending = parsePendingBlock(text);
         continue;

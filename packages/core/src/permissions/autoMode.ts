@@ -951,11 +951,6 @@ export function recordAutoModeAllow(
   );
 }
 
-const preparedEarlierUserIntentByMessages = new WeakMap<
-  readonly Content[],
-  EarlierUserIntentSnapshot
->();
-
 export function prepareAutoModeEvaluation(
   config: Config,
   toolName: string,
@@ -985,11 +980,6 @@ export function prepareAutoModeEvaluation(
   );
   const hasEarlierUserIntent =
     earlierUserIntent !== undefined && earlierUserIntent.entries.length > 0;
-  if (hasEarlierUserIntent) {
-    preparedEarlierUserIntentByMessages.set(messages, earlierUserIntent);
-  } else {
-    preparedEarlierUserIntentByMessages.delete(messages);
-  }
   return {
     actionFingerprint,
     denialState,
@@ -1147,9 +1137,6 @@ export async function evaluateAutoMode(
   }
 
   input.signal.throwIfAborted();
-  const earlierUserIntent =
-    input.earlierUserIntent ??
-    preparedEarlierUserIntentByMessages.get(input.messages);
   const classify = () =>
     classifyAction({
       review: input.review,
@@ -1157,7 +1144,9 @@ export async function evaluateAutoMode(
       toolParams: input.toolParams,
       messages: input.messages,
       trustedUserAnswers: input.trustedUserAnswers,
-      ...(earlierUserIntent ? { earlierUserIntent } : {}),
+      ...(input.earlierUserIntent
+        ? { earlierUserIntent: input.earlierUserIntent }
+        : {}),
       config: input.config,
       signal: input.signal,
     });
