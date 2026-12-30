@@ -22,6 +22,7 @@ import {
   type FileSystemService,
 } from '@qwen-code/qwen-code-core/services/fileSystemService.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { resolveSessionExecutionPolicy } from '@qwen-code/qwen-code-core/services/shell-execution-policy.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import type { AnyDeclarativeTool } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES } from '@qwen-code/qwen-code-core/utils/qwenIgnoreParser.js';
@@ -363,7 +364,17 @@ export class ManagedWorkerToolConfig {
   }
 
   getShellExecutionConfig() {
-    return DEFAULT_SHELL_EXECUTION_CONFIG;
+    const executionPolicy = resolveSessionExecutionPolicy(
+      undefined,
+      this.targetDir,
+    );
+    return executionPolicy
+      ? {
+          ...DEFAULT_SHELL_EXECUTION_CONFIG,
+          sessionRoot: this.targetDir,
+          executionPolicy,
+        }
+      : DEFAULT_SHELL_EXECUTION_CONFIG;
   }
 
   getShellDefaultTimeoutMs(): undefined {
