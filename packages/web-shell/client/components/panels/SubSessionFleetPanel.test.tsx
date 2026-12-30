@@ -593,20 +593,24 @@ describe('SubSessionFleetPanel', () => {
         </I18nProvider>,
       );
     });
-    const rowText = (label: string) =>
-      Array.from(
-        container.querySelectorAll('[data-testid="sub-session-fleet-row"]'),
-      ).find((row) => row.textContent?.includes(label))?.textContent ?? '';
-    expect(rowText('Slice lost')).toContain('Status unknown');
-    expect(rowText('Slice lost')).toContain('Started');
-    expect(rowText('Slice lost')).not.toContain('Ended');
-    expect(rowText('Slice interrupted')).toContain('Interrupted');
-    expect(rowText('Slice interrupted')).toContain('Started');
-    expect(rowText('Slice interrupted')).not.toContain('Ended');
-    expect(rowText('Slice failed')).toContain('Failed');
-    expect(rowText('Slice failed')).toContain('Ended');
-    expect(rowText('Slice done')).toContain('Completed');
-    expect(rowText('Slice done')).toContain('Ended');
+    const rows = Array.from(
+      container.querySelectorAll('[data-testid="sub-session-fleet-row"]'),
+    );
+    for (const [label, status, timeLabel, timestamp] of [
+      ['Slice lost', 'Status unknown', 'Started', 1000],
+      ['Slice interrupted', 'Interrupted', 'Started', 1000],
+      ['Slice failed', 'Failed', 'Ended', 2000],
+      ['Slice done', 'Completed', 'Ended', 2000],
+    ] as const) {
+      const row = rows.find((item) => item.textContent?.includes(label));
+      expect(row?.textContent).toContain(status);
+      expect(row?.textContent).toContain(timeLabel);
+      if (timeLabel === 'Started')
+        expect(row?.textContent).not.toContain('Ended');
+      expect(row?.querySelector('time')?.dateTime).toBe(
+        new Date(timestamp).toISOString(),
+      );
+    }
   });
 
   it('localizes activity time labels in every shipped catalog', () => {

@@ -496,7 +496,7 @@ test('keeps mobile top area clear and expands sub-session fleet popover cleanly 
   }
 });
 
-test('keeps task names visible and clear of status and acknowledge controls on narrow viewports', async ({
+test('keeps task names visible and clear of status and acknowledge controls on narrow viewports @smoke', async ({
   page,
 }, testInfo) => {
   const now = Date.now();
@@ -536,6 +536,15 @@ test('keeps task names visible and clear of status and acknowledge controls on n
   await expect(list).toContainText('Status unknown');
   await expect(list).toContainText('Started');
   await expect(list).not.toContainText('Ended');
+  for (const task of subSessions) {
+    const row = list
+      .getByTestId('composer-task-row')
+      .filter({ hasText: task.label });
+    await expect(row.locator('time')).toHaveAttribute(
+      'datetime',
+      new Date(task.startTime).toISOString(),
+    );
+  }
 
   for (const width of [390, 360]) {
     await page.setViewportSize({ width, height: 844 });
