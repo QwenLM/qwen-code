@@ -178,12 +178,16 @@ export async function runFleet(
   if (config.dockerHost !== undefined)
     throw new Error('Fleet requires local Docker');
   const quota = {};
+  const knownRejected = new Map();
+  const knownRateLimited = new Map();
   const storage = {};
   let wake = new AbortController();
   const newManager = () =>
     makeManager(config, {
       fleetNodeId: worker.nodeId,
       quota,
+      knownRejected,
+      knownRateLimited,
       storage,
       observeSlots: true,
       onJobsReady: () => wake.abort(),
@@ -201,9 +205,11 @@ export async function runFleet(
   let unresolved = {};
   let completion;
   let lease;
+  let reconcileRetryAt = 0;
   let pendingReport;
   let shutdownError;
   let shutdownDeferred = false;
+  let fatalError;
   async function reportShutdownCleanup() {
     if (!unresolved.pendingCleanup && !cleanupFailed) return;
     const controller = new AbortController();
@@ -213,6 +219,7 @@ export async function runFleet(
       requestTimeout,
     );
     try {
+      const now = Date.now();
       const response = await request(url, {
         method: 'POST',
         headers: {
@@ -222,7 +229,7 @@ export async function runFleet(
         redirect: 'error',
         signal: controller.signal,
         body: encodeReport({
-          sampledAt: Date.now(),
+          sampledAt: now,
           resources: {
             cpuCount: Math.max(1, os.availableParallelism()),
             memoryBytes: Math.max(1, os.totalmem()),
@@ -236,6 +243,12 @@ export async function runFleet(
               draining: slots,
             },
             budget: {
+              ...(quota.resetAt > now && {
+                remaining: quota.left,
+                windowMs: quota.resetAt - now,
+                reset: quota.headerResetAt === quota.resetAt,
+              }),
+              ...(quota.until > now && { cooldownMs: quota.until - now }),
               ...unresolved,
               ...(cleanupFailed && { cleanupFailed }),
             },
@@ -265,27 +278,53 @@ export async function runFleet(
     signal.addEventListener('abort', stopCleanup, { once: true });
     if (signal.aborted) stopCleanup();
     try {
-      await manager.start({ cleanupOnly: true });
-      state = 'stopped';
-      cleanupFailed = false;
-      unresolved = {};
-    } catch (error) {
-      const currentCleanup = manager.cleanupStatus?.() ?? {};
-      if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
-      const deferred = error?.retryAt ?? error?.cause?.retryAt;
-      cleanupFailed = !deferred || Boolean(unresolved.cleanupIssue);
-      if (cleanupFailed)
-        console.error(
-          'fleet: cleanup failed; remaining in drain',
-          unresolved.cleanupIssue ?? 'unknown',
-          error?.message,
-        );
-      else if (!error.pending)
-        console.error(
-          'fleet: cleanup deferred by budget cooldown',
-          error?.message,
-        );
-      manager = newManager();
+      try {
+        await manager.start({ cleanupOnly: true });
+        state = 'stopped';
+        cleanupFailed = false;
+        unresolved = {};
+        reconcileRetryAt = 0;
+      } catch (error) {
+        if (error?.slotReplaced) {
+          fatalError = error;
+          wake.abort();
+          return;
+        }
+        const currentCleanup = manager.cleanupStatus?.() ?? {};
+        if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
+        const retryAt = error?.retryAt ?? error?.cause?.retryAt;
+        const quotaPause = !error?.issue && !error?.cause?.issue;
+        cleanupFailed =
+          Boolean(unresolved.cleanupIssue) || Boolean(error?.quotaPaused);
+        if (retryAt) {
+          reconcileRetryAt = error.pending ? 0 : retryAt;
+          if (!error.pending && quotaPause)
+            console.log(
+              `fleet: cleanup paused by GitHub quota until ${new Date(retryAt).toISOString()}; remaining in drain`,
+            );
+          if (cleanupFailed || error?.quotaPaused)
+            console.error(
+              'fleet: cleanup failed; remaining in drain',
+              unresolved.cleanupIssue ?? 'unknown',
+              error?.message,
+            );
+        } else if (!(signal.aborted && error?.shutdownInterrupted)) {
+          reconcileRetryAt = 0;
+          cleanupFailed = true;
+          console.error(
+            'fleet: cleanup failed; remaining in drain',
+            unresolved.cleanupIssue ?? 'unknown',
+            error?.message,
+          );
+        }
+        try {
+          manager = newManager();
+        } catch (createError) {
+          fatalError = createError;
+          wake.abort();
+          return;
+        }
+      }
     } finally {
       signal.removeEventListener('abort', stopCleanup);
       completion = undefined;
@@ -305,7 +344,10 @@ export async function runFleet(
   signal.addEventListener('abort', shutdown, { once: true });
   try {
     while (!signal.aborted) {
-      if (state === 'draining' && !completion) await reconcile();
+      if (fatalError) throw fatalError;
+      if (state === 'draining' && !completion && Date.now() >= reconcileRetryAt)
+        await reconcile();
+      if (fatalError) throw fatalError;
       if (signal.aborted) break;
       const started = performance.now();
       const disk = await manager.storageReport?.();
@@ -492,13 +534,25 @@ export async function runFleet(
           .start()
           .catch((error) => {
             console.error('fleet: manager failed', error.message);
+            if (error?.slotReplaced) fatalError = error;
           })
           .finally(() => {
             clearTimeout(lease);
             state = 'draining';
             const currentCleanup = manager.cleanupStatus?.() ?? {};
             if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
-            manager = newManager();
+            if (fatalError) {
+              wake.abort();
+              return;
+            }
+            try {
+              manager = newManager();
+            } catch (error) {
+              console.error('fleet: manager creation failed', error.message);
+              fatalError = error;
+              wake.abort();
+              return;
+            }
             return reconcile();
           });
       }
@@ -530,17 +584,18 @@ export async function runFleet(
     drain();
     await completion;
     // The reporting loop can no longer retry a failed reconciliation.
-    if (state === 'draining') {
-      if (signal.aborted) manager.stop();
+    if (state === 'draining' && !fatalError) {
       try {
         await manager.start({ cleanupOnly: true });
         unresolved = {};
         cleanupFailed = false;
+        reconcileRetryAt = 0;
       } catch (error) {
         const currentCleanup = manager.cleanupStatus?.() ?? {};
         if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
         if (error?.pending && !currentCleanup.cleanupIssue) {
           shutdownDeferred = true;
+          cleanupFailed = false;
           console.error(
             'fleet: shutdown cleanup deferred; record retained',
             error?.message,
@@ -549,16 +604,17 @@ export async function runFleet(
       }
     }
   }
+  if (fatalError) throw fatalError;
   if (shutdownDeferred) await reportShutdownCleanup();
   if (shutdownError) throw shutdownError;
 }
 
-async function readConfig(path) {
-  const contents = await readFile(path, 'utf8');
+async function readJsonConfig(path, label) {
+  const raw = await readFile(path, 'utf8');
   try {
-    return JSON.parse(contents);
+    return JSON.parse(raw);
   } catch {
-    throw new Error(`Invalid JSON in ${path}`);
+    throw new Error(`Invalid ${label} JSON: Invalid JSON in ${path}`);
   }
 }
 
@@ -578,17 +634,16 @@ if (
       process.exitCode = 1;
     } else {
       await runFleet(
-        await readConfig(process.argv[2]),
-        await readConfig(process.argv[3]),
+        await readJsonConfig(process.argv[2], 'manager configuration'),
+        await readJsonConfig(process.argv[3], 'paired worker configuration'),
         shutdown.signal,
       );
     }
   } catch (error) {
     console.error(
       shutdown.signal.aborted
-        ? 'fleet: shutdown cleanup failed:'
-        : 'fleet: startup failed:',
-      error.message,
+        ? `fleet: shutdown cleanup failed; check remaining runner resources: ${error?.message ?? error}`
+        : `fleet: startup failed; check manager and paired worker configuration: ${error?.message ?? error}`,
     );
     process.exitCode = 1;
   }

@@ -780,6 +780,27 @@ class RuntimeExecutionDispatcherTest {
     }
 
     @Test
+    void onlyAdmissionDenialDuringHandoffIsSettledNotStarted() {
+        var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE))
+                .thenReturn(fixture.prepared)
+                .thenThrow(new RuntimeBrokerException(503, "runtime_repository_unavailable",
+                        "Repository unavailable", true));
+
+        var failure = assertThrows(RuntimeBrokerException.class,
+                () -> fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared));
+
+        assertEquals("runtime_repository_unavailable", failure.getCode());
+        verify(fixture.state, never()).settleExecution(any(), any());
+        verify(fixture.state).markUnknown(fixture.executing);
+        verifyNoInteractions(fixture.transport);
+    }
+
+    @Test
     void evidenceExpiresDuringDispatchClaimCheck() {
         var fixture = new Fixture();
         var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
