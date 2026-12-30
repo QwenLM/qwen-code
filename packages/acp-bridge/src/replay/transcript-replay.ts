@@ -1916,7 +1916,8 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     }
     const explicitCallId = extractToolResultCallId(record, result);
     const callId = explicitCallId
-      ? this.allocateToolCallId(explicitCallId, true)
+      ? (this.findPendingCall(explicitCallId, toolName)?.callId ??
+        this.allocateToolCallId(explicitCallId))
       : this.correlateResultCallId(toolName, record.uuid);
     this.pendingToolCalls.delete(callId);
 
@@ -2455,11 +2456,26 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     return this.allocateToolCallId(`qwen-replay-tool:${recordId}:result`);
   }
 
-  private allocateToolCallId(candidate: string, reuse = false): string {
-    if (reuse && this.pendingToolCalls.has(candidate)) {
-      this.usedToolCallIds.add(candidate);
-      return candidate;
+  private findPendingCall(
+    recordedId: string,
+    toolName: string | undefined,
+    forTiming = false,
+  ): PendingTranscriptToolCall | undefined {
+    // Match in allocation order. A literal recorded id can look like a dedup suffix.
+    for (const pending of this.pendingToolCalls.values()) {
+      if ((pending.rawCallId ?? pending.callId) !== recordedId) continue;
+      if (forTiming && pending.timingMatched) continue;
+      if (
+        !toolName ||
+        pending.toolName === toolName ||
+        pending.resolvedToolName === toolName
+      )
+        return pending;
     }
+    return undefined;
+  }
+
+  private allocateToolCallId(candidate: string): string {
     if (!this.usedToolCallIds.has(candidate)) {
       this.usedToolCallIds.add(candidate);
       return candidate;
@@ -2501,22 +2517,13 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
   ): TranscriptTimingMeta {
     if (timing.kind !== 'tool' || timing.callId === undefined) return timing;
     if (isSubagentPromptId(timing.promptId)) return timing;
-    for (const pending of this.pendingToolCalls.values()) {
-      const recordedId = pending.rawCallId ?? pending.callId;
-      if (recordedId !== timing.callId || pending.timingMatched) continue;
-      if (
-        timing.toolName !== undefined &&
-        pending.toolName !== timing.toolName &&
-        pending.resolvedToolName !== timing.toolName
-      )
-        continue;
-      this.pendingToolCalls.set(pending.callId, {
-        ...pending,
-        timingMatched: true,
-      });
-      return { ...timing, callId: pending.callId };
-    }
-    return timing;
+    const pending = this.findPendingCall(timing.callId, timing.toolName, true);
+    if (!pending) return timing;
+    this.pendingToolCalls.set(pending.callId, {
+      ...pending,
+      timingMatched: true,
+    });
+    return { ...timing, callId: pending.callId };
   }
 
   private resolveToolMetadata(
