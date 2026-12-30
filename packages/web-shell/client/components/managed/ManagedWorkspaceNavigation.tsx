@@ -164,13 +164,17 @@ export function ManagedWorkspaceNavigation({
   }, [provider, clientId]);
   const removedButtonRef = useRef<HTMLButtonElement>(null);
   const restoreFocusAfterMutation = () => {
+    // Radix restores focus from a timeout scheduled during unmount, so a
+    // single 0ms timeout would be overridden and leave focus on the body.
     setTimeout(() => {
-      const removed = removedButtonRef.current;
-      if (removed?.isConnected) removed.focus();
-      else
-        document
-          .querySelector<HTMLElement>('[data-managed-workspace-menu]')
-          ?.focus();
+      setTimeout(() => {
+        const removed = removedButtonRef.current;
+        if (removed?.isConnected) removed.focus();
+        else
+          document
+            .querySelector<HTMLElement>('[data-managed-workspace-menu]')
+            ?.focus();
+      }, 0);
     }, 0);
   };
   const [dataScope, setDataScope] = useState<{
