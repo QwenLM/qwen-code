@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Locator, Page, TestInfo } from '@playwright/test';
+import type { Page, TestInfo } from '@playwright/test';
 import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -194,6 +194,7 @@ async function dirtySettings(page: Page) {
 async function chooseModel(page: Page, label: string, option: string) {
   await page.getByRole('button', { name: label, exact: true }).click();
   await page.getByRole('option').filter({ hasText: option }).click();
+  await expect(page.getByRole('listbox')).toHaveCount(0);
 }
 
 test('Model settings keeps Add knowledge under the pointer through mouseup @smoke', async ({
@@ -235,66 +236,68 @@ for (const viewport of [
 
     const advance = browserName === 'webkit' ? 'Alt+Tab' : 'Tab';
     await chooseModel(page, 'Decision model', 'Model 2');
+    async function describeActive() {
+      return page.evaluate(() => {
+        const active = document.activeElement as HTMLElement | null;
+        if (!active) return null;
+        const actionsElement = document.querySelector(
+          '[data-inbox-settings-actions]',
+        );
+        const panel = document.querySelector(
+          '[data-testid="inbox-scheduler-settings-panel"]',
+        );
+        if (!actionsElement || !panel) return null;
+        const rect = active.getBoundingClientRect();
+        const actionsRect = actionsElement.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        );
+        return {
+          label:
+            active === document.body
+              ? 'BODY'
+              : active.getAttribute('aria-label') ||
+                active.textContent?.trim() ||
+                active.tagName,
+          tag: active.tagName,
+          role: active.getAttribute('role'),
+          inActions: actionsElement.contains(active),
+          inPanel: panel.contains(active),
+          intersectsActions: !(
+            rect.right <= actionsRect.left ||
+            rect.left >= actionsRect.right ||
+            rect.bottom <= actionsRect.top ||
+            rect.top >= actionsRect.bottom
+          ),
+          hitSelf: hit === active || active.contains(hit),
+          visible:
+            rect.width > 0 &&
+            rect.height > 0 &&
+            rect.top >= -1 &&
+            rect.bottom <= window.innerHeight + 1,
+        };
+      });
+    }
     async function checkTab(
       tab: string,
-      start: Locator,
       expectedButtons: string[],
       expectScroll = false,
     ) {
-      await page.getByRole('tab', { name: tab, exact: true }).click();
-      await start.focus();
-      const initial = await start.evaluate((element) => ({
-        tag: element.tagName,
-        label:
-          element.getAttribute('aria-label') ||
-          element.textContent?.trim() ||
-          element.tagName,
-      }));
+      const trigger = page.getByRole('tab', { name: tab, exact: true });
+      await trigger.click();
+      await trigger.focus();
+      const start = await describeActive();
+      expect(start).not.toBeNull();
+      expect(start?.inPanel).toBe(true);
+      expect(start?.intersectsActions).toBe(false);
+      expect(start?.hitSelf).toBe(true);
+      expect(start?.visible).toBe(true);
       const focusedButtons: string[] = [];
-      if (initial.tag === 'BUTTON') focusedButtons.push(initial.label);
       let reachedActions = false;
       for (let step = 0; step < 100; step += 1) {
         await page.keyboard.press(advance);
-        const focus = await page.evaluate(() => {
-          const active = document.activeElement as HTMLElement | null;
-          if (!active) return null;
-          const actionsElement = document.querySelector(
-            '[data-inbox-settings-actions]',
-          );
-          const panel = document.querySelector(
-            '[data-testid="inbox-scheduler-settings-panel"]',
-          );
-          if (!actionsElement || !panel) return null;
-          const rect = active.getBoundingClientRect();
-          const actionsRect = actionsElement.getBoundingClientRect();
-          const hit = document.elementFromPoint(
-            rect.left + rect.width / 2,
-            rect.top + rect.height / 2,
-          );
-          return {
-            label:
-              active === document.body
-                ? 'BODY'
-                : active.getAttribute('aria-label') ||
-                  active.textContent?.trim() ||
-                  active.tagName,
-            tag: active.tagName,
-            inActions: actionsElement.contains(active),
-            inPanel: panel.contains(active),
-            intersectsActions: !(
-              rect.right <= actionsRect.left ||
-              rect.left >= actionsRect.right ||
-              rect.bottom <= actionsRect.top ||
-              rect.top >= actionsRect.bottom
-            ),
-            hitSelf: hit === active || active.contains(hit),
-            visible:
-              rect.width > 0 &&
-              rect.height > 0 &&
-              rect.top >= -1 &&
-              rect.bottom <= window.innerHeight + 1,
-          };
-        });
+        const focus = await describeActive();
         expect(focus).not.toBeNull();
         if (!focus) break;
         if (focus.inActions) {
@@ -304,6 +307,7 @@ for (const viewport of [
           break;
         }
         if (!focus.inPanel) break;
+        if (focus.role === 'tabpanel') continue;
         expect(focus.intersectsActions, JSON.stringify(focus)).toBe(false);
         expect(focus.hitSelf, JSON.stringify(focus)).toBe(true);
         expect(focus.visible, JSON.stringify(focus)).toBe(true);
@@ -319,20 +323,11 @@ for (const viewport of [
         ).toBeGreaterThan(0);
       }
     }
-    await checkTab('Models', page.getByLabel('Mode', { exact: true }), []);
-    await checkTab(
-      'Knowledge',
-      page.getByRole('button', { name: 'Add knowledge' }),
-      ['Add knowledge'],
-    );
+    await checkTab('Models', []);
+    await checkTab('Knowledge', ['Add knowledge']);
     await page.getByRole('tab', { name: 'Policies', exact: true }).click();
     await page.getByRole('button', { name: 'Add policy' }).click();
-    await checkTab(
-      'Policies',
-      page.getByRole('button', { name: 'Add policy' }),
-      ['Add policy'],
-      true,
-    );
+    await checkTab('Policies', ['Add policy'], true);
   });
 }
 

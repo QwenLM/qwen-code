@@ -5,6 +5,11 @@
  */
 
 import {
+  INBOX_AGENT_EVENT_KINDS,
+  INBOX_AGENT_PLAYBOOK_IDS,
+  INBOX_AGENT_PR_SIGNALS,
+} from '@qwen-code/qwen-code-core/utils/inbox-policy-vocabulary.js';
+import {
   REASONING_EFFORT_TIERS,
   type ReasoningEffort,
 } from '@qwen-code/qwen-code-core/utils/reasoning-effort-tiers.js';
@@ -13,37 +18,9 @@ import type {
   DaemonInboxAgentSettingsView,
 } from '@qwen-code/sdk/daemon';
 
-const eventKindIds = new Set([
-  'permission_requested',
-  'question_asked',
-  'turn_errored',
-  'sub_session_failed',
-  'turn_completed',
-  'sub_session_completed',
-  'pr_attention',
-  'pr_ready_to_merge',
-  'pr_merged_cleanup',
-  'daemon_issue',
-]);
-const prSignalIds = new Set([
-  'conflict',
-  'failingCi',
-  'changesRequested',
-  'unresolvedThreads',
-  'behind',
-  'mergeReady',
-  'merged',
-]);
-const playbookIds = new Set([
-  'maintain_pr',
-  'diagnose_pr_readonly',
-  'resolve_pr_conflict',
-  'investigate_pr_ci',
-  'address_pr_review',
-  'post_merge_worktree_cleanup',
-  'retry_transient_error',
-  'summarize_sub_session',
-]);
+const eventKindIds = new Set<string>(INBOX_AGENT_EVENT_KINDS);
+const prSignalIds = new Set<string>(INBOX_AGENT_PR_SIGNALS);
+const playbookIds = new Set<string>(INBOX_AGENT_PLAYBOOK_IDS);
 
 function relativePath(path: string) {
   return (

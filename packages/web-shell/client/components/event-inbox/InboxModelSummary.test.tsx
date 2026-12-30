@@ -73,7 +73,13 @@ describe('InboxModelSummary', () => {
   it('does not infer a default from the available models', () => {
     render(
       <I18nProvider language="en">
-        <InboxModelSummary view={view} />
+        <InboxModelSummary
+          view={view}
+          models={[
+            { id: 'inbox-http:a', label: 'HTTP A' },
+            { id: 'worker', label: 'Worker' },
+          ]}
+        />
       </I18nProvider>,
     );
     expect(

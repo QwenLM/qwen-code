@@ -32,6 +32,8 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { useTheme } from '../../themeContext';
+import { isEditableTarget } from '../../utils/dom';
+import { hasOpenOverlay, useOverlayLayer } from '../overlays/overlay-stack';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { InboxNumber } from './InboxNumber';
@@ -829,6 +831,45 @@ export function InboxAgent({
     setSource(undefined);
     onClose();
   }
+  const backRef = useRef(back);
+  backRef.current = back;
+  const canHandleAgentEscape = (event: KeyboardEvent) => {
+    const target = event.composedPath()[0] ?? event.target;
+    return (
+      !(target instanceof Element && target.closest('[data-sidebar-shell]')) &&
+      !isEditableTarget(target)
+    );
+  };
+  useOverlayLayer({
+    band: 'page',
+    canHandleEscape: canHandleAgentEscape,
+    onEscape: () => back(),
+  });
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.key !== 'Escape'
+      )
+        return;
+      if (
+        hasOpenOverlay('popup') ||
+        hasOpenOverlay('modal') ||
+        hasOpenOverlay('drawer')
+      )
+        return;
+      const target = event.composedPath()[0] ?? event.target;
+      if (target instanceof Element && target.closest('[data-sidebar-shell]'))
+        return;
+      if (isEditableTarget(target)) return;
+      event.preventDefault();
+      backRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
   const schedulerBack =
     start === 'settings'
       ? back

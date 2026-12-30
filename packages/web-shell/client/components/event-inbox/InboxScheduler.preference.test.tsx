@@ -1132,6 +1132,88 @@ describe('InboxScheduler preference suggestions', () => {
     );
   });
 
+  it('keeps the selected settings section after a confirmed Refresh discard', async () => {
+    const client = makeClient();
+    renderScheduler({ client, cases: [] });
+    const settings = await screen.findByRole('button', {
+      name: 'Settings',
+      exact: true,
+    });
+    await waitFor(() => expect(settings.matches(':disabled')).toBe(false));
+    fireEvent.click(settings);
+    fireEvent.mouseDown(
+      screen.getByRole('tab', { name: 'Sessions and limits' }),
+      { button: 0 },
+    );
+    fireEvent.change(screen.getByLabelText('Concurrent tasks'), {
+      target: { value: '7' },
+    });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText<HTMLInputElement>('Concurrent tasks').value,
+      ).toBe('3'),
+    );
+    expect(screen.getByRole('tab', { selected: true }).textContent).toBe(
+      'Sessions and limits',
+    );
+    expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it('guards dirty drafts on Refresh models across same and newer revisions', async () => {
+    const client = makeClient();
+    let settingsCalls = 0;
+    client.getInboxAgentSettings.mockImplementation(async () => {
+      settingsCalls += 1;
+      if (settingsCalls <= 2) return makeView(1);
+      return {
+        ...makeView(2),
+        settings: makeSettings({ instructions: 'server' }),
+      };
+    });
+    const onRefreshModels = vi.fn(async () => {});
+    renderScheduler({ client, cases: [], onRefreshModels });
+    const settings = await screen.findByRole('button', {
+      name: 'Settings',
+      exact: true,
+    });
+    await waitFor(() => expect(settings.matches(':disabled')).toBe(false));
+    fireEvent.click(settings);
+    await waitFor(() => expect(screen.getByLabelText('Mode')).toBeTruthy());
+    const mode = () => screen.getByLabelText<HTMLSelectElement>('Mode');
+    fireEvent.change(mode(), { target: { value: 'off' } });
+    fireEvent.click(screen.getByText('Can’t find a model?'));
+    const refreshModels = () =>
+      screen.getByRole<HTMLButtonElement>('button', {
+        name: 'Refresh models',
+      });
+    const ready = () =>
+      waitFor(() => expect(refreshModels().matches(':disabled')).toBe(false));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    fireEvent.click(refreshModels());
+    await waitFor(() => expect(settingsCalls).toBe(2));
+    await ready();
+    expect(mode().value).toBe('off');
+    expect(confirm).not.toHaveBeenCalled();
+    fireEvent.click(refreshModels());
+    await waitFor(() => expect(settingsCalls).toBe(3));
+    await ready();
+    expect(confirm).toHaveBeenCalledWith('Discard unsaved settings?');
+    expect(mode().value).toBe('off');
+    expect(
+      await screen.findByText(
+        'Changed elsewhere. Review the latest state before deciding.',
+      ),
+    ).toBeTruthy();
+    confirm.mockReturnValue(true);
+    fireEvent.click(refreshModels());
+    await waitFor(() => expect(settingsCalls).toBe(4));
+    await waitFor(() => expect(mode().value).toBe('assist'));
+    expect(screen.queryByText(/Unsaved changes/)).toBeNull();
+    expect(onRefreshModels).toHaveBeenCalledTimes(3);
+  });
+
   it('scopes embedded-shell signals to the workspace provider baseUrl without a daemon target provider', async () => {
     const embedded = 'https://embedded.example';
     const client = makeClient();

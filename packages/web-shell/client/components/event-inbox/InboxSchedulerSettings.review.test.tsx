@@ -6,7 +6,7 @@
  */
 
 import type { DaemonInboxAgentSettingsView } from '@qwen-code/sdk/daemon';
-import type { ComponentProps } from 'react';
+import { useState, type ComponentProps } from 'react';
 import {
   cleanup,
   fireEvent,
@@ -336,6 +336,64 @@ describe('InboxSchedulerSettings review fixes', () => {
         )?.textContent,
       ).toBe('Invalid value');
     }
+  });
+
+  it('restores focus to the active tab when discarding a prefilled policy clears it', () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    function Prefilled() {
+      const [draftPolicy, setDraftPolicy] = useState<
+        ComponentProps<typeof InboxSchedulerSettings>['draftPolicy']
+      >({
+        key: 1,
+        revision: 1,
+        policy: { ...policy, id: 'prefilled', name: 'Prefilled' },
+      });
+      return (
+        <InboxSchedulerSettings
+          view={view}
+          busy={false}
+          refs={[{ id: 'e', version: 'v1', workspaceId: 'alpha' }]}
+          onEdit={vi.fn()}
+          onSave={vi.fn()}
+          onPreview={vi.fn()}
+          draftPolicy={draftPolicy}
+          onDiscard={() => setDraftPolicy(undefined)}
+        />
+      );
+    }
+    render(
+      <I18nProvider language="en">
+        <Prefilled />
+      </I18nProvider>,
+    );
+    expect(screen.getByRole('tab', { selected: true }).textContent).toBe(
+      'Policies',
+    );
+    click('Discard changes');
+    expect(confirm).toHaveBeenCalledWith('Discard unsaved settings?');
+    expect(screen.getByRole('tab', { selected: true }).textContent).toBe(
+      'Policies',
+    );
+    expect(document.activeElement).toBe(
+      screen.getByRole('tab', { selected: true }),
+    );
+  });
+
+  it('warns on beforeunload only while the draft is dirty', () => {
+    setup();
+    const clean = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(clean);
+    expect(clean.defaultPrevented).toBe(false);
+    change('Mode', 'assist');
+    const dirty = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirty);
+    expect(dirty.defaultPrevented).toBe(true);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    click('Discard changes');
+    expect(save().disabled).toBe(true);
+    const discarded = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(discarded);
+    expect(discarded.defaultPrevented).toBe(false);
   });
 
   it('blocks saving a copied maintenance pool with a routing conflict', () => {

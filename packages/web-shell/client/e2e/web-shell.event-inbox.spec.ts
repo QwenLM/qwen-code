@@ -1,3 +1,4 @@
+import type { Dialog } from '@playwright/test';
 import { expect, test } from './utils/test';
 import {
   assistantTextEvent,
@@ -681,6 +682,39 @@ for (const width of [390, 1360]) {
         page.getByRole('button', { name: /^Home(?::|$)/ }).click(),
       ]);
       await expect(instructions).toHaveValue('refresh draft');
+      const inboxNav = page.getByRole('button', { name: /^Event Inbox/ });
+      if (await inboxNav.isVisible().catch(() => false)) {
+        let unexpected = false;
+        const onDialog = async (dialog: Dialog) => {
+          unexpected = true;
+          await dialog.dismiss();
+        };
+        page.on('dialog', onDialog);
+        await inboxNav.click();
+        page.off('dialog', onDialog);
+        expect(unexpected).toBe(false);
+        await expect(instructions).toHaveValue('refresh draft');
+      }
+      const more = page.getByRole('button', { name: 'More', exact: true });
+      if (await more.isVisible().catch(() => false)) {
+        await more.click();
+        const split = page
+          .locator('[data-web-shell-sidebar-more]')
+          .getByRole('button', { name: 'Split View', exact: true });
+        if (await split.isVisible().catch(() => false)) {
+          const splitDialog = page
+            .waitForEvent('dialog')
+            .then(async (dialog) => {
+              expect(dialog.message()).toContain('Discard unsaved settings?');
+              await dialog.dismiss();
+            });
+          await Promise.all([splitDialog, split.click()]);
+          await expect(instructions).toHaveValue('refresh draft');
+          await expect(page).toHaveURL(/\/event-inbox$/);
+        } else {
+          await more.click();
+        }
+      }
     }
     const refresh = button('Refresh');
     page.once('dialog', (dialog) => dialog.dismiss());

@@ -38,6 +38,7 @@ type Props = {
   onDirtyChange?: (dirty: boolean) => void;
   onRefreshModels?: () => void;
   onDiscard?: () => void;
+  resetKey?: number;
   draftPolicy?: { key: number; revision: number; policy: Policy };
 };
 type EditorProps = Props & {
@@ -101,13 +102,17 @@ export function InboxSchedulerSettings(props: Props) {
     props.draftPolicy && props.draftPolicy.revision === props.view.revision
       ? props.draftPolicy
       : undefined;
+  const prefillKey = useRef(draftPolicy?.key ?? 0);
+  if (draftPolicy && draftPolicy.key !== prefillKey.current) {
+    prefillKey.current = draftPolicy.key;
+  }
   const [section, setSection] = useState(draftPolicy ? 'policies' : 'models');
   useEffect(() => {
     if (draftPolicy) setSection('policies');
   }, [draftPolicy]);
   return (
     <Editor
-      key={`${props.view.revision}:${draftPolicy?.key ?? 0}`}
+      key={`${props.view.revision}:${props.resetKey ?? 0}:${prefillKey.current}`}
       {...props}
       draftPolicy={draftPolicy}
       section={section}

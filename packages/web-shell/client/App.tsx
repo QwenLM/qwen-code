@@ -281,6 +281,7 @@ import {
   useOpenSubSessionInPanel,
 } from './hooks/use-open-remote-session';
 import { usePrWatchesNavigation } from './hooks/use-pr-watches-navigation';
+import { useInboxLeaveGuard } from './hooks/useInboxLeaveGuard';
 import {
   getScheduledTaskActivityKey,
   getTaskActivityKey,
@@ -12117,23 +12118,19 @@ export function App({
   // one closes the other. Without this, opening Scheduled Tasks then Daemon
   // Status left the panel rendered behind the Scheduled Tasks overlay, looking
   // like the button did nothing.
-  const eventInboxSettingsDirtyRef = useRef(false);
-  const handleEventInboxSettingsDirtyChange = useCallback((dirty: boolean) => {
-    eventInboxSettingsDirtyRef.current = dirty;
-  }, []);
-  const canLeaveEventInbox = useCallback(
-    () =>
-      activePanel !== 'event-inbox' ||
-      !eventInboxSettingsDirtyRef.current ||
-      window.confirm(t('eventInbox.schedulerSettings.confirmDiscard')),
-    [activePanel, t],
+  const {
+    canLeaveEventInbox,
+    onSettingsDirtyChange: handleEventInboxSettingsDirtyChange,
+  } = useInboxLeaveGuard(
+    activePanel,
+    t('eventInbox.schedulerSettings.confirmDiscard'),
   );
   const openPanel = useCallback(
     (
       panel: BuiltinActivePanel,
       settingsOptions?: WebShellSettingsRouteOptions,
     ) => {
-      if (!canLeaveEventInbox()) return;
+      if (panel !== activePanel && !canLeaveEventInbox()) return;
       pendingCustomPanelRef.current = null;
       splitClassificationGenerationRef.current += 1;
       const currentNavigation = navigationRef.current;
@@ -12152,7 +12149,7 @@ export function App({
         );
       }
     },
-    [canLeaveEventInbox, showChat],
+    [activePanel, canLeaveEventInbox, showChat],
   );
   const {
     settingsInitialCategory,
@@ -12218,11 +12215,17 @@ export function App({
   );
   const openWorkflows = useCallback(() => {
     if (!projectFeaturesAvailable || !workflowsEnabled) return;
+    if (!canLeaveEventInbox()) return;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
     showChat();
     setMainView('workflows');
-  }, [projectFeaturesAvailable, showChat, workflowsEnabled]);
+  }, [
+    canLeaveEventInbox,
+    projectFeaturesAvailable,
+    showChat,
+    workflowsEnabled,
+  ]);
   useEffect(() => {
     if (
       mainView === 'workflows' &&
@@ -12570,12 +12573,13 @@ export function App({
   }, [navigation, visibleNavigationPage, workspaceCapabilitiesReady]);
   const openSessionDrawer = useCallback(() => {
     if (!sidebarOptions.enabled) return;
+    if (!canLeaveEventInbox()) return;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
     showChat();
     setForceMobileDrawer(true);
     setMobileDrawerOpen(true);
-  }, [showChat, sidebarOptions.enabled]);
+  }, [canLeaveEventInbox, showChat, sidebarOptions.enabled]);
   // Memoized per-id split classification. A merged re-open during a pending
   // window must not re-fetch ids already classified (in flight or settled);
   // transient failures are dropped so a retry re-classifies them. The memo is
@@ -12710,6 +12714,7 @@ export function App({
         setSplitViewSettled(true);
         return;
       }
+      if (!canLeaveEventInbox()) return;
       if (explicitReturnTarget !== undefined) {
         splitReturnTargetRef.current = explicitReturnTarget;
       } else if (
@@ -12776,6 +12781,7 @@ export function App({
     },
     [
       beginSplitClassification,
+      canLeaveEventInbox,
       connection.sessionContext,
       connection.sessionId,
       connection.workspaceCwd,
@@ -18924,6 +18930,7 @@ export function App({
         pushToast('warning', t('session.recoveryBlocksAction'));
         return false;
       }
+      if (!opts?.keepPanel && !canLeaveEventInbox()) return false;
       setManagedHome(false);
       pendingManualTitleRef.current = opts?.carryManualTitle
         ? { displayName: opts.carryManualTitle }
@@ -19140,6 +19147,7 @@ export function App({
       }
     },
     [
+      canLeaveEventInbox,
       closeMobileDrawer,
       closePanel,
       focusChatAfterNavigation,
@@ -20309,6 +20317,7 @@ export function App({
       restoredSession?: DaemonSessionClient,
       historyMode?: 'replace',
     ) => {
+      if (!canLeaveEventInbox()) return;
       // Suppress the generation bump for the jump's own load so a rejection
       // from `loadSidebarSession` stays current in `runArtifactLibrarySessionJump`'s
       // catch block and still clears pending state and surfaces the error.
@@ -20412,6 +20421,7 @@ export function App({
       }
     },
     [
+      canLeaveEventInbox,
       closeMobileDrawer,
       closePanel,
       isKnownLiveWorkspaceCwd,
@@ -20422,11 +20432,12 @@ export function App({
   );
 
   const selectCurrentSidebarSession = useCallback(() => {
+    if (!canLeaveEventInbox()) return;
     setManagedHome(false);
     closeMobileDrawer();
     splitFoldedByShrinkRef.current = false;
     returnToChat();
-  }, [closeMobileDrawer, returnToChat]);
+  }, [canLeaveEventInbox, closeMobileDrawer, returnToChat]);
 
   const handleSidebarBranchSession = useCallback(
     async (sessionId: string, workspaceCwd: string) => {
@@ -22165,6 +22176,7 @@ export function App({
   );
   const openCockpit = useCallback((): boolean => {
     if (!workflowSurfaceEnabled || approvalOverlayActive) return false;
+    if (!canLeaveEventInbox()) return false;
     if (!requireActiveSessionForLocalCommand()) return false;
     if (!cockpitViewRequested()) updateCockpitLocation(true);
     setActivePanel(null);
@@ -22173,6 +22185,7 @@ export function App({
     return true;
   }, [
     approvalOverlayActive,
+    canLeaveEventInbox,
     closeTasksPanel,
     requireActiveSessionForLocalCommand,
     workflowSurfaceEnabled,

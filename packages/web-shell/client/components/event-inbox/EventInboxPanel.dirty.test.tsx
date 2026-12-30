@@ -6,6 +6,7 @@
  */
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -265,6 +266,7 @@ describe('EventInboxPanel dirty settings guards', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    delete (mockClient as unknown as { inboxLearning?: unknown }).inboxLearning;
   });
 
   it('discards the dirty draft when Ask handoff is confirmed from decisions entry', async () => {
@@ -359,6 +361,108 @@ describe('EventInboxPanel dirty settings guards', () => {
     fireEvent.click(screen.getByTestId('event-inbox-back'));
     expect(confirm).toHaveBeenCalledTimes(3);
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  it('prompts for a dirty settings draft when Escape is pressed on the document body', async () => {
+    const onClose = vi.fn();
+    renderPanel(onClose);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Model settings' }),
+    );
+    const instructions = await screen.findByLabelText('Instructions');
+    fireEvent.change(instructions, { target: { value: 'draft' } });
+    await waitFor(() =>
+      expect(screen.getByText(/Unsaved changes/)).toBeTruthy(),
+    );
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('event-inbox-agent')).toBeTruthy();
+    expect(screen.getByTestId('inbox-scheduler-settings-panel')).toBeTruthy();
+    confirm.mockReturnValue(true);
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(confirm).toHaveBeenCalledTimes(2);
+    await waitFor(() =>
+      expect(screen.queryByTestId('event-inbox-agent')).toBeNull(),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('refreshes the agent state before reloading settings from Refresh models', async () => {
+    renderPanel();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Model settings' }),
+    );
+    await screen.findByLabelText('Instructions');
+    const agentCalls = mockClient.getInboxAgent.mock.calls.length;
+    const settingsCalls = mockClient.getInboxAgentSettings.mock.calls.length;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mockClient.getInboxAgent.mockImplementationOnce(async () => {
+      await gate;
+      return {
+        models: [{ id: 'model-a', label: 'Model A' }],
+        messages: [],
+        defaultModelId: 'model-a',
+      };
+    });
+    fireEvent.click(screen.getByText('Can’t find a model?'));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh models' }));
+    await waitFor(() =>
+      expect(mockClient.getInboxAgent).toHaveBeenCalledTimes(agentCalls + 1),
+    );
+    expect(mockClient.getInboxAgentSettings).toHaveBeenCalledTimes(
+      settingsCalls,
+    );
+    await act(async () => {
+      release();
+    });
+    await waitFor(() =>
+      expect(mockClient.getInboxAgentSettings).toHaveBeenCalledTimes(
+        settingsCalls + 1,
+      ),
+    );
+  });
+
+  it('disables manage-bar apply while the settings draft is dirty', async () => {
+    (mockClient as unknown as { inboxLearning: unknown }).inboxLearning = {
+      listInboxProposals: vi.fn(async () => ({ items: [] })),
+      askInboxAgentManager: vi.fn(async () => ({
+        kind: 'proposal',
+        proposal: {
+          id: 'proposal-1',
+          settingsRevision: 1,
+          operation: 'patch_mode',
+          summary: 'Change',
+          diffPreview: '',
+          expiresAt: Date.now() + 60_000,
+        },
+      })),
+      applyInboxAgentProposal: vi.fn(),
+    };
+    renderPanel();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Model settings' }),
+    );
+    const instructions = await screen.findByLabelText('Instructions');
+    fireEvent.change(instructions, { target: { value: 'draft' } });
+    await waitFor(() =>
+      expect(screen.getByText(/Unsaved changes/)).toBeTruthy(),
+    );
+    const input = await screen.findByLabelText('Manage policies and learning');
+    fireEvent.change(input, { target: { value: 'Change' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByTestId('inbox-manage-proposal');
+    const apply = screen.getByTestId(
+      'inbox-manage-confirm',
+    ) as HTMLButtonElement;
+    expect(apply.disabled).toBe(true);
+    expect(
+      screen.getByTestId('inbox-manage-dirty-blocked').textContent,
+    ).toContain('Save or discard the settings draft');
   });
 
   it('clears parent settingsDirty when closing a dirty agent before handoff', async () => {

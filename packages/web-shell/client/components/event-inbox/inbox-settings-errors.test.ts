@@ -9,6 +9,11 @@ import type {
   DaemonInboxAgentSettingsView,
 } from '@qwen-code/sdk/daemon';
 import { describe, expect, it } from 'vitest';
+import {
+  INBOX_AGENT_EVENT_KINDS,
+  INBOX_AGENT_PLAYBOOK_IDS,
+  INBOX_AGENT_PR_SIGNALS,
+} from '@qwen-code/qwen-code-core/utils/inbox-policy-vocabulary.js';
 import { inboxSettingsErrors } from './inbox-settings-errors';
 
 const view: DaemonInboxAgentSettingsView = {
@@ -298,6 +303,27 @@ describe('inboxSettingsErrors', () => {
         ],
       }),
     ).toEqual([['pool:0:member:0:effort', 'invalidField']]);
+  });
+
+  it('accepts every event kind, PR signal and playbook from the shared vocabulary', () => {
+    expect(
+      errors({
+        policies: [
+          {
+            id: 'p',
+            name: 'Policy',
+            enabled: true,
+            workspaceIds: ['a'],
+            eventKinds: [...INBOX_AGENT_EVENT_KINDS],
+            instructions: '',
+            mode: 'observe',
+            allowedActions: [],
+            allowedPlaybooks: [...INBOX_AGENT_PLAYBOOK_IDS],
+            prSignals: [...INBOX_AGENT_PR_SIGNALS],
+          },
+        ],
+      }),
+    ).toEqual([]);
   });
 
   it('accepts inclusive learning bounds, zero delay and empty top-level scope', () => {

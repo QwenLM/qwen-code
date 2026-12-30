@@ -1551,7 +1551,7 @@ export function InboxScheduler({
                 }}
               >
                 <InboxSchedulerSettings
-                  key={editorKey}
+                  resetKey={editorKey}
                   view={view}
                   models={models}
                   busy={busy}

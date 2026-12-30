@@ -43,20 +43,34 @@ function open() {
 function pressKey(
   target: HTMLElement | Document,
   key: string,
-  init: { isComposing?: boolean; keyCode?: number } = {},
+  init: {
+    isComposing?: boolean;
+    keyCode?: number;
+    shiftKey?: boolean;
+    ctrlKey?: boolean;
+    metaKey?: boolean;
+    altKey?: boolean;
+  } = {},
 ) {
+  let defaultPrevented = false;
   act(() => {
     const event = new KeyboardEvent('keydown', {
       key,
       bubbles: true,
       cancelable: true,
       isComposing: init.isComposing ?? false,
+      shiftKey: init.shiftKey ?? false,
+      ctrlKey: init.ctrlKey ?? false,
+      metaKey: init.metaKey ?? false,
+      altKey: init.altKey ?? false,
     });
     if (init.keyCode !== undefined) {
       Object.defineProperty(event, 'keyCode', { get: () => init.keyCode });
     }
     target.dispatchEvent(event);
+    defaultPrevented = event.defaultPrevented;
   });
+  return defaultPrevented;
 }
 
 describe('InboxModelPicker', () => {
@@ -373,6 +387,37 @@ describe('InboxModelPicker', () => {
     expect((input as HTMLInputElement).value).toBe('vendor');
     pressKey(input, 'Enter');
     expect(onChange).toHaveBeenCalledWith('vendor/model');
+  });
+
+  it('stops IME keyCode 229 Escape from reaching an ancestor handler', () => {
+    const ancestor = vi.fn();
+    render(
+      <div onKeyDown={ancestor}>
+        <I18nProvider language="en">
+          <InboxModelPicker {...props} />
+        </I18nProvider>
+      </div>,
+    );
+    const input = open();
+    pressKey(input, 'Escape', { keyCode: 229 });
+    expect(ancestor).not.toHaveBeenCalled();
+    expect(screen.getByRole('listbox')).toBeTruthy();
+  });
+
+  it('leaves modified arrow shortcuts to the input instead of moving the highlight', () => {
+    render(
+      <I18nProvider language="en">
+        <InboxModelPicker {...props} />
+      </I18nProvider>,
+    );
+    const input = open();
+    const before = input.getAttribute('aria-activedescendant');
+    expect(pressKey(input, 'ArrowDown', { shiftKey: true })).toBe(false);
+    expect(input.getAttribute('aria-activedescendant')).toBe(before);
+    expect(pressKey(input, 'ArrowUp', { ctrlKey: true })).toBe(false);
+    expect(input.getAttribute('aria-activedescendant')).toBe(before);
+    expect(pressKey(input, 'ArrowDown', { metaKey: true })).toBe(false);
+    expect(input.getAttribute('aria-activedescendant')).toBe(before);
   });
 
   it.each(WEB_SHELL_LANGUAGES)(

@@ -164,6 +164,7 @@ export const InboxModelPicker = forwardRef<HTMLButtonElement, Props>(
             onEscapeKeyDown={(event) => {
               if (event.isComposing || event.keyCode === 229) {
                 event.preventDefault();
+                event.stopPropagation();
                 return;
               }
               event.stopPropagation();
@@ -189,6 +190,14 @@ export const InboxModelPicker = forwardRef<HTMLButtonElement, Props>(
                   event.nativeEvent.keyCode === 229
                 )
                   return;
+                if (
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.altKey ||
+                  event.shiftKey
+                ) {
+                  return;
+                }
                 if (event.key === 'Enter') {
                   event.preventDefault();
                   if (active !== undefined) select(active);
