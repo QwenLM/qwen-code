@@ -77,11 +77,13 @@ const requests = vi.fn();
 beforeEach(async () => {
   requests.mockClear();
   server = createServer((request, response) => {
-    const authorization = request.headers.authorization;
+    const authorization =
+      request.headers.authorization ?? request.headers['x-api-key'];
     requests(request.method, authorization);
     const signedIn =
       authorization === 'Bearer stored' ||
-      authorization === 'Bearer configured';
+      authorization === 'Bearer configured' ||
+      authorization === 'configured-key';
     response.writeHead(signedIn ? status : 401).end();
   });
   server.listen(0, '127.0.0.1');
@@ -248,15 +250,33 @@ describe.each(['httpUrl', 'url'] as const)('reactive renewal (%s)', (key) => {
   });
 });
 
-it('can still use explicitly configured authorization when automatic renewal is down', async () => {
+it.each([
+  ['Authorization', 'Bearer configured'],
+  ['X-Api-Key', 'configured-key'],
+])('can still use %s when automatic renewal is down', async (header, value) => {
   login.failure = 'transient';
   status = 503;
   const client = makeClient('configured header', {
     httpUrl: login.mcpServerUrl,
-    headers: { Authorization: 'Bearer configured' },
+    headers: { [header]: value },
   } as MCPServerConfig);
   await expect(client.connect()).rejects.toMatchObject({ status: 503 });
-  expect(requests).toHaveBeenCalledWith('POST', 'Bearer configured');
+  expect(requests).toHaveBeenCalledWith('POST', value);
+});
+
+it('does not question a stored login when configured metadata is rejected during a renewal outage', async () => {
+  login.failure = 'transient';
+  const name = 'configured metadata';
+  const config = {
+    httpUrl: login.mcpServerUrl,
+    headers: { 'X-Trace-Id': 'mcp-discovery' },
+  } as MCPServerConfig;
+  await expect(makeClient(name, config).connect()).rejects.toMatchObject({
+    name: 'McpOAuthRefreshUnavailableError',
+  });
+  expect(requests.mock.calls).toEqual([['POST', undefined]]);
+  await expect(probeMcpServerForOAuth(name, config)).resolves.toBe(false);
+  expect(mcpServerRequiresOAuth.has(name)).toBe(false);
 });
 
 it('preserves the login requirement set by another session during a failed refresh', async () => {

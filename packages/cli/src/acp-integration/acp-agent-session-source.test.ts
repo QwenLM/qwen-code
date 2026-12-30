@@ -1615,6 +1615,20 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       error: 'other session authentication failed',
     });
     mockMcpServerRequiresOAuth.set('session-mcp', true);
+    vi.mocked(MCPOAuthTokenStorage).mockImplementationOnce(
+      () =>
+        ({
+          getCredentials: vi.fn(async (name: string) =>
+            name === 'remote'
+              ? {
+                  serverName: name,
+                  mcpServerUrl: 'https://another.example.com/mcp',
+                  token: { accessToken: 'another-server-token' },
+                }
+              : null,
+          ),
+        }) as unknown as MCPOAuthTokenStorage,
+    );
 
     const mcp = await agent.extMethod(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
@@ -1687,6 +1701,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           transport: 'http',
           disabled: false,
           approvalState: 'pending',
+          hasOAuthTokens: false,
           resourceCount: 0,
           promptCount: 0,
         },

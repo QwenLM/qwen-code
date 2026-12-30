@@ -40,7 +40,8 @@ interface LostConnection {
   readonly backoff: Backoff;
   /** In the order in which they lead an attempt. */
   readonly waiters: Set<Waiter>;
-  readonly followers: Set<Waiter>;
+  /** Whether each in-flight follower joined after the original followers. */
+  readonly followers: Map<Waiter, boolean>;
   /** Owners that connected or were asked to while attempts are running. */
   readonly served: Set<object>;
   attempts: number;
@@ -75,7 +76,7 @@ export class McpPoolReconnects {
       lost = {
         backoff,
         waiters: new Set(),
-        followers: new Set(),
+        followers: new Map(),
         served: new Set(),
         attempts: 0,
         lastAttemptAt: 0,
@@ -103,13 +104,13 @@ export class McpPoolReconnects {
   connected(id: ConnectionId, owner?: object): void {
     const lost = this.lost.get(id);
     if (!lost) return;
-    lost.reached = true;
     // A follower only passes the confirmation on that started it. A session
     // that had it before waits for the next attempt: a server that drops one
     // session after the other would be asked again and again without a pause.
-    const passedOn = [...lost.followers].some(
+    const passedOn = [...lost.followers.keys()].some(
       (waiter) => waiter.owner === owner && lost.waiters.has(waiter),
     );
+    if (!passedOn) lost.reached = true;
     for (const waiter of [...lost.waiters]) {
       if (
         waiter !== lost.leader &&
@@ -117,7 +118,7 @@ export class McpPoolReconnects {
         !lost.followers.has(waiter) &&
         !(passedOn && lost.served.has(waiter.owner))
       ) {
-        this.follow(id, lost, waiter);
+        this.follow(id, lost, waiter, passedOn);
       }
     }
     if (owner && (lost.leader || lost.followers.size)) lost.served.add(owner);
@@ -171,15 +172,18 @@ export class McpPoolReconnects {
     if (
       this.stopped ||
       lost.leader ||
-      lost.followers.size ||
-      !lost.waiters.size ||
+      [...lost.followers.values()].includes(false) ||
       lost.timer
     )
       return;
+    const ready = [...lost.waiters].filter(
+      (waiter) => !lost.followers.has(waiter),
+    );
+    if (!ready.length) return;
     const { maxReconnectAttempts, reconnectStrategy: strategy } = lost.backoff;
     if (lost.attempts >= maxReconnectAttempts) {
       debugLogger.warn(`Gave up on ${id} after ${lost.attempts} attempts.`);
-      lost.waiters.clear();
+      for (const waiter of ready) this.remove(lost, waiter);
       return;
     }
     lost.timer = setTimeout(
@@ -196,12 +200,14 @@ export class McpPoolReconnects {
 
   private async attempt(id: ConnectionId, lost: LostConnection): Promise<void> {
     const { waiters } = lost;
+    if (![...waiters].some((waiter) => !lost.followers.has(waiter))) return;
     lost.attempts += 1;
     lost.reached = false;
     // One session goes first: while the server is down, the others would only
     // repeat the failure. The next attempt is led by another one, because
     // sessions can differ in how long they wait for the server.
     for (const waiter of waiters) {
+      if (lost.followers.has(waiter)) continue;
       lost.leader = waiter;
       waiters.delete(waiter);
       waiters.add(waiter);
@@ -214,9 +220,14 @@ export class McpPoolReconnects {
     this.finish(id, lost);
   }
 
-  private follow(id: ConnectionId, lost: LostConnection, waiter: Waiter): void {
-    this.clearTimer(lost);
-    lost.followers.add(waiter);
+  private follow(
+    id: ConnectionId,
+    lost: LostConnection,
+    waiter: Waiter,
+    late = false,
+  ): void {
+    if (!late) this.clearTimer(lost);
+    lost.followers.set(waiter, late);
     lost.served.add(waiter.owner);
     void this.connect(id, lost, waiter).then(() => {
       lost.followers.delete(waiter);
@@ -242,8 +253,8 @@ export class McpPoolReconnects {
   }
 
   private finish(id: ConnectionId, lost: LostConnection): void {
-    if (lost.leader || lost.followers.size) return;
-    lost.served.clear();
+    if (lost.leader || [...lost.followers.values()].includes(false)) return;
+    if (!lost.followers.size) lost.served.clear();
     lost.lastAttemptAt = Date.now();
     this.schedule(id, lost);
   }

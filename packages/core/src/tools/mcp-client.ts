@@ -10,6 +10,7 @@ import {
   SseError,
   SSEClientTransport,
   StreamableHTTPClientTransport,
+  type AuthProvider,
   type GetPromptResult,
   type JSONRPCMessage,
   type ListChangedHandlers,
@@ -161,7 +162,7 @@ const AUTOMATIC_MCP_OAUTH_TIMEOUT_MS = 60_000;
 const TERMINATE_SESSION_TIMEOUT_MS = 2_000;
 
 const invocationContextTransports = new WeakSet<Transport>();
-/** Transports that send the login stored for their server. */
+/** Transports that handle login failures without a separate anonymous probe. */
 const transportsWithLogin = new WeakSet<Transport>();
 const invocationContextClients = new WeakSet<Client>();
 
@@ -1892,7 +1893,6 @@ function createMcpHttpTransport(
   serverName: string,
   config: MCPServerConfig,
   options: StreamableHTTPClientTransportOptions,
-  silentAuthProvider?: SilentMcpOAuthClientProvider,
 ): StreamableHTTPClientTransport {
   let challenge = '';
   const transport = new StreamableHTTPClientTransport(
@@ -1902,11 +1902,11 @@ function createMcpHttpTransport(
       fetch: createMcpStreamableHttpFetch(
         serverName,
         config,
-        silentAuthProvider ? (header) => (challenge = header) : undefined,
+        options.authProvider ? (header) => (challenge = header) : undefined,
       ),
     },
   );
-  return silentAuthProvider
+  return options.authProvider
     ? trackSilentOAuthTransport(transport, serverName, config, () => challenge)
     : transport;
 }
@@ -1948,7 +1948,6 @@ async function createTransportWithOAuth(
         mcpServerName,
         mcpServerConfig,
         oauthTransportOptions,
-        silentAuthProvider,
       );
     }
 
@@ -3592,7 +3591,7 @@ export async function createTransport(
       ]
     : [];
   // Check if we have OAuth configuration or stored tokens
-  let silentAuthProvider: SilentMcpOAuthClientProvider | undefined;
+  let transportAuthProvider: AuthProvider | undefined;
   const hasOAuthConfig = mcpServerConfig.oauth?.enabled;
 
   const configuredMcpUrl = mcpServerConfig.httpUrl ?? mcpServerConfig.url;
@@ -3639,7 +3638,7 @@ export async function createTransport(
           getMcpOAuthDialogInstruction('authenticate', mcpServerName),
       );
     }
-    silentAuthProvider = createSilentOAuthProvider(
+    transportAuthProvider = createSilentOAuthProvider(
       mcpServerName,
       mcpServerConfig,
       mcpServerConfig.oauth,
@@ -3671,7 +3670,7 @@ export async function createTransport(
       );
 
       if (accessToken) {
-        silentAuthProvider = createSilentOAuthProvider(
+        transportAuthProvider = createSilentOAuthProvider(
           mcpServerName,
           mcpServerConfig,
           { clientId: credentials.clientId },
@@ -3685,8 +3684,17 @@ export async function createTransport(
         refreshUnavailable &&
         !new Headers(mcpServerConfig.headers).has('authorization')
       ) {
-        // A request without a token would publish an unrelated 401.
-        throw new McpOAuthRefreshUnavailableError(mcpServerName);
+        if (!Object.keys(mcpServerConfig.headers ?? {}).length) {
+          throw new McpOAuthRefreshUnavailableError(mcpServerName);
+        }
+        // A custom header can authenticate on its own. A 401 from those
+        // headers says nothing about the stored login we could not renew.
+        transportAuthProvider = {
+          token: async () => undefined,
+          onUnauthorized: async () => {
+            throw new McpOAuthRefreshUnavailableError(mcpServerName);
+          },
+        };
       } else {
         debugLogger.warn(
           `Stored OAuth credentials exist for server '${mcpServerName}' but no valid token could be obtained. Transport will be created without authentication; expect a 401. ` +
@@ -3699,8 +3707,8 @@ export async function createTransport(
   if (mcpServerConfig.httpUrl) {
     const transportOptions: StreamableHTTPClientTransportOptions = {};
 
-    if (silentAuthProvider) {
-      transportOptions.authProvider = silentAuthProvider;
+    if (transportAuthProvider) {
+      transportOptions.authProvider = transportAuthProvider;
       const customHeaders = stripAuthorizationHeader(mcpServerConfig.headers);
       if (customHeaders) {
         transportOptions.requestInit = { headers: customHeaders };
@@ -3715,7 +3723,7 @@ export async function createTransport(
     // resolves a redirect before that, against this field.
     const forbidPluginRedirect =
       (mcpServerConfig.agentPluginV1 === true &&
-        silentAuthProvider !== undefined) ||
+        transportAuthProvider !== undefined) ||
       (transportOptions.requestInit !== undefined &&
         agentPluginForbidsRedirect(
           mcpServerConfig,
@@ -3732,15 +3740,14 @@ export async function createTransport(
       mcpServerName,
       mcpServerConfig,
       transportOptions,
-      silentAuthProvider,
     );
   }
 
   if (mcpServerConfig.url) {
     const transportOptions: SSEClientTransportOptions = {};
 
-    if (silentAuthProvider) {
-      transportOptions.authProvider = silentAuthProvider;
+    if (transportAuthProvider) {
+      transportOptions.authProvider = transportAuthProvider;
       const customHeaders = stripAuthorizationHeader(mcpServerConfig.headers);
       if (customHeaders) {
         transportOptions.requestInit = { headers: customHeaders };
@@ -3755,7 +3762,7 @@ export async function createTransport(
       new URL(mcpServerConfig.url),
       transportOptions,
     );
-    return silentAuthProvider
+    return transportAuthProvider
       ? trackSilentOAuthTransport(transport, mcpServerName, mcpServerConfig)
       : transport;
   }

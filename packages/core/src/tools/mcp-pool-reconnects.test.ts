@@ -250,6 +250,29 @@ describe('McpPoolReconnects', () => {
       expect(at).toEqual({ leads: 1.1, follows: 1.2, joins: 1.3 });
     });
 
+    it('keeps a failed follower on schedule while a late follower connects', async () => {
+      const replies = [down, up];
+      const retrying = session((owner) => replies.shift()!(owner));
+      wait(up);
+      wait(async (owner) => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await up(owner);
+      });
+      wait(retrying.connect);
+      await vi.advanceTimersByTimeAsync(1_100);
+
+      const late = wait(async (owner) => {
+        await new Promise((resolve) => setTimeout(resolve, 35_000));
+        await up(owner);
+      });
+      await vi.advanceTimersByTimeAsync(2_100);
+
+      expect(retrying.at).toEqual([1, 3.2]);
+      expect(late.waiting).toBe(true);
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect(late.waiting).toBe(false);
+    });
+
     it('brings along a late session again after the next loss', async () => {
       const owners = [{}, {}, {}];
       for (const from of [0, 10]) {

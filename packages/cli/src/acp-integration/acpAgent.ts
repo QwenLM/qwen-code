@@ -202,6 +202,7 @@ import {
   runWithTurnExtensionLease,
   UnsupportedTurnExtensionComponentError,
 } from '@qwen-code/qwen-code-core';
+import { credentialsBindToConfiguredUrl } from '@qwen-code/qwen-code-core/mcp/silent-oauth-client-provider.js';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
   SESSION_PROMPT_RECONCILIATION_META_KEY,
@@ -9079,12 +9080,16 @@ class QwenAgent implements Agent {
       const configuredServers = await Promise.all(
         Object.entries(servers).map(async ([name, server]) => {
           const disabled = config.isMcpServerDisabled(name);
+          let hasStoredCredentials = false;
           let hasOAuthTokens: boolean | undefined;
           if (sharedTokenStorage) {
             hasOAuthTokens = false;
             try {
               const credentials = await sharedTokenStorage.getCredentials(name);
-              hasOAuthTokens = credentials !== null;
+              hasStoredCredentials = credentials !== null;
+              hasOAuthTokens =
+                credentials !== null &&
+                credentialsBindToConfiguredUrl(credentials, server);
             } catch {
               // Match CLI: token lookup errors should not break /mcp status.
             }
@@ -9103,7 +9108,7 @@ class QwenAgent implements Agent {
             scope === 'workspace' &&
             rawStatus !== MCPServerStatus.CONNECTED &&
             (mcpServerRequiresOAuth.get(name) === true ||
-              (server.oauth?.enabled === true && !hasOAuthTokens));
+              (server.oauth?.enabled === true && !hasStoredCredentials));
           const refusedByBudget = refusedSet.has(name);
           // Config-disable takes precedence over budget-refusal.
           const effectivelyRefused = refusedByBudget && !disabled;
