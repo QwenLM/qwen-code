@@ -63,6 +63,8 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     private final RuntimeBrokerService service;
     private final byte[] authorization;
     private final ExecutorService executor;
+    /** Optional Worker observation must not spend the request pool's threads. */
+    private final ExecutorService environmentExecutor;
     private final ChildResultRelayStore childRelays;
     private final ManagedTracer tracer;
     private final ConcurrentHashMap<BrokerHttpExchange, TracedExchange> activeExchanges =
@@ -89,6 +91,10 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
         this.executor = new ThreadPoolExecutor(MAXIMUM_HTTP_THREADS, MAXIMUM_HTTP_THREADS,
                 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(MAXIMUM_QUEUED_REQUESTS),
                 Thread.ofPlatform().daemon().name("runtime-broker-http-", 0).factory(),
+                new ThreadPoolExecutor.AbortPolicy());
+        this.environmentExecutor = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(16),
+                Thread.ofPlatform().daemon().name("runtime-broker-env-", 0).factory(),
                 new ThreadPoolExecutor.AbortPolicy());
     }
 
@@ -141,6 +147,7 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     @Override
     public void close() {
         executor.shutdownNow();
+        environmentExecutor.shutdownNow();
         for (TracedExchange traced : activeExchanges.values()) {
             unavailable(traced);
         }
@@ -362,7 +369,8 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                         return CompletableFuture.completedFuture(reply);
                     }
                     try {
-                        return CompletableFuture.supplyAsync(() -> environments.warmed(sessionId, record), executor)
+                        return CompletableFuture.supplyAsync(() -> environments.warmed(sessionId, record),
+                                environmentExecutor)
                                 .handle((labels, error) -> {
                                     if (error == null && !labels.isEmpty()) {
                                         reply.put("workerEnvironment", labels);
