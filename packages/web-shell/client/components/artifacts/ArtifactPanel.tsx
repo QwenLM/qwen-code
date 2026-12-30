@@ -447,6 +447,7 @@ export type ArtifactPanelTab =
       title: string;
       workspaceCwd?: string;
       initialized?: boolean;
+      selectedAt?: number;
     }
   | {
       id: string;
@@ -596,6 +597,8 @@ interface ArtifactPanelProps {
   onOpenChangeOverview?: () => void;
   /** Open an interactive terminal tab in this panel (shown as an empty-state action). */
   onOpenTerminal?: () => void;
+  onCreateTerminal?: () => void;
+  onRenameTerminal?: (id: string, title: string) => void;
   /** Open this session's trajectory tab (shown as an empty-state action). */
   onOpenTrajectory?: () => void;
   /**
@@ -878,6 +881,8 @@ export function ArtifactPanel({
   changeOverviewAvailable = false,
   onOpenChangeOverview,
   onOpenTerminal,
+  onCreateTerminal,
+  onRenameTerminal,
   onOpenTrajectory,
   trajectoryTabId,
   trajectoryNavigation,
@@ -1172,6 +1177,10 @@ export function ArtifactPanel({
         : tab.kind === 'review' && !tab.title
           ? t('turnOutputs.review')
           : tab.title,
+    closeLabel:
+      tab.kind === 'terminal'
+        ? `${t('terminal.tabs.close')}: ${tab.title}`
+        : undefined,
     icon: tab.kind === 'session' ? undefined : renderTabIcon(tab),
     iconClassName:
       getArtifactPanelTabKind(tab) === 'artifact'
@@ -1234,8 +1243,25 @@ export function ArtifactPanel({
                 aria-hidden="true"
               />
             ),
-            label: t('terminal.title'),
-            onSelect: () => onOpenTerminal?.(),
+            label: onCreateTerminal
+              ? t('terminal.tabs.new')
+              : t('terminal.title'),
+            onSelect: () => (onCreateTerminal ?? onOpenTerminal)?.(),
+          },
+        ]
+      : []),
+    ...(activeTab?.kind === 'terminal' && onRenameTerminal
+      ? [
+          {
+            key: 'rename-terminal',
+            label: t('terminal.tabs.rename'),
+            onSelect: () => {
+              const title = window
+                .prompt(t('terminal.tabs.rename'), activeTab.title)
+                ?.trim();
+              if (title && title !== activeTab.title)
+                onRenameTerminal(activeTab.id, title);
+            },
           },
         ]
       : []),

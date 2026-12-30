@@ -3016,14 +3016,19 @@ describe('task activity key', () => {
         kind: 'terminal',
         title: 'Terminal (2)',
         workspaceCwd: '/tmp/project',
+        selectedAt: expect.any(Number),
       },
     ]);
 
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     act(() => {
       container
-        .querySelector<HTMLButtonElement>('button[aria-label="Close Terminal"]')
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Terminate and close: Terminal"]',
+        )
         ?.click();
     });
+    confirm.mockRestore();
     expect(mockReleaseWebTerminal).toHaveBeenCalledWith('terminal:stored');
     expect(
       container

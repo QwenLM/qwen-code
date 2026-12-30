@@ -612,6 +612,7 @@ import {
   releaseDetachedWebTerminal,
   releaseWebTerminal,
 } from './components/terminal/TerminalPanel';
+import { useTerminalTabs } from './components/artifacts/terminal-tabs';
 import { Drawer, DrawerContent, DrawerTitle } from './components/ui/drawer';
 import type {
   TurnOutputFileChange,
@@ -2294,7 +2295,7 @@ type PersistedArtifactPanelTab =
     >
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'terminal' }>,
-      'id' | 'kind' | 'title' | 'workspaceCwd'
+      'id' | 'kind' | 'title' | 'workspaceCwd' | 'selectedAt'
     >
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'trajectory' }>,
@@ -2645,6 +2646,8 @@ function parsePersistedArtifactPanelTab(
         ...common,
         kind: 'terminal',
         workspaceCwd: tab['workspaceCwd'],
+        selectedAt:
+          typeof tab['selectedAt'] === 'number' ? tab['selectedAt'] : undefined,
       } as PersistedArtifactPanelTab;
     case 'trajectory':
       if (typeof tab['sessionId'] !== 'string') return;
@@ -2834,6 +2837,7 @@ function serializeArtifactPanelTabs(
             id,
             kind: tab.kind,
             title,
+            selectedAt: tab.selectedAt,
             workspaceCwd: tab.workspaceCwd,
           },
         ];
@@ -6457,23 +6461,6 @@ export function App({
     },
     [],
   );
-  const openTerminalTab = useCallback(() => {
-    const id = `terminal:${randomUUID()}`;
-    const count = artifactPanelTabsRef.current.filter(
-      (tab) => tab.kind === 'terminal',
-    ).length;
-    const base = t('terminal.title');
-    const tab: ArtifactPanelTab = {
-      id,
-      kind: 'terminal',
-      title: count === 0 ? base : `${base} (${count + 1})`,
-      workspaceCwd: panelWorkspaceCwd,
-      initialized: true,
-    };
-    setArtifactPanelTabs((tabs) => [...tabs, tab]);
-    setActiveArtifactPanelTabId(tab.id);
-    setArtifactPanelOpen(true);
-  }, [panelWorkspaceCwd, t]);
   const sideTaskCreationPromisesRef = useRef(
     new Map<string, Promise<{ sessionId: string; displayName?: string }>>(),
   );
@@ -8183,8 +8170,8 @@ export function App({
     (tabId: string) => {
       setArtifactPanelTabs((tabs) =>
         tabs.map((tab) =>
-          tab.id === tabId && tab.kind === 'terminal' && !tab.initialized
-            ? { ...tab, initialized: true }
+          tab.id === tabId && tab.kind === 'terminal'
+            ? { ...tab, initialized: true, selectedAt: Date.now() }
             : tab,
         ),
       );
@@ -8206,6 +8193,21 @@ export function App({
       hydrateReviewTurnHistoryTab,
     ],
   );
+  const {
+    createTerminalTab,
+    renameTerminalTab,
+    openTerminalTab,
+    canCloseTabs,
+  } = useTerminalTabs({
+    t,
+    tabsRef: artifactPanelTabsRef,
+    activeIdRef: activeArtifactPanelTabIdRef,
+    workspaceCwd: panelWorkspaceCwd,
+    setTabs: setArtifactPanelTabs,
+    setActiveId: setActiveArtifactPanelTabId,
+    selectTab: selectArtifactPanelTab,
+    setOpen: setArtifactPanelOpen,
+  });
   const sessionAgentTraceSupported =
     connection.capabilities?.features.includes(SESSION_AGENT_TRACE_FEATURE) ===
     true;
@@ -9585,7 +9587,7 @@ export function App({
   }, [artifactPanelOpen, artifactPanelFullscreen]);
   const closeArtifactPanelTabs = useCallback(
     (tabIds: ReadonlySet<string>) => {
-      if (tabIds.size === 0) return;
+      if (!tabIds.size || !canCloseTabs(tabIds)) return;
       for (const tab of artifactPanelTabsRef.current) {
         if (tabIds.has(tab.id) && tab.kind === 'terminal') {
           releaseWebTerminal(tab.id);
@@ -9607,10 +9609,10 @@ export function App({
             nextTabs[Math.min(closedIndex, nextTabs.length - 1)] ?? nextTabs[0];
           setActiveArtifactPanelTabId(nextActive.id);
           const activatedTabs =
-            nextActive.kind === 'terminal' && !nextActive.initialized
+            nextActive.kind === 'terminal'
               ? nextTabs.map((tab) =>
                   tab.id === nextActive.id
-                    ? { ...tab, initialized: true }
+                    ? { ...tab, initialized: true, selectedAt: Date.now() }
                     : tab,
                 )
               : nextTabs;
@@ -9631,6 +9633,7 @@ export function App({
       hydrateRestoredAttachmentTab,
       hydrateReviewTurnHistoryTab,
       resetEmptyArtifactPanel,
+      canCloseTabs,
     ],
   );
   const closeArtifactPanelTab = useCallback(
@@ -25794,7 +25797,25 @@ export function App({
       if (e.repeat || e.isComposing) return;
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
       let open: (() => void) | undefined;
-      if (e.shiftKey && e.code === 'KeyO') {
+      if (e.code === 'Backquote' && !e.shiftKey && !e.metaKey) {
+        if (
+          e.defaultPrevented ||
+          !webTerminalAvailable ||
+          interactionBlocked ||
+          pendingApproval ||
+          artifactPanelRestoring
+        )
+          return;
+        const active = artifactPanelTabsRef.current.find(
+          (tab) => tab.id === activeArtifactPanelTabIdRef.current,
+        );
+        open =
+          artifactPanelOpenRef.current &&
+          active?.kind === 'terminal' &&
+          active.workspaceCwd === panelWorkspaceCwd
+            ? closeArtifactPanel
+            : openTerminalTab;
+      } else if (e.shiftKey && e.code === 'KeyO') {
         if (sessionsOverviewHotkeyAvailable) {
           open = openSessionsOverviewFromSidebar;
         }
@@ -25838,6 +25859,13 @@ export function App({
     return () => window.removeEventListener('keydown', onViewShortcut, true);
   }, [
     artifactPanelFullscreen,
+    artifactPanelRestoring,
+    closeArtifactPanel,
+    interactionBlocked,
+    openTerminalTab,
+    panelWorkspaceCwd,
+    pendingApproval,
+    webTerminalAvailable,
     handleSplitExit,
     modalDialogOpen,
     openSessionsOverviewFromSidebar,
@@ -28389,6 +28417,8 @@ export function App({
     error: artifactsError,
     onSelectTab: selectArtifactPanelTab,
     onCloseTab: closeArtifactPanelTab,
+    onCreateTerminal: webTerminalAvailable ? createTerminalTab : undefined,
+    onRenameTerminal: webTerminalAvailable ? renameTerminalTab : undefined,
     onOpenFilePreview: openFilePreview,
     onOpenMemoryFile: openMemoryFilePreview,
     onOpenFiles: filesAvailable ? openFilesPanel : undefined,

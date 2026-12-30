@@ -8,6 +8,7 @@ import {
   editorSaveDraftHistory,
   flush,
   mockConnection,
+  mockReleaseWebTerminal,
   mockSessionActions,
   mockWorkspace,
   renderApp,
@@ -205,7 +206,47 @@ describe('App user shell card actions', () => {
     act(() => {
       actions?.onOpenTerminal?.();
     });
-    expect(container.querySelector('[data-terminal-id]')).not.toBeNull();
+    const terminal = container.querySelector('[data-terminal-id]');
+    expect(terminal).not.toBeNull();
+    act(() => actions?.onOpenTerminal?.());
+    expect(container.querySelectorAll('[data-terminal-id]')).toHaveLength(1);
+    expect(container.querySelector('[data-terminal-id]')).toBe(terminal);
+  });
+
+  it('toggles the same terminal without taking shortcuts from focused controls', async () => {
+    mockConnection.capabilities.features = ['web_terminal'];
+    const { container } = renderApp({ rightPanel: { items: ['terminal'] } });
+    await flush();
+    const toggle = (target: EventTarget) => {
+      const event = new KeyboardEvent('keydown', {
+        code: 'Backquote',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        target.dispatchEvent(event);
+      });
+      return event.defaultPrevented;
+    };
+    const input = document.createElement('input');
+    container.append(input);
+    expect(toggle(input)).toBe(false);
+    input.remove();
+    expect(toggle(document.body)).toBe(true);
+    const terminal = container.querySelector('[data-web-terminal]')!;
+    const id = terminal.getAttribute('data-terminal-id');
+    expect(id).toBeTruthy();
+    expect(toggle(terminal)).toBe(false);
+    expect(toggle(document.body)).toBe(true);
+    expect(container.querySelector('[data-web-terminal]')).toBeNull();
+    expect(toggle(document.body)).toBe(true);
+    expect(
+      container
+        .querySelector('[data-web-terminal]')
+        ?.getAttribute('data-terminal-id'),
+    ).toBe(id);
+    expect(mockReleaseWebTerminal).not.toHaveBeenCalled();
   });
 
   it('omits terminal opening when the web terminal is unavailable', async () => {

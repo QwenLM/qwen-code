@@ -2892,6 +2892,11 @@ ${v.url}`
           'インスペクターブリッジセッションを取り消して、直接プレビューに戻る',
       }),
   'terminal.title': 'ターミナル',
+  'terminal.tabs.new': '新しいターミナル',
+  'terminal.tabs.rename': 'ターミナル名を変更',
+  'terminal.tabs.close': '終了して閉じる',
+  'terminal.tabs.confirm':
+    '次のターミナルを終了して閉じますか？実行中のコマンドが停止する場合があります。続行するにはパネルを折りたたんでください。',
   'terminal.open': 'ターミナルを開く',
   'terminal.notice.exited': (v) =>
     `プロセスが終了しました。終了コード ${v?.exitCode ?? '?'}`,

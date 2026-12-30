@@ -1,0 +1,62 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import {
+  confirmTerminalClose,
+  nextTerminalTitle,
+  recentTerminal,
+} from './terminal-tabs';
+
+const one = {
+  kind: 'terminal' as const,
+  id: '1',
+  title: 'Terminal',
+  workspaceCwd: '/one',
+};
+const three = { ...one, id: '3', title: 'Terminal (3)' };
+const other = { ...one, id: '4', workspaceCwd: '/other', selectedAt: 10 };
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+it('uses selection order within the workspace, falling back to tab order for old snapshots', () => {
+  const tabs = [{ ...one, selectedAt: 5 }, { ...three, selectedAt: 3 }, other];
+  expect(recentTerminal(tabs, '4', '/one')?.id).toBe('1');
+  expect(recentTerminal(tabs, '3', '/one')?.id).toBe('3');
+  expect(recentTerminal([one, three], null, '/one')).toBe(three);
+  expect(recentTerminal(tabs, '4', '/missing')).toBeUndefined();
+});
+
+it('fills gaps without duplicating numbered or renamed terminals', () => {
+  expect(nextTerminalTitle([one, three], 'Terminal')).toBe('Terminal (2)');
+  expect(
+    nextTerminalTitle([{ ...one, title: 'Build' }, three], 'Terminal'),
+  ).toBe('Terminal');
+});
+
+it('asks once for just the targeted terminals before closing a mixed set', () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  const tabs = [
+    one,
+    three,
+    other,
+    {
+      id: 'files',
+      kind: 'files' as const,
+      title: 'Files',
+      workspaceCwd: '/one',
+    },
+  ];
+  expect(confirmTerminalClose(tabs, new Set(['files']), 'Stop?')).toBe(true);
+  expect(
+    confirmTerminalClose(tabs, new Set(['files', '1', '3']), 'Stop?'),
+  ).toBe(false);
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(confirm).toHaveBeenCalledWith('Stop?\n\nTerminal\nTerminal (3)');
+});

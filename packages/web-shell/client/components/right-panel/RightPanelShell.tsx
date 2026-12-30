@@ -48,6 +48,7 @@ export interface RightPanelTabDescriptor {
   /** Omitted for tabs named by their title alone (e.g. another session). */
   icon?: ReactNode;
   iconClassName?: string;
+  closeLabel?: string;
 }
 
 export interface RightPanelMenuItem {
@@ -289,8 +290,11 @@ export function RightPanelShell({
                     type="button"
                     className={styles.tabCloseButton}
                     onClick={() => onCloseTab(tab.id)}
-                    aria-label={t('artifact.closeTab', { title: tab.title })}
-                    title={t('artifact.closeTabTitle')}
+                    aria-label={
+                      tab.closeLabel ??
+                      t('artifact.closeTab', { title: tab.title })
+                    }
+                    title={tab.closeLabel ?? t('artifact.closeTabTitle')}
                   >
                     <CloseIcon />
                   </button>
