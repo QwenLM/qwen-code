@@ -50,6 +50,7 @@ import serveConfig, {
 import settingsConfig from '../../packages/settings/vitest.config.js';
 import vscodeCompanionConfig from '../../packages/vscode-ide-companion/vitest.config.js';
 import webShellConfig from '../../packages/web-shell/vitest.config.js';
+import webTemplatesConfig from '../../packages/web-templates/vitest.config.js';
 import workerGatewayConfig from '../../packages/worker-gateway/vitest.config.js';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
 import scriptsTestsConfig from './vitest.config.js';
@@ -147,6 +148,7 @@ const configs: Record<string, ExemptionConfig> = {
   'packages/settings': settingsConfig,
   'packages/vscode-ide-companion': vscodeCompanionConfig,
   'packages/web-shell': webShellConfig,
+  'packages/web-templates': webTemplatesConfig,
   'packages/worker-gateway': workerGatewayConfig,
   'scripts/tests': scriptsTestsConfig,
 };
@@ -377,6 +379,8 @@ const configModules: Record<
     import('../../packages/vscode-ide-companion/vitest.config.js'),
   'packages/web-shell': () =>
     import('../../packages/web-shell/vitest.config.js'),
+  'packages/web-templates': () =>
+    import('../../packages/web-templates/vitest.config.js'),
   'packages/worker-gateway': () =>
     import('../../packages/worker-gateway/vitest.config.js'),
   'scripts/tests': () => import('./vitest.config.js'),
@@ -458,6 +462,7 @@ describe('shared-pool test timeout', () => {
     'packages/qwen',
     'packages/settings',
     'packages/web-shell',
+    'packages/web-templates',
     'packages/worker-gateway',
   ] as const;
 

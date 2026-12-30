@@ -135,6 +135,14 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       'تغيّرت الحالة. راجعها قبل اتخاذ القرار.',
       '他で変更されました。判断する前に最新の状態を確認してください。',
     ],
+    confirmConflict: [
+      'Settings changed elsewhere. Discard your draft and reload the latest settings? Cancel to keep your draft.',
+      '设置已在别处更改。放弃本地草稿并重新加载最新设置？选择“取消”可保留草稿。',
+      '設定已在其他地方變更。捨棄本機草稿並重新載入最新設定？選擇「取消」可保留草稿。',
+      'Настройки изменены в другом месте. Отбросить черновик и загрузить актуальные настройки? Нажмите «Отмена», чтобы оставить черновик.',
+      'تغيّرت الإعدادات في مكان آخر. هل تريد تجاهل مسودتك وإعادة تحميل أحدث الإعدادات؟ اختر «إلغاء» للاحتفاظ بالمسودة.',
+      '設定が別の場所で変更されました。下書きを破棄して最新の設定を読み込みますか？「キャンセル」で下書きを保持します。',
+    ],
     staleEvents: [
       'Event versions changed. Refresh the evidence before previewing.',
       '事件版本已变化，请刷新事件依据后再预览。',
