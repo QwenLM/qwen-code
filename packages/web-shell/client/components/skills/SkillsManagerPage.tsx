@@ -598,7 +598,7 @@ export function SkillsManagerPage({
     if (!hasSelectedSkill || !editorDirty) return;
     return registerUnsavedNavigationGuard((proceed, cancel) => {
       if (pendingLeaveActionRef.current) {
-        cancel();
+        cancel('busy');
         return;
       }
       updatePendingLeaveAction({ type: 'external', proceed, cancel });

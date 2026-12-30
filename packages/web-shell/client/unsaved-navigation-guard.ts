@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-type NavigationGuard = (proceed: () => void, cancel: () => void) => void;
+type NavigationCancel = (reason?: 'busy') => void;
+type NavigationGuard = (proceed: () => void, cancel: NavigationCancel) => void;
 
 let activeGuard: NavigationGuard | null = null;
 let bypassDepth = 0;
@@ -38,7 +39,7 @@ export function hasUnsavedNavigationGuard(): boolean {
 
 function dispatchNavigationWithGuard(
   proceed: () => void,
-  cancel: () => void,
+  cancel: NavigationCancel,
 ): boolean {
   if (bypassDepth > 0 || !activeGuard) {
     proceed();
@@ -52,7 +53,9 @@ export function runNavigationWithGuard(
   proceed: () => void,
   onCancel?: () => void,
 ): boolean {
-  return dispatchNavigationWithGuard(proceed, onCancel ?? (() => {}));
+  return dispatchNavigationWithGuard(proceed, (reason) => {
+    if (reason !== 'busy') onCancel?.();
+  });
 }
 
 export function runNavigationWithGuardAsync<T>(
