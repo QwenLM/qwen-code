@@ -8,14 +8,14 @@ import { type ColorsTheme, Theme } from './theme.js';
 import { lightSemanticColors } from './semantic-tokens.js';
 
 // Quiet-luxury light palette: pure neutral grays, 4-tier text hierarchy,
-// single warm accent, subtle hover surface, and semantic status/diff colors.
+// restrained editorial Qwen violet accent, and semantic status/diff colors.
 const qwenLightColors: ColorsTheme = {
   type: 'light',
   Background: '#FAFAFA',
   Foreground: '#18181B',
   LightBlue: '#18181B',
-  AccentBlue: '#9A5B2F',
-  AccentPurple: '#9A5B2F',
+  AccentBlue: '#6D52B5',
+  AccentPurple: '#6D52B5',
   AccentCyan: '#71717A',
   AccentGreen: '#2F7D4A',
   AccentYellow: '#9A6B16',
@@ -159,7 +159,7 @@ export const QwenLight: Theme = new Theme(
         removed: qwenLightColors.DiffRemoved,
       },
     },
-    border: { default: '#D4D4D8', focused: '#9A5B2F' },
+    border: { default: '#D4D4D8', focused: '#6D52B5' },
     ui: {
       ...lightSemanticColors.ui,
       comment: qwenLightColors.Comment,

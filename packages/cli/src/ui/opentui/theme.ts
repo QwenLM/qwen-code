@@ -51,15 +51,15 @@ const DARK: Palette = {
   text: '#E8E8EA',
   secondary: '#A0A0A6',
   dim: '#71717A',
-  accent: '#C9956C',
+  accent: '#9E86D8',
   green: '#5FA870',
   red: '#CF6670',
   yellow: '#C9A24B',
   warningDim: '#8A7238',
   errorDim: '#8A454C',
-  purple: '#C9956C',
+  purple: '#9E86D8',
   symbol: '#71717A',
-  borderFocused: '#C9956C',
+  borderFocused: '#9E86D8',
   borderDefault: '#3A3A3F',
   hover: '#242428',
   surface: '#242428',
@@ -72,15 +72,15 @@ const LIGHT: Palette = {
   text: '#18181B',
   secondary: '#52525B',
   dim: '#71717A',
-  accent: '#9A5B2F',
+  accent: '#6D52B5',
   green: '#2F7D4A',
   red: '#B83B46',
   yellow: '#9A6B16',
   warningDim: '#7A5612',
   errorDim: '#8C323B',
-  purple: '#9A5B2F',
+  purple: '#6D52B5',
   symbol: '#71717A',
-  borderFocused: '#9A5B2F',
+  borderFocused: '#6D52B5',
   borderDefault: '#D4D4D8',
   hover: '#EFEFF2',
   surface: '#EFEFF2',
@@ -104,34 +104,34 @@ function buildSyntax(
     mode === 'light'
       ? {
           default: { fg: '#18181B' },
-          keyword: { fg: '#9A5B2F', bold: true },
+          keyword: { fg: '#6D52B5', bold: true },
           string: { fg: '#2F7D4A' },
           comment: { fg: '#71717A', italic: true },
           function: { fg: '#18181B', bold: true },
           type: { fg: '#9A6B16' },
-          number: { fg: '#9A5B2F' },
+          number: { fg: '#6D52B5' },
           operator: { fg: '#71717A' },
           variable: { fg: '#18181B' },
           heading: { fg: '#18181B', bold: true },
           emphasis: { italic: true },
           strong: { bold: true },
-          link: { fg: '#9A5B2F' },
+          link: { fg: '#6D52B5' },
           code: { fg: '#18181B' },
         }
       : {
           default: { fg: '#E8E8EA' },
-          keyword: { fg: '#C9956C', bold: true },
+          keyword: { fg: '#9E86D8', bold: true },
           string: { fg: '#5FA870' },
           comment: { fg: '#71717A', italic: true },
           function: { fg: '#E8E8EA', bold: true },
           type: { fg: '#C9A24B' },
-          number: { fg: '#C9956C' },
+          number: { fg: '#9E86D8' },
           operator: { fg: '#71717A' },
           variable: { fg: '#E8E8EA' },
           heading: { fg: '#E8E8EA', bold: true },
           emphasis: { italic: true },
           strong: { bold: true },
-          link: { fg: '#C9956C' },
+          link: { fg: '#9E86D8' },
           code: { fg: '#E8E8EA' },
         };
   return {
@@ -157,7 +157,7 @@ export function markdownMarkupTokens(
   { fg?: string; bold?: boolean; italic?: boolean; underline?: boolean }
 > {
   const text = textFg || (mode === 'light' ? '#18181B' : '#E8E8EA');
-  const link = mode === 'light' ? '#9A5B2F' : '#C9956C';
+  const link = mode === 'light' ? '#6D52B5' : '#9E86D8';
   // Headings distinguish hierarchy via weight and spacing, not rainbow colors.
   const headingStyle = { fg: text, bold: true };
   return {

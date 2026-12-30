@@ -101,11 +101,11 @@ describe('palette parity (semantic tokens → opentui palette)', () => {
     expect(definition!.palette.text).toBe('#E8E8EA');
     expect(definition!.palette.secondary).toBe('#A0A0A6');
     expect(definition!.palette.dim).toBe('#71717A');
-    expect(definition!.palette.accent).toBe('#C9956C');
+    expect(definition!.palette.accent).toBe('#9E86D8');
     expect(definition!.palette.green).toBe('#5FA870');
     expect(definition!.palette.red).toBe('#CF6670');
     expect(definition!.palette.yellow).toBe('#C9A24B');
-    expect(definition!.palette.purple).toBe('#C9956C');
+    expect(definition!.palette.purple).toBe('#9E86D8');
     expect(definition!.palette.hover).toBe('#242428');
     expect(definition!.palette.surface).toBe('#242428');
   });
@@ -159,8 +159,8 @@ describe('gradient parity (ui.gradient → wordmark ramp)', () => {
   it('inherits the semantic ramp for themes that share a semantic set', () => {
     expect(getOpenTuiTheme('Qwen Dark')!.gradient).toEqual([
       '#A0A0A6',
-      '#C9956C',
-      '#C9956C',
+      '#9E86D8',
+      '#9E86D8',
     ]);
     expect(getOpenTuiTheme('ANSI')!.gradient).toEqual([
       '#4796E4',
@@ -189,7 +189,7 @@ describe('syntax style parity (hljs map → opentui tokens)', () => {
     expect(qwen['string']).toEqual({ fg: '#5fa870' });
     expect(qwen['comment']).toEqual({ fg: '#71717a' });
     expect(qwen['variable']).toEqual({ fg: '#e8e8ea' });
-    expect(qwen['type']).toEqual({ fg: '#c9956c' });
+    expect(qwen['type']).toEqual({ fg: '#9e86d8' });
 
     const dracula = getOpenTuiTheme('Dracula')!.syntaxStyles;
     expect(dracula['keyword']).toEqual({ fg: '#8be9fd' });

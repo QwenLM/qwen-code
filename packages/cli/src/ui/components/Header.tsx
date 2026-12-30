@@ -95,7 +95,7 @@ function StructuredLogo({ logo }: { logo: string }) {
           {splitLogoLineRuns(line).map((run, runIdx) => (
             <Text
               key={runIdx}
-              color={run.isShadow ? theme.ui.comment : theme.text.primary}
+              color={run.isShadow ? theme.ui.comment : theme.text.accent}
             >
               {run.text}
             </Text>

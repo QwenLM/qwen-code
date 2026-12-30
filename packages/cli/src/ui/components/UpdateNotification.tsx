@@ -20,19 +20,29 @@ export const UpdateNotification = ({ message }: UpdateNotificationProps) => {
 
   if (dismissed) return null;
 
-  const firstLine = message.split('\n')[0]?.trim() || message.trim();
-  const showUpdateCommand = /update available/i.test(firstLine);
+  const lines = message
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const firstLine = lines[0] ?? message.trim();
+  const isGitClone = /git pull/i.test(message);
+  const showUpdateCommand = !isGitClone && /update available/i.test(firstLine);
 
   return (
     <Box flexDirection="row" paddingLeft={2} paddingRight={2} flexWrap="wrap">
-      <Text color={theme.status.warning}>update</Text>
-      <Text color={theme.text.secondary}>{`  ${firstLine}`}</Text>
+      <Box flexShrink={0}>
+        <Text color={theme.status.warning}>update</Text>
+      </Box>
+      <Text color={theme.text.secondary}>
+        {`  ${firstLine}${isGitClone ? ' · local clone (git pull)' : ''}`}
+      </Text>
       {showUpdateCommand && (
         <>
           <Text>{'   '}</Text>
           <MouseTarget
             isActive={Boolean(uiActions?.handleFinalSubmit)}
             onClick={() => uiActions?.handleFinalSubmit('/update')}
+            flexShrink={0}
           >
             {({ hovered }) => (
               <Text
@@ -47,7 +57,7 @@ export const UpdateNotification = ({ message }: UpdateNotificationProps) => {
         </>
       )}
       <Text>{'   '}</Text>
-      <MouseTarget onClick={() => setDismissed(true)}>
+      <MouseTarget onClick={() => setDismissed(true)} flexShrink={0}>
         {({ hovered }) => (
           <Text
             color={hovered ? theme.text.primary : theme.ui.comment}

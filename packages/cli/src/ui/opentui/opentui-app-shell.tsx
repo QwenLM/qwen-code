@@ -321,14 +321,17 @@ function OpenTuiUpdateBar({
   if (dismissed) return null;
 
   const firstLine = message.split('\n')[0]?.trim() || message.trim();
-  const showUpdateCommand = /update available/i.test(firstLine);
+  const isGitClone = /git pull/i.test(message);
+  const showUpdateCommand = !isGitClone && /update available/i.test(firstLine);
 
   return (
     <box flexDirection="row" paddingLeft={2} paddingRight={2} flexShrink={0}>
       <text fg={C.yellow} flexShrink={0}>
         update
       </text>
-      <text fg={C.secondary ?? C.dim}>{`  ${firstLine}`}</text>
+      <text fg={C.secondary ?? C.dim}>
+        {`  ${firstLine}${isGitClone ? ' · local clone (git pull)' : ''}`}
+      </text>
       {showUpdateCommand ? (
         <>
           <text flexShrink={0}>{'   '}</text>

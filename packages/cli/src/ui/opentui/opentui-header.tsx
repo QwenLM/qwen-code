@@ -59,7 +59,7 @@ function StructuredLogo({ logo }: { logo: string }) {
       {lines.map((line, li) => (
         <box key={li} flexDirection="row">
           {splitLogoLineRuns(line).map((run, ri) => (
-            <text key={ri} fg={run.isShadow ? C.dim : C.text}>
+            <text key={ri} fg={run.isShadow ? C.dim : C.accent}>
               {run.text}
             </text>
           ))}
