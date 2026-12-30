@@ -210,24 +210,20 @@ describe('handleWorkspaceExtensionsRefresh', () => {
     ).rejects.toThrow('plugin load failed');
   });
 
-  it('fans out across all live sessions and counts error_count > 0 as failed', async () => {
-    const reloadPlugins = vi.fn(async (id: string) => {
-      if (id === 's2') return { error_count: 2 };
-      return { error_count: 0 };
-    });
+  it('rejects requests without a sessionId', async () => {
+    const reloadPlugins = vi.fn(async () => ({ error_count: 0 }));
     const reloadSkills = vi.fn(async () => ({}));
     const host = {
-      getActiveSessionIds: () => ['s1', 's2'],
       isLive: () => true,
       reloadPlugins,
       reloadSkills,
     };
 
-    await expect(handleWorkspaceExtensionsRefresh({}, host)).resolves.toEqual({
-      ok: false,
-      sessionsRefreshed: 1,
-      sessionsFailed: 1,
-    });
+    await expect(
+      handleWorkspaceExtensionsRefresh({} as { sessionId: string }, host),
+    ).rejects.toMatchObject({ code: -32602 });
+    expect(reloadPlugins).not.toHaveBeenCalled();
+    expect(reloadSkills).not.toHaveBeenCalled();
   });
 });
 

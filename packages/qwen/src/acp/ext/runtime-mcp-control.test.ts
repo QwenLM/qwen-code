@@ -158,7 +158,7 @@ describe('runtime MCP control handlers', () => {
     });
     expect(addDynamicMcpServer).toHaveBeenCalledTimes(2);
 
-    // __runtimeMcpIfAbsent returns runtime_name_conflict against a different existing server
+    // __qwenRuntimeMcpIfAbsent returns runtime_name_conflict against a different existing server
     expect(
       await sessionAdd({
         sessionId: 's1',

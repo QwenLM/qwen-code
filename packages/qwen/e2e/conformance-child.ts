@@ -64,6 +64,10 @@ const child: ChildUnderTest = {
     }),
     promptLater: (input) => ({ name: 'CronCreate', input: { ...input } }),
     useSkill: ({ name }) => ({ name: 'Skill', input: { skill: name } }),
+    startAgent: ({ background, ...input }) => ({
+      name: 'Agent',
+      input: { ...input, run_in_background: background },
+    }),
     startTeammate: ({ name, prompt }) => ({
       name: 'Agent',
       input: { name, prompt, description: `Starts ${name}` },
@@ -89,7 +93,8 @@ const child: ChildUnderTest = {
         NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionParent]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionSource]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.workspaceChange]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceChange]:
+        'only handles directories kind yet',
       [SERVE_CONTROL_EXT_METHODS.workspaceReload]: NOT_YET,
       [RESTRICTED_TURN_METHOD]: NOT_YET,
       [TURN_SKILL_LEASE_METHOD]: NOT_YET,

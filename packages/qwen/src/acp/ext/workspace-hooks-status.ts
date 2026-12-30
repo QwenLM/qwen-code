@@ -4,6 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-protocol/child/families/context-status.js';
+import {
+  HOOK_PUBLIC_PROJECTION,
+  type HookStatusEntry,
+  type ServeHookConfig,
+  type ServeHookEventMeta,
+  type ServeHookMatcherKind,
+  type ServeHookSource,
+  type WorkspaceHooksResult,
+} from '@qwen-code/acp-protocol/child/families/hooks.js';
 import {
   ConfigSource,
   HookType,
@@ -11,89 +21,18 @@ import {
   type HookConfig,
   type HookRegistryEntry,
 } from '@qwen-code/core';
-import {
-  sanitizeUrlCredentials,
-  STATUS_SCHEMA_VERSION,
-  type ServeStatusCell,
-} from './workspace-mcp-status.js';
+import { asWireRecord } from '../child-protocol.js';
+import { sanitizeUrlCredentials } from './workspace-mcp-status.js';
 
-export const HOOK_PUBLIC_PROJECTION = 'redacted-v1' as const;
-
-export type ServeHookMatcherKind =
-  | 'toolName'
-  | 'agentType'
-  | 'trigger'
-  | 'sessionTrigger'
-  | 'error'
-  | 'notificationType'
-  | 'commandName'
-  | 'filePath';
-
-export interface ServeHookEventMeta {
-  description: string;
-  matcherKind?: ServeHookMatcherKind;
-}
-
-export type ServeHookSource =
-  | 'project'
-  | 'user'
-  | 'system'
-  | 'extensions'
-  | 'session';
-
-export type ServeHookConfig =
-  | {
-      type: 'command';
-      command: string;
-      timeout?: number;
-      hasCustomPath?: boolean;
-      async?: boolean;
-      shell?: 'bash' | 'powershell';
-      statusMessage?: string;
-      requiresCheckout?: boolean;
-    }
-  | {
-      type: 'http';
-      url: string;
-      timeout?: number;
-      allowedEnvVars?: string[];
-      if?: string;
-      statusMessage?: string;
-      once?: boolean;
-    }
-  | {
-      type: 'prompt';
-      prompt: string;
-      timeout?: number;
-      model?: string;
-      statusMessage?: string;
-    }
-  | {
-      type: string;
-      timeout?: number;
-      statusMessage?: string;
-    };
-
-export interface ServeHookEntry {
-  kind: 'hook';
-  eventName: string;
-  config: ServeHookConfig;
-  source: ServeHookSource;
-  matcher?: string;
-  sequential?: boolean;
-  enabled: boolean;
-  publicProjection?: typeof HOOK_PUBLIC_PROJECTION;
-}
-
-export interface ServeWorkspaceHooksStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  initialized: boolean;
-  disabled: boolean;
-  hooks: ServeHookEntry[];
-  events: Record<string, ServeHookEventMeta>;
-  errors?: ServeStatusCell[];
-}
+export {
+  HOOK_PUBLIC_PROJECTION,
+  type ServeHookConfig,
+  type ServeHookEventMeta,
+  type ServeHookMatcherKind,
+  type ServeHookSource,
+};
+export type ServeHookEntry = HookStatusEntry;
+export type ServeWorkspaceHooksStatus = WorkspaceHooksResult;
 
 export const WORKSPACE_HOOK_EVENTS: Record<string, ServeHookEventMeta> = {
   PreToolUse: { description: 'Before tool execution', matcherKind: 'toolName' },
@@ -316,10 +255,10 @@ export function projectWorkspaceHooksStatus(
 }
 
 export function handleWorkspaceHooksStatus(
-  params: Record<string, unknown>,
+  rawParams: { cwd?: string; includeHealth?: boolean },
   host: WorkspaceHooksHost,
 ): ServeWorkspaceHooksStatus {
-  const resolved = host.resolve(params);
+  const resolved = host.resolve(asWireRecord(rawParams));
   if (!resolved.hasSession || !resolved.getAllHooks) {
     return {
       v: STATUS_SCHEMA_VERSION,

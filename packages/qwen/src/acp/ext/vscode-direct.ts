@@ -7,6 +7,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
+import type { SessionRewindParams } from '@qwen-code/acp-protocol/child/families/history.js';
 import {
   QWEN_SUBSCRIPTION_BASE_URL,
   QWEN_SUBSCRIPTION_PROVIDER_ID,
@@ -365,8 +366,12 @@ export function createVscodeDirectHandlers(
   // Gemini Content[] history, and leaving the optional field absent keeps
   // existing VS Code clients from attempting a rollback via
   // restoreSessionHistory (which intentionally returns -32601).
-  const handleRewindSession: VscodeDirectExtHandler = (params) =>
-    host.rewindSession(params);
+  const handleRewindSession: VscodeDirectExtHandler = async (params) => {
+    const result = await host.rewindSession(
+      params as unknown as SessionRewindParams,
+    );
+    return { ...result, success: true };
+  };
 
   const handleGetAccountInfo: VscodeDirectExtHandler = async (params) => {
     const rawSessionId = params['sessionId'];
