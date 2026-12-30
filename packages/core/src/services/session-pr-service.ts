@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -1581,11 +1581,34 @@ export async function withSessionPrSidecarLock<T>(
 // predecessor must not block later mutations.
 const mutationQueue = new Map<string, Promise<unknown>>();
 
-async function enqueuePrMutation<T>(
+function resolveSessionPrLockPathSync(filePath: string): string {
+  const base = path.basename(filePath);
+  const missing: string[] = [];
+  let dir = path.dirname(filePath);
+  for (;;) {
+    try {
+      return path.join(realpathSync(dir), ...missing.reverse(), base);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') throw error;
+      const parent = path.dirname(dir);
+      if (parent === dir) return path.resolve(filePath);
+      missing.push(path.basename(dir));
+      dir = parent;
+    }
+  }
+}
+
+function enqueuePrMutation<T>(
   filePath: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  const key = await resolveSessionPrLockPath(filePath);
+  let key: string;
+  try {
+    key = resolveSessionPrLockPathSync(filePath);
+  } catch (error) {
+    return Promise.reject(error);
+  }
   const previous = mutationQueue.get(key) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
@@ -2034,19 +2057,23 @@ export function updateSessionPrStates(
  * orphaned write) they are merged by PR number instead of wedging the pair
  * forever — no transition would ever reunite them otherwise.
  */
-export async function moveSessionPrSidecar(
+export function moveSessionPrSidecar(
   sourcePath: string,
   destinationPath: string,
   assertCanMutate?: () => void,
 ): Promise<void> {
   // An absent source has nothing to move: skip both locks — archive/restore
   // runs a move for EVERY session, and most never bound a PR.
-  if (!existsSync(sourcePath)) return;
-  const [sourceLockPath, destinationLockPath] = await Promise.all([
-    resolveSessionPrLockPath(sourcePath),
-    resolveSessionPrLockPath(destinationPath),
-  ]);
-  if (sourceLockPath === destinationLockPath) return;
+  if (!existsSync(sourcePath)) return Promise.resolve();
+  let sourceLockPath: string;
+  let destinationLockPath: string;
+  try {
+    sourceLockPath = resolveSessionPrLockPathSync(sourcePath);
+    destinationLockPath = resolveSessionPrLockPathSync(destinationPath);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  if (sourceLockPath === destinationLockPath) return Promise.resolve();
   return withSessionPrSidecarLocks(sourcePath, destinationPath, async () => {
     if (!existsSync(sourcePath)) return;
     await fs.mkdir(path.dirname(destinationPath), { recursive: true });
@@ -2076,40 +2103,30 @@ export async function moveSessionPrSidecar(
 export async function resolveSessionPrLockPath(
   filePath: string,
 ): Promise<string> {
-  const base = path.basename(filePath);
-  const missing: string[] = [];
-  let dir = path.dirname(filePath);
-  for (;;) {
-    try {
-      return path.join(await fs.realpath(dir), ...missing.reverse(), base);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT') throw error;
-      const parent = path.dirname(dir);
-      if (parent === dir) return path.resolve(filePath);
-      missing.push(path.basename(dir));
-      dir = parent;
-    }
-  }
+  return resolveSessionPrLockPathSync(filePath);
 }
 
-export async function withSessionPrSidecarLockQueued(
+export function withSessionPrSidecarLockQueued(
   filePath: string,
   run: () => Promise<void>,
 ): Promise<void> {
   return enqueuePrMutation(filePath, run);
 }
 
-export async function withSessionPrSidecarLocks(
+export function withSessionPrSidecarLocks(
   a: string,
   b: string,
   run: () => Promise<void>,
 ): Promise<void> {
   // Archive, restore and deletion must acquire the pair in the same order.
-  const [aPath, bPath] = await Promise.all([
-    resolveSessionPrLockPath(a),
-    resolveSessionPrLockPath(b),
-  ]);
+  let aPath: string;
+  let bPath: string;
+  try {
+    aPath = resolveSessionPrLockPathSync(a);
+    bPath = resolveSessionPrLockPathSync(b);
+  } catch (error) {
+    return Promise.reject(error);
+  }
   if (aPath === bPath) {
     return enqueuePrMutation(aPath, run);
   }
