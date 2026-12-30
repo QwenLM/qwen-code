@@ -251,6 +251,33 @@ describe('WebShellSidebar managed workspace import wiring', () => {
     expect(trigger()?.closest('[hidden]')).toBeNull();
   });
 
+  it('keeps the disclosure honest for a persisted managed filter', () => {
+    window.localStorage.setItem(
+      'qwen.web-shell.sidebar.workspace-expanded:projects',
+      'false',
+    );
+    window.localStorage.setItem(
+      `web-shell:workspace-filter:${window.location.origin}`,
+      'managed:ws-a',
+    );
+    renderSidebar({
+      managedWorkspaces: <nav data-testid="managed-host" />,
+      managedSidebarSnapshot: {
+        workspaces: [{ workspaceId: 'ws-a', label: 'alpha' }],
+        searchCandidates: [],
+      },
+      onManagedHostFiltersChange: vi.fn(),
+    });
+    const toggle = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+    ).find((button) => button.textContent === 'Workspaces');
+    const collapsed =
+      container
+        .querySelector('[data-testid="managed-host"]')
+        ?.closest('[hidden]') !== null;
+    expect(toggle?.getAttribute('aria-expanded')).toBe(String(!collapsed));
+  });
+
   it('still offers a relative move when a managed group separates the rows', async () => {
     connection.capabilities = {
       ...capabilities,
