@@ -93,23 +93,24 @@ test('rejects a runner list without total_count', async (t) => {
   );
 });
 
-test('losing ownership during a state write preserves the successor record and removes the temp file', async (t) => {
+test('losing ownership during a fleet marker write preserves the successor record and removes the temp file', async (t) => {
   const f = await fixture(t);
-  const slot = join(f.config.stateDir, 'slot-1.json');
+  const marker = join(f.config.stateDir, 'fleet-pool.json');
   const lock = join(f.config.stateDir, 'manager.lock');
   const publish = t.mock.fn(rename);
   const manager = createManager(f.config, {
+    fleetNodeId: 'worker',
     rename: publish,
     command: f.command,
     async writeFile(...args) {
       await writeFile(...args);
       await writeFile(lock, '99999999:foreign\n');
-      await writeFile(slot, 'successor');
+      await writeFile(marker, 'successor');
     },
   });
-  await assert.rejects(manager.start(), /Manager lock ownership lost/);
+  await assert.rejects(manager.cycle(1), /Manager lock ownership lost/);
   assert.equal(publish.mock.callCount(), 0);
-  assert.equal(await readFile(slot, 'utf8'), 'successor');
+  assert.equal(await readFile(marker, 'utf8'), 'successor');
   assert.equal(await readFile(lock, 'utf8'), '99999999:foreign\n');
   assert.ok(
     !(await readdir(f.config.stateDir)).some((p) => p.endsWith('.tmp')),
@@ -154,7 +155,10 @@ test('only a complete instance label identifies diagnostics after slot state is 
         cleanup,
         /Orphaned resources carry no unambiguous slot identity/,
       );
-      assert.ok(!f.calls.some((call) => call.program === 'gh'));
+      assert.equal(
+        f.calls.some((call) => call.program === 'gh'),
+        false,
+      );
     } else {
       await cleanup;
     }
