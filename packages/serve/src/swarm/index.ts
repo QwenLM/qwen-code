@@ -7,4 +7,5 @@
 export * from './types.js';
 export * from './swarm-store.js';
 export * from './swarm-mcp-server.js';
+export * from './swarm-workflow-bridge.js';
 export * from './swarm-orchestrator.js';

@@ -178,6 +178,7 @@ export interface SwarmLiveOrPersistedSnapshot {
   swarm: SwarmSummary;
   members: SwarmMemberRecord[];
   plan: SwarmPlanDocument | null;
+  usage?: SwarmUsageLedger;
   head: number;
   posts: SwarmBoardMessage[];
   incremental: boolean;
@@ -235,6 +236,84 @@ export interface SwarmActivateParams {
   title?: string;
   goal?: string;
   swarmId?: string;
+  budgetTokens?: number | null;
+}
+
+export interface SwarmWorkflowItem {
+  id: string;
+  payload?: unknown;
+}
+
+export interface SwarmWorkflowIdSetDiff {
+  readonly expectedCount: number;
+  readonly actualCount: number;
+  readonly missingIds: string[];
+  readonly unexpectedIds: string[];
+  readonly duplicateIds: string[];
+  readonly equal: boolean;
+}
+
+export interface SwarmWorkflowBatchParams {
+  items: SwarmWorkflowItem[];
+  script: string;
+  args?: Record<string, unknown>;
+  maxTokens?: number;
+  maxWallClockMs?: number;
+  title?: string;
+}
+
+export interface SwarmWorkflowVerifiedItemResult {
+  id: string;
+  result: unknown;
+}
+
+export interface SwarmWorkflowBatchResult {
+  runId: string;
+  title?: string;
+  results: SwarmWorkflowVerifiedItemResult[];
+  phases: string[];
+  logs: string[];
+  verification: {
+    expectedCount: number;
+    dispatchedCount: number;
+    collectedCount: number;
+  };
+  usage: {
+    outputTokens: number;
+    teamTotalOutputTokens: number;
+    teamBudgetTokens: number | null;
+    remainingBudgetTokens: number | null;
+  };
+}
+
+export type SwarmWorkflowRunStatus =
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'budget_exceeded';
+
+export interface SwarmWorkflowRunUsage {
+  runId: string;
+  title?: string;
+  itemCount: number;
+  dispatchedCount: number;
+  outputTokens: number;
+  status: SwarmWorkflowRunStatus;
+  startedAt: number;
+  completedAt?: number;
+  error?: string;
+}
+
+export interface SwarmUsageLedger {
+  schemaVersion: 1;
+  budgetTokens: number | null;
+  totalOutputTokens: number;
+  workflowOutputTokens: number;
+  memberOutputTokens: number;
+  memberTokensByName: Record<string, number>;
+  workflowRuns: SwarmWorkflowRunUsage[];
+  updatedAt: number;
 }
 
 export interface SwarmDirectMessageParams {
