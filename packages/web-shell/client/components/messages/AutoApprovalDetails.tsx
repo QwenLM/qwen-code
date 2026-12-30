@@ -114,6 +114,22 @@ export function AutoApprovalBadge({
   );
 }
 
+export function AutoApprovalDisclosure({
+  snapshot,
+}: {
+  snapshot: AutoApprovalSnapshot;
+}) {
+  const { t } = useI18n();
+  const visible = useAutoApprovalReviewVisible(snapshot);
+  if (!visible) return null;
+  return (
+    <details className={styles.lineDetail}>
+      <summary>{t('autoApproval.title')}</summary>
+      <AutoApprovalDetails snapshot={snapshot} />
+    </details>
+  );
+}
+
 export function AutoApprovalDetails({
   snapshot,
 }: {

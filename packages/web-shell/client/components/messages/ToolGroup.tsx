@@ -1,6 +1,10 @@
 import { InlineVideoTask } from './VideoTaskRow';
 import { MachineText } from '../ui/machine-text';
-import { AutoApprovalBadge, AutoApprovalDetails } from './AutoApprovalDetails';
+import {
+  AutoApprovalBadge,
+  AutoApprovalDetails,
+  AutoApprovalDisclosure,
+} from './AutoApprovalDetails';
 import {
   memo,
   useCallback,
@@ -1654,19 +1658,13 @@ function renderWithSessionLinks(
 }
 
 function UnavailableLaunchReview({ tool }: { tool: ACPToolCall }) {
-  const { t } = useI18n();
   const reason = getSubagentDetailsUnavailableReason(tool);
   if (
     !tool.autoApproval ||
     (reason !== 'subagent.failed' && reason !== 'subagent.cancelled')
   )
     return null;
-  return (
-    <details className={styles.lineDetail}>
-      <summary>{t('autoApproval.title')}</summary>
-      <AutoApprovalDetails snapshot={tool.autoApproval} />
-    </details>
-  );
+  return <AutoApprovalDisclosure snapshot={tool.autoApproval} />;
 }
 
 export const ToolLine = memo(function ToolLine({
@@ -2253,6 +2251,12 @@ export const ToolLine = memo(function ToolLine({
           <div className={styles.lineOutput} dir="auto">
             {renderWithSessionLinks(result, transcriptRenderMode)}
           </div>
+        )}
+      {import.meta.env.MODE !== 'transcript' &&
+        opensMonitorDetails &&
+        !expanded &&
+        tool.autoApproval && (
+          <AutoApprovalDisclosure snapshot={tool.autoApproval} />
         )}
       {import.meta.env.MODE !== 'transcript' &&
         tool.autoApproval &&
@@ -2889,6 +2893,12 @@ export const ToolGroup = memo(function ToolGroup({
           unavailableReason &&
           singleSubagent?.autoApproval && (
             <UnavailableLaunchReview tool={singleSubagent} />
+          )}
+        {import.meta.env.MODE !== 'transcript' &&
+          !showGroupContent &&
+          opensMonitorDetails &&
+          singleMonitor?.autoApproval && (
+            <AutoApprovalDisclosure snapshot={singleMonitor.autoApproval} />
           )}
         <TeamOpenActionRow
           tools={tools}

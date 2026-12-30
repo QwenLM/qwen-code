@@ -14,6 +14,8 @@ import type { AutoApprovalSnapshot } from '@qwen-code/sdk-protocol';
 import { I18nProvider } from '../../i18n';
 import { SubagentDetailsProvider } from '../../subagentDetailsContext';
 import { MessageItem } from '../MessageItem';
+import { MonitorDetailsProvider } from '../../monitorDetailsContext';
+import { ParallelAgentsGroup } from './tools/ParallelAgentsGroup';
 import { ToolGroup, ToolLine } from './ToolGroup';
 import {
   AUTO_APPROVAL_REVIEWING_DELAY_MS,
@@ -126,6 +128,36 @@ describe('agent launch approval', () => {
     act(() => details!.querySelector('summary')!.click());
     expect(details!.open).toBe(true);
     expect(details!.textContent).toContain('fast-model');
+  });
+
+  it('keeps parallel launch reviews independent of unavailable child sessions', () => {
+    const view = render(
+      <ParallelAgentsGroup
+        agents={[
+          { ...tool, status: 'failed', subagentSessionReady: false },
+          { ...tool, callId: 'agent-2', autoApproval: undefined },
+        ]}
+      />,
+    );
+    act(() =>
+      view.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click(),
+    );
+    expect(view.querySelectorAll('details')).toHaveLength(1);
+    expect(view.querySelector('details')?.textContent).toContain('fast-model');
+  });
+
+  it('exposes monitor approval independently of the task drawer', () => {
+    const onOpen = vi.fn(async () => true);
+    const view = render(
+      <MonitorDetailsProvider onOpen={onOpen}>
+        <ToolGroup tools={[{ ...tool, toolName: 'monitor' }]} />
+      </MonitorDetailsProvider>,
+    );
+    act(() => view.querySelector('summary')!.click());
+    expect(view.querySelector('details[open]')?.textContent).toContain(
+      'fast-model',
+    );
+    expect(onOpen).not.toHaveBeenCalled();
   });
 
   it('shows a badge and expands the launch review inline', () => {
