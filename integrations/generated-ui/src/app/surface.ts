@@ -10,10 +10,12 @@ import {
   clearIcons,
   drawIcons,
   findTabButton,
+  focusedElementInTabPanel,
   focusedViewElement,
   isAvailableTab,
   selectTab,
   settleTabs,
+  transitioningElements,
   type TabSelection,
 } from './diagrams.js';
 import type { InputValues, UiEvent, UiPatch } from './runtime-contract.js';
@@ -109,20 +111,14 @@ export type ApplyOutcome =
   | { kind: 'superseded'; inputs: InputValues }
   | { kind: 'stopped' };
 
-function transitioningElements(doc: Document) {
-  return doc.getAnimations().flatMap((animation) => {
-    const element = (animation.effect as KeyframeEffect | null)?.target;
-    return 'transitionProperty' in animation &&
-      (animation.pending || animation.playState === 'running') &&
-      element
-      ? [element]
-      : [];
-  });
-}
-
 function affectsTabBar(element: Element, bar: Element) {
   return element.contains(bar) || bar.contains(element);
 }
+
+type TabBarRetry =
+  | 'pending'
+  | 'waiting'
+  | { focusedElement: Element | undefined };
 
 export class ViewSurface {
   private readonly purify;
@@ -133,13 +129,15 @@ export class ViewSurface {
   private hostStyle: HostStyle = {};
   private fittedWidth = 0;
   private tabs = new DiagramTabs();
-  private tabBarRetries = new WeakMap<
-    Element,
-    'pending' | 'waiting' | 'suppressed'
-  >();
+  private tabBarRetries = new WeakMap<Element, TabBarRetry>();
   private readonly rememberUnavailableTabBar = (bar: Element) => {
-    if (this.tabBarRetries.get(bar) !== 'suppressed')
-      this.tabBarRetries.set(bar, 'pending');
+    const retry = this.tabBarRetries.get(bar);
+    if (typeof retry === 'object') {
+      // A new edit can make a bar unavailable during its own role transition.
+      const focused = focusedElementInTabPanel(bar);
+      if (!focused || focused === retry.focusedElement) return;
+    }
+    if (retry !== 'waiting') this.tabBarRetries.set(bar, 'pending');
   };
 
   constructor(
@@ -222,6 +220,7 @@ export class ViewSurface {
       'onscrollend' in doc.documentElement ? 'scrollend' : 'scroll';
     const layoutEvents = [
       scrollEvent,
+      'transitionrun',
       'transitionend',
       'transitioncancel',
       'animationend',
@@ -245,8 +244,9 @@ export class ViewSurface {
         scrollTimer = setTimeout(settle, 100);
         return;
       }
+      const starting = event.type === 'transitionrun';
       const canceled = event.type === 'transitioncancel';
-      if (event.type === 'transitionend' || canceled) {
+      if (starting || event.type === 'transitionend' || canceled) {
         const target = event.target as Element;
         // The tab for the focused panel may still be fading in.
         const transitioning = transitioningElements(doc);
@@ -255,7 +255,7 @@ export class ViewSurface {
           const retry = this.tabBarRetries.get(bar);
           if (
             !retry ||
-            retry === 'suppressed' ||
+            typeof retry === 'object' ||
             (canceled && retry !== 'waiting') ||
             !affectsTabBar(target, bar)
           )
@@ -264,6 +264,7 @@ export class ViewSurface {
             this.tabBarRetries.set(bar, 'waiting');
             continue;
           }
+          if (starting) continue;
           this.tabBarRetries.set(bar, 'pending');
           if (
             Array.from(
@@ -273,13 +274,16 @@ export class ViewSurface {
             retryBars.add(bar);
           }
         }
+        if (starting) return;
         if (retryBars.size) {
           this.fit({ retryBars });
           // A transition started by the retry can expand the same bar again.
           const restarted = transitioningElements(doc);
           for (const bar of retryBars) {
             if (restarted.some((element) => affectsTabBar(element, bar))) {
-              this.tabBarRetries.set(bar, 'suppressed');
+              this.tabBarRetries.set(bar, {
+                focusedElement: focusedElementInTabPanel(bar),
+              });
             }
           }
         } else {
@@ -288,7 +292,7 @@ export class ViewSurface {
         // A bar that stays active after its own transitions can recover again later.
         for (const bar of doc.body.querySelectorAll(ACTIVE_TAB_BAR)) {
           if (
-            this.tabBarRetries.get(bar) === 'suppressed' &&
+            typeof this.tabBarRetries.get(bar) === 'object' &&
             !retryBars.has(bar) &&
             affectsTabBar(target, bar) &&
             !transitioning.some((element) => affectsTabBar(element, bar))
@@ -626,7 +630,7 @@ export class ViewSurface {
     );
     // Keep transition retries for bars left expanded after fitting.
     for (const bar of body.querySelectorAll(ACTIVE_TAB_BAR)) {
-      if (!retryBars || this.tabBarRetries.get(bar) !== 'suppressed')
+      if (!retryBars || typeof this.tabBarRetries.get(bar) !== 'object')
         this.tabBarRetries.delete(bar);
     }
   }

@@ -781,32 +781,49 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     ).toEqual(['Timeouts']);
   }, 30_000);
 
-  it('restores tabs when the last pending transition is canceled', async () => {
-    const { page, view } = await openDiagram(
-      `#bar { opacity: 1; background-color: #eef6ff; transition: opacity 150ms 250ms, background-color 1600ms }
+  it.each(['opacity', 'background-color'])(
+    'restores tabs when the last %s transition is canceled',
+    async (property) => {
+      const onlyFade = property === 'opacity';
+      const transition = onlyFade
+        ? 'opacity 550ms 180ms'
+        : 'opacity 150ms 250ms, background-color 1600ms';
+      const { page, view } = await openDiagram(
+        `#bar { opacity: 1; background-color: #eef6ff; transition: ${transition} }
        @media (max-width: 420px) { #bar { opacity: 0; background-color: #fff } }
-       #bar:hover { transition-property: opacity }`,
-      380,
-    );
-    await page.locator('iframe').evaluate((frame) => {
-      const element = frame as HTMLIFrameElement;
-      const bar = element.contentDocument!.getElementById('bar')!;
-      bar.addEventListener('transitioncancel', (event) => {
-        if (event.propertyName === 'background-color')
-          bar.setAttribute('data-color-canceled', '');
-      });
-      return new Promise<void>((resolve) => {
-        bar.addEventListener('transitionend', () => resolve(), { once: true });
+       #bar:hover { transition-property: ${onlyFade ? 'none' : 'opacity'} }`,
+        380,
+      );
+      await page.locator('iframe').evaluate((frame, property) => {
+        const element = frame as HTMLIFrameElement;
+        const bar = element.contentDocument!.getElementById('bar')!;
+        bar.addEventListener('transitioncancel', (event) => {
+          if (event.propertyName === property)
+            bar.setAttribute('data-transition-canceled', '');
+        });
         element.style.width = '760px';
-      });
-    });
-    await view.locator('#bar > button:last-child').hover();
-    await view.locator('#bar[data-color-canceled]').waitFor({ timeout: 4000 });
-    await view.getByRole('tab', { name: 'Timeouts' }).click({ timeout: 4000 });
-    expect(await view.locator('section:visible').allTextContents()).toEqual([
-      'Timeouts',
-    ]);
-  }, 30_000);
+      }, property);
+      await page.waitForFunction((onlyFade) => {
+        const frame = document.querySelector('iframe')!;
+        const bar = frame.contentDocument!.getElementById('bar')!;
+        const opacity = Number(
+          frame.contentWindow!.getComputedStyle(bar).opacity,
+        );
+        return onlyFade ? opacity > 0.2 && opacity < 0.8 : opacity === 1;
+      }, onlyFade);
+      await view.locator('#bar > button:last-child').hover();
+      await view
+        .locator('#bar[data-transition-canceled]')
+        .waitFor({ timeout: 4000 });
+      await view
+        .getByRole('tab', { name: 'Timeouts' })
+        .click({ timeout: 4000 });
+      expect(await view.locator('section:visible').allTextContents()).toEqual([
+        'Timeouts',
+      ]);
+    },
+    30_000,
+  );
 
   it('restores the selected topic after a same-width HTML redraw fades in', async () => {
     const topics = (id: string) =>
@@ -817,19 +834,39 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
       summary: 'Compare paths and timeouts.',
       html: `<button id="refresh">Refresh topics</button>
         <button id="refresh-labels">Refresh labels</button>
+        <button id="refresh-one">Refresh one topic</button>
+        <button id="refresh-hidden">Hide one topic</button>
+        <button id="update-note">Update note</button>
+        <p id="note">Note unchanged.</p>
         <div class="gu-tabs" id="topics">${topics('original-bar')}</div>`,
       css: `#new-bar, #new-bar > button { opacity: 1; transition: opacity 150ms 160ms }
-        @starting-style { #new-bar, #new-bar > button { opacity: 0 } }`,
+        #partial-bar > button:last-child { opacity: 1; transition: opacity 150ms 3s }
+        #partial-bar:hover > button:last-child { transition: none }
+        #hidden-bar > button:last-child { opacity: 0 }
+        #hidden-bar > button:last-child[role=tab]::after { content: '*'; opacity: 1; transition: opacity 250ms }
+        @starting-style {
+          #new-bar, #new-bar > button, #partial-bar > button:last-child { opacity: 0 }
+          #hidden-bar > button:last-child[role=tab]::after { opacity: 0 }
+        }`,
       javascript: `ui.on('refresh', 'click', function () {
         ui.html('topics', ${JSON.stringify(topics('new-bar'))});
       });
       ui.on('refresh-labels', 'click', function () {
         ui.html('new-bar', '<button>Updated paths</button><button>Updated timeouts</button>');
+      });
+      ui.on('refresh-one', 'click', function () {
+        ui.html('topics', ${JSON.stringify(topics('partial-bar'))});
+      });
+      ui.on('refresh-hidden', 'click', function () {
+        ui.html('topics', ${JSON.stringify(topics('hidden-bar'))});
+      });
+      ui.on('update-note', 'click', function () {
+        ui.text('note', 'Note updated.');
       });`,
     });
     env = await startAcceptanceEnv({ mode: { kind: 'replay', script } });
     await env.startSession('Compare paths and timeouts.');
-    const { view } = await env.waitForCard(0);
+    const { app, view } = await env.waitForCard(0);
     await env.waitForIdle();
     await view.getByRole('tab', { name: 'Timeouts' }).click();
     await view.getByRole('button', { name: 'Refresh topics' }).click();
@@ -848,6 +885,43 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     await bar.getByRole('tab', { name: 'Updated timeouts' }).click();
     expect(await view.locator('section:visible').allTextContents()).toEqual([
       'Timeouts',
+    ]);
+    await app.locator('#view').evaluate((frame) => {
+      const doc = (frame as HTMLIFrameElement).contentDocument!;
+      const note = doc.getElementById('note')!;
+      for (const type of ['transitionrun', 'transitioncancel'] as const) {
+        doc.addEventListener(type, (event) => {
+          const label = event.target as Element;
+          if (
+            label.parentElement?.id === 'partial-bar' &&
+            event.propertyName === 'opacity'
+          )
+            note.setAttribute(`data-${type}`, '');
+        });
+      }
+    });
+    await view.getByRole('button', { name: 'Refresh one topic' }).click();
+    await view.locator('#note[data-transitionrun]').waitFor({ timeout: 4000 });
+    await view.getByRole('button', { name: 'Update note' }).click();
+    await view.getByText('Note updated.').waitFor({ timeout: 4000 });
+    await view.locator('#partial-bar > button:first-child').hover();
+    await view
+      .locator('#note[data-transitioncancel]')
+      .waitFor({ timeout: 4000 });
+    await view
+      .locator('#partial-bar')
+      .getByRole('tab', { name: 'Timeouts', selected: true })
+      .waitFor({ timeout: 4000 });
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Timeouts',
+    ]);
+    await view.getByRole('button', { name: 'Hide one topic' }).click();
+    await view
+      .locator('#hidden-bar')
+      .getByRole('tab', { name: 'Paths', selected: true })
+      .waitFor({ timeout: 4000 });
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Paths',
     ]);
   }, 600_000);
 
@@ -915,24 +989,60 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     expect(await visible()).toEqual(['Details']);
   }, 30_000);
 
-  it('restores tabs after editing stops blocking one tab', async () => {
-    const { view } = await openDiagram(
-      `#editor button:last-child { opacity: 1; transition: opacity 180ms }
-       body:has(#filter:focus) #editor button:last-child { opacity: 0.5; pointer-events: none }`,
-      760,
-      ['Paths', 'Timeouts'],
-      `<div class="gu-tabs"><div id="editor"><button>Overview</button><button>Details</button></div>
-        <section><label>Filter <input id="filter"></label></section><section id="details">Details</section></div>
+  it.each(['button', 'bar', 'color transition'])(
+    'restores tabs after an editing transition (%s)',
+    async (variant) => {
+      const hideBar = variant === 'bar';
+      const withColor = variant === 'color transition';
+      const colorStyles = withColor
+        ? `#editor { transition: opacity 180ms 250ms }
+           #editor button { color: #444; transition: color 800ms, opacity 100ms }
+           #editor[role=tablist] button { color: #245ea5 }
+           @media (max-width: 420px) { #editor { opacity: 0 } }`
+        : '';
+      const firstInput = withColor
+        ? '<label>First filter <input id="first-filter"></label>'
+        : '';
+      const { page, view } = await openDiagram(
+        `#editor, #editor button:last-child { opacity: 1; transition: opacity 180ms }
+       body:has(#filter:focus) ${hideBar ? '#editor' : '#editor button:last-child'} { opacity: ${hideBar ? 0 : 0.5}; pointer-events: none }
+       ${colorStyles}`,
+        withColor ? 380 : 760,
+        ['Paths', 'Timeouts'],
+        `<div class="gu-tabs"><div id="editor"><button>Overview</button><button>Details</button></div>
+        <section>${firstInput}<label>Filter <input id="filter"></label></section><section id="details">Details</section></div>
         <button id="done">Done</button>`,
-    );
-    await view.getByRole('textbox', { name: 'Filter' }).focus();
-    await view.locator('#details').waitFor();
-    await view.getByRole('button', { name: 'Done' }).click();
-    await view.getByRole('tab', { name: 'Details' }).click({ timeout: 4000 });
-    expect(
-      await view.locator('#editor ~ section:visible').allTextContents(),
-    ).toEqual(['Details']);
-  }, 30_000);
+      );
+      if (withColor) {
+        await view.getByRole('textbox', { name: 'First filter' }).focus();
+        await page.locator('iframe').evaluate((frame) => {
+          (frame as HTMLIFrameElement).style.width = '760px';
+        });
+        await view.getByRole('tab', { name: 'Overview' }).waitFor();
+        expect(
+          await view
+            .locator('#editor')
+            .evaluate((bar) =>
+              bar
+                .getAnimations({ subtree: true })
+                .some(
+                  (animation) =>
+                    'transitionProperty' in animation &&
+                    animation.transitionProperty === 'color',
+                ),
+            ),
+        ).toBe(true);
+      }
+      await view.getByRole('textbox', { name: 'Filter', exact: true }).focus();
+      await view.locator('#details').waitFor();
+      await view.getByRole('button', { name: 'Done' }).click();
+      await view.getByRole('tab', { name: 'Details' }).click({ timeout: 4000 });
+      expect(
+        await view.locator('#editor ~ section:visible').allTextContents(),
+      ).toEqual(['Details']);
+    },
+    30_000,
+  );
 
   it('stops retrying when a tab role starts another transition', async () => {
     const { page, view } = await openDiagram(

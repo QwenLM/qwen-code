@@ -168,6 +168,22 @@ export function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
   );
 }
 
+function runningTransitions(root: Document | Element) {
+  const animations = root.getAnimations();
+  return animations.filter(
+    (animation): animation is CSSTransition =>
+      'transitionProperty' in animation &&
+      (animation.pending || animation.playState === 'running'),
+  );
+}
+
+export function transitioningElements(doc: Document) {
+  return runningTransitions(doc).flatMap((animation) => {
+    const element = (animation.effect as KeyframeEffect | null)?.target;
+    return element ? [element] : [];
+  });
+}
+
 // Test the actual hit target after fitting the frame. The only off-screen
 // buttons we keep are in the document's scroll area or a native tab scroller.
 function canUseTabBar(selected: HTMLButtonElement) {
@@ -186,7 +202,11 @@ function canUseTabBar(selected: HTMLButtonElement) {
   const rtl = style.direction === 'rtl';
   for (const button of tabButtons(list)) {
     if (!isAvailableTab(button, true)) {
-      if (!button.matches(':disabled') && isVisibleTab(button))
+      if (
+        !button.matches(':disabled') &&
+        (isVisibleTab(button) ||
+          (button === selected && focusedElementInTabPanel(list)))
+      )
         return 'unavailable';
       if (button === selected) return false;
       continue;
@@ -299,6 +319,15 @@ export function focusedViewElement(doc: Document): Element | null {
   return doc.activeElement;
 }
 
+export function focusedElementInTabPanel(list: Element) {
+  const focused = focusedViewElement(list.ownerDocument);
+  if (!focused) return;
+  const inPanel = Array.from(list.parentElement!.children).some(
+    (panel) => panel.tagName === 'SECTION' && panel.contains(focused),
+  );
+  return inPanel ? focused : undefined;
+}
+
 type TabFocus =
   | { kind: 'selection'; group: Element }
   | ({ kind: 'restore' } & TabSelection);
@@ -398,6 +427,16 @@ function showTabs(
     (list as HTMLElement).style.setProperty('overflow-x', 'auto', 'important');
   }
   const reachable = buttons.filter((button) => isAvailableTab(button, laidOut));
+  if (
+    laidOut &&
+    preferredButton &&
+    !reachable.includes(preferredButton) &&
+    !preferredButton.matches(':disabled') &&
+    runningTransitions(preferredButton).some(
+      (animation) => animation.transitionProperty === 'opacity',
+    )
+  )
+    return 'unavailable';
   const current =
     preferredButton && reachable.includes(preferredButton)
       ? preferredButton
@@ -410,7 +449,7 @@ function showTabs(
         (button) =>
           !reachable.includes(button) &&
           !button.matches(':disabled') &&
-          isVisibleTab(button),
+          (keepFocus || isVisibleTab(button)),
       )
     )
       return 'unavailable';
