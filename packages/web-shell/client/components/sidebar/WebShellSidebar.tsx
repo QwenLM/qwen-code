@@ -2880,15 +2880,18 @@ export function WebShellSidebar({
   const showManagedHost =
     Boolean(managedWorkspaces) && !channelView && !liveView;
   const dualSource = showManagedHost && Boolean(onManagedHostFiltersChange);
-  // An empty managed list still merges, so loading it cannot flip local order.
+  // A managed filter leaves nothing local to collapse, so keep it reachable.
+  const workspacesCollapsed =
+    liveView ||
+    (!projectsExpanded &&
+      !activityDateMode &&
+      !isManagedWorkspaceFilter(workspaceFilter));
   const workspaceView = mixedWorkspaceView(
     projectWorkspaces,
     dualSource ? (managedSidebarSnapshot?.workspaces ?? []) : undefined,
     workspaceOrder,
     workspaceFilter,
   );
-  const { ordered: orderedProjectWorkspaces, visible: visibleWorkspaceRows } =
-    workspaceView;
   useEffect(() => {
     const sourceCwd = workspaceDrag?.cwd ?? workspaceDragStartRef.current?.cwd;
     if (
@@ -2943,14 +2946,14 @@ export function WebShellSidebar({
   const moveWorkspaceInList = useCallback(
     (cwd: string, direction: -1 | 1) => {
       const next = moveWorkspace(
-        orderedProjectWorkspaces.map((entry) => entry.cwd),
+        workspaceView.ordered.map((entry) => entry.cwd),
         cwd,
         direction,
       );
       if (!next) return;
       void saveOrder(next);
     },
-    [orderedProjectWorkspaces, saveOrder],
+    [workspaceView.ordered, saveOrder],
   );
   const resolveSessionWorkspaceScope = useCallback(
     (session: DaemonSessionSummary): SessionWorkspaceScope =>
@@ -8853,7 +8856,7 @@ export function WebShellSidebar({
   ) =>
     activityDateMode
       ? null
-      : visibleWorkspaceRows.map((row) =>
+      : workspaceView.visible.map((row) =>
           'cwd' in row ? (
             renderLocal(row)
           ) : (
@@ -10874,10 +10877,7 @@ export function WebShellSidebar({
                     )}
                 </div>
               )}
-              <div
-                className="flex flex-col"
-                hidden={liveView || (!projectsExpanded && !activityDateMode)}
-              >
+              <div className="flex flex-col" hidden={workspacesCollapsed}>
                 {/* Multi-daemon (#13727): the connected host occupies its
                     fixed origin rank instead of floating to the top, so a
                     focused switch keeps every host in place. The wrapper
@@ -10961,9 +10961,7 @@ export function WebShellSidebar({
                             const bounds =
                               event.currentTarget.getBoundingClientRect();
                             const next = reorderWorkspace(
-                              orderedProjectWorkspaces.map(
-                                (entry) => entry.cwd,
-                              ),
+                              workspaceView.ordered.map((entry) => entry.cwd),
                               workspaceDrag.cwd,
                               ws.cwd,
                               event.clientY > bounds.top + bounds.height / 2,
@@ -10996,7 +10994,7 @@ export function WebShellSidebar({
                               !selectionMode &&
                               !lockedWorkspaceCwd &&
                               canReorderWorkspaces &&
-                              orderedProjectWorkspaces.length > 1
+                              workspaceView.ordered.length > 1
                                 ? {
                                     draggable: true,
                                     onDragStart: (event) => {
@@ -11283,7 +11281,7 @@ export function WebShellSidebar({
                                         },
                                       );
                                     const workspaceIndex =
-                                      orderedProjectWorkspaces.findIndex(
+                                      workspaceView.ordered.findIndex(
                                         (entry) => entry.cwd === ws.cwd,
                                       );
                                     const canMoveWorkspace =
@@ -11291,7 +11289,7 @@ export function WebShellSidebar({
                                       canReorderWorkspaces &&
                                       ws.trusted &&
                                       workspaceIndex >= 0 &&
-                                      orderedProjectWorkspaces.length > 1;
+                                      workspaceView.ordered.length > 1;
                                     const menuActions: WorkspaceMenuActions = {
                                       importSessions: overloadPaused
                                         ? undefined

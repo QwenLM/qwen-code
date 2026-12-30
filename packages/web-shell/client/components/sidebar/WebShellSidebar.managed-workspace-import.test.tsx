@@ -251,6 +251,28 @@ describe('WebShellSidebar managed workspace import wiring', () => {
     expect(trigger()?.closest('[hidden]')).toBeNull();
   });
 
+  it('keeps a filtered managed host reachable while the list is collapsed', () => {
+    window.localStorage.setItem(
+      'qwen.web-shell.sidebar.workspace-expanded:projects',
+      'false',
+    );
+    window.localStorage.setItem(
+      `web-shell:workspace-filter:${window.location.origin}`,
+      'managed:ws-a',
+    );
+    renderSidebar({
+      managedWorkspaces: <nav data-testid="managed-host" />,
+      managedSidebarSnapshot: {
+        workspaces: [{ workspaceId: 'ws-a', label: 'alpha' }],
+        searchCandidates: [],
+      },
+      onManagedHostFiltersChange: vi.fn(),
+    });
+    const host = container.querySelector('[data-testid="managed-host"]');
+    expect(host).not.toBeNull();
+    expect(host?.closest('[hidden]')).toBeNull();
+  });
+
   it('only offers a relative move when the neighbouring row is local', async () => {
     connection.capabilities = {
       ...capabilities,
