@@ -681,7 +681,11 @@ export interface ServeAppDeps
     ServeAppStandbyDeps {
   sessionPortabilityPolicy?: SessionPortabilityPolicy;
   inboxAgentAdapters?: InboxAgentAdapters;
-  githubPrTasks?: Parameters<typeof registerInboxGitHubPrRoutes>[1];
+  githubPrTasks?: Parameters<typeof registerInboxGitHubPrRoutes>[1] & {
+    query?: ReturnType<
+      typeof import('./inbox/github-pr-query.js').createPrQuery
+    >;
+  };
   managedLocalWeb?: ManagedLocalWebOptions;
   disableChannels?: boolean;
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
@@ -3386,6 +3390,9 @@ export function createServeApp(
     });
     const inboxAgentHandle = registerInboxAgentRoutes(app, {
       ...shared,
+      prTasks: deps.githubPrTasks?.query,
+      disablePrSettings:
+        opts.profile === 'hosted-harness' || deps.disableChannels === true,
       events: inbox.current,
       executorDeps: createInboxRuntimeExecutorDeps({
         workspaceRegistry,

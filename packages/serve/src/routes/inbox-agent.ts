@@ -43,6 +43,10 @@ import type {
 type Message = { role: 'user' | 'assistant'; text: string };
 
 export interface InboxAgentDeps {
+  prTasks?: ReturnType<
+    typeof import('../inbox/github-pr-query.js').createPrQuery
+  >;
+  disablePrSettings?: boolean;
   runtimeToken?: string;
   strictGate: RequestHandler;
   events: () => InboxEvent[];
@@ -139,6 +143,64 @@ export function registerInboxAgentRoutes(
     if (authorized(req)) next();
     else res.status(403).json({ error: 'Primary daemon credential required' });
   };
+  if (!deps.disablePrSettings) {
+    const settingsPath = '/daemon/inbox/github-pr-settings';
+    const settingsHandler: RequestHandler = async (req, res) => {
+      try {
+        const { prSettings } = await import('../inbox/github-pr-settings.js');
+        const result = await prSettings(
+          deps.registry,
+          req.method === 'GET' ? undefined : (req.body ?? null),
+          undefined,
+          () => authorized(req),
+        );
+        if (!authorized(req)) res.sendStatus(403);
+        else res.json(result);
+      } catch {
+        res.status(409).json({ error: 'PR settings unavailable or changed' });
+      }
+    };
+    app.get(settingsPath, deps.strictGate, primary, settingsHandler);
+    app.post(settingsPath, deps.strictGate, primary, settingsHandler);
+  }
+  const query = deps.prTasks;
+  if (query) {
+    const path = '/daemon/inbox/github-pr-tasks';
+    const handler =
+      (kind: 'list' | 'report' | 'usage'): RequestHandler =>
+      async (req, res) => {
+        const id = req.query['workspaceId'];
+        if (typeof id !== 'string' || !id.trim()) {
+          res.sendStatus(404);
+          return;
+        }
+        try {
+          const result =
+            kind === 'list'
+              ? query.list(id)
+              : await query[kind](id, req.params['taskId']!);
+          if (!result || !authorized(req)) res.sendStatus(404);
+          else if (kind === 'list') res.json({ tasks: result });
+          else if (kind === 'report') res.json({ report: result });
+          else res.json(result);
+        } catch {
+          res.sendStatus(404);
+        }
+      };
+    app.get(path, deps.strictGate, primary, handler('list'));
+    app.get(
+      `${path}/:taskId/report`,
+      deps.strictGate,
+      primary,
+      handler('report'),
+    );
+    app.get(
+      `${path}/:taskId/usage`,
+      deps.strictGate,
+      primary,
+      handler('usage'),
+    );
+  }
   const trustedWorkspaceIds = () =>
     new Set(
       deps.registry

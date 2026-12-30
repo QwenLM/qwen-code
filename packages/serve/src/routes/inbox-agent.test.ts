@@ -68,6 +68,66 @@ afterEach(async () => {
       .map((s) => new Promise<void>((resolve) => s.close(() => resolve()))),
   );
 });
+it('requires the primary credential and explicit workspace for usage', async () => {
+  const row = {
+    inputTokens: 1,
+    outputTokens: 0,
+    cachedTokens: null,
+    totalTokens: 1,
+  };
+  const data = {
+    summary: { ...row, requests: 1, unknownRequests: 0 },
+    requests: [row],
+    maxTokens: 10,
+    maxRequests: 2,
+    elapsedMs: 7,
+  };
+  const usage = vi.fn(async () => data);
+  const { request } = await start({
+    prTasks: { usage, list: vi.fn(), report: vi.fn() },
+  });
+  const path = '/../github-pr-tasks/t1/usage';
+  expect(
+    (await request(undefined, 'bad', undefined, path + '?workspaceId=ws'))
+      .status,
+  ).toBe(403);
+  expect((await request(undefined, 'test', undefined, path)).status).toBe(404);
+  expect(usage).not.toHaveBeenCalled();
+  expect(
+    await (
+      await request(undefined, 'test', undefined, path + '?workspaceId=ws')
+    ).json(),
+  ).toEqual(data);
+  expect(usage).toHaveBeenCalledWith('ws', 't1');
+});
+it('conceals task lookup errors and refuses remote and ambiguous requests', async () => {
+  const fail = vi.fn(() => {
+    throw new Error('private detail');
+  });
+  for (const remote of [true, false]) {
+    const { request } = await start({
+      remote,
+      prTasks: { list: fail, usage: fail, report: fail },
+    });
+    for (const suffix of ['', '/t1/report', '/t1/usage']) {
+      const path = `/../github-pr-tasks${suffix}?workspaceId=ws`;
+      const response = await request(undefined, 'test', undefined, path);
+      expect(response.status).toBe(remote ? 403 : 404);
+      expect(await response.text()).not.toContain('private detail');
+      expect(
+        (
+          await request(
+            undefined,
+            'test',
+            undefined,
+            path + '&workspaceId=other',
+          )
+        ).status,
+      ).toBe(remote ? 403 : 404);
+    }
+  }
+  expect(fail).toHaveBeenCalledTimes(3);
+});
 interface StartOptions {
   remote?: boolean;
   initialEvents?: InboxEvent[];
@@ -75,6 +135,7 @@ interface StartOptions {
   runtimes?: WorkspaceRuntime[];
   executorDeps?: InboxExecutorDeps<WorkspaceRuntime>;
   includeAnthropic?: boolean;
+  prTasks?: Parameters<typeof registerInboxAgentRoutes>[1]['prTasks'];
 }
 async function start(options: StartOptions = {}) {
   const app = express();
@@ -113,6 +174,7 @@ async function start(options: StartOptions = {}) {
   const runtimes = options.runtimes ?? [];
   registerInboxAgentRoutes(app, {
     runtimeToken: 'test',
+    prTasks: options.prTasks,
     strictGate: (_req, _res, next) => next(),
     config,
     events,
@@ -148,6 +210,17 @@ async function start(options: StartOptions = {}) {
     });
   return { request, events, config, env, analyze };
 }
+it('refuses PR settings on remote listeners or without the primary credential', async () => {
+  const path = '/../github-pr-settings';
+  for (const remote of [true, false]) {
+    const { request } = await start({ remote });
+    for (const body of [undefined, { enabled: true }])
+      expect(
+        (await request(body, remote ? 'test' : 'wrong', undefined, path))
+          .status,
+      ).toBe(403);
+  }
+});
 const conflictPr = (number: number, url: string): SessionPrInfo => ({
   number,
   url,

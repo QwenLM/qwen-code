@@ -8,6 +8,68 @@ import { expect, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
 import * as val from '../../src/daemon/inbox-agent.js';
 import type * as Sdk from '../../src/daemon/index.js';
+it('scopes PR tasks and report requests to an explicit workspace', () => {
+  expect(() => val.getInboxPrTasksRequest('')).toThrow();
+  const [path, , list] = val.getInboxPrTasksRequest('ws/a');
+  expect(path).toBe('/daemon/inbox/github-pr-tasks?workspaceId=ws%2Fa');
+  const task = {
+    taskId: 't1',
+    workspaceId: 'ws/a',
+    action: 'review',
+    repository: 'github.com/org/repo',
+    prNumber: 1,
+    headSha: 'a'.repeat(40),
+    state: 'succeeded',
+    modelServiceId: 'flash',
+  };
+  expect(list.validate({ tasks: [{ ...task, extra: 'private' }] })).toEqual([
+    task,
+  ]);
+  expect(() =>
+    list.validate({ tasks: [{ ...task, workspaceId: 'other' }] }),
+  ).toThrow();
+  expect(() =>
+    list.validate({ tasks: [{ ...task, action: 'verify-pr' }] }),
+  ).toThrow();
+  const failed = { ...task, state: 'failed', failureCode: 'invalid_report' };
+  expect(
+    list.validate({
+      tasks: [
+        failed,
+        { ...failed, failureCode: 'private' },
+        { ...task, failureCode: 'invalid_report' },
+      ],
+    }),
+  ).toEqual([failed, { ...task, state: 'failed' }, task]);
+  const [reportPath, , report] = val.getInboxPrReportRequest('ws/a', 't1');
+  expect(reportPath).toBe(
+    '/daemon/inbox/github-pr-tasks/t1/report?workspaceId=ws%2Fa',
+  );
+  expect(report.validate({ report: 'ok' })).toBe('ok');
+  expect(() => val.getInboxPrReportRequest('ws/a', '../other')).toThrow();
+});
+
+it('projects scoped usage and preserves unknown counts', () => {
+  const [path, , usage] = val.getInboxPrUsageRequest('ws/a', 't1');
+  expect(path).toBe(
+    '/daemon/inbox/github-pr-tasks/t1/usage?workspaceId=ws%2Fa',
+  );
+  const tokens = {
+    inputTokens: 0,
+    outputTokens: null,
+    totalTokens: null,
+    cachedTokens: null,
+  };
+  const summary = { ...tokens, requests: 1, unknownRequests: 1 };
+  expect(
+    usage.validate({ summary, requests: [{ ...tokens, secret: 'hidden' }] }),
+  ).toEqual({ summary, requests: [tokens] });
+  expect(() =>
+    usage.validate({ summary, requests: [{ ...tokens, totalTokens: -1 }] }),
+  ).toThrow();
+  expect(() => val.getInboxPrUsageRequest('ws', '../other')).toThrow();
+});
+
 const BASE = {
   workspaceId: 'ws-1',
   sessionId: 'sess-1',
