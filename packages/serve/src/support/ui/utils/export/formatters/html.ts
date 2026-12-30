@@ -5,6 +5,7 @@
  */
 
 import type { ExportSessionData } from '../types.js';
+import { minimizeSkillBlock, skillCallIds } from '../skill-share.js';
 import { randomBytes } from 'node:crypto';
 import {
   EXPORT_TRANSCRIPT_DOCUMENT_MAX_SCHEMA_VERSION,
@@ -43,6 +44,23 @@ export function renderExportTranscriptDocumentToHtml(
     assertExportTranscriptDocumentV1(document);
   } else {
     assertExportTranscriptDocumentV2(document);
+  }
+  const skills = skillCallIds(document.blocks);
+  const blocks = document.blocks.map((block) =>
+    minimizeSkillBlock(block, skills),
+  );
+  if (blocks.some((block, index) => block !== document.blocks[index])) {
+    const shared = {
+      ...document,
+      blocks,
+      metadata: { ...document.metadata, complete: false, truncated: true },
+    };
+    if (shared.schemaVersion === 1) {
+      assertExportTranscriptDocumentV1(shared);
+    } else {
+      assertExportTranscriptDocumentV2(shared);
+    }
+    return renderValidatedExportTranscriptDocumentToHtml(shared);
   }
   return renderValidatedExportTranscriptDocumentToHtml(document);
 }
