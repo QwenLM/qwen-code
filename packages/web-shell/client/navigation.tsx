@@ -263,6 +263,7 @@ export function WebShellNavigationBoundary({
   const replayingHistory = useRef(false);
   const externalKey = JSON.stringify(externalTarget);
   const previousExternalKey = useRef(externalKey);
+  const externalRequestIdRef = useRef(0);
 
   const commit = useCallback(
     (
@@ -347,14 +348,18 @@ export function WebShellNavigationBoundary({
         return;
       }
       const target = externalTarget;
+      const requestKey = externalKey;
+      const requestId = ++externalRequestIdRef.current;
       runNavigationWithGuard(
         () => {
-          previousExternalKey.current = externalKey;
+          if (externalRequestIdRef.current === requestId)
+            previousExternalKey.current = requestKey;
           pendingSession.current = { sessionId: target.sessionId };
           commit(sessionRoute(target), target, 'replace');
         },
         () => {
-          previousExternalKey.current = externalKey;
+          if (externalRequestIdRef.current === requestId)
+            previousExternalKey.current = requestKey;
         },
       );
     }
