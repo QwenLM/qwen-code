@@ -1,0 +1,330 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { crc32, deflateSync } from 'node:zlib';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  assertReportDocument,
+  type ReportDocumentV1,
+  type ReportChartBlock,
+  type ReportTableBlock,
+  type ReportValidationCode,
+} from './report-schema.js';
+import { renderReportHtml } from './report-renderer.js';
+
+const time = '2026-12-29T00:00:00.000Z';
+const text = {
+  type: 'text',
+  id: 'summary',
+  title: 'Summary',
+  text: 'Revenue rose.',
+} as const;
+const table: ReportTableBlock = {
+  type: 'table',
+  id: 'sales',
+  title: 'Sales',
+  scope: {
+    sourceType: 'CSV',
+    selection: 'A2:B2',
+    capturedAt: time,
+    actualRows: 1,
+    actualColumns: 2,
+    availableRows: 12,
+    availableColumns: null,
+    sampled: false,
+    truncated: false,
+  },
+  columns: [
+    { key: 'private-key', label: 'City' },
+    { key: 'amount', label: 'Amount' },
+  ],
+  rows: [['杭州', 0]],
+};
+
+function chunk(name: string, data: Buffer = Buffer.alloc(0)) {
+  const result = Buffer.alloc(data.length + 12);
+  result.writeUInt32BE(data.length);
+  result.write(name, 4);
+  data.copy(result, 8);
+  result.writeUInt32BE(crc32(result.subarray(4, -4)), result.length - 4);
+  return result;
+}
+
+function png(width = 1, height = 1, bytes?: number) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  const parts = [
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.alloc((width + 1) * height))),
+    chunk('IEND'),
+  ];
+  if (bytes)
+    parts.splice(
+      2,
+      0,
+      chunk('paDd', Buffer.alloc(bytes - Buffer.concat(parts).length - 12)),
+    );
+  return Buffer.concat(parts);
+}
+
+function chart(data = png()): ReportChartBlock {
+  return {
+    type: 'chart',
+    id: 'trend',
+    title: 'Trend',
+    alt: 'Sales trend',
+    image: {
+      kind: 'png-data-uri',
+      dataUri: `data:image/png;base64,${data.toString('base64')}`,
+    },
+    scope: {
+      sourceType: 'Query result',
+      selection: 'Region = East',
+      capturedAt: '2026-12-29T00:01:00Z',
+      actualRows: 250,
+      actualColumns: 3,
+      availableRows: null,
+      availableColumns: 4,
+      sampled: true,
+      truncated: true,
+    },
+  };
+}
+
+function report(
+  blocks: ReportDocumentV1['blocks'] = [text, table, chart()],
+): ReportDocumentV1 {
+  return {
+    schemaVersion: 1,
+    id: 'report',
+    revision: 0,
+    title: 'Quarterly results',
+    description: 'Selected results',
+    createdAt: time,
+    updatedAt: '2026-12-29T00:02:00Z',
+    blocks,
+  };
+}
+
+function reject(value: unknown, code: ReportValidationCode = 'invalid-field') {
+  expect(() => renderReportHtml(value)).toThrowError(
+    expect.objectContaining({ code }),
+  );
+}
+
+describe('analysis report', () => {
+  it('renders ordered snapshots with independent totals, timestamps and flags', () => {
+    const doc = report();
+    const html = renderReportHtml(doc);
+    expect(renderReportHtml(doc)).toBe(html);
+    expect(html).toContain('Selected results');
+    const [, summary, sales, trend] = html.split('<section>');
+    expect(summary).toContain('Revenue rose.');
+    expect(summary).not.toContain('scope');
+    expect(sales).toContain(
+      `CSV · A2:B2 · Captured: ${time} · Rows: 1 of 12 · Columns: 2 of unknown total`,
+    );
+    expect(sales).not.toMatch(/Sampled|Truncated/);
+    expect(sales).toContain('<td>杭州</td><td>0</td>');
+    expect(trend).toContain(
+      'Query result · Region = East · Captured: 2026-12-29T00:01:00Z · Rows: 250 of unknown total · Columns: 3 of 4 · Sampled · Truncated',
+    );
+    expect(trend).toContain(chart().image.dataUri);
+    expect(html).not.toMatch(/private-key|complete|full data/i);
+  });
+
+  it('escapes every visible source and keeps the document offline', () => {
+    const payload = `<script>&"'`;
+    const html = renderReportHtml({
+      ...report([
+        { ...text, text: payload },
+        {
+          ...table,
+          scope: { ...table.scope, selection: payload },
+          columns: [{ key: 'a', label: payload }, table.columns[1]],
+          rows: [[payload, null]],
+        },
+        { ...chart(), title: payload, alt: payload },
+      ]),
+      description: payload,
+      title: payload,
+    });
+    expect(html.split('&lt;script&gt;&amp;&quot;&#39;')).toHaveLength(10);
+    expect(html).not.toContain('<script');
+    for (const rule of [
+      "default-src 'none'",
+      "script-src 'none'",
+      "connect-src 'none'",
+      'img-src data:',
+    ])
+      expect(html).toContain(rule);
+  });
+
+  it('rejects stale schemas, invalid identities, revisions and timestamps', () => {
+    reject({ ...report(), schemaVersion: 2 }, 'unsupported-schema');
+    for (const change of [
+      { id: '' },
+      { revision: -1 },
+      { revision: 0.5 },
+      { createdAt: '2026-02-30T00:00:00Z' },
+      { updatedAt: '2025-01-01T00:00:00Z' },
+      { metadata: [] },
+      { description: null },
+    ])
+      reject({ ...report(), ...change });
+    reject(report([text, text]));
+    reject(report([{ ...text, title: ' ' }]));
+    for (const type of ['heading', 'paragraph', 'metric', 'html'])
+      reject({ ...report(), blocks: [{ ...text, type }] }, 'invalid-block');
+    reject({ ...report(), blocks: [{ ...chart(), rows: table.rows }] });
+    reject({ ...report(), blocks: [{ ...table, sql: 'not selected' }] });
+  });
+
+  it('checks both dimensions, known totals, row widths and visible columns', () => {
+    for (const patch of [
+      { actualRows: 2 },
+      { actualColumns: 1 },
+      { availableRows: 0 },
+      { availableColumns: 1 },
+      { availableRows: undefined },
+      { sampled: 1 },
+      { selection: '' },
+      { sourceType: '' },
+      { capturedAt: 'yesterday' },
+    ])
+      reject({
+        ...report(),
+        blocks: [{ ...table, scope: { ...table.scope, ...patch } }],
+      });
+    reject(report([{ ...table, rows: [[1]] }]));
+    reject(report([{ ...table, rows: [[1, Infinity]] }]));
+    reject(
+      report([{ ...table, columns: [table.columns[0], table.columns[0]] }]),
+    );
+    reject({ ...report(), blocks: [{ ...chart(), scope: null }] });
+  });
+
+  it('counts Unicode code points and accepts exactly 30 blocks', () => {
+    const blocks = Array.from({ length: 30 }, (_, i) => ({
+      ...text,
+      id: String(i),
+      text: '😀'.repeat(4000),
+    }));
+    expect(assertReportDocument(report(blocks)).blocks).toHaveLength(30);
+    reject(report([...blocks, text]), 'capacity-exceeded');
+    reject(
+      report([{ ...text, text: blocks[0].text + 'a' }]),
+      'capacity-exceeded',
+    );
+  });
+
+  it.each([
+    'https://example.com/chart.png',
+    'data:image/png;base64,PGh0bWw+',
+    'data:image/png;base64,iVBORw0KGgo=',
+    'data:image/png;base64,=xxx',
+  ])('rejects invalid PNG URI %s', (dataUri) => {
+    reject(
+      report([{ ...chart(), image: { kind: 'png-data-uri', dataUri } }]),
+      'invalid-image',
+    );
+  });
+
+  it('checks chunk framing, CRC, required image data, dimensions and termination', () => {
+    const bytes = png();
+    const corrupted = Buffer.from(bytes);
+    corrupted[41] ^= 1;
+    for (const bad of [
+      corrupted,
+      bytes.subarray(0, -1),
+      Buffer.concat([bytes, bytes]),
+      Buffer.concat([bytes.subarray(0, 33), chunk('IEND')]),
+      png(0),
+      png(1, 0),
+    ])
+      reject(report([chart(bad)]), 'invalid-image');
+    expect(renderReportHtml(report([chart(png(4096))]))).toContain('<img');
+    for (const oversized of [
+      png(4097),
+      png(1, 4097),
+      png(1, 1, 512 * 1024 + 1),
+    ])
+      reject(report([chart(oversized)]), 'capacity-exceeded');
+  });
+
+  it('decodes a 512 KiB chart once and never charges base64 as prose', () => {
+    const decode = vi.spyOn(globalThis, 'atob');
+    try {
+      expect(
+        renderReportHtml(report([chart(png(1, 1, 512 * 1024))])),
+      ).toContain('<img');
+      expect(decode).toHaveBeenCalledTimes(1);
+    } finally {
+      decode.mockRestore();
+    }
+  });
+});
+
+function grid(height = 100, width = 20): ReportTableBlock {
+  return {
+    ...table,
+    columns: Array.from({ length: width }, (_, i) => ({
+      key: String(i),
+      label: 'Value',
+    })),
+    rows: Array.from({ length: height }, () => Array<string>(width).fill('')),
+    scope: {
+      ...table.scope,
+      actualRows: height,
+      actualColumns: width,
+      availableRows: null,
+    },
+  };
+}
+
+describe('report budgets', () => {
+  it('accepts 100 × 20 and refuses either excess without clipping', () => {
+    expect(renderReportHtml(report([grid()])).match(/<td>/g)).toHaveLength(
+      2000,
+    );
+    reject(report([grid(101)]), 'capacity-exceeded');
+    reject(report([grid(100, 21)]), 'capacity-exceeded');
+  });
+
+  it.each(['draft', 'HTML'])(
+    'checks the exact UTF-8 %s limit including encoding overhead',
+    (kind) => {
+      const draft = kind === 'draft';
+      const doc = report([grid()]);
+      const measure = (value: ReportDocumentV1) =>
+        Buffer.byteLength(
+          draft ? JSON.stringify(value) : renderReportHtml(value),
+        );
+      const max = (draft ? 5 : 8) * 1024 * 1024;
+      let remaining = max - measure(doc);
+      const unit = draft ? '界' : '&';
+      const cost = draft ? 3 : 5;
+      const rows = grid().rows.map((row) =>
+        row.map(() => {
+          const n = Math.min(3996, Math.floor(remaining / cost));
+          remaining -= n * cost;
+          const extra = remaining < cost ? remaining : 0;
+          remaining -= extra;
+          return unit.repeat(n) + 'x'.repeat(extra);
+        }),
+      );
+      const value = report([{ ...grid(), rows }]);
+      expect(measure(value)).toBe(max);
+      expect(assertReportDocument(value)).toBe(value);
+      rows[99][19] += 'x';
+      if (!draft) expect(assertReportDocument(value)).toBe(value);
+      reject(value, 'capacity-exceeded');
+    },
+  );
+});
