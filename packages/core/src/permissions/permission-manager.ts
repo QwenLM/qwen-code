@@ -29,6 +29,7 @@ import { isUnpromptedShellRead } from './shell-read-scope.js';
 import {
   classifyShellCommandSafetyInDirectory,
   getShellReadContextChange,
+  shellOutputPartsAfterDirectoryChanges,
 } from '../utils/shellAstParser.js';
 import {
   getShellConfiguration,
@@ -803,8 +804,17 @@ export class PermissionManager {
         ? ctx.command
         : undefined);
     let fullCommandDefaultDecision: 'allow' | 'ask' | undefined;
+    const independentOutputs =
+      wholeReadCommand !== undefined &&
+      ctx.shellReadCommand === undefined &&
+      getShellConfiguration().shell === 'bash'
+        ? await shellOutputPartsAfterDirectoryChanges(
+            wholeReadCommand,
+            subCommands,
+          )
+        : undefined;
 
-    for (const subCmd of subCommands) {
+    for (const [index, subCmd] of subCommands.entries()) {
       const subCtx: PermissionCheckContext = {
         ...ctx,
         command: subCmd,
@@ -820,7 +830,10 @@ export class PermissionManager {
       if (rawDecision === 'default') {
         if (mostRestrictive === 'ask') {
           decision = 'ask';
-        } else if (wholeReadCommand !== undefined) {
+        } else if (
+          wholeReadCommand !== undefined &&
+          !independentOutputs?.has(index)
+        ) {
           fullCommandDefaultDecision ??= await this.resolveDefaultPermission(
             wholeReadCommand,
             ctx.cwd ?? this.config.getCwd?.(),

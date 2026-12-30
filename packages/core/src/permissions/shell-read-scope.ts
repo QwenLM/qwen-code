@@ -13,6 +13,7 @@ import { getShellConfiguration, isWindows } from '../utils/shell-utils.js';
 import { matchesCommandPattern } from './rule-parser.js';
 import {
   collectDescendants,
+  COMMANDS_THAT_OPEN_NO_FILES,
   extractCommandRules,
   getArgumentNodes,
   getCommandName,
@@ -280,10 +281,6 @@ const COMMANDS_WITHOUT_TABLE: ReadonlyMap<string, RegExp | null> = new Map([
   // On Windows, `where /R` lists a directory.
   ['where', null],
 ]);
-
-const COMMANDS_THAT_OPEN_NO_FILES = new Set(
-  'basename dirname echo printf ps pwd which whoami'.split(' '),
-);
 
 /** Their first operand is a pattern or program, unless an option gives it. */
 const COMMANDS_WITH_PATTERN = new Set([

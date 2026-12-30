@@ -400,18 +400,25 @@ describe('checkCommandPermissions', () => {
         ['cd example', 'pwd'],
         ['command cd example', 'pwd'],
         ['command cd example', 'echo "build ready"'],
+        ['command cd example', 'echo "build status: $?"'],
+        ['command cd example', "printf '%s %02d\\n' ready 1"],
         ['command cd -- example', 'pwd'],
         ['command cd -P example/..', 'echo ready'],
         ['command cd . < /dev/null', 'pwd'],
       ]) {
+        const command = `${changeDirectory} && npm test && ${output}`;
         expect(
-          await checkCommandPermissions(
-            `${changeDirectory} && npm test && ${output}`,
-            config,
-            new Set(),
-          ),
+          await checkCommandPermissions(command, config, new Set()),
         ).toMatchObject({ allAllowed: true });
       }
+      const variableCd = 'command cd "$BUILD_DIR"';
+      expect(
+        await checkCommandPermissions(
+          `${variableCd} && echo ready`,
+          config,
+          new Set([variableCd]),
+        ),
+      ).toMatchObject({ allAllowed: true });
       for (const read of [
         'cat "sample  report.txt"',
         'echo ready < "sample  report.txt"',

@@ -13,8 +13,8 @@ import { isTool } from './is-tool.js';
 import { isShellCommandReadOnly } from './shellReadOnlyChecker.js';
 import {
   getShellReadContextChange,
-  isLiteralShellDirectoryContext,
-  isLiteralShellOutput,
+  isShellDirectoryContext,
+  isShellOutputWithoutPaths,
 } from './shellAstParser.js';
 import {
   execFile,
@@ -2939,13 +2939,13 @@ export async function checkCommandPermissions(
       // Carry the shell state without reclassifying independent steps.
       let readCommand = originalPart;
       if (usesPreviousContext) {
-        // Literal output opens no paths. A prior directory change that
+        // This output opens no paths. A prior directory change that
         // already passed permission checks does not need to be checked again.
         const outputAfterApprovedCd =
           useBashReadContext &&
           disallowedCommands.length === 0 &&
-          (await isLiteralShellOutput(originalPart)) &&
-          (await isLiteralShellDirectoryContext(readContext.join('\n')));
+          (await isShellOutputWithoutPaths(originalPart)) &&
+          (await isShellDirectoryContext(readContext.join('\n')));
         if (!outputAfterApprovedCd) {
           // Keep the existing pwd check for directory commands with
           // additional shell syntax, such as an input redirection.

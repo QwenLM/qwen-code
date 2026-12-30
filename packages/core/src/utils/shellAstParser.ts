@@ -673,6 +673,9 @@ type SyntaxNode = Parser.SyntaxNode;
 export const SHELL_EXPANSION_TYPES = new Set(
   'simple_expansion expansion arithmetic_expansion'.split(' '),
 );
+export const COMMANDS_THAT_OPEN_NO_FILES: ReadonlySet<string> = new Set(
+  'basename dirname echo printf ps pwd which whoami'.split(' '),
+);
 const CHILD_STATEMENT =
   /^(?:pipeline|list|subshell|compound_statement|negated_command)$/;
 const HOLDS_LINE_FEEDS =
@@ -788,6 +791,28 @@ function readContextCommandWord(node: SyntaxNode): SyntaxNode | null {
   return word;
 }
 
+function shellReadContextChange(
+  root: SyntaxNode,
+): 'directory' | 'shell' | undefined {
+  let affectsShell = false;
+  for (const node of collectDescendants(root, READ_CONTEXT_NODES)) {
+    if (node.type !== 'command') {
+      affectsShell ||=
+        node.type !== 'variable_assignment' || node.parent?.type !== 'command';
+      continue;
+    }
+    const word = readContextCommandWord(node);
+    if (!word) continue;
+    const name = getWordValue(word).toLowerCase();
+    if (DIRECTORY_COMMANDS.has(name)) return 'directory';
+    affectsShell ||=
+      READ_CONTEXT_COMMANDS.has(name) ||
+      (name === 'printf' && !isShellOutput(node)) ||
+      collectDescendants(word, SHELL_EXPANSION_TYPES).length > 0;
+  }
+  return affectsShell ? 'shell' : undefined;
+}
+
 /** Identify statements to keep when checking a read after a directory change. */
 export async function getShellReadContextChange(
   command: string,
@@ -795,26 +820,7 @@ export async function getShellReadContextChange(
   try {
     const tree = await parseShellCommand(command);
     try {
-      let affectsShell = false;
-      for (const node of collectDescendants(
-        tree.rootNode,
-        READ_CONTEXT_NODES,
-      )) {
-        if (node.type !== 'command') {
-          affectsShell ||=
-            node.type !== 'variable_assignment' ||
-            node.parent?.type !== 'command';
-          continue;
-        }
-        const word = readContextCommandWord(node);
-        if (!word) continue;
-        const name = getWordValue(word).toLowerCase();
-        if (DIRECTORY_COMMANDS.has(name)) return 'directory';
-        affectsShell ||=
-          READ_CONTEXT_COMMANDS.has(name) ||
-          collectDescendants(word, SHELL_EXPANSION_TYPES).length > 0;
-      }
-      return affectsShell ? 'shell' : undefined;
+      return shellReadContextChange(tree.rootNode);
     } finally {
       tree.delete();
     }
@@ -917,7 +923,83 @@ export function hasShellExpansion(node: SyntaxNode): boolean {
   );
 }
 
-async function hasOnlyLiteralShellCommands(
+const SHELL_ARGUMENT_EXPANSIONS = new Set([
+  ...SHELL_EXPANSION_TYPES,
+  'command_substitution',
+  'process_substitution',
+]);
+const PRINTF_OUTPUT_FORMAT =
+  /^(?:[^%\\]|%%|%[-+ #0']*(?:[1-9]\d*|\*)?(?:\.(?:\d*|\*))?[bcdiouxXfFeEgGaAqQs]|\\[\\abefnrtv])*$/u;
+
+function hasOnlyAllowedArgumentExpansions(
+  arg: SyntaxNode,
+  allow: (expansion: SyntaxNode) => boolean,
+): boolean {
+  const expansions = collectDescendants(arg, SHELL_ARGUMENT_EXPANSIONS, true);
+  if (!expansions.every(allow)) return false;
+  if (arg.type !== 'word' && arg.type !== 'concatenation') return true;
+
+  // Check for wildcards and brace lists outside the permitted expansions.
+  let text = arg.text;
+  for (const expansion of expansions.reverse()) {
+    const start = expansion.startIndex - arg.startIndex;
+    const end = start + expansion.text.length;
+    if (text.slice(start, end) !== expansion.text) return false;
+    text = text.slice(0, start) + 'x' + text.slice(end);
+  }
+  return !hasShellPatternExpansion(text);
+}
+
+function isSimpleShellCommand(node: SyntaxNode, args: SyntaxNode[]): boolean {
+  return (
+    node.type === 'command' &&
+    node.namedChildCount === args.length + 1 &&
+    !hasUnreadQuoting(node, args)
+  );
+}
+
+function isShellOutput(node: SyntaxNode): boolean {
+  const name = node.childForFieldName('name')?.text;
+  if (!name || !COMMANDS_THAT_OPEN_NO_FILES.has(name)) return false;
+  const args = getArgumentNodes(node);
+  if (!isSimpleShellCommand(node, args)) return false;
+  if (name === 'printf') {
+    const hasTerminator = args[0] && getWordValue(args[0]) === '--';
+    const format = args[hasTerminator ? 1 : 0];
+    if (!format) return false;
+    const value = getWordValue(format);
+    // The -v option and %n conversion can assign to shell variables.
+    if (
+      (!hasTerminator && value.startsWith('-')) ||
+      !PRINTF_OUTPUT_FORMAT.test(value)
+    ) {
+      return false;
+    }
+  }
+  return args.every((arg) =>
+    hasOnlyAllowedArgumentExpansions(
+      arg,
+      (expansion) => name === 'echo' && expansion.text === '$?',
+    ),
+  );
+}
+
+function isShellDirectoryChange(node: SyntaxNode): boolean {
+  const args = getArgumentNodes(node);
+  if (!isSimpleShellCommand(node, args)) return false;
+  const word = readContextCommandWord(node);
+  return (
+    word !== null &&
+    getWordValue(word) === 'cd' &&
+    args.every((arg) =>
+      hasOnlyAllowedArgumentExpansions(arg, (expansion) =>
+        /^\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})$/.test(expansion.text),
+      ),
+    )
+  );
+}
+
+async function hasOnlySimpleShellCommands(
   command: string,
   matches: (node: SyntaxNode) => boolean,
 ): Promise<boolean> {
@@ -932,15 +1014,7 @@ async function hasOnlyLiteralShellCommands(
         !rootNode.hasError &&
         getShellTreeMismatch(rootNode, command) === undefined &&
         commands.length > 0 &&
-        commands.every((node) => {
-          if (node.type !== 'command' || !matches(node)) return false;
-          const args = getArgumentNodes(node);
-          return (
-            node.namedChildCount === args.length + 1 &&
-            !hasUnreadQuoting(node, args) &&
-            !args.some(hasShellExpansion)
-          );
-        })
+        commands.every((node) => node.type === 'command' && matches(node))
       );
     } finally {
       tree.delete();
@@ -950,21 +1024,62 @@ async function hasOnlyLiteralShellCommands(
   }
 }
 
-export async function isLiteralShellOutput(command: string): Promise<boolean> {
-  if (!/^(?:echo|pwd)(?:[ \t]|$)/.test(command)) return false;
-  return hasOnlyLiteralShellCommands(command, (node) => {
-    const name = node.childForFieldName('name')?.text;
-    return name === 'echo' || name === 'pwd';
-  });
-}
-
-export function isLiteralShellDirectoryContext(
+export async function isShellOutputWithoutPaths(
   command: string,
 ): Promise<boolean> {
-  return hasOnlyLiteralShellCommands(command, (node) => {
-    const word = readContextCommandWord(node);
-    return word !== null && getWordValue(word) === 'cd';
-  });
+  const name = /^[a-z]+(?=[ \t]|$)/.exec(command)?.[0];
+  if (!name || !COMMANDS_THAT_OPEN_NO_FILES.has(name)) return false;
+  return hasOnlySimpleShellCommands(command, isShellOutput);
+}
+
+export function isShellDirectoryContext(command: string): Promise<boolean> {
+  return hasOnlySimpleShellCommands(command, isShellDirectoryChange);
+}
+
+/** Find independent outputs after a prefixed cd in a simple Bash list. */
+export async function shellOutputPartsAfterDirectoryChanges(
+  command: string,
+  parts: readonly string[],
+): Promise<ReadonlySet<number>> {
+  const outputs = new Set<number>();
+  try {
+    const tree = await parseShellCommand(command);
+    try {
+      const { rootNode } = tree;
+      if (rootNode.hasError || getShellTreeMismatch(rootNode, command)) {
+        return outputs;
+      }
+      const commands = collectDescendants(rootNode, new Set(['command']), true);
+      // The rule splitter is conservative. Use individual parts only when
+      // they match the actual Bash statements, outside pipelines or groups.
+      if (
+        commands.length !== parts.length ||
+        commands.some((node, index) => {
+          let parent = node.parent;
+          while (parent?.type === 'list') parent = parent.parent;
+          return parent?.type !== 'program' || node.text !== parts[index];
+        })
+      ) {
+        return outputs;
+      }
+      let sawPrefixedCd = false;
+      for (const [index, node] of commands.entries()) {
+        const change = shellReadContextChange(node);
+        if (change) {
+          if (change !== 'directory' || !isShellDirectoryChange(node)) break;
+          const name = getCommandName(node);
+          sawPrefixedCd ||= name === 'command' || name === 'builtin';
+        } else if (sawPrefixedCd && isShellOutput(node)) {
+          outputs.add(index);
+        }
+      }
+      return outputs;
+    } finally {
+      tree.delete();
+    }
+  } catch {
+    return new Set();
+  }
 }
 
 function mergeSafety(...results: ShellCommandSafety[]): ShellCommandSafety {

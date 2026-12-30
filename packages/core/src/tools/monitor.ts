@@ -57,7 +57,11 @@ import {
   type MonitorTaskRegistration,
 } from '../services/monitorRegistry.js';
 import { MAX_CONCURRENT_MONITORS } from '../services/monitorRegistry.js';
-import { isShellCommandReadOnlyASTInDirectory } from '../utils/shellAstParser.js';
+import {
+  getShellReadContextChange,
+  isShellCommandReadOnlyASTInDirectory,
+  shellOutputPartsAfterDirectoryChanges,
+} from '../utils/shellAstParser.js';
 import {
   extractShellRules,
   hasReadOnlyShellPart,
@@ -192,14 +196,35 @@ class MonitorToolInvocation extends BaseToolInvocation<
     const nonPlainWrapper = hasNonPlainMonitorWrapper(normalized);
     const listsEveryPart =
       nonPlainWrapper ||
-      (await needsRuleForEveryPart(normalized.safetyCommand, cwd, canRead));
+      (shellSandbox
+        ? await needsRuleForEveryPart(normalized.safetyCommand, cwd, canRead)
+        : (await getShellReadContextChange(normalized.safetyCommand)) ===
+          'directory');
+    const independentOutputs =
+      listsEveryPart &&
+      !nonPlainWrapper &&
+      !shellSandbox &&
+      getShellConfiguration().shell === 'bash'
+        ? await shellOutputPartsAfterDirectoryChanges(
+            normalized.safetyCommand,
+            subCommands,
+          )
+        : undefined;
     const confirmableSubCommands: string[] = [];
 
-    for (const sub of subCommands) {
+    for (const [index, sub] of subCommands.entries()) {
       // Check existing read approvals in Monitor's permission context.
+      const context = { toolName: ToolNames.MONITOR, command: sub, cwd };
       let isAllowed = false;
       try {
-        if (!listsEveryPart && !shellSandbox) {
+        if (listsEveryPart && !shellSandbox) {
+          // A relative read after cd or a read in a non-plain wrapper still
+          // needs a matching rule. Independent output uses its normal check.
+          isAllowed =
+            pm && independentOutputs?.has(index)
+              ? (await pm.evaluate(context)) === 'allow'
+              : (await pm?.hasMatchingAllowRule(context)) === true;
+        } else if (!listsEveryPart && !shellSandbox) {
           isAllowed = await isUnpromptedShellRead(sub, cwd, canRead);
           if (
             !isAllowed &&
@@ -207,12 +232,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
             pm &&
             (await isShellCommandReadOnlyASTInDirectory(sub, cwd))
           ) {
-            isAllowed =
-              (await pm.evaluate({
-                toolName: ToolNames.MONITOR,
-                command: sub,
-                cwd,
-              })) === 'allow';
+            isAllowed = (await pm.evaluate(context)) === 'allow';
           }
         }
       } catch (e) {
@@ -242,7 +262,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
     ];
 
     const isReadOnlyCommand =
-      (listsEveryPart && !nonPlainWrapper) ||
+      (!!shellSandbox && listsEveryPart && !nonPlainWrapper) ||
       (!shellSandbox &&
         (await isShellCommandReadOnlyASTInDirectory(
           normalized.safetyCommand,
@@ -261,7 +281,6 @@ class MonitorToolInvocation extends BaseToolInvocation<
       unmatched.length > 0 &&
       (isReadOnlyCommand ||
         (!shellSandbox &&
-          !nonPlainWrapper &&
           confirmableSubCommands.length > 0 &&
           (await hasReadOnlyShellPart(unmatched, cwd))));
     const permissionRules = hideAlwaysAllow

@@ -921,7 +921,7 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
           new AbortController().signal,
         );
         const { permissionRules } = details as { permissionRules: string[] };
-        expect(permissionRules).toEqual([rule('echo *'), rule('cat *')]);
+        expect(permissionRules).toEqual([rule('cat *')]);
         expect(await decide(command, [...allow, ...permissionRules])).toBe(
           'allow',
         );
@@ -935,6 +935,65 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(await decide('cat a.txt && head ../b.txt', allow)).toBe('ask');
       expect(await decide('cd .. && cat secret.txt', allow)).toBe('ask');
     });
+
+    it.each(['command cd src && npm test', 'cd . && command cd src'])(
+      'allows status output after the approved commands %s',
+      async (prefix) => {
+        const allow = [rule('command cd src'), rule('cd .'), rule('npm test')];
+        expect(await decide(`${prefix} && echo ready`, allow)).toBe('allow');
+      },
+    );
+
+    it('keeps shell state changes in the check for later output', async () => {
+      const prefix = "command cd src && printf -v label '%s' ready";
+      const allow = [rule('command cd src'), rule('printf -v label')];
+      expect(await decide(`${prefix} && echo ready`, allow)).toBe('ask');
+    });
+
+    it.runIf(toolName === ToolNames.MONITOR)(
+      'only offers permanent rules for the pending parts of a non-plain wrapper',
+      async () => {
+        const read = '! grep -q ready notes.txt';
+        const command = `bash -e -c 'npm test && ${read}'`;
+        const allow = [rule('npm test')];
+        expect(await decide(command, allow)).toBe('ask');
+        const { invocation } = build(command, allow);
+        expect(
+          await invocation.getConfirmationDetails(new AbortController().signal),
+        ).toMatchObject({ hideAlwaysAllow: true, permissionRules: [] });
+
+        const allowRead = [rule(read)];
+        const { invocation: pendingBuild } = build(command, allowRead);
+        expect(await decide(command, allowRead)).toBe('ask');
+        const details = await pendingBuild.getConfirmationDetails(
+          new AbortController().signal,
+        );
+        expect(details).not.toHaveProperty('hideAlwaysAllow', true);
+        const { permissionRules } = details as { permissionRules: string[] };
+        expect(permissionRules).toEqual(allow);
+        expect(await decide(command, [...allowRead, ...permissionRules])).toBe(
+          'allow',
+        );
+      },
+    );
+
+    it.runIf(toolName === ToolNames.MONITOR)(
+      'offers rules for a read after an approved directory change',
+      async () => {
+        const command = 'command cd /other && echo ready && tail -f notes.txt';
+        const allow = [rule('command cd /other')];
+        expect(await decide(command, allow)).toBe('ask');
+        const { invocation } = build(command, allow);
+        const details = await invocation.getConfirmationDetails(
+          new AbortController().signal,
+        );
+        const { permissionRules } = details as { permissionRules: string[] };
+        expect(permissionRules).toEqual([rule('tail *')]);
+        expect(await decide(command, [...allow, ...permissionRules])).toBe(
+          'allow',
+        );
+      },
+    );
 
     it.each([{ allowOnly: [] }, { allowOnly: [ToolNames.EDIT] }])(
       'checks the parts next to an allowed command (%#)',
