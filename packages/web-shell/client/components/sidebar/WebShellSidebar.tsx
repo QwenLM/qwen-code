@@ -2868,17 +2868,26 @@ export function WebShellSidebar({
   // Only the rendered list is reordered: the derived cwd lists above feed
   // order-sensitive catalog query keys, so reordering them would re-subscribe
   // every secondary workspace's session catalog.
-  const managedRows =
-    managedWorkspaces &&
-    onManagedHostFiltersChange &&
-    !channelView &&
-    !liveView &&
-    workspaceFilter === 'all'
-      ? managedSidebarSnapshot?.workspaces
-      : undefined;
+  const showManagedHost = Boolean(
+    managedWorkspaces && !channelView && !liveView,
+  );
+  const dualSource = showManagedHost && Boolean(onManagedHostFiltersChange);
+  // Hand an empty managed list to the merger whenever a managed source exists,
+  // so loading that source cannot flip the local order between daemon order and
+  // label order. Slots are gated separately by the filter.
   const { ordered: orderedProjectWorkspaces, rows: workspaceRows } = useMemo(
-    () => mixedWorkspaceRows(projectWorkspaces, managedRows, workspaceOrder),
-    [projectWorkspaces, managedRows, workspaceOrder],
+    () =>
+      mixedWorkspaceRows(
+        projectWorkspaces,
+        dualSource ? (managedSidebarSnapshot?.workspaces ?? []) : undefined,
+        workspaceOrder,
+      ),
+    [
+      projectWorkspaces,
+      dualSource,
+      managedSidebarSnapshot?.workspaces,
+      workspaceOrder,
+    ],
   );
   const renderWorkspaceRows = (
     renderLocal: (ws: (typeof projectWorkspaces)[number]) => ReactNode,
@@ -8850,7 +8859,9 @@ export function WebShellSidebar({
       // The managed page labels its groups from this, so both sources have to
       // agree on what "mixed" means even while a filter hides one of them.
       mixed:
-        sidebarWorkspaces.length > 0 &&
+        // Live conversations are listed on their own, so they cannot be the
+        // local side of a mixed list.
+        sidebarWorkspaces.some((workspace) => workspace.kind !== 'live') &&
         Boolean(managedSidebarSnapshot?.workspaces.length),
       workspaceFilter,
       archivedSearchQuery,
@@ -8859,6 +8870,14 @@ export function WebShellSidebar({
     },
     onManagedHostFiltersChange,
   });
+  const managedHostBlock = showManagedHost && (
+    <div
+      ref={setManagedHomeNode}
+      hidden={shouldHideManagedWorkspaces(workspaceFilter)}
+    >
+      <div ref={setManagedHostNode}>{managedWorkspaces}</div>
+    </div>
+  );
   // The activity panel replaces the session list, so a query typed there
   // filters rows the panel never shows.
   const topRowSearchVisible =
@@ -11270,7 +11289,14 @@ export function WebShellSidebar({
                                       orderedProjectWorkspaces.findIndex(
                                         (entry) => entry.cwd === ws.cwd,
                                       );
+                                    // "Move down one" means one visible row. A
+                                    // mixed list separates local rows with
+                                    // managed ones, so the step a saved order
+                                    // can express is not the step the menu
+                                    // offers; drag and drop carries the intent
+                                    // there instead.
                                     const canMoveWorkspace =
+                                      !dualSource &&
                                       !lockedWorkspaceCwd &&
                                       canReorderWorkspaces &&
                                       ws.trusted &&
@@ -11593,26 +11619,7 @@ export function WebShellSidebar({
                           ) : null}
                         </div>
                       ))}
-                      {!channelView && !liveView && managedWorkspaces && (
-                        <div
-                          ref={setManagedHomeNode}
-                          hidden={shouldHideManagedWorkspaces(workspaceFilter)}
-                        >
-                          <div ref={setManagedHostNode}>
-                            {managedWorkspaces}
-                          </div>
-                          {managedWorkspaceImport && (
-                            <button
-                              type="button"
-                              className="mx-2 mb-1.5 flex w-[calc(100%-1rem)] items-center justify-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-                              data-testid="sidebar-managed-local-import-trigger"
-                              onClick={managedWorkspaceImport.onOpenDialog}
-                            >
-                              {t('managedImport.sidebar.openDialog')}
-                            </button>
-                          )}
-                        </div>
-                      )}
+                      {managedHostBlock}
                     </div>
                   </div>
                 </div>
@@ -11624,6 +11631,16 @@ export function WebShellSidebar({
                   />
                 )}
               </div>
+              {showManagedHost && managedWorkspaceImport && (
+                <button
+                  type="button"
+                  className="mx-2 mb-1.5 flex w-[calc(100%-1rem)] items-center justify-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                  data-testid="sidebar-managed-local-import-trigger"
+                  onClick={managedWorkspaceImport.onOpenDialog}
+                >
+                  {t('managedImport.sidebar.openDialog')}
+                </button>
+              )}
               {!liveView &&
               standaloneSessionsVisible &&
               handleLoadStandaloneSession &&

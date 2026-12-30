@@ -34,6 +34,13 @@ describe('mixedWorkspaceRows', () => {
     expect(ordered).toEqual([middle, zulu]);
   });
 
+  it('labels-sorts an empty managed source so loading cannot reorder rows', () => {
+    // The caller passes [] while the managed catalog loads; the order must not
+    // flip when the first managed workspace arrives.
+    const { rows } = mixedWorkspaceRows([zulu, middle], [], []);
+    expect(names(rows)).toEqual([middle.cwd, zulu.cwd]);
+  });
+
   it('orders both sources by label when nothing was saved', () => {
     const { rows } = mixedWorkspaceRows([zulu, middle], [alpha], []);
     expect(names(rows)).toEqual([

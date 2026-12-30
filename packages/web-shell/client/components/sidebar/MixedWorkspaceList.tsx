@@ -15,7 +15,7 @@ export function mixedWorkspaceRows<T extends DaemonWorkspaceCapability>(
   managed: readonly ManagedSidebarWorkspaceOption[] | undefined,
   order: readonly string[],
 ) {
-  if (!managed?.length) {
+  if (managed === undefined) {
     const ordered = orderWorkspaces(local, order);
     return { ordered, rows: ordered };
   }

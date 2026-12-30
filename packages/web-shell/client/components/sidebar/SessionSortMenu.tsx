@@ -220,10 +220,24 @@ export function SessionSortMenu({
       ? 'sidebar.groupActivityDate'
       : 'sidebar.groupWorkspace',
   );
-  const mixed = managedWorkspaces.length > 0 && workspaces.length > 0;
-  const rows = mixed
-    ? mixedWorkspaceRows(workspaces, managedWorkspaces, workspaceOrder).rows
-    : [...orderWorkspaces(workspaces, workspaceOrder), ...managedWorkspaces];
+  // Live conversations are listed on their own, so they cannot be the local
+  // side of a mixed list.
+  const liveRows = workspaces.filter((workspace) => workspace.kind === 'live');
+  const projectRows = workspaces.filter(
+    (workspace) => workspace.kind !== 'live',
+  );
+  const mixed = managedWorkspaces.length > 0 && projectRows.length > 0;
+  const rows = [
+    ...(mixed
+      ? mixedWorkspaceRows(projectRows, managedWorkspaces, workspaceOrder).rows
+      : [
+          ...orderWorkspaces(projectRows, workspaceOrder),
+          ...managedWorkspaces,
+        ]),
+    // The live entry sorts by its daemon name, so pin it to the end where the
+    // displayed "Live sessions" label always was.
+    ...liveRows,
+  ];
   const workspaceOptions = rows.map<WorkspaceFilterOption>((row) => {
     const local = 'cwd' in row;
     const live = local && row.kind === 'live';

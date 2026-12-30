@@ -229,6 +229,54 @@ describe('WebShellSidebar managed workspace import wiring', () => {
     }
   });
 
+  it('keeps the import trigger outside the collapsed workspace list', async () => {
+    const onOpenDialog = vi.fn();
+    renderSidebar({
+      managedWorkspaces: <nav />,
+      managedWorkspaceImport: {
+        onOpenDialog,
+        getMenuAction: () => undefined,
+      },
+    });
+    const trigger = () =>
+      container.querySelector<HTMLElement>(
+        '[data-testid="sidebar-managed-local-import-trigger"]',
+      );
+    expect(trigger()?.closest('[hidden]')).toBeNull();
+    const toggle = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+    ).find((button) => button.textContent === 'Workspaces')!;
+    await act(async () => click(toggle));
+    expect(trigger()).not.toBeNull();
+    expect(trigger()?.closest('[hidden]')).toBeNull();
+  });
+
+  it('hides the relative move actions while a managed source is mixed in', async () => {
+    connection.capabilities = {
+      ...capabilities,
+      workspaces: [
+        ...capabilities.workspaces,
+        { id: 'second', cwd: '/tmp/second', primary: false, trusted: true },
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    renderSidebar({
+      managedWorkspaces: <nav />,
+      managedSidebarSnapshot: {
+        workspaces: [{ workspaceId: 'ws-a', label: 'alpha' }],
+        searchCandidates: [],
+      },
+      onManagedHostFiltersChange: vi.fn(),
+    });
+    await act(async () => {});
+    await act(async () => click(workspaceAction('/tmp/project')!));
+    const labels = Array.from(
+      document.querySelectorAll('[role="menuitem"]'),
+    ).map((item) => item.textContent);
+    expect(labels).not.toContain('Move down');
+    expect(labels).not.toContain('Move up');
+  });
+
   it('renders the managed import trigger and workspace menu action', async () => {
     const onOpenDialog = vi.fn();
     const openInManaged = vi.fn();
