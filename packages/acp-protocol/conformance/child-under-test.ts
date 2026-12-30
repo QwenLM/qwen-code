@@ -61,6 +61,10 @@ export interface Actions {
   endWatch: { pr: number };
   /** Adds the link to the references of the session. */
   addSource: { title: string; url: string };
+  /** The other three are for a session that the user talks to. */
+  captureScreen: Record<string, never>;
+  listThreads: { limit: number };
+  speak: { message: string };
 }
 
 export interface ToolCall {
