@@ -38,6 +38,7 @@ import {
   HookCircuitBreaker,
 } from './hook-circuit-breaker.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
+import { wrapCommandWithExecutionPolicy } from '../services/shell-execution-policy.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
 import {
   canonicalizeLazyWorktreePath,
@@ -1684,16 +1685,22 @@ export class HookRunner {
       };
       let child: ChildProcess;
       if (survivesParentExit) {
-        const supervisorEnv = { ...env };
+        const wrappedSurviving = wrapCommandWithExecutionPolicy({
+          executable,
+          args,
+          cwd: input.cwd,
+          env,
+        });
+        const supervisorEnv = { ...wrappedSurviving.env };
         delete supervisorEnv['NODE_OPTIONS'];
         try {
           parentIndependentInputPath = createSurvivingHookFile('input', input);
           parentIndependentInvocationPath = createSurvivingHookFile(
             'invocation',
             {
-              executable,
-              args,
-              originalNodeOptions: env['NODE_OPTIONS'] ?? null,
+              executable: wrappedSurviving.executable,
+              args: wrappedSurviving.args,
+              originalNodeOptions: wrappedSurviving.env['NODE_OPTIONS'] ?? null,
             },
           );
           child = spawn(
@@ -1733,22 +1740,37 @@ export class HookRunner {
         }
       } else {
         resolveSupervisorStarted();
-        const launch = processUnit?.launch(executable, args, env, {
-          reapOnParentExit: true,
-        });
-        child = spawn(launch?.executable ?? executable, launch?.args ?? args, {
-          env: launch?.env ?? env,
+        const wrappedHook = wrapCommandWithExecutionPolicy({
+          executable,
+          args,
           cwd,
-          stdio: processUnit
-            ? ['pipe', 'pipe', 'pipe', 'pipe']
-            : ['pipe', 'pipe', 'pipe'],
-          shell: false,
-          // Own a process group for legacy cancellation.
-          detached: process.platform !== 'win32',
-          // Give the child a windowless console, so a hook command that hides
-          // its own window cannot minimize the terminal hosting the session.
-          windowsHide: process.platform === 'win32',
+          env,
         });
+        const launch = processUnit?.launch(
+          wrappedHook.executable,
+          wrappedHook.args,
+          wrappedHook.env,
+          {
+            reapOnParentExit: true,
+          },
+        );
+        child = spawn(
+          launch?.executable ?? wrappedHook.executable,
+          launch?.args ?? wrappedHook.args,
+          {
+            env: launch?.env ?? wrappedHook.env,
+            cwd,
+            stdio: processUnit
+              ? ['pipe', 'pipe', 'pipe', 'pipe']
+              : ['pipe', 'pipe', 'pipe'],
+            shell: false,
+            // Own a process group for legacy cancellation.
+            detached: process.platform !== 'win32',
+            // Give the child a windowless console, so a hook command that hides
+            // its own window cannot minimize the terminal hosting the session.
+            windowsHide: process.platform === 'win32',
+          },
+        );
         if (processUnit) {
           let status = '';
           child.stdio[3]?.on('data', (data: Buffer) => {

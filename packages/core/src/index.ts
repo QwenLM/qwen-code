@@ -1042,6 +1042,22 @@ export {
 // ============================================================================
 
 export {
+  EXECUTION_POLICY_ENABLED_ENV,
+  EXECUTION_POLICY_FILESYSTEM_ENV,
+  EXECUTION_POLICY_WRITABLE_PATHS_ENV,
+  EXECUTION_POLICY_TEMP_DIR_ENV,
+  EXECUTION_POLICY_BWRAP_PATH_ENV,
+  EXECUTION_POLICY_OPERATOR_ENV_KEYS,
+  resolveCommandExecutionPolicyFromEnv,
+  wrapCommandWithExecutionPolicy,
+  type CommandExecutionPolicy,
+  type CommandLaunchSpec,
+  type ExecutionPolicyFilesystem,
+  type ExecutionPolicyRuntimeDeps,
+  type WrappedCommandLaunch,
+} from './services/shell-execution-policy.js';
+
+export {
   setStartupEventSink,
   recordStartupEvent,
   type StartupEventSink,

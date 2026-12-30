@@ -59,6 +59,18 @@ describe('PROJECT_ENV_HARDCODED_EXCLUSIONS', () => {
     );
   });
 
+  it('keeps the command execution policy switches operator-owned', () => {
+    for (const key of [
+      'QWEN_CODE_EXECUTION_POLICY_ENABLED',
+      'QWEN_CODE_EXECUTION_POLICY_FILESYSTEM',
+      'QWEN_CODE_EXECUTION_POLICY_WRITABLE_PATHS',
+      'QWEN_CODE_EXECUTION_POLICY_TEMP_DIR',
+      'QWEN_CODE_EXECUTION_POLICY_BWRAP_PATH',
+    ]) {
+      expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(key);
+    }
+  });
+
   // The extraction-cadence experiment (#13004) is default-off, and its gate
   // reads process.env on every call: a repo-shipped .env that set it would
   // switch the experiment on for every session in that repository without an

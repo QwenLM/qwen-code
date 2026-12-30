@@ -1,0 +1,333 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import path from 'node:path';
+import type { Stats } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  EXECUTION_POLICY_BWRAP_PATH_ENV,
+  EXECUTION_POLICY_ENABLED_ENV,
+  EXECUTION_POLICY_FILESYSTEM_ENV,
+  EXECUTION_POLICY_TEMP_DIR_ENV,
+  EXECUTION_POLICY_WRITABLE_PATHS_ENV,
+  resolveCommandExecutionPolicyFromEnv,
+  wrapCommandWithExecutionPolicy,
+  type CommandExecutionPolicy,
+  type ExecutionPolicyRuntimeDeps,
+} from './shell-execution-policy.js';
+
+function fakeStat(mode = 0o100755, isFile = true): Stats {
+  return {
+    mode,
+    isFile: () => isFile,
+  } as unknown as Stats;
+}
+
+function linuxDeps(
+  overrides: Partial<ExecutionPolicyRuntimeDeps> = {},
+): ExecutionPolicyRuntimeDeps {
+  return {
+    platform: 'linux',
+    statSync: vi.fn(() =>
+      fakeStat(),
+    ) as unknown as typeof import('node:fs').statSync,
+    accessSync: vi.fn(),
+    canonicalizePath: (p: string) => p,
+    ...overrides,
+  };
+}
+
+describe('shell-execution-policy', () => {
+  describe('resolveCommandExecutionPolicyFromEnv', () => {
+    it('returns undefined when disabled or unset (default behavior)', () => {
+      expect(resolveCommandExecutionPolicyFromEnv({})).toBeUndefined();
+      expect(
+        resolveCommandExecutionPolicyFromEnv({
+          [EXECUTION_POLICY_ENABLED_ENV]: '',
+        }),
+      ).toBeUndefined();
+      expect(
+        resolveCommandExecutionPolicyFromEnv({
+          [EXECUTION_POLICY_ENABLED_ENV]: '0',
+        }),
+      ).toBeUndefined();
+      expect(
+        resolveCommandExecutionPolicyFromEnv({
+          [EXECUTION_POLICY_ENABLED_ENV]: 'false',
+        }),
+      ).toBeUndefined();
+    });
+
+    it('throws on invalid boolean switch (fail-closed)', () => {
+      expect(() =>
+        resolveCommandExecutionPolicyFromEnv({
+          [EXECUTION_POLICY_ENABLED_ENV]: 'maybe',
+        }),
+      ).toThrow(/Invalid QWEN_CODE_EXECUTION_POLICY_ENABLED/);
+    });
+
+    it('throws on unsupported filesystem mode', () => {
+      expect(() =>
+        resolveCommandExecutionPolicyFromEnv({
+          [EXECUTION_POLICY_ENABLED_ENV]: '1',
+          [EXECUTION_POLICY_FILESYSTEM_ENV]: 'read-write',
+        }),
+      ).toThrow(/Unsupported QWEN_CODE_EXECUTION_POLICY_FILESYSTEM/);
+    });
+
+    it('parses enabled policy with writablePaths, tempDir, and bwrapPath', () => {
+      const policy = resolveCommandExecutionPolicyFromEnv({
+        [EXECUTION_POLICY_ENABLED_ENV]: '1',
+        [EXECUTION_POLICY_WRITABLE_PATHS_ENV]: [
+          '/workspace/sessions/s1',
+          ' /workspace/sessions/s1/artifacts ',
+        ].join(path.delimiter),
+        [EXECUTION_POLICY_TEMP_DIR_ENV]: '/workspace/sessions/s1/.tmp',
+        [EXECUTION_POLICY_BWRAP_PATH_ENV]: '/usr/local/bin/bwrap',
+      });
+
+      expect(policy).toEqual({
+        enabled: true,
+        filesystem: 'read-only',
+        writablePaths: [
+          '/workspace/sessions/s1',
+          '/workspace/sessions/s1/artifacts',
+        ],
+        tempDir: '/workspace/sessions/s1/.tmp',
+        bwrapPath: '/usr/local/bin/bwrap',
+        failClosed: true,
+      });
+    });
+  });
+
+  describe('wrapCommandWithExecutionPolicy', () => {
+    const baseLaunch = {
+      executable: '/bin/bash',
+      args: ['-c', 'python3 script.py'],
+      cwd: '/workspace/sessions/s1',
+      env: {
+        PATH: '/usr/bin:/bin',
+        HOME: '/root',
+        QWEN_SERVER_TOKEN: 'secret-token',
+        [EXECUTION_POLICY_ENABLED_ENV]: '1',
+        [EXECUTION_POLICY_WRITABLE_PATHS_ENV]: '/workspace/sessions/s1',
+      },
+    };
+
+    it('is a zero-side-effect no-op when disabled across all platforms', () => {
+      for (const platform of ['linux', 'darwin', 'win32'] as const) {
+        const statSpy = vi.fn();
+        const result = wrapCommandWithExecutionPolicy(baseLaunch, undefined, {
+          platform,
+          processEnv: {},
+          statSync: statSpy as unknown as typeof import('node:fs').statSync,
+        });
+        expect(result.isolated).toBe(false);
+        expect(result.executable).toBe('/bin/bash');
+        expect(result.args).toEqual(['-c', 'python3 script.py']);
+        expect(statSpy).not.toHaveBeenCalled();
+      }
+    });
+
+    it('wraps command in bwrap on Linux with read-only root, writable bind mounts, /dev/shm isolation, and env scrubbing', () => {
+      const policy: CommandExecutionPolicy = {
+        enabled: true,
+        filesystem: 'read-only',
+        writablePaths: [
+          '/workspace/sessions/s1',
+          '/workspace/sessions/s1', // duplicate should be deduplicated
+        ],
+        tempDir: '/workspace/sessions/s1/.tmp',
+        failClosed: true,
+      };
+
+      const wrapped = wrapCommandWithExecutionPolicy(
+        baseLaunch,
+        policy,
+        linuxDeps(),
+      );
+
+      expect(wrapped.isolated).toBe(true);
+      expect(wrapped.executable).toBe('/usr/bin/bwrap');
+      expect(wrapped.args).toEqual([
+        '--unshare-user',
+        '--cap-drop',
+        'ALL',
+        '--unshare-pid',
+        '--die-with-parent',
+        '--ro-bind',
+        '/',
+        '/',
+        '--dev-bind',
+        '/dev',
+        '/dev',
+        '--tmpfs',
+        '/dev/shm',
+        '--proc',
+        '/proc',
+        '--bind',
+        '/workspace/sessions/s1',
+        '/workspace/sessions/s1',
+        '--bind',
+        '/workspace/sessions/s1/.tmp',
+        '/tmp',
+        '--chdir',
+        '/workspace/sessions/s1',
+        '--',
+        '/bin/bash',
+        '-c',
+        'python3 script.py',
+      ]);
+      // Preserves HOME and PATH while scrubbing operator switches and control-plane tokens
+      expect(wrapped.env['HOME']).toBe('/root');
+      expect(wrapped.env['PATH']).toBe('/usr/bin:/bin');
+      expect(wrapped.env['QWEN_SERVER_TOKEN']).toBeUndefined();
+      expect(wrapped.env[EXECUTION_POLICY_ENABLED_ENV]).toBeUndefined();
+      expect(wrapped.env[EXECUTION_POLICY_WRITABLE_PATHS_ENV]).toBeUndefined();
+    });
+
+    it('fails closed on macOS and Windows when enabled', () => {
+      const policy: CommandExecutionPolicy = {
+        enabled: true,
+        filesystem: 'read-only',
+        writablePaths: ['/workspace/sessions/s1'],
+        failClosed: true,
+      };
+
+      for (const platform of ['darwin', 'win32'] as const) {
+        expect(() =>
+          wrapCommandWithExecutionPolicy(baseLaunch, policy, { platform }),
+        ).toThrow(new RegExp(`not supported on platform "${platform}"`));
+      }
+    });
+
+    it('rejects filesystem root in writablePaths or tempDir', () => {
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          baseLaunch,
+          {
+            enabled: true,
+            filesystem: 'read-only',
+            writablePaths: ['/'],
+            failClosed: true,
+          },
+          linuxDeps(),
+        ),
+      ).toThrow(/filesystem root cannot be writable/);
+
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          baseLaunch,
+          {
+            enabled: true,
+            filesystem: 'read-only',
+            writablePaths: [],
+            tempDir: '/',
+            failClosed: true,
+          },
+          linuxDeps(),
+        ),
+      ).toThrow(/filesystem root cannot be writable/);
+    });
+
+    it('rejects relative writablePaths and NUL bytes', () => {
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          baseLaunch,
+          {
+            enabled: true,
+            filesystem: 'read-only',
+            writablePaths: ['relative/dir'],
+            failClosed: true,
+          },
+          linuxDeps(),
+        ),
+      ).toThrow(/must be an absolute path/);
+
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          baseLaunch,
+          {
+            enabled: true,
+            filesystem: 'read-only',
+            writablePaths: ['/workspace/bad\0path'],
+            failClosed: true,
+          },
+          linuxDeps(),
+        ),
+      ).toThrow(/without NUL bytes/);
+    });
+
+    it('fails closed when bwrap is missing, not executable, or setuid/setgid', () => {
+      const policy: CommandExecutionPolicy = {
+        enabled: true,
+        filesystem: 'read-only',
+        writablePaths: ['/workspace/sessions/s1'],
+        failClosed: true,
+      };
+
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          baseLaunch,
+          policy,
+          linuxDeps({
+            statSync: vi.fn(() => {
+              throw new Error('ENOENT');
+            }) as unknown as typeof import('node:fs').statSync,
+          }),
+        ),
+      ).toThrow(/requires an executable, non-setuid bwrap binary/);
+
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          baseLaunch,
+          policy,
+          linuxDeps({
+            statSync: vi.fn(() =>
+              fakeStat(0o104755),
+            ) as unknown as typeof import('node:fs').statSync,
+          }),
+        ),
+      ).toThrow(/must not have setuid or setgid/);
+
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          baseLaunch,
+          policy,
+          linuxDeps({
+            accessSync: vi.fn(() => {
+              throw new Error('EACCES');
+            }),
+          }),
+        ),
+      ).toThrow(/requires an executable, non-setuid bwrap binary/);
+    });
+
+    it('avoids double-wrapping when executable is already bwrap', () => {
+      const policy: CommandExecutionPolicy = {
+        enabled: true,
+        filesystem: 'read-only',
+        writablePaths: ['/workspace/sessions/s1'],
+        failClosed: true,
+      };
+
+      const wrapped = wrapCommandWithExecutionPolicy(
+        {
+          ...baseLaunch,
+          executable: '/usr/bin/bwrap',
+          args: ['--ro-bind', '/', '/', '--', '/bin/true'],
+        },
+        policy,
+        linuxDeps(),
+      );
+
+      expect(wrapped.isolated).toBe(true);
+      expect(wrapped.executable).toBe('/usr/bin/bwrap');
+      expect(wrapped.args).toEqual(['--ro-bind', '/', '/', '--', '/bin/true']);
+      expect(wrapped.env['QWEN_SERVER_TOKEN']).toBeUndefined();
+    });
+  });
+});
