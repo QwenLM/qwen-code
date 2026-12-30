@@ -1096,7 +1096,7 @@ export async function executeSearchMemory(
         results.push({ ...result, matches: item.score.matches });
       } else {
         warnings.push(
-          `Memory ref ${JSON.stringify(memoryRef(item.doc))} was unavailable or changed while being read. Search again to refresh the memory snapshot.`,
+          `Memory ref ${JSON.stringify(memoryRef(item.doc))} was unavailable or changed while being read. Search again in a later turn to refresh the memory snapshot.`,
         );
       }
     }

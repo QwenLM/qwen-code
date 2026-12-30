@@ -818,7 +818,7 @@ describe('executeSearchMemory', () => {
         'project:project/first.md',
       ]);
       expect(result.warnings).toEqual([
-        'Memory ref "project:project/gone.md" was unavailable or changed while being read. Search again to refresh the memory snapshot.',
+        'Memory ref "project:project/gone.md" was unavailable or changed while being read. Search again in a later turn to refresh the memory snapshot.',
       ]);
     } finally {
       reread.mockImplementation(async (memory) => memory);
