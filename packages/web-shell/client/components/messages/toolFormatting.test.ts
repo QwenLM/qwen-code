@@ -64,13 +64,15 @@ describe('getWaitReason', () => {
     ).toBeUndefined();
   });
 
-  it('matches the supplied directory even when its name contains brackets', () => {
-    const directory = './src/[slug]';
-    const description = `sleep 6 [in ${directory}] [timeout: 9000ms]`;
-    expect(
-      getWaitReason({ ...wait, args: { command, directory, description } }),
-    ).toBeUndefined();
-  });
+  it.each(['./src/[slug]', 'src/`docs`'])(
+    'matches the supplied directory %s',
+    (directory) => {
+      const description = `sleep 6 [in ${directory}] [timeout: 9000ms]`;
+      expect(
+        getWaitReason({ ...wait, args: { command, directory, description } }),
+      ).toBeUndefined();
+    },
+  );
 
   it.each([
     'Briefly sleep 30s for DNS propagation',

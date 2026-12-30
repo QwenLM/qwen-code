@@ -764,21 +764,16 @@ export function getWaitReason(tool: ACPToolCall): string | undefined {
   if (!command || !/[^\s\p{Default_Ignorable_Code_Point}]/u.test(description))
     return undefined;
   const core = command.split(' #', 1)[0];
-  const candidate = description
-    .replaceAll('`', '')
-    .replace(/ +/g, ' ')
-    .trim()
-    .toLowerCase()
-    .replace(
-      /^(?:shell(?: command)?|bash|run_shell_command|execute_command)(?: ?[:：] ?| )/,
-      '',
-    );
+  const normalizeEcho = (text: string) =>
+    text.replaceAll('`', '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const candidate = normalizeEcho(description).replace(
+    /^(?:shell(?: command)?|bash|run_shell_command|execute_command)(?: ?[:：] ?| )/,
+    '',
+  );
   if (!candidate.startsWith(core)) return description;
   let suffix = candidate.slice(core.length);
-  const directory = getStringArg(tool.args, 'directory')
-    .replace(/\s+/g, ' ')
-    .toLowerCase();
-  const marker = ` [in ${directory}]`;
+  const directory = getStringArg(tool.args, 'directory');
+  const marker = ` ${normalizeEcho(`[in ${directory}]`)}`;
   if (directory && suffix.startsWith(marker)) {
     suffix = suffix.slice(marker.length);
   } else {
