@@ -1117,11 +1117,11 @@ function getSingleToolSummaryInfo(
 
 function SingleToolSummary({
   tool,
-  showResult,
+  resultMode,
   workspaceCwd,
 }: {
   tool: ACPToolCall;
-  showResult: boolean;
+  resultMode: 'collapsed' | 'expanded' | 'off';
   workspaceCwd?: string;
 }) {
   const { t, language } = useI18n();
@@ -1153,13 +1153,15 @@ function SingleToolSummary({
 
   const baseInfo = getSingleToolSummaryInfo(tool, t, workspaceCwd, language);
   let result = '';
-  if (import.meta.env.MODE !== 'transcript' && showResult) {
+  if (import.meta.env.MODE !== 'transcript' && resultMode !== 'off') {
     const description =
       baseInfo.kind === 'read'
         ? collapsedReadDescription(tool, baseInfo.description, workspaceCwd)
         : baseInfo.description;
-    result = getCollapsedToolResult(tool, description, t);
-    if (result) baseInfo.description = description;
+    if (resultMode === 'collapsed' || description !== baseInfo.description) {
+      result = getCollapsedToolResult(tool, description, t);
+      if (result) baseInfo.description = description;
+    }
   }
   const activity = isLiveAgent ? getAgentCurrentToolHint(tool, t) : '';
   const info = isLiveAgent
@@ -2793,8 +2795,12 @@ export const ToolGroup = memo(function ToolGroup({
             ) : singleTool ? (
               <SingleToolSummary
                 tool={singleTool}
-                showResult={
-                  !showGroupContent && !documentMode && !renderToolHeaderExtra
+                resultMode={
+                  documentMode || renderToolHeaderExtra
+                    ? 'off'
+                    : showGroupContent
+                      ? 'expanded'
+                      : 'collapsed'
                 }
                 workspaceCwd={workspaceCwd}
               />
