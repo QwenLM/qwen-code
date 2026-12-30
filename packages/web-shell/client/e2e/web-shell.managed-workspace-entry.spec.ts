@@ -9,7 +9,11 @@ import {
   installMockDaemon,
 } from './utils/mockDaemon';
 
-async function installManagedBoot(page: Page, managedOnly = false) {
+async function installManagedBoot(
+  page: Page,
+  managedOnly = false,
+  localOpsAvailable = managedOnly,
+) {
   await installMockDaemon(page, createWebShellDaemonScenario());
   await page.route('**/?managed=1*', async (route) => {
     const response = await route.fetch();
@@ -29,7 +33,7 @@ async function installManagedBoot(page: Page, managedOnly = false) {
         agentId: 'qwen-code',
         enableWorkspaceBinding: true,
         managedOnly,
-        localOpsAvailable: managedOnly,
+        localOpsAvailable,
       },
     }),
   );
@@ -38,8 +42,12 @@ async function installManagedBoot(page: Page, managedOnly = false) {
   );
 }
 
-async function openManagedHome(page: Page, workspaceCreation: boolean) {
-  await installManagedBoot(page);
+async function openManagedHome(
+  page: Page,
+  workspaceCreation: boolean,
+  localOps = false,
+) {
+  await installManagedBoot(page, false, localOps);
   await page.route('**/api/agent/web-shell/v1/**', (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/workspaces/query'))
@@ -103,6 +111,77 @@ async function openManagedSession(page: Page) {
     return route.fulfill({ json: { data: [], hasMore: false } });
   });
   await page.goto('/?managed=1&managedSession=one');
+}
+
+for (const managedOnly of [false, true]) {
+  test(`Worker management in ${managedOnly ? 'managed-only' : 'dual'} mode`, async ({
+    page,
+  }, testInfo) => {
+    const items = Array.from({ length: 9 }, (_, i) => ({
+      id: `binding-${i}`,
+      pid: 42,
+      alive: true,
+      state: 'READY',
+      version: 3,
+      rssBytes: 134217728,
+    }));
+    if (managedOnly) {
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openManagedSession(page);
+      await page.locator('button[aria-controls][aria-label="Expand"]').click();
+    } else await openManagedHome(page, true, true);
+    let fail = false;
+    await page.route('**/managed/local/ops/status', (route) =>
+      fail
+        ? route.fulfill({ status: 503 })
+        : route.fulfill({
+            json: {
+              overallStatus: 'ok',
+              java: { status: 'up', ready: true, components: {} },
+              harness: { status: 'ok', state: 'ACCEPTING' },
+              storage: { status: 'ok' },
+              takeover: { active: false, writerLeaseDurationMs: 60000 },
+              workers: {
+                status: 'ok',
+                items,
+                total: items.length,
+                alive: items.length,
+                ready: items.length,
+                stale: 0,
+                retired: 0,
+                totalRssBytes: 134217728,
+              },
+            },
+          }),
+    );
+    await page
+      .locator('aside')
+      .getByRole('button', { name: 'Worker management', exact: true })
+      .click();
+    const view = page
+      .getByRole('heading', { name: 'Worker management', level: 1 })
+      .locator('xpath=ancestor::section[1]');
+    await expect(view.getByText('binding-8')).toBeVisible();
+    await expect(view.getByRole('article')).toHaveCount(1);
+    await expect(view.getByText('PID 42')).toBeVisible();
+    expect(await view.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+    await page.screenshot({ path: testInfo.outputPath('workers.png') });
+    const refresh = view.getByRole('button', { name: 'Refresh', exact: true });
+    fail = true;
+    await refresh.click();
+    await expect(view.getByRole('alert')).toBeVisible();
+    fail = false;
+    items.length = 0;
+    await refresh.click();
+    await expect(
+      view.getByText('No persisted durable workers recorded yet.'),
+    ).toBeVisible();
+    await view.getByRole('button', { name: /close/i }).click();
+    await expect(view).toHaveCount(0);
+  });
 }
 
 test('keeps sessions reachable in a short Managed drawer @smoke', async ({
@@ -193,6 +272,9 @@ test('keeps the original icon when no Managed creation path is available @smoke'
   await expect(
     page.locator('aside').getByText('No readable Workspaces are available.'),
   ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Worker management', exact: true }),
+  ).toHaveCount(0);
   await expect(
     page.locator('[data-add-workspace-trigger]'),
   ).toHaveAccessibleName('Add workspace');
