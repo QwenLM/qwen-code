@@ -510,6 +510,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_git_worktrees: NO_MANAGED_EQUIVALENT(
     'Managed lists, inspects and cleans up its own Session worktrees, not the repository-wide Git worktree set',
   ),
+  workspace_git_worktree_artifact_release: NO_MANAGED_EQUIVALENT(
+    'Managed manages its own Session worktrees and does not expose host Linux /proc-guarded repository build-output release',
+  ),
   workspace_git_check_ignore: NO_MANAGED_EQUIVALENT(
     'no Managed Git ignore query route',
   ),
@@ -913,6 +916,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'STORE_DELIVERABLE_RECORD',
   'STORE_DELIVERABLE_UPLOAD',
   'STORE_SESSION_PR_RECORD',
+  'STORE_DELEGATION_DISPATCH',
   'STORE_RESTORE',
   'STORE_SIDE_QUERY',
   'STORE_SNAPSHOT_GET',
