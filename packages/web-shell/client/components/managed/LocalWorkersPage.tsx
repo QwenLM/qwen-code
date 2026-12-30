@@ -196,10 +196,12 @@ function Workers({
                   t('managedLocalOps.workers.rss'),
                   workers.totalRssBytes === undefined
                     ? '—'
-                    : t('managedLocalOps.workers.rssValue', {
-                        rss: formatManagedBytes(workers.totalRssBytes),
-                        sampled: workers.rssSampled ?? workers.alive,
-                      }),
+                    : workers.rssSampled === undefined
+                      ? formatManagedBytes(workers.totalRssBytes)
+                      : t('managedLocalOps.workers.rssValue', {
+                          rss: formatManagedBytes(workers.totalRssBytes),
+                          sampled: workers.rssSampled,
+                        }),
                 ],
               ].map(([label, value]) => (
                 <div key={label}>

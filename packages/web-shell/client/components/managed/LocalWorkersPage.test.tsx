@@ -16,7 +16,12 @@ import {
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-function workers(items: unknown[], truncated = false, itemsTruncated = false) {
+function workers(
+  items: unknown[],
+  truncated = false,
+  itemsTruncated = false,
+  rssSampled: number | null = 2,
+) {
   return {
     workers: {
       total: items.length,
@@ -27,7 +32,7 @@ function workers(items: unknown[], truncated = false, itemsTruncated = false) {
       truncated,
       itemsTruncated,
       totalRssBytes: 1048576,
-      rssSampled: 2,
+      ...(rssSampled === null ? {} : { rssSampled }),
       items,
     },
   };
@@ -92,13 +97,56 @@ it('groups live records by PID and reports each truncation flag separately', asy
   }
 });
 
+it('reports a summarized-page truncation without claiming a scan cap', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const request = vi.fn(async () =>
+    Response.json(
+      workers(
+        [
+          {
+            id: 'live',
+            pid: 11,
+            state: 'READY',
+            alive: true,
+            version: 3,
+          },
+        ],
+        false,
+        true,
+        null,
+      ),
+    ),
+  );
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <LocalWorkersContext.Provider value={request}>
+            <LocalWorkersPage close={vi.fn()} />
+          </LocalWorkersContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    expect(host.textContent).toContain('first 50');
+    expect(host.textContent).not.toContain('256 newest');
+    expect(host.textContent).not.toContain('sampled');
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
 it('closes the page before running a wrapped navigation action', async () => {
   const host = document.createElement('div');
+  document.body.append(host);
   const root = createRoot(host);
   const action = vi.fn();
+  const onDismiss = vi.fn();
   const request = vi.fn(async () => Response.json(workers([])));
   function Probe() {
-    const nav = useLocalWorkersNavigation(() => {});
+    const nav = useLocalWorkersNavigation(() => {}, onDismiss);
     return (
       <>
         {nav.entry}
@@ -128,7 +176,21 @@ it('closes the page before running a wrapped navigation action', async () => {
     expect(
       host.querySelector('section[aria-label="Worker management"]'),
     ).toBeNull();
+    await click(host, 'Worker management');
+    const closeButton = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="close"]',
+    );
+    expect(closeButton).not.toBeNull();
+    await act(async () => {
+      closeButton!.click();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(
+      host.querySelector('section[aria-label="Worker management"]'),
+    ).toBeNull();
   } finally {
     act(() => root.unmount());
+    host.remove();
   }
 });

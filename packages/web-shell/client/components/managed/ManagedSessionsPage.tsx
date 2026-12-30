@@ -543,6 +543,8 @@ function ManagedSessionsContent({
     () => setSidebarOpen(false),
     () => pageRef.current?.focus({ preventScroll: true }),
   );
+  const closeWorkersRef = useRef(workersNav.close);
+  closeWorkersRef.current = workersNav.close;
   const [canOpenLibrary, setCanOpenLibrary] = useState(false);
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
   const clientId = useMemo(
@@ -1326,32 +1328,38 @@ function ManagedSessionsContent({
   const sessionActions = (
     session: ManagedAgentSessionSummary,
     sidebar = false,
-  ) => (
-    <ManagedSessionActions
-      session={session}
-      sidebar={sidebar}
-      lifecycle={Boolean(provider.lifecycle)}
-      state={lifecycle.states[session.sessionId]}
-      exporting={exporting[session.sessionId]}
-      onAction={lifecycleAction}
-      onConfirm={lifecycle.confirm}
-      onRename={
-        sidebar && rename.canRename(session)
-          ? () => rename.open(session)
-          : undefined
-      }
-      onHooks={
-        provider.hooks ? () => setHooksOwner({ provider, session }) : undefined
-      }
-      onGit={git.sessionAction(session)}
-      {...githubPrs.sessionActions(session)}
-      onExport={
-        provider.exportSnapshot
-          ? (id, format) => void exportSession(id, format)
-          : undefined
-      }
-    />
-  );
+  ) => {
+    const prs = githubPrs.sessionActions(session);
+    return (
+      <ManagedSessionActions
+        session={session}
+        sidebar={sidebar}
+        lifecycle={Boolean(provider.lifecycle)}
+        state={lifecycle.states[session.sessionId]}
+        exporting={exporting[session.sessionId]}
+        onAction={lifecycleAction}
+        onConfirm={lifecycle.confirm}
+        onRename={
+          sidebar && rename.canRename(session)
+            ? () => rename.open(session)
+            : undefined
+        }
+        onHooks={
+          provider.hooks
+            ? () => setHooksOwner({ provider, session })
+            : undefined
+        }
+        onGit={workersNav.leave(git.sessionAction(session))}
+        onBindPr={workersNav.leave(prs.onBindPr)}
+        onRefreshPrs={prs.onRefreshPrs}
+        onExport={
+          provider.exportSnapshot
+            ? (id, format) => void exportSession(id, format)
+            : undefined
+        }
+      />
+    );
+  };
   const messageProjector = useMemo(
     () => createManagedMessageProjector(),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- provider and sessionId are projector cache reset keys
@@ -1412,6 +1420,7 @@ function ManagedSessionsContent({
   useEffect(() => {
     if (previousOptimisticSessionIdRef.current !== sessionId) {
       previousOptimisticSessionIdRef.current = sessionId;
+      closeWorkersRef.current();
       setOptimisticMessage((current) =>
         current && current.sessionId !== sessionId ? undefined : current,
       );

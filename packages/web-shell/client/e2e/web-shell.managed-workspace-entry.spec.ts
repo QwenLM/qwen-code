@@ -169,6 +169,20 @@ for (const managedOnly of [false, true]) {
       true,
     );
     await page.screenshot({ path: testInfo.outputPath('workers.png') });
+    if (managedOnly) {
+      await page.locator('button[aria-controls][aria-label="Expand"]').click();
+      await page
+        .locator('aside')
+        .getByRole('button', { name: 'Sessions', exact: true })
+        .click();
+      await expect(view).toHaveCount(0);
+      await page.locator('button[aria-controls][aria-label="Expand"]').click();
+      await page
+        .locator('aside')
+        .getByRole('button', { name: 'Worker management', exact: true })
+        .click();
+      await expect(view.getByText('binding-8')).toBeVisible();
+    }
     const refresh = view.getByRole('button', { name: 'Refresh', exact: true });
     fail = true;
     await refresh.click();
