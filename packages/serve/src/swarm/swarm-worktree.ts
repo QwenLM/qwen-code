@@ -240,7 +240,7 @@ export async function resumeSwarmWorker(
     model?: string;
     reasoningEffort?: SwarmReasoningEffort;
   },
-): Promise<{ sessionId: string; worktreePresent: boolean }> {
+): Promise<{ sessionId: string }> {
   const { bridge, workspaceCwd } = runtime;
   const trimmedModel = options.model?.trim() || undefined;
   if (options.reasoningEffort !== undefined && !trimmedModel) {
@@ -266,34 +266,55 @@ export async function resumeSwarmWorker(
     canonicalPath = await fs
       .realpath(options.worktree.worktreePath)
       .catch(() => undefined);
-    if (canonicalPath) {
-      worktreeMeta = {
-        slug: options.worktree.slug,
-        path: options.worktree.worktreePath,
-        branch: options.worktree.branchName,
-      };
+    if (!canonicalPath) {
+      throw new Error(
+        `Isolated worktree "${options.worktree.worktreePath}" no longer exists on disk.`,
+      );
     }
+    worktreeMeta = {
+      slug: options.worktree.slug,
+      path: options.worktree.worktreePath,
+      branch: options.worktree.branchName,
+    };
   }
   const allowedRoots = canonicalPath ? [canonicalPath] : undefined;
   const failedSpawnTeardowns: Array<Promise<boolean>> = [];
-  const session = await bridge.spawnOrAttach({
-    workspaceCwd,
-    sessionScope: 'thread',
-    sessionId: options.sessionId,
-    ...modelSpawnFields,
-    ...(worktreeMeta
-      ? wtInit.buildWorktreeSpawnFields(
-          worktreeMeta,
-          allowedRoots,
-          failedSpawnTeardowns,
-        )
-      : {}),
-  });
-  if (trimmedModel && session.modelApplied === false) {
-    throw new Error('Could not apply the requested Swarm worker model.');
+  let sessionId: string | undefined;
+  try {
+    const session = await bridge.spawnOrAttach({
+      workspaceCwd,
+      sessionScope: 'thread',
+      sessionId: options.sessionId,
+      ...modelSpawnFields,
+      ...(worktreeMeta
+        ? wtInit.buildWorktreeSpawnFields(
+            worktreeMeta,
+            allowedRoots,
+            failedSpawnTeardowns,
+          )
+        : {}),
+    });
+    sessionId = session.sessionId;
+    if (trimmedModel && session.modelApplied === false) {
+      throw new Error('Could not apply the requested Swarm worker model.');
+    }
+    if (worktreeMeta && canonicalPath) {
+      await wtInit.ensureSessionInWorktree({
+        bridge,
+        session,
+        workspaceCwd,
+        allowedRoots,
+        targetPath: worktreeMeta.path,
+        expectedCanonicalPath: canonicalPath,
+        mismatchMessage:
+          'Swarm worker entered an unexpected working directory.',
+      });
+    }
+    return { sessionId };
+  } catch (err) {
+    if (sessionId) {
+      await bridge.closeSession(sessionId).catch(() => {});
+    }
+    throw err;
   }
-  return {
-    sessionId: session.sessionId,
-    worktreePresent: Boolean(worktreeMeta),
-  };
 }

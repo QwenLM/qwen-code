@@ -14,6 +14,7 @@ import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktr
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import {
   defaultWorktreeOps,
+  resumeSwarmWorker,
   spawnSwarmWorker,
   type SwarmWorktreeOperations,
 } from './swarm-worktree.js';
@@ -338,5 +339,92 @@ describe('spawnSwarmWorker', () => {
       ),
     ).rejects.toThrow('resolved modelServiceId');
     expect(spawnOrAttach).not.toHaveBeenCalled();
+  });
+});
+
+describe('resumeSwarmWorker', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-swarm-resume-'));
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('fails closed when an isolated worktree directory is missing on disk', async () => {
+    const spawnOrAttach = vi.fn();
+    const runtime = {
+      workspaceCwd: tmpDir,
+      bridge: { spawnOrAttach, closeSession: vi.fn(async () => {}) },
+    } as unknown as WorkspaceRuntime;
+
+    await expect(
+      resumeSwarmWorker(runtime, {
+        sessionId: 'worker-1',
+        worktree: {
+          workspaceCwd: tmpDir,
+          git: new GitWorktreeService(tmpDir, { worktreeRoot: ROOT }),
+          slug: SLUG,
+          worktreePath: path.join(tmpDir, 'missing-wt'),
+          branchName: BRANCH,
+        },
+      }),
+    ).rejects.toThrow('no longer exists on disk');
+    expect(spawnOrAttach).not.toHaveBeenCalled();
+  });
+
+  it('verifies worktree cwd and closes the session on cwd mismatch or declined model', async () => {
+    const wtDir = path.join(tmpDir, 'wt');
+    await fs.mkdir(wtDir, { recursive: true });
+    const closeSession = vi.fn(async () => {});
+    const runtimeMismatch = {
+      workspaceCwd: tmpDir,
+      bridge: {
+        spawnOrAttach: vi.fn(async () => ({
+          sessionId: 'worker-mismatch',
+          currentCwd: tmpDir,
+        })),
+        changeSessionCwd: vi.fn(async () => ({
+          currentCwd: tmpDir,
+        })),
+        closeSession,
+      },
+    } as unknown as WorkspaceRuntime;
+
+    await expect(
+      resumeSwarmWorker(runtimeMismatch, {
+        sessionId: 'worker-mismatch',
+        worktree: {
+          workspaceCwd: tmpDir,
+          git: new GitWorktreeService(tmpDir, { worktreeRoot: ROOT }),
+          slug: SLUG,
+          worktreePath: wtDir,
+          branchName: BRANCH,
+        },
+      }),
+    ).rejects.toThrow('unexpected working directory');
+    expect(closeSession).toHaveBeenCalledWith('worker-mismatch');
+
+    const closeDeclined = vi.fn(async () => {});
+    const runtimeDeclined = {
+      workspaceCwd: tmpDir,
+      bridge: {
+        spawnOrAttach: vi.fn(async () => ({
+          sessionId: 'worker-declined',
+          modelApplied: false,
+        })),
+        closeSession: closeDeclined,
+      },
+    } as unknown as WorkspaceRuntime;
+
+    await expect(
+      resumeSwarmWorker(runtimeDeclined, {
+        sessionId: 'worker-declined',
+        model: 'openai/gpt-5.2',
+      }),
+    ).rejects.toThrow('requested Swarm worker model');
+    expect(closeDeclined).toHaveBeenCalledWith('worker-declined');
   });
 });

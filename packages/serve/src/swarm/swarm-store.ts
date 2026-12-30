@@ -600,7 +600,10 @@ export class SwarmStore {
         await this.readDirectMessageFile();
       if (input.requestId) {
         const dup = existing.find(
-          (m) => m.from === input.from && m.requestId === input.requestId,
+          (m) =>
+            m.from === input.from &&
+            m.to === input.to &&
+            m.requestId === input.requestId,
         );
         if (dup) {
           const head =

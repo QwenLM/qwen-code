@@ -1477,13 +1477,27 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
           (await this.resolveSessionCurrentModelId(active.coordinatorSessionId))
         : params.model?.trim() || undefined;
 
-    const checkout =
-      member.worktreePath && member.worktreeBranch
-        ? workerWorktree(this.runtime, active.swarmId, member.name)
-        : undefined;
+    let checkout: ReturnType<typeof workerWorktree> | undefined;
+    if (member.workspaceMode !== 'inherit') {
+      const expected = workerWorktree(
+        this.runtime,
+        active.swarmId,
+        member.name,
+      );
+      if (
+        !member.worktreePath ||
+        !member.worktreeBranch ||
+        expected.worktreePath !== member.worktreePath ||
+        expected.branchName !== member.worktreeBranch
+      ) {
+        throw new Error(
+          `Isolated worktree for stopped branch worker "${member.name}" is no longer available. Call swarm(action: "kill", name: "${member.name}") to retire the slot, then add a new worker.`,
+        );
+      }
+      checkout = expected;
+    }
 
     let attachedSessionId: string;
-    let worktreePresent = false;
     try {
       const resumed = await resumeSwarmWorker(this.runtime, {
         sessionId: member.sessionId,
@@ -1492,7 +1506,6 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         reasoningEffort: params.reasoningEffort,
       });
       attachedSessionId = resumed.sessionId;
-      worktreePresent = resumed.worktreePresent;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       throw new Error(
@@ -1500,18 +1513,19 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       );
     }
 
-    if (active.disposed) {
-      await this.runtime.bridge.closeSession(attachedSessionId).catch(() => {});
-      throw new Error('Swarm has stopped.');
-    }
-
-    await this.attachSwarmMcp(
-      active,
-      attachedSessionId,
-      member.name,
-      member.role,
-    );
+    let rosterClaimed = false;
+    const briefPosts: SwarmBoardMessage[] = [];
+    let head = 0;
     try {
+      if (active.disposed) {
+        throw new Error('Swarm has stopped.');
+      }
+      await this.attachSwarmMcp(
+        active,
+        attachedSessionId,
+        member.name,
+        member.role,
+      );
       await active.store.updateRoster((members) => {
         if (active.disposed) throw new Error('Swarm has stopped.');
         const m = members.find((x) => x.name === member.name);
@@ -1537,52 +1551,46 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         if (params.reasoningEffort !== undefined) {
           m.reasoningEffort = params.reasoningEffort;
         }
-        if (!worktreePresent && m.worktreePath) {
-          delete m.worktreePath;
-          delete m.worktreeBranch;
-        }
         m.updatedAt = Date.now();
+        rosterClaimed = true;
       });
-    } catch (err) {
-      await this.detachSwarmMcp(active, attachedSessionId);
-      throw err;
-    }
 
-    const briefPosts: SwarmBoardMessage[] = [];
-    let briefPost: SwarmBoardMessage | undefined;
-    if (params.brief?.trim()) {
-      const postResult = await active.store.appendPost({
-        agent: callerName,
-        text: `@${member.name}\n${params.brief.trim()}`,
-        kind: 'brief',
+      let briefPost: SwarmBoardMessage | undefined;
+      if (params.brief?.trim()) {
+        const postResult = await active.store.appendPost({
+          agent: callerName,
+          text: `@${member.name}\n${params.brief.trim()}`,
+          kind: 'brief',
+        });
+        briefPost = postResult.post;
+        briefPosts.push(postResult.post);
+      }
+
+      const [allPosts, recentDms] = await Promise.all([
+        active.store.readBoard(),
+        active.store.readDirectMessages(member.name),
+      ]);
+      head = allPosts.length > 0 ? allPosts[allPosts.length - 1]!.seq : 0;
+      const cursor = Math.max(
+        member.lastDeliveredSeq ?? 0,
+        member.waitSince ?? 0,
+      );
+      const unseen = allPosts.filter(
+        (p) => p.seq > cursor && p.seq !== briefPost?.seq,
+      );
+      const partition = partitionWakePosts(unseen, allPosts, member);
+      const incomingDms = recentDms
+        .filter((dm) => dm.to === member.name)
+        .slice(-5);
+
+      await active.store.updateRoster((members) => {
+        const m = members.find((x) => x.name === member.name);
+        if (m) m.lastDeliveredSeq = Math.max(m.lastDeliveredSeq ?? 0, head);
       });
-      briefPost = postResult.post;
-      briefPosts.push(postResult.post);
-    }
 
-    const [allPosts, recentDms] = await Promise.all([
-      active.store.readBoard(),
-      active.store.readDirectMessages(member.name),
-    ]);
-    const head = allPosts.length > 0 ? allPosts[allPosts.length - 1]!.seq : 0;
-    const cursor = Math.max(
-      member.lastDeliveredSeq ?? 0,
-      member.waitSince ?? 0,
-    );
-    const unseen = allPosts.filter(
-      (p) => p.seq > cursor && p.seq !== briefPost?.seq,
-    );
-    const partition = partitionWakePosts(unseen, allPosts, member);
-    const incomingDms = recentDms
-      .filter((dm) => dm.to === member.name)
-      .slice(-5);
-
-    await active.store.updateRoster((members) => {
-      const m = members.find((x) => x.name === member.name);
-      if (m) m.lastDeliveredSeq = Math.max(m.lastDeliveredSeq ?? 0, head);
-    });
-
-    try {
+      if (active.disposed) {
+        throw new Error('Swarm has stopped.');
+      }
       if (!this.watchMemberSession(active, attachedSessionId, member.name)) {
         throw new Error('Could not subscribe to the resumed worker session.');
       }
@@ -1596,15 +1604,31 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     } catch (error) {
       active.eventStops.get(attachedSessionId)?.abort();
       active.eventStops.delete(attachedSessionId);
-      await this.detachSwarmMcp(active, attachedSessionId);
-      await active.store.updateRoster((members) => {
-        const m = members.find((x) => x.name === member.name);
-        if (m && m.state !== 'killed') {
-          m.state = 'stopped';
-          m.lastDeliveredSeq = member.lastDeliveredSeq;
-          m.updatedAt = Date.now();
-        }
-      });
+      await this.detachSwarmMcp(active, attachedSessionId).catch(() => {});
+      await this.runtime.bridge
+        .cancelSession(attachedSessionId)
+        .catch(() => {});
+      await this.runtime.bridge.closeSession(attachedSessionId).catch(() => {});
+      if (rosterClaimed) {
+        await active.store
+          .updateRoster((members) => {
+            const m = members.find((x) => x.name === member.name);
+            if (m && m.state !== 'killed') {
+              m.state = 'stopped';
+              m.sessionId = member.sessionId;
+              m.lastDeliveredSeq = member.lastDeliveredSeq;
+              if (member.model !== undefined) m.model = member.model;
+              else delete m.model;
+              if (member.reasoningEffort !== undefined) {
+                m.reasoningEffort = member.reasoningEffort;
+              } else {
+                delete m.reasoningEffort;
+              }
+              m.updatedAt = Date.now();
+            }
+          })
+          .catch(() => {});
+      }
       throw error;
     }
 
@@ -1617,9 +1641,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         {
           name: member.name,
           sessionId: attachedSessionId,
-          ...(worktreePresent && member.worktreeBranch
-            ? { worktreeBranch: member.worktreeBranch }
-            : {}),
+          ...(checkout ? { worktreeBranch: checkout.branchName } : {}),
         },
       ],
       briefPosts,
@@ -1836,25 +1858,18 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
             }
           },
         );
-        if (active.disposed) {
-          const currentRoster = await active.store.readRoster();
-          const member = currentRoster.find((m) => m.name === target.name);
-          if (member) await this.closeWorker(active, member, false);
-          throw new Error('Swarm has stopped.');
-        }
-
-        const postResult = await active.store.appendPost({
-          agent: callerName,
-          text: `@${target.name}\n${target.brief}`,
-          kind: 'brief',
-        });
-
-        await active.store.updateRoster((members) => {
-          const m = members.find((x) => x.name === target.name);
-          if (m) m.lastDeliveredSeq = postResult.post.seq;
-        });
-
+        let postResult: { post: SwarmBoardMessage; head: number };
         try {
+          if (active.disposed) throw new Error('Swarm has stopped.');
+          postResult = await active.store.appendPost({
+            agent: callerName,
+            text: `@${target.name}\n${target.brief}`,
+            kind: 'brief',
+          });
+          await active.store.updateRoster((members) => {
+            const m = members.find((x) => x.name === target.name);
+            if (m) m.lastDeliveredSeq = postResult.post.seq;
+          });
           if (active.disposed) throw new Error('Swarm has stopped.');
           if (!this.watchMemberSession(active, workerSessionId, target.name)) {
             throw new Error('Could not subscribe to the worker session.');
@@ -1869,10 +1884,10 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
             ),
           );
         } catch (error) {
-          // The brief never reached the queue (or nothing can watch the worker),
+          // The brief never reached the queue (or posting/watching failed),
           // so undo this add: a member left `working` with its binding holds a
-          // live-worker slot and never wakes. The brief post stays on the board;
-          // the name becomes reusable.
+          // live-worker slot and never wakes. The brief post (if written) stays
+          // on the board; the name becomes reusable.
           const currentRoster = await active.store.readRoster();
           const member = currentRoster.find((m) => m.name === target.name);
           if (member) await this.closeWorker(active, member, false);
