@@ -166,8 +166,6 @@ export interface ServeWorkspaceMcpServerStatus extends ServeStatusCell {
   transport: ServeMcpTransport;
   disabled: boolean;
   hasOAuthTokens?: boolean;
-  /** Credentials saved against this project's original URL template. */
-  hasLegacyOAuthTokens?: boolean;
   requiresAuth?: boolean;
   approvalState?: 'pending' | 'rejected';
   authenticationState?: 'pending' | 'succeeded' | 'failed';

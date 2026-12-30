@@ -1616,13 +1616,13 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       error: 'other session authentication failed',
     });
     mockMcpServerRequiresOAuth.set('session-mcp', true);
-    const tokenStorage = (mcpServerUrl = 'https://another.example.com/mcp') =>
+    const tokenStorage = () =>
       ({
         getCredentials: vi.fn(async (name: string) =>
           name === 'remote'
             ? {
                 serverName: name,
-                mcpServerUrl,
+                mcpServerUrl: 'https://another.example.com/mcp',
                 token: { accessToken: 'another-server-token' },
               }
             : null,
@@ -1958,7 +1958,6 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     expect(sessionMcpServer).not.toHaveProperty('entryCount');
     expect(sessionMcpServer).not.toHaveProperty('entrySummary');
     expect(sessionMcpServer).not.toHaveProperty('hasOAuthTokens');
-    expect(sessionMcpServer).not.toHaveProperty('hasLegacyOAuthTokens');
     expect(sessionMcpServer).not.toHaveProperty('requiresAuth');
     expect(sessionMcpServer).not.toHaveProperty('authenticationState');
     expect(sessionMcpServer).not.toHaveProperty('authenticationError');
@@ -2040,13 +2039,6 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
       {},
     );
-    vi.mocked(MCPOAuthTokenStorage).mockImplementationOnce(() =>
-      tokenStorage(projectMcpAddress),
-    );
-    const legacyProjectMcp = await agent.extMethod(
-      SERVE_STATUS_EXT_METHODS.workspaceMcp,
-      {},
-    );
     mockConnectionState.resolve();
     await agentPromise;
     expect(projectMcp).toMatchObject({
@@ -2056,15 +2048,6 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           mcpStatus: 'connected',
           hasOAuthTokens: true,
           config: { httpUrl: projectMcpAddress },
-        }),
-      ]),
-    });
-    expect(legacyProjectMcp).toMatchObject({
-      servers: expect.arrayContaining([
-        expect.objectContaining({
-          name: 'remote',
-          hasOAuthTokens: false,
-          hasLegacyOAuthTokens: true,
         }),
       ]),
     });

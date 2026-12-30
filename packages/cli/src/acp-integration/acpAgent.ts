@@ -204,6 +204,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { credentialsBindToConfiguredUrl } from '@qwen-code/qwen-code-core/mcp/silent-oauth-client-provider.js';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
+import { resolveProjectMcpServerEnvVars } from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
 import {
   SESSION_PROMPT_RECONCILIATION_META_KEY,
   isSessionPromptReconciliationTarget,
@@ -9092,21 +9093,22 @@ class QwenAgent implements Agent {
             : undefined;
           let hasStoredCredentials = false;
           let hasOAuthTokens: boolean | undefined;
-          let hasLegacyOAuthTokens = false;
           if (sharedTokenStorage) {
             hasOAuthTokens = false;
             try {
               const credentials = await sharedTokenStorage.getCredentials(name);
-              if (credentials) {
-                hasStoredCredentials = true;
-                const urls = resolveWorkspaceMcpOAuthUrls(config, name, server);
-                hasOAuthTokens = credentialsBindToConfiguredUrl(credentials, {
-                  httpUrl: urls.url,
-                });
-                hasLegacyOAuthTokens =
-                  urls.template !== undefined &&
-                  credentials.mcpServerUrl === urls.template;
-              }
+              hasStoredCredentials = credentials !== null;
+              hasOAuthTokens =
+                credentials !== null &&
+                credentialsBindToConfiguredUrl(
+                  credentials,
+                  server.scope === 'project' &&
+                    approvalState === 'approved' &&
+                    !disabled &&
+                    config.isTrustedFolder()
+                    ? resolveProjectMcpServerEnvVars(server)
+                    : server,
+                );
             } catch {
               // Match CLI: token lookup errors should not break /mcp status.
             }
@@ -9144,7 +9146,6 @@ class QwenAgent implements Agent {
             transport: this.mcpTransport(server),
             disabled,
             ...(hasOAuthTokens !== undefined ? { hasOAuthTokens } : {}),
-            ...(hasLegacyOAuthTokens ? { hasLegacyOAuthTokens } : {}),
             ...(requiresAuth ? { requiresAuth: true } : {}),
           };
           if (approvalState !== undefined && approvalState !== 'approved') {
