@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { managerFixture as fixture } from './manager-test-fixture.mjs';
@@ -91,6 +91,48 @@ test('rejects a runner list without total_count', async (t) => {
     createManager(f.config, { command }).cycle(1),
     /Invalid GitHub runner list/,
   );
+});
+
+test('losing ownership during a state write preserves the successor record and removes the temp file', async (t) => {
+  const f = await fixture(t);
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const lock = join(f.config.stateDir, 'manager.lock');
+  const publish = t.mock.fn(rename);
+  const manager = createManager(f.config, {
+    rename: publish,
+    command: f.command,
+    async writeFile(...args) {
+      await writeFile(...args);
+      await writeFile(lock, '99999999:foreign\n');
+      await writeFile(slot, 'successor');
+    },
+  });
+  await assert.rejects(manager.start(), /Manager lock ownership lost/);
+  assert.equal(publish.mock.callCount(), 0);
+  assert.equal(await readFile(slot, 'utf8'), 'successor');
+  assert.equal(await readFile(lock, 'utf8'), '99999999:foreign\n');
+  assert.ok(
+    !(await readdir(f.config.stateDir)).some((p) => p.endsWith('.tmp')),
+  );
+  assert.ok(!f.calls.some((c) => c.args.includes('POST')));
+});
+
+test('a scoped slot requires a runner name before reconciliation', async (t) => {
+  const f = await fixture(t);
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const record = JSON.stringify({
+    name,
+    repo: f.config.repo,
+    poolId: f.config.poolId,
+    slot: 1,
+    uncertain: true,
+  });
+  await writeFile(slot, record);
+  await assert.rejects(createManager(f.config, f).cycle(1), {
+    message: `Invalid slot state in ${slot}; manual reconciliation required`,
+  });
+  assert.equal(await readFile(slot, 'utf8'), record);
+  assert.ok(!f.calls.some((call) => call.program === 'gh'));
 });
 
 test('only a complete instance label identifies diagnostics after slot state is lost', async (t) => {
