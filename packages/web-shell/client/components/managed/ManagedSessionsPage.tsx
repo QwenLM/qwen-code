@@ -3289,6 +3289,10 @@ function ManagedSessionsContent({
           sessionId={sessionId}
           workspaceId={workspaceId}
           workspaceFilterId={home ? managedWorkspaceFilterId : undefined}
+          mixed={home && sidebarHostFilters?.mixed === true}
+          workspaceTargets={
+            home ? sidebarHostFilters?.workspaceTargets : undefined
+          }
           active={navigationActive}
           search={home && !onSidebarSnapshotChange ? navigationSearch : ''}
           revision={workspaceRevision}

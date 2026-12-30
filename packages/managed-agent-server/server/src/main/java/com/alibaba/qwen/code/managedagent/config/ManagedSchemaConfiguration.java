@@ -132,6 +132,22 @@ public class ManagedSchemaConfiguration {
                                         source,
                                         appliedPrefix,
                                         ManagedSchema.targetTables(appliedPrefix));
+                                String maxPending = maxPendingVersion(pending);
+                                List<ManagedSchema.MigrationScript> targetPrefix =
+                                        maxPending == null
+                                                ? scripts
+                                                : scripts.stream()
+                                                        .filter(
+                                                                script ->
+                                                                        ManagedSchema.compareVersionStrings(
+                                                                                        script.normalizedVersion(),
+                                                                                        maxPending)
+                                                                                <= 0)
+                                                        .toList();
+                                if (!targetPrefix.isEmpty()) {
+                                    ManagedSchema.validateNarrowingPreflight(
+                                            source, appliedPrefix, targetPrefix);
+                                }
                             }
                         }
                     }
@@ -261,5 +277,19 @@ public class ManagedSchemaConfiguration {
             }
         }
         return maxApplied;
+    }
+
+    private static String maxPendingVersion(MigrationInfo[] pending) {
+        String maxPending = null;
+        for (MigrationInfo item : pending) {
+            if (item.getVersion() == null) {
+                continue;
+            }
+            String version = ManagedSchema.normalizeVersion(item.getVersion().getVersion());
+            if (maxPending == null || ManagedSchema.compareVersionStrings(version, maxPending) > 0) {
+                maxPending = version;
+            }
+        }
+        return maxPending;
     }
 }
