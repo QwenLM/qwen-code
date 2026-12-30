@@ -125,7 +125,8 @@ class LinuxExt4CloneCapacityTest {
                 MOUNT + other.replace("8:2", "8:1"), MOUNT + other.replace("data2", "data/sub"),
                 MOUNT + other.replace("data2", "data"), MOUNT.replace(" / ", " /sub "),
                 MOUNT.replace(" - ", " shared:1 - "), MOUNT.replace("ext4", "xfs"),
-                MOUNT.replace("rw,relatime", "ro"), MOUNT.replace("rw,errors", "ro,errors")}) {
+                MOUNT.replace("8:1", "8:2"), MOUNT.replace("rw,relatime", "ro"),
+                MOUNT.replace("rw,errors", "ro,errors")}) {
             assertThat(sample("2", table).matches(expected)).as(table).isFalse();
         }
     }
