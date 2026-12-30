@@ -63,6 +63,7 @@ public class JdbcSessionImportStore implements SessionImportStore {
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
+    private final TransactionTemplate initiateTransactions;
     private final ObjectMapper json;
     private final SessionImportPublicBatchWriter batchWriter;
 
@@ -87,21 +88,28 @@ public class JdbcSessionImportStore implements SessionImportStore {
         this.jdbc = jdbc;
         this.transactions = new TransactionTemplate(transactionManager);
         this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        this.initiateTransactions = new TransactionTemplate(transactionManager);
+        this.initiateTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.json = json;
         this.batchWriter = new SessionImportPublicBatchWriter(jdbc, transactionManager, json, objects, settings);
     }
 
     @Override
     public InitiateAdmission initiate(InitiateCommand command) {
-        return transactions.execute(status -> initiateLocked(command));
+        return initiateTransactions.execute(status -> initiateLocked(command));
     }
 
     private InitiateAdmission initiateLocked(InitiateCommand command) {
+        // Serialize per-tenant admission on the durable tenant guard under READ COMMITTED
+        // so concurrent initiates avoid InnoDB RR gap-lock deadlocks and enforce caps on H2.
+        JournalFencing.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(
+                jdbc, command.tenantId(), JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
+
         byte[] actorKey = ManagedWorkspaceRegistry.actorKey(command.tenantId(), command.actorId());
         String actorScope = ManagedReceipts.actorScope(actorKey);
         ManagedReceipts.Receipt existing = ManagedReceipts.find(
                 jdbc, ReceiptNamespace.SESSION_IMPORT, command.tenantId(),
-                ReceiptScope.ACTOR, actorScope, command.idempotencyKey(), true);
+                ReceiptScope.ACTOR, actorScope, command.idempotencyKey(), false);
         if (existing != null) {
             if (!command.requestDigest().equals(existing.requestDigest())) {
                 throw new ManagedAgentException(409, "idempotency_conflict",
@@ -114,11 +122,11 @@ public class JdbcSessionImportStore implements SessionImportStore {
             return new InitiateAdmission(record, true);
         }
 
-        List<Long> activeRows = jdbc.queryForList(
-                "SELECT id FROM ma_operation WHERE tenant_id = ? AND operation_kind = 'SESSION_IMPORT'"
-                        + " AND state IN ('PENDING', 'RUNNING') FOR UPDATE",
-                Long.class, command.tenantId());
-        if (activeRows.size() >= command.maxConcurrentPerTenant()) {
+        Integer activeCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_operation WHERE tenant_id = ? AND operation_kind = 'SESSION_IMPORT'"
+                        + " AND state IN ('PENDING', 'RUNNING')",
+                Integer.class, command.tenantId());
+        if ((activeCount == null ? 0 : activeCount) >= command.maxConcurrentPerTenant()) {
             throw new ManagedAgentException(429, "session_import_concurrency_limit",
                     "Too many concurrent Session imports are active for this tenant.");
         }
@@ -138,11 +146,13 @@ public class JdbcSessionImportStore implements SessionImportStore {
         } catch (DuplicateKeyException race) {
             ManagedReceipts.Receipt raced = ManagedReceipts.find(
                     jdbc, ReceiptNamespace.SESSION_IMPORT, command.tenantId(),
-                    ReceiptScope.ACTOR, actorScope, command.idempotencyKey(), true);
+                    ReceiptScope.ACTOR, actorScope, command.idempotencyKey(), false);
             if (raced != null && command.requestDigest().equals(raced.requestDigest())) {
                 String racedId = parseObjectNode(json, raced.resultJson()).path("importId").asText("");
                 return new InitiateAdmission(
-                        lockOperationForUpdate(command.tenantId(), racedId), true);
+                        findByIdInternal(command.tenantId(), racedId)
+                                .orElseThrow(SessionImportRows::importNotFound),
+                        true);
             }
             throw new ManagedAgentException(409, "idempotency_conflict",
                     "Idempotency-Key was already used with a different Session import request.", race);
@@ -216,10 +226,13 @@ public class JdbcSessionImportStore implements SessionImportStore {
             throw importNotFound();
         }
         ObjectNode resultNode = parseObjectNode(json, current.resultJson());
+        if (current.phase() == Phase.EXPIRED) {
+            return null;
+        }
         if (current.phase() != Phase.AWAITING_UPLOAD) {
             String recordedDigest = resultNode.path("startRequestDigest").asText(null);
             if (recordedDigest != null && recordedDigest.equals(spec.startRequestDigest())
-                    && current.phase() != Phase.CANCELLED && current.phase() != Phase.EXPIRED) {
+                    && current.phase() != Phase.CANCELLED) {
                 return new StartAdmission(current, true);
             }
             if (recordedDigest != null && !recordedDigest.equals(spec.startRequestDigest())) {
@@ -234,6 +247,7 @@ public class JdbcSessionImportStore implements SessionImportStore {
             resultNode.put("phase", Phase.EXPIRED.name());
             jdbc.update(
                     "UPDATE ma_operation SET state = 'EXPIRED', phase = 'EXPIRED', delivery_state = 'EXPIRED',"
+                            + " claim_owner = NULL, claim_until = NULL,"
                             + " result_json = ?, completed_at = ?, gmt_modified = ?"
                             + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT'",
                     writeJson(json, resultNode), now, now, operationRefBytes(tenantId, importId));
@@ -286,6 +300,15 @@ public class JdbcSessionImportStore implements SessionImportStore {
                         + " last_sequence, replay_floor_sequence, covered_sequence, gmt_modified)"
                         + " VALUES (?, ?, 'SESSION', '', 0, 0, 0, ?)",
                 tenantId, spec.sessionId(), now);
+
+        if (binding != null) {
+            byte[] creationActorKey = ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
+            String creationKey = "session-import:"
+                    + (importId.length() <= 113 ? importId : ManagedSchemaKeys.key(importId));
+            ManagedReceipts.insertCreation(
+                    jdbc, tenantId, creationActorKey, creationKey,
+                    spec.startRequestDigest(), spec.sessionId(), null, now);
+        }
 
         resultNode.put("phase", Phase.QUEUED.name());
         resultNode.put("nextPublicBatchIndex", 0);
@@ -421,6 +444,11 @@ public class JdbcSessionImportStore implements SessionImportStore {
 
     private ImportRecord completeLocked(String tenantId, String importId, long claimGeneration,
             CompleteCommand command) {
+        if (command == null || command.committedSequence() < 0L || command.totalBytes() < 0L
+                || command.totalTurns() < 0 || command.hotStartTurnIndex() < 0) {
+            throw new ManagedAgentException(400, "invalid_complete_command",
+                    "Session import completion requires non-negative counters.");
+        }
         ImportRecord current = lockOperationForUpdate(tenantId, importId);
         if ("SUCCEEDED".equals(current.state()) && current.claimGeneration() == claimGeneration) {
             return current;
@@ -441,20 +469,23 @@ public class JdbcSessionImportStore implements SessionImportStore {
         }
 
         long journalRevision = 0L;
-        if (command.committedSequence() > 0L) {
-            List<Map<String, Object>> heads = jdbc.queryForList(
-                    "SELECT state, journal_revision, committed_sequence FROM ma_session_head"
-                            + " WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ?"
-                            + " AND harness_session_id = ? AND session_id = ? FOR UPDATE",
-                    tenantId, current.sessionId(), current.sessionId());
-            if (heads.size() != 1
-                    || !"SEALED".equals(heads.getFirst().get("state"))
-                    || ((Number) heads.getFirst().get("committed_sequence")).longValue()
-                    < command.committedSequence()) {
+        List<Map<String, Object>> heads = jdbc.queryForList(
+                "SELECT state, journal_revision, committed_sequence FROM ma_session_head"
+                        + " WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ?"
+                        + " AND harness_session_id = ? AND session_id = ? FOR UPDATE",
+                tenantId, current.sessionId(), current.sessionId());
+        if (command.committedSequence() > 0L && heads.size() != 1) {
+            throw new ManagedAgentException(409, "import_journal_not_sealed",
+                    "Imported private journal head is not sealed at the reported sequence.");
+        }
+        if (!heads.isEmpty()) {
+            Map<String, Object> head = heads.getFirst();
+            if (!"SEALED".equals(head.get("state"))
+                    || ((Number) head.get("committed_sequence")).longValue() < command.committedSequence()) {
                 throw new ManagedAgentException(409, "import_journal_not_sealed",
                         "Imported private journal head is not sealed at the reported sequence.");
             }
-            journalRevision = ((Number) heads.getFirst().get("journal_revision")).longValue();
+            journalRevision = ((Number) head.get("journal_revision")).longValue();
         }
 
         ObjectNode resultNode = parseObjectNode(json, current.resultJson());
@@ -467,11 +498,12 @@ public class JdbcSessionImportStore implements SessionImportStore {
         }
         String preview = resultNode.path("lastPreview").asText(null);
 
+        // Keep preview_revision at 0 so the first post-import user message (sequence 1) refreshes preview.
         jdbc.update(
-                "UPDATE ma_session SET status = 'ACTIVE', title = ?, preview = ?, preview_revision = ?,"
+                "UPDATE ma_session SET status = 'ACTIVE', title = ?, preview = ?, preview_revision = 0,"
                         + " gmt_modified = ?, version = version + 1"
                         + " WHERE tenant_id = ? AND session_id = ? AND status = 'IMPORTING'",
-                finalTitle, preview, preview == null ? 0L : 1L, now, tenantId, current.sessionId());
+                finalTitle, preview, now, tenantId, current.sessionId());
 
         resultNode.put("phase", Phase.COMPLETED.name());
         resultNode.put("processedBytes", command.totalBytes());
@@ -494,6 +526,7 @@ public class JdbcSessionImportStore implements SessionImportStore {
 
         jdbc.update(
                 "UPDATE ma_operation SET state = 'SUCCEEDED', phase = 'COMPLETED', delivery_state = 'COMPLETED',"
+                        + " claim_owner = NULL, claim_until = NULL,"
                         + " result_json = ?, completed_at = ?, gmt_modified = ?"
                         + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT'",
                 writeJson(json, resultNode), now, now, operationRefBytes(tenantId, importId));
@@ -541,6 +574,7 @@ public class JdbcSessionImportStore implements SessionImportStore {
             resultNode.put("phase", Phase.FAILED.name());
             jdbc.update(
                     "UPDATE ma_operation SET state = 'FAILED', phase = 'FAILED', delivery_state = 'FAILED',"
+                            + " claim_owner = NULL, claim_until = NULL,"
                             + " failure_status = ?, failure_code = ?, result_json = ?, completed_at = ?,"
                             + " gmt_modified = ?"
                             + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT'",
@@ -578,6 +612,7 @@ public class JdbcSessionImportStore implements SessionImportStore {
         resultNode.put("phase", Phase.CANCELLED.name());
         jdbc.update(
                 "UPDATE ma_operation SET state = 'CANCELLED', phase = 'CANCELLED', delivery_state = 'CANCELLED',"
+                        + " claim_owner = NULL, claim_until = NULL,"
                         + " result_json = ?, completed_at = ?, gmt_modified = ?"
                         + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT'",
                 writeJson(json, resultNode), now, now, operationRefBytes(tenantId, importId));
@@ -612,6 +647,7 @@ public class JdbcSessionImportStore implements SessionImportStore {
             resultNode.put("phase", Phase.EXPIRED.name());
             updated += jdbc.update(
                     "UPDATE ma_operation SET state = 'EXPIRED', phase = 'EXPIRED', delivery_state = 'EXPIRED',"
+                            + " claim_owner = NULL, claim_until = NULL,"
                             + " result_json = ?, completed_at = ?, gmt_modified = ?"
                             + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT'"
                             + " AND state = 'PENDING' AND phase = 'AWAITING_UPLOAD'",

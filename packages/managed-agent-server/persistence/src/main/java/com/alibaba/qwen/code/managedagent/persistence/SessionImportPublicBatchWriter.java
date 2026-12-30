@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellShellResult;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.ImportedMessage;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.ImportedPart;
@@ -16,7 +17,9 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -30,10 +33,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -45,14 +51,24 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class SessionImportPublicBatchWriter {
     static final int INLINE_BODY_LIMIT = 64 * 1024;
     static final int MAX_IMPORTED_MESSAGE_BYTES = 2 * 1024 * 1024;
+    static final int MAX_MESSAGE_ATTRIBUTES_BYTES = 64 * 1024;
     static final int MAX_TURN_INPUT_JSON_BYTES = 64 * 1024;
     static final int MAX_TOOL_DETAILS_BUNDLE_BYTES = 8 * 1024 * 1024;
+    static final int MAX_BATCH_TURNS = 500;
+    static final int MAX_BATCH_MESSAGES = 2000;
+    static final int MAX_BATCH_TOTAL_BYTES = 16 * 1024 * 1024;
     private static final int MAX_PREVIEW_CHARS = 1024;
+    private static final int MAX_SHELL_LIST_ITEMS = 32;
+    private static final int MAX_SHELL_PATH_BYTES = 8192;
+    private static final long MAX_SAFE_INTEGER = 9_007_199_254_740_991L;
     private static final Set<String> VALID_TURN_STATUSES = Set.of("COMPLETED", "CANCELLED", "FAILED");
     private static final Set<String> VALID_MESSAGE_TYPES = Set.of("message", "tool_call");
     private static final Set<String> VALID_MESSAGE_ROLES = Set.of("user", "assistant");
     private static final Set<String> VALID_MESSAGE_STATUSES = Set.of("completed", "cancelled", "failed");
     private static final Set<String> VALID_PART_TYPES = Set.of("input_text", "output_text", "reasoning");
+    private static final Set<String> VALID_TOOL_INPUT_STATUSES = Set.of("available", "too_large", "unavailable");
+    private static final Set<String> VALID_TOOL_RESULT_STATUSES = Set.of("available", "omitted", "unavailable");
+    private static final Set<String> VALID_SHELL_OUTCOMES = Set.of("completed", "failed", "cancelled", "timed_out");
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
@@ -86,15 +102,18 @@ final class SessionImportPublicBatchWriter {
         boolean useOss = ProjectedMessageParts.ossEnabled(settings, objects);
         List<StagedUpload> stagedUploads = new ArrayList<>();
         try {
+            long[] batchTotalBytes = {0L};
+            List<PreparedTurn> preparedTurns = prepareTurns(command.turns(), batchTotalBytes);
             StagedBundle toolBundle = stageToolDetailsBundle(
-                    tenantId, meta.sessionId(), command.batchIndex(), command.toolDetails(), useOss, stagedUploads);
+                    tenantId, meta.sessionId(), command.batchIndex(), command.toolDetails(),
+                    useOss, batchTotalBytes, stagedUploads);
             List<PreparedMessage> preparedMessages = prepareMessages(
                     tenantId, meta.sessionId(), command.messages(), meta.lastPublicSequence(),
-                    toolBundle, useOss, stagedUploads);
+                    toolBundle, useOss, batchTotalBytes, stagedUploads);
 
             CommitOutcome outcome = transactions.execute(status -> commitLocked(
                     tenantId, importId, claimGeneration, command, meta.lastPublicSequence(),
-                    toolBundle, preparedMessages));
+                    preparedTurns, toolBundle, preparedMessages));
             if (outcome == null) {
                 throw new IllegalStateException("Session import batch commit produced no outcome.");
             }
@@ -116,8 +135,8 @@ final class SessionImportPublicBatchWriter {
     }
 
     private CommitOutcome commitLocked(String tenantId, String importId, long claimGeneration,
-            PublicBatchCommand command, long expectedBaseSequence, @Nullable StagedBundle toolBundle,
-            List<PreparedMessage> preparedMessages) {
+            PublicBatchCommand command, long expectedBaseSequence, List<PreparedTurn> preparedTurns,
+            @Nullable StagedBundle toolBundle, List<PreparedMessage> preparedMessages) {
         byte[] opRef = SessionImportRows.operationRefBytes(tenantId, importId);
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT session_id, state, claim_generation, claim_until, result_json, "
@@ -180,19 +199,20 @@ final class SessionImportPublicBatchWriter {
             }
         }
 
-        for (ImportedTurn turn : command.turns()) {
-            String inputJson = writeJson(turn.input());
-            if (inputJson.getBytes(StandardCharsets.UTF_8).length > MAX_TURN_INPUT_JSON_BYTES) {
+        for (PreparedTurn prepared : preparedTurns) {
+            ImportedTurn turn = prepared.turn();
+            try {
+                jdbc.update(
+                        "INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json,"
+                                + " payload_digest, status, is_submission_attempted, gmt_create, gmt_modified,"
+                                + " completed_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 1)",
+                        tenantId, sessionId, turn.turnId(), turn.promptId(), prepared.inputJson(),
+                        prepared.payloadDigest(), turn.status(), turn.createdAt(),
+                        turn.completedAt(), turn.completedAt());
+            } catch (DuplicateKeyException duplicate) {
                 throw new ManagedAgentException(400, "invalid_public_batch",
-                        "Imported Turn input exceeds 64 KiB.");
+                        "Duplicate imported Turn or prompt identity.", duplicate);
             }
-            String payloadDigest = "sha256:" + DigestUtils.sha256Hex(inputJson);
-            jdbc.update(
-                    "INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json,"
-                            + " payload_digest, status, is_submission_attempted, gmt_create, gmt_modified,"
-                            + " completed_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 1)",
-                    tenantId, sessionId, turn.turnId(), turn.promptId(), inputJson, payloadDigest,
-                    turn.status(), turn.createdAt(), turn.completedAt(), turn.completedAt());
         }
 
         long seq = lastSequence;
@@ -221,15 +241,20 @@ final class SessionImportPublicBatchWriter {
                 insertMessageRef(tenantId, sessionId, ownerRef, prepared.toolDetailsResourceId());
             }
 
-            jdbc.update(
-                    "INSERT INTO ma_message (tenant_id, session_id, item_id, turn_id, item_type,"
-                            + " item_role, item_status, attributes_json, parts_json, body_resource_ref,"
-                            + " first_sequence, last_sequence, gmt_create, gmt_modified, revision)"
-                            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
-                    tenantId, sessionId, msg.itemId(), msg.turnId(), msg.type(), msg.role(), msg.status(),
-                    prepared.attributesJson(), storedPartsJson,
-                    bodyResourceRef == null ? null : ManagedSchemaKeys.identity(bodyResourceRef),
-                    seq, seq, msg.createdAt(), msg.updatedAt());
+            try {
+                jdbc.update(
+                        "INSERT INTO ma_message (tenant_id, session_id, item_id, turn_id, item_type,"
+                                + " item_role, item_status, attributes_json, parts_json, body_resource_ref,"
+                                + " first_sequence, last_sequence, gmt_create, gmt_modified, revision)"
+                                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+                        tenantId, sessionId, msg.itemId(), msg.turnId(), msg.type(), msg.role(), msg.status(),
+                        prepared.attributesJson(), storedPartsJson,
+                        bodyResourceRef == null ? null : ManagedSchemaKeys.identity(bodyResourceRef),
+                        seq, seq, msg.createdAt(), msg.updatedAt());
+            } catch (DuplicateKeyException duplicate) {
+                throw new ManagedAgentException(400, "invalid_public_batch",
+                        "Duplicate imported message itemId.", duplicate);
+            }
 
             String candidatePreview = extractPreview(msg);
             if (candidatePreview != null) {
@@ -253,6 +278,7 @@ final class SessionImportPublicBatchWriter {
         resultNode.put("lastPublicSequence", seq);
         resultNode.put("importedTurns", importedTurns);
         resultNode.put("importedMessages", importedMessages);
+        accumulatePriorCounts(resultNode, command);
         if (latestPreview != null) {
             resultNode.put("lastPreview", latestPreview);
         }
@@ -295,9 +321,25 @@ final class SessionImportPublicBatchWriter {
                 resultNode.path("lastPublicSequence").asLong(0L));
     }
 
+    private List<PreparedTurn> prepareTurns(List<ImportedTurn> turns, long[] batchTotalBytes) {
+        List<PreparedTurn> prepared = new ArrayList<>(turns.size());
+        for (ImportedTurn turn : turns) {
+            String inputJson = writeJson(turn.input());
+            int byteLength = inputJson.getBytes(StandardCharsets.UTF_8).length;
+            if (byteLength > MAX_TURN_INPUT_JSON_BYTES) {
+                throw new ManagedAgentException(400, "invalid_public_batch",
+                        "Imported Turn input exceeds 64 KiB.");
+            }
+            addBatchBytes(batchTotalBytes, byteLength);
+            String payloadDigest = "sha256:" + DigestUtils.sha256Hex(inputJson);
+            prepared.add(new PreparedTurn(turn, inputJson, payloadDigest));
+        }
+        return prepared;
+    }
+
     private StagedBundle stageToolDetailsBundle(String tenantId, String sessionId, int batchIndex,
             Map<String, ImportedToolDetailsEntry> toolDetails, boolean useOss,
-            List<StagedUpload> stagedUploads) {
+            long[] batchTotalBytes, List<StagedUpload> stagedUploads) {
         if (toolDetails == null || toolDetails.isEmpty()) {
             return null;
         }
@@ -314,6 +356,7 @@ final class SessionImportPublicBatchWriter {
             throw new ManagedAgentException(400, "invalid_public_batch",
                     "Imported tool details bundle exceeds 8 MiB.");
         }
+        addBatchBytes(batchTotalBytes, bytes.length);
         String sha256 = DigestUtils.sha256Hex(bytes);
         String scopeKey = ManagedSessionStore.sessionScopeKey(tenantId, sessionId);
         String resourceId = "import-tool-details:" + scopeKey + ":" + batchIndex + ":" + sha256;
@@ -329,7 +372,7 @@ final class SessionImportPublicBatchWriter {
 
     private List<PreparedMessage> prepareMessages(String tenantId, String sessionId,
             List<ImportedMessage> messages, long baseSequence, @Nullable StagedBundle toolBundle,
-            boolean useOss, List<StagedUpload> stagedUploads) {
+            boolean useOss, long[] batchTotalBytes, List<StagedUpload> stagedUploads) {
         List<PreparedMessage> prepared = new ArrayList<>(messages.size());
         long seq = baseSequence;
         for (ImportedMessage msg : messages) {
@@ -341,10 +384,32 @@ final class SessionImportPublicBatchWriter {
                         part.createdAt(), part.updatedAt(), 1L));
             }
             byte[] partsBytes = writeJson(parts).getBytes(StandardCharsets.UTF_8);
-            if (partsBytes.length > MAX_IMPORTED_MESSAGE_BYTES) {
-                throw new ManagedAgentException(400, "invalid_public_batch",
-                        "Imported message parts exceed 2 MiB display ceiling.");
+
+            Map<String, Object> attrs = new LinkedHashMap<>();
+            if (msg.attributes() != null) {
+                attrs.putAll(msg.attributes());
             }
+            String toolResourceId = null;
+            if ("tool_call".equals(msg.type()) && toolBundle != null
+                    && toolBundle.entryKeys().contains(msg.itemId())) {
+                toolResourceId = toolBundle.resourceId();
+                Map<String, Object> ref = new LinkedHashMap<>();
+                ref.put("resourceId", toolResourceId);
+                ref.put("entryKey", msg.itemId());
+                attrs.put(SessionImportModels.IMPORTED_TOOL_DETAILS_REF_ATTRIBUTE, ref);
+            }
+            String attributesJson = writeJson(attrs);
+            int attributesBytes = attributesJson.getBytes(StandardCharsets.UTF_8).length;
+            if (attributesBytes > MAX_MESSAGE_ATTRIBUTES_BYTES) {
+                throw new ManagedAgentException(400, "invalid_public_batch",
+                        "Imported message attributes exceed 64 KiB.");
+            }
+            long messageBytes = (long) attributesBytes + partsBytes.length;
+            if (messageBytes > MAX_IMPORTED_MESSAGE_BYTES) {
+                throw new ManagedAgentException(400, "invalid_public_batch",
+                        "Imported message payload exceeds 2 MiB display ceiling.");
+            }
+            addBatchBytes(batchTotalBytes, messageBytes);
 
             boolean offload = partsBytes.length > INLINE_BODY_LIMIT;
             String partsResourceId = null;
@@ -363,22 +428,8 @@ final class SessionImportPublicBatchWriter {
                 }
             }
 
-            Map<String, Object> attrs = new LinkedHashMap<>();
-            if (msg.attributes() != null) {
-                attrs.putAll(msg.attributes());
-            }
-            String toolResourceId = null;
-            if ("tool_call".equals(msg.type()) && toolBundle != null
-                    && toolBundle.entryKeys().contains(msg.itemId())) {
-                toolResourceId = toolBundle.resourceId();
-                Map<String, Object> ref = new LinkedHashMap<>();
-                ref.put("resourceId", toolResourceId);
-                ref.put("entryKey", msg.itemId());
-                attrs.put(SessionImportModels.IMPORTED_TOOL_DETAILS_REF_ATTRIBUTE, ref);
-            }
-
             prepared.add(new PreparedMessage(
-                    msg, writeJson(attrs), partsBytes, offload,
+                    msg, attributesJson, partsBytes, offload,
                     partsResourceId, partsSha256, partsObjectKey, toolResourceId));
         }
         return prepared;
@@ -437,36 +488,55 @@ final class SessionImportPublicBatchWriter {
 
     private void validateBatch(PublicBatchCommand command) {
         if (command == null || command.batchIndex() < 0
-                || command.turns() == null || command.messages() == null) {
+                || command.turns() == null || command.messages() == null
+                || command.truncatedDisplayItems() < 0
+                || command.closedDanglingToolCalls() < 0) {
             throw new ManagedAgentException(400, "invalid_public_batch",
-                    "Public batch requires non-negative batchIndex, turns, and messages.");
+                    "Public batch requires non-negative batchIndex, counters, turns, and messages.");
         }
+        if (command.turns().size() > MAX_BATCH_TURNS || command.messages().size() > MAX_BATCH_MESSAGES) {
+            throw new ManagedAgentException(400, "invalid_public_batch",
+                    "Public batch exceeds maximum Turn or message count.");
+        }
+        validatePriorCounts(command);
+        Set<String> seenTurnIds = new HashSet<>(command.turns().size());
+        Set<String> seenPromptIds = new HashSet<>(command.turns().size());
         for (ImportedTurn turn : command.turns()) {
-            if (turn == null || StringUtils.isBlank(turn.turnId()) || turn.turnId().length() > 64
+            if (turn == null || turn.turnIndex() < 0
+                    || StringUtils.isBlank(turn.turnId()) || turn.turnId().length() > 64
                     || StringUtils.isBlank(turn.promptId()) || turn.promptId().length() > 64
-                    || turn.input() == null || !VALID_TURN_STATUSES.contains(turn.status())
+                    || turn.input() == null || !allowed(VALID_TURN_STATUSES, turn.status())
                     || turn.createdAt() < 0 || turn.completedAt() < 0) {
                 throw new ManagedAgentException(400, "invalid_public_batch",
                         "Imported Turn metadata is invalid.");
             }
+            if (!seenTurnIds.add(turn.turnId()) || !seenPromptIds.add(turn.promptId())) {
+                throw new ManagedAgentException(400, "invalid_public_batch",
+                        "Duplicate Turn or prompt identity within public batch.");
+            }
         }
+        Set<String> seenItemIds = new HashSet<>(command.messages().size());
         Map<String, Boolean> toolCallItemIds = new HashMap<>();
         for (ImportedMessage msg : command.messages()) {
             if (msg == null || StringUtils.isBlank(msg.itemId()) || msg.itemId().length() > 128
                     || StringUtils.isBlank(msg.turnId()) || msg.turnId().length() > 64
-                    || !VALID_MESSAGE_TYPES.contains(msg.type())
-                    || !VALID_MESSAGE_ROLES.contains(msg.role())
-                    || !VALID_MESSAGE_STATUSES.contains(msg.status())
+                    || !allowed(VALID_MESSAGE_TYPES, msg.type())
+                    || !allowed(VALID_MESSAGE_ROLES, msg.role())
+                    || !allowed(VALID_MESSAGE_STATUSES, msg.status())
                     || msg.parts() == null || msg.createdAt() < 0 || msg.updatedAt() < 0) {
                 throw new ManagedAgentException(400, "invalid_public_batch",
                         "Imported message metadata is invalid.");
+            }
+            if (!seenItemIds.add(msg.itemId())) {
+                throw new ManagedAgentException(400, "invalid_public_batch",
+                        "Duplicate message itemId within public batch.");
             }
             if ("tool_call".equals(msg.type())) {
                 toolCallItemIds.put(msg.itemId(), Boolean.TRUE);
             }
             for (ImportedPart part : msg.parts()) {
                 if (part == null || StringUtils.isBlank(part.partId())
-                        || !VALID_PART_TYPES.contains(part.type()) || part.text() == null
+                        || !allowed(VALID_PART_TYPES, part.type()) || part.text() == null
                         || part.createdAt() < 0 || part.updatedAt() < 0) {
                     throw new ManagedAgentException(400, "invalid_public_batch",
                             "Imported message part metadata is invalid.");
@@ -474,13 +544,172 @@ final class SessionImportPublicBatchWriter {
             }
         }
         if (command.toolDetails() != null) {
-            for (String key : command.toolDetails().keySet()) {
+            for (var entry : command.toolDetails().entrySet()) {
+                String key = entry.getKey();
                 if (StringUtils.isBlank(key) || !toolCallItemIds.containsKey(key)) {
                     throw new ManagedAgentException(400, "invalid_public_batch",
                             "Tool details entry does not match a tool_call item in this batch.");
                 }
+                validateToolDetailsEntry(entry.getValue());
             }
         }
+    }
+
+    private static void validatePriorCounts(PublicBatchCommand command) {
+        if (command.truncatedDisplayTurns() != null) {
+            if (command.truncatedDisplayTurns().size() > MAX_BATCH_TURNS) {
+                throw new ManagedAgentException(400, "invalid_public_batch",
+                        "truncatedDisplayTurns exceeds batch limit.");
+            }
+            for (Integer turnIndex : command.truncatedDisplayTurns()) {
+                if (turnIndex == null || turnIndex < 0) {
+                    throw new ManagedAgentException(400, "invalid_public_batch",
+                            "truncatedDisplayTurns requires non-negative integers.");
+                }
+            }
+        }
+        if (command.closedDanglingToolCallsByTurn() != null) {
+            if (command.closedDanglingToolCallsByTurn().size() > MAX_BATCH_TURNS) {
+                throw new ManagedAgentException(400, "invalid_public_batch",
+                        "closedDanglingToolCallsByTurn exceeds batch limit.");
+            }
+            for (var entry : command.closedDanglingToolCallsByTurn().entrySet()) {
+                if (entry.getKey() == null || entry.getKey() < 0
+                        || entry.getValue() == null || entry.getValue() <= 0) {
+                    throw new ManagedAgentException(400, "invalid_public_batch",
+                            "closedDanglingToolCallsByTurn requires non-negative turn keys and positive counts.");
+                }
+            }
+        }
+    }
+
+    private static void validateToolDetailsEntry(@Nullable ImportedToolDetailsEntry entry) {
+        if (entry == null
+                || !allowed(VALID_TOOL_INPUT_STATUSES, entry.inputStatus())
+                || !allowed(VALID_TOOL_RESULT_STATUSES, entry.resultStatus())) {
+            throw new ManagedAgentException(400, "invalid_public_batch",
+                    "Tool details entry has invalid inputStatus or resultStatus.");
+        }
+        if (entry.input() != null && !entry.input().isObject()) {
+            throw new ManagedAgentException(400, "invalid_public_batch",
+                    "Tool details input must be a JSON object when present.");
+        }
+        if ("available".equals(entry.inputStatus()) && (entry.input() == null || !entry.input().isObject())) {
+            throw new ManagedAgentException(400, "invalid_public_batch",
+                    "Tool details with available inputStatus require a JSON object input.");
+        }
+        if (entry.shellResult() != null) {
+            validateShellResult(entry.shellResult());
+        }
+    }
+
+    private static void validateShellResult(WebShellShellResult shell) {
+        if (!"shell_result".equals(shell.type())
+                || shell.version() != 1
+                || shell.text() == null || shell.output() == null || shell.directory() == null
+                || !allowed(VALID_SHELL_OUTCOMES, shell.outcome())
+                || !validSafeInteger(shell.exitCode())
+                || !validSafeInteger(shell.signal())
+                || !validSafeInteger(shell.pid())
+                || !validShellStrings(shell.notices())
+                || !validShellStrings(shell.outputFiles())) {
+            throw new ManagedAgentException(400, "invalid_public_batch",
+                    "Tool details shellResult has invalid shape.");
+        }
+        int pathBytes = shell.directory().getBytes(StandardCharsets.UTF_8).length;
+        if (pathBytes > MAX_SHELL_PATH_BYTES) {
+            throw new ManagedAgentException(400, "invalid_public_batch",
+                    "Tool details shellResult paths exceed 8 KiB.");
+        }
+        for (String file : shell.outputFiles()) {
+            pathBytes += file.getBytes(StandardCharsets.UTF_8).length;
+            if (pathBytes > MAX_SHELL_PATH_BYTES) {
+                throw new ManagedAgentException(400, "invalid_public_batch",
+                        "Tool details shellResult paths exceed 8 KiB.");
+            }
+        }
+    }
+
+    private static boolean validSafeInteger(@Nullable Long value) {
+        return value == null || (value >= -MAX_SAFE_INTEGER && value <= MAX_SAFE_INTEGER);
+    }
+
+    private static boolean validShellStrings(@Nullable List<String> values) {
+        if (values == null || values.size() > MAX_SHELL_LIST_ITEMS) {
+            return false;
+        }
+        for (String value : values) {
+            if (value == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean allowed(Set<String> valid, @Nullable String value) {
+        return value != null && valid.contains(value);
+    }
+
+    private static void addBatchBytes(long[] batchTotalBytes, long delta) {
+        batchTotalBytes[0] += delta;
+        if (batchTotalBytes[0] > MAX_BATCH_TOTAL_BYTES) {
+            throw new ManagedAgentException(400, "invalid_public_batch",
+                    "Public batch total serialized payload exceeds 16 MiB.");
+        }
+    }
+
+    private void accumulatePriorCounts(ObjectNode resultNode, PublicBatchCommand command) {
+        boolean hasNew = command.truncatedDisplayItems() > 0
+                || command.closedDanglingToolCalls() > 0
+                || (command.truncatedDisplayTurns() != null && !command.truncatedDisplayTurns().isEmpty())
+                || (command.closedDanglingToolCallsByTurn() != null
+                        && !command.closedDanglingToolCallsByTurn().isEmpty());
+        if (!hasNew && !resultNode.path("priorCounts").isObject()) {
+            return;
+        }
+        ObjectNode existing = resultNode.path("priorCounts") instanceof ObjectNode obj
+                ? obj : json.createObjectNode();
+        int truncatedItems = existing.path("truncatedDisplayItems").asInt(0) + command.truncatedDisplayItems();
+        int closedCalls = existing.path("closedDanglingToolCalls").asInt(0) + command.closedDanglingToolCalls();
+        TreeSet<Integer> turns = new TreeSet<>();
+        for (JsonNode item : existing.path("truncatedDisplayTurns")) {
+            if (item.isIntegralNumber()) {
+                turns.add(item.asInt());
+            }
+        }
+        if (command.truncatedDisplayTurns() != null) {
+            turns.addAll(command.truncatedDisplayTurns());
+        }
+        TreeMap<Integer, Integer> byTurn = new TreeMap<>();
+        JsonNode existingByTurn = existing.path("closedDanglingToolCallsByTurn");
+        if (existingByTurn.isObject()) {
+            existingByTurn.fields().forEachRemaining(e -> {
+                if (e.getValue().isIntegralNumber()) {
+                    try {
+                        byTurn.put(Integer.parseInt(e.getKey()), e.getValue().asInt());
+                    } catch (NumberFormatException ignored) {
+                        // Ignore malformed legacy keys if any.
+                    }
+                }
+            });
+        }
+        if (command.closedDanglingToolCallsByTurn() != null) {
+            for (var entry : command.closedDanglingToolCallsByTurn().entrySet()) {
+                byTurn.merge(entry.getKey(), entry.getValue(), Integer::sum);
+            }
+        }
+        ObjectNode updated = json.createObjectNode();
+        updated.put("truncatedDisplayItems", truncatedItems);
+        ArrayNode turnsNode = updated.putArray("truncatedDisplayTurns");
+        for (Integer turnIndex : turns) {
+            turnsNode.add(turnIndex);
+        }
+        updated.put("closedDanglingToolCalls", closedCalls);
+        ObjectNode byTurnNode = updated.putObject("closedDanglingToolCallsByTurn");
+        for (var entry : byTurn.entrySet()) {
+            byTurnNode.put(Integer.toString(entry.getKey()), entry.getValue());
+        }
+        resultNode.set("priorCounts", updated);
     }
 
     private static String extractPreview(ImportedMessage message) {
@@ -504,6 +733,9 @@ final class SessionImportPublicBatchWriter {
         } catch (JsonProcessingException error) {
             throw new IllegalArgumentException("Imported batch payload is not valid JSON.", error);
         }
+    }
+
+    private record PreparedTurn(ImportedTurn turn, String inputJson, String payloadDigest) {
     }
 
     private record PreparedMeta(String sessionId, int nextPublicBatchIndex, long lastPublicSequence) {

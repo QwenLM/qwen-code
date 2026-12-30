@@ -3,6 +3,8 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.ImportRecord;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.Phase;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.OperationKind;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -11,11 +13,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.lang.Nullable;
 
 import java.io.IOException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.List;
+import java.util.Map;
 
 final class SessionImportRows {
     static final int MAX_TITLE_CHARS = 512;
@@ -31,6 +36,36 @@ final class SessionImportRows {
     static byte[] operationRefBytes(String tenantId, String importId) {
         return ManagedSchemaKeys.identity(ManagedIdentityRefs.operationRef(
                 OperationKind.SESSION_IMPORT.name(), tenantId, "TENANT", tenantId, importId, importId));
+    }
+
+    static boolean hasLiveImportClaim(JdbcTemplate jdbc, String tenantId, String sessionId,
+            @Nullable RuntimeLifecycleAuthority authority) {
+        if (authority == null) {
+            return false;
+        }
+        // Avoid probing/locking ma_operation on ordinary CLOSE/ARCHIVE/DELETE lifecycle traffic:
+        // ma_session is already locked by the caller's Session root lock.
+        List<String> statuses = jdbc.queryForList(
+                "SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenantId, sessionId);
+        if (statuses.size() != 1 || !"IMPORTING".equals(statuses.getFirst())) {
+            return false;
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT claim_generation, claim_until, state, " + ManagedSchemaTime.SQL_NOW + " AS db_now"
+                        + " FROM ma_operation"
+                        + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT'"
+                        + " AND tenant_id = ? AND session_id = ? FOR UPDATE",
+                operationRefBytes(tenantId, authority.operationId()), tenantId, sessionId);
+        if (rows.size() != 1) {
+            return false;
+        }
+        Map<String, Object> row = rows.getFirst();
+        Number until = (Number) row.get("claim_until");
+        long now = ((Number) row.get("db_now")).longValue();
+        return "RUNNING".equals(row.get("state"))
+                && ((Number) row.get("claim_generation")).longValue() == authority.claimGeneration()
+                && until != null && until.longValue() > now;
     }
 
     static ManagedAgentException importNotFound() {

@@ -77,6 +77,9 @@ public class JdbcManagedToolDetailsStore
         if (importedRef.isObject()) {
             return ImportedToolDetailsReader.read(jdbc, objects, this, READ_LIMIT, tenant, session, importedRef);
         }
+        if (workspace == null) {
+            throw unavailable();
+        }
         String name = attributes.path("name").asText(attributes.path("toolName").asText());
         String callId = attributes.path("toolCallId").asText(attributes.path("callId").asText());
         if (name.isEmpty() || callId.isEmpty()) {
@@ -134,14 +137,20 @@ public class JdbcManagedToolDetailsStore
     public WebShellToolDetailsBatchResponse readBatch(String tenant, String workspace,
             String session, List<String> itemIds) {
         List<String> uniqueIds = new ArrayList<>(new LinkedHashSet<>(itemIds));
-        Map<String, Target> targetsById = resolveBatchTargets(tenant, workspace, session, uniqueIds);
+        Map<String, JsonNode> importedRefs = new LinkedHashMap<>();
+        Map<String, Target> targetsById = resolveBatchTargets(tenant, workspace, session, uniqueIds, importedRefs);
+        Map<String, WebShellToolDetails> importedById = new LinkedHashMap<>();
+        Set<String> limitExceeded = new LinkedHashSet<>();
+        int[] remaining = {BATCH_READ_LIMIT};
+        if (!importedRefs.isEmpty()) {
+            ImportedToolDetailsReader.readBatch(jdbc, objects, this, READ_LIMIT, remaining,
+                    tenant, session, importedRefs, importedById, limitExceeded);
+        }
         if (targetsById.isEmpty()) {
-            return boundBatchResponse(uniqueIds, Map.of(), Set.of());
+            return boundBatchResponse(uniqueIds, Map.of(), importedById, limitExceeded);
         }
         List<Target> active = new ArrayList<>(targetsById.values());
-        Set<String> limitExceeded = new LinkedHashSet<>();
         long cursor = Long.MAX_VALUE;
-        int[] remaining = {BATCH_READ_LIMIT};
         boolean readLimitHit = false;
         int pagesScanned = 0;
         // Walk committed journal transactions newest-first in one pass. When newer
@@ -249,11 +258,11 @@ public class JdbcManagedToolDetailsStore
                 }
             }
         }
-        return boundBatchResponse(uniqueIds, targetsById, limitExceeded);
+        return boundBatchResponse(uniqueIds, targetsById, importedById, limitExceeded);
     }
 
     private Map<String, Target> resolveBatchTargets(String tenant, String workspace,
-            String session, List<String> uniqueIds) {
+            String session, List<String> uniqueIds, Map<String, JsonNode> importedRefs) {
         String placeholders = String.join(",", Collections.nCopies(uniqueIds.size(), "?"));
         List<Object> params = new ArrayList<>(uniqueIds.size() + 2);
         params.add(tenant);
@@ -271,6 +280,14 @@ public class JdbcManagedToolDetailsStore
         Map<String, Candidate> candidates = new LinkedHashMap<>();
         for (ItemMetadata row : rows) {
             JsonNode attributes = parse(row.attributesJson().getBytes(StandardCharsets.UTF_8));
+            JsonNode importedRef = attributes.path(SessionImportModels.IMPORTED_TOOL_DETAILS_REF_ATTRIBUTE);
+            if (importedRef.isObject()) {
+                importedRefs.put(row.itemId(), importedRef);
+                continue;
+            }
+            if (workspace == null) {
+                continue;
+            }
             String name = attributes.path("name").asText(attributes.path("toolName").asText());
             String callId = attributes.path("toolCallId").asText(attributes.path("callId").asText());
             if (!name.isEmpty() && !callId.isEmpty()) {
@@ -370,7 +387,8 @@ public class JdbcManagedToolDetailsStore
     }
 
     private WebShellToolDetailsBatchResponse boundBatchResponse(List<String> uniqueIds,
-            Map<String, Target> targetsById, Set<String> limitExceeded) {
+            Map<String, Target> targetsById, Map<String, WebShellToolDetails> importedById,
+            Set<String> limitExceeded) {
         int limitStubBytes = writeJsonBytes(WebShellToolDetailsBatchEntry.limitExceeded()).length;
         int unavailableStubBytes = writeJsonBytes(WebShellToolDetailsBatchEntry.unavailable()).length;
         int usedBytes = "{\"items\":{}}".getBytes(StandardCharsets.UTF_8).length;
@@ -383,13 +401,19 @@ public class JdbcManagedToolDetailsStore
                 items.put(id, WebShellToolDetailsBatchEntry.limitExceeded());
                 continue;
             }
-            Target target = targetsById.get(id);
-            if (target == null || (!target.called && !target.answered)) {
+            WebShellToolDetails details = importedById.get(id);
+            if (details == null) {
+                Target target = targetsById.get(id);
+                if (target != null && (target.called || target.answered)) {
+                    details = target.toDetails();
+                }
+            }
+            if (details == null) {
                 items.put(id, WebShellToolDetailsBatchEntry.unavailable());
                 usedBytes += unavailableStubBytes - limitStubBytes;
                 continue;
             }
-            WebShellToolDetailsBatchEntry candidate = WebShellToolDetailsBatchEntry.available(target.toDetails());
+            WebShellToolDetailsBatchEntry candidate = WebShellToolDetailsBatchEntry.available(details);
             int delta = writeJsonBytes(candidate).length - limitStubBytes;
             if (usedBytes + delta <= MAX_RESPONSE_BYTES) {
                 items.put(id, candidate);

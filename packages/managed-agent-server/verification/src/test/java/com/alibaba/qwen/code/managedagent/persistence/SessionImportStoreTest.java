@@ -101,6 +101,10 @@ class SessionImportStoreTest {
         toolDetailsStore.setObjectStore(objects);
     }
 
+    protected JdbcSessionImportStore importStore() {
+        return importStore;
+    }
+
     @AfterEach
     void tearDown() throws SQLException {
         if (h2KeepAlive != null) {
