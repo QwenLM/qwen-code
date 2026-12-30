@@ -4,9 +4,11 @@
 
 ## Problem and scope
 
-The SDK reducer records client observation and mutation in `createdAt` and `updatedAt`. Reopening a session measures loading instead of execution. An SSE cursor is not proof of live delivery. Fix ordinary tools in `packages/web-shell/client/adapters/{transcriptToMessages,messageTypes}.ts` only. No SDK, UI or A2 changes.
+The SDK reducer records client observation and mutation in `createdAt` and `updatedAt`. Reopening a session measures loading instead of execution. An SSE cursor is not proof of live delivery. Limit the fix to ordinary tools in Web Shell replay and message projection. No SDK, protocol, UI layout or A2 changes.
 
 ## Decision
+
+On load, navigation and history pages, match the separate `agent_message_chunk._meta.timing` tool frame to an open main-session call in the same replay batch by ID and tool name. Apply it to the terminal update before reduction, without replacing direct duration or using lifecycle phase times. Missing matches stay unknown.
 
 Expose optional terminal `durationMs`: take finite nonnegative server duration (including zero), otherwise subtract ordered server `startedAt` from `completedAt`. Anchor the interval at the start when possible, otherwise work back from completion. Keep unanchored duration without inventing a date. Without a duration keep only known completion: an isolated start would make elapsed formatting count until now. Active calls retain live start fallback and no end.
 

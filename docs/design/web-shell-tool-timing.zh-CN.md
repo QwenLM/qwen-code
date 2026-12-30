@@ -4,9 +4,11 @@
 
 ## 问题与范围
 
-SDK 归约器用 `createdAt` 和 `updatedAt` 记录客户端观察和修改时间。重开会话时，两者之差是加载而非执行耗时。SSE 游标不能证明实时送达。仅修正 `packages/web-shell/client/adapters/{transcriptToMessages,messageTypes}.ts` 中的普通工具，不改 SDK、UI，不做 A2。
+SDK 归约器用 `createdAt` 和 `updatedAt` 记录客户端观察和修改时间。重开会话时，两者之差是加载而非执行耗时。SSE 游标不能证明实时送达。仅修正 Web Shell 回放与消息投影中的普通工具，不改 SDK、协议或 UI 布局，不做 A2。
 
 ## 决策
+
+加载、导航和历史翻页时，按调用 ID 和工具名将独立的 `agent_message_chunk._meta.timing` 工具帧匹配到同一回放批次内尚未结束的主会话调用。在归约前补入终态更新，不覆盖直接提供的耗时，也不使用生命周期阶段计时。无法匹配时保持未知。
 
 终态提供可选 `durationMs`：优先采用有限非负的服务端耗时（含零），否则用有序的服务端 `completedAt` 减去 `startedAt`。优先以起点定位区间，否则从完成时间倒推。没有锚点时仅保留耗时，不虚构日期。耗时未知时只保留已知完成时间：单独给起点会使耗时格式化一直算到当前。活跃调用保留实时起点回退，不给结束时间。
 
