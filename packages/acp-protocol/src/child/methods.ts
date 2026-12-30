@@ -17,6 +17,7 @@ export const SERVE_STATUS_EXT_METHODS = {
   workspaceTools: 'qwen/status/workspace/tools',
   workspaceProviders: 'qwen/status/workspace/providers',
   workspacePreflight: 'qwen/status/workspace/preflight',
+  sessionAutoDiagnostics: 'qwen/status/session/auto_diagnostics',
   sessionContext: 'qwen/status/session/context',
   sessionContextUsage: 'qwen/status/session/context_usage',
   sessionSupportedCommands: 'qwen/status/session/supported_commands',

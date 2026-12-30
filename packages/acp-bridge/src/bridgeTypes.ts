@@ -2880,6 +2880,8 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    */
   getWorkspaceToolsStatus(): Promise<ServeWorkspaceToolsStatus>;
 
+  getSessionAutoDiagnostics?(sessionId: string): Promise<unknown>;
+
   /** Read the current ACP context/config state for a live session. */
   getSessionContextStatus(
     sessionId: string,

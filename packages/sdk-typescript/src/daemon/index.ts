@@ -18,6 +18,10 @@ export type {
   DaemonPromptLinkStatus,
   DaemonPromptLinkUsageStage,
 } from './prompt-links.js';
+export {
+  parseAutoDiagnostics,
+  type DaemonAutoDiagnostics,
+} from './auto-diagnostics.js';
 export type { DaemonAutofixPrWatch } from './autofix-pr-watch.js';
 export { previewSessionBundle } from './session-portability/session-bundle.js';
 export type * from './session-portability/types.js';

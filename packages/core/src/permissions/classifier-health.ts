@@ -14,6 +14,17 @@ export class ClassifierHealth {
   private retryAt = 0;
   private probing = false;
 
+  snapshot() {
+    if (this.probing) return { state: 'probing' } as const;
+    if (this.delay) {
+      return {
+        state: Date.now() < this.retryAt ? 'cooldown' : 'eligible',
+        retryAt: this.retryAt,
+      } as const;
+    }
+    return { state: this.failed ? 'failure' : 'closed' } as const;
+  }
+
   async review(
     classify: () => Promise<ClassifierResult>,
   ): Promise<ClassifierResult | undefined> {

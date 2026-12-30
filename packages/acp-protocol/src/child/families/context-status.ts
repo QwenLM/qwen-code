@@ -12,6 +12,13 @@ import type {
 
 /** What the daemon asks of the child. */
 export interface ContextStatusRequests {
+  [SERVE_STATUS_EXT_METHODS.sessionAutoDiagnostics]: {
+    params: { sessionId: string };
+    result: {
+      sessionId: string;
+      autoDiagnostics: Record<string, unknown> | null;
+    };
+  };
   [SERVE_STATUS_EXT_METHODS.sessionContext]: {
     params: { sessionId: string };
     result: SessionContextResult;

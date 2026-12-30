@@ -465,6 +465,7 @@ import {
   type WebShellApprovalMode,
 } from './utils/planMode';
 import { useApprovalModes } from './hooks/useApprovalModes';
+import { AutoDiagnostics } from './components/dialogs/AutoDiagnostics';
 import { ApprovalModeDialog } from './components/dialogs/ApprovalModeDialog';
 import { ResumeDialog } from './components/dialogs/ResumeDialog';
 import { DialogShell } from './components/dialogs/DialogShell';
@@ -17118,6 +17119,14 @@ export function App({
     activeWorkspaceCwd,
     allowedApprovalModes,
   );
+  const autoDiagnostics = !managedMode &&
+    availableApprovalModes.includes('auto') && (
+      <AutoDiagnostics
+        key={logicalSessionKey}
+        client={workspace.client}
+        connection={connection}
+      />
+    );
   const showResponseTokensPerSecond =
     workspaceSettings.find(
       (setting) => setting.key === 'ui.showResponseTokensPerSecond',
@@ -29361,6 +29370,7 @@ export function App({
                   setShowApprovalModeDialog(false);
                 }}
               />
+              {autoDiagnostics}
             </DialogShell>
           )}
           {showToolsDialog && (
@@ -32510,6 +32520,7 @@ export function App({
                           modelShortcutsKey, modelRoutes,
                           unavailableModels,
                           mountUnavailableModelTooltip,
+                          autoDiagnostics,
                           onSelectMode: handleSetMode,
                           onSelectModel: handleModelSelect,
                           workflowMode: connection.workflowMode,

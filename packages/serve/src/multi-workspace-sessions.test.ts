@@ -1619,6 +1619,51 @@ describe('multi-workspace session dispatch', () => {
     expect(secondaryBridge.promptCalls).toEqual([]);
   });
 
+  it('reads Auto diagnostics only from the live owner and filters child results', async () => {
+    const { app, primaryBridge, secondaryBridge } = await makeHarness();
+    const sessionId = '22222222-2222-4222-a222-222222222222';
+    const read = () =>
+      request(app)
+        .get(`/session/${sessionId}/status?autoDiagnostics=1`)
+        .set('Host', host())
+        .expect(200);
+    const primary = vi.fn();
+    Object.assign(primaryBridge, { getSessionAutoDiagnostics: primary });
+    const stage = { model: 'secondary', source: 'mainModel' };
+    const safe = {
+      stage1: stage,
+      stage2: stage,
+      health: { state: 'closed' },
+      mainFallback: null,
+      findings: [],
+    };
+    const child = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sessionId,
+        autoDiagnostics: {
+          ...safe,
+          stage1: { ...stage, baseUrl: 'private' },
+          prompt: 'private',
+        },
+      })
+      .mockResolvedValueOnce({ sessionId: 'wrong', autoDiagnostics: safe })
+      .mockRejectedValueOnce(new Error('private'));
+    Object.assign(secondaryBridge, { getSessionAutoDiagnostics: child });
+    expect((await read()).body).toEqual({ sessionId, autoDiagnostics: safe });
+    expect(child).toHaveBeenCalledWith(sessionId);
+    for (let i = 0; i < 3; i++) {
+      expect((await read()).body).toEqual({ sessionId, autoDiagnostics: null });
+    }
+    child.mockImplementationOnce(async () => {
+      await secondaryBridge.closeSession(sessionId);
+      return { sessionId, autoDiagnostics: safe };
+    });
+    expect((await read()).body).toEqual({ sessionId, autoDiagnostics: null });
+    expect(child).toHaveBeenCalledTimes(5);
+    expect(primary).not.toHaveBeenCalled();
+  });
+
   it('dispatches live session routes by owner runtime', async () => {
     const { app, primaryBridge, secondaryBridge } = await makeHarness();
 

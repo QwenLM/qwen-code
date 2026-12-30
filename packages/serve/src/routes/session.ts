@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { parseAutoDiagnostics } from '@qwen-code/sdk/daemon';
 import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import type { GlobalSettingsLayersSnapshot } from '@qwen-code/settings/config/settings.js';
 import {
@@ -5400,7 +5401,37 @@ export function registerSessionRoutes(
     '/session/:id/status',
     withOwnerReadSession(
       'GET /session/:id/status',
-      async (_req, res, sessionId, runtime) => {
+      async (req, res, sessionId, runtime) => {
+        if (req.query['autoDiagnostics'] === '1') {
+          res.set('Cache-Control', 'no-store');
+          try {
+            runtime.generationGuard?.assertOpen();
+            const initial =
+              workspaceRegistry.resolveLiveSessionOwner(sessionId);
+            if (initial.kind !== 'found' || initial.runtime !== runtime) {
+              res.status(404).json({ autoDiagnostics: null });
+              return;
+            }
+            if (runtime.trusted !== false) {
+              const result =
+                await runtime.bridge.getSessionAutoDiagnostics?.(sessionId);
+              runtime.generationGuard?.assertOpen();
+              const owner =
+                workspaceRegistry.resolveLiveSessionOwner(sessionId);
+              if (owner.kind === 'found' && owner.runtime === runtime) {
+                const autoDiagnostics = parseAutoDiagnostics(result, sessionId);
+                if (autoDiagnostics) {
+                  res.json({ sessionId, autoDiagnostics });
+                  return;
+                }
+              }
+            }
+          } catch {
+            // Child and transport errors can contain private configuration.
+          }
+          res.json({ sessionId, autoDiagnostics: null });
+          return;
+        }
         const service = createWorkspaceRuntimeSessionService(runtime);
         // Bridge entries re-created on restart/reload carry no prs; reconcile
         // the persisted sidecar before reading so fresher snapshots and empty

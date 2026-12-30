@@ -10020,9 +10020,9 @@ export class Config {
     return this.permissionsAutoMode;
   }
 
-  getClassifierHealth(): ClassifierHealth {
+  private classifierHealthScope(): string {
     const generation = this.getContentGeneratorConfig();
-    const scope = JSON.stringify([
+    return JSON.stringify([
       this.getSessionId(),
       this.getApprovalModeRevision(),
       generation?.authType,
@@ -10031,6 +10031,17 @@ export class Config {
       this.getFastModel(),
       this.getAutoModeSettings().classifier,
     ]);
+  }
+
+  peekClassifierHealth() {
+    const current = this.classifierHealth;
+    return current && current.scope === this.classifierHealthScope()
+      ? current.health.snapshot()
+      : undefined;
+  }
+
+  getClassifierHealth(): ClassifierHealth {
+    const scope = this.classifierHealthScope();
     if (this.classifierHealth?.scope !== scope) {
       this.classifierHealth = { scope, health: new ClassifierHealth() };
     }

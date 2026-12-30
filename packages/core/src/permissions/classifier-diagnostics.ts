@@ -333,6 +333,42 @@ export function diagnoseAutoModeConfig(
   };
 }
 
+export function sessionAutoDiagnostics(config: Config) {
+  const { stages, findings } = diagnoseAutoModeConfig(config);
+  const stage = ({ modelId, source }: ClassifierModelRouteSummary) => ({
+    source,
+    model:
+      modelId &&
+      /^[a-z0-9][a-z0-9._-]{0,95}(?:\/[a-z0-9][a-z0-9._-]{0,95})?$/i.test(
+        modelId,
+      ) &&
+      !/(?:^|\/)(?:sk-|ak-|AIza|AKIA|gh[pousr]_|github_pat_|https?\b)|secret|token|api[-_]?key|password/i.test(
+        modelId,
+      ) &&
+      modelId !== config.getContentGeneratorConfig?.()?.apiKey
+        ? modelId
+        : null,
+  });
+  return {
+    stage1: stage(stages.stage1),
+    stage2: stage(stages.stage2),
+    mainFallback: stages.mainFallback.enabled
+      ? stage(stages.mainFallback.route)
+      : null,
+    health: config.peekClassifierHealth() ?? { state: 'unavailable' },
+    findings: findings.map(({ code, severity, path }) => ({
+      code,
+      severity,
+      stage:
+        path.endsWith('stage1Model') || path.endsWith('stage1Ms')
+          ? 'stage1'
+          : path.endsWith('stage2Model') || path.endsWith('stage2Ms')
+            ? 'stage2'
+            : null,
+    })),
+  };
+}
+
 function resolveRouteSummary(
   selection: ResolvedClassifierStageModel,
   config: Config,
