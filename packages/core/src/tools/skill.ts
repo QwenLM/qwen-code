@@ -32,6 +32,7 @@ const debugLogger = createDebugLogger('SKILL');
 
 export interface SkillParams {
   skill?: string;
+  reload?: boolean;
   args?: string;
   /** On-demand description discovery (names-only listing tier). Mutually exclusive with `skill`. */
   query?: string;
@@ -248,6 +249,11 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
           description:
             'The skill or command name. E.g., "pdf" or "xlsx". Omit with `query`.',
         },
+        reload: {
+          type: 'boolean',
+          description:
+            'Refresh and return the full file skill, never a command.',
+        },
         args: {
           type: 'string',
           description: 'Optional arguments for model-invocable slash commands.',
@@ -383,6 +389,12 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
   }
 
   override validateToolParams(params: SkillParams): string | null {
+    if (
+      params.reload !== undefined &&
+      (typeof params.reload !== 'boolean' || params.query !== undefined)
+    ) {
+      return 'Parameter "reload" must be a boolean used with "skill".';
+    }
     // Query mode: read-only description discovery, mutually exclusive with
     // invocation. No membership check — the search itself filters to the same
     // available set the listing renders.
@@ -409,6 +421,7 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     if (params.args !== undefined && typeof params.args !== 'string') {
       return 'Parameter "args" must be a string when provided.';
     }
+    if (params.reload) return null;
 
     const knownSkill = this.skillManager
       .getCachedSkills()
@@ -593,8 +606,9 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
           );
         }
       },
-      this.config.getModelInvocableCommandsExecutor(),
-      (name: string) => this.loadedSkillNames.has(name),
+      params.reload ? null : this.config.getModelInvocableCommandsExecutor(),
+      (name, content) =>
+        this.loadedSkillContentByName.get(name)?.content === content,
       (name: string) => this.hiddenSkillNames.has(name),
     );
   }
@@ -603,9 +617,11 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     if (params.query !== undefined) {
       return { query: params.query };
     }
-    return params.args === undefined
-      ? { skill: params.skill }
-      : { skill: params.skill, args: params.args };
+    return {
+      skill: params.skill,
+      ...(params.reload && { reload: true }),
+      ...(params.args !== undefined && { args: params.args }),
+    };
   }
 
   getAvailableSkillNames(): string[] {
@@ -647,11 +663,33 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       }
     }
 
+    const restored = this.indexSkillHistory(history, cachedSkills ?? []);
+    for (const skill of restored.values()) {
+      await this.restoreSkillSideEffects(skill);
+    }
+  }
+
+  reconcileLoadedSkills(history: Content[]): void {
+    const previous = new Map(this.loadedSkillContentByName);
+    this.clearLoadedSkills();
+    if (previous.size === 0) return;
+    this.indexSkillHistory(
+      history,
+      this.skillManager.getCachedSkills() ?? [],
+      previous,
+    );
+  }
+
+  private indexSkillHistory(
+    history: Content[],
+    cachedSkills: SkillConfig[],
+    previous?: ReadonlyMap<string, { content: string }>,
+  ): Map<string, SkillConfig> {
     // Exact names, as the live path resolves them: a case-folded key would
     // bind `deploy` and `Deploy` to one entry.
     const skillByName = new Map<
       string,
-      { name: string; config: SkillConfig; output?: string }
+      { name: string; config: SkillConfig }
     >();
     for (const skill of cachedSkills ?? []) {
       skillByName.set(skill.name, { name: skill.name, config: skill });
@@ -679,35 +717,46 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       }
       const skill = skillByName.get(requestedName);
       if (!skill) return;
-      let expectedOutput = skill.output;
-      if (expectedOutput === undefined) {
-        try {
-          expectedOutput = buildSkillLlmContent(
-            path.dirname(skill.config.filePath),
-            skill.config.body,
-            skill.config,
-            this.config,
-          );
-        } catch (error) {
-          debugLogger.warn(
-            `Skipping skill "${skill.name}" while restoring resumed history:`,
-            error,
-          );
-          return;
-        }
-        skill.output = expectedOutput;
+      let expectedOutput: string;
+      try {
+        expectedOutput = buildSkillLlmContent(
+          path.dirname(skill.config.filePath),
+          skill.config.body,
+          skill.config,
+          this.config,
+        );
+      } catch (error) {
+        debugLogger.warn(
+          `Skipping skill "${skill.name}" while restoring resumed history:`,
+          error,
+        );
+        return;
       }
+      if (previous && previous.get(skill.name)?.content !== expectedOutput)
+        return;
       const matchingEffects =
         rearm &&
         typeof approvedEffects === 'string' &&
         approvedEffects === skillRestoreEffectsDigest(skill.config);
-      if (
-        output !== expectedOutput &&
-        !output.startsWith(`${expectedOutput}\n`)
-      ) {
+      const warning =
+        output !== expectedOutput && skill.config.mcpServers?.length
+          ? buildMcpDependencyWarning(this.config, skill.config).trim()
+          : '';
+      const hasExpectedOutput =
+        output === expectedOutput ||
+        (warning !== '' && output === `${expectedOutput}\n${warning}`) ||
+        (output.startsWith(`${expectedOutput}\n<system-reminder>`) &&
+          output.endsWith('</system-reminder>'));
+      if (!hasExpectedOutput) {
         // A repeat invocation can approve effects using the short
         // "already loaded" result while the matching body remains in history.
-        if (matchingEffects && this.loadedSkillNames.has(skill.name)) {
+        if (
+          matchingEffects &&
+          output.startsWith(
+            `Skill "${requestedName}" is already loaded in context.`,
+          ) &&
+          this.loadedSkillNames.has(skill.name)
+        ) {
           restored.set(skill.name, skill.config);
           return;
         }
@@ -802,17 +851,12 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         restoreSkill(
           requestedName,
           output,
-          true,
+          !previous,
           part.partMetadata?.[SKILL_RESTORE_EFFECTS_METADATA],
         );
       }
     }
 
-    // Awaited so every grant and hook is in force before the resumed session
-    // takes its first turn.
-    for (const skill of restored.values()) {
-      await this.restoreSkillSideEffects(skill);
-    }
     for (const [name, skill] of unmatched) {
       if (!this.loadedSkillNames.has(name)) {
         logSkillNotRestored(
@@ -821,6 +865,7 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         );
       }
     }
+    return restored;
   }
 
   /**
@@ -864,9 +909,8 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
 
   /**
    * Clears the loaded-skills tracking. Called when the session is reset
-   * (e.g. /clear) and conservatively at destructive history-rewrite
-   * boundaries (compaction, truncation, orphan stripping), so a skill
-   * whose body was evicted never stays stuck behind the dedup guard.
+   * (e.g. /clear) and at destructive history-rewrite boundaries that cannot
+   * prove a complete resident body remains.
    */
   clearLoadedSkills(): void {
     this.loadedSkillNames.clear();
@@ -1081,7 +1125,10 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           args?: string,
         ) => Promise<ModelInvocableCommandExecutorResult | null>)
       | null = null,
-    private readonly isSkillLoaded: (name: string) => boolean = () => false,
+    private readonly isSkillLoaded: (
+      name: string,
+      content: string,
+    ) => boolean = () => false,
     private readonly isSkillHidden: (name: string) => boolean = () => false,
   ) {
     super(params);
@@ -1093,6 +1140,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
   }
 
   getDescription(): string {
+    if (this.params.reload) return `Reload skill: "${this.skillName}"`;
     return this.params.args === undefined
       ? `Use skill: "${this.skillName}"`
       : `Use skill: "${this.skillName}" with args: "${formatArgsForDescription(this.params.args)}"`;
@@ -1144,8 +1192,25 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     return details;
   }
 
+  private refresh?: Promise<void>;
+
   private async loadSkill(): Promise<SkillConfig | null> {
-    return this.skillManager.loadSkillForRuntime(this.skillName);
+    if (this.params.reload) {
+      this.refresh ??= this.skillManager.refreshCache({
+        throwOnError: true,
+        preserveActivations: true,
+      });
+      await this.refresh;
+    }
+    const skill = await this.skillManager.loadSkillForRuntime(this.skillName);
+    if (
+      this.params.reload &&
+      skill &&
+      skillModelInvocationBlock(this.config, this.skillManager, skill)
+    ) {
+      return null;
+    }
+    return skill;
   }
 
   /**
@@ -1298,6 +1363,12 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         return this.executeDisabledSkill();
       }
 
+      if (!skill && this.params.reload && this.commandExecutor === null) {
+        return skillFailure(
+          `Skill "${this.skillName}" not found after reload.`,
+        );
+      }
+
       if (
         this.confirmedEffects &&
         !isDeepStrictEqual(
@@ -1386,6 +1457,13 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         );
       }
 
+      const llmContent = buildSkillLlmContent(
+        path.dirname(skill.filePath),
+        skill.body,
+        skill,
+        this.config,
+      );
+
       // Log successful skill launch
       logSkillLaunch(
         this.config,
@@ -1404,13 +1482,13 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       } catch (error) {
         if (
           error instanceof ReviewWorkflowActivationError &&
-          this.isSkillLoaded(this.skillName)
+          this.isSkillLoaded(this.skillName, llmContent)
         ) {
           summaries.push('Review workflow unavailable.');
           activationWarning = ` Warning: review workflow activation failed (${error.message}); workflow dispatch may be unavailable.`;
         } else if (
           error instanceof AutofixPrActivationError &&
-          this.isSkillLoaded(this.skillName)
+          this.isSkillLoaded(this.skillName, llmContent)
         ) {
           summaries.push('Autofix tool unavailable.');
           activationWarning = ` Warning: autofix_pr tool activation failed (${error.message}); autofix_pr tool may be unavailable.`;
@@ -1419,6 +1497,10 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         }
       }
       nestedSignal?.throwIfAborted();
+
+      const skillRestoreEffects = isTextOnlySkill(skill)
+        ? false
+        : skillRestoreEffectsDigest(skill);
 
       // MCP dependency check (#17317): a skill can declare the MCP servers
       // it needs; surface missing/unusable ones in the activation output
@@ -1441,7 +1523,10 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       // short confirmation so the model knows the skill is active
       // without wasting context tokens. Check BEFORE calling
       // onSkillLoaded, which adds the name to the loaded set.
-      if (this.isSkillLoaded(this.skillName)) {
+      if (
+        !this.params.reload &&
+        this.isSkillLoaded(this.skillName, llmContent)
+      ) {
         this.onSkillLoaded(this.skillName);
         void this.recordAutoSkillUsageBestEffort(skill);
         const msg = `Skill "${this.skillName}" is already loaded in context.${activationWarning}`;
@@ -1451,19 +1536,10 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           llmContent: mcpWarning ? `${msg}\n${mcpWarning.trim()}` : msg,
           returnDisplay: msg,
           skillActivation: { kind: 'reused', ...activation },
-          skillRestoreEffects: isTextOnlySkill(skill)
-            ? false
-            : skillRestoreEffectsDigest(skill),
+          skillRestoreEffects,
         };
       }
 
-      const baseDir = path.dirname(skill.filePath);
-      const llmContent = buildSkillLlmContent(
-        baseDir,
-        skill.body,
-        skill,
-        this.config,
-      );
       this.onSkillLoaded(this.skillName, llmContent, skill);
 
       void this.recordAutoSkillUsageBestEffort(skill);
@@ -1481,7 +1557,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         returnDisplay: skill.description,
         skillActivation: { kind: 'loaded', ...activation },
         modelOverride: skill.model,
-        ...(this.textSkill && { skillRestoreEffects: false as const }),
+        skillRestoreEffects,
       };
     } catch (error) {
       nestedSignal?.throwIfAborted();

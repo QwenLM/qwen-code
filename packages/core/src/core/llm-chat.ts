@@ -3308,7 +3308,9 @@ export class LlmChat {
           completedToolCallIds: this.completedToolCallIds,
         });
       }
-      this.setHistory(committedHistory, this.completedToolCallIds);
+      this.setHistory(committedHistory, this.completedToolCallIds, {
+        reconcileSkills: true,
+      });
       this.repetitiveToolCallsRecoveryBlocked = false;
       if (!options?.deferChatCompressionRecord) this.markCodeModeCompacted();
       debugLogger.debug('[FILE_READ_CACHE] clear after auto tryCompress');
@@ -3327,8 +3329,6 @@ export class LlmChat {
       // the session-token-limit gate blocks a prompt that fits the
       // compressed history (#9506).
       this.tokenCountsByRouteKey.clear();
-      // Loaded-skill tracking was conservatively cleared by the setHistory
-      // above — no second sync here.
       this.setLastPromptTokenCount(
         info.newTokenCount,
         info.newTokenCountIsEstimated,
@@ -3462,7 +3462,9 @@ export class LlmChat {
         tokens_after: info.newTokenCount,
       }),
     );
-    this.setHistory(newHistory, this.completedToolCallIds);
+    this.setHistory(newHistory, this.completedToolCallIds, {
+      reconcileSkills: true,
+    });
     usageHistory(this.config)?.mark('compression');
     this.lastPromptTokenCount = adjustedTokenCount;
     this.lastPromptTokenCountIsEstimated = true;
@@ -4415,9 +4417,9 @@ export class LlmChat {
             this.setHistory(
               historyBeforeHardRescue,
               completedToolCallIdsBeforeHardRescue,
+              { reconcileSkills: true },
             );
-            // setHistory conservatively cleared loaded-skill tracking; the
-            // restored bodies re-arm it on their next invoke.
+            // Reconcile retained skill bodies without replaying side effects.
             this.unaccountedContextSnapshots =
               unaccountedContextSnapshotsBeforeHardRescue;
             this.lastPromptTokenCount = lastPromptTokenCountBeforeHardRescue;
@@ -7458,7 +7460,7 @@ export class LlmChat {
   setHistory(
     history: Content[],
     completedToolCallIds?: readonly string[],
-    options?: { preserveCountedPrompt?: boolean },
+    options?: { preserveCountedPrompt?: boolean; reconcileSkills?: boolean },
   ): void {
     if (!options?.preserveCountedPrompt) this.countedPrompt = undefined;
     this.rejectedPromptCuts.clear();
@@ -7483,13 +7485,19 @@ export class LlmChat {
     // stash too: its referent (the model turn at the old index) is gone.
     this.clearPendingPartialState();
     this.redactApprovedPlansFromLoadedHistory();
-    // Wholesale replacement can drop resident skill bodies (compression,
-    // /restore, session-manager load_history, ACP restoreSessionHistory
-    // all land here). Conservatively clear the tracking so an evicted
-    // skill never stays stuck behind the dedup guard; a still-resident
-    // body costs at most one duplicate injection on the next invoke.
     if (!this.isForkedChat) {
-      clearLoadedSkillTracking(this.config.getToolRegistry(), 'setHistory');
+      const registry = this.config.getToolRegistry();
+      const skill =
+        options?.reconcileSkills && registry?.getTool(ToolNames.SKILL);
+      if (
+        skill &&
+        'reconcileLoadedSkills' in skill &&
+        typeof skill.reconcileLoadedSkills === 'function'
+      ) {
+        skill.reconcileLoadedSkills(this.history);
+      } else {
+        clearLoadedSkillTracking(registry, 'setHistory');
+      }
       this.config
         .getToolRegistry()
         ?.syncReviewedDeclarations?.(this.history, this);

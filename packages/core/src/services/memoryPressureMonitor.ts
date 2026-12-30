@@ -753,7 +753,9 @@ export class MemoryPressureMonitor extends EventEmitter {
                 .getChatRecordingService()
                 ?.recordMicrocompaction(history, result.history);
             }
-            chat.setHistory(result.history, chat.getCompletedToolCallIds());
+            chat.setHistory(result.history, chat.getCompletedToolCallIds(), {
+              reconcileSkills: true,
+            });
             const memoryManager = this.coreConfig.getMemoryManager();
             if (result.meta.unresolvedEvictedMemoryBodies > 0) {
               memoryManager.markAllMemoryBodiesEvictedFromHistory();
