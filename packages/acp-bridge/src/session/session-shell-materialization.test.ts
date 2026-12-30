@@ -3,24 +3,18 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-
 const { materializeLazyWorktree } = vi.hoisted(() => ({
   materializeLazyWorktree: vi.fn(),
 }));
-
 vi.mock('@qwen-code/qwen-code-core/services/lazy-worktree.js', () => ({
   materializeLazyWorktree,
 }));
-
 import { materializeShellCwd } from './session-shell-materialization.js';
-
 describe('materializeShellCwd', () => {
   beforeEach(() => {
     materializeLazyWorktree.mockReset();
   });
-
   const cases: Array<
     [string, (controller: AbortController) => void, boolean | Error]
   > = [
@@ -53,7 +47,6 @@ describe('materializeShellCwd', () => {
       false,
     ],
   ];
-
   it.each(cases)('%s', async (_name, arrange, expected) => {
     const controller = new AbortController();
     arrange(controller);

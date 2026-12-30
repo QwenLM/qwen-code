@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import * as childProcess from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -168,12 +167,10 @@ describe('readGitHubPullRequestTemplate', () => {
     fs.writeFileSync(path.join(dir, 'pull_request_template.md'), '## Regular');
     expect(await readGitHubPullRequestTemplate(dir)).toBe('## Regular');
     if (process.platform === 'win32') return;
-
     const fifoDir = mkRepo(base, 'fifo-repo');
     const fifoPath = path.join(fifoDir, 'pull_request_template.md');
     const mkfifo = childProcess.spawnSync('mkfifo', [fifoPath]);
     if (mkfifo.status !== 0) return;
-
     const writer = childProcess.spawn(
       process.execPath,
       [
@@ -196,7 +193,6 @@ describe('readGitHubPullRequestTemplate', () => {
     const outsideSecret = path.join(base, 'post-open-secret.md');
     fs.writeFileSync(target, '## Original Descriptor Content');
     fs.writeFileSync(outsideSecret, 'POST_OPEN_SECRET');
-
     fsControl.afterOpen = (openedPath) => {
       if (openedPath === target) {
         fs.unlinkSync(target);
@@ -212,7 +208,6 @@ describe('readGitHubPullRequestTemplate', () => {
     const dir = mkRepo(base);
     const target = path.join(dir, 'pull_request_template.md');
     fs.writeFileSync(target, '## Resilient Close');
-
     fsControl.afterOpen = (openedPath, fh) => {
       if (openedPath === target) {
         const origClose = fh.close.bind(fh);
@@ -235,21 +230,18 @@ describe('readGitHubPullRequestTemplate', () => {
       path.join(dir, 'pull_request_template.md'),
       '## Root Fallback',
     );
-
     const outsideDir = path.join(base, 'outside-github');
     fs.mkdirSync(outsideDir);
     fs.writeFileSync(
       path.join(outsideDir, 'pull_request_template.md'),
       'OUTSIDE_DIR_SECRET',
     );
-
     fsControl.beforeOpen = (openedPath) => {
       if (openedPath === target) {
         fs.rmSync(githubDir, { recursive: true, force: true });
         fs.symlinkSync(outsideDir, githubDir);
       }
     };
-
     expect(await readGitHubPullRequestTemplate(dir)).toBe('## Root Fallback');
   });
   it('does not block on a FIFO template with no writer', async () => {
@@ -259,7 +251,6 @@ describe('readGitHubPullRequestTemplate', () => {
     const fifoPath = path.join(dir, 'pull_request_template.md');
     const mkfifo = childProcess.spawnSync('mkfifo', [fifoPath]);
     if (mkfifo.status !== 0) return;
-
     const timedOut = Symbol('timeout');
     let unblockWriter: childProcess.ChildProcess | undefined;
     const result = await Promise.race([
@@ -288,7 +279,6 @@ describe('readGitHubPullRequestTemplate', () => {
     const target = path.join(dir, '.github', 'pull_request_template.md');
     fs.writeFileSync(target, '## Not A File');
     fs.writeFileSync(path.join(dir, 'pull_request_template.md'), '## Fallback');
-
     // BigInt stats: inodes above 2^53 alias when rounded to Number.
     const targetStat = fs.statSync(target, { bigint: true });
     fsControl.afterOpen = async (_, fh) => {
@@ -299,7 +289,6 @@ describe('readGitHubPullRequestTemplate', () => {
         })) as unknown as typeof fh.stat;
       }
     };
-
     expect(await readGitHubPullRequestTemplate(dir)).toBe('## Fallback');
   });
   it('falls back to HEAD for a deferred template in a lazy worktree', async () => {
@@ -393,7 +382,6 @@ describe('readGitHubPullRequestTemplate', () => {
       { cwd: worktree },
     );
     fs.rmSync(path.join(worktree, '.github', 'pull_request_template.md'));
-
     const result = await readGitHubPullRequestTemplate(worktree);
     expect(result).toBe(template.slice(0, GITHUB_PR_TEMPLATE_MAX_BYTES));
   });
