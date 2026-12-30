@@ -10,6 +10,13 @@ import {
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { isLocalDaemon } from '../../config/daemon';
 import { useI18n } from '../../i18n';
+import { selectionLabels } from '../../i18n/web-preview-selection';
+import {
+  type AddPreviewSelection,
+  MAX_SELECTION,
+  previewElementTag,
+  WebPreviewSelection,
+} from './WebPreviewSelection';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
 import { Button } from '../ui/button';
@@ -21,7 +28,6 @@ import {
   PREVIEW_BRIDGE_CHANNEL,
   createPreviewBridgeSession,
   deletePreviewBridgeSession,
-  formatPickedElementForComposer,
   isLoopbackPreviewUrl,
   parsePreviewBridgeMessage,
   type PreviewBridgeSession,
@@ -86,13 +92,19 @@ export function WebPreviewPanel({
   previewSources,
   onChange,
   onInsertContext,
+  onAddSelection,
 }: {
+  onAddSelection?: AddPreviewSelection;
   state: WebPreviewState;
   previewSources?: PreviewSources;
   onChange: (state: WebPreviewState) => void;
   onInsertContext?: (text: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const [selection, setSelection] = useState<
+    Array<ReturnType<typeof previewElementTag>>
+  >([]);
+  const full = selection.length >= MAX_SELECTION;
   const { baseUrl, token } = useWorkspace();
   const openExternal = useExternalLinkOpener();
   const panelId = useId();
@@ -343,15 +355,14 @@ export function WebPreviewPanel({
         return;
       }
       if (parsed.type === 'element-picked') {
-        if (!inspecting || !bridgeReady) return;
-        if (!parsed.payload.keepInspecting) {
-          setInspecting(false);
-        }
-        onInsertContext?.(
-          formatPickedElementForComposer(
-            parsed.payload,
-            displayUrl(parsed.payload.url),
-          ),
+        if (!inspecting || !bridgeReady || !onAddSelection || full) return;
+        if (!parsed.payload.keepInspecting) setInspecting(false);
+        const tag = previewElementTag(
+          parsed.payload,
+          displayUrl(parsed.payload.url),
+        );
+        setSelection((items) =>
+          items.length < MAX_SELECTION ? [...items, tag] : items,
         );
       }
     };
@@ -364,8 +375,17 @@ export function WebPreviewPanel({
     targetOrigin,
     baseUrl,
     inspecting,
-    onInsertContext,
+    onAddSelection,
+    full,
   ]);
+
+  useEffect(() => {
+    setSelection([]);
+  }, [bridgeSession]);
+
+  useEffect(() => {
+    if (full || !onAddSelection) setInspecting(false);
+  }, [full, onAddSelection]);
 
   const errorCount = diagnostics.current.reduce(
     (sum, item) => (item.kind === 'console-warn' ? sum : sum + item.count),
@@ -424,11 +444,11 @@ export function WebPreviewPanel({
               type="button"
               variant={inspecting && bridgeReady ? 'secondary' : 'ghost'}
               size="sm"
-              disabled={!loopbackSupported || !onInsertContext}
+              disabled={!loopbackSupported || !onAddSelection || full}
               aria-pressed={inspecting && bridgeReady}
               title={
                 loopbackSupported
-                  ? t('webPreview.inspectHint')
+                  ? selectionLabels[language].hint
                   : t('webPreview.inspectLoopbackOnly')
               }
               onClick={() => {
@@ -499,7 +519,7 @@ export function WebPreviewPanel({
           onRetry={
             bridgeFailed &&
             loopbackSupported &&
-            (captureMode === 'console' || onInsertContext)
+            (captureMode === 'console' || onAddSelection)
               ? () => startCapture(captureMode)
               : undefined
           }
@@ -573,10 +593,26 @@ export function WebPreviewPanel({
           />
         </div>
       )}
+      {selection.length > 0 && bridgeEnabled && (
+        <WebPreviewSelection
+          items={selection}
+          onRemove={(id) =>
+            setSelection((items) => items.filter((item) => item.id !== id))
+          }
+          onAdd={
+            onAddSelection &&
+            ((request) => {
+              if (!onAddSelection(selection, request)) return;
+              setInspecting(false);
+              setSelection([]);
+            })
+          }
+        />
+      )}
       {url && (
         <p className="shrink-0 text-xs text-muted-foreground">
           {inspecting && bridgeReady
-            ? t('webPreview.inspectActive')
+            ? selectionLabels[language].hint
             : t('webPreview.live')}
         </p>
       )}

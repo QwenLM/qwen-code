@@ -804,9 +804,13 @@ describe('ArtifactPanel web previews', () => {
     const renderPanel = (
       activeTabId: string,
       viewport: 'desktop' | 'mobile' = 'desktop',
+      currentSessionId = 'first',
+      workspaceCwd = '/primary',
     ) => (
       <I18nProvider language="en">
         <ArtifactPanel
+          currentSessionId={currentSessionId}
+          workspaceCwd={workspaceCwd}
           artifacts={[]}
           tabs={[
             {
@@ -838,6 +842,14 @@ describe('ArtifactPanel web previews', () => {
     expect(container.querySelector('iframe')).toBe(frame);
     expect(frame?.closest('[hidden]')).toBeNull();
     expect(frame?.style.width).toBe('390px');
+    act(() => root.render(renderPanel('preview', 'mobile', 'second')));
+    const next = container.querySelector('iframe');
+    expect(next).not.toBeNull();
+    expect(next).not.toBe(frame);
+    act(() =>
+      root.render(renderPanel('preview', 'mobile', 'second', '/secondary')),
+    );
+    expect(container.querySelector('iframe')).not.toBe(next);
   });
 });
 

@@ -1108,6 +1108,7 @@ import {
   type WebShellBuiltinAtProvidersConfig,
   type ComposerTagClickHandler,
   type ComposerTagRenderer,
+  type WebShellComposerTag,
   type WebShellComposerTagIconMap,
   type WebShellBottomStatusItem,
   type WebShellPreparedSubmit,
@@ -28491,6 +28492,23 @@ export function App({
         : undefined,
     onOpenWebPreview: workspaceContextActive ? openWebPreviewTab : undefined,
     onWebPreviewChange: updateWebPreviewTab,
+    onAddPreviewSelection:
+      workspaceContextActive &&
+      !dialogOpen &&
+      !composerShellMode &&
+      !showMissingSessionState &&
+      mainView === 'chat' &&
+      artifactPanelRestoredSessionKeyRef.current === panelStateKey
+        ? (tags: WebShellComposerTag[], request: string) => {
+            const editor = editorRef.current;
+            if (!editor || editor.isShellMode()) return false;
+            editor.addTags(tags, { placement: 'top' });
+            if (request) appendPreviewText(editor, request);
+            revealPanelComposer();
+            requestAnimationFrame(() => editor.focus());
+            return true;
+          }
+        : undefined,
     onInsertPreviewContext:
       workspaceContextActive && !dialogOpen && mainView === 'chat'
         ? (text: string, source?: 'web') => {
