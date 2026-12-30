@@ -201,6 +201,7 @@ it('rejects unavailable, shell and disabled editors', () => {
   const { editor, target, buttons, container, panel } = setup();
   target.editor.current = null;
   act(() => buttons()[0]!.click());
+  expect(container.querySelector('[role="status"]')).toBeNull();
   target.editor.current = editor;
   editor.isShellMode.mockReturnValueOnce(true);
   act(() => buttons()[0]!.click());
@@ -209,10 +210,23 @@ it('rejects unavailable, shell and disabled editors', () => {
   );
   target.enabled = false;
   act(() => buttons()[0]!.click());
+  expect(container.querySelector('[role="status"]')).toBeNull();
   expect(editor.insertText).not.toHaveBeenCalled();
   expect(target.reveal).not.toHaveBeenCalled();
   rerenderReact(container, panel());
   expect(buttons()).toHaveLength(0);
+});
+
+it('hides quotes when the parent owner guard or editor becomes unavailable', () => {
+  const { editor, target, container, panel, buttons, isCurrent } = setup();
+  isCurrent.mockReturnValue(false);
+  rerenderReact(container, panel());
+  expect(buttons()).toHaveLength(0);
+  isCurrent.mockReturnValue(true);
+  target.editor.current = null;
+  rerenderReact(container, panel());
+  expect(buttons()).toHaveLength(0);
+  target.editor.current = editor;
 });
 
 it('only appends the clicked completed answer to its current parent', () => {

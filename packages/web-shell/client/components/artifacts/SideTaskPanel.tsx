@@ -26,7 +26,10 @@ import type {
 } from '../../unavailableModels';
 import { ChatPane } from '../ChatPane';
 import { isCommandPrefix } from '../composer/shell-mode-input';
-import { SideTaskQuoteContext } from '../reply-quote-bridge';
+import {
+  SideTaskQuoteContext,
+  type SideTaskQuoteResult,
+} from '../reply-quote-bridge';
 import type { TableComposer } from '../table-selection/TableSelectionAction';
 import { formatReplyQuoteBodyAsBlockquote } from '../../utils/reply-quote';
 import { Button } from '../ui/button';
@@ -444,17 +447,17 @@ function SideTaskSession({
 
   const taskTitle = connection.displayName?.trim() || title;
   const quoteToMain = useCallback(
-    (answer: string) => {
+    (answer: string): SideTaskQuoteResult => {
       const editor = parentComposer?.editor.current;
       if (
         !parentComposer?.enabled ||
         !parentComposer.isCurrent() ||
-        !editor?.insertText ||
-        editor.isShellMode()
+        !editor?.insertText
       )
-        return false;
+        return 'unavailable';
+      if (editor.isShellMode()) return 'command';
       const draft = editor.getText();
-      if (isCommandPrefix(draft)) return false;
+      if (isCommandPrefix(draft)) return 'command';
       const source = t('sideTask.quoteSource', {
         title: taskTitle.replace(/\s+/g, ' '),
       });
@@ -472,7 +475,7 @@ function SideTaskSession({
       };
       parentComposer.reveal?.(focus);
       requestAnimationFrame(focus);
-      return true;
+      return 'inserted';
     },
     [parentComposer, taskTitle, t],
   );
@@ -486,6 +489,8 @@ function SideTaskSession({
   }
   const canQuote =
     parentComposer?.enabled &&
+    !!parentComposer.editor.current &&
+    parentComposer.isCurrent() &&
     connection.status === 'connected' &&
     connection.sessionId === sessionId &&
     connection.workspaceCwd === workspaceCwd &&

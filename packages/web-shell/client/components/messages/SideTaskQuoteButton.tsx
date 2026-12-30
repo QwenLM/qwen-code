@@ -47,7 +47,7 @@ export function SideTaskQuoteButton({ content }: { content: string }) {
             type="button"
             className={`${styles.copyButton} ${styles.quoteButton}`}
             aria-label={t('sideTask.quoteToMain')}
-            onClick={() => setQuoteBlocked(!quoteToMain(content))}
+            onClick={() => setQuoteBlocked(quoteToMain(content) === 'command')}
             onBlur={() => setQuoteBlocked(false)}
           >
             <QuoteIcon />

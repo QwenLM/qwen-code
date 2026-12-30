@@ -372,6 +372,23 @@ describe('web-shell i18n catalog', () => {
     }
   });
 
+  it.each(['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const)(
+    'translates the side-task quote keys in %s',
+    (language) => {
+      const en = getTranslator('en');
+      const t = getTranslator(language);
+      for (const key of [
+        'sideTask.quoteToMain',
+        'sideTask.quoteSource',
+        'sideTask.quoteBlocked',
+      ] as const) {
+        const enText = en(key, { title: 'T' });
+        expect(t(key, { title: 'T' })).toBeTruthy();
+        expect(t(key, { title: 'T' })).not.toBe(enText);
+      }
+    },
+  );
+
   it('localizes the scheduled-task workspace host-lock hint', () => {
     expect(getTranslator('en')('scheduledTasks.workspaceFixedByHost')).toBe(
       'Fixed by host',

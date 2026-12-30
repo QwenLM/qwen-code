@@ -20,8 +20,10 @@ export interface ReplyQuoteScrollHandle {
   ) => boolean;
 }
 
+export type SideTaskQuoteResult = 'inserted' | 'command' | 'unavailable';
+
 export const SideTaskQuoteContext = createContext<
-  ((answer: string) => boolean) | undefined
+  ((answer: string) => SideTaskQuoteResult) | undefined
 >(undefined);
 
 export interface ReplyQuoteBridgeValue {
