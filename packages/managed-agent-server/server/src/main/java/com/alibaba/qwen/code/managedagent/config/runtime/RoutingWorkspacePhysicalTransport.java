@@ -73,6 +73,11 @@ final class RoutingWorkspacePhysicalTransport implements WorkspacePhysicalTransp
     }
 
     @Override
+    public CompletionStage<Map<String, String>> observeWorkerEnvironment(RuntimeBindingRecord runtime) {
+        return delegate(runtime).observeWorkerEnvironment(runtime);
+    }
+
+    @Override
     public void configureExtensionPreparation(ExtensionPreparation preparation) {
         primary.configureExtensionPreparation(preparation);
         external.configureExtensionPreparation(preparation);
