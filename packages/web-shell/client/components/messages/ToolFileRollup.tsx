@@ -57,9 +57,17 @@ export function ToolFileRollup({
     if (calls) calls.push(tool);
     else files.set(path, [tool]);
   }
-  return Array.from(files, ([path, calls]) => {
-    if (calls.length < 2) return null;
-    const label = sanitizeControlChars(path);
+  // Escape literal backslashes only when this index needs escape notation.
+  const repeated = Array.from(files).filter(([, calls]) => calls.length > 1);
+  const escapePaths = repeated.some(
+    ([path]) => path.includes('\t') || sanitizeControlChars(path) !== path,
+  );
+  return repeated.map(([path, calls]) => {
+    const label = escapePaths
+      ? sanitizeControlChars(
+          path.replaceAll('\\', '\\\\').replaceAll('\t', '\\t'),
+        )
+      : path;
     return (
       <div key={path} role="group" aria-label={label} className={styles.file}>
         <bdi dir="ltr" className={styles.path}>

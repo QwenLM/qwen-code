@@ -233,7 +233,16 @@ it('escapes controls in labels but groups by the original path', () => {
     edit('1', { args }),
     edit('2', { args }),
     edit('3', { args: { file_path: literal } }),
+    edit('4', { args: { file_path: literal } }),
+    edit('5', { args: { file_path: 'src/a\tb' } }),
+    edit('6', { args: { file_path: 'src/a\tb' } }),
   ])!;
+  const groups = host.querySelectorAll('[role="group"]');
+  expect(Array.from(groups, (row) => row.getAttribute('aria-label'))).toEqual([
+    literal,
+    'src/a\\\\u202etxt.exe',
+    'src/a\\tb',
+  ]);
   expect(group.querySelector('bdi')?.textContent).toBe(literal);
   expect(group.getAttribute('aria-label')).toBe(literal);
   expect(group.textContent).toContain('Edits: 2');
