@@ -2203,16 +2203,6 @@ describe('createProductionDispatch', () => {
     });
     expect(outcome.result).toBeNull();
     const reported = agentCompleted.mock.calls[0][1] as string;
-    await import('node:fs').then((fs) =>
-      fs.writeFileSync(
-        '/tmp/qc-prs/audit/r30-probe.txt',
-        JSON.stringify(reported.slice(110, 150)) +
-          '\n' +
-          reported.length +
-          '\n' +
-          JSON.stringify(reported.slice(-6)),
-      ),
-    );
     expect(reported).toMatch(
       /did not complete \(terminate mode: TIMEOUT\)\. Summary: - fixed the retry می\u200Cرود 👩\u200D👧 x+…$/,
     );
