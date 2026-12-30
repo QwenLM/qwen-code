@@ -6108,7 +6108,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
             expect.objectContaining({
               type: 'status',
               clearActiveText: false,
-              text: 'Bound PRs: #7 (open)\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
+              text: 'Bound PRs: #7 (open)\nUsage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
             }),
           ]);
         });
