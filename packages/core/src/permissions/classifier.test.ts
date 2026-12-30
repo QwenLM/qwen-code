@@ -12,7 +12,8 @@ const debugLoggerMock = vi.hoisted(() => ({
   warn: vi.fn(),
 }));
 
-vi.mock('../utils/sideQuery.js', () => ({
+vi.mock('../utils/sideQuery.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/sideQuery.js')>()),
   runSideQuery: (...args: unknown[]) => runSideQueryMock(...args),
 }));
 
@@ -304,7 +305,7 @@ describe('classifyAction — main-model review after stage 1 deadline', () => {
         thinkingConfig: { includeThoughts: true },
       },
     });
-    expect(main.systemInstruction).toContain('without producing a verdict');
+    expect(main.systemInstruction).toContain('did not return a valid verdict');
     expect(main.systemInstruction).not.toContain('Stage 1 flagged');
     expect(fast.abortSignal.aborted).toBe(true);
     expect(main.abortSignal.aborted).toBe(false);
@@ -357,7 +358,7 @@ describe('classifyAction — main-model review after stage 1 deadline', () => {
     'Prompt is too long: 200000 tokens > 128000 maximum',
     'AbortError: unrelated request interruption',
   ])(
-    'does not use the main model for non-deadline failure: %s',
+    'does not use the main model based on an error message alone: %s',
     async (error) => {
       runSideQueryMock.mockRejectedValueOnce(new Error(error));
 

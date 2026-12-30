@@ -14,7 +14,8 @@
  *                     reduce false positives. (`thinking` is a plain output
  *                     field unless API thinking is explicitly enabled.)
  *
- * A stage-1 deadline gets one complete review from a distinct session model.
+ * A stage-1 timeout or invalid response gets one complete review from a
+ * distinct session model.
  * Unrecovered failures return shouldBlock=true with unavailable=true.
  */
 
@@ -22,7 +23,7 @@ import type { Content } from '@google/genai';
 import type { Config } from '../config/config.js';
 import { isContextLengthExceededError } from '../utils/contextLengthError.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { runSideQuery } from '../utils/sideQuery.js';
+import { runSideQuery, SideQuerySchemaError } from '../utils/sideQuery.js';
 import {
   buildClassifierSystemPrompt,
   STAGE1_SUFFIX,
@@ -202,13 +203,16 @@ export async function classifyAction(
   } catch (err) {
     if (input.signal.aborted) throw err;
     const mainModel = input.config.getModel();
-    if (stage1Deadline.aborted && mainModel !== getModelLabel(input.config)) {
+    if (
+      mainModel !== getModelLabel(input.config) &&
+      (stage1Deadline.aborted || err instanceof SideQuerySchemaError)
+    ) {
       const mainSignal = AbortSignal.any([
         input.signal,
         AbortSignal.timeout(classifierSettings.stage2TimeoutMs),
       ]);
       debugLogger.warn(
-        `Stage 1 deadline reached; reviewing stage=main model=${mainModel}`,
+        `Reviewing stage=main model=${mainModel} cause=${stage1Deadline.aborted ? 'timeout' : 'invalid_response'}`,
       );
       try {
         mainSignal.throwIfAborted();

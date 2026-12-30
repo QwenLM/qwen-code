@@ -80,10 +80,11 @@ the classifier.
 
 The classifier uses your configured fast model
 (`/model --fast`). If no fast model is configured, the main session
-model is used instead. If the fast model's Stage 1 reaches its deadline and
-the session model has a different configured identifier, Auto Mode asks the
-session model for one complete independent review before falling back to
-manual approval. The pending action and session stay in Auto Mode.
+model is used instead. If Stage 1 times out or returns an invalid response
+(for example, a missing `shouldBlock` field), Auto Mode asks the session
+model for one independent review when its configured identifier differs
+from the fast model's. The invalid response grants no permission. The
+pending action and session stay in Auto Mode.
 
 This review receives the same filtered context and policy, with a fresh
 deadline using `permissions.autoMode.classifier.timeouts.stage2Ms` (30 seconds
@@ -253,12 +254,11 @@ want non-English reasons, add a hint like
 
 Auto Mode protects you from getting stuck:
 
-- A fast-model Stage 1 deadline first gets the distinct session-model review
-  described above. If that review also fails or times out, or the configured
-  fast and session model identifiers match, the action falls back to manual
-  approval. Other classifier failures (API errors, context overflow, invalid
-  responses, or a failed Stage 2 review) still fall back directly. The
-  confirmation recommends Default Mode and offers
+- A Stage 1 timeout or invalid response first gets the independent review
+  described above. If the review fails, times out, or returns an invalid
+  verdict, or both models have the same identifier, Auto Mode asks you.
+  API errors, context overflow, and failed Stage 2 reviews still go
+  directly to manual approval. The confirmation recommends Default Mode and offers
   **Switch to Default Mode and allow once** alongside Allow once and Reject.
   Switching affects only the current runtime session; it does not change your
   saved settings.
@@ -352,11 +352,11 @@ tightened over time.
 
 **Does Auto Mode send my code to a third party?**
 
-Auto Mode uses the endpoint configured for your fast model, or your session
-model when no fast model is configured or a Stage 1 timeout triggers the
-session-model review. Configure both models with your self-hosted endpoint
-if classification must stay there. Fallback uses the same filtered context;
-it does not add tool results or full conversation contents.
+Auto Mode normally uses the fast model's endpoint. It uses the session
+model's endpoint when no fast model is configured or when a Stage 1 timeout
+or invalid response triggers an independent review. Configure both models
+with your self-hosted endpoint if classification must stay there. The review
+uses the same filtered context and excludes tool results and the full transcript.
 
 **Will my secrets / `.env` contents reach the classifier?**
 

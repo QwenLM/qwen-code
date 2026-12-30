@@ -29,7 +29,8 @@ const promptFor = (settings: AutoModeSettings = {}) =>
   buildClassifierSystemPrompt(makeConfig(settings));
 
 it('requests an independent main-model verdict without inventing a fast block', () => {
-  expect(MAIN_MODEL_SUFFIX).toContain('timed out without producing a verdict');
+  expect(MAIN_MODEL_SUFFIX).toContain('did not return a valid verdict');
+  expect(MAIN_MODEL_SUFFIX).not.toContain('timed out');
   expect(MAIN_MODEL_SUFFIX).toContain('Independently evaluate');
   expect(MAIN_MODEL_SUFFIX).toContain('using the rules above');
   expect(MAIN_MODEL_SUFFIX).toContain('shouldBlock=false');

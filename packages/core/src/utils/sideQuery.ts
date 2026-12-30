@@ -18,6 +18,8 @@ import {
   readOutputLanguagePreference,
 } from './side-query-output-language.js';
 
+export class SideQuerySchemaError extends Error {}
+
 export interface SideQueryJsonOptions<TResponse> {
   contents: Content[];
   schema: Record<string, unknown>;
@@ -240,7 +242,9 @@ export async function runSideQuery<TResponse>(
 
     const schemaError = SchemaValidator.validate(options.schema, response);
     if (schemaError) {
-      throw new Error(`Invalid side query response: ${schemaError}`);
+      throw new SideQuerySchemaError(
+        `Invalid side query response: ${schemaError}`,
+      );
     }
 
     const customError = options.validate?.(response);
