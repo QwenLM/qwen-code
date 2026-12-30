@@ -114,6 +114,7 @@ import {
   ManagedSheetContext,
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
+import { useLocalWorkersNavigation } from './LocalWorkersPage';
 import { ManagedGatewayNavigation } from './ManagedGatewayNavigation';
 import { ManagedStatusEmbeddedEntry } from './status/ManagedStatusLauncher';
 import {
@@ -470,7 +471,7 @@ function ManagedSessionsContent({
   onArchivedSessionsStatusChange,
   renderNavigation,
   renderArchivedNavigation,
-  interactive,
+  interactive: hostInteractive,
   creationSkills,
   navigationActive,
   navigationSearch,
@@ -536,7 +537,14 @@ function ManagedSessionsContent({
   const home = hostSessionOnly || navigationTarget !== undefined;
   const gateway = useContext(ManagedGatewayContext) && !home;
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const pageRef = useRef<HTMLDivElement>(null);
   const sidebarTrigger = useRef<HTMLButtonElement>(null);
+  const workersNav = useLocalWorkersNavigation(
+    () => setSidebarOpen(false),
+    () => pageRef.current?.focus({ preventScroll: true }),
+    sessionId,
+  );
+  const interactive = hostInteractive && !workersNav.page;
   const [canOpenLibrary, setCanOpenLibrary] = useState(false);
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
   const clientId = useMemo(
@@ -716,7 +724,6 @@ function ManagedSessionsContent({
         : undefined,
     [fileReferences.actions, mcp],
   );
-  const pageRef = useRef<HTMLDivElement>(null);
   const portalRoot = useWebShellPortalRoot();
   const taskTriggerRef = useRef<HTMLButtonElement>(null);
   const diagnosticsTriggerRef = useRef<HTMLButtonElement>(null);
@@ -790,8 +797,9 @@ function ManagedSessionsContent({
     };
     // A host that mounts before it has a session renders the ref-less waiting
     // section, so the measured pane appears on a later commit of the same
-    // instance; without re-running here the observer never attaches.
-  }, [sessionId, hostSessionOnly]);
+    // instance; without re-running here the observer never attaches. The
+    // Worker page hides the pane, so re-measure when it opens or closes.
+  }, [sessionId, hostSessionOnly, workersNav.open]);
   useEffect(() => setTaskPanelSession(undefined), [provider, sessionId]);
   useEffect(() => setDeliverablePanelState(undefined), [provider, sessionId]);
   const [sessions, setSessions] = useState<ManagedAgentSessionSummary[]>([]);
@@ -837,7 +845,7 @@ function ManagedSessionsContent({
     clientId,
     sessionId,
     detail.summary,
-    interactive,
+    hostInteractive,
     (renamedSessionId, displayName) => {
       detail.applyTitle(renamedSessionId, displayName);
       listLifetime.current?.abort();
@@ -1101,7 +1109,7 @@ function ManagedSessionsContent({
   const githubPrs = useManagedGitHubPrs({
     provider,
     workspaceId,
-    interactive,
+    interactive: hostInteractive,
     clientId,
     t,
     setSessions,
@@ -1243,7 +1251,7 @@ function ManagedSessionsContent({
     provider,
     workspaceId,
     sessionId,
-    interactive,
+    interactive: hostInteractive,
     summary: filesSummary,
     findSession: (id) =>
       lifecycleSummaries.find((s) => s.sessionId === id) ??
@@ -1321,32 +1329,38 @@ function ManagedSessionsContent({
   const sessionActions = (
     session: ManagedAgentSessionSummary,
     sidebar = false,
-  ) => (
-    <ManagedSessionActions
-      session={session}
-      sidebar={sidebar}
-      lifecycle={Boolean(provider.lifecycle)}
-      state={lifecycle.states[session.sessionId]}
-      exporting={exporting[session.sessionId]}
-      onAction={lifecycleAction}
-      onConfirm={lifecycle.confirm}
-      onRename={
-        sidebar && rename.canRename(session)
-          ? () => rename.open(session)
-          : undefined
-      }
-      onHooks={
-        provider.hooks ? () => setHooksOwner({ provider, session }) : undefined
-      }
-      onGit={git.sessionAction(session)}
-      {...githubPrs.sessionActions(session)}
-      onExport={
-        provider.exportSnapshot
-          ? (id, format) => void exportSession(id, format)
-          : undefined
-      }
-    />
-  );
+  ) => {
+    const prs = githubPrs.sessionActions(session);
+    return (
+      <ManagedSessionActions
+        session={session}
+        sidebar={sidebar}
+        lifecycle={Boolean(provider.lifecycle)}
+        state={lifecycle.states[session.sessionId]}
+        exporting={exporting[session.sessionId]}
+        onAction={workersNav.leave(lifecycleAction)}
+        onConfirm={workersNav.leave(lifecycle.confirm)}
+        onRename={
+          sidebar && rename.canRename(session)
+            ? workersNav.leave(() => rename.open(session))
+            : undefined
+        }
+        onHooks={
+          provider.hooks
+            ? workersNav.leave(() => setHooksOwner({ provider, session }))
+            : undefined
+        }
+        onGit={workersNav.leave(git.sessionAction(session))}
+        onBindPr={workersNav.leave(prs.onBindPr)}
+        onRefreshPrs={prs.onRefreshPrs}
+        onExport={
+          provider.exportSnapshot
+            ? (id, format) => void exportSession(id, format)
+            : undefined
+        }
+      />
+    );
+  };
   const messageProjector = useMemo(
     () => createManagedMessageProjector(),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- provider and sessionId are projector cache reset keys
@@ -3047,6 +3061,7 @@ function ManagedSessionsContent({
   discardPendingRef.current = discardPending;
 
   function goHome() {
+    workersNav.close();
     approvals.cancelInboxFocus();
     onSelectSession(undefined);
     setError(undefined);
@@ -3063,6 +3078,7 @@ function ManagedSessionsContent({
   }
 
   function openSession(id: string, targetWorkspaceId?: string) {
+    workersNav.close();
     approvals.cancelInboxFocus();
     if (gateway) {
       setSidebarOpen(false);
@@ -3123,7 +3139,7 @@ function ManagedSessionsContent({
       aria-label={t('managed.sessions')}
       className={`flex min-h-0 flex-col gap-1 overflow-y-auto ${home || gateway ? '' : 'max-h-48 md:max-h-none'}`}
     >
-      {!interactive && error && (
+      {!hostInteractive && error && (
         <p
           role="alert"
           className="whitespace-pre-line text-sm text-destructive"
@@ -3293,19 +3309,21 @@ function ManagedSessionsContent({
           active={navigationActive}
           search={home && !onSidebarSnapshotChange ? navigationSearch : ''}
           revision={workspaceRevision}
-          onSelectWorkspace={onSelectWorkspace}
+          onSelectWorkspace={workersNav.leave(onSelectWorkspace)}
           onSelectSession={openSession}
           onWorkspacesChange={recordWorkspaces}
           onArtifactLibraryChange={gateway ? setCanOpenLibrary : undefined}
           onOpenArtifactLibrary={
-            interactive
-              ? (workspaceId, label) =>
-                  setArtifactLibraryWorkspace({ workspaceId, label })
+            hostInteractive
+              ? (workspaceId, label) => {
+                  workersNav.close();
+                  setArtifactLibraryWorkspace({ workspaceId, label });
+                }
               : undefined
           }
-          onOpenGit={git.openGit}
+          onOpenGit={workersNav.leave(git.openGit)}
           gitWorkspace={git.gitWorkspace}
-          onOpenGitHubPrs={githubPrs.openWorkspace}
+          onOpenGitHubPrs={workersNav.leave(githubPrs.openWorkspace)}
           onInvalidatePrPreview={githubPrs.invalidatePreview}
         />
       ) : (
@@ -3556,7 +3574,11 @@ function ManagedSessionsContent({
       // so "type anywhere" keeps working after a click inside the pane.
       data-web-shell-focus-region
       className={
-        home ? 'flex h-full min-h-0 flex-col' : pageStyles.standalonePage
+        workersNav.page
+          ? shellStyles.chatViewHidden
+          : home
+            ? 'flex h-full min-h-0 flex-col'
+            : pageStyles.standalonePage
       }
     >
       {/* The uncertain-request action unmounts on the Discard click itself, so
@@ -5140,6 +5162,7 @@ function ManagedSessionsContent({
       navigation={navigation}
       primaryNavigation={
         <ManagedGatewayNavigation
+          workersEntry={workersNav.entry}
           provider={provider}
           clientId={clientId}
           sessionId={sessionId}
@@ -5148,12 +5171,13 @@ function ManagedSessionsContent({
           openPullRequests={githubPrs.openWorkspace}
           onHome={goHome}
           onSessions={() => {
+            workersNav.close();
             setTitleQuery(undefined);
             setArchiveState('unarchived');
             sessionsNavRef.current?.focus({ preventScroll: true });
             sessionsNavRef.current?.scrollIntoView?.({ block: 'start' });
           }}
-          onCloseSidebar={() => setSidebarOpen(false)}
+          onCloseSidebar={workersNav.leave(() => setSidebarOpen(false))}
           onOpenSession={openSession}
           onFocusInboxItem={approvals.focusInboxAction}
           onOpenArtifactLibrary={
@@ -5193,6 +5217,7 @@ function ManagedSessionsContent({
       onSelectSession={openSession}
     >
       {page}
+      {workersNav.page}
     </ManagedStandaloneSidebar>
   ) : (
     page
