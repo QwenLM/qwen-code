@@ -478,6 +478,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/artifact-list-messages.transcript-stub.ts',
     ],
     [
+      './client/components/artifacts/html-preview-workbench-messages.ts',
+      './client/components/artifacts/html-preview-workbench-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/context-compression-ux-messages.ts',
       './client/components/context-compression-ux-messages.transcript-stub.ts',
     ],

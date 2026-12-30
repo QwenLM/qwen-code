@@ -70,6 +70,7 @@ import { ARTIFACT_LIST_MESSAGES_RU } from './components/artifacts/artifact-list-
 import { EVENT_INBOX_MESSAGES_RU } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_RU } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_RU } from './components/workspaces/workspace-removal-messages.js';
+import { HTML_PREVIEW_WORKBENCH_MESSAGES_RU } from './components/artifacts/html-preview-workbench-messages.js';
 import { MANAGED_MCP_MESSAGES_RU } from './components/managed/managed-mcp-messages.js';
 // The Russian catalog is split so `--mode transcript` can stub these
 // modules (see vite.lib.config.ts). Exported HTML would otherwise ship a
@@ -160,6 +161,7 @@ export const RU: Messages = {
   ...EVENT_INBOX_MESSAGES_RU,
   ...CHANNELS_HUB_MESSAGES_RU,
   ...WORKSPACE_REMOVAL_MESSAGES_RU,
+  ...HTML_PREVIEW_WORKBENCH_MESSAGES_RU,
   'sidebar.sessionPrOpenExternal': (v) =>
     `Открыть пул-реквест #${v?.number ?? ''} на GitHub`,
 };
