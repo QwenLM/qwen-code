@@ -44,17 +44,61 @@ type Run = Omit<
   'review'
 >;
 
+const REVIEW_KEYS = ['headSha', 'baseSha', 'verdict', 'summary', 'findings'];
+
+function containsReviewReport(text: string): boolean {
+  let start = -1;
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (quoted) {
+      if (char === '\\') i++;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') {
+      if (depth > 0) quoted = true;
+    } else if (char === '{') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (char === '}' && depth > 0) {
+      depth--;
+      if (depth === 0) {
+        try {
+          const parsed: unknown = JSON.parse(text.slice(start, i + 1));
+          if (
+            parsed !== null &&
+            typeof parsed === 'object' &&
+            !Array.isArray(parsed) &&
+            REVIEW_KEYS.every((key) => key in parsed)
+          ) {
+            return true;
+          }
+        } catch {
+          // Not JSON; keep scanning for a later report.
+        }
+        start = -1;
+      }
+    }
+  }
+  return false;
+}
+
 function parseReview(report: string): unknown {
   if (report.trimStart().startsWith('{')) return JSON.parse(report);
 
   // Message chunks can join introductory prose directly to the opening fence.
-  const parts = report.trimEnd().split('```', 4);
-  if (parts.length !== 3 || parts[2] !== '' || /[{}]/.test(parts[0])) {
+  const trimmed = report.trimEnd();
+  const open = trimmed.indexOf('```');
+  if (open === -1 || containsReviewReport(trimmed.slice(0, open))) {
     throw new Error('Invalid review envelope');
   }
-  const body = /^json[ \t]*\r?\n([\s\S]*)\n[ \t]*$/i.exec(parts[1]);
-  if (!body) throw new Error('Invalid JSON fence');
-  return JSON.parse(body[1]);
+  const fenced = trimmed.slice(open + 3);
+  const info = /^[ \t]*json[ \t]*\r?\n/i.exec(fenced);
+  if (!info) throw new Error('Invalid JSON fence');
+  const content = fenced.slice(info[0].length);
+  const close = /\r?\n[ \t]*```$/.exec(content);
+  if (!close) throw new Error('Invalid JSON fence');
+  return JSON.parse(content.slice(0, close.index));
 }
 
 export function checkReview(run: Run, report: string, patch: string) {
@@ -63,6 +107,51 @@ export function checkReview(run: Run, report: string, patch: string) {
   } catch {
     throw new PrTaskFailure('invalid_report');
   }
+}
+
+function unquoteGitPath(header: string): string | undefined {
+  let path = header.replace(/\t$/, '');
+  if (path.startsWith('"')) {
+    if (path.length < 2 || !path.endsWith('"')) return undefined;
+    let decoded = '';
+    for (let i = 1; i < path.length - 1; i++) {
+      const char = path[i]!;
+      if (char !== '\\') {
+        decoded += char;
+        continue;
+      }
+      const next = path[++i];
+      if (next === undefined) return undefined;
+      const escapes: Record<string, string> = {
+        a: '\x07',
+        b: '\b',
+        t: '\t',
+        n: '\n',
+        v: '\v',
+        f: '\f',
+        r: '\r',
+        '"': '"',
+        '\\': '\\',
+      };
+      if (next in escapes) {
+        decoded += escapes[next];
+      } else if (/[0-7]/.test(next)) {
+        let octal = next;
+        while (
+          octal.length < 3 &&
+          path[i + 1] !== undefined &&
+          /[0-7]/.test(path[i + 1]!)
+        ) {
+          octal += path[++i];
+        }
+        decoded += String.fromCharCode(Number.parseInt(octal, 8));
+      } else {
+        return undefined;
+      }
+    }
+    path = decoded;
+  }
+  return path.startsWith('b/') ? path.slice(2) : undefined;
 }
 
 function validateReview(run: Run, report: string, patch: string) {
@@ -112,8 +201,8 @@ function validateReview(run: Run, report: string, patch: string) {
       remaining = 0;
     } else if (header && row.startsWith('+++ ')) {
       header = false;
-      if (row.startsWith('+++ b/'))
-        lines = pending.get(row.slice(6).replace(/\t$/, ''));
+      const path = unquoteGitPath(row.slice(4));
+      if (path !== undefined) lines = pending.get(path);
     } else if (row.startsWith('@@ ')) {
       header = false;
       if (!lines) continue;
