@@ -19,6 +19,7 @@ import {
   closeSync,
   existsSync,
   openSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -386,6 +387,14 @@ const PLAIN_TEXT_CONTEXT_EVENTS: ReadonlySet<HookEventName> = new Set([
   HookEventName.UserPromptExpansion,
   HookEventName.PreCompact,
 ]);
+
+function canOutliveParent(event: HookEventName): boolean {
+  return (
+    event === HookEventName.MessageDisplay ||
+    event === HookEventName.StopFailure ||
+    event === HookEventName.SessionDelete
+  );
+}
 
 function isNoSuchProcessError(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ESRCH';
@@ -925,18 +934,33 @@ export class HookRunner {
         hookConfig.type !== HookType.Command ||
         hookConfig.requiresCheckout === false;
       if (!checkoutExempt) {
-        const canonicalCwd = await canonicalizeLazyWorktreePath(input.cwd);
+        let canonicalCwd: string | undefined;
+        if (canOutliveParent(eventName)) {
+          // The parent may exit immediately after dispatch. Hand off a ready
+          // checkout to the supervisor before yielding to the event loop.
+          try {
+            canonicalCwd = realpathSync.native(input.cwd);
+          } catch {
+            // A deferred directory may only have an existing ancestor.
+          }
+        }
+        canonicalCwd ??= await canonicalizeLazyWorktreePath(input.cwd);
         const pending = canonicalCwd
           ? lazyWorktreePendingPath(canonicalCwd)
           : undefined;
-        const trustedCwd =
-          canonicalCwd !== undefined &&
-          (this.config === undefined ||
-            isLazyMaterializationPathTrusted(this.config, canonicalCwd));
-        if (canonicalCwd && pending && existsSync(pending) && trustedCwd) {
+        if (
+          canonicalCwd &&
+          pending &&
+          existsSync(pending) &&
+          (!this.config ||
+            isLazyMaterializationPathTrusted(this.config, canonicalCwd))
+        ) {
           const { materializeLazyWorktree } = await import(
             '../services/lazy-worktree.js'
           );
+          if (signal?.aborted) {
+            return this.cancelledResult(hookConfig, eventName);
+          }
           try {
             await materializeLazyWorktree(canonicalCwd, signal);
           } catch (error) {
@@ -945,9 +969,10 @@ export class HookRunner {
             }
             throw error;
           }
-          if (signal?.aborted) {
-            return this.cancelledResult(hookConfig, eventName);
-          }
+        }
+        // Resolving the cwd also yields for ordinary, fully checked out projects.
+        if (signal?.aborted) {
+          return this.cancelledResult(hookConfig, eventName);
         }
       }
       // Check if this is an async command hook
@@ -1644,10 +1669,7 @@ export class HookRunner {
       let isolationUnavailable = false;
 
       const survivesParentExit =
-        !options?.waitForProcessTree &&
-        (eventName === HookEventName.MessageDisplay ||
-          eventName === HookEventName.StopFailure ||
-          eventName === HookEventName.SessionDelete);
+        !options?.waitForProcessTree && canOutliveParent(eventName);
       let parentIndependentInputPath: string | undefined;
       let parentIndependentInvocationPath: string | undefined;
       const removeParentIndependentFiles = () => {

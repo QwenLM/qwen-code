@@ -567,30 +567,36 @@ describe('workspace Git ignore query', () => {
     expect(response.headers['retry-after']).toBe('1');
   });
 
-  it('keeps ignore paths relative to a deferred cwd when querying from the root', async () => {
-    await fs.writeFile(
-      path.join(repo, '.gitignore'),
-      '/src/lib/drop.log\n/keep.log\n',
-    );
-    vi.spyOn(
-      routeRuntime,
-      'resolveSessionManagedGitCwdForRoute',
-    ).mockImplementationOnce(
-      async (_req, _res, _runtime, _route, _send, options) => {
-        if (typeof options === 'object') {
-          options.onDeferredSubdirectory?.('src/lib');
-        }
-        return repo;
-      },
-    );
-    const { app } = mount();
-    const response = await request(app)
-      .post('/workspaces/selected/git/check-ignore')
-      .query({ cwd: path.join(repo, 'src/lib') })
-      .send({ paths: ['drop.log', 'keep.log'] });
-    expect(response.status).toBe(200);
-    expect(response.body.ignoredPaths).toEqual(['drop.log']);
-  });
+  it.each(['src/lib', 'src\\lib'])(
+    'keeps ignore paths relative to deferred cwd %s',
+    async (relative) => {
+      await fs.writeFile(
+        path.join(repo, '.gitignore'),
+        '/src/lib/drop.log\n/keep.log\n/src/lib/dist/\n*.tmp\n',
+      );
+      vi.spyOn(
+        routeRuntime,
+        'resolveSessionManagedGitCwdForRoute',
+      ).mockImplementationOnce(
+        async (_req, _res, _runtime, _route, _send, options) => {
+          if (typeof options === 'object') {
+            options.onDeferredSubdirectory?.(relative);
+          }
+          return repo;
+        },
+      );
+      const { app } = mount();
+      const nested = path.normalize(relative) === path.join('src', 'lib');
+      const files = ['a//b.tmp', 'a/b.tmp'];
+      const ignored = ['drop.log', 'dist/', ...files];
+      const response = await request(app)
+        .post('/workspaces/selected/git/check-ignore')
+        .query({ cwd: path.join(repo, relative) })
+        .send({ paths: ['keep.log', 'dist', ...ignored, 'dist/'] });
+      expect(response.status).toBe(200);
+      expect(response.body.ignoredPaths).toEqual(nested ? ignored : files);
+    },
+  );
 
   it('validates the requested cwd instead of falling back to the primary', async () => {
     const { app } = mount();

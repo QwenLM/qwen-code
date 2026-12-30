@@ -15,6 +15,8 @@
 
 ## 准入和生命周期
 
+宿主必须为其 ACP 子进程声明 `supportsLazyWorktree`。原有 CLI 已声明支持。新版 `packages/qwen` 和未声明该能力的宿主沿用完整检出，并保留预热池复用（`skipped:acp`）。
+
 S16.1 仍要求 `sourceType: default`、无来源 ID、本地 Linux 主检出及默认 `.qwen/worktrees` 根。脏仓、稀疏仓、非常规条目及探测不支持时走原创建流程。只扩展 `lazy-worktree.ts` 和相关 Git 测试，不改变请求或会话协议。按 basename 匹配的嵌套指令文件会在任意深度检出，除非使用 `@` 导入（`instruction-import` → eager）。`.gitattributes` 仅对非普通属性或 filter 驱动阻止延迟；`text`、`eol=`、`binary` 等普通属性允许延迟。唯一允许延迟的相对钩子路径是 `.husky/_` 下的 idle Husky 对；绝对或外部钩子目录走 eager。
 
 - 检查来源仓中 Git 实际使用的钩子位置和目标跟踪文件。相对路径本身不是钩子：Git 可能执行来源仓钩子，cwd 却是新检出。保留原配置，遇到可执行的检出依赖或无法确认的配置则提前完整检出。仅启用按工作树配置扩展不代表开启稀疏检出。

@@ -129,12 +129,14 @@ export function registerWorkspaceQualifiedGitRoutes(
       {
         materialize: false,
         onDeferredSubdirectory: (relative) => {
-          deferredRelative = relative.replace(/\\/g, '/');
+          deferredRelative = relative.split(path.sep).join('/');
         },
       },
     );
     if (cwd === undefined || res.destroyed) return;
-    const prefix = deferredRelative ? `${deferredRelative}/` : '';
+    const queryPaths = deferredRelative
+      ? paths.map((entry) => path.posix.join(deferredRelative, entry))
+      : paths;
     const abort = new AbortController();
     const onClose = () => {
       if (!res.writableEnded) abort.abort();
@@ -144,27 +146,22 @@ export function registerWorkspaceQualifiedGitRoutes(
       runtime.generationGuard?.assertOpen();
       const ignoredPaths = await getGitIgnoredPaths(
         cwd,
-        deferredRelative
-          ? paths.map((entry) =>
-              path.posix.normalize(path.posix.join(deferredRelative, entry)),
-            )
-          : paths,
+        queryPaths,
         runtime.env.effectiveEnv ??
           (runtime.env.mode === 'parent-process' ? deps.daemonEnv : {}),
         abort.signal,
       );
       runtime.generationGuard?.assertOpen();
       if (!res.destroyed) {
-        res.json({
-          v: 1,
-          ignoredPaths: prefix
-            ? ignoredPaths.map((entry) =>
-                entry.startsWith(prefix)
-                  ? path.posix.relative(deferredRelative, entry)
-                  : entry,
-              )
-            : ignoredPaths,
-        });
+        if (deferredRelative) {
+          // Callers match original strings. In particular, "dist/" and "dist"
+          // have different Git ignore semantics.
+          const ignored = new Set(ignoredPaths);
+          const matches = paths.filter((_, i) => ignored.has(queryPaths[i]!));
+          res.json({ v: 1, ignoredPaths: [...new Set(matches)] });
+        } else {
+          res.json({ v: 1, ignoredPaths });
+        }
       }
     } catch (error) {
       if (!res.destroyed && !sendGenerationClosedError(res, error)) {

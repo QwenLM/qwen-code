@@ -15,6 +15,8 @@ The first send creates or claims a full checkout before ACP knows whether any to
 
 ## Admission and lifecycle
 
+The host must declare `supportsLazyWorktree` for its ACP child. The legacy CLI does so. The newer `packages/qwen` backend and hosts without this capability keep full checkouts and standby reuse (`skipped:acp`).
+
 S16.1 retains `sourceType: default`, no source ID, a local Linux main checkout and the default `.qwen/worktrees` root. Dirty or sparse repositories, non-regular entries and unsupported probes use normal creation. `lazy-worktree.ts` and its Git tests extend S16 without changing the request or session protocol. Nested instruction files (matched by basename) are checked out at every depth unless they use `@` imports (`instruction-import` → eager). `.gitattributes` blocks deferral only for non-ordinary attributes or filter drivers; ordinary attributes such as `text`, `eol=` and `binary` are allowed. The only relative hook path that defers is the idle Husky pair under `.husky/_`; absolute or external hook directories are eager.
 
 - Check Git's effective hook location in the source and the tracked target. A relative path alone is not a hook: Git can execute a source hook with the new checkout as cwd. Preserve configured hooks and fall back for executable checkout dependencies or uncertain configuration. An unused worktree configuration extension does not imply sparse checkout.

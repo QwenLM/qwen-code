@@ -17,6 +17,7 @@ import type { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitW
 import { isLazyWorktreeSupportedPlatform } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
 import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import type { DaemonLogger } from '../daemon-logger.js';
+import { getServeHost } from '../host.js';
 import {
   resolveBranchWorktreeBaseCheckout,
   type BranchWorktreeBaseCheckout,
@@ -126,7 +127,9 @@ export function resolveLazyRequest(
               ? 'skipped:ssh'
               : !isLazyWorktreeSupportedPlatform()
                 ? 'skipped:platform'
-                : undefined;
+                : !getServeHost().supportsLazyWorktree
+                  ? 'skipped:acp'
+                  : undefined;
   return {
     lazy: refusal === undefined,
     ...(refusal === undefined ? {} : { refusal }),
