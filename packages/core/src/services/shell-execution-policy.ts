@@ -301,11 +301,14 @@ export function wrapCommandWithExecutionPolicy(
     ? normalizeWritablePath(policy.tempDir, 'tempDir', deps.canonicalizePath)
     : undefined;
 
+  // Omit `--unshare-pid --proc /proc` so bwrap works inside K8s/OCI containers
+  // whose `/proc` has maskedPaths overmounts (Linux rejects mounting a fresh
+  // procfs in an unprivileged userns when /proc is partially masked).
+  // `--ro-bind / /` preserves the container's already-isolated `/proc`.
   const bwrapArgs: string[] = [
     '--unshare-user',
     '--cap-drop',
     'ALL',
-    '--unshare-pid',
     '--die-with-parent',
     '--ro-bind',
     '/',
@@ -315,16 +318,16 @@ export function wrapCommandWithExecutionPolicy(
     '/dev',
     '--tmpfs',
     '/dev/shm',
-    '--proc',
-    '/proc',
   ];
+
+  // Bind session tempDir onto /tmp before writablePaths so any writable path
+  // under /tmp is not shadowed by the /tmp mount.
+  if (canonicalTempDir) {
+    bwrapArgs.push('--bind', canonicalTempDir, '/tmp');
+  }
 
   for (const writable of uniqueWritablePaths) {
     bwrapArgs.push('--bind', writable, writable);
-  }
-
-  if (canonicalTempDir) {
-    bwrapArgs.push('--bind', canonicalTempDir, '/tmp');
   }
 
   bwrapArgs.push(
