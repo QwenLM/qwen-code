@@ -222,15 +222,7 @@ describe('bundled review skill', () => {
   });
 
   it('keeps the file-review plan family outside every cleanup sweep prefix', () => {
-    // Step 9 sweeps `.qwen/tmp/qwen-review-<target>-*`, and ANY
-    // `qwen-review-…` family sits inside SOME target's sweep — the target
-    // whose token prefixes it. A file literally named `file` (or
-    // `file-<X>`) cleaning up while another file review ran swept that
-    // review's live plan mid-round (measured), because file reviews take no
-    // lease and the plan is re-read all round long. The per-run plan family
-    // — the one carrying `<HHMMSS>` — must therefore not start with
-    // `qwen-review-`, which is what makes the Step 9 contract "cleanup must
-    // never glob its family" structurally true.
+    // Keep caller-chosen per-run plans outside both old and new sweeps.
     const body = skillBody();
     const templates = [
       ...body.matchAll(/\.qwen\/tmp\/([^\n]+?-plan\.json)/g),
@@ -2234,12 +2226,12 @@ describe('bundled review skill', () => {
     // what makes "never glob its family" true (pinned structurally above).
     const body = skillBody();
     expect(body).toContain('Remove the plan `--out` you wrote');
-    // R20-4: a file review whose token derives to a RESERVED name shares
-    // the sweep namespace with the whole-tree round, and neither is
-    // lease-guarded — running cleanup there deletes a live concurrent
-    // plan and its records.
     expect(body).toContain(
-      '**A FILE review whose derived token collides with a RESERVED one — `local`, `pr`, or `pr-<n>` — must NOT run this command at all**',
+      "For FILE reviews use the plan's `target` with `--file`",
+    );
+    expect(body).toContain('review cleanup <target> --file');
+    expect(body).toContain(
+      'If a FILE plan lacks `tmpTarget`, skip the command',
     );
     // R18-5: the file family sits outside every cleanup sweep, so this
     // instruction is its ONLY remover — and cleanup's #9206 retention (keep

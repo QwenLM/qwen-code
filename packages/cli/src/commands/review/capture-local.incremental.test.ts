@@ -853,6 +853,41 @@ describe('capture-local — the cache namespace discriminates the subject', () =
     expect(a['cachePath']).not.toBe(b['cachePath']); // …the cache key does not
   });
 
+  it.each(['local', 'pr', 'pr-42', 'src/foo-bar'])(
+    'keeps FILE %s side files separate without changing the cache identity',
+    (file) => {
+      seedDirtyTree();
+      write(file, 'test\n');
+      const token = file.replace('/', '_');
+      const otherStop = join(
+        '.qwen/tmp',
+        'qwen-review-' + token + '-stop.json',
+      );
+      write(otherStop, 'keep');
+      const plan = capture({ file });
+      expect(readFileSync(otherStop, 'utf8')).toBe('keep');
+      const digest = createHash('sha256')
+        .update(file)
+        .digest('hex')
+        .slice(0, 8);
+      expect(plan['cachePath']).toBe(
+        join('.qwen/review-cache', `file-${token}-${digest}.json`),
+      );
+      expect(plan['target']).toBe(token);
+      expect(plan['tmpTarget']).toBe('+' + token + '+');
+      expect(plan.diffPath).toBe(
+        join('.qwen/tmp', 'qwen-review-+' + token + '+-diff.txt'),
+      );
+      expect(plan.cacheCandidatePath).toBe(
+        join('.qwen/tmp', 'qwen-review-+' + token + '+-cache-candidate.json'),
+      );
+      const candidate = JSON.parse(
+        readFileSync(plan.cacheCandidatePath, 'utf8'),
+      );
+      expect(candidate).toMatchObject({ target: token, source: file });
+    },
+  );
+
   it('keeps a root file named `local` out of the whole-tree cache', () => {
     // The token space reserves nothing: `safeTarget('local') === 'local'`, so
     // a root file by that name produced the whole-tree key byte for byte and

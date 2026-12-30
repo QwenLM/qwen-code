@@ -278,13 +278,13 @@ describe('target-pinned artifact patterns', () => {
     expect(local.test('qwen-review-local-composed.json')).toBe(true);
     expect(local.test('qwen-review-pr-9013-composed.json')).toBe(false);
     // A concurrent FILE run's artifact is not the local run's either:
-    expect(local.test('qwen-review-b.ts-composed.json')).toBe(false);
+    expect(local.test('qwen-review-+b.ts+-composed.json')).toBe(false);
 
     const file = composedPatternFor({ kind: 'file', base: 'b.ts' });
-    expect(file.test('qwen-review-b.ts-composed.json')).toBe(true);
+    expect(file.test('qwen-review-+b.ts+-composed.json')).toBe(true);
     expect(file.test('qwen-review-local-composed.json')).toBe(false);
     // The dot is a literal, not a wildcard:
-    expect(file.test('qwen-review-bxts-composed.json')).toBe(false);
+    expect(file.test('qwen-review-+bxts+-composed.json')).toBe(false);
   });
 
   it('a pr-<digits>-named FILE target is not confused with a PR run', () => {
@@ -292,11 +292,17 @@ describe('target-pinned artifact patterns', () => {
     // lookahead rejected this file run's OWN artifact, and the PR branch's
     // `.*` wildcard claimed it for `review run 42`.
     const file = composedPatternFor({ kind: 'file', base: 'pr-42-notes.ts' });
-    expect(file.test('qwen-review-pr-42-notes.ts-composed.json')).toBe(true);
+    expect(file.test('qwen-review-+pr-42-notes.ts+-composed.json')).toBe(true);
 
     const pr = composedPatternFor({ kind: 'pr', number: '42' });
-    expect(pr.test('qwen-review-pr-42-notes.ts-composed.json')).toBe(false);
+    expect(pr.test('qwen-review-+pr-42-notes.ts+-composed.json')).toBe(false);
     expect(pr.test('qwen-review-pr-42-composed.json')).toBe(true);
+  });
+
+  it.each(['local', 'pr', 'pr-42'])('pins FILE %s separately', (base) => {
+    const pin = composedPatternFor({ kind: 'file', base });
+    expect(pin.test('qwen-review-+' + base + '+-composed.json')).toBe(true);
+    expect(pin.test('qwen-review-' + base + '-composed.json')).toBe(false);
   });
 
   it('pins the saved report as far as its naming allows', () => {
