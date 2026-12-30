@@ -709,6 +709,9 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     '#bar{clip-path:inset(50% 0)}',
     '#bar{width:145px;overflow:clip;flex-wrap:nowrap;transform:scale(.5)} #bar button{flex:none;width:160px}',
     '#bar > button:last-child { pointer-events: none }',
+    '#bar{position:relative} #bar::before{content:"";position:absolute;z-index:1;inset:0 auto 0 0;width:43px}' +
+      '#bar[role=tablist] > button:first-child{animation:paint 240ms 3s both}' +
+      '@keyframes paint{from{opacity:1;color:#333}to{opacity:1;color:#a30}}',
   ])(
     'expands topics when the browser cannot hit the tabs with %s',
     async (css) => {
@@ -723,6 +726,7 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
 
   it.each([
     '@keyframes fade{from{opacity:0}} .gu-tabs{animation:fade 180ms 60ms both}',
+    '@keyframes fade{from{opacity:0}} #bar[role=tablist]{animation:fade 180ms 60ms both}',
     '#bar {opacity:1;transition:opacity 180ms 60ms} @starting-style {#bar {opacity:0}}',
   ])(
     'enables diagram tabs when an entrance effect finishes (%s)',
@@ -735,6 +739,35 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     },
     30_000,
   );
+
+  it('clears a canceled tab role when the entrance leaves the bar hidden', async () => {
+    const { page, view } = await openDiagram(
+      `#bar[role=tablist] { opacity: 0; animation: fade 240ms 2s both }
+       #bar[role=tablist]:hover { animation: none }
+       #disabled-bar[role=tablist] { animation: fade 240ms 2s both }
+       @keyframes fade { from { opacity: 0 } to { opacity: 1 } }`,
+      760,
+      ['Paths', 'Timeouts'],
+      '<div class="gu-tabs"><div id="disabled-bar"><button disabled>Disabled</button></div><section>Details</section></div>',
+    );
+    await view.locator('#bar[role=tablist]').waitFor();
+    expect(await view.locator('#disabled-bar').getAttribute('role')).toBeNull();
+    await page.locator('iframe').evaluate((frame) => {
+      const bar = (frame as HTMLIFrameElement).contentDocument!.getElementById(
+        'bar',
+      )!;
+      bar.addEventListener('animationcancel', () =>
+        bar.setAttribute('data-canceled', ''),
+      );
+    });
+    await view.locator('#bar').hover();
+    await view.locator('#bar[data-canceled]:not([role=tablist])').waitFor();
+    expect(
+      await view
+        .locator('#bar')
+        .evaluate((bar) => getComputedStyle(bar).opacity),
+    ).toBe('1');
+  }, 30_000);
 
   it('enables diagram tabs after a responsive fade-in', async () => {
     const { page, view } = await openDiagram(
@@ -889,6 +922,7 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
         <button id="refresh-delayed">Refresh delayed topic</button>
         <button id="refresh-role">Refresh role-styled topic</button>
         <button id="refresh-role-labels">Refresh role-styled labels</button>
+        <button id="refresh-entrance">Refresh fading bar</button>
         <button id="refresh-hidden">Hide one topic</button>
         <button id="update-note">Update note</button>
         <p id="note">Note unchanged.</p>
@@ -897,10 +931,12 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
         #partial-bar > button:last-child { opacity: 1; transition: opacity 150ms 3s }
         #partial-bar:hover > button:last-child { transition: none }
         #keyframe-bar > button:last-child, #role-bar[role=tablist] > button:last-child { animation: label-fade 180ms 160ms both }
-        #role-bar[role=tablist] > button:last-child:not([id]) { animation-delay: 2s }
+        #role-bar[role=tablist] > button:last-child:not([id]) { animation: label-slide 180ms 2s both }
+        #entrance-bar[role=tablist] { animation: label-fade 180ms 1s both }
         #delayed-bar > button:last-child { animation: label-fade 180ms 5s both }
         #delayed-bar:hover > button:last-child { animation: none }
         @keyframes label-fade { from { opacity: 0 } }
+        @keyframes label-slide { from { opacity: 0; transform: translateY(100%) } }
         #hidden-bar > button:last-child { opacity: 0 }
         #hidden-bar > button:last-child[role=tab]::after { content: '*'; opacity: 1; transition: opacity 250ms }
         @starting-style {
@@ -927,6 +963,9 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
       });
       ui.on('refresh-role-labels', 'click', function () {
         ui.html('role-bar', '<button>Updated paths</button><button id="role-refreshed-timeouts">Updated timeouts</button>');
+      });
+      ui.on('refresh-entrance', 'click', function () {
+        ui.html('topics', ${JSON.stringify(topics('entrance-bar'))});
       });
       ui.on('refresh-hidden', 'click', function () {
         ui.html('topics', ${JSON.stringify(topics('hidden-bar'))});
@@ -973,7 +1012,10 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
       }
       doc.addEventListener('animationend', (event) => {
         const label = event.target as Element;
-        if (event.animationName === 'label-fade' && label.parentElement)
+        if (
+          ['label-fade', 'label-slide'].includes(event.animationName) &&
+          label.parentElement
+        )
           note.setAttribute(
             `data-${label.id || label.parentElement.id}-finished`,
             '',
@@ -1035,8 +1077,16 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
       .getByRole('tab', { name: 'Timeouts', selected: true });
     await fadingTab.waitFor({ timeout: 4000 });
     expect(
-      await fadingTab.evaluate((tab) => getComputedStyle(tab).opacity),
-    ).toBe('0');
+      await fadingTab.evaluate((tab) => {
+        const box = tab.getBoundingClientRect();
+        return {
+          opacity: getComputedStyle(tab).opacity,
+          outsideBar:
+            (box.top + box.bottom) / 2 >=
+            tab.parentElement!.getBoundingClientRect().bottom,
+        };
+      }),
+    ).toEqual({ opacity: '0', outsideBar: true });
     await fadingTab.press('End');
     await view
       .locator('#note[data-role-bar-finished]')
@@ -1048,6 +1098,14 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     expect(await view.locator('section:visible').allTextContents()).toEqual([
       'Timeouts',
     ]);
+    await fadingTab.press('ArrowLeft');
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Paths',
+    ]);
+    await view
+      .locator('#role-bar')
+      .getByRole('tab', { name: 'Timeouts' })
+      .click();
     await view
       .getByRole('button', { name: 'Refresh role-styled labels' })
       .click();
@@ -1061,6 +1119,22 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     expect(await view.locator('section:visible').allTextContents()).toEqual([
       'Timeouts',
     ]);
+    await view.getByRole('button', { name: 'Refresh fading bar' }).click();
+    const enteringBar = view.locator('#entrance-bar[role=tablist]');
+    await enteringBar.waitFor({ timeout: 4000 });
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Paths',
+      'Timeouts',
+    ]);
+    await view.locator('#note[data-entrance-bar-finished]').waitFor();
+    await enteringBar
+      .getByRole('tab', { name: 'Timeouts', selected: true })
+      .waitFor();
+    await enteringBar.getByRole('tab', { name: 'Paths' }).click();
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Paths',
+    ]);
+    await enteringBar.getByRole('tab', { name: 'Timeouts' }).click();
     await view.getByRole('button', { name: 'Hide one topic' }).click();
     await view
       .locator('#hidden-bar')

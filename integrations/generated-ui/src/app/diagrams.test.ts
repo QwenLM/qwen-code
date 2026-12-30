@@ -5,7 +5,30 @@
  */
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
+import { isAvailableTab } from './diagrams.js';
 import { ViewSurface } from './surface.js';
+
+it('checks tab visibility when the browser has no checkVisibility method', () => {
+  const list = document.createElement('div');
+  const button = document.createElement('button');
+  list.append(button);
+  document.body.replaceChildren(list);
+  Object.defineProperty(button, 'checkVisibility', { value: undefined });
+  const rects = vi
+    .spyOn(button, 'getClientRects')
+    .mockReturnValue({ length: 1 } as DOMRectList);
+
+  expect(isAvailableTab(button, true)).toBe(true);
+  list.style.opacity = '0';
+  expect(isAvailableTab(button, true)).toBe(false);
+  expect(isAvailableTab(button, true, false)).toBe(true);
+  list.style.removeProperty('opacity');
+  button.style.visibility = 'hidden';
+  expect(isAvailableTab(button, true)).toBe(false);
+  button.style.removeProperty('visibility');
+  rects.mockReturnValue({ length: 0 } as DOMRectList);
+  expect(isAvailableTab(button, true)).toBe(false);
+});
 
 it.each([0, 2])(
   'restores authored SVG attributes after decorating with %i spare elements',

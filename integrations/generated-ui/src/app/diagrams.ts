@@ -124,6 +124,16 @@ function tabButtons(list: Element) {
   );
 }
 
+function selectedTab(list: Element) {
+  return list.querySelector<HTMLButtonElement>(
+    ':scope > button[role=tab][aria-selected=true]',
+  );
+}
+
+export function isActiveTabBar(list: Element) {
+  return list.matches('[role=tablist]') && selectedTab(list) !== null;
+}
+
 type TabGroupKey = Element | string;
 
 function groupKey(group: Element): TabGroupKey {
@@ -153,10 +163,31 @@ interface RememberedGroup {
 }
 
 function isVisibleTab(button: HTMLButtonElement, checkOpacity = true) {
-  return button.checkVisibility?.({
+  const nativeVisibility = button.checkVisibility?.({
     checkOpacity,
     checkVisibilityCSS: true,
   });
+  if (nativeVisibility !== undefined) return nativeVisibility;
+  if (!button.getClientRects().length) return false;
+
+  const view = button.ownerDocument.defaultView!;
+  const { visibility } = view.getComputedStyle(button);
+  if (visibility === 'hidden' || visibility === 'collapse') return false;
+
+  for (
+    let element: HTMLElement | null = button;
+    element;
+    element = element.parentElement
+  ) {
+    const style = view.getComputedStyle(element);
+    if (
+      (checkOpacity && style.opacity === '0') ||
+      (element !== button &&
+        style.getPropertyValue('content-visibility') === 'hidden')
+    )
+      return false;
+  }
+  return true;
 }
 
 export function isAvailableTab(
@@ -201,6 +232,21 @@ function isFadingTab(button: HTMLButtonElement) {
   );
 }
 
+function hasMovingFade(button: HTMLButtonElement) {
+  return activeAnimations(button).some((animation) => {
+    if (!('animationName' in animation) || !animatesOpacity(animation))
+      return false;
+    const [first, ...keyframes] = (
+      animation.effect as KeyframeEffect
+    ).getKeyframes();
+    return keyframes.some(
+      ({ transform, translate }) =>
+        transform !== first?.['transform'] ||
+        translate !== first?.['translate'],
+    );
+  });
+}
+
 function isNavigableTab(button: HTMLButtonElement, laidOut: boolean) {
   return (
     isAvailableTab(button, laidOut) ||
@@ -240,11 +286,20 @@ function canUseTabBar(selected: HTMLButtonElement) {
   const scrollportLeft = bar.left + list.clientLeft * scale;
   const scrollportRight = scrollportLeft + list.clientWidth * scale;
   const rtl = style.direction === 'rtl';
+  const buttons = tabButtons(list);
   let hasVisibleTab = false;
-  for (const button of tabButtons(list)) {
+  for (const button of buttons) {
     const visible = isAvailableTab(button, true);
+    const fading = button === selected && isFadingTab(button);
+    // A sliding selection can pass outside the bar while another tab is usable.
+    if (
+      fading &&
+      hasMovingFade(button) &&
+      buttons.some((other) => other !== button && isAvailableTab(other, true))
+    )
+      continue;
     hasVisibleTab ||= visible;
-    if (!visible && (button !== selected || !isFadingTab(button))) {
+    if (!visible && !fading) {
       if (
         !button.matches(':disabled') &&
         (isVisibleTab(button) ||
@@ -293,6 +348,7 @@ function canUseTabBar(selected: HTMLButtonElement) {
 
 const originals = new WeakMap<Element, Map<string, string | null>>();
 const tabEventsSupported = new WeakMap<Document, boolean>();
+const roleFades = new WeakSet<Animation>();
 
 function interactiveTabGroups(body: HTMLElement) {
   const groups = body.querySelectorAll('.gu-tabs');
@@ -330,6 +386,26 @@ function restoreAttribute(element: Element, name: string) {
   else element.setAttribute(name, value);
 }
 
+function hasRoleTriggeredFade(list: Element) {
+  const isFade = (animation: Animation) =>
+    'animationName' in animation && animatesOpacity(animation);
+  const fades = activeAnimations(list).filter(isFade);
+  if (!fades.length) return false;
+  if (fades.some((fade) => roleFades.has(fade))) return true;
+
+  // Only keep the role if removing it would cancel the opacity animation.
+  restoreAttribute(list, 'role');
+  const withoutRole = activeAnimations(list);
+  list.setAttribute('role', 'tablist');
+  if (fades.every((fade) => withoutRole.includes(fade))) return false;
+
+  const restarted = activeAnimations(list).filter(
+    (animation) => isFade(animation) && !withoutRole.includes(animation),
+  );
+  for (const animation of restarted) roleFades.add(animation);
+  return restarted.length > 0;
+}
+
 function restore(element: Element) {
   for (const name of originals.get(element)?.keys() ?? []) {
     restoreAttribute(element, name);
@@ -337,12 +413,12 @@ function restore(element: Element) {
   originals.delete(element);
 }
 
-function restoreTabs(list: Element, laidOut: boolean) {
+function restoreTabs(list: Element, laidOut: boolean, keepBarRole = false) {
   const button = findTabButton(focusedViewElement(list.ownerDocument))?.button;
   if (
     button?.parentElement === list &&
     laidOut &&
-    !button.checkVisibility?.()
+    button.checkVisibility?.() === false
   ) {
     // Chromium can crash after touch if the focused tab's subtree is skipped
     // while its attributes are restored. Release focus before those writes.
@@ -350,7 +426,9 @@ function restoreTabs(list: Element, laidOut: boolean) {
   }
   const group = list.parentElement!;
   const panels = group.querySelectorAll(':scope > section');
-  for (const element of [list, ...tabButtons(list), ...panels]) {
+  if (keepBarRole) restoreAttribute(list, 'style');
+  else restore(list);
+  for (const element of [...tabButtons(list), ...panels]) {
     restore(element);
   }
 }
@@ -384,9 +462,7 @@ function settleTabFocus(focus: TabFocus, laidOut: boolean) {
   if (button && active !== button && active !== doc.body) return false;
 
   const list = group.firstElementChild;
-  const selected = list?.querySelector<HTMLButtonElement>(
-    ':scope > button[role=tab][aria-selected=true]',
-  );
+  const selected = list && selectedTab(list);
   const target =
     button && button.parentElement === list && isNavigableTab(button, laidOut)
       ? button
@@ -424,13 +500,12 @@ export function settleTabs(
   for (;;) {
     let expanded = false;
     if (laidOut || stopped) {
-      for (const button of body.querySelectorAll<HTMLButtonElement>(
-        '.gu-tabs > [role=tablist] > button[aria-selected=true]',
-      )) {
-        if (!originals.has(button)) continue;
-        const usable = !stopped && canUseTabBar(button);
+      for (const list of body.querySelectorAll(`${TAB_BAR}[role=tablist]`)) {
+        if (!originals.has(list)) continue;
+        const button = selectedTab(list);
+        if (!stopped && !button) continue;
+        const usable = !stopped && button && canUseTabBar(button);
         if (usable === true) continue;
-        const list = button.parentElement!;
         restoreTabs(list, laidOut);
         if (usable === 'unavailable') onUnavailable?.(list);
         expanded = true;
@@ -451,7 +526,7 @@ function showTabs(
   laidOut: boolean,
   preferred: HTMLElement | undefined,
   keepFocus: boolean,
-): HTMLButtonElement | 'unavailable' | undefined {
+): HTMLButtonElement | 'unavailable' | 'fading' | undefined {
   if (buttons.length !== panels.length) return;
 
   const preferredButton = preferred && buttons[panels.indexOf(preferred)];
@@ -484,6 +559,16 @@ function showTabs(
     (list as HTMLElement).style.setProperty('overflow-x', 'auto', 'important');
   }
   const reachable = buttons.filter((button) => isAvailableTab(button, laidOut));
+  if (
+    laidOut &&
+    !reachable.length &&
+    list.ownerDocument.defaultView!.getComputedStyle(list).opacity === '0' &&
+    buttons.some((button) => isAvailableTab(button, true, false)) &&
+    hasRoleTriggeredFade(list)
+  ) {
+    // Leave the panels readable without removing the role that can trigger the fade.
+    return 'fading';
+  }
   // Applying tab roles can start a fade on the previously selected label.
   const current =
     preferredButton &&
@@ -653,11 +738,11 @@ export class DiagramTabs {
         chosen ?? editing ?? previous,
         !chosen && !!editing,
       );
-      if (button && button !== 'unavailable') {
+      if (button && button !== 'unavailable' && button !== 'fading') {
         open.set(button, group);
       } else {
-        restoreTabs(list, laidOut);
-        if (button === 'unavailable') onUnavailable?.(list);
+        restoreTabs(list, laidOut, button === 'fading');
+        if (button) onUnavailable?.(list);
       }
       if (focus && (focusKey === key || focusKey === previousKey)) {
         nextFocus = selection

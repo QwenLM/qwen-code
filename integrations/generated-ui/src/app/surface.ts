@@ -14,6 +14,7 @@ import {
   findTabButton,
   focusedElementInTabPanel,
   focusedViewElement,
+  isActiveTabBar,
   isAvailableTab,
   selectTab,
   settleTabs,
@@ -26,8 +27,6 @@ const MAX_INPUTS = 64;
 const MAX_INPUT_BYTES = 16_000;
 const MAX_MARKUP = 16_000;
 const ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
-const PLAIN_TAB_BAR = `${TAB_BAR}:not([role=tablist])`;
-const ACTIVE_TAB_BAR = `${TAB_BAR}[role=tablist]`;
 const TAGS = (
   'div span p h1 h2 h3 h4 h5 h6 section article header footer main aside ' +
   'fieldset legend label button input select option optgroup textarea output ' +
@@ -251,9 +250,10 @@ export class ViewSurface {
         scrollTimer = setTimeout(settle, 100);
         return;
       }
-      const plainBars = doc.body.querySelectorAll(PLAIN_TAB_BAR);
-      // A group hidden at mount has no active tabs for settleTabs to inspect.
-      if (event.type === 'animationend' && plainBars.length) {
+      const bars = Array.from(doc.body.querySelectorAll(TAB_BAR));
+      const inactiveBars = bars.filter((bar) => !isActiveTabBar(bar));
+      // A fading bar with no selected tab needs a full fit to become active.
+      if (event.type === 'animationend' && inactiveBars.length) {
         this.fit();
         return;
       }
@@ -264,12 +264,12 @@ export class ViewSurface {
       const completed =
         event.type === 'transitionend' || event.type === 'animationend';
       if (starting || completed || canceled) {
-        if (starting && !plainBars.length) return;
+        if (starting && !inactiveBars.length) return;
         const target = event.target as Element;
         // The tab for the focused panel may still be fading in.
         const animating = animatingTabElements(doc);
         const retryBars = new Set<Element>();
-        for (const bar of plainBars) {
+        for (const bar of inactiveBars) {
           const retry = this.tabBarRetries.get(bar);
           if (
             !retry ||
@@ -284,7 +284,9 @@ export class ViewSurface {
           }
           if (starting) continue;
           this.tabBarRetries.set(bar, 'pending');
+          const canceledBarFade = canceled && bar.matches('[role=tablist]');
           if (
+            canceledBarFade ||
             Array.from(
               bar.querySelectorAll<HTMLButtonElement>(':scope > button'),
             ).some((tab) => isAvailableTab(tab, true))
@@ -308,8 +310,9 @@ export class ViewSurface {
           settle();
         }
         // A bar that stays active after its own transitions can recover again later.
-        for (const bar of doc.body.querySelectorAll(ACTIVE_TAB_BAR)) {
+        for (const bar of bars) {
           if (
+            isActiveTabBar(bar) &&
             typeof this.tabBarRetries.get(bar) === 'object' &&
             !retryBars.has(bar) &&
             affectsTabBar(target, bar) &&
@@ -646,16 +649,20 @@ export class ViewSurface {
       },
     );
     // Keep transition retries for bars left expanded after fitting.
-    for (const bar of body.querySelectorAll(ACTIVE_TAB_BAR)) {
-      if (!retryBars || typeof this.tabBarRetries.get(bar) !== 'object')
+    for (const bar of body.querySelectorAll(TAB_BAR)) {
+      if (
+        isActiveTabBar(bar) &&
+        (!retryBars || typeof this.tabBarRetries.get(bar) !== 'object')
+      )
         this.tabBarRetries.delete(bar);
     }
     if (laidOut) this.trackPendingTabAnimations(body);
   }
 
   private trackPendingTabAnimations(body: HTMLElement): void {
-    const pendingBars = Array.from(body.querySelectorAll(PLAIN_TAB_BAR)).filter(
-      (bar) => this.tabBarRetries.get(bar) === 'pending',
+    const pendingBars = Array.from(body.querySelectorAll(TAB_BAR)).filter(
+      (bar) =>
+        this.tabBarRetries.get(bar) === 'pending' && !isActiveTabBar(bar),
     );
     if (!pendingBars.length) return;
     // A delayed animation can be canceled without sending animationstart.
