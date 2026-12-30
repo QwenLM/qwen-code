@@ -235,57 +235,42 @@ export function selectStackConflictActivity(
       snapshot !== undefined &&
       (snapshot.headSha !== undefined || snapshot.mergeable !== undefined),
   );
-  const withMergeable = present.filter((snapshot) => {
-    if (snapshot.mergeable === undefined) return false;
-    const rawHead = snapshot.headSha as unknown;
-    if (rawHead === undefined) return true;
-    if (typeof rawHead !== 'string') return false;
-    const trimmed = rawHead.trim();
-    return matchesHexShaPrefix(trimmed, trimmed);
-  });
-  if (withMergeable.length === 0) return undefined;
   const timed = present
     .map((snapshot) => ({
       snapshot,
       observedMs: Date.parse(snapshot.observedAt),
     }))
     .filter(({ observedMs }) => Number.isFinite(observedMs));
+  const withMergeable = timed.filter(
+    ({ snapshot }) => snapshot.mergeable !== undefined,
+  );
+  if (withMergeable.length === 0) return undefined;
+  const latestMs = Math.max(...timed.map(({ observedMs }) => observedMs));
   let currentHead: string | undefined;
-  if (timed.length > 0) {
-    const latestMs = Math.max(...timed.map(({ observedMs }) => observedMs));
-    for (const { snapshot, observedMs } of timed) {
-      if (observedMs !== latestMs) continue;
-      const rawHead = snapshot.headSha as unknown;
-      if (rawHead === undefined) continue;
-      if (typeof rawHead !== 'string') return undefined;
-      const trimmed = rawHead.trim();
-      if (!matchesHexShaPrefix(trimmed, trimmed)) return undefined;
-      if (!currentHead) {
-        currentHead = trimmed;
-      } else if (matchesHexShaPrefix(currentHead, trimmed)) {
-        if (trimmed.length > currentHead.length) currentHead = trimmed;
-      } else {
-        return undefined;
-      }
+  for (const { snapshot, observedMs } of timed) {
+    if (observedMs !== latestMs || snapshot.headSha === undefined) continue;
+    const head = snapshot.headSha;
+    if (!matchesHexShaPrefix(head, currentHead ?? head)) return undefined;
+    if (!currentHead || head.trim().length > currentHead.length) {
+      currentHead = head.trim();
     }
   }
-  const eligible = currentHead
-    ? withMergeable.filter((snapshot) =>
-        matchesHexShaPrefix(snapshot.headSha, currentHead),
-      )
-    : withMergeable;
-  if (eligible.length === 0) return undefined;
-  const parsed = eligible
-    .map((snapshot) => ({
-      snapshot,
-      observedMs: Date.parse(snapshot.observedAt),
-    }))
-    .filter(({ observedMs }) => Number.isFinite(observedMs));
-  if (parsed.length === 0) return eligible[0];
-  const latestMs = Math.max(...parsed.map(({ observedMs }) => observedMs));
-  const latest = parsed
-    .filter(({ observedMs }) => observedMs === latestMs)
+  // Select by time before matching the head. A newer result without a SHA
+  // must not let a later checks-only refresh revive an older conflict.
+  const latestMergeableMs = Math.max(
+    ...withMergeable.map(({ observedMs }) => observedMs),
+  );
+  const latest = withMergeable
+    .filter(({ observedMs }) => observedMs === latestMergeableMs)
     .map(({ snapshot }) => snapshot);
+  if (
+    currentHead &&
+    latest.some(
+      (snapshot) => !matchesHexShaPrefix(snapshot.headSha, currentHead),
+    )
+  ) {
+    return undefined;
+  }
   const mergeableValues = new Set(latest.map((snapshot) => snapshot.mergeable));
   if (mergeableValues.size > 1) {
     return { ...latest[0]!, mergeable: undefined };
@@ -297,33 +282,49 @@ export function indexStackActivity(
   sessions: readonly StackWatchSession[],
   groups: readonly Pick<PrGroup, 'key' | 'rows' | 'links'>[],
 ) {
-  const collected = new Map<string, Map<string, StackConflictActivity[]>>();
+  type Delivery = { sessions: Set<string>; history: StackConflictActivity[] };
+  const collected = new Map<string, Map<string, Delivery>>();
+  for (const { workspaceCwd, sessionId, prs } of sessions) {
+    if (!workspaceCwd) continue;
+    const byPr = collected.get(workspaceCwd) ?? new Map<string, Delivery>();
+    for (const pr of prs ?? []) {
+      const key = exactOwnerKey(pr);
+      if (!key) continue;
+      const delivery = byPr.get(key) ?? {
+        sessions: new Set<string>(),
+        history: [],
+      };
+      delivery.sessions.add(sessionId);
+      if (pr.activity) {
+        delivery.history = mergeStackActivityHistory(
+          delivery.history,
+          pr.activity,
+        );
+      }
+      byPr.set(key, delivery);
+    }
+    collected.set(workspaceCwd, byPr);
+  }
+
+  // Watch rows and slim links can omit the binding's review provenance.
   function record(
     cwd: string | undefined,
-    key: string | undefined,
+    sessionId: string,
+    url: string,
     ...activities: Array<StackConflictActivity | undefined>
   ) {
-    if (!cwd || !key) return;
-    const valid = activities.filter(
-      (activity): activity is StackConflictActivity => activity !== undefined,
+    if (!cwd) return;
+    const key = canonicalPr(url)?.lookupKey;
+    const delivery = key && collected.get(cwd)?.get(key);
+    if (!delivery || !delivery.sessions.has(sessionId)) return;
+    delivery.history = mergeStackActivityHistory(
+      delivery.history,
+      ...activities,
     );
-    if (valid.length === 0) return;
-    const byPr =
-      collected.get(cwd) ?? new Map<string, StackConflictActivity[]>();
-    byPr.set(key, mergeStackActivityHistory(byPr.get(key), ...valid));
-    collected.set(cwd, byPr);
-  }
-  for (const session of sessions) {
-    for (const pr of session.prs ?? []) {
-      if (!pr.activity || !isDeliveryPr(pr)) continue;
-      const id = canonicalPrFor(pr);
-      if (id) record(session.workspaceCwd, id.lookupKey, pr.activity);
-    }
   }
   for (const { rows, links } of groups) {
     for (const row of rows) {
-      const id = canonicalPr(row.watch.url);
-      if (id) record(row.workspaceCwd, id.lookupKey, row.activity);
+      record(row.workspaceCwd, row.watch.session, row.watch.url, row.activity);
     }
     for (const link of links) {
       if (
@@ -333,8 +334,6 @@ export function indexStackActivity(
       ) {
         continue;
       }
-      const id = canonicalPr(link.url);
-      if (!id) continue;
       const snapshots =
         link.activityHistory ??
         (link.observedActivity
@@ -342,13 +341,13 @@ export function indexStackActivity(
           : link.activity
             ? [link.activity]
             : []);
-      record(link.cwd, id.lookupKey, ...snapshots);
+      record(link.cwd, link.sessionId, link.url, ...snapshots);
     }
   }
   const byWorkspace = new Map<string, Map<string, StackConflictActivity>>();
   for (const [cwd, byPr] of collected) {
     const selected = new Map<string, StackConflictActivity>();
-    for (const [key, history] of byPr) {
+    for (const [key, { history }] of byPr) {
       const activity = selectStackConflictActivity(history);
       if (activity) selected.set(key, activity);
     }

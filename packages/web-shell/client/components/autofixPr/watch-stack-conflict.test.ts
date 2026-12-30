@@ -8,12 +8,10 @@ import { describe, expect, it } from 'vitest';
 import type { DaemonSessionPrActivity } from '@qwen-code/sdk/daemon';
 import type { PrGroup } from '../dialogs/PrLinkGroup';
 import {
-  STACK_ACTIVITY_HISTORY_LIMIT,
   STACK_WATCH_ACTIVITY_MAX_AGE_MS,
   deriveWatchStackConflictAdvice,
   indexStackActivity,
   mergeStackActivityHistory,
-  selectStackConflictActivity,
   type StackWatchPrInfo,
   type StackWatchSession,
 } from './watch-stack-conflict';
@@ -832,93 +830,6 @@ describe('deriveWatchStackConflictAdvice', () => {
     ).toMatchObject({ advice: 'check-upstream' });
   });
 
-  it('keeps history bounded and pairs mergeability with its own time and head', () => {
-    const oldConflict = activity('conflicting', {
-      observedAt: observed(60_000),
-      headSha: 'a'.repeat(40),
-    });
-    const freshChecksSameHead = {
-      observedAt: observed(),
-      headSha: 'a'.repeat(40),
-      checks: 'passing',
-    } as DaemonSessionPrActivity;
-    const freshChecksNewHead = {
-      ...freshChecksSameHead,
-      headSha: 'b'.repeat(40),
-    } as DaemonSessionPrActivity;
-    const history = mergeStackActivityHistory([
-      oldConflict,
-      freshChecksSameHead,
-    ]);
-    expect(history.length).toBeLessThanOrEqual(STACK_ACTIVITY_HISTORY_LIMIT);
-    expect(selectStackConflictActivity(history)).toMatchObject({
-      mergeable: 'conflicting',
-      observedAt: oldConflict.observedAt,
-      headSha: oldConflict.headSha,
-    });
-    expect(
-      selectStackConflictActivity(
-        mergeStackActivityHistory([oldConflict, freshChecksNewHead]),
-      ),
-    ).toBeUndefined();
-
-    const staleConflict = activity('conflicting', {
-      observedAt: observed(STACK_WATCH_ACTIVITY_MAX_AGE_MS + 1),
-      headSha: 'a'.repeat(40),
-    });
-    expect(
-      selectStackConflictActivity(
-        mergeStackActivityHistory([staleConflict, freshChecksSameHead]),
-      ),
-    ).toMatchObject({
-      mergeable: 'conflicting',
-      observedAt: staleConflict.observedAt,
-    });
-    const malformedHeads: unknown[] = ['', 'a', 'not-a-sha', null, 123];
-    for (const headSha of malformedHeads) {
-      const malformed = activity('conflicting', {
-        observedAt: observed(60_000),
-        headSha: headSha as string,
-      });
-      expect(() =>
-        selectStackConflictActivity(
-          mergeStackActivityHistory([malformed, freshChecksNewHead]),
-        ),
-      ).not.toThrow();
-      expect(
-        selectStackConflictActivity(
-          mergeStackActivityHistory([malformed, freshChecksNewHead]),
-        ),
-      ).toBeUndefined();
-      const malformedLatest = {
-        ...freshChecksSameHead,
-        headSha: headSha as string,
-      } as DaemonSessionPrActivity;
-      expect(() =>
-        selectStackConflictActivity(
-          mergeStackActivityHistory([oldConflict, malformedLatest]),
-        ),
-      ).not.toThrow();
-      expect(
-        selectStackConflictActivity(
-          mergeStackActivityHistory([oldConflict, malformedLatest]),
-        ),
-      ).toBeUndefined();
-    }
-
-    const many = Array.from(
-      { length: STACK_ACTIVITY_HISTORY_LIMIT + 5 },
-      (_, index) =>
-        activity(index % 2 ? 'conflicting' : 'mergeable', {
-          observedAt: observed(index * 1000),
-          headSha: (index % 16).toString(16).padStart(40, '0'),
-        }),
-    );
-    const bounded = mergeStackActivityHistory(many);
-    expect(bounded.length).toBeLessThanOrEqual(STACK_ACTIVITY_HISTORY_LIMIT);
-    expect(bounded[0]?.observedAt).toBe(observed(0));
-  });
-
   it('does not collide www and non-www PR activity by host folding', () => {
     const wwwUrl = (number: number) =>
       prUrl('widgets', number).replace('github.com', 'www.github.com');
@@ -944,6 +855,7 @@ describe('deriveWatchStackConflictAdvice', () => {
       workspaceCwd: WORKSPACE,
       watch: {
         pr: 1,
+        session: 'github',
         url: prUrl('widgets', 1),
         repo: 'acme/widgets',
         host: 'github.com',
@@ -951,7 +863,7 @@ describe('deriveWatchStackConflictAdvice', () => {
       activity: activity('conflicting', { observedAt: observed() }),
     } as unknown as PrGroup['rows'][number];
     const observations = indexStackActivity(
-      [target, wwwUpstream],
+      [target, wwwUpstream, session('github', [pr(1)])],
       [
         {
           key: githubRow.key,

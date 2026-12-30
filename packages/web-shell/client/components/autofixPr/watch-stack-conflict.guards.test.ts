@@ -100,7 +100,7 @@ describe('watch stack conflict guards', () => {
     ): PrGroup['rows'][number] =>
       ({
         workspaceCwd,
-        watch: { url: url(1) },
+        watch: { url: url(1), session: 'up' },
         activity: value,
       }) as unknown as PrGroup['rows'][number];
     const observations = indexStackActivity(
@@ -123,6 +123,40 @@ describe('watch stack conflict guards', () => {
       advice: 'check-upstream',
     });
   });
+
+  it.each([
+    { role: 'review' },
+    { role: 'verify' },
+    { source: 'review' },
+  ] as const)(
+    'excludes %o observations from watches and untyped links',
+    (binding) => {
+      const clear = activity('mergeable', { observedAt: observed(60_000) });
+      const conflict = activity('conflicting');
+      const sessions = [
+        session('up', [pr(1, { activity: clear })]),
+        session('other', [pr(1, { ...binding, activity: conflict })]),
+      ];
+      const row = {
+        workspaceCwd: WORKSPACE,
+        watch: { url: url(1), session: 'other' },
+        activity: conflict,
+      } as PrGroup['rows'][number];
+      const link = linkFor(url(1), {
+        sessionId: 'other',
+        role: undefined,
+        activity: conflict,
+      });
+      for (const group of [
+        { key: url(1), rows: [row], links: [] },
+        { key: url(1), rows: [], links: [link] },
+      ]) {
+        expect(
+          indexStackActivity(sessions, [group]).get(WORKSPACE)?.get(url(1)),
+        ).toEqual(clear);
+      }
+    },
+  );
 
   it('prefers the intact observedActivity over a field-wise merged activity', () => {
     const target = session(
