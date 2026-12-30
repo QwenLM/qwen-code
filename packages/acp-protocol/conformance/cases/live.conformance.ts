@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { access, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect } from 'vitest';
 import { SESSION_SOURCE_META_KEY } from '../../src/child/meta-keys.js';
@@ -174,6 +174,9 @@ conformance.childToDaemonRequest(
     for (const text of ['Browser', 'PING', 'PONG']) {
       expect(result).toContain(text);
     }
+    await expect(access(screenshotPath)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
   },
 );
 
