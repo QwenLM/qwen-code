@@ -71,14 +71,6 @@ const PROTECTED_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   ToolNames.NOTEBOOK_EDIT,
 ]);
 
-const EXTERNAL_READ_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
-  ToolNames.READ_FILE,
-  ToolNames.ZOOM_IMAGE,
-  ToolNames.GREP,
-  ToolNames.GLOB,
-  ToolNames.LS,
-]);
-
 const SHELL_LIKE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   ToolNames.SHELL,
   ToolNames.MONITOR,
@@ -821,16 +813,6 @@ export async function evaluateAutoMode(
       !(await input.hasSessionAccess?.(filePath))
     ) {
       return { via: 'fallback', reason: 'external_write' };
-    }
-    const readFilePath = EXTERNAL_READ_TOOL_NAMES.has(input.ctx.toolName)
-      ? input.ctx.filePath
-      : undefined;
-    if (
-      readFilePath &&
-      !input.config.getWorkspaceContext().isPathWithinWorkspace(readFilePath) &&
-      !(await input.hasSessionAccess?.(readFilePath))
-    ) {
-      return { via: 'fallback', reason: 'external_read' };
     }
     if (
       !input.forceReview &&

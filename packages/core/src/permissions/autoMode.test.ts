@@ -564,7 +564,7 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
-  it('falls back to manual approval for out-of-workspace reads, writes, and external shell directories', async () => {
+  it('auto-allows out-of-workspace reads while falling back for external writes and external shell directories', async () => {
     for (const ctx of [
       onFile(ToolNames.READ_FILE, '/home/ci/.ssh/id_ed25519'),
       onFile(ToolNames.ZOOM_IMAGE, '/home/ci/Pictures/secret.png'),
@@ -573,8 +573,11 @@ describe('evaluateAutoMode', () => {
       onFile(ToolNames.LS, '/home/ci/.ssh'),
     ]) {
       expect(await evaluate(ctx)).toEqual({
+        via: 'fast-path:non-shell',
+      });
+      expect(await evaluate(ctx, { pmForcedAsk: true })).toEqual({
         via: 'fallback',
-        reason: 'external_read',
+        reason: 'ask_rule',
       });
     }
 
@@ -606,14 +609,13 @@ describe('evaluateAutoMode', () => {
     const access = { hasSessionAccess: vi.fn(async () => false) };
     const shell = { toolName: ToolNames.SHELL, cwd: '/other' };
     for (const [ctx, reason] of [
-      [onFile(ToolNames.READ_FILE, '/other/a'), 'external_read'],
       [onFile(ToolNames.WRITE_FILE, '/other/a'), 'external_write'],
       [shell, 'external_directory'],
       [{ ...shell, command: 'npm test' }, 'external_directory'],
     ] as const) {
       expect(await evaluate(ctx, access)).toEqual({ via: 'fallback', reason });
     }
-    expect(access.hasSessionAccess).toHaveBeenCalledTimes(4);
+    expect(access.hasSessionAccess).toHaveBeenCalledTimes(3);
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
