@@ -1084,7 +1084,11 @@ export function createDaemonWorkspaceActions({
         'Stat file timed out',
       );
       if (!res.ok) {
-        throw new Error(await readDaemonError(res, 'GET /stat'));
+        throw new DaemonHttpError(
+          res.status,
+          undefined,
+          await readDaemonError(res, 'GET /stat'),
+        );
       }
       return (await res.json()) as DaemonFileStat;
     },

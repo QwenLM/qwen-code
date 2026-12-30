@@ -45,7 +45,6 @@ import { DownloadIcon } from 'lucide-react';
 import {
   ArchiveIcon,
   ChevronRightIcon,
-  CircleHelpIcon,
   CirclePlusIcon,
   Code2Icon,
   EyeIcon,
@@ -98,7 +97,11 @@ import {
   PreviewInsertScope,
 } from './MarkdownSelectionPrompt';
 import { BtwMessage } from '../messages/BtwMessage';
-import { explainDisplayLabel } from '../../utils/composerTasks';
+import {
+  resolveArtifactPanelEditTarget,
+  type ArtifactEditOptions,
+} from './artifact-composer';
+import { ArtifactPanelHeaderLeading } from './ArtifactPanelHeaderLeading';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -612,6 +615,7 @@ interface ArtifactPanelProps {
   trajectoryNavigation?: TrajectoryNavigation;
   onOpenFiles?: () => void;
   onReferenceFile?: (path: string) => void;
+  artifactEdit?: ArtifactEditOptions;
   tableComposer?: TableComposer;
   onOpenWebPreview?: () => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
@@ -860,6 +864,7 @@ export function ArtifactPanel({
   artifacts,
   sessionArtifacts,
   artifactTurnId,
+  artifactEdit,
   onOpenArtifact,
   tabs,
   activeTabId,
@@ -1507,6 +1512,13 @@ export function ArtifactPanel({
     (activeTab?.kind === 'files' || activeWorkspaceActions)
       ? tableComposer
       : undefined;
+  const editTarget = resolveArtifactPanelEditTarget(
+    artifactEdit,
+    panelComposer?.enabled,
+    activeTab,
+    activeTabArtifact,
+    sessionArtifacts,
+  );
   const panel = (
     <RightPanelShell
       tabs={tabDescriptors}
@@ -1516,20 +1528,13 @@ export function ArtifactPanel({
       menuEntries={menuEntries}
       emptyActions={emptyActions}
       headerLeading={
-        explainTask && onExplainTask ? (
-          <button
-            type="button"
-            className={styles.iconButton}
-            aria-label={t('tasks.explain.aria', {
-              label: explainDisplayLabel(explainTask.label),
-            })}
-            title={t('tasks.explain.tooltip')}
-            data-testid="artifact-panel-explain"
-            onClick={() => onExplainTask(explainTask)}
-          >
-            <CircleHelpIcon className={styles.toolbarIcon} aria-hidden />
-          </button>
-        ) : undefined
+        <ArtifactPanelHeaderLeading
+          artifactEdit={artifactEdit}
+          currentSessionId={currentSessionId}
+          editTarget={editTarget}
+          explainTask={explainTask}
+          onExplainTask={onExplainTask}
+        />
       }
       banner={<DaemonConnectionBanner />}
       explain={

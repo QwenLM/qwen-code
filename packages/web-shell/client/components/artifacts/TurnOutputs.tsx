@@ -3,9 +3,14 @@ import type {
   DaemonBackgroundTurn,
   DaemonSessionArtifact,
 } from '@qwen-code/sdk/daemon';
-import type { WebShellSessionArtifact } from './session-artifact-contract';
+import {
+  isArtifactContentReadBlocked,
+  type WebShellSessionArtifact,
+} from './session-artifact-contract';
+import { sanitizeInsertText } from '../../hooks/useAtMentionSources';
 import type { ACPToolCall, Message } from '../../adapters/types';
 import {
+  CopyIcon,
   DownloadIcon,
   EyeIcon,
   FileXIcon,
@@ -14,7 +19,9 @@ import {
 import { memo, useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useI18n } from '../../i18n';
+import { writeClipboardText } from '../../utils/clipboard';
 import { isExternalOpenUrl } from '../../utils/externalOpen';
+import { requestToast } from '../ToastHost';
 import { describeCron } from '../dialogs/scheduledTasksSchedule';
 import {
   artifactDisplayName,
@@ -209,6 +216,8 @@ interface TurnOutputsProps {
     selectedPath?: string,
   ) => void;
   onOpenArtifact?: (artifactId: string, previewContent?: string) => void;
+  onEditArtifact?: (path: string) => void;
+  onArtifactUnavailable?: (source: WebShellSessionArtifact) => void;
   onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
   onOpenScheduledTask: (task: TurnOutputScheduledTask) => void;
   onError?: (error: unknown, fallback: string) => void;
@@ -225,6 +234,8 @@ function TurnOutputsComponent({
   onOpenRequest,
   onReviewChanges,
   onOpenArtifact,
+  onEditArtifact,
+  onArtifactUnavailable,
   onDownloadArtifact,
   onOpenScheduledTask,
   onError,
@@ -492,6 +503,8 @@ function TurnOutputsComponent({
             onOpenArtifact={
               onOpenRequest || onOpenArtifact ? openArtifact : undefined
             }
+            onEditArtifact={onEditArtifact}
+            onArtifactUnavailable={onArtifactUnavailable}
             onDownloadArtifact={onDownloadArtifact}
             onError={onError}
           />
@@ -526,6 +539,55 @@ function TurnOutputsComponent({
   );
 }
 
+function isArtifactPath(path: string | undefined): path is string {
+  return Boolean(
+    path &&
+      path === path.trim() &&
+      !/[\\:\p{Cc}]/u.test(path) &&
+      sanitizeInsertText(path) === path &&
+      path.split('/').every((part) => part && part !== '.' && part !== '..'),
+  );
+}
+
+export function renderArtifactEditButton(
+  artifact: WebShellSessionArtifact,
+  sessionId: string | undefined,
+  onEdit: (path: string) => void,
+  t: (key: string) => string,
+) {
+  const link = artifact.linkedSource;
+  const source = link ? link.artifact : artifact;
+  const path = source?.workspacePath;
+  if (
+    !sessionId ||
+    (artifact.sessionId !== undefined && artifact.sessionId !== sessionId) ||
+    source?.storage !== 'workspace' ||
+    source.sessionId !== artifact.sessionId ||
+    source.kind === 'link' ||
+    !canOpenWorkspaceArtifact(source) ||
+    isArtifactContentReadBlocked(source) ||
+    !isArtifactPath(path) ||
+    (link &&
+      (link.state === 'missing' ||
+        link.sourceArtifactId !== source.id ||
+        link.workspacePath !== path))
+  )
+    return null;
+  const label = t(
+    link ? 'turnOutputs.editCurrentSource' : 'turnOutputs.continueEditing',
+  );
+  return (
+    <button
+      type="button"
+      className={styles.reviewButton}
+      title={`${label}: ${path}`}
+      onClick={() => onEdit(path)}
+    >
+      {label}
+    </button>
+  );
+}
+
 interface ArtifactCardProps {
   artifact: WebShellSessionArtifact;
   turnId: string;
@@ -534,6 +596,8 @@ interface ArtifactCardProps {
   externalUrl?: string;
   workspaceActions?: ArtifactWorkspaceActions;
   onOpenArtifact?: (artifact: WebShellSessionArtifact) => void;
+  onEditArtifact?: (path: string) => void;
+  onArtifactUnavailable?: (source: WebShellSessionArtifact) => void;
   onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
   onError?: (error: unknown, fallback: string) => void;
 }
@@ -546,6 +610,8 @@ const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
   externalUrl,
   workspaceActions,
   onOpenArtifact,
+  onEditArtifact,
+  onArtifactUnavailable,
   onDownloadArtifact,
   onError,
 }: ArtifactCardProps) {
@@ -567,6 +633,7 @@ const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
       workspaceCwd,
       workspaceActions,
       onDownloadArtifact,
+      onArtifactUnavailable,
       t,
       onError,
     });
@@ -725,15 +792,56 @@ const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
         )}
       </span>
     );
+  const description =
+    linkedSourceArtifact?.description?.trim() || artifact.description?.trim();
+  const source = linkedSource ? linkedSourceArtifact : artifact;
+  const path = source?.workspacePath;
+  const copyAction =
+    source?.storage === 'workspace' &&
+    canOpenWorkspaceArtifact(source) &&
+    !isArtifactContentReadBlocked(source) &&
+    (!linkedSource ||
+      (downloadable &&
+        linkedSource.state !== 'missing' &&
+        linkedSource.sourceArtifactId === source.id &&
+        linkedSource.workspacePath === path)) &&
+    isArtifactPath(path) ? (
+      <button
+        type="button"
+        className={styles.reviewButton}
+        aria-label={`${t('sidebar.copyWorkspacePath')}: ${path}`}
+        title={`${t('sidebar.copyWorkspacePath')}: ${path}`}
+        onClick={({ currentTarget }) => {
+          const scope = currentTarget.closest('[data-web-shell-root]');
+          void writeClipboardText(path).then(
+            () => requestToast('success', t('code.copied'), scope),
+            () =>
+              requestToast(
+                'error',
+                t('sidebar.copyWorkspacePathFailed'),
+                scope,
+              ),
+          );
+        }}
+      >
+        <CopyIcon size={16} strokeWidth={1.8} aria-hidden="true" />
+      </button>
+    ) : null;
+  const editAction =
+    onEditArtifact && downloadable && workspaceActions
+      ? renderArtifactEditButton(artifact, sourceSessionId, onEditArtifact, t)
+      : null;
+  const defaultActions = (
+    <>
+      {defaultDownloadAction}
+      {defaultOpenAction}
+      {copyAction}
+      {editAction}
+    </>
+  );
   let actionsContent: ReactNode;
   if (renderActions) {
-    const defaultActions = (
-      <>
-        {defaultDownloadAction}
-        {defaultOpenAction}
-      </>
-    );
-    const customActions = renderActions({
+    actionsContent = renderActions({
       artifact,
       turnId,
       sourceSessionId,
@@ -748,18 +856,16 @@ const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
       download: downloadable ? handleDownload : undefined,
       defaultDownloadAction,
       defaultOpenAction,
+      defaultCopyAction: copyAction,
+      defaultEditAction: editAction,
       defaultActions,
     });
+  }
+  if (actionsContent === undefined) {
     actionsContent =
-      customActions === undefined ? defaultActions : customActions;
-  } else {
-    actionsContent =
-      defaultDownloadAction || defaultOpenAction ? (
-        <>
-          {defaultDownloadAction}
-          {defaultOpenAction}
-        </>
-      ) : null;
+      defaultDownloadAction || defaultOpenAction || copyAction || editAction
+        ? defaultActions
+        : null;
   }
   const showActions =
     actionsContent !== null &&
@@ -787,6 +893,13 @@ const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
           <div className={`${styles.title} ${styles.artifactTitle}`}>
             {displayName}
           </div>
+          {description &&
+            description !== displayName &&
+            description !== resolvedMeta?.subtitle && (
+              <div className={styles.artifactDescription} title={description}>
+                {description}
+              </div>
+            )}
           <div className={styles.artifactMeta}>
             {[
               resolvedMeta?.badge ||

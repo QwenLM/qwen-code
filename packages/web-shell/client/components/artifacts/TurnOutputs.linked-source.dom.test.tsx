@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { Blob as NodeBlob } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,6 +59,14 @@ const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 
+function mountCard() {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const card = { root: createRoot(container), container };
+  mounted.push(card);
+  return card;
+}
+
 beforeEach(() => {
   vi.stubGlobal('Blob', NodeBlob);
   workspaceRuntimeMock.enabled = true;
@@ -100,12 +109,11 @@ function renderOutputs(
   options?: {
     onOpenRequest?: (req: TurnOutputOpenRequest) => void;
     filterArtifact?: (artifact: WebShellSessionArtifact) => boolean;
+    onEditArtifact?: (path: string) => void;
+    onArtifactUnavailable?: (source: WebShellSessionArtifact) => void;
   },
+  { root, container } = mountCard(),
 ): HTMLElement {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  mounted.push({ root, container });
   act(() => {
     root.render(
       <I18nProvider language="en">
@@ -120,6 +128,9 @@ function renderOutputs(
             artifacts={artifacts}
             scheduledTasks={[]}
             onReviewChanges={() => {}}
+            onEditArtifact={options?.onEditArtifact}
+            onArtifactUnavailable={options?.onArtifactUnavailable}
+            onError={vi.fn()}
             onOpenRequest={options?.onOpenRequest ?? (() => {})}
             onOpenScheduledTask={() => {}}
           />
@@ -128,6 +139,12 @@ function renderOutputs(
     );
   });
   return container;
+}
+
+function findCopyButton(root: HTMLElement) {
+  return root.querySelector<HTMLButtonElement>(
+    'button[aria-label^="Copy path: "]',
+  );
 }
 
 const sourceHtmlArtifact: WebShellSessionArtifact = {
@@ -197,6 +214,168 @@ function mockWorkspaceHtmlDownload(html: string) {
   });
 }
 
+describe('Continue editing', () => {
+  it('allows retry after a transient failure and reports only the denied source', async () => {
+    stat
+      .mockRejectedValueOnce(new DaemonHttpError(500, undefined, 'Retry'))
+      .mockRejectedValueOnce(new DaemonHttpError(403, undefined, 'Denied'));
+    const onArtifactUnavailable = vi.fn();
+    const card = renderOutputs(
+      [makeLinkedCard('current', sourceHtmlArtifact)],
+      {
+        onEditArtifact: vi.fn(),
+        onArtifactUnavailable,
+      },
+    );
+    const download = Array.from(card.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Download',
+    )!;
+    await act(async () => download.click());
+    expect(onArtifactUnavailable).not.toHaveBeenCalled();
+    expect(card.textContent).toContain('Edit current source');
+    await act(async () => download.click());
+    expect(onArtifactUnavailable).toHaveBeenCalledExactlyOnceWith(
+      sourceHtmlArtifact,
+    );
+  });
+
+  it('references only the current source without opening or reading the snapshot', () => {
+    const onEditArtifact = vi.fn();
+    const onOpenRequest = vi.fn();
+    const card = renderOutputs(
+      [makeLinkedCard('changed', sourceHtmlArtifact)],
+      { onEditArtifact, onOpenRequest },
+    );
+    const edit = Array.from(card.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Edit current source',
+    );
+    act(() => edit!.click());
+    expect(onEditArtifact).toHaveBeenCalledWith('reports/report.html');
+    expect(onOpenRequest).not.toHaveBeenCalled();
+    expect(stat).not.toHaveBeenCalled();
+    expect(readFileBytes).not.toHaveBeenCalled();
+    expect(readSessionArtifactContent).not.toHaveBeenCalled();
+  });
+
+  it('offers Continue editing on a plain workspace card and references its path', () => {
+    const onEditArtifact = vi.fn();
+    const card = renderOutputs([sourceHtmlArtifact], { onEditArtifact });
+    const edit = Array.from(card.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Continue editing',
+    );
+    expect(edit).toBeDefined();
+    act(() => edit!.click());
+    expect(onEditArtifact).toHaveBeenCalledWith('reports/report.html');
+    expect(stat).not.toHaveBeenCalled();
+    expect(readFileBytes).not.toHaveBeenCalled();
+  });
+
+  it('requires a readable same-session file and workspace authority', () => {
+    const onEditArtifact = vi.fn();
+    const current = makeLinkedCard('current', sourceHtmlArtifact);
+    for (const item of [
+      { ...current, linkedSource: undefined },
+      makeLinkedCard('missing'),
+      makeLinkedCard('current', { ...sourceHtmlArtifact, id: 'different' }),
+      { ...sourceHtmlArtifact, sessionId: 'foreign' },
+      { ...sourceHtmlArtifact, workspacePath: '../report.html' },
+      { ...sourceHtmlArtifact, workspacePath: 'a\u202eb' },
+      { ...sourceHtmlArtifact, canReadContent: false },
+      { ...sourceHtmlArtifact, status: 'missing' },
+      { ...sourceHtmlArtifact, contentStatus: 'oversized' },
+      { ...sourceHtmlArtifact, storage: 'managed' },
+    ] satisfies WebShellSessionArtifact[]) {
+      expect(renderOutputs([item], { onEditArtifact }).textContent).not.toMatch(
+        /Continue editing|Edit current source/,
+      );
+    }
+    expect(
+      renderOutputs([current], {
+        onEditArtifact,
+        filterArtifact: (item) => item.id === current.id,
+      }).textContent,
+    ).not.toContain('Edit current source');
+    workspaceRuntimeMock.enabled = false;
+    expect(
+      renderOutputs([sourceHtmlArtifact], { onEditArtifact }).textContent,
+    ).not.toContain('Continue editing');
+  });
+});
+
+describe('TurnOutputs artifact summaries', () => {
+  it('renders descriptions as text and copies only the registered path without reading bytes', async () => {
+    const writeText = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('denied'));
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const description = '<img src="https://example.org/art.png">';
+    const card = renderOutputs([
+      { ...sourceHtmlArtifact, description, status: 'changed' },
+    ]);
+    expect(card.textContent).toContain(description);
+    expect(
+      card.querySelector('img:not([data-artifact-icon]), iframe'),
+    ).toBeNull();
+    const copy = findCopyButton(card)!;
+    expect(copy.getAttribute('aria-label')).toBe(
+      'Copy path: reports/report.html',
+    );
+    const feedback = vi.fn();
+    card.setAttribute('data-web-shell-root', '');
+    card.addEventListener('qwen:toast-request', feedback);
+    await act(async () => copy.click());
+    expect(writeText).toHaveBeenCalledWith('reports/report.html');
+    expect(feedback.mock.calls[0][0].detail.tone).toBe('success');
+    await act(async () => copy.click());
+    expect(feedback.mock.calls[1][0].detail.tone).toBe('error');
+    expect(stat).not.toHaveBeenCalled();
+    expect(readFileBytes).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    '',
+    '  ',
+    '/abs',
+    'C:/abs',
+    'a\\b',
+    '../x',
+    'a/./b',
+    'a//b',
+    'a\nb',
+    'a\u200bb',
+    'a\u202eb',
+    'https://example.org',
+  ])('rejects ambiguous paths: %j', (workspacePath) => {
+    const card = renderOutputs([{ ...sourceHtmlArtifact, workspacePath }], {
+      onEditArtifact: vi.fn(),
+    });
+    expect(findCopyButton(card)).toBeNull();
+    expect(card.textContent).not.toContain('Continue editing');
+  });
+
+  it('never copies a snapshot hint, missing source or denied source', () => {
+    const current = makeLinkedCard('current', sourceHtmlArtifact);
+    expect(
+      findCopyButton(renderOutputs([current]))?.getAttribute('title'),
+    ).toContain('reports/report.html');
+    for (const artifact of [
+      { ...current, linkedSource: undefined },
+      makeLinkedCard('missing', undefined),
+      makeLinkedCard('current', { ...sourceHtmlArtifact, id: 'different' }),
+      makeLinkedCard('current', {
+        ...sourceHtmlArtifact,
+        canReadContent: false,
+      }),
+      { ...sourceHtmlArtifact, contentStatus: 'oversized' },
+      { ...sourceHtmlArtifact, storage: 'managed' },
+      { ...sourceHtmlArtifact, status: 'missing' },
+    ] as WebShellSessionArtifact[]) {
+      expect(findCopyButton(renderOutputs([artifact]))).toBeNull();
+    }
+  });
+});
+
 describe('TurnOutputs linked HTML source + saved preview card', () => {
   it('renders one report.html card where Download fetches the workspace source and Preview opens the saved snapshot', async () => {
     mockWorkspaceHtmlDownload('<!doctype html><h1>Source</h1>');
@@ -260,14 +439,21 @@ describe('TurnOutputs linked HTML source + saved preview card', () => {
     const click = vi
       .spyOn(HTMLAnchorElement.prototype, 'click')
       .mockImplementation(() => {});
-    const container = renderOutputs([
-      makeLinkedCard('current', sourceHtmlArtifact),
-    ]);
+    const card = mountCard();
+    const render = () =>
+      renderOutputs(
+        [makeLinkedCard('current', { ...sourceHtmlArtifact })],
+        undefined,
+        card,
+      );
+    const container = render();
     const button = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Download',
     )!;
     await act(async () => button.click());
     expect(click).not.toHaveBeenCalled();
+    expect(button.textContent).toContain('Download current source');
+    render();
     expect(button.textContent).toContain('Download current source');
     await act(async () => button.click());
     expect(click).toHaveBeenCalledTimes(1);

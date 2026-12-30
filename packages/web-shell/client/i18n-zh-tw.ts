@@ -61,6 +61,7 @@ import { GOAL_STAGES_MESSAGES_ZH_TW } from './components/workflow/goal-stages-me
 import { TEAM_PANEL_MESSAGES_ZH_TW } from './components/team/team-messages.js';
 import { SWARM_PANEL_MESSAGES_ZH_TW } from './components/swarm/swarm-messages.js';
 import { ARTIFACT_LIST_MESSAGES_ZH_TW } from './components/artifacts/artifact-list-messages.js';
+import { ARTIFACT_EDIT_MESSAGES_ZH_TW } from './components/artifacts/artifact-edit-messages.js';
 
 type MessageValue =
   | string
@@ -8310,6 +8311,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...TEAM_PANEL_MESSAGES_ZH_TW,
   ...SWARM_PANEL_MESSAGES_ZH_TW,
   ...ARTIFACT_LIST_MESSAGES_ZH_TW,
+  ...ARTIFACT_EDIT_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,

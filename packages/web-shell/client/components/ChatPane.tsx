@@ -225,6 +225,11 @@ import type {
   TurnOutputOpenRequest,
 } from './artifacts/TurnOutputs';
 import { TURN_OUTPUT_KINDS } from './artifacts/TurnOutputs';
+import {
+  resolveArtifactEditHandler,
+  useArtifactFileReference,
+} from './artifacts/artifact-composer';
+import { resolveDaemonPanelFileScope } from './artifacts/daemon-workspace-files';
 import { useArtifactWorkspaceTarget } from './artifacts/useArtifactWorkspaceTarget';
 import {
   getArtifactsByTurn,
@@ -491,6 +496,9 @@ export function ChatPane({
     allowedApprovalModes,
     backendCapabilities,
     artifactsProvider,
+    filterArtifact,
+    hostOwnsArtifactPreview = false,
+    artifact: artifactCustomization,
   } = useWebShellCustomization();
   const backendCaps = useMemo(
     () => resolveWebShellBackendCapabilities(backendCapabilities),
@@ -617,7 +625,14 @@ export function ChatPane({
     connection.sessionId,
     connectionGoalComplete,
   ]);
-  const { artifacts, hydrated, refresh } = useSessionArtifacts();
+  const {
+    artifacts,
+    hydrated,
+    loading: artifactsLoading,
+    error: artifactsError,
+    refresh,
+    markSourceUnavailable,
+  } = useSessionArtifacts();
   const handleProviderArtifactDownload = useMemo(
     () =>
       createProviderArtifactDownloader(artifactsProvider, connection.sessionId),
@@ -1077,6 +1092,67 @@ export function ChatPane({
     () => new Set<TurnOutputKind>(messageTurnOutputs ?? TURN_OUTPUT_KINDS),
     [messageTurnOutputs],
   );
+  const paneTableComposer =
+    connection.sessionId &&
+    !readOnly &&
+    !hidden &&
+    parentSurfaceVisible &&
+    (!explicitSessionId || explicitSessionId === connection.sessionId) &&
+    (!workspaceCwd || workspaceCwd === connection.workspaceCwd)
+      ? {
+          scope: JSON.stringify([
+            connection.workspaceCwd,
+            connection.sessionId,
+          ]),
+          editor: editorRef,
+          enabled:
+            !tailDisabled &&
+            !composerShellMode &&
+            !connection.loadingTranscript &&
+            !connection.catchingUp,
+          isCurrent: sessionOwnerGuard.capture().isCurrent,
+        }
+      : undefined;
+  const paneEditWorkspaceCwd = connection.workspaceCwd ?? workspaceCwd;
+  const paneFileScope = resolveDaemonPanelFileScope(
+    workspace.capabilities,
+    paneEditWorkspaceCwd,
+    paneEditWorkspaceCwd,
+    connection.sessionContext,
+    connection.sessionId,
+    undefined,
+    sessionSummary,
+    connection.sessionContext?.kind === 'workspace',
+    false,
+    undefined,
+  );
+  const paneAttachmentsOwnerRef = useRef(sessionOwnerGuard.capture());
+  if (!paneAttachmentsOwnerRef.current.isCurrent()) {
+    paneAttachmentsOwnerRef.current = sessionOwnerGuard.capture();
+  }
+  const paneAttachmentsOwner = paneAttachmentsOwnerRef.current;
+  const revealPaneComposer = useCallback(() => false, []);
+  const { editArtifact: paneEditArtifact } = useArtifactFileReference({
+    editorRef,
+    revealPanelComposer: revealPaneComposer,
+    sessionAttachmentsOwner: paneAttachmentsOwner,
+  });
+  const paneOnEditArtifact = resolveArtifactEditHandler({
+    artifactsError,
+    artifactsHydrated: hydrated,
+    artifactsLoading,
+    artifactsProvider,
+    artifact: artifactCustomization,
+    composerWorkspaceCwd: paneSettingsCwd,
+    dialogOpen: Boolean(capacityRecovery.intent),
+    editArtifact: paneEditArtifact,
+    fileScope: paneFileScope,
+    filterArtifact,
+    hostOwnsArtifactPreview,
+    sessionId: connection.sessionId,
+    tableComposerEnabled: paneTableComposer?.enabled,
+    artifactWorkspaceTarget: attachmentWorkspaceTarget,
+  });
   const canMutateMidTurn =
     connection.capabilities?.features.includes(
       'session_mid_turn_message_mutation',
@@ -3124,6 +3200,8 @@ export function ChatPane({
                           : undefined,
                         onTurnOutputOpen: handleRightPanelOpen,
                         onDownloadArtifact: handleProviderArtifactDownload,
+                        onEditArtifact: paneOnEditArtifact,
+                        onArtifactUnavailable: markSourceUnavailable,
                         onImagePreview: handleImagePreview,
                         onAttachmentPreview: handleAttachmentPreview,
                         onError: reportError,
@@ -3279,30 +3357,7 @@ export function ChatPane({
                           {sessionRecovery?.banner}
                         </>
                       }
-                      tableComposer={
-                        connection.sessionId &&
-                        !readOnly &&
-                        !hidden &&
-                        parentSurfaceVisible &&
-                        (!explicitSessionId ||
-                          explicitSessionId === connection.sessionId) &&
-                        (!workspaceCwd ||
-                          workspaceCwd === connection.workspaceCwd)
-                          ? {
-                              scope: JSON.stringify([
-                                connection.workspaceCwd,
-                                connection.sessionId,
-                              ]),
-                              editor: editorRef,
-                              enabled:
-                                !tailDisabled &&
-                                !composerShellMode &&
-                                !connection.loadingTranscript &&
-                                !connection.catchingUp,
-                              isCurrent: sessionOwnerGuard.capture().isCurrent,
-                            }
-                          : undefined
-                      }
+                      tableComposer={paneTableComposer}
                       composerEditorVisible={!readOnly}
                       composerRef={editorRef}
                       onComposerSubmit={handleSubmit}

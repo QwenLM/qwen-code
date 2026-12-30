@@ -25,11 +25,10 @@ import {
   clearPendingLocalCommands,
 } from './utils/message-deletion';
 import {
-  createComposerTagForItem,
-  fileReferenceInsertText,
-  FILE_PROVIDER_ID,
-  sanitizeAtMentionItem,
-} from './hooks/useAtMentionSources';
+  resolveArtifactEditHandler,
+  useArtifactComposerReveal,
+  useArtifactFileReference,
+} from './components/artifacts/artifact-composer';
 import {
   isModelSetupCommand,
   resolveModelManagement,
@@ -5523,6 +5522,7 @@ export function App({
     loading: artifactsLoading,
     error: artifactsError,
     refresh: refreshArtifacts,
+    markSourceUnavailable,
     hydrated: artifactsHydrated,
     artifactCountHint,
   } = useSessionArtifacts({ artifactsProvider });
@@ -28339,15 +28339,15 @@ export function App({
           reveal: expandMobileComposerIfCollapsed,
         }
       : undefined;
-  const revealPanelComposer = (focus = () => editorRef.current?.focus()) => {
-    if (useFloatingArtifactPanel) {
-      panelComposerFocusRef.current = focus;
-      closeArtifactPanel();
-    } else {
-      setArtifactPanelFullscreen(false);
-    }
-    expandMobileComposerIfCollapsed();
-  };
+  const revealPanelComposer = useArtifactComposerReveal({
+    artifactPanelOpenRef,
+    closeArtifactPanel,
+    editorRef,
+    expandMobileComposerIfCollapsed,
+    panelComposerFocusRef,
+    setArtifactPanelFullscreen,
+    useFloatingArtifactPanel,
+  });
   const localFilesComposer = useLocalFilesComposer({
     enabled: chatActive && !dialogOpen && !showMissingSessionState,
     grantRef: localFilesGrantRef,
@@ -28373,6 +28373,27 @@ export function App({
         : undefined,
     () => undefined,
   );
+  const { editArtifact, referenceFile } = useArtifactFileReference({
+    editorRef,
+    revealPanelComposer,
+    sessionAttachmentsOwner,
+  });
+  const onEditArtifact = resolveArtifactEditHandler({
+    artifactsError,
+    artifactsHydrated,
+    artifactsLoading,
+    artifactsProvider,
+    artifact,
+    composerWorkspaceCwd,
+    dialogOpen,
+    editArtifact,
+    fileScope,
+    filterArtifact,
+    hostOwnsArtifactPreview,
+    sessionId: connection.sessionId,
+    tableComposerEnabled: tableComposer?.enabled,
+    artifactWorkspaceTarget,
+  });
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
@@ -28413,26 +28434,12 @@ export function App({
     onOpenFiles: filesAvailable ? openFilesPanel : undefined,
     onReferenceFile:
       workspaceContextActive && !dialogOpen && mainView === 'chat'
-        ? (path: string) => {
-            const tag = createComposerTagForItem(
-              FILE_PROVIDER_ID,
-              sanitizeAtMentionItem({
-                id: `file:${path}`,
-                label: path.split('/').at(-1) ?? path,
-                description: path,
-                kind: 'insert',
-                fileKind: 'file',
-              }),
-              fileReferenceInsertText(path),
-            );
-            if (!tag) return;
-            revealPanelComposer();
-            editorRef.current?.addTags([tag], {
-              placement: 'inline',
-              position: 'end',
-            });
-            requestAnimationFrame(() => editorRef.current?.focus());
-          }
+        ? (path: string) => referenceFile(path, 'inline')
+        : undefined,
+    artifactEdit:
+      onEditArtifact &&
+      artifactPanelRestoredSessionKeyRef.current === panelStateKey
+        ? { byTurn: artifactsByTurn, onEdit: onEditArtifact }
         : undefined,
     onOpenWebPreview: workspaceContextActive ? openWebPreviewTab : undefined,
     onWebPreviewChange: updateWebPreviewTab,
@@ -31619,6 +31626,8 @@ export function App({
                                 onInsightReportOpen={onInsightReportOpen}
                                 onReviewChanges={openReviewPanel}
                                 onOpenArtifact={openArtifactPanel}
+                                onEditArtifact={onEditArtifact}
+                                onArtifactUnavailable={markSourceUnavailable}
                                 onDownloadArtifact={handleProviderArtifactDownload}
                                 onOpenScheduledTask={openScheduledTaskPanel}
                                 onError={reportError}

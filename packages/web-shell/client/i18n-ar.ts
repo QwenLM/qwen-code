@@ -3,6 +3,7 @@ import { BROWSER_NOTIFICATION_MESSAGES_AR } from './browser-notifications/messag
 import { READ_ALOUD_MESSAGES_AR } from './read-aloud/messages.js';
 import { COLLAB_MESSAGES_AR } from './components/workspace-agents/messages.js';
 import { FILES_MESSAGES_AR } from './components/artifacts/files-messages.js';
+import { ARTIFACT_EDIT_MESSAGES_AR } from './components/artifacts/artifact-edit-messages.js';
 import { LIVE_MESSAGES_AR } from './live/messages.js';
 import { SHELL_MODE_MESSAGES_AR } from './components/composer/shell-mode-messages.js';
 import { MANAGED_LIFECYCLE_MESSAGES_AR } from './components/managed/managed-lifecycle-messages.js';
@@ -92,6 +93,7 @@ export const AR: Messages = {
   ...READ_ALOUD_MESSAGES_AR,
   ...COLLAB_MESSAGES_AR,
   ...FILES_MESSAGES_AR,
+  ...ARTIFACT_EDIT_MESSAGES_AR,
   ...SHELL_MODE_MESSAGES_AR,
   ...LIVE_MESSAGES_AR,
   ...MANAGED_LIFECYCLE_MESSAGES_AR,

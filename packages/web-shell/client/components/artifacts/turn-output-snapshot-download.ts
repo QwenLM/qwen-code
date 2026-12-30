@@ -40,6 +40,7 @@ export function useArtifactCardDownload({
   workspaceCwd,
   workspaceActions,
   onDownloadArtifact,
+  onArtifactUnavailable,
   t,
   onError,
 }: {
@@ -48,6 +49,7 @@ export function useArtifactCardDownload({
   workspaceCwd: string | undefined;
   workspaceActions: ArtifactWorkspaceActions | undefined;
   onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
+  onArtifactUnavailable?: (source: WebShellSessionArtifact) => void;
   t: (key: string, vars?: Record<string, string | number>) => string;
   onError?: (error: unknown, fallback: string) => void;
 }) {
@@ -172,9 +174,13 @@ export function useArtifactCardDownload({
         }
       } catch (error) {
         if (isCancelled()) return;
-        if (linkedSource) {
-          const { status } = readDaemonHttpErrorInfo(error);
-          if (status === 403 || status === 404) setObservedState('unavailable');
+        const { status } = readDaemonHttpErrorInfo(error);
+        if (status === 403 || status === 404) {
+          if (!canCustomDownload && onArtifactUnavailable) {
+            onArtifactUnavailable(downloadTarget);
+          } else if (linkedSource) {
+            setObservedState('unavailable');
+          }
         }
         const message = t('common.downloadFailed', {
           message: extractErrorDetail(error),
@@ -247,6 +253,7 @@ export function useArtifactCardDownload({
     downloadable,
     linkedSource,
     sourceState,
+    onArtifactUnavailable,
     onDownloadArtifact,
     onError,
     snapshotDownloadable,

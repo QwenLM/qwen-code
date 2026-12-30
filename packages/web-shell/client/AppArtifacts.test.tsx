@@ -23,6 +23,28 @@ import type { WebShellApi } from './App';
 
 import type { Message } from './adapters/types';
 
+it('keeps native editing when a host only composes the card actions', async () => {
+  const cwd = '/tmp/project';
+  mockWorkspace.capabilities = {
+    workspaceCwd: cwd,
+    workspaces: [{ id: 'primary', cwd, primary: true, trusted: true }],
+  } as typeof mockWorkspace.capabilities;
+  mockConnection.sessionContext = { kind: 'workspace', cwd };
+  mockConnection.capabilities.features = ['session_artifacts'];
+  const { rerender } = renderApp({
+    artifact: { renderActions: (info) => info.defaultActions },
+  });
+  await flush();
+  expect(testState.latestMessageListProps).toMatchObject({
+    onEditArtifact: expect.any(Function),
+  });
+  rerender({ artifact: { renderActions: () => undefined } });
+  await flush();
+  expect(testState.latestMessageListProps).toMatchObject({
+    onEditArtifact: expect.any(Function),
+  });
+});
+
 describe('artifact panel fullscreen', () => {
   it('opens an @ file with the current workspace identity', async () => {
     mockWorkspace.capabilities = {

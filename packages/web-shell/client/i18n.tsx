@@ -7,6 +7,7 @@ import { TURN_BOOKMARKS_MESSAGES_EN } from './components/turn-bookmarks-messages
 import { REPLY_QUOTE_MESSAGES_EN } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_EN } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages.js';
+import { ARTIFACT_EDIT_MESSAGES_EN } from './components/artifacts/artifact-edit-messages.js';
 import { TOKEN_USAGE_MESSAGES_EN } from './components/artifacts/token-usage-messages.js';
 import { COMPOSER_COMPRESSION_STRIP_MESSAGES_EN } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_EN } from './components/composer/context-compression-modes-messages.js';
@@ -3065,6 +3066,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
             : 'Local files need to be reconnected. Open Local files to grant access again.',
       } satisfies Messages)),
   ...FILES_MESSAGES_EN,
+  ...ARTIFACT_EDIT_MESSAGES_EN,
   ...ACTIVITY_MESSAGES_EN,
   ...(import.meta.env.MODE === 'transcript'
     ? {}

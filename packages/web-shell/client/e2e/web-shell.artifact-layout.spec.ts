@@ -96,6 +96,7 @@ for (const language of ['en', 'zh-CN']) {
         status: index === 2 ? 'available' : 'changed',
         workspacePath: name,
         mimeType: 'text/markdown',
+        description: 'Quarterly report with regional breakdown and forecasts',
         sizeBytes: 12083,
         retention: 'ephemeral',
         clientRetained: false,
@@ -119,7 +120,18 @@ for (const language of ['en', 'zh-CN']) {
       for (const info of await infos.all()) {
         const summary = info.locator('..');
         const actions = summary.locator('[class*="actions"]');
-        await expect(actions.getByRole('button')).toHaveCount(2);
+        await expect(info).toContainText('Quarterly report');
+        await expect(actions.getByRole('button')).toHaveCount(4);
+        await expect(
+          actions.getByRole('button', {
+            name: language === 'en' ? 'Continue editing' : '继续修改',
+          }),
+        ).toBeVisible();
+        await expect(
+          actions.getByRole('button', {
+            name: language === 'en' ? 'Copy path' : '复制路径',
+          }),
+        ).toBeVisible();
         await expect(actions).toBeVisible();
         // The sidebar animates during resize. Compare all edges in one frame.
         const layout = await info.evaluate((element) => {
@@ -168,7 +180,7 @@ for (const language of ['en', 'zh-CN']) {
         element.append(button);
       }
     });
-    for (const width of [420, 425, 475]) {
+    for (const width of [420, 425, 475, 505, 550]) {
       await card.evaluate((element, width) => {
         element.style.width = `${width}px`;
       }, width);
@@ -176,6 +188,15 @@ for (const language of ['en', 'zh-CN']) {
       const actionBounds = (await actions.boundingBox())!;
       const summaryBounds = (await summary.boundingBox())!;
       expect(infoBounds.width).toBeGreaterThan(100);
+      if (width > 500) {
+        expect(infoBounds.x + infoBounds.width).toBeLessThanOrEqual(
+          actionBounds.x,
+        );
+      } else {
+        expect(infoBounds.y + infoBounds.height).toBeLessThanOrEqual(
+          actionBounds.y,
+        );
+      }
       expect(actionBounds.x + actionBounds.width).toBeLessThanOrEqual(
         summaryBounds.x + summaryBounds.width,
       );

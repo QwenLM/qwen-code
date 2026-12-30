@@ -114,6 +114,20 @@
 
 .artifactSummary .actions {
   min-width: 0;
+  gap: 6px;
+}
+
+.artifactSummary .artifactTitle {
+  font-weight: 500;
+}
+
+.artifactSummary .artifactMeta {
+  font-variant-numeric: tabular-nums;
+}
+
+.artifactSummary .reviewButton {
+  min-height: 34px;
+  padding-inline: 8px;
 }
 
 .artifactSummaryNoActions {
@@ -224,6 +238,7 @@
   display: grid;
 }
 
+.artifactDescription,
 .artifactMeta {
   color: var(--muted-foreground);
   font-size: 13px;
@@ -240,13 +255,13 @@
   overflow-wrap: anywhere;
 }
 
-@container (max-width: 420px) {
+@container (max-width: 500px) {
   .artifactSummary {
     grid-template-columns: 36px minmax(0, 1fr);
   }
 
   .artifactSummary .actions {
-    grid-column: 2;
+    grid-column: 1 / -1;
     justify-self: end;
   }
 }

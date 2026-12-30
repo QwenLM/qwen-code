@@ -12,6 +12,7 @@ import { TURN_BOOKMARKS_MESSAGES_ZH } from './components/turn-bookmarks-messages
 import { REPLY_QUOTE_MESSAGES_ZH } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_ZH } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_ZH } from './components/artifacts/files-messages.js';
+import { ARTIFACT_EDIT_MESSAGES_ZH } from './components/artifacts/artifact-edit-messages.js';
 import { TOKEN_USAGE_MESSAGES_ZH } from './components/artifacts/token-usage-messages.js';
 import { COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH } from './components/composer/context-compression-modes-messages.js';
@@ -2958,6 +2959,7 @@ export const ZH: Messages = {
       ? `本地目录「${v.name}」需要重新连接。打开「本地文件」即可重新授权。`
       : '本地文件需要重新连接。打开「本地文件」即可重新授权。',
   ...FILES_MESSAGES_ZH,
+  ...ARTIFACT_EDIT_MESSAGES_ZH,
   ...ACTIVITY_MESSAGES_ZH,
   ...(import.meta.env.MODE === 'transcript'
     ? {}
