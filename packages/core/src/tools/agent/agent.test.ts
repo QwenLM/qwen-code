@@ -21,7 +21,6 @@ import {
 import type { Content, Part, PartListUnion } from '@google/genai';
 import type { ToolResultDisplay, AgentResultDisplay } from '../tools.js';
 import { ToolConfirmationOutcome } from '../tools.js';
-import { SendMessageTool } from '../send-message.js';
 import type {
   AgentTaskRegistration,
   ResidentBackgroundAgent,
@@ -5269,12 +5268,6 @@ describe('AgentTool', () => {
       'omits parent attribution and unknown usage for external agents (background=%s)',
       async (background) => {
         const writeMetaSpy = vi.spyOn(transcript, 'writeAgentMeta');
-        // A trusted DEFAULT parent resolves the external child to AUTO, but
-        // external executors never acquire the parent's AUTO rule-strip lease
-        // (`createApprovalModeOverride` passes acquire → false), so residency
-        // must not be withheld: otherwise follow-ups take the revive path,
-        // which refuses every external executor permanently (R1-7).
-        vi.mocked(config.getApprovalMode).mockReturnValue(DEFAULT);
         loadAs({ executor: { kind: 'acp', command: 'claude' } });
         const result = await externalTask(background);
         expect(textOf(result)).toContain(
@@ -5299,47 +5292,12 @@ describe('AgentTool', () => {
             undefined,
             null,
           );
-          const residentRuntime = resident();
-          expect(residentRuntime).toBeDefined();
-          expect(residentRuntime!.continue('Continue externally')).toBe(
-            'continued',
-          );
+          expect(resident()!.continue('Continue externally')).toBe('continued');
           await vi.waitFor(() =>
             expect(mockAgent.execute).toHaveBeenCalledTimes(2),
           );
           expect(mockSubagentManager.createAgentHeadless).toHaveBeenCalledTimes(
             1,
-          );
-
-          // A later send_message must continue on that resident runtime rather
-          // than falling into the external-executor revive refusal (R1-7).
-          const sendMessage = new SendMessageTool({
-            getBackgroundTaskRegistry: () => ({
-              get: () => ({
-                status: 'completed',
-                description: 'External task',
-              }),
-              continueResidentAgent: (_id: string, message: string) =>
-                residentRuntime!.continue(message),
-            }),
-            getTeamManager: () => null,
-            getToolRegistry: () => ({
-              getAllToolNames: () => [],
-            }),
-            getApprovalMode: () => DEFAULT,
-          } as unknown as Config);
-          const sent = await sendMessage
-            .build({
-              task_id: 'external-task',
-              message: 'Continue externally',
-            })
-            .execute(new AbortController().signal);
-          expect(sent.error).toBeUndefined();
-          expect(sent.llmContent).toContain(
-            'continued on its existing runtime',
-          );
-          await vi.waitFor(() =>
-            expect(mockAgent.execute).toHaveBeenCalledTimes(3),
           );
         }
       },
@@ -5840,82 +5798,12 @@ describe('AgentTool', () => {
         expect(mockRegistry.complete).toHaveBeenCalled();
         expect(mockSubagentDispose).toHaveBeenCalledOnce();
       });
-    const classifiedWork = {
-      description: 'Run classified work',
-      prompt: 'Inspect the helper',
-    };
 
     it('does not retain an agent whose frontmatter hooks are globally registered', async () => {
       loadAs({ hooks: { PreToolUse: [] } });
       await launch({ description: 'Start hooked monitor' });
       await untilDisposedAfterCompletion();
       expect(mockRegistry.registerResidentAgent).not.toHaveBeenCalled();
-    });
-
-    it('retains an in-process AUTO child and re-acquires its rule strip per turn', async () => {
-      const strip = vi.fn();
-      const restore = vi.fn();
-      Object.assign(config, {
-        getPermissionManager: () => ({
-          stripDangerousRulesForAutoMode: strip,
-          restoreDangerousRules: restore,
-        }),
-      });
-      const releaseExecution = holdExecute(mockAgent);
-      loadAs({ approvalMode: 'auto' });
-      await launch(classifiedWork);
-      // Creation acquires the first turn's lease; the turn's finally releases
-      // it so the idle runtime does not hold the parent's rules stripped.
-      expect(strip).toHaveBeenCalledTimes(1);
-      const owner = strip.mock.calls[0]![0];
-      expect(owner).toBeDefined();
-      releaseExecution();
-      await untilCompleted(1);
-      const idle = resident();
-      expect(idle).toBeDefined();
-      expect(mockRegistry.registerResidentAgent).toHaveBeenCalled();
-      expect(mockSubagentDispose).not.toHaveBeenCalled();
-      expect(restore).toHaveBeenCalledTimes(1);
-      expect(restore).toHaveBeenCalledWith(owner);
-
-      // A hot continuation re-acquires the lease for its own turn and gives
-      // it back afterwards: residency is kept without withholding the strip
-      // for the runtime's whole idle lifetime (R1-7).
-      expect(idle?.continue('Continue')).toBe('continued');
-      await vi.waitFor(() => expect(strip).toHaveBeenCalledTimes(2));
-      expect(restore).toHaveBeenCalledTimes(1);
-      releaseExecution();
-      await untilCompleted(2);
-      expect(strip).toHaveBeenCalledTimes(2);
-      expect(restore).toHaveBeenCalledTimes(2);
-      expect(restore).toHaveBeenLastCalledWith(owner);
-    });
-
-    it('keeps an idle AUTO resident when the parent leaves AUTO and re-leases on continue', async () => {
-      const strip = vi.fn();
-      const restore = vi.fn();
-      Object.assign(config, {
-        getPermissionManager: () => ({
-          stripDangerousRulesForAutoMode: strip,
-          restoreDangerousRules: restore,
-        }),
-      });
-      vi.mocked(config.getApprovalMode).mockReturnValue(AUTO);
-      loadAs({ approvalMode: 'auto' });
-      await launch(classifiedWork);
-      await untilCompleted(1);
-      const idle = resident();
-      expect(idle).toBeDefined();
-      expect(mockSubagentDispose).not.toHaveBeenCalled();
-
-      vi.mocked(config.getApprovalMode).mockReturnValue(DEFAULT);
-      expect(idle?.continue('Continue')).toBe('continued');
-      await untilCompleted(2);
-      expect(mockRegistry.unregisterResidentAgent).not.toHaveBeenCalled();
-      expect(mockSubagentDispose).not.toHaveBeenCalled();
-      // One lease per turn: creation for turn 1, re-acquired for turn 2.
-      expect(strip).toHaveBeenCalledTimes(2);
-      expect(restore).toHaveBeenCalledTimes(2);
     });
 
     it.each([

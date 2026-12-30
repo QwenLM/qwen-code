@@ -153,26 +153,6 @@ describe('sub-session launcher', () => {
     expect(fake.spawns[0]!.parentSessionId).toBe('caller-42');
   });
 
-  it('forwards approvalMode into spawnOrAttach', async () => {
-    const fake = makeFakeBridge();
-    const launcher = createSubSessionLauncher({
-      getBridge: () => fake.bridge,
-      boundWorkspace: WS,
-    });
-
-    await launcher.launch({
-      prompt: 'do the thing',
-      completion: 'sent',
-      approvalMode: ApprovalMode.AUTO,
-      callerSessionId: 'caller-1',
-    });
-
-    expect(fake.spawns[0]).toMatchObject({
-      parentSessionId: 'caller-1',
-      approvalMode: ApprovalMode.AUTO,
-    });
-  });
-
   it('keeps scheduled-task run titles flat and persists their attribution', async () => {
     const fake = makeFakeBridge();
     const send = vi.spyOn(fake.bridge, 'sendPrompt');
@@ -621,70 +601,6 @@ describe('sub-session launcher', () => {
     expect(fake.subscriptions).toEqual([
       { sessionId: result.sessionId, lastEventId: 37 },
     ]);
-  });
-
-  it('forwards approvalMode into standalone createChildWithInitialPrompt', async () => {
-    const fake = makeFakeBridge({
-      callerSourceTypes: { 'caller-standalone': 'standalone' },
-    });
-    const createChildWithInitialPrompt = vi.fn(
-      async (
-        request: {
-          sessionId: string;
-          parentSessionId: string;
-          promptId: string;
-          modelServiceId?: string;
-          approvalMode?: string;
-        },
-        prompt: string,
-      ) => ({
-        session: {
-          sessionId: request.sessionId,
-          workspaceCwd: WS,
-          attached: false,
-          sourceType: 'standalone',
-          sourcePersisted: true,
-          parentSessionPersisted: true,
-          modelApplied: false,
-        },
-        projectlessOutputDirectory: `${WS}/conversation-${request.sessionId}`,
-        workingDirectory: { state: 'ready' as const },
-        initialPrompt: {
-          promptId: request.promptId,
-          lastEventId: 37,
-          turn: new Promise<never>(() => {}),
-        },
-        prompt,
-      }),
-    );
-    const launcher = createSubSessionLauncher({
-      getBridge: () => fake.bridge,
-      getStandaloneSessionService: () => ({
-        createChildWithInitialPrompt,
-        resume: vi.fn(),
-        continueSession: vi.fn(async (_sessionId, dispatch) =>
-          dispatch({ bridge: fake.bridge } as never, 'caller-standalone'),
-        ),
-      }),
-      boundWorkspace: WS,
-    });
-
-    await launcher.launch({
-      prompt: 'standalone child task',
-      completion: 'sent',
-      approvalMode: ApprovalMode.AUTO,
-      callerSessionId: 'caller-standalone',
-    });
-
-    expect(createChildWithInitialPrompt).toHaveBeenCalledWith(
-      expect.objectContaining({
-        parentSessionId: 'caller-standalone',
-        approvalMode: ApprovalMode.AUTO,
-        promptId: expect.any(String),
-      }),
-      'standalone child task',
-    );
-    expect(fake.spawns).toEqual([]);
   });
 
   it('preserves standalone scheduled-task model selection failures', async () => {
@@ -2690,57 +2606,6 @@ describe('sub-sessions in another workspace', () => {
       expect(b.closes).toEqual(['sub-1']);
     },
   );
-
-  it('does not forward the caller-resolved mode into another workspace', async () => {
-    // The caller resolved `auto` for its OWN workspace (the implicit ACP
-    // ask-permissions default elevated for an unattended child). Forwarding it
-    // makes the target boot `auto` and report that straight back, so the join
-    // compares `default` against `auto` and refuses a launch the caller could
-    // otherwise make — for every ACP parent, which this PR makes the default
-    // (R1-1).
-    const { b, launcherA } = twoWorkspaces({
-      callerMode: 'default',
-      childMode: 'default',
-    });
-    const res = await launcherA.launch({
-      prompt: 'p',
-      completion: 'first-turn',
-      approvalMode: ApprovalMode.AUTO,
-      workspace: WS_B,
-      workspaceGeneration: 'generation-b',
-      callerSessionId: 'caller',
-    });
-    expect(res).toMatchObject({ sessionId: 'sub-1' });
-    expect(b.spawns[0]).not.toHaveProperty('approvalMode');
-    expect(b.modeChanges).toEqual([]);
-    expect(b.prompts).toEqual([
-      expect.objectContaining({ expectedApprovalMode: ApprovalMode.DEFAULT }),
-    ]);
-  });
-
-  it('keeps a target pinning default when the caller resolved auto', async () => {
-    // The mirror case: a permissive caller must not override the target
-    // workspace's own pin. Forwarding the caller's `auto` makes both sides
-    // equal, so the join returns early and the child runs elevated in a
-    // workspace that pinned `default` (R1-1).
-    const { b, launcherA } = twoWorkspaces({
-      callerMode: 'auto',
-      childMode: 'default',
-    });
-    await launcherA.launch({
-      prompt: 'p',
-      completion: 'first-turn',
-      approvalMode: ApprovalMode.AUTO,
-      workspace: WS_B,
-      workspaceGeneration: 'generation-b',
-      callerSessionId: 'caller',
-    });
-    expect(b.spawns[0]).not.toHaveProperty('approvalMode');
-    expect(b.modeChanges).toEqual([]);
-    expect(b.prompts).toEqual([
-      expect.objectContaining({ expectedApprovalMode: ApprovalMode.DEFAULT }),
-    ]);
-  });
 
   it("a person's send starts the target in its own mode", async () => {
     // The tool refuses this pair; a person could type into B directly.

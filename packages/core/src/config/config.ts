@@ -1227,11 +1227,7 @@ export interface ConfigParameters {
   /** @deprecated Use `memoryFileCount`; retained until a future major release. */
   geminiMdFileCount?: number;
   approvalMode?: ApprovalMode;
-  /**
-   * True when an operator chose the boot approval mode explicitly
-   * (`--approval-mode` / `--yolo`), as opposed to the built-in default the
-   * loader derives. Read through {@link Config.isApprovalModeExplicitlyChosen}.
-   */
+  /** True when boot approval mode came from an explicit CLI flag. */
   approvalModeExplicitlyChosen?: boolean;
   contextFileName?: string | string[];
   accessibility?: AccessibilitySettings;
@@ -2391,18 +2387,9 @@ export interface DerivedApprovalModeConfigOptions {
 export interface DerivedApprovalModeConfigHandle {
   config: Config;
   cleanup: () => void;
-  /**
-   * Re-acquire the AUTO dangerous-rule strip lease for one more turn after a
-   * previous turn's `cleanup`/release returned the manager to its idle state.
-   * Idempotent while already held; a no-op when the derived config's approval
-   * profile declines the override (external executors).
-   */
+  /** Re-acquire the AUTO dangerous-rule strip lease for a turn (idempotent). */
   acquireAutoApprovalOverride: () => void;
-  /**
-   * Release one turn's hold on the override lease. The parent's dangerous
-   * allow rules come back only when the last owner (including the parent's
-   * own AUTO session) releases.
-   */
+  /** Release one turn's hold on the AUTO dangerous-rule strip lease. */
   releaseAutoApprovalOverride: () => void;
 }
 
@@ -10282,17 +10269,7 @@ export class Config {
     return this.approvalModeRevision;
   }
 
-  /**
-   * Whether an operator chose the live approval mode — a process-level
-   * `--approval-mode` / `--yolo` at boot, or a `session/set_mode` /
-   * session-approval ext write at runtime.
-   *
-   * Deliberately NOT derived from {@link getApprovalModeRevision}: the counter
-   * only moves on a real transition, so an explicit same-mode choice leaves no
-   * trace there, while a reload convergence bumps it for a value nobody chose.
-   * Callers that must tell an operator-chosen mode from a derived default
-   * (unattended ACP children) read this instead.
-   */
+  /** Whether an operator explicitly chose the live approval mode (flag or set_mode). */
   isApprovalModeExplicitlyChosen(): boolean {
     return this.approvalModeExplicitlyChosen;
   }

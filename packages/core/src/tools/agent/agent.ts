@@ -438,9 +438,7 @@ function runInBackgroundDescription(teamEnabled: boolean): string {
  * Rules (matching claw-code):
  * - Permissive parent modes (yolo, auto-edit, auto) always win
  * - Otherwise, the agent definition's mode applies if set
- * - Default fallback in a trusted folder is Auto (classifier-mediated),
- *   not AutoEdit — sub-agents need autonomy without silently becoming
- *   auto_edit under a restrictive parent/default
+ * - Default fallback in a trusted folder is Auto (classifier-mediated)
  */
 export function resolveSubagentApprovalMode(
   parentApprovalMode: ApprovalMode,
@@ -491,12 +489,7 @@ export function resolveSubagentApprovalMode(
   }
 
   // Default: match parent mode. In plan mode, stay in plan.
-  // In default mode in trusted folders, Auto (classifier-mediated) rather
-  // than AutoEdit. AutoEdit skips the classifier, so a background
-  // subagent's non-read-only shell is hard-denied under an ACP parent that
-  // boots DEFAULT. Auto restores classifier-mediated shell while still
-  // allowing unattended autonomy. Subagents must not silently become
-  // auto_edit under a restrictive parent/default.
+  // In default mode in trusted folders, use Auto (classifier-mediated) for autonomy.
   if (parentApprovalMode === ApprovalMode.PLAN) {
     return PermissionMode.Plan;
   }
@@ -3829,11 +3822,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         { externalExecutor: subagentConfig.executor !== undefined },
       );
       restoreParentPM = cleanup;
-      // Resident in-process children hold the AUTO rule-strip lease for the
-      // duration of each turn, not across idle time and not for the whole
-      // runtime lifetime (R1-7). The first turn starts already leased (the
-      // override acquires on creation); a hot continuation re-acquires at the
-      // top of bgBody and the finally releases it again.
+      // Hold the AUTO rule-strip lease per turn only (re-acquired on hot continue).
       if (unattendedFixes) markUnattendedFixConfig(agentConfig);
 
       // Date.now() alone collides when two parallel background agents of the
@@ -4346,11 +4335,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           this.params.isolation !== 'worktree' &&
           (!subagentConfig.hooks ||
             Object.keys(subagentConfig.hooks).length === 0);
-        // External executors never acquire the parent's AUTO rule-strip lease
-        // (`createApprovalModeOverride` passes acquire → false for them), so
-        // counting them as lease-dependent would withhold residency and send
-        // follow-ups down the transcript-revival path, which refuses every
-        // external executor permanently (R1-7).
+        // External executors never acquire the parent's AUTO rule-strip lease (R1-7).
         const needsAutoPermissionLease = () =>
           subagentConfig.executor === undefined &&
           agentConfig.getApprovalMode() === ApprovalMode.AUTO &&
