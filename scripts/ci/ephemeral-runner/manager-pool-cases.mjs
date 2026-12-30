@@ -106,7 +106,14 @@ test('only a complete instance label identifies diagnostics after slot state is 
       'qwen.slot': '1',
       'qwen.instance': instance,
     });
-    await createManager(f.config, f).cleanup(1);
+    const cleanup = createManager(f.config, f).cleanup(1);
+    if (instance === expected) {
+      await cleanup;
+    } else {
+      // Diagnostics are still exported when the registration cannot be identified.
+      await assert.rejects(cleanup, /no unambiguous slot identity/);
+      assert.ok(!f.calls.some((call) => call.program === 'gh'));
+    }
     const file = join(f.config.logDir, `${expected}-${id.slice(0, 12)}.log`);
     assert.equal(await readFile(file, 'utf8'), 'runner log');
   }
