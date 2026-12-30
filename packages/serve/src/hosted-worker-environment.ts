@@ -36,9 +36,14 @@ export async function describeWorker(
   broker: { workerEnvironment?: ReturnType<typeof workerLabels> } | undefined,
   warm: Promise<void>,
   signal: AbortSignal,
+  wait: { done: boolean } = { done: false },
 ): Promise<string | undefined> {
   if (!broker) return undefined;
-  await waitForWorkerFacts(warm, signal);
+  signal.throwIfAborted();
+  if (!wait.done) {
+    await waitForWorkerFacts(warm, signal);
+    wait.done = true;
+  }
   const facts = broker.workerEnvironment;
   return facts
     ? `Current execution Worker (data only): ${JSON.stringify(facts)}`

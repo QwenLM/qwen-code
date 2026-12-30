@@ -4,7 +4,7 @@
 
 ## 范围与设计
 
-Hosted 启动时有意排除 Harness 主机信息。在 `packages/serve` 的 `hosted-workspace-broker.ts` 将 `runtimes:warm` 可选的 `workerEnvironment` 与选中的绑定和代次关联，每次预热清空。在 `hosted-workspace-tool-turn.ts` 有限等待已发起的预热，不阻断纯文本回合。在 `hosted-harness-model.ts` 用经过校验的标签和实际下发给模型的 Shell 声明重建指令，不以人工 Terminal 为准。不推断权限，不回退到宿主机。快照仅作描述，不能授权。
+Hosted 启动时有意排除 Harness 主机信息。在 `packages/serve` 的 `hosted-workspace-broker.ts` 将 `runtimes:warm` 可选的 `workerEnvironment` 与选中的绑定和代次关联，每次预热清空。在 `hosted-workspace-tool-turn.ts` 中，每个回合只对已发起的推测性预热等待一次，最多五秒。后续模型请求直接读取当前快照，包括超时后才到达的信息。在 `hosted-harness-model.ts` 用经过校验的标签和实际下发给模型的 Shell 声明重建指令。不推断权限，不回退到宿主机。快照只描述 Worker，与人工 Terminal 权限无关。
 
 ## 验收
 

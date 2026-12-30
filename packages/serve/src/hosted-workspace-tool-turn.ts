@@ -1896,6 +1896,7 @@ export class HostedWorkspaceToolTurn {
     );
   }
   private readonly warmed: Promise<void>;
+  private workerFactsWait = { done: false };
   private readonly childDispatchRequired: boolean;
   private acquired = false;
   private cleanupOwed = false;
@@ -2881,7 +2882,12 @@ export class HostedWorkspaceToolTurn {
   }
 
   async workerInstructions(signal: AbortSignal): Promise<string | undefined> {
-    return describeWorker(this.runtimeBroker, this.warmed, signal);
+    return describeWorker(
+      this.runtimeBroker,
+      this.warmed,
+      signal,
+      this.workerFactsWait,
+    );
   }
 
   async todoInstructions(): Promise<string> {
