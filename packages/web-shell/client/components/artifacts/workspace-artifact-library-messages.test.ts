@@ -22,8 +22,14 @@ describe('workspace artifact library messages', () => {
     expect(getTranslator('zh-CN')('workspaceArtifactLibrary.title')).toBe(
       '产物',
     );
+    expect(getTranslator('zh-TW')('workspaceArtifactLibrary.title')).toBe(
+      '產物',
+    );
     expect(getTranslator('ru')('workspaceArtifactLibrary.title')).toBe(
       'Артефакты',
+    );
+    expect(getTranslator('ja')('workspaceArtifactLibrary.title')).toBe(
+      'アーティファクト',
     );
   });
 
@@ -33,15 +39,18 @@ describe('workspace artifact library messages', () => {
     expect(en.every((key) => key.startsWith('workspaceArtifactLibrary.'))).toBe(
       true,
     );
-    expect(Object.keys(WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH).sort()).toEqual(
-      [...en].sort(),
-    );
-    expect(Object.keys(WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU).sort()).toEqual(
-      [...en].sort(),
-    );
-    expect(Object.keys(WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA).sort()).toEqual(
-      [...en].sort(),
-    );
+    for (const catalog of [
+      WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH,
+      WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU,
+      WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA,
+    ]) {
+      expect(Object.keys(catalog).sort()).toEqual([...en].sort());
+      expect(
+        en.filter(
+          (key) => catalog[key] === WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN[key],
+        ),
+      ).toEqual([]);
+    }
   });
 
   it('are replaced by a stub of the same shape in the transcript build', () => {

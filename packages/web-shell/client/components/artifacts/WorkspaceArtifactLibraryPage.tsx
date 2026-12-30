@@ -17,9 +17,15 @@ import { Button } from '../ui/button';
 import { ArtifactDetail } from './ArtifactPanel';
 import {
   artifactDisplayName,
+  artifactKindLabel,
   classifyWorkspaceArtifactDispatch,
+  DOCX_MIME_TYPE,
   formatArtifactSize,
+  isWebPreviewSnapshotArtifact,
+  normalizeArtifactMimeType,
+  pathExtension,
 } from './artifactUtils';
+import { workspaceFileExtension } from './artifact-mime';
 import { useArtifactWorkspaceTarget } from './useArtifactWorkspaceTarget';
 import styles from './WorkspaceArtifactLibraryPage.module.css';
 
@@ -40,6 +46,161 @@ export interface WorkspaceArtifactLibraryPageProps {
   features?: readonly string[];
   isSessionLive?: (sessionId: string) => boolean;
   renderLimitStep?: number;
+}
+
+const artifactTypes = [
+  'web',
+  'document',
+  'image',
+  'table',
+  'media',
+  'other',
+] as const;
+
+const EXTRA_IMAGE_EXTENSIONS = new Set(['.tif', '.tiff', '.heic', '.heif']);
+const EXTRA_MEDIA_EXTENSIONS = new Set([
+  '.aac',
+  '.flac',
+  '.avi',
+  '.mkv',
+  '.m4v',
+  '.opus',
+]);
+const EXTRA_DOCUMENT_EXTENSIONS = new Set(['.txt', '.log', '.rtf', '.ipynb']);
+// Mirrors the TypeScript guard in packages/core/src/utils/fileUtils.ts.
+const TYPESCRIPT_MP2T_EXTENSIONS = new Set(['.ts', '.mts', '.cts', '.tsx']);
+
+function urlPathForArtifact(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (/^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(trimmed)) {
+    try {
+      return new URL(trimmed).pathname;
+    } catch {
+      return trimmed
+        .replace(/^[a-zA-Z][a-zA-Z\d+.-]*:\/\/[^/?#]*/, '')
+        .split(/[?#]/, 1)[0];
+    }
+  }
+  if (trimmed.startsWith('//')) {
+    return trimmed.replace(/^\/\/[^/?#]*/, '').split(/[?#]/, 1)[0];
+  }
+  if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed)) {
+    return '';
+  }
+  return trimmed.split(/[?#]/, 1)[0];
+}
+
+function artifactDescriptorTarget(
+  artifact: WorkspaceArtifactLibraryRow['artifact'],
+): { fromUrl: boolean; path: string } {
+  if (artifact.workspacePath?.trim()) {
+    return { fromUrl: false, path: artifact.workspacePath };
+  }
+  const url = artifact.url?.trim();
+  if (url) {
+    return { fromUrl: true, path: urlPathForArtifact(url) };
+  }
+  return { fromUrl: false, path: artifact.title };
+}
+
+function isTypeScriptMp2tArtifact(
+  artifact: WorkspaceArtifactLibraryRow['artifact'],
+  extension: string,
+  mime: string,
+): boolean {
+  return (
+    artifact.kind.toLowerCase() !== 'video' &&
+    mime === 'video/mp2t' &&
+    TYPESCRIPT_MP2T_EXTENSIONS.has(extension)
+  );
+}
+
+function artifactIconProps(artifact: WorkspaceArtifactLibraryRow['artifact']): {
+  name: string;
+  mimeType: string | undefined;
+} {
+  const { fromUrl, path } = artifactDescriptorTarget(artifact);
+  const extension = fromUrl
+    ? pathExtension(path)
+    : workspaceFileExtension(path);
+  const safeExtension = /[?#]/.test(extension) ? '' : extension;
+  const mime = normalizeArtifactMimeType(artifact.mimeType);
+  return {
+    name: path,
+    mimeType: isTypeScriptMp2tArtifact(artifact, safeExtension, mime)
+      ? undefined
+      : mime || undefined,
+  };
+}
+
+function artifactType(
+  artifact: WorkspaceArtifactLibraryRow['artifact'],
+): (typeof artifactTypes)[number] {
+  const { fromUrl, path } = artifactDescriptorTarget(artifact);
+  const extension = fromUrl
+    ? pathExtension(path)
+    : workspaceFileExtension(path);
+  const safeExtension = /[?#]/.test(extension) ? '' : extension;
+  const kind = artifactKindLabel(
+    artifact.kind,
+    fromUrl ? path : safeExtension ? `file${safeExtension}` : undefined,
+  ).toLowerCase();
+  const mime = normalizeArtifactMimeType(artifact.mimeType);
+  if (
+    isWebPreviewSnapshotArtifact(artifact) ||
+    kind === 'html' ||
+    mime === 'text/html'
+  )
+    return 'web';
+  if (
+    ['excel', 'csv', 'tsv', 'spreadsheet'].includes(kind) ||
+    [
+      'text/csv',
+      'text/tab-separated-values',
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.ms-excel.sheet.macroenabled.12',
+      'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+      'application/vnd.oasis.opendocument.spreadsheet',
+    ].includes(mime)
+  )
+    return 'table';
+  if (
+    kind === 'image' ||
+    EXTRA_IMAGE_EXTENSIONS.has(safeExtension) ||
+    mime.startsWith('image/')
+  )
+    return 'image';
+  if (
+    kind === 'audio' ||
+    kind === 'video' ||
+    EXTRA_MEDIA_EXTENSIONS.has(safeExtension) ||
+    (/^(audio|video)\//.test(mime) &&
+      !isTypeScriptMp2tArtifact(artifact, safeExtension, mime))
+  )
+    return 'media';
+  if (
+    ['document', 'markdown', 'pdf', 'word', 'powerpoint', 'notebook'].includes(
+      kind,
+    ) ||
+    EXTRA_DOCUMENT_EXTENSIONS.has(safeExtension) ||
+    [
+      'text/plain',
+      'text/markdown',
+      'application/pdf',
+      'application/msword',
+      DOCX_MIME_TYPE,
+      'application/vnd.ms-word.document.macroenabled.12',
+      'application/vnd.ms-powerpoint',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'application/vnd.ms-powerpoint.presentation.macroenabled.12',
+      'application/vnd.oasis.opendocument.text',
+      'application/vnd.oasis.opendocument.presentation',
+      'application/x-ipynb+json',
+    ].includes(mime)
+  )
+    return 'document';
+  return kind === 'link' ? 'web' : 'other';
 }
 
 function formatSessionLabel(
@@ -65,7 +226,13 @@ function describeRequestError(
   return `${t('workspaceArtifactLibrary.loadFailed')} ${error.message}`;
 }
 
-export function WorkspaceArtifactLibraryPage({
+export function WorkspaceArtifactLibraryPage(
+  props: WorkspaceArtifactLibraryPageProps,
+) {
+  return <WorkspaceLibrary key={props.workspaceCwd} {...props} />;
+}
+
+function WorkspaceLibrary({
   workspaceCwd,
   onOpenSession,
   onJumpToSessionArtifact,
@@ -74,7 +241,7 @@ export function WorkspaceArtifactLibraryPage({
   isSessionLive: isSessionLiveProp,
   renderLimitStep = DEFAULT_ARTIFACT_LIBRARY_RENDER_STEP,
 }: WorkspaceArtifactLibraryPageProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const workspace = useWorkspace();
   const workspaceActions = useWorkspaceActions();
   const connection = useConnection();
@@ -125,6 +292,10 @@ export function WorkspaceArtifactLibraryPage({
   });
 
   const [filterText, setFilterText] = useState('');
+  const [type, setType] = useState('');
+  const [source, setSource] = useState('');
+  const [archiveState, setArchiveState] = useState('');
+  const [sort, setSort] = useState('time');
   const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
   const [activatedKey, setActivatedKey] = useState<string | undefined>(
     undefined,
@@ -133,25 +304,42 @@ export function WorkspaceArtifactLibraryPage({
   const [renderLimit, setRenderLimit] = useState(renderLimitStep);
 
   useEffect(() => {
-    setFilterText('');
-    setSelectedKey(undefined);
-    setActivatedKey(undefined);
-  }, [workspaceCwd]);
-
-  useEffect(() => {
     setRenderLimit(renderLimitStep);
   }, [library.owner?.generation, library.owner?.workspaceKey, renderLimitStep]);
 
   const sessionFallback = t('workspaceArtifactLibrary.sessionFallback');
   const normalizedFilter = filterText.trim().toLowerCase();
 
+  const sessions = useMemo(() => {
+    const labels = new Map<string, string>();
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const row of library.rows) {
+      if (labels.has(row.sessionId)) continue;
+      const label = formatSessionLabel(row, sessionFallback);
+      if (seen.has(label)) duplicates.add(label);
+      seen.add(label);
+      labels.set(row.sessionId, label);
+    }
+    for (const [id, label] of labels) {
+      if (duplicates.has(label)) labels.set(id, `${label} · ${id}`);
+    }
+    return labels;
+  }, [library.rows, sessionFallback]);
+
   const filteredRows = useMemo(() => {
-    if (!normalizedFilter) return library.rows;
-    return library.rows.filter((row) => {
+    const rows = library.rows.filter((row) => {
+      if (source && source !== row.sessionId) return false;
+      if (archiveState && archiveState !== row.session.archiveState)
+        return false;
+      if (type && type !== artifactType(row.artifact)) return false;
+      if (!normalizedFilter) return true;
       const title = artifactDisplayName(row.artifact).toLowerCase();
       const description = (row.artifact.description ?? '').toLowerCase();
       const path = (row.artifact.workspacePath ?? '').toLowerCase();
-      const label = formatSessionLabel(row, sessionFallback).toLowerCase();
+      const label = (
+        sessions.get(row.sessionId) ?? formatSessionLabel(row, sessionFallback)
+      ).toLowerCase();
       return (
         title.includes(normalizedFilter) ||
         description.includes(normalizedFilter) ||
@@ -159,7 +347,34 @@ export function WorkspaceArtifactLibraryPage({
         label.includes(normalizedFilter)
       );
     });
-  }, [library.rows, normalizedFilter, sessionFallback]);
+    if (sort === 'name') {
+      const collator = new Intl.Collator(language, {
+        numeric: true,
+        sensitivity: 'base',
+      });
+      rows.sort((a, b) =>
+        collator.compare(
+          artifactDisplayName(a.artifact),
+          artifactDisplayName(b.artifact),
+        ),
+      );
+    } else if (sort === 'size') {
+      rows.sort(
+        (a, b) => (b.artifact.sizeBytes ?? -1) - (a.artifact.sizeBytes ?? -1),
+      );
+    }
+    return rows;
+  }, [
+    library.rows,
+    normalizedFilter,
+    sessionFallback,
+    sessions,
+    type,
+    source,
+    archiveState,
+    sort,
+    language,
+  ]);
 
   const visibleRows = useMemo(
     () => filteredRows.slice(0, renderLimit),
@@ -174,6 +389,16 @@ export function WorkspaceArtifactLibraryPage({
     if (!selectedKey) return undefined;
     return filteredRows.find((row) => row.key === selectedKey);
   }, [filteredRows, selectedKey]);
+
+  useEffect(() => {
+    if (!selectedKey || selectedRow) return;
+    // A refresh may still be streaming the selected row. Only a filtered-out
+    // row should lose its activation so clearing filters cannot replay it.
+    if (library.rows.some((row) => row.key === selectedKey)) {
+      setSelectedKey(undefined);
+      setActivatedKey(undefined);
+    }
+  }, [library.rows, selectedKey, selectedRow]);
 
   const handleRowActivate = (row: WorkspaceArtifactLibraryRow) => {
     const dispatch = classifyWorkspaceArtifactDispatch(
@@ -228,11 +453,77 @@ export function WorkspaceArtifactLibraryPage({
         </div>
       </div>
 
+      {(library.rows.length > 0 || library.scanning) && (
+        <div className={styles.filters}>
+          <select
+            aria-label={t('workspaceArtifactLibrary.type')}
+            value={type}
+            onChange={(event) => setType(event.target.value)}
+          >
+            <option value="">{t('workspaceArtifactLibrary.allTypes')}</option>
+            {artifactTypes.map((key) => (
+              <option key={key} value={key}>
+                {t(`workspaceArtifactLibrary.${key}`)}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label={t('workspaceArtifactLibrary.source')}
+            value={source}
+            onChange={(event) => setSource(event.target.value)}
+          >
+            <option value="">
+              {t('workspaceArtifactLibrary.allSessions')}
+            </option>
+            {source && !sessions.has(source) && (
+              <option value={source}>
+                {sessionFallback} {source.slice(0, 8)}
+              </option>
+            )}
+            {Array.from(sessions, ([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label={t('workspaceArtifactLibrary.state')}
+            value={archiveState}
+            onChange={(event) => setArchiveState(event.target.value)}
+          >
+            <option value="">{t('workspaceArtifactLibrary.allStates')}</option>
+            <option value="active">
+              {t('workspaceArtifactLibrary.activeBadge')}
+            </option>
+            <option value="archived">
+              {t('workspaceArtifactLibrary.archivedBadge')}
+            </option>
+          </select>
+          <select
+            aria-label={t('workspaceArtifactLibrary.sort')}
+            value={sort}
+            onChange={(event) => setSort(event.target.value)}
+          >
+            {['time', 'name', 'size'].map((key) => (
+              <option key={key} value={key}>
+                {t(`workspaceArtifactLibrary.${key}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
       <div
         className={styles.statusBar}
         role="status"
         data-testid="workspace-artifact-library-status"
       >
+        {library.rows.length > 0 && (
+          <span>
+            {t('workspaceArtifactLibrary.results')} {filteredRows.length}/
+            {library.rows.length}
+          </span>
+        )}
         {library.scanning && (
           <span>
             {t('workspaceArtifactLibrary.scanning')} ({progressCounter})
@@ -316,14 +607,16 @@ export function WorkspaceArtifactLibraryPage({
           </p>
         )}
 
-      {library.rows.length > 0 && filteredRows.length === 0 && (
-        <p
-          className={styles.emptyState}
-          data-testid="workspace-artifact-library-filter-empty"
-        >
-          {t('workspaceArtifactLibrary.filterEmpty')}
-        </p>
-      )}
+      {!library.scanning &&
+        library.rows.length > 0 &&
+        filteredRows.length === 0 && (
+          <p
+            className={styles.emptyState}
+            data-testid="workspace-artifact-library-filter-empty"
+          >
+            {t('workspaceArtifactLibrary.filterEmpty')}
+          </p>
+        )}
 
       {visibleRows.length > 0 && (
         <div className={styles.body}>
@@ -334,7 +627,9 @@ export function WorkspaceArtifactLibraryPage({
             >
               {visibleRows.map((row) => {
                 const displayName = artifactDisplayName(row.artifact);
-                const sessionLabel = formatSessionLabel(row, sessionFallback);
+                const sessionLabel =
+                  sessions.get(row.sessionId) ??
+                  formatSessionLabel(row, sessionFallback);
                 const size = formatArtifactSize(row.artifact.sizeBytes);
                 const timestamp =
                   row.artifact.updatedAt || row.artifact.createdAt;
@@ -371,17 +666,14 @@ export function WorkspaceArtifactLibraryPage({
                     >
                       <span className={styles.rowTitleGroup}>
                         <FileTypeIcon
-                          name={
-                            row.artifact.workspacePath ?? row.artifact.title
-                          }
-                          mimeType={row.artifact.mimeType}
+                          {...artifactIconProps(row.artifact)}
                           size={16}
                           strokeWidth={1.7}
                           aria-hidden
                         />
                         <span className={styles.rowTitle}>{displayName}</span>
                       </span>
-                      {size && <span>{size}</span>}
+                      {size && <span className={styles.rowSize}>{size}</span>}
                     </button>
                     <div className={styles.rowMeta}>
                       <button
@@ -391,7 +683,7 @@ export function WorkspaceArtifactLibraryPage({
                         onClick={() =>
                           onOpenSession(row.sessionId, row.session.archiveState)
                         }
-                        title={t('workspaceArtifactLibrary.openSession')}
+                        title={`${t('workspaceArtifactLibrary.openSession')}: ${sessionLabel}`}
                       >
                         <span>{sessionLabel}</span>
                         <span className={styles.archiveBadge}>
