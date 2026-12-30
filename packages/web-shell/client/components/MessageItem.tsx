@@ -778,6 +778,7 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
     case 'tool_group':
       return (
         next.role === 'tool_group' &&
+        stableJson(prev.sourceRecordIds) === stableJson(next.sourceRecordIds) &&
         areToolGroupThoughtsEqual(prev.thoughts, next.thoughts) &&
         prev.tools.length === next.tools.length &&
         prev.tools.every((tool, index) =>
@@ -812,6 +813,8 @@ function areToolCallsEqual(
   if (!next) return false;
   return (
     prev.callId === next.callId &&
+    prev.toolCallId === next.toolCallId &&
+    stableJson(prev.sourceRecordIds) === stableJson(next.sourceRecordIds) &&
     prev.toolName === next.toolName &&
     prev.status === next.status &&
     prev.subagentSessionReady === next.subagentSessionReady &&

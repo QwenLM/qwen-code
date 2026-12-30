@@ -108,58 +108,82 @@ async function clickView() {
 }
 
 describe('tool file preview', () => {
-  it('hands off from the drawer to the current file in its own workspace', async () => {
-    const onOpen = vi.fn();
-    const workspace = {
-      ...state.workspace,
-    } as unknown as DaemonWorkspaceContextValue;
-    const show = (rawOutput: string) =>
-      act(() =>
-        root.render(
-          <WorkspaceRuntimeContext.Provider value={workspace}>
-            <I18nProvider language="en">
-              <ToolDetailsDrawerScope sessionId="one" workspaceCwd="/secondary">
-                <ToolGroup
-                  tools={[{ ...tool, rawOutput }]}
+  it.each(['read_file', 'display_image', 'zoom_image'])(
+    'hands off from the %s drawer to the current file in its own workspace',
+    async (toolName) => {
+      const path = toolName === 'read_file' ? 'src/current.ts' : 'src/demo.png';
+      const file_path = `/secondary/${path}`;
+      const onOpen = vi.fn();
+      const workspace = {
+        ...state.workspace,
+      } as unknown as DaemonWorkspaceContextValue;
+      const show = (rawOutput: string) =>
+        act(() =>
+          root.render(
+            <WorkspaceRuntimeContext.Provider value={workspace}>
+              <I18nProvider language="en">
+                <ToolDetailsDrawerScope
+                  sessionId="one"
                   workspaceCwd="/secondary"
-                  onTurnOutputOpen={onOpen}
-                />
-              </ToolDetailsDrawerScope>
-            </I18nProvider>
-          </WorkspaceRuntimeContext.Provider>,
-        ),
+                >
+                  <ToolGroup
+                    tools={[
+                      {
+                        ...tool,
+                        toolName,
+                        title: undefined,
+                        args: { file_path },
+                        rawOutput,
+                      },
+                    ]}
+                    workspaceCwd="/secondary"
+                    onTurnOutputOpen={onOpen}
+                  />
+                </ToolDetailsDrawerScope>
+              </I18nProvider>
+            </WorkspaceRuntimeContext.Provider>,
+          ),
+        );
+      show('saved contents');
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[aria-label="Tool details"]')!
+          .click(),
       );
-    show('saved contents');
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>('[aria-label="Tool details"]')!
-        .click(),
-    );
-    const drawer = document.querySelector('[role="dialog"]')!;
-    let finish!: (value: typeof fileStat) => void;
-    state.secondaryStat.mockReturnValueOnce(
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-    );
-    act(() =>
-      drawer
-        .querySelector<HTMLButtonElement>(
-          'button[title="View the current file"]',
-        )!
-        .click(),
-    );
-    show('updated contents');
-    expect(drawer.textContent).toContain('updated contents');
-    await act(async () => finish(fileStat));
-    expect(onOpen).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceCwd: '/secondary',
-        workspacePath: '/secondary/src/current.ts',
-      }),
-    );
-    expect(drawer.isConnected).toBe(false);
-  });
+      const trigger = container.querySelector('[aria-label="Tool details"]')!;
+      const drawer = document.querySelector('[role="dialog"]')!;
+      if (toolName === 'read_file') expect(drawer.textContent).toContain(path);
+      else expect(drawer.textContent).toContain('View image');
+      let finish!: (value: typeof fileStat) => void;
+      state.secondaryStat.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      act(() =>
+        drawer
+          .querySelector<HTMLButtonElement>(
+            'button[title="View the current file"]',
+          )!
+          .click(),
+      );
+      show('updated contents');
+      expect(drawer.textContent).toContain('updated contents');
+      await act(async () => finish(fileStat));
+      expect(onOpen).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceCwd: '/secondary',
+          workspacePath: file_path,
+        }),
+      );
+      expect(drawer.isConnected).toBe(false);
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(trigger.isConnected).toBe(true);
+      expect(document.activeElement).not.toBe(trigger);
+    },
+  );
 
   it('opens the file path recovered by an expanded ReadFile card', async () => {
     const load = vi.fn<ToolDetailsLoader>().mockResolvedValue({

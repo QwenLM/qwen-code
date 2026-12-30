@@ -19,7 +19,7 @@ import {
   type ToolDetailsLoader,
 } from './ToolDetailsContext';
 import { MessageList } from '../../MessageList';
-import { ToolGroup } from '../ToolGroup';
+import { MessageItem } from '../../MessageItem';
 import { ToolDetailsDrawerScope } from './ToolDetailsDrawer';
 
 vi.mock('../../../WebShellContexts', async () => {
@@ -82,7 +82,14 @@ function render(
                 sessionId={sessionId}
                 workspaceCwd={workspaceCwd}
               >
-                <ToolGroup tools={tools} sourceRecordIds={['message']} />
+                <MessageItem
+                  message={{
+                    role: 'tool_group',
+                    id: 'group',
+                    tools,
+                    sourceRecordIds: ['message'],
+                  }}
+                />
               </ToolDetailsDrawerScope>
             </ToolDetailsContext.Provider>
           </OpenTrajectory.Provider>
@@ -343,6 +350,31 @@ it('retains the workspace-relative edit path', () => {
   act(() => details()!.click());
   expect(dialog()?.textContent).toContain('src/demo.ts');
   expect(dialog()?.textContent).not.toContain('/a/');
+});
+
+it('keeps real partial read output but never displays the cancelled input dump', () => {
+  const reason = '{"file_path":"/outside/notes.txt"}';
+  const read = {
+    ...tool,
+    toolName: 'read_file',
+    args: { file_path: '/outside/notes.txt' },
+    wasCancelled: true,
+    status: 'failed' as const,
+  };
+  render([
+    { ...read, rawOutput: { status: 'cancelled', reason, text: reason } },
+  ]);
+  act(() => details()!.click());
+  expect(dialog()?.textContent).toContain('Cancelled');
+  expect(dialog()?.textContent).not.toContain('/outside/');
+  render([
+    {
+      ...read,
+      rawOutput: { status: 'cancelled', reason, text: 'partial read' },
+    },
+  ]);
+  expect(dialog()?.textContent).toContain('partial read');
+  expect(dialog()?.textContent).not.toContain('/outside/');
 });
 
 it('never substitutes cancelled input echoes for output', () => {

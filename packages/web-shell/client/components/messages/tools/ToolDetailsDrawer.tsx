@@ -27,6 +27,7 @@ import { RIGHT_PANEL_DRAWER_WIDTH_CLASSES } from '../../right-panel/RightPanelSh
 import { Button } from '../../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../../ui/drawer';
 import { getMcpAppDisplay } from '../McpApp';
+import { ToolFilePreviewButton } from '../ToolFilePreviewButton';
 import {
   GenericToolDetails,
   getToolHeaderKind,
@@ -143,6 +144,22 @@ function ToolDetailsDrawer({
   const turnId = useContext(ToolTurnContext);
   const layer = useOverlayLayer({ band: 'drawer', preserveImeEscape: true });
   const specialized = hasDetailView(tool);
+  const raw = tool.rawOutput;
+  // Cancelled daemon calls may repeat the input dump in reason and text.
+  if (
+    specialized &&
+    tool.wasCancelled &&
+    raw &&
+    typeof raw === 'object' &&
+    'status' in raw &&
+    (raw.status === 'cancelled' || raw.status === 'canceled') &&
+    'reason' in raw &&
+    typeof raw.reason === 'string'
+  ) {
+    const output = { ...raw, reason: undefined };
+    if ('text' in output && output.text === raw.reason) output.text = undefined;
+    tool = { ...tool, rawOutput: output };
+  }
   const pending = isActiveToolStatus(tool.status);
   return (
     <Drawer
@@ -225,6 +242,15 @@ function ToolDetailsDrawer({
             />
           ) : (
             <>
+              {['display_image', 'zoom_image'].includes(
+                tool.toolName.toLowerCase(),
+              ) && (
+                <ToolFilePreviewButton
+                  tool={tool}
+                  workspaceCwd={scope?.workspaceCwd}
+                  onOpen={openOutput}
+                />
+              )}
               <GenericToolDetails
                 tool={tool}
                 pending={pending}
