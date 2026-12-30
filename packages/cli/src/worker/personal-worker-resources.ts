@@ -69,7 +69,9 @@ export class WorkerResourceSampler {
   #cached?: Promise<WorkerResources>;
 
   sample(roots: readonly string[]) {
-    const now = performance.now();
+    // Wall clock, not performance.now(): the latter stops during suspend, so a
+    // post-resume heartbeat would resend the pre-suspend snapshot.
+    const now = Date.now();
     const root = roots.length === 1 ? roots[0] : undefined;
     if (!this.#cached || now >= this.#nextSample || root !== this.#root) {
       this.#nextSample = now + SAMPLE_INTERVAL_MS;

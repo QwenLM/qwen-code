@@ -20,7 +20,7 @@ afterEach(() => {
 
 it('shares rapid samples and reports busy CPU time only for valid deltas', async () => {
   const sampler = new WorkerResourceSampler();
-  const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
   const disk = vi.spyOn(fs, 'statfs');
   let user = 100;
   let idle = 10;
@@ -44,6 +44,7 @@ it('shares rapid samples and reports busy CPU time only for valid deltas', async
   expect(second.cpuCount).toBe(1);
   expect(second.singleRootFreeBytes).toBeUndefined();
   expect(disk).not.toHaveBeenCalled();
+  expect(cpus).toHaveBeenCalledTimes(2);
   clock.mockReturnValue(30_000);
   expect((await sampler.sample(roots)).cpuPercent).toBeUndefined();
 });

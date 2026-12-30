@@ -550,18 +550,19 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                   {probeAllowed
                     ? copy.workspaceProbeAllowed(activeProbe.canonicalPath)
                     : copy.workspaceProbeBlocked(probeReason)}
-                  {node &&
-                    probeAllowed &&
-                    probeState &&
-                    activeProbe.diskFreeBytes !== undefined && (
-                      <WorkerDirectorySpace
-                        node={node}
-                        measurement={{
-                          bytes: activeProbe.diskFreeBytes,
-                          sampledAt: probeState.sampledAt,
-                        }}
-                      />
-                    )}
+                  {node && probeAllowed && probeState && (
+                    <WorkerDirectorySpace
+                      node={node}
+                      measurement={
+                        activeProbe.diskFreeBytes === undefined
+                          ? undefined
+                          : {
+                              bytes: activeProbe.diskFreeBytes,
+                              sampledAt: probeState.sampledAt,
+                            }
+                      }
+                    />
+                  )}
                 </div>
               )}
 

@@ -12,7 +12,10 @@ import { I18nProvider } from '../../../i18n';
 import { makeWorkerNode, setInputValue } from './personal-worker-test-fixtures';
 import { WorkspaceExecutionTargetSection } from './WorkspaceExecutionTargetSection';
 import { PersonalWorkerDirectoryBrowser } from './PersonalWorkerDirectoryBrowser';
-import { WorkerDirectorySpace } from './PersonalWorkerResources';
+import {
+  WorkerDirectorySpace,
+  WorkerResourceSummary,
+} from './PersonalWorkerResources';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -93,6 +96,26 @@ it('keeps specs after expiry, never shows offline usage or multi-root estimates 
   });
   expect(first.textContent).toContain('arm64 · 8 CPUs · 16.0 GiB RAM');
   expect(first.textContent).not.toMatch(/%|available|free|Low resources/);
+});
+
+it('still shows a snapshot stamped slightly ahead when the gateway clock leads the browser', () => {
+  const node = makeWorkerNode({
+    allowedRoots: ['/work'],
+    resources: {
+      cpuPercent: 20,
+      singleRootFreeBytes: 9 * GiB,
+      sampledAt: new Date(Date.now() + 30_000).toISOString(),
+    },
+  });
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <WorkerResourceSummary node={node} showRoot />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toContain('CPU 20%');
+  expect(container.textContent).toContain('Root: 9.0 GiB free');
 });
 
 it('falls back to fresh root space when the directory measurement expires', () => {

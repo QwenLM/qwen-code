@@ -13,12 +13,15 @@ import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
 import { isPersonalWorkerNodeOnline } from './personal-worker-workspace-meta';
 
 const GiB = 1024 ** 3;
+// Gateway stamps use its wall clock; a lagging browser clock must not hide
+// every fresh snapshot as "from the future".
+const CLOCK_SKEW_TOLERANCE_MS = 60_000;
 
 function useFresh(sampledAt: number) {
   const [, expire] = useReducer((n: number) => n + 1, 0);
   const expires = sampledAt + 90_000;
   const now = Date.now();
-  const fresh = sampledAt <= now && now < expires;
+  const fresh = sampledAt <= now + CLOCK_SKEW_TOLERANCE_MS && now < expires;
   useEffect(() => {
     if (!fresh) return;
     const timer = setTimeout(expire, Math.max(0, expires - Date.now()));
