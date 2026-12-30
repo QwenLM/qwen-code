@@ -46,6 +46,7 @@ import {
   type ModCommand,
   type ModCommandPresentation,
   type ModHostReads,
+  type ModInspection,
   type ModLog,
   type ModModelHost,
   type ModReply,
@@ -154,6 +155,20 @@ function workerEntry(): URL | string {
     ? sibling
     : path.join(resolveBundleDir(import.meta.url), 'mod-worker.js');
 }
+
+// What `$.session` answers where the host gives no facts.
+const startupFacts = (
+  cwd: string,
+  startedAt = Date.now(),
+): ModSessionFacts => ({
+  id: '',
+  cwd,
+  root: cwd,
+  model: '',
+  turns: 0,
+  usage: { startedAt, context: { tokens: 0, window: 0 }, rateLimits: [] },
+  identity: { kind: 'none', isVerified: false },
+});
 
 export class ModRuntime {
   private readonly worker: Worker;
@@ -325,6 +340,22 @@ export class ModRuntime {
     throw new Error(`Mod mod: ${reason}`);
   }
 
+  /** Loads one Mod without running a hook; throws where it does not load. */
+  static async inspect(plugin: ModPlugin): Promise<ModInspection> {
+    const runtime = new ModRuntime(
+      () => {},
+      () => startupFacts(''),
+    );
+    try {
+      return (await runtime.request(
+        { type: 'inspect', plugins: [plugin] },
+        new AbortController().signal,
+      )) as ModInspection;
+    } finally {
+      await runtime.dispose();
+    }
+  }
+
   static async createGroup(
     plugins: ModPlugin[],
     cwd: string,
@@ -360,20 +391,7 @@ export class ModRuntime {
     const startedAt = Date.now();
     const runtime = new ModRuntime(
       log,
-      facts ??
-        (() => ({
-          id: '',
-          cwd,
-          root: cwd,
-          model: '',
-          turns: 0,
-          usage: {
-            startedAt,
-            context: { tokens: 0, window: 0 },
-            rateLimits: [],
-          },
-          identity: { kind: 'none', isVerified: false },
-        })),
+      facts ?? (() => startupFacts(cwd, startedAt)),
       plugins.some((plugin) => plugin.toolDialect === 'claude')
         ? resolveTool
         : undefined,
@@ -1083,7 +1101,7 @@ export class ModRuntime {
     // The worker gets the source strings through postMessage. Count their UTF-8
     // bytes separately so JSON escaping does not consume their budget.
     if (
-      request.type === 'load' &&
+      'plugins' in request &&
       request.plugins.reduce(
         (bytes, plugin) => bytes + Buffer.byteLength(plugin.source.source),
         0,
@@ -1091,7 +1109,7 @@ export class ModRuntime {
     )
       throw new Error('Mod request is too large.');
     const json = JSON.stringify(
-      request.type === 'load'
+      'plugins' in request
         ? {
             ...message,
             plugins: request.plugins.map((plugin) => ({
@@ -1102,7 +1120,7 @@ export class ModRuntime {
         : message,
     );
     const maxBytes =
-      request.type === 'load' ? MAX_LOAD_BYTES : MOD_MAX_BYTES + 8192;
+      'plugins' in request ? MAX_LOAD_BYTES : MOD_MAX_BYTES + 8192;
     if (Buffer.byteLength(json) > maxBytes)
       throw new Error('Mod request is too large.');
     assertModDepth(json, 'Mod request');
