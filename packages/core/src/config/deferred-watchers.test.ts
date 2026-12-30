@@ -173,4 +173,54 @@ describe('deferred config watchers & setTools dedup', () => {
     await config.refreshAuth(AuthType.USE_OPENAI, true);
     expect(setTools).toHaveBeenCalledTimes(2);
   });
+
+  it('anchors runAutoSkillCuratorForConfig to workspace storage root for subdirectory sessions but keeps worktrees isolated', async () => {
+    const wsRoot = fs.realpathSync(tmpDir);
+    const subdir = path.join(wsRoot, 'sessions', 's1');
+    const worktree = path.join(wsRoot, '.qwen', 'worktrees', 'wt-1');
+    fs.mkdirSync(subdir, { recursive: true });
+    fs.mkdirSync(worktree, { recursive: true });
+
+    const subdirConfig = new Config({
+      sessionId: 'curator-subdir',
+      targetDir: subdir,
+      storageTargetDir: wsRoot,
+      cwd: subdir,
+      debugMode: false,
+      model: 'qwen3-coder-plus',
+      trustedFolder: true,
+      enableAutoSkill: true,
+    });
+    await subdirConfig.initialize({
+      skipLlmInitialization: true,
+      skipMcpDiscovery: true,
+      skipFileWatching: true,
+      deferSkillWatching: true,
+      deferBackgroundScans: true,
+    });
+    await enableDeferredConfigWatchers(subdirConfig);
+    expect(maybeRunAutoSkillCuratorMock).toHaveBeenCalledWith(wsRoot);
+
+    maybeRunAutoSkillCuratorMock.mockClear();
+
+    const wtConfig = new Config({
+      sessionId: 'curator-wt',
+      targetDir: worktree,
+      storageTargetDir: wsRoot,
+      cwd: worktree,
+      debugMode: false,
+      model: 'qwen3-coder-plus',
+      trustedFolder: true,
+      enableAutoSkill: true,
+    });
+    await wtConfig.initialize({
+      skipLlmInitialization: true,
+      skipMcpDiscovery: true,
+      skipFileWatching: true,
+      deferSkillWatching: true,
+      deferBackgroundScans: true,
+    });
+    await enableDeferredConfigWatchers(wtConfig);
+    expect(maybeRunAutoSkillCuratorMock).toHaveBeenCalledWith(worktree);
+  });
 });

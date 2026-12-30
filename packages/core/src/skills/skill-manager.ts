@@ -41,6 +41,7 @@ import {
   SkillActivationRegistry,
   splitConditionalSkills,
 } from './skill-activation.js';
+import { resolveSkillProjectRoot } from './skill-paths.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isNodeError } from '../utils/errors.js';
 import { normalizeContent } from '../utils/textUtils.js';
@@ -593,9 +594,11 @@ export class SkillManager {
     const previouslyActivated = options?.preserveActivations
       ? this.activationRegistry?.getActivatedNames()
       : undefined;
+    const sessionRoot = this.config.getProjectRoot();
+    const skillProjectRoot = resolveSkillProjectRoot(this.config);
     this.activationRegistry = new SkillActivationRegistry(
       conditional,
-      this.getWorkspaceProjectRoot(),
+      sessionRoot,
       (skill, pattern, error) => {
         this.parseErrors.set(
           `${skill.filePath}#paths[${pattern}]`,
@@ -607,6 +610,7 @@ export class SkillManager {
         );
       },
       previouslyActivated,
+      skillProjectRoot !== sessionRoot ? [skillProjectRoot] : [],
     );
 
     debugLogger.info(
@@ -1133,14 +1137,6 @@ export class SkillManager {
     };
   }
 
-  private getWorkspaceProjectRoot(): string {
-    const storageRoot = this.config.storage?.getProjectRoot?.();
-    if (storageRoot && storageRoot !== this.config.getTargetDir?.()) {
-      return storageRoot;
-    }
-    return this.config.getProjectRoot();
-  }
-
   /**
    * Gets the base directory for skills at a specific level.
    *
@@ -1151,7 +1147,7 @@ export class SkillManager {
     switch (level) {
       case 'project':
         return SKILL_PROVIDER_CONFIG_DIRS.map((v) =>
-          path.join(this.getWorkspaceProjectRoot(), v, SKILLS_CONFIG_DIR),
+          path.join(resolveSkillProjectRoot(this.config), v, SKILLS_CONFIG_DIR),
         );
       case 'user': {
         // Resolve the defaults so they compare byte-equal to the path.resolve'd
@@ -1211,7 +1207,7 @@ export class SkillManager {
       return [];
     }
 
-    const projectRoot = this.getWorkspaceProjectRoot();
+    const projectRoot = resolveSkillProjectRoot(this.config);
     const homeDir = os.homedir();
     const isHomeDirectory = path.resolve(projectRoot) === path.resolve(homeDir);
 

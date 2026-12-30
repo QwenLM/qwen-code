@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CommandContext } from './types.js';
 
@@ -338,4 +339,32 @@ describe('curator command', () => {
       }
     },
   );
+
+  it('targets the workspace storage root for subdirectory sessions', async () => {
+    const workspaceRoot = path.resolve('/workspace');
+    const sessionSubdir = path.join(workspaceRoot, 'sessions', 's1');
+    const subdirContext = {
+      services: {
+        config: {
+          getProjectRoot: () => sessionSubdir,
+          getTargetDir: () => sessionSubdir,
+          storage: { getProjectRoot: () => workspaceRoot },
+          isSafeMode: () => false,
+          isTrustedFolder: () => true,
+          getSkillManager: () => ({
+            refreshCache: mocks.refreshCache,
+          }),
+        },
+      },
+    } as unknown as CommandContext;
+    mocks.getStatus.mockResolvedValue({
+      active: [],
+      stale: [],
+      archived: [],
+    });
+
+    const result = await curatorCommand.action!(subdirContext, '');
+    expect(result).toMatchObject({ type: 'message', messageType: 'info' });
+    expect(mocks.getStatus).toHaveBeenCalledWith(workspaceRoot);
+  });
 });

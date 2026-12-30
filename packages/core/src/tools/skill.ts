@@ -39,6 +39,7 @@ import path from 'path';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { escapeJsonTagCharacters } from '../utils/formatters.js';
 import { recordAutoSkillUsage } from '../skills/skill-curator.js';
+import { resolveSkillProjectRoot } from '../skills/skill-paths.js';
 import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
 
 const debugLogger = createDebugLogger('SKILL');
@@ -1292,7 +1293,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     skill: SkillConfig,
   ): Promise<void> {
     try {
-      await recordAutoSkillUsage(this.config.getProjectRoot(), skill);
+      await recordAutoSkillUsage(resolveSkillProjectRoot(this.config), skill);
     } catch (error) {
       debugLogger.warn(
         `Failed to record auto-skill usage: ${error instanceof Error ? error.message : String(error)}`,

@@ -9,6 +9,7 @@ import {
   buildLearnVideoSkillRequest,
   parseLearnVideoInput,
 } from '@qwen-code/qwen-code-core/memory/learn-skill-agent.js';
+import { resolveSkillProjectRoot } from '@qwen-code/qwen-code-core/skills/skill-paths.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { readPathFromWorkspace } from '@qwen-code/qwen-code-core/utils/pathReader.js';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
@@ -55,7 +56,7 @@ export const learnCommand: SlashCommand = {
       };
     }
 
-    const projectRoot = config.getProjectRoot();
+    const projectRoot = resolveSkillProjectRoot(config);
     const video = parseLearnVideoInput(rawInput);
 
     if (video) {

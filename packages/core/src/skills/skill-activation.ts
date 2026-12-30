@@ -15,6 +15,7 @@
 // but returns skill names (not content), because the activation affects which
 // skills are advertised in SkillTool's description rather than injecting text.
 
+import * as path from 'node:path';
 import picomatch from 'picomatch';
 import type { SkillConfig } from './types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -81,14 +82,25 @@ export class SkillActivationRegistry {
   private readonly compiled: CompiledSkill[];
   private readonly activated = new Set<string>();
   private readonly projectRoot: string;
+  private readonly additionalMatchRoots: readonly string[];
 
   constructor(
     conditionalSkills: readonly SkillConfig[],
     projectRoot: string,
     onInvalidPattern?: InvalidPatternHandler,
     initiallyActivated?: ReadonlySet<string>,
+    additionalMatchRoots: readonly string[] = [],
   ) {
     this.projectRoot = projectRoot;
+    const seenRoots = new Set<string>([path.resolve(projectRoot)]);
+    const extraRoots: string[] = [];
+    for (const root of additionalMatchRoots) {
+      const normalized = path.resolve(root);
+      if (seenRoots.has(normalized)) continue;
+      seenRoots.add(normalized);
+      extraRoots.push(root);
+    }
+    this.additionalMatchRoots = extraRoots;
     this.compiled = conditionalSkills.map((skill) => {
       const matchers: picomatch.Matcher[] = [];
       for (const p of skill.paths ?? []) {
@@ -140,11 +152,31 @@ export class SkillActivationRegistry {
   async matchAndConsume(filePath: string): Promise<string[]> {
     if (this.compiled.length === 0) return [];
 
-    // Resolve symlinks and check both original and realpath-resolved paths
-    const relativePaths = await resolveSymlinkAwareRelativePaths(
-      filePath,
-      this.projectRoot,
-    );
+    // Resolve relative paths against the session working root (`projectRoot`),
+    // matching how tools resolve them, before computing relative paths against
+    // any additional workspace match roots.
+    const absoluteFilePath = path.isAbsolute(filePath)
+      ? filePath
+      : path.resolve(this.projectRoot, filePath);
+
+    const relativePaths: string[] = [];
+    const seenRelPaths = new Set<string>();
+    const roots =
+      this.additionalMatchRoots.length > 0
+        ? [this.projectRoot, ...this.additionalMatchRoots]
+        : [this.projectRoot];
+    for (const root of roots) {
+      const candidates = await resolveSymlinkAwareRelativePaths(
+        absoluteFilePath,
+        root,
+      );
+      for (const rel of candidates) {
+        if (!seenRelPaths.has(rel)) {
+          seenRelPaths.add(rel);
+          relativePaths.push(rel);
+        }
+      }
+    }
     if (relativePaths.length === 0) {
       debugLogger.debug(
         `Skipping ${filePath}: outside project root or cross-drive`,

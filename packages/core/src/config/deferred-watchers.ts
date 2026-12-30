@@ -8,6 +8,7 @@ import * as fsPromises from 'node:fs/promises';
 import type { Config } from './config.js';
 import { cleanupStaleAgentWorktrees } from '../services/worktreeCleanup.js';
 import { maybeRunAutoSkillCurator } from '../skills/skill-curator.js';
+import { resolveSkillProjectRoot } from '../skills/skill-paths.js';
 import { createDebugLogger, type DebugLogger } from '../utils/debugLogger.js';
 import { findGitRoot } from '../utils/gitUtils.js';
 import { resolveWorktreeRootPath } from '../utils/worktree-root.js';
@@ -29,7 +30,7 @@ export async function runAutoSkillCuratorForConfig(
   }
   try {
     const curatorResult = await maybeRunAutoSkillCurator(
-      config.getProjectRoot(),
+      resolveSkillProjectRoot(config),
     );
     if (curatorResult.status === 'ran') {
       logger.debug(
