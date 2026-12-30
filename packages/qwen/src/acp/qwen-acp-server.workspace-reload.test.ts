@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { SERVE_CONTROL_EXT_METHODS as methods } from '@qwen-code/acp-protocol/child/methods.js';
 import { afterEach, expect, it, vi } from 'vitest';
+import { createWorkspaceReload } from './ext/workspace-reload.js';
 import {
   disposeCreatedQwenAcpServers,
   setupQwenAcpServer,
@@ -25,6 +26,11 @@ async function setup() {
   vi.stubEnv('HOME', home);
   vi.stubEnv('USERPROFILE', home);
   vi.stubEnv('QWEN_HOME', path.join(home, '.qwen'));
+  vi.stubEnv(
+    'QWEN_CODE_SYSTEM_DEFAULTS_PATH',
+    path.join(root, 'defaults.json'),
+  );
+  vi.stubEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', path.join(root, 'system.json'));
   const file = path.join(dir, 'settings.json');
   await writeFile(file, '{}');
   const { server, manager } = setupQwenAcpServer({ primaryDirectory: cwd });
@@ -71,6 +77,35 @@ it('tracks the first edit and retries skipped sessions even without edits', asyn
     env: { updatedKeys: [], removedKeys: [] },
   });
   expect(fanout).toHaveBeenCalledTimes(2);
+});
+
+it('reports changes to visible settings across layers and respects system overrides', async () => {
+  const { file, reload } = await setup();
+  const local = path.join(path.dirname(file), 'settings.local.json');
+  await writeFile(local, '');
+  await writeFile(
+    path.join(root, 'system.json'),
+    '{"general":{"language":"en"}}',
+  );
+  await writeFile(file, '{"tools":{"exclude":["Read"]}}');
+  expect(await reload()).toMatchObject({ changedKeys: ['tools', 'general'] });
+  await writeFile(local, '{"tools":{"exclude":["Read"]}}');
+  await writeFile(file, '{"general":{"language":"zh"}}');
+  expect(await reload()).toMatchObject({ changedKeys: [] });
+  await writeFile(local, '');
+  expect(await reload()).toMatchObject({ changedKeys: ['tools'] });
+});
+
+it('ignores malformed project settings while the workspace is untrusted', async () => {
+  const { cwd, file, fanout } = await setup();
+  const handler = createWorkspaceReload(
+    { reloadSettingsForAllSessions: fanout },
+    cwd,
+    () => false,
+  );
+  handler.initialize();
+  await writeFile(file, '{');
+  expect(await handler.reload({ cwd })).toMatchObject({ changedKeys: [] });
 });
 
 it('preserves the baseline on invalid settings and leaves shortcuts unsupported', async () => {

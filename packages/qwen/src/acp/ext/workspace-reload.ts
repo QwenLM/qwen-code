@@ -10,7 +10,17 @@ import { RequestError } from '@agentclientprotocol/sdk';
 import type { WorkspaceReloadResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import type { AcpServerParams } from '@qwen-code/cli/acp';
-import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
+import {
+  getGlobalQwenDirLite,
+  getSystemDefaultsPath,
+  getSystemSettingsPath,
+  SETTINGS_DIRECTORY_NAME,
+} from '@qwen-code/settings/config/storage-paths-lite.js';
+import {
+  customDeepMerge,
+  type MergeableObject,
+} from '@qwen-code/settings/utils/deepMerge.js';
+import { isWorkspaceSettingsActive, readSettingsObject } from './language.js';
 
 function isOwnWorkspace(root: string, cwd: string): boolean {
   const primary = realpathSync(root);
@@ -31,11 +41,25 @@ export function createWorkspaceReload(
   primary: string,
   isTrusted: (cwd: string) => boolean,
 ) {
-  const snapshot = (): Record<string, unknown> =>
-    readSettingsSnapshot(primary, {
-      environment: process.env,
-      workspaceTrusted: isTrusted(primary),
-    }).merged;
+  // Only diff disk settings here. Harness applies the session's own settings.
+  function snapshot() {
+    const files = [
+      getSystemDefaultsPath(),
+      path.join(getGlobalQwenDirLite(), 'settings.json'),
+    ];
+    if (isTrusted(primary) && isWorkspaceSettingsActive(primary, process.env)) {
+      const dir = path.join(primary, SETTINGS_DIRECTORY_NAME);
+      files.push(
+        path.join(dir, 'settings.json'),
+        path.join(dir, 'settings.local.json'),
+      );
+    }
+    files.push(getSystemSettingsPath());
+    return customDeepMerge(
+      () => undefined,
+      ...(files.map(readSettingsObject) as MergeableObject[]),
+    );
+  }
   let previous: Record<string, unknown> | undefined;
   let applyingChange = false;
 
