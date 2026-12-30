@@ -278,6 +278,68 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
     ).toBeNull();
   });
 
+  it('removes the session_close sidecar if a shell finishes naturally during closeSession', async () => {
+    const temp = await makeTempDir();
+    const registry = new TaskRegistry();
+    registry.register(makeShellTask({ id: 'b-close-race', publicId: 'cr' }));
+    registry.register(makeShellTask({ id: 'b-close-kept', publicId: 'ck' }));
+
+    const { server, live, manager, persistSessionCheckpoint } =
+      setupQwenAcpServer({ parentCapability: CAP });
+    live.add(SID);
+    const config = {
+      getSessionId: () => SID,
+      getWorkingDir: () => temp,
+      getTargetDir: () => temp,
+      storage: { getProjectTempDir: () => temp },
+    };
+    manager['get'] = (id: string) =>
+      id === SID
+        ? {
+            sessionId: SID,
+            taskRegistry: registry,
+            requireConfig: () => config,
+            persistSessionCheckpoint,
+          }
+        : undefined;
+    manager['requireSession'] = () => ({
+      persistSessionCheckpoint,
+      requireConfig: () => config,
+    });
+    vi.spyOn(AcpServer.prototype, 'closeSession').mockImplementation(
+      async () => {
+        registry.update('b-close-race', {
+          status: 'completed',
+          endTime: 2_000,
+        });
+        live.delete(SID);
+      },
+    );
+
+    expect(
+      await server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+        sessionId: SID,
+      }),
+    ).toEqual({ sessionId: SID, closed: true });
+
+    expect(
+      readInterruptedShellSidecar(
+        path.join(temp, 'background-shells', SID),
+        'b-close-race',
+      ),
+    ).toBeNull();
+    expect(
+      readInterruptedShellSidecar(
+        path.join(temp, 'background-shells', SID),
+        'b-close-kept',
+      ),
+    ).toMatchObject({
+      id: 'b-close-kept',
+      status: 'cancelled',
+      interruptedBy: 'session_close',
+    });
+  });
+
   it('delivers recovered shells in bulk loadSession and defers .reported until acked', async () => {
     const temp = await makeTempDir();
     await writeInterruptedShellSidecar({

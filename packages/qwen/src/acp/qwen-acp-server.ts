@@ -1087,6 +1087,9 @@ export class QwenAcpServer extends AcpServer {
               this.manager.requireSession(sessionId).persistSessionCheckpoint(),
             close: async (sessionId) => {
               this.sessionMcpApp.cancelSession(sessionId);
+              const registry = this.getLiveTaskRegistry(
+                this.getLiveSession(sessionId),
+              );
               const persisted = !this.shutdownPrepared
                 ? await this.persistInterruptedShellsForSession(
                     sessionId,
@@ -1108,7 +1111,7 @@ export class QwenAcpServer extends AcpServer {
                 }
               }
               try {
-                return await this.closeSession({ sessionId });
+                await this.closeSession({ sessionId });
               } catch (error) {
                 if (persisted.projectTempDir) {
                   await Promise.allSettled(
@@ -1123,6 +1126,10 @@ export class QwenAcpServer extends AcpServer {
                 }
                 throw error;
               }
+              await this.cleanupNaturallySettledShellSidecars(
+                persisted,
+                registry,
+              );
             },
             collectHolds: (sessionId, options) =>
               this.evaluateSessionActiveWorkFor(sessionId, options).holds,
@@ -2198,26 +2205,42 @@ export class QwenAcpServer extends AcpServer {
             return this.manager.stopTask(ctx, sessionId, targetId);
           }),
         );
-        if (persisted.projectTempDir && registry) {
-          await Promise.allSettled(
-            persisted.writtenTaskIds.map(async (taskId) => {
-              const updated = registry.get(taskId);
-              if (
-                updated &&
-                (updated.status === 'completed' || updated.status === 'failed')
-              ) {
-                await removeInterruptedShellSidecar(
-                  persisted.projectTempDir!,
-                  persisted.canonicalId,
-                  taskId,
-                );
-              }
-            }),
+        await this.cleanupNaturallySettledShellSidecars(persisted, registry);
+      }),
+    );
+    return {};
+  }
+
+  private async cleanupNaturallySettledShellSidecars(
+    persisted: {
+      readonly writtenTaskIds: readonly string[];
+      readonly projectTempDir: string | undefined;
+      readonly canonicalId: string;
+    },
+    registry: ReturnType<QwenAcpServer['getLiveTaskRegistry']>,
+  ): Promise<void> {
+    if (
+      !persisted.projectTempDir ||
+      !registry ||
+      persisted.writtenTaskIds.length === 0
+    ) {
+      return;
+    }
+    await Promise.allSettled(
+      persisted.writtenTaskIds.map(async (taskId) => {
+        const updated = registry.get(taskId);
+        if (
+          updated &&
+          (updated.status === 'completed' || updated.status === 'failed')
+        ) {
+          await removeInterruptedShellSidecar(
+            persisted.projectTempDir!,
+            persisted.canonicalId,
+            taskId,
           );
         }
       }),
     );
-    return {};
   }
 
   private async attachBulkLoadReplay(
