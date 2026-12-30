@@ -129,6 +129,12 @@ it.each(['/review', '  /compact', '!ls', '　！pwd'])(
       "Quoting isn't available right now. Clear command or shell drafts in the main chat and try again.",
     );
     act(() => {
+      buttons()[0]!.dispatchEvent(
+        new Event('pointerdown', { bubbles: true, composed: true }),
+      );
+    });
+    expect(container.querySelector('[role="status"]')).not.toBeNull();
+    act(() => {
       buttons()[0]!.focus();
       buttons()[0]!.blur();
     });

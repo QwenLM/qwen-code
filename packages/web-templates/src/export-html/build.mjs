@@ -1020,7 +1020,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // component CSS unchanged at 2,075,631, forbidden-input guard passing, and
 // third-party top inputs unchanged. Re-track with the same 713 / 1,713
 // margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_334;
+// Web Shell side-task quote actions (#23201) add the localized sideTask.quote*
+// copy to the transcript-inlined EN/ZH-CN catalogs; the interactive button and
+// status UI are replaced by SideTaskQuoteButton.transcript-stub.tsx in the
+// document entry. CI's Build lane measured 2,199,525 injected JS bytes before
+// that stub; post-stub local build measures 2,198,360 on Linux Node 26.12.1,
+// with component CSS at 2,075,115, the forbidden-input guard passing, and the
+// third-party input mix unchanged. Re-track to the post-stub measurement with
+// the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_360;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
