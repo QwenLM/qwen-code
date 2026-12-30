@@ -202,7 +202,7 @@ export type ContentGeneratorConfig = {
   // Set with `reasoning: false` when the user turned thinking off for this
   // model. A provider that insists on thinking then fails the request instead
   // of getting it again with thinking on. Not a setting, and never inherited by
-  // another model.
+  // another model or endpoint.
   thinkingOffRequired?: boolean;
   // Supported input modalities. Unsupported media types are replaced with text
   // placeholders. Leave undefined to use automatic detection from model name.

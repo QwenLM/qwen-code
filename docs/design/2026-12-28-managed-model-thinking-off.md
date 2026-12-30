@@ -125,7 +125,7 @@ The step refuses with the existing `reasoning_effort_unsupported` error, before 
 
 Core has a fallback for gateways that insist on thinking. When a request without thinking gets a `400` saying that `enable_thinking` must be true, core sends it again without the "off" field, reports success, and leaves the field out of later requests to that model. That is useful for a default, but it breaks an explicit `"none"`.
 
-This needs a small change in `packages/core`: the Turn's configuration can mark "off" as required, and core then returns the gateway's `400` instead of retrying. Only the step in section 5 sets the mark, so `qwen serve` and the CLI keep the fallback. Another model in the same Turn, such as a fallback model, does not inherit the mark and keeps the fallback too.
+This needs a small change in `packages/core`: the Turn's configuration can mark "off" as required, and core then returns the gateway's `400` instead of retrying. Only the step in section 5 sets the mark, so `qwen serve` and the CLI keep the fallback. Another model in the same Turn, such as a fallback model, does not inherit the mark and keeps the fallback too. The same is true of another endpoint that serves the same model ID, which also keeps the declaration from its own settings.
 
 ### 7. Child Sessions
 

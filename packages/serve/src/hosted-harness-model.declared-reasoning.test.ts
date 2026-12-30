@@ -12,6 +12,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 import {
   HostedReasoningEffortUnsupportedError,
@@ -21,6 +22,7 @@ import type {
   HostedModelSelection,
   HostedReasoningDeclaration,
 } from './hosted-model-selection.js';
+import { encodeManagedLocalModelId } from './managed-local-models.js';
 
 const MODEL = 'catalog-model';
 const TIERS = {
@@ -73,7 +75,14 @@ describe('Hosted Harness declared reasoning', () => {
           Buffer.concat(chunks).toString('utf8') || '{}',
         ) as Record<string, unknown>;
         if (req.method === 'POST') requests.push(body);
-        if (demandsThinking && body['enable_thinking'] === false) {
+        const template = body['chat_template_kwargs'] as
+          | { enable_thinking?: boolean }
+          | undefined;
+        if (
+          demandsThinking &&
+          (body['enable_thinking'] === false ||
+            template?.enable_thinking === false)
+        ) {
           res.writeHead(400, { 'content-type': 'application/json' });
           res.end(
             JSON.stringify({
@@ -119,6 +128,7 @@ describe('Hosted Harness declared reasoning', () => {
     models: Array<{
       id: string;
       authType?: AuthType;
+      baseUrl?: string;
       capabilities?: Record<string, unknown>;
       generationConfig?: Record<string, unknown>;
     }>,
@@ -127,8 +137,8 @@ describe('Hosted Harness declared reasoning', () => {
     const modelProviders: Record<string, unknown[]> = {};
     for (const { authType = AuthType.USE_OPENAI, ...model } of models)
       (modelProviders[authType] ??= []).push({
-        ...model,
         baseUrl,
+        ...model,
         envKey: 'TEST_CATALOG_API_KEY',
       });
     writeFileSync(
@@ -361,6 +371,55 @@ describe('Hosted Harness declared reasoning', () => {
     requests.length = 0;
     await run({ modelId: MODEL });
     expect(sent()).toEqual([{ enable_thinking: false }, {}]);
+  });
+
+  it('leaves another endpoint of the same model ID alone', async () => {
+    const otherUrl = `${baseUrl}/other`;
+    configure([
+      { id: MODEL },
+      {
+        id: MODEL,
+        baseUrl: otherUrl,
+        capabilities: { reasoning: { profile: 'dashscope-thinking' } },
+      },
+    ]);
+    let config: Config | undefined;
+    await run(
+      {
+        // Only a local model ID can choose between two endpoints.
+        modelId: encodeManagedLocalModelId({
+          id: MODEL,
+          authType: AuthType.USE_OPENAI,
+          registryBaseUrl: baseUrl,
+        }),
+        reasoning: { profile: 'qwen-chat-template' },
+        reasoningEffort: 'none',
+      },
+      {
+        toolTurn: {
+          declarations: async () => [],
+          consumeResults: async () => undefined,
+          execute: vi.fn(),
+          setTelemetryConfig: (turnConfig) => {
+            config = turnConfig;
+          },
+        },
+      },
+    );
+    demandsThinking = true;
+    const ask = (model: string) =>
+      config!.getBaseLlmClient().generateText({
+        contents: [{ role: 'user', parts: [{ text: 'say ok' }] }],
+        model,
+        abortSignal: new AbortController().signal,
+        promptId: randomUUID(),
+        maxAttempts: 1,
+      });
+    await ask(`${MODEL}\0${otherUrl}`);
+    await expect(ask(MODEL)).rejects.toThrow(/enable_thinking/);
+
+    const off = { chat_template_kwargs: { enable_thinking: false } };
+    expect(sent()).toEqual([off, { enable_thinking: false }, {}, off]);
   });
 
   describe('public child Sessions', () => {

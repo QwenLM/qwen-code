@@ -96,6 +96,13 @@ export function buildAgentContentGeneratorConfig(
     modelId,
     authOverrides,
   );
+  const parentConfig = base.getContentGeneratorConfig();
+  if (
+    nextConfig.model !== parentConfig.model ||
+    nextConfig.authType !== parentConfig.authType ||
+    nextConfig.baseUrl !== parentConfig.baseUrl
+  )
+    delete nextConfig.thinkingOffRequired;
   if (options.reasoningEffort !== undefined) {
     applyAgentReasoningEffort(base, nextConfig, options.reasoningEffort);
   }
@@ -255,8 +262,6 @@ function buildInheritedAgentContentGeneratorConfig(
     model: modelId ?? parentConfig.model,
     authType: authOverrides.authType as AuthType,
   };
-  if (nextConfig.model !== parentConfig.model)
-    delete nextConfig.thinkingOffRequired;
 
   // When switching providers, clear generation config fields so parent
   // settings (samplingParams, reasoning, extra_body, etc.) don't leak.

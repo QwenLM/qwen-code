@@ -200,16 +200,21 @@ function applyDeclaredReasoning(
   // overridden.
   const marker =
     id === generation.model ? generation.reasoningRouteBaseUrl : undefined;
+  const registryBaseUrl =
+    marker === null ? undefined : generation.baseUrl || marker;
   generation.reasoningSnapshot = [
+    // Another endpoint can have a row for the same model ID.
     ...(generation.reasoningSnapshot ?? []).filter(
-      (row) => row.id !== id || row.authType !== generation.authType,
+      (row) =>
+        row.id !== id ||
+        row.authType !== generation.authType ||
+        row.registryBaseUrl !== registryBaseUrl,
     ),
     {
       id,
       authType: generation.authType,
       baseUrl: generation.baseUrl,
-      registryBaseUrl:
-        marker === null ? undefined : generation.baseUrl || marker,
+      registryBaseUrl,
       reasoning: declaration,
     },
   ];

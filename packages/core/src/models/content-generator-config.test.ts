@@ -196,17 +196,22 @@ describe('buildAgentContentGeneratorConfig', () => {
     });
 
     it.each([
-      ['custom-model', undefined],
-      [undefined, true],
+      [undefined, { authType: 'openai' }, true],
+      ['custom-model', { authType: 'openai' }, undefined],
+      [undefined, { authType: 'anthropic' }, undefined],
+      [
+        undefined,
+        { authType: 'openai', baseUrl: 'https://other.example.com' },
+        undefined,
+      ],
     ])(
-      'keeps a required "off" only for the same model (%s)',
-      (model, expected) => {
-        const result = buildOver(
-          model,
-          { authType: 'openai' },
-          { ...parentConfig, reasoning: false, thinkingOffRequired: true },
-        );
-        expect(result.reasoning).toBe(false);
+      'keeps a required "off" only on the same route (%s, %j)',
+      (model, overrides, expected) => {
+        const result = buildOver(model, overrides, {
+          ...parentConfig,
+          reasoning: false,
+          thinkingOffRequired: true,
+        });
         expect(result.thinkingOffRequired).toBe(expected);
       },
     );
