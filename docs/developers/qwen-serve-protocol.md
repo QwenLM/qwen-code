@@ -3372,6 +3372,7 @@ names only; clients must not expect skill bodies or paths over this route.
       "runtimeMs": 1000,
       "outputFile": "/tmp/agent-1.jsonl",
       "isBackgrounded": true,
+      "isIdle": false,
       "subagentType": "reviewer"
     },
     {
@@ -3384,6 +3385,7 @@ names only; clients must not expect skill bodies or paths over this route.
       "runtimeMs": 500,
       "outputFile": "/tmp/agent-2.jsonl",
       "isBackgrounded": false,
+      "isIdle": false,
       "subagentType": "general-purpose",
       "parentAgentId": "agent-1",
       "parentName": "reviewer",
@@ -3397,13 +3399,20 @@ names only; clients must not expect skill bodies or paths over this route.
 This route is a read-only out-of-band snapshot. Both `GET /session/:id/tasks`
 and `GET /session/:id/stats` emit deterministic weak `ETag` validators with
 `Cache-Control: private, no-cache` and return `304 Not Modified` on matching
-`If-None-Match` (excluding wall-clock derived fields `now`, running-task
-`runtimeMs`, and `durationMs` from the digest so steady-state polls revalidate
-without resending full JSON bodies). It is intentionally not a
+`If-None-Match`. The tasks validator ignores `now` and includes `runtimeMs`
+for entries in `tasks`. For entries in `subSessions` without an `endTime`,
+it excludes `runtimeMs`, so elapsed time alone does not invalidate the cached
+response. The stats validator ignores `durationMs`. The tasks request is independent of a
 prompt and can be queried while the session is streaming. Agent, shell, and
 monitor registry entries contain only whitelisted metadata; controllers,
 timers, offsets, pending messages, and raw registry objects are never
 exposed.
+
+Shell entries report `isBackgrounded` because the registry can also contain
+foreground commands. Agent entries report `isIdle` because a teammate waiting
+for input can still have `status: "running"`. Older daemons can omit these
+fields. A session-wide activity flag cannot establish the activity of an
+individual task.
 
 A response from this daemon always has a `scheduledTasks` array, including
 when it is empty. The absence of this optional field means an older daemon

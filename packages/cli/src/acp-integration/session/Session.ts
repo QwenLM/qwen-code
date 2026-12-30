@@ -253,6 +253,8 @@ import {
   getEffectivePermissionForConfirmation,
   needsConfirmation,
   isPlanModeBlocked,
+  isStalePlanRead,
+  type PermissionFlowResult,
   decoratePlanModeShellConfirmation,
   evaluatePlanModeShellPolicy,
   validatePlanModeShellApproval,
@@ -15449,7 +15451,7 @@ export class Session implements SessionContext {
             tool.constructor.name === 'AskUserQuestionTool';
           // ---- L3→L4: Shared permission flow ----
           let toolParams = invocation.params as Record<string, unknown>;
-          const flowResult =
+          const flowResult: PermissionFlowResult =
             isTrustedLiveScreenContextTool || isTrustedLiveTaskTool
               ? {
                   defaultPermission: 'allow' as const,
@@ -15486,7 +15488,11 @@ export class Session implements SessionContext {
           } = flowResult;
 
           // ---- L5: ApprovalMode overrides ----
-          approvalMode = getToolApprovalMode(this.config, policyToolName);
+          approvalMode = getToolApprovalMode(
+            this.config,
+            policyToolName,
+            flowResult,
+          );
           const isPlanMode =
             this.config.getApprovalMode() === ApprovalMode.PLAN;
           const isPlanShellCall =
@@ -15614,8 +15620,7 @@ export class Session implements SessionContext {
           // result when the call was cancelled meanwhile.
           const classifyForAutoMode = async (
             params: Record<string, unknown>,
-            ctx: typeof pmCtx,
-            forcedAsk: boolean,
+            flow: PermissionFlowResult,
             forceReview?: boolean,
           ): Promise<
             | {
@@ -15636,8 +15641,8 @@ export class Session implements SessionContext {
             } = prepareAutoModeEvaluation(this.config, policyToolName, params);
             const decision = await tt.wrapAutoReview(() =>
               evaluateAutoMode({
-                ctx,
-                pmForcedAsk: forcedAsk,
+                ctx: flow.pmCtx,
+                pmForcedAsk: flow.pmForcedAsk,
                 forceReview,
                 toolParams: params,
                 messages,
@@ -15654,16 +15659,26 @@ export class Session implements SessionContext {
             if (autoModeCancellation)
               return { response: await autoModeCancellation };
 
+            if (isStalePlanRead(this.config, flow)) {
+              return {
+                response: await earlyErrorResponse(
+                  new Error(
+                    'Approval mode changed before confirmation. Please retry.',
+                  ),
+                  toolName,
+                  {
+                    status: 'error',
+                    errorType: ToolErrorType.EXECUTION_DENIED,
+                    executionStatus: 'not_started',
+                  },
+                ),
+              };
+            }
             if (isPlanShellCall) {
               const invalid = await validatePlanShellContext();
               if (invalid) return { response: invalid };
             }
 
-            // Apply decision via shared helper — eliminates ~40 lines of
-            // line-for-line duplication with coreToolScheduler.ts and makes
-            // the CLI / ACP paths share one source of truth for the
-            // switch + denial-tracking state updates + exhaustiveness
-            // guard.
             // Concurrent calls may update denial state during classification.
             const denialState = this.config.getAutoModeDenialState();
             const outcome = await fireSessionPermissionDeniedForAutoMode(
@@ -15705,10 +15720,8 @@ export class Session implements SessionContext {
           }
           let wasAutoModeManualFallback = false;
           let autoModeFallback: AutoModeFallbackConfirmation | undefined;
-          // Set when the fallback came from the deterministic destructive
-          // guard rather than the classifier, whose escalation shares the same
-          // reason code. Mirrors the scheduler's gate so a PermissionRequest
-          // hook cannot waive the guard on this path either.
+          // A PermissionRequest hook cannot waive a destructive-action guard,
+          // even when it shares a reason code with classifier escalation.
           let autoModeFallbackRequiresHuman = false;
           // Recovery state follows the input whose classification was last
           // decided, so approving a fallback resets the right counters.
@@ -15764,8 +15777,7 @@ export class Session implements SessionContext {
           ) {
             const classified = await classifyForAutoMode(
               toolParams,
-              pmCtx,
-              pmForcedAsk,
+              flowResult,
               invocation.requiresAutoReviewOnAllow?.() === true,
             );
             if ('response' in classified) return classified.response;
@@ -15780,6 +15792,7 @@ export class Session implements SessionContext {
                   this.config,
                   invocation,
                   activeToolAbortSignal,
+                  flowResult,
                 );
                 if (
                   automaticApproval === 'mode-changed' ||
@@ -15872,9 +15885,7 @@ export class Session implements SessionContext {
           const recordAutoModeFallbackResolution = (
             outcome: ToolConfirmationOutcome,
           ) => {
-            // Reset AUTO-mode fallback counters when approval resolves a
-            // recovery prompt. This covers both ACP requestPermission and
-            // PermissionRequest hook approvals.
+            // Count both ACP and PermissionRequest hook approvals of recovery prompts.
             if (
               approvalMode === ApprovalMode.AUTO &&
               wasAutoModeManualFallback &&
@@ -15923,6 +15934,7 @@ export class Session implements SessionContext {
                 autoModeFallback.reason,
                 autoModeFallback.message,
                 autoModeFallback.detail,
+                this.config.getApprovalMode(),
               );
             }
 
@@ -15992,6 +16004,7 @@ export class Session implements SessionContext {
                 isAskUserQuestionTool,
                 planModeDetails,
                 isEnterPlanModeTool,
+                flowResult,
               )
             ) {
               toolSpanState.markPlanModeBlocked();
@@ -16101,6 +16114,7 @@ export class Session implements SessionContext {
                     }
                     recordAutoModeFallbackResolution(approval.outcome);
                   } else {
+                    let confirmationFlow = flowResult;
                     let confirmationApprovalMode = approvalMode;
                     if (hookResult.updatedInput) {
                       // The replacement is checked like the input before it:
@@ -16205,6 +16219,7 @@ export class Session implements SessionContext {
                           isAskUserQuestionTool,
                           replacementDetails,
                           isEnterPlanModeTool,
+                          replacementFlow,
                         )
                       ) {
                         return reject(
@@ -16219,8 +16234,12 @@ export class Session implements SessionContext {
                         string,
                         unknown
                       >;
-                      const replacementApprovalMode =
-                        this.config.getApprovalMode();
+                      const replacementApprovalMode = getToolApprovalMode(
+                        this.config,
+                        policyToolName,
+                        replacementFlow,
+                      );
+                      confirmationFlow = replacementFlow;
                       confirmationApprovalMode = replacementApprovalMode;
                       const replacementAllowed =
                         replacementFlow.finalPermission === 'allow' &&
@@ -16266,8 +16285,7 @@ export class Session implements SessionContext {
                       ) {
                         const classified = await classifyForAutoMode(
                           replacementParams,
-                          replacementFlow.pmCtx,
-                          replacementFlow.pmForcedAsk,
+                          replacementFlow,
                           replacement.requiresAutoReviewOnAllow?.() === true,
                         );
                         if ('response' in classified) {
@@ -16299,15 +16317,20 @@ export class Session implements SessionContext {
                             autoModeFallback.reason,
                             autoModeFallback.message,
                             autoModeFallback.detail,
+                            this.config.getApprovalMode(),
                           );
                       }
                       hookHandled = false;
                     } else {
                       if (
                         invocation.requiresUserInteraction?.() === true ||
+                        isStalePlanRead(this.config, confirmationFlow) ||
                         (invocation.requiresAutoReviewOnAllow?.() === true &&
-                          this.config.getApprovalMode() !==
-                            confirmationApprovalMode &&
+                          getToolApprovalMode(
+                            this.config,
+                            policyToolName,
+                            confirmationFlow,
+                          ) !== confirmationApprovalMode &&
                           !(
                             confirmationApprovalMode === ApprovalMode.AUTO &&
                             this.config.getApprovalMode() === ApprovalMode.YOLO
@@ -16448,7 +16471,10 @@ export class Session implements SessionContext {
 
               const permissionOptions = toPermissionOptions(
                 confirmationDetails,
-                pmForcedAsk || requiresUserInteraction || !!preToolUseAsk,
+                pmForcedAsk ||
+                  (requiresUserInteraction &&
+                    !confirmationDetails.canTrustSkillHooks) ||
+                  !!preToolUseAsk,
                 this.requiresManagedConversationBinding
                   ? STANDALONE_PERMISSION_PERSISTENCE_POLICY
                   : undefined,
@@ -16731,7 +16757,10 @@ export class Session implements SessionContext {
                 return stopAfterPermissionCancel();
               }
 
-              if (shouldSwitchToDefault) {
+              if (
+                shouldSwitchToDefault &&
+                this.config.getApprovalMode() === ApprovalMode.AUTO
+              ) {
                 this.config.setApprovalMode(ApprovalMode.DEFAULT);
                 await this.sendCurrentModeUpdateNotification();
                 const modeUpdateCancellation =

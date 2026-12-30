@@ -128,6 +128,37 @@ test('distinguishes copied image URLs from PPT text and command arguments', asyn
   }
 });
 
+test('attaches a long image data URL and rejects corrupt image bytes @paste-fold', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+  const editor = page.locator(COMPOSER_EDITOR);
+  const url = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 128;
+    const context = canvas.getContext('2d')!;
+    const image = context.createImageData(128, 128);
+    crypto.getRandomValues(image.data);
+    context.putImageData(image, 0, 0);
+    return canvas.toDataURL('image/png');
+  });
+  expect(url.length).toBeGreaterThan(8000);
+  await editor.fill('Check this');
+  await pasteText(editor, url);
+  const images = page.locator('[data-web-shell-composer-images] img');
+  await expect(images).toHaveCount(1);
+  await expect(images).toHaveAttribute('src', url);
+  await expect(page.locator(COMPOSER_ATTACHMENTS)).toHaveCount(0);
+  await expect(editor).toHaveText('Check this');
+  await page.getByRole('button', { name: 'Remove image', exact: true }).click();
+  await pasteText(editor, 'data:image/png;base64,iVBORw0KGgoAAAAN');
+  await expect(page.getByText('1 file(s) could not be read.')).toBeVisible();
+  await expect(images).toHaveCount(0);
+  await expect(editor).toHaveText('Check this');
+});
+
 test('keeps attachment remove buttons round under host button sizing', async ({
   page,
 }, testInfo) => {
