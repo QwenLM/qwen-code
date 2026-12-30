@@ -64,6 +64,12 @@ export type CreateSubSessionParams = {
    * returned). Extensible — more criteria may be added later. */
   completion: 'sent' | 'first-turn';
   /**
+   * Tell the caller when the prompt's turn ends, in a turn of its own. Only
+   * with `'sent'`, and never set for scheduled-task runs. A launch that names
+   * a `workspace` or a `sessionId` always does this.
+   */
+  notifyOnCompletion?: true;
+  /**
    * From the approval of a plan. The daemon then takes everything else from
    * the approval, and requires the approved plan as the `prompt`.
    */

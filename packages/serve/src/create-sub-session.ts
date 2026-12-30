@@ -19,9 +19,9 @@
  *                    A background event-stream subscription holds the concurrency
  *                    slot until the turn finishes (or `stop()` aborts it), so the
  *                    per-caller cap stays meaningful for fire-and-forget runs.
- *                    Live Voice launchers additionally deliver a completion
- *                    notification to the parent session, triggering an automatic
- *                    follow-up turn. Other callers retain fire-and-forget behavior.
+ *                    Launches that report back (`notifyOnCompletion`, another
+ *                    workspace or daemon, a follow-up, Live Voice) also deliver
+ *                    the result to the parent session in an automatic turn.
  *  - `'first-turn'`— subscribe to the sub-session's event stream, accumulate its
  *                    `agent_message_chunk` text until `turn_complete`/`turn_error`
  *                    (correlated on `promptId`), and return it. `sendPrompt`'s
@@ -2182,7 +2182,12 @@ export function createSubSessionLauncher(
       );
     }
     const reportsBack =
-      !plan && (notifySentCompletion || remote || reusing || byPerson);
+      !plan &&
+      (notifySentCompletion ||
+        info.notifyOnCompletion ||
+        remote ||
+        reusing ||
+        byPerson);
     const report =
       info.completion === 'sent' && reportsBack
         ? (remote?.report ?? localReport)
@@ -2199,7 +2204,9 @@ export function createSubSessionLauncher(
         : undefined;
     const localToolFollowUp = reusing && !byPerson && !remote;
     const reportsLocalCompletion =
-      (reusing || byPerson) && !remote && info.completion === 'sent';
+      (reusing || byPerson || info.notifyOnCompletion) &&
+      !remote &&
+      info.completion === 'sent';
     const localCallerApproval =
       localToolFollowUp || reportsLocalCompletion
         ? await readApprovalMode(bridge, info.callerSessionId, {
