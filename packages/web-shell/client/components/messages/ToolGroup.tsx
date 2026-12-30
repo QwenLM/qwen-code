@@ -69,6 +69,7 @@ import { ThinkingDoneIcon, ThinkingTranslateButton } from './AssistantMessage';
 import {
   formatDurationMs,
   formatElapsed,
+  formatFinishedElapsed,
   localizeToolDisplayName,
   StatusIcon,
   truncateText,
@@ -1515,6 +1516,7 @@ function areToolLinePropsEqual(
     a.subagentSessionReady === b.subagentSessionReady &&
     a.startTime === b.startTime &&
     a.endTime === b.endTime &&
+    a.durationMs === b.durationMs &&
     a.subContent === b.subContent &&
     a.rawOutput === b.rawOutput &&
     a.toolResult === b.toolResult &&
@@ -1544,7 +1546,9 @@ function areSubToolsEqual(
       a.toolName !== b.toolName ||
       a.status !== b.status ||
       a.subagentSessionReady !== b.subagentSessionReady ||
+      a.startTime !== b.startTime ||
       a.endTime !== b.endTime ||
+      a.durationMs !== b.durationMs ||
       a.rawOutput !== b.rawOutput ||
       a.content !== b.content ||
       a.toolResult !== b.toolResult ||
@@ -1942,7 +1946,9 @@ export const ToolLine = memo(function ToolLine({
     isShellToolName(tool.toolName) ||
     isWebFetchToolName(tool.toolName)
       ? ''
-      : formatElapsed(tool.startTime, isRunningTool ? now : tool.endTime);
+      : isRunningTool
+        ? formatElapsed(tool.startTime, now)
+        : formatFinishedElapsed(tool);
 
   const name = tool.toolName.toLowerCase();
   const opensMonitorDetails =
