@@ -655,7 +655,7 @@ describe('ChannelEventsPage', () => {
     },
   );
 
-  it('only offers a session link when the journal proves the channel identity', async () => {
+  it('suppresses colliding sanitized labels but still links a unique exact channel', async () => {
     channelsState.current = { 'team\u200Bbot': {}, 'team bot': {} };
     eventsState.current.data = {
       truncated: false,
@@ -666,6 +666,7 @@ describe('ChannelEventsPage', () => {
           type: 'task',
           outcome: 'delivered',
           sessionId: 'alias-session',
+          sessionWorkspaceCwd: '/work/other',
         },
       ],
     };
@@ -675,18 +676,50 @@ describe('ChannelEventsPage', () => {
       container.querySelector('button[aria-label="Open session"]'),
     ).toBeNull();
 
-    eventsState.current.data.events.push({
-      at: '2026-11-02T01:00:00.000Z',
-      channel: 'team bot',
-      type: 'task',
-      outcome: 'delivered',
-      sessionId: 'exact-session',
-      sessionWorkspaceCwd: '/work/other',
-    });
+    channelsState.current = { 'team bot': {} };
     await renderPage();
     expect(
       container.querySelector('button[aria-label="Open session"]'),
     ).not.toBeNull();
+  });
+
+  it('keeps a return channel when the initial workspace resolves after first render', async () => {
+    workspaceState.current.capabilities.workspaces = undefined;
+    eventsState.current.data = { truncated: false, events: [] };
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ChannelEventsPage
+            embedded
+            workspaceCwd="/workspace/a"
+            initialChannel="fresh-bot"
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(eventsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: false }),
+    );
+    workspaceState.current.capabilities.workspaces = [
+      { id: 'a', cwd: '/workspace/a', primary: false, trusted: true },
+    ];
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ChannelEventsPage
+            embedded
+            workspaceCwd="/workspace/a"
+            initialChannel="fresh-bot"
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(eventsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        workspaceCwd: '/workspace/a',
+        channel: 'fresh-bot',
+      }),
+    );
   });
 
   it('keeps events visible when only the channel list fails', async () => {

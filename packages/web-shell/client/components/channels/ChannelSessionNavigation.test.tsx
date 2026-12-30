@@ -172,16 +172,22 @@ it('forgets the chat and mounted journal when the host changes even if paths and
   act(() => {
     state.setChannelLink(link);
     state.setChannelLogs(link);
+    state.setChannelsWorkspaceCwd('/a');
+    state.setChannelsNavigationRequest(4);
   });
   act(() => root.render(<Probe client={a} />));
   expect(state.channelLink).toBe(link);
   expect(state.channelLogs).toBe(link);
+  expect(state.channelsWorkspaceCwd).toBe('/a');
+  expect(state.channelsNavigationRequest).toBe(4);
   for (const client of [b, a]) {
     const before = state.hubKey;
     act(() => root.render(<Probe client={client} />));
     expect(state.hubKey).toBe(before + 1);
     expect(state.channelLink).toBeUndefined();
     expect(state.channelLogs).toBeUndefined();
+    expect(state.channelsWorkspaceCwd).toBeUndefined();
+    expect(state.channelsNavigationRequest).toBeUndefined();
   }
   act(() => root.unmount());
 });
@@ -495,6 +501,55 @@ it('restores focus to the nearby tab or message list when a navigation button un
   );
   expect(document.activeElement).toBe(
     host.querySelector('[data-web-shell-message-list]'),
+  );
+  host.remove();
+  act(() => root.unmount());
+});
+
+it('prefers the active card filter over the Hub tab when a focused card action unmounts', () => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  registered.push({ id: 'b', cwd: '/b', trusted: true });
+  function View({ show }: { show: boolean }) {
+    return (
+      <div data-testid="channels-hub-page">
+        <button aria-pressed="true">Connected</button>
+        <button role="tab" aria-selected="true">
+          Activity logs
+        </button>
+        <div data-slot="card">
+          {show ? (
+            <ChannelSessionProvider
+              workspaces={['/b']}
+              openSession={vi.fn()}
+              remember={vi.fn()}
+            >
+              <ChannelSessionButton workspaceCwd="/b" event={row} />
+            </ChannelSessionProvider>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+  document.body.append(host);
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <View show />
+      </I18nProvider>,
+    ),
+  );
+  const button = host.querySelector('button[aria-label="Open session"]')!;
+  act(() => (button as HTMLButtonElement).focus());
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <View show={false} />
+      </I18nProvider>,
+    ),
+  );
+  expect(document.activeElement).toBe(
+    host.querySelector('button[aria-pressed="true"]'),
   );
   host.remove();
   act(() => root.unmount());

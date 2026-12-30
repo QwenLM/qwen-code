@@ -25,11 +25,16 @@ import { Button } from '../ui/button';
 
 export function ambiguousJournalNames(channels: object) {
   const names = new Set<string>();
-  // Match the journal writer, including channels the picker cannot manage.
-  for (const name of Object.keys(channels)) {
+  const rawNames = Object.keys(channels);
+  for (const name of rawNames) {
     const label = sanitizeLogText(name, 255);
-    if (label !== name) {
-      names.add(name);
+    if (label === name) continue;
+    names.add(name);
+    if (
+      rawNames.some(
+        (other) => other !== name && sanitizeLogText(other, 255) === label,
+      )
+    ) {
       names.add(label);
     }
   }
@@ -56,10 +61,14 @@ export function useChannelSessionNavigation(client: object) {
   const [host, setHost] = useState({ client, key: 0 });
   const [link, setLink] = useState<ChannelSessionLink>();
   const [logs, setLogs] = useState<ChannelSessionLink>();
+  const [workspaceCwd, setWorkspaceCwd] = useState<string>();
+  const [navigationRequest, setNavigationRequest] = useState<number>();
   if (host.client !== client) {
     setHost({ client, key: host.key + 1 });
     setLink(undefined);
     setLogs(undefined);
+    setWorkspaceCwd(undefined);
+    setNavigationRequest(undefined);
   }
   return {
     hubKey: host.key,
@@ -67,6 +76,10 @@ export function useChannelSessionNavigation(client: object) {
     setChannelLink: setLink,
     channelLogs: logs,
     setChannelLogs: setLogs,
+    channelsWorkspaceCwd: workspaceCwd,
+    setChannelsWorkspaceCwd: setWorkspaceCwd,
+    channelsNavigationRequest: navigationRequest,
+    setChannelsNavigationRequest: setNavigationRequest,
   };
 }
 
@@ -151,7 +164,7 @@ function useNavigationFocus() {
       ) ?? old.panel;
     panel
       ?.querySelector<HTMLElement>(
-        '[role="tab"][aria-selected="true"], [data-web-shell-message-list]',
+        'button[aria-pressed="true"], [role="tab"][aria-selected="true"], [data-web-shell-message-list]',
       )
       ?.focus({ preventScroll: true });
   }, []);
@@ -210,6 +223,30 @@ export function ChannelSessionButton({
   );
 }
 
+export function ChannelLogsEntry({
+  link,
+  workspaces,
+  inset,
+  visible,
+  onOpen,
+}: {
+  link?: ChannelSessionLink;
+  workspaces: readonly string[];
+  inset: boolean;
+  visible: boolean;
+  onOpen: (link: ChannelSessionLink) => void;
+}) {
+  if (!visible || !link) return null;
+  return (
+    <ChannelLogsButton
+      link={link}
+      workspaces={workspaces}
+      inset={inset}
+      onOpen={() => onOpen(link)}
+    />
+  );
+}
+
 export function ChannelLogsButton({
   link,
   workspaces,
@@ -227,6 +264,7 @@ export function ChannelLogsButton({
   const { capabilities } = useWorkspace();
   const registered = registeredCwds(capabilities, workspaces);
   if (
+    useDaemonAvailability() !== 'available' ||
     !capabilities?.features.includes('channel_management') ||
     connection.status !== 'connected' ||
     connection.missingSession ||

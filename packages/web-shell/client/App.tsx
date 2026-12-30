@@ -4409,20 +4409,17 @@ export function App({
   const [pluginNavigationRequest, setPluginNavigationRequest] = useState<
     number | undefined
   >(undefined);
-  const { hubKey, channelLink, setChannelLink, channelLogs, setChannelLogs } =
-    ChannelSessions.useChannelSessionNavigation(workspace.client);
-  const [channelsWorkspaceCwd, setChannelsWorkspaceCwd] = useState<
-    string | undefined
-  >(undefined);
-  const [channelsNavigationRequest, setChannelsNavigationRequest] = useState<
-    number | undefined
-  >(undefined);
-  const channelHostClientRef = useRef(workspace.client);
-  if (channelHostClientRef.current !== workspace.client) {
-    channelHostClientRef.current = workspace.client;
-    setChannelsWorkspaceCwd(undefined);
-    setChannelsNavigationRequest(undefined);
-  }
+  const {
+    hubKey,
+    channelLink,
+    setChannelLink,
+    channelLogs,
+    setChannelLogs,
+    channelsWorkspaceCwd,
+    setChannelsWorkspaceCwd,
+    channelsNavigationRequest,
+    setChannelsNavigationRequest,
+  } = ChannelSessions.useChannelSessionNavigation(workspace.client);
   const [settingsWorkspaceCwd, setSettingsWorkspaceCwd] = useState<
     string | undefined
   >(undefined);
@@ -31376,18 +31373,16 @@ export function App({
                     : undefined
                 }
               >
-                {daemonAvailable && channelEventsRouteAllowed &&
-                  channelLink && !sidebarSwitchingSessionId && (
-                    <ChannelSessions.ChannelLogsButton
-                      link={channelLink}
-                      workspaces={recoveryWorkspaceCwds}
-                      inset={showFloatingCompactSidebarToggle && compactShell}
-                      onOpen={() => {
-                        setChannelLogs(channelLink);
-                        openPanel('channel-events');
-                      }}
-                    />
-                  )}
+                <ChannelSessions.ChannelLogsEntry
+                  link={channelLink}
+                  workspaces={recoveryWorkspaceCwds}
+                  inset={showFloatingCompactSidebarToggle && compactShell}
+                  visible={channelEventsRouteAllowed && !sidebarSwitchingSessionId}
+                  onOpen={(link) => {
+                    setChannelLogs(link);
+                    openPanel('channel-events');
+                  }}
+                />
                 {showMissingSessionState && (
                   <div className={styles.missingSessionState}>
                     <div className={styles.missingSessionMessage}>

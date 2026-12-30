@@ -56,9 +56,9 @@ import {
 import { Spinner } from '../ui/spinner';
 import { githubEventNumber, githubEventWebUrl } from './channel-platform';
 import {
+  ambiguousJournalNames,
   ChannelSessionNavigation,
   ChannelSessionButton,
-  unlocatableJournalNames,
 } from './ChannelSessionNavigation';
 import styles from './ChannelEventsPage.module.css';
 
@@ -297,14 +297,23 @@ export function ChannelEventsPage({
   const workspaceCwd = activeWorkspace?.trusted
     ? activeWorkspace.cwd
     : undefined;
+  const resolvedWorkspaceRef = useRef(workspaceCwd !== undefined);
   const [selection, setSelection] = useState({
     workspaceCwd,
     channel: initialChannel,
   });
   const channel =
     selection.workspaceCwd === workspaceCwd ? selection.channel : undefined;
-  if (selection.workspaceCwd !== workspaceCwd)
-    setSelection({ workspaceCwd, channel });
+  if (selection.workspaceCwd !== workspaceCwd) {
+    setSelection({
+      workspaceCwd,
+      channel:
+        selection.workspaceCwd === undefined && !resolvedWorkspaceRef.current
+          ? (selection.channel ?? initialChannel)
+          : undefined,
+    });
+  }
+  if (workspaceCwd !== undefined) resolvedWorkspaceRef.current = true;
   const [type, setType] = useState<EventTypeFilter>('all');
   const [result, setResult] = useState('all');
   const [copyState, setCopyState] = useState<{
@@ -390,7 +399,7 @@ export function ChannelEventsPage({
   const noMatches =
     data !== undefined && events.length > 0 && visibleEvents.length === 0;
   const ambiguousNames = useMemo(
-    () => unlocatableJournalNames(channels),
+    () => ambiguousJournalNames(channels),
     [channels],
   );
   const channelOptions = useMemo(() => {
