@@ -739,7 +739,7 @@ export function createManager(config, dependencies = {}) {
       status === 429 ||
       limitMessage ||
       retryHonored ||
-      (status === 403 && remaining === 0);
+      (status === 403 && (remaining === 0 || retry !== undefined));
     const exhausted = remaining === 0;
     const rawResetAt = reset * 1000;
     const resetAt =
@@ -1455,6 +1455,8 @@ export function createManager(config, dependencies = {}) {
             if (error.limitMessage) rejected.limitMessage = true;
             if (error.remaining !== undefined)
               rejected.remaining = error.remaining;
+            if (error.retry !== undefined) rejected.retry = error.retry;
+            if (error.reset !== undefined) rejected.reset = error.reset;
             if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
             throw rejected;
           }
@@ -1549,6 +1551,8 @@ export function createManager(config, dependencies = {}) {
           if (error.limitMessage) rejected.limitMessage = true;
           if (error.remaining !== undefined)
             rejected.remaining = error.remaining;
+          if (error.retry !== undefined) rejected.retry = error.retry;
+          if (error.reset !== undefined) rejected.reset = error.reset;
           if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
           throw rejected;
         }
@@ -1868,6 +1872,10 @@ export function createManager(config, dependencies = {}) {
             if (cleanupError.limitMessage) failure.limitMessage = true;
             if (cleanupError.remaining !== undefined)
               failure.remaining = cleanupError.remaining;
+            if (cleanupError.retry !== undefined)
+              failure.retry = cleanupError.retry;
+            if (cleanupError.reset !== undefined)
+              failure.reset = cleanupError.reset;
             if (cleanupError.retryAt !== undefined)
               failure.retryAt = cleanupError.retryAt;
             if (cleanupError.quotaPaused) failure.quotaPaused = true;

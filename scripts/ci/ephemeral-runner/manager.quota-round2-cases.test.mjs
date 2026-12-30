@@ -473,6 +473,171 @@ test('cross-window rate-limited JIT keeps a rejected anchor without immediate li
   assert.equal(saved.uncertain, true);
 });
 
+test('a 403 Retry-After zero pauses the shared budget', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  t.mock.method(Math, 'random', () => 0);
+  const quota = {};
+  const manager = createManager(f.config, {
+    ...f,
+    quota,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      )
+        throw Object.assign(new Error('rate limited'), {
+          status: 403,
+          remaining: 100,
+          retry: 0,
+        });
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(
+    manager.cycle(1),
+    (error) => error.retryAt === 1_015_000,
+  );
+  assert.equal(quota.until, 1_015_000);
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.retryAt, 1_015_000);
+    return true;
+  });
+});
+
+test('a 403 Retry-After zero health probe defers without a watchdog alert', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  t.mock.method(Math, 'random', () => 0);
+  const logs = [];
+  t.mock.method(console, 'log', (message) => logs.push(String(message)));
+  let healthCalls = 0;
+  let manager;
+  manager = createManager(
+    { ...f.config, ttlSeconds: 0.1 },
+    {
+      ...f,
+      async command(program, args, options) {
+        if (
+          program === 'gh' &&
+          /\/actions\/runners\/\d+$/.test(
+            args.find((arg) => arg.startsWith('/')) ?? '',
+          )
+        ) {
+          healthCalls++;
+          throw Object.assign(new Error('gh failed (exit 1, HTTP 403)'), {
+            status: 403,
+            remaining: 100,
+            retry: 0,
+          });
+        }
+        return f.command(program, args, options);
+      },
+      async sleep(ms) {
+        advance(ms);
+        if (Date.now() >= 1_020_000) manager.stop();
+      },
+    },
+  );
+  await manager.start();
+  assert.ok(healthCalls >= 2);
+  assert.ok(!logs.some((line) => line.includes('runner health unconfirmed')));
+});
+
+test('JIT cleanup rewrap preserves 403 Retry-After zero metadata', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  t.mock.method(Math, 'random', () => 0);
+  const logs = [];
+  t.mock.method(console, 'log', (message) => logs.push(String(message)));
+  let manager;
+  manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      )
+        throw Object.assign(new Error('rejected'), {
+          status: 422,
+          remaining: 100,
+        });
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('/actions/runners?'))
+      ) {
+        advance(5000);
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 403)'), {
+          status: 403,
+          remaining: 100,
+          reset: 1005,
+          retry: 0,
+        });
+      }
+      return f.command(program, args, options);
+    },
+    async sleep(ms) {
+      advance(ms);
+      manager.stop();
+    },
+  });
+  await manager.start();
+  assert.match(logs.join(' '), /retrying in 15s/);
+});
+
+test('JIT cleanup rewrap preserves stale 403 Retry-After zero from deletion', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  t.mock.method(Math, 'random', () => 0);
+  const logs = [];
+  t.mock.method(console, 'log', (message) => logs.push(String(message)));
+  const quota = { left: 100, resetAt: 1_005_000, resetSynthetic: false };
+  let runnerName;
+  let manager;
+  manager = createManager(f.config, {
+    ...f,
+    quota,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      ) {
+        runnerName = JSON.parse(options.input).name;
+        throw Object.assign(new Error('rejected'), {
+          status: 422,
+          remaining: 100,
+        });
+      }
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('/actions/runners?'))
+      )
+        return `HTTP/2 200 OK\nX-RateLimit-Remaining: 100\nX-RateLimit-Reset: 1005\n\n${JSON.stringify(
+          {
+            total_count: 1,
+            runners: [{ id: 1, name: runnerName, status: 'offline' }],
+          },
+        )}`;
+      if (program === 'gh' && args.includes('DELETE')) {
+        advance(6000);
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 403)'), {
+          status: 403,
+          remaining: 100,
+          reset: 1005,
+          retry: 0,
+        });
+      }
+      return f.command(program, args, options);
+    },
+    async sleep(ms) {
+      advance(ms);
+      manager.stop();
+    },
+  });
+  await manager.start();
+  assert.match(logs.join(' '), /retrying in 15s/);
+});
+
 test('a cleanup rollover at fifty seconds adopts the fresh remaining budget', async (t) => {
   const f = await managerFixture(t);
   const advance = clock(t);
