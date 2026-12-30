@@ -338,10 +338,14 @@ import {
 import { FooterViewActions } from './FooterViewActions';
 import { DaemonResourcePills } from './DaemonResourcePills';
 import {
+  hasSidebarSlotContent,
   resolveSidebarSlot,
   type WebShellSidebarFooterSlots,
 } from '../../sidebar-core/footer-slots';
-import { SidebarFooter } from '../../sidebar-core/SidebarFooter';
+import {
+  SidebarFooter,
+  useSidebarMoreExtra,
+} from '../../sidebar-core/SidebarFooter';
 import { SidebarHeader } from '../../sidebar-core/SidebarHeader';
 import { SidebarCollapseButton } from '../../sidebar-core/SidebarCollapseButton';
 import { SidebarNewTaskButton } from '../../sidebar-core/SidebarNewTaskButton';
@@ -9076,8 +9080,6 @@ export function WebShellSidebar({
     />
   );
   const slots = footerOptions?.slots;
-  const moreExtra =
-    railLayout && !phoneNav && resolveSidebarSlot(slots?.moreExtra);
   const settingsEntryEnabled =
     footer !== false &&
     footerItems.has('settings') &&
@@ -9107,9 +9109,9 @@ export function WebShellSidebar({
     railLayout &&
     !mobileOpen &&
     !hasFooterRender &&
-    !slots?.above &&
-    !slots?.primary &&
-    !slots?.actions;
+    !hasSidebarSlotContent(slots?.above) &&
+    !hasSidebarSlotContent(slots?.primary) &&
+    !hasSidebarSlotContent(slots?.actions);
   const showRailResourceTrigger =
     railLayout &&
     !mobileOpen &&
@@ -9174,6 +9176,11 @@ export function WebShellSidebar({
       ((footerItems.has('localFiles') || footerItems.has('desktopRelay')) &&
         isPageOriginDaemon(workspace.baseUrl)),
   );
+  const moreExtra = useSidebarMoreExtra(
+    railLayout && !phoneNav && (moreOpen || !hasBaseMoreContent)
+      ? resolveSidebarSlot(slots?.moreExtra)
+      : null,
+  );
   const customFooterItems = footerCustomItems.map((item) => ({
     id: item.id,
     label: item.label,
@@ -9222,7 +9229,7 @@ export function WebShellSidebar({
       }
       primaryExtra={!railLayout && footerOptions?.render?.()}
       settingsVisible={settingsEntryEnabled && !railLayout}
-      moreExtra={moreExtra}
+      moreExtra={moreExtra.slot}
       onSettingsClick={handleSettingsClick}
       themeControl={phoneNav ? null : themeControl}
       appearanceActions={
@@ -10133,6 +10140,7 @@ export function WebShellSidebar({
             mobileOpen={mobileOpen}
             theme={theme}
             disconnected={connection.status === 'disconnected'}
+            footerDisabled={footer === false}
             statusLevel={railResourceStatusLevel}
             aboveFooter={
               !phoneNav &&
@@ -10194,7 +10202,7 @@ export function WebShellSidebar({
             overloadInRail={overloadInRail}
             diskInRail={diskInRail}
             healthStripCount={railHealthStripCount}
-            hasBaseMoreContent={hasBaseMoreContent || Boolean(moreExtra)}
+            hasBaseMoreContent={hasBaseMoreContent || Boolean(moreExtra.slot)}
             moreActive={
               (sessionsOverviewEntryVisible && activePage === 'sessions') ||
               (workspacesOverviewEntryVisible && activePage === 'workspaces') ||
@@ -10208,6 +10216,7 @@ export function WebShellSidebar({
             moreContent={footerContent}
             moreExtras={
               <>
+                {moreExtra.portal}
                 {showUpdate && (
                   <UpdateControl
                     client={workspace.client}

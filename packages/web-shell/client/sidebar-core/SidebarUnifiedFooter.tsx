@@ -79,22 +79,23 @@ export function SidebarUnifiedFooter({
   const hasRailFooterSlot = hasSidebarSlotContent(railFooterSlot);
   const hasAbove = hasSidebarSlotContent(above);
   const hasWaterline = hasSidebarSlotContent(waterline);
+  const hasActions = hasSidebarSlotContent(actions);
+  const staticDisconnect = disconnected && !moreVisible && !settings;
   const hasRow = Boolean(
     moreVisible ||
       hasPrimary ||
-      actions ||
+      hasActions ||
       hasRailFooterSlot ||
+      staticDisconnect ||
       (expanded && settings),
   );
   if (!hasWaterline && !hasAbove && !hasRow) return null;
 
-  const useEllipsis = !expanded && !mobileOpen && !hasRailFooterSlot;
+  const useEllipsis =
+    moreVisible && !expanded && !mobileOpen && !hasRailFooterSlot;
   const gearCarriesDisconnect = !moreVisible && Boolean(settings);
   const showDisconnect = !expanded && disconnected;
   const moreDescription = disconnected ? t('status.disconnected') : undefined;
-  const staticDisconnect = expanded
-    ? disconnected && !gearCarriesDisconnect
-    : showDisconnect && !gearCarriesDisconnect;
   const label = expanded ? (
     hasPrimary ? (
       primary
@@ -143,7 +144,7 @@ export function SidebarUnifiedFooter({
         <span className="sr-only">{t('status.disconnected')}</span>
       )}
     </div>
-  ) : hasRailFooterSlot ? (
+  ) : hasRailFooterSlot || staticDisconnect ? (
     <div className={`${styles.railBrandButton} ${styles.railBrandStatic}`}>
       {label}
       {staticDisconnect && (
@@ -240,7 +241,7 @@ export function SidebarUnifiedFooter({
             staticLabel
           )}
           {expanded && settings}
-          {actions && (
+          {hasActions && (
             <div className={styles.unifiedFooterActions}>{actions}</div>
           )}
         </div>

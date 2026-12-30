@@ -92,6 +92,37 @@ test('a short rail keeps Settings on the rail and overflow pages in More', async
   await expect(overflow).toHaveCount(0);
 });
 
+test('returns focus to Settings when the last host action disappears', async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await installMockDaemon(page, createWebShellDaemonScenario(), { baseURL });
+  await page.goto('/e2e/navigation-rail-harness.html?optional-action');
+  const more = page.locator('[data-web-shell-rail-more-trigger]');
+  const input = page.getByRole('textbox', { name: 'Host filter' });
+  const action = page.getByRole('button', { name: 'Dismiss host action' });
+  await more.press('Enter');
+  await expect(input).toBeFocused();
+  await input.click();
+  await page.keyboard.type('draft');
+  await expect(input).toHaveValue('draft');
+  await input.press('Tab');
+  await expect(action).toBeFocused();
+  await action.press('Tab');
+  await expect(input).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(more).toBeFocused();
+  await more.press('Enter');
+  await expect(input).toHaveValue('draft');
+  await action.click();
+  await expect(more).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-sidebar-more]')).toHaveCount(0);
+  await expect(
+    page.locator('[data-web-shell-settings-shortcut]'),
+  ).toBeFocused();
+});
+
 test('click opens Home and functional pages while collapse retains the draft @smoke', async ({
   page,
   baseURL,

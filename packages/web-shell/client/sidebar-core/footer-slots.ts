@@ -21,8 +21,10 @@ export interface WebShellSidebarFooterSlots {
   moreExtra?: WebShellSidebarSlotContent;
 }
 
-export function hasSidebarSlotContent(node: ReactNode): boolean {
-  if (node == null || typeof node === 'boolean' || node === '' || node === 0) {
+export function hasSidebarSlotContent(
+  node: WebShellSidebarSlotContent,
+): boolean {
+  if (node == null || typeof node === 'boolean' || node === '') {
     return false;
   }
   if (Array.isArray(node)) {

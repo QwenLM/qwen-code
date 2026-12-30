@@ -6,11 +6,12 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, type ComponentProps } from 'react';
+import { act, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
   DAEMON_APPROVAL_MODES,
   createSidebarMocks,
+  flushSidebar,
   installSidebarDomShims,
   sidebarSessionPage,
   staticSidebarSessionCatalogQuery,
@@ -284,6 +285,59 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     ).toBeNull();
   });
 
+  it('keeps disconnect status without a gear or a usable update', async () => {
+    const { root, container, props } = mountSidebar({
+      primaryNav: { items: ['newTask', 'plugins'] },
+      footer: { items: ['update'] },
+    });
+    const render = () =>
+      act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellSidebar {...props} />
+          </I18nProvider>,
+        );
+      });
+    const footer = () =>
+      container.querySelector('[data-web-shell-rail-footer]');
+    await flushSidebar();
+    expect(footer()).toBeNull();
+    try {
+      mocks.connection.status = 'disconnected';
+      await render();
+      expect(footer()?.textContent).toContain('Disconnected');
+      expect(footer()?.querySelector('button')).toBeNull();
+      expect(
+        footer()?.querySelectorAll(
+          '[data-web-shell-status-ring][data-level="critical"]',
+        ),
+      ).toHaveLength(1);
+    } finally {
+      mocks.connection.status = 'connected';
+    }
+    await render();
+    expect(footer()).toBeNull();
+  });
+
+  it.each([true, false])(
+    'preserves a zero host count (collapsed: %s)',
+    async (collapsed) => {
+      const { container } = mountSidebar({
+        collapsed,
+        primaryNav: { items: ['newTask', 'plugins'] },
+        footer: {
+          items: ['settings', 'theme'],
+          slots: { primary: () => 0, railFooter: () => 0 },
+        },
+      });
+      await flushSidebar();
+      expect(
+        container.querySelector('[data-web-shell-rail-more-trigger]')
+          ?.textContent,
+      ).toBe('0');
+    },
+  );
+
   it('uses the host Settings callback from the gear without an empty More menu', () => {
     const onCustomSettings = vi.fn();
     const onOpenSettings = vi.fn();
@@ -415,6 +469,73 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     ).toBeNull();
   });
 
+  it('tracks an optional host action as the only content of More', async () => {
+    let setAllowed: (value: boolean) => void;
+    function HostAction() {
+      const [allowed, set] = useState(false);
+      setAllowed = set;
+      return allowed ? (
+        <button type="button" onClick={() => set(false)}>
+          Dismiss
+        </button>
+      ) : null;
+    }
+    const { container } = mountSidebar({
+      primaryNav: { items: ['newTask', 'plugins'] },
+      canOpenSettings: true,
+      footer: { items: ['settings'], slots: { moreExtra: <HostAction /> } },
+    });
+    const trigger = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-rail-more-trigger]',
+      );
+    const menu = () => document.querySelector('[data-web-shell-sidebar-more]');
+    expect(trigger()).toBeNull();
+    await act(async () => setAllowed(true));
+    await act(async () => trigger()!.click());
+    const button = menu()!.querySelector('button')!;
+    expect(button.textContent).toBe('Dismiss');
+    await act(async () => {
+      button.focus();
+      button.click();
+    });
+    expect(menu()).toBeNull();
+    expect(trigger()).toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-web-shell-settings-shortcut]'),
+    );
+  });
+
+  it('keeps host input and focus when another menu item appears', async () => {
+    const slots = { moreExtra: <input aria-label="Host filter" /> };
+    const { container, props, root } = mountSidebar({
+      primaryNav: { items: ['newTask', 'plugins'] },
+      footer: { items: ['settings'], slots },
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-web-shell-rail-more-trigger]')!
+        .click();
+    });
+    const filter = () =>
+      document.querySelector<HTMLInputElement>('[aria-label="Host filter"]')!;
+    const input = filter();
+    input.focus();
+    input.value = 'draft';
+    for (const items of [['settings', 'theme'], ['settings']] as const) {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellSidebar {...props} footer={{ items, slots }} />
+          </I18nProvider>,
+        );
+      });
+      expect(filter().value).toBe('draft');
+      expect(filter()).toBe(input);
+      expect(document.activeElement).toBe(input);
+    }
+  });
+
   it('folds overflowing custom rail items into the bottom More menu and highlights More when an overflowed item is active', () => {
     const onSelectCustomItem = vi.fn();
     const customItems = [
@@ -533,6 +654,17 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
         ).length,
       ).toBe(2);
 
+      mocks.connection.status = 'disconnected';
+      const overflowOnly = mountSidebar({
+        primaryNav: { items: ['newTask'], customItems },
+        footer: false,
+      });
+      expect(
+        overflowOnly.container
+          .querySelector('[data-web-shell-rail-more-trigger]')
+          ?.getAttribute('aria-description'),
+      ).toBe('Disconnected');
+
       primaryHeight = 600;
       const noFooter = mountSidebar({
         activePage: 'home',
@@ -552,6 +684,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
         ).length,
       ).toBe(customItems.length);
     } finally {
+      mocks.connection.status = 'connected';
       if (originalClientHeight) {
         Object.defineProperty(
           HTMLElement.prototype,

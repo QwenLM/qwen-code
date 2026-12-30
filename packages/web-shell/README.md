@@ -1127,6 +1127,8 @@ daemon 不净化它读到的文件。该配置只从 User / System / SystemDefau
 
 `primary` 和 `railFooter` 位于按钮内部，请使用非交互内容。独立按钮应放在 `actions` 或 `moreExtra` 中。没有其他菜单内容而不显示「更多」时，它们以非交互静态内容保留，不会生成空菜单。
 
+插槽中的数字 `0` 会正常显示。当 `moreExtra` 是唯一可能出现的菜单内容时，Web Shell 会在菜单关闭时保持该组件挂载，以便组件返回 `null` 时隐藏「更多」、恢复内容时重新显示。溢出导航不受影响。
+
 如需在一级图标栏或底部／「更多」菜单中加入自定义入口，并在右侧主内容区直接承载业务工作台，可配置 `primaryNav.customItems` 与 `footer.customItems`：
 
 ```tsx

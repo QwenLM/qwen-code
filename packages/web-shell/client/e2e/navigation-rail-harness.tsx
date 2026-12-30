@@ -4,6 +4,19 @@ import '../styles/standalone.css';
 import { WebShellWithProviders } from '../index';
 
 const params = new URLSearchParams(location.search);
+
+function OptionalAction() {
+  const [dismissed, setDismissed] = useState(false);
+  return dismissed ? null : (
+    <>
+      <input aria-label="Host filter" />
+      <button type="button" onClick={() => setDismissed(true)}>
+        Dismiss host action
+      </button>
+    </>
+  );
+}
+
 function Harness() {
   const custom = params.has('custom');
   const [theme, setTheme] = useState<'dark' | 'light'>(
@@ -101,6 +114,14 @@ function Harness() {
                                 ],
                     },
                     showLive: params.has('live'),
+                    ...(params.has('optional-action')
+                      ? {
+                          footer: {
+                            items: ['settings', 'collapse'],
+                            slots: { moreExtra: <OptionalAction /> },
+                          },
+                        }
+                      : {}),
                     ...(custom
                       ? {
                           branding: { render: () => <div>Host brand</div> },

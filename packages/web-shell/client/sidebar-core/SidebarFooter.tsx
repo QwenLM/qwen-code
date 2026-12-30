@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { ReactNode } from 'react';
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import { createPortal } from 'react-dom';
 import { MoonIcon, SettingsIcon, SunIcon } from 'lucide-react';
 import { useBrandName } from '../brandContext';
 import { useI18n } from '../i18n';
@@ -12,6 +19,40 @@ import { WebShellThemeId, type WebShellTheme } from '../themeContext';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
 import { cx } from './cx';
 import type { SidebarFooterCustomItem } from './contract';
+
+// A host component may render null. Observe its output before offering More
+// and keep the same mounted input when the menu opens or an update arrives.
+export function useSidebarMoreExtra(content: ReactNode) {
+  const mounted = content != null;
+  const container = useMemo(() => {
+    if (!mounted) return null;
+    const div = document.createElement('div');
+    div.style.display = 'contents';
+    return div;
+  }, [mounted]);
+  const [visible, setVisible] = useState(false);
+  useLayoutEffect(() => {
+    if (!container) return;
+    const sync = () => setVisible(container.hasChildNodes());
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(container, { childList: true });
+    return () => observer.disconnect();
+  }, [container]);
+  const attach = useCallback(
+    (slot: HTMLDivElement | null) => {
+      if (!container) return;
+      if (slot) slot.appendChild(container);
+      else container.remove();
+    },
+    [container],
+  );
+  return {
+    slot:
+      container && visible ? <div className="contents" ref={attach} /> : null,
+    portal: container && createPortal(content, container),
+  };
+}
 
 export interface SidebarFooterThemeControl {
   theme: WebShellTheme;
