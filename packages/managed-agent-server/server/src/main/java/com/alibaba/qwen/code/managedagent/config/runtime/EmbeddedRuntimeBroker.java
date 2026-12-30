@@ -24,6 +24,7 @@ import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.ManagedRuntimeCoordinator;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.RuntimeRecoveryCoordinator;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.SessionListPlacement;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeProvisioner;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeTransport;
@@ -86,7 +87,7 @@ import java.util.concurrent.Executors;
 
 public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacement,
         com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoveryGateway,
-        AutoCloseable {
+        WorkerEnvironmentRouting.Source, AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(
             EmbeddedRuntimeBroker.class);
     public static final Duration LEASE = Duration.ofSeconds(30);
@@ -455,6 +456,11 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
         // minutes shows up here as PT500H.
         LOG.info("Embedded Runtime Broker ready (v3 result window {})",
                 v3ResultWindow);
+    }
+
+    @Override
+    public Map<String, String> observe(RuntimeBindingRecord binding) {
+        return extensionTransport.observeWorkerEnvironment(binding).toCompletableFuture().join();
     }
 
     @Override

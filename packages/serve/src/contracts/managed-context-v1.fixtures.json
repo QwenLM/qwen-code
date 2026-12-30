@@ -7706,6 +7706,55 @@
       }
     }
   ],
+  "workerEnvironmentCases": [
+    { "value": { "platform": "darwin", "arch": "arm64" }, "valid": true },
+    {
+      "value": { "platform": "linux", "arch": "arm64", "shell": "sh" },
+      "valid": true
+    },
+    {
+      "value": { "platform": "linux", "arch": "arm64", "token": "redacted" },
+      "valid": false
+    },
+    {
+      "value": {
+        "platform": "linux",
+        "arch": "x64",
+        "osVersion": "Linux 6.8.0-52-generic",
+        "shell": "bash",
+        "executionEnvironment": "external"
+      },
+      "valid": true
+    },
+    { "value": null, "valid": false },
+    { "value": { "platform": "linux" }, "valid": false },
+    { "value": { "platform": "", "arch": "x64" }, "valid": false },
+    { "value": { "platform": "linux", "arch": 64 }, "valid": false },
+    {
+      "value": { "platform": "linux", "arch": "x64", "shell": "/bin/sh" },
+      "valid": false
+    },
+    {
+      "value": {
+        "platform": "linux",
+        "arch": "x64",
+        "osVersion": "Linux 6\nX"
+      },
+      "valid": false
+    },
+    {
+      "value": {
+        "platform": "linux",
+        "arch": "x64",
+        "executionEnvironment": "?"
+      },
+      "valid": false
+    },
+    {
+      "value": { "platform": "linux", "arch": "x64", "capabilities": [] },
+      "valid": false
+    }
+  ],
   "installationSequences": [
     {
       "id": "installs-a-context",

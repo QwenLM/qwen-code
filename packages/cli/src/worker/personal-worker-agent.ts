@@ -33,6 +33,10 @@ import {
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
 import {
+  diskFreeBytes,
+  WorkerResourceSampler,
+} from './personal-worker-resources.js';
+import {
   RuntimePresenceLease,
   probeRuntimePresence,
   retireDrainedRuntimePresence,
@@ -340,6 +344,7 @@ export class PersonalWorkerAgent {
   readonly #agentBootId = `boot_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
   readonly #connectionId = `conn_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
   readonly #welcomeTimeoutMs?: number;
+  readonly #resources = new WorkerResourceSampler();
   readonly #heartbeatIntervalMs?: number;
   readonly #pollWaitMillis: number;
   readonly #wsRetryIntervalMs: number;
@@ -421,6 +426,7 @@ export class PersonalWorkerAgent {
           useLongPoll = false;
           const outcome = await runPersonalWorkerStreamSession({
             config: this.#config,
+            resources: this.#resources,
             connectionId: this.#connectionId,
             agentBootId: this.#agentBootId,
             clientVersion: this.#clientVersion,
@@ -582,6 +588,7 @@ export class PersonalWorkerAgent {
           platform: process.platform,
           capabilities: this.capabilities(),
           allowedRoots: this.#config.allowedRoots,
+          resources: await this.#resources.sample(this.#config.allowedRoots),
           maxItems: POLL_MAX_ITEMS,
           waitMillis: this.#pollWaitMillis,
         }),
@@ -655,7 +662,13 @@ export class PersonalWorkerAgent {
       targetPath,
       this.#config.allowedRoots,
     );
-    return this.#jsonReply(200, access);
+    if (!access.allowed || !access.canonicalPath) {
+      return this.#jsonReply(200, access);
+    }
+    return this.#jsonReply(200, {
+      ...access,
+      diskFreeBytes: await diskFreeBytes(access.canonicalPath),
+    });
   }
 
   async #handleListDirectory(
@@ -776,6 +789,7 @@ export class PersonalWorkerAgent {
       isDirectory: true,
       allowed: true,
       canonicalPath: access.canonicalPath,
+      diskFreeBytes: await diskFreeBytes(access.canonicalPath),
       directories,
       truncated,
     });
