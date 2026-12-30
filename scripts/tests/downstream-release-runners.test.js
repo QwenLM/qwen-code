@@ -24,7 +24,9 @@ const hostedRoutes = [
   ['release-vscode-companion', 'prepare', 'ubuntu-latest'],
   ['release-vscode-companion', 'build', '${{ matrix.os }}'],
   ['release-vscode-companion', 'publish', 'ubuntu-latest'],
-  ['finalize-release', 'finalize', 'ubuntu-latest'],
+  ['finalize-release', 'prepare', 'ubuntu-latest'],
+  ['finalize-release', 'draft', 'ubuntu-latest'],
+  ['finalize-release', 'publish', 'ubuntu-latest'],
   ['desktop-release', 'publish', 'ubuntu-latest'],
   ['release-chrome-extension', 'build', 'ubuntu-latest'],
   ['release-chrome-extension', 'publish', 'ubuntu-latest'],
@@ -165,7 +167,10 @@ describe('downstream release pool', () => {
     expect(workflow('release-managed-runtime').jobs.release['runs-on']).toBe(
       'ubuntu-latest',
     );
-    expect(workflow('release-sdk-java').jobs.release['runs-on']).toBe(
+    expect(workflow('release-sdk-java').jobs.verify_release['runs-on']).toBe(
+      'ubuntu-latest',
+    );
+    expect(workflow('release-sdk-java').jobs.publish['runs-on']).toBe(
       'ubuntu-latest',
     );
     expect(workflow('release-sdk-python').jobs.build['runs-on']).toBe(
