@@ -44,6 +44,7 @@ describe('getWaitReason', () => {
     undefined,
     42,
     '  ',
+    '\u200b \u200d',
     command,
     ' sleep  6 ',
     'Shell: sleep 6 # private',
@@ -61,8 +62,17 @@ describe('getWaitReason', () => {
     ).toBeUndefined();
   });
 
+  it('matches the supplied directory even when its name contains brackets', () => {
+    const directory = './src/[slug]';
+    const description = `sleep 6 [in ${directory}] [timeout: 9000ms]`;
+    expect(
+      getWaitReason({ ...wait, args: { command, directory, description } }),
+    ).toBeUndefined();
+  });
+
   it.each([
     'Briefly sleep 30s for DNS propagation',
+    'sleep 30 [in case CI is slow]',
     'sleep 30 seconds before retrying',
     'sleep 30 [let CI finish]',
     'sleep 30 [in /tmp] [let CI finish]',

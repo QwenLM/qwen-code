@@ -761,7 +761,8 @@ export function getWaitReason(tool: ACPToolCall): string | undefined {
     ' ',
   );
   const command = getStringArg(tool.args, 'command').replace(/\s+/g, ' ');
-  if (!description || !command) return undefined;
+  if (!command || !/[^\s\p{Default_Ignorable_Code_Point}]/u.test(description))
+    return undefined;
   const core = command.split(' #', 1)[0];
   const candidate = description
     .replaceAll('`', '')
@@ -773,10 +774,17 @@ export function getWaitReason(tool: ACPToolCall): string | undefined {
       '',
     );
   if (!candidate.startsWith(core)) return description;
-  const suffix = candidate.slice(core.length);
-  return /^(?: \[in [^\]]+\])?(?: \[(?:background|timeout: \d+ms)\])?(?: #.*)?$/.test(
-    suffix,
-  )
+  let suffix = candidate.slice(core.length);
+  const directory = getStringArg(tool.args, 'directory')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+  const marker = ` [in ${directory}]`;
+  if (directory && suffix.startsWith(marker)) {
+    suffix = suffix.slice(marker.length);
+  } else {
+    suffix = suffix.replace(/^ \[in (?:[a-z]:)?[./~\\][^\]]*\]/, '');
+  }
+  return /^(?: \[(?:background|timeout: \d+ms)\])?(?: #.*)?$/.test(suffix)
     ? undefined
     : description;
 }
