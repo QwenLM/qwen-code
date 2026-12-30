@@ -1036,6 +1036,7 @@ export interface ManagedAgentProvider {
       canImportLocalDirectory?: boolean;
       supportsApprovalModeSelection?: boolean;
       githubPrCiPreview?: boolean;
+      githubPrPreviewCache?: boolean;
       githubPrListCache?: boolean;
       artifactLibrary?: boolean;
     }>;
