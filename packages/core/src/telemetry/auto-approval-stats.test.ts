@@ -1,0 +1,308 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import type { AutoApprovalSnapshot } from '../permissions/auto-approval.js';
+import {
+  aggregateAutoApprovalStats,
+  AutoApprovalStatsStore,
+} from './auto-approval-stats.js';
+import { EVENT_API_RESPONSE } from './constants.js';
+import { UiTelemetryService } from './uiTelemetry.js';
+
+const snapshot = (
+  overrides: Partial<AutoApprovalSnapshot> = {},
+): AutoApprovalSnapshot => ({
+  id: 'review-1',
+  source: 'classifier',
+  result: 'reviewing',
+  stages: [
+    {
+      stage: 'fast',
+      model: 'fast-model',
+      status: 'running',
+      startedAt: 1,
+    },
+  ],
+  ...overrides,
+});
+
+describe('aggregateAutoApprovalStats', () => {
+  it('counts sources, results, stages, duration, and complete token totals', () => {
+    const stats = aggregateAutoApprovalStats([
+      {
+        toolCallId: 'call-fast',
+        snapshot: snapshot({
+          id: 'fast-path',
+          source: 'fast-path:non-shell',
+          result: 'approved',
+          durationMs: 4,
+          stages: [],
+        }),
+      },
+      {
+        toolCallId: 'call-classifier',
+        snapshot: snapshot({
+          id: 'classifier',
+          result: 'blocked',
+          durationMs: 9,
+          stages: [
+            {
+              stage: 'fast',
+              model: 'fast-model',
+              status: 'completed',
+              startedAt: 1,
+              durationMs: 2,
+              inputTokens: 10,
+              outputTokens: 0,
+              totalTokens: 10,
+            },
+            {
+              stage: 'thinking',
+              model: 'thinking-model',
+              status: 'unavailable',
+              startedAt: 3,
+              durationMs: 7,
+              inputTokens: 20,
+              outputTokens: 2,
+              totalTokens: 22,
+            },
+            {
+              stage: 'main',
+              model: 'main-model',
+              status: 'completed',
+              startedAt: 10,
+              durationMs: 3,
+              inputTokens: 30,
+              outputTokens: 4,
+              totalTokens: 34,
+            },
+          ],
+        }),
+      },
+      {
+        toolCallId: 'call-fallback',
+        snapshot: snapshot({
+          id: 'fallback',
+          source: 'fallback',
+          result: 'fallback',
+          durationMs: 5,
+          stages: [],
+        }),
+      },
+      {
+        toolCallId: 'call-cancelled',
+        snapshot: snapshot({
+          id: 'cancelled',
+          result: 'cancelled',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'fast-model',
+              status: 'cancelled',
+              startedAt: 1,
+            },
+          ],
+        }),
+      },
+    ]);
+
+    expect(stats).toEqual({
+      reviewCount: 4,
+      fastPathCount: 1,
+      noModelCount: 2,
+      classifierStageCounts: { fast: 2, thinking: 1, main: 1 },
+      approvedCount: 1,
+      reviewingCount: 0,
+      blockedCount: 1,
+      fallbackCount: 1,
+      cancelledCount: 1,
+      unavailableCount: 1,
+      incompleteCount: 0,
+      totalDurationMs: 18,
+      tokens: {
+        inputTokens: 60,
+        outputTokens: 6,
+        totalTokens: 66,
+      },
+    });
+  });
+
+  it('keeps missing token totals unknown while preserving real zero', () => {
+    const stats = aggregateAutoApprovalStats([
+      {
+        toolCallId: 'call-zero',
+        snapshot: snapshot({
+          id: 'zero',
+          result: 'approved',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'model',
+              status: 'completed',
+              startedAt: 1,
+              inputTokens: 0,
+              outputTokens: 0,
+              totalTokens: 0,
+            },
+          ],
+        }),
+      },
+      {
+        toolCallId: 'call-unknown',
+        snapshot: snapshot({
+          id: 'unknown',
+          result: 'approved',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'model',
+              status: 'completed',
+              startedAt: 1,
+              outputTokens: 2,
+            },
+          ],
+        }),
+      },
+    ]);
+
+    expect(stats.tokens).toEqual({
+      inputTokens: 0,
+      outputTokens: 2,
+      totalTokens: 0,
+    });
+  });
+});
+
+describe('AutoApprovalStatsStore', () => {
+  it('deduplicates by tool call and review id and ignores an old reviewing frame', () => {
+    const store = new AutoApprovalStatsStore();
+    expect(store.record('call-1', snapshot())).toBe(true);
+    expect(
+      store.record(
+        'call-1',
+        snapshot({
+          result: 'approved',
+          durationMs: 12,
+          stages: [
+            {
+              stage: 'fast',
+              model: 'fast-model',
+              status: 'completed',
+              startedAt: 1,
+              durationMs: 12,
+              inputTokens: 1,
+              outputTokens: 2,
+              totalTokens: 3,
+            },
+          ],
+        }),
+      ),
+    ).toBe(true);
+    expect(store.record('call-1', snapshot())).toBe(false);
+    expect(store.record('call-2', snapshot())).toBe(true);
+    expect(store.stats()).toMatchObject({
+      reviewCount: 2,
+      approvedCount: 1,
+      reviewingCount: 1,
+      totalDurationMs: 12,
+      tokens: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
+    });
+  });
+
+  it('copies snapshots and rejects invalid ownership or metrics', () => {
+    const store = new AutoApprovalStatsStore();
+    const original = snapshot({
+      result: 'approved',
+      stages: [],
+    });
+    expect(store.record('call-1', original)).toBe(true);
+    original.stages = [];
+    original.result = 'blocked';
+    expect(store.stats()).toMatchObject({ approvedCount: 1, blockedCount: 0 });
+    expect(store.record(' ', original)).toBe(false);
+    expect(store.record('call-2', snapshot({ durationMs: -1 }))).toBe(false);
+  });
+});
+
+describe('UiTelemetryService AUTO approval stats', () => {
+  it('isolates sessions and leaves generic telemetry untouched', () => {
+    const service = new UiTelemetryService();
+    const auto = snapshot({
+      result: 'approved',
+      durationMs: 7,
+      stages: [],
+    });
+
+    expect(service.recordAutoApproval('session-a', 'call-1', auto)).toBe(true);
+    expect(service.recordAutoApproval('session-b', 'call-1', auto)).toBe(true);
+    service.addEvent(
+      {
+        'event.name': EVENT_API_RESPONSE,
+        'event.timestamp': new Date().toISOString(),
+        response_id: 'response-1',
+        model: 'main-model',
+        duration_ms: 100,
+        input_token_count: 10,
+        output_token_count: 20,
+        total_token_count: 30,
+        cached_content_token_count: 0,
+        thoughts_token_count: 0,
+        execution_id: 'execution-1',
+        prompt_id: 'prompt-1',
+      } as Parameters<UiTelemetryService['addEvent']>[0],
+      'session-a',
+    );
+
+    expect(service.getAutoApprovalStatsForSession('session-a')).toMatchObject({
+      reviewCount: 1,
+      approvedCount: 1,
+      totalDurationMs: 7,
+    });
+    expect(service.getAutoApprovalStatsForSession('session-b')).toMatchObject({
+      reviewCount: 1,
+      approvedCount: 1,
+    });
+    expect(service.getMetricsForSession('session-a').models).toHaveProperty(
+      'main-model',
+    );
+  });
+
+  it('restores and clears session AUTO state with replay lifecycle', () => {
+    const service = new UiTelemetryService();
+    service.recordAutoApproval(
+      'session-a',
+      'call-a',
+      snapshot({ result: 'approved', stages: [] }),
+    );
+    const replay = service.snapshotForReplay('session-a');
+    service.recordAutoApproval(
+      'session-a',
+      'call-b',
+      snapshot({ id: 'review-2', result: 'blocked', stages: [] }),
+    );
+    service.restoreFromReplaySnapshot(replay);
+    expect(service.getAutoApprovalStatsForSession('session-a')).toMatchObject({
+      reviewCount: 1,
+      approvedCount: 1,
+      blockedCount: 0,
+    });
+
+    service.resetSession('session-a');
+    expect(
+      service.getAutoApprovalStatsForSession('session-a').reviewCount,
+    ).toBe(0);
+    service.recordAutoApproval(
+      'session-b',
+      'call-b',
+      snapshot({ result: 'cancelled', stages: [] }),
+    );
+    service.removeSession('session-b');
+    expect(
+      service.getAutoApprovalStatsForSession('session-b').reviewCount,
+    ).toBe(0);
+  });
+});
