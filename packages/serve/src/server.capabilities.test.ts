@@ -28,6 +28,7 @@ import {
   getServeProtocolVersions,
 } from './capabilities.js';
 import { isNativeDirectoryPickerAvailable } from './native-directory-picker.js';
+import { isWorktreeArtifactReleaseSupported } from './worktree-artifact-release-platform.js';
 import {
   isLocalPathOpenAvailable,
   isLocalTerminalAvailable,
@@ -828,6 +829,8 @@ describe('createServeApp', () => {
             // Mirror the server.ts probe so the expectation matches on both
             // GUI and headless hosts.
             nativeDirectoryPickerAvailable: isNativeDirectoryPickerAvailable(),
+            worktreeArtifactReleaseAvailable:
+              isWorktreeArtifactReleaseSupported(),
             localPathOpenAvailable: isLocalPathOpenAvailable(),
             localFileOpenAvailable: isLocalPathOpenAvailable(),
             localTerminalOpenAvailable: isLocalTerminalAvailable(),
@@ -866,6 +869,30 @@ describe('createServeApp', () => {
         .get('/capabilities')
         .set('Host', `127.0.0.1:${baseOpts.port}`);
       expect(disabled.body.features).not.toContain('native_directory_picker');
+    });
+
+    it('forwards the worktree artifact release availability to capabilities', async () => {
+      const enabled = await request(
+        createServeApp(baseOpts, undefined, {
+          worktreeArtifactReleaseAvailable: true,
+        }),
+      )
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(enabled.body.features).toContain(
+        'workspace_git_worktree_artifact_release',
+      );
+
+      const disabled = await request(
+        createServeApp(baseOpts, undefined, {
+          worktreeArtifactReleaseAvailable: false,
+        }),
+      )
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(disabled.body.features).not.toContain(
+        'workspace_git_worktree_artifact_release',
+      );
     });
 
     it('forwards the local path open probe result to capabilities', async () => {

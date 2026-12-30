@@ -24,10 +24,14 @@ import {
   type SwarmReasoningEffort,
   type SwarmSearchBoardParams,
   type SwarmSendDirectMessageParams,
+  type SwarmUsageLedger,
   type SwarmWaitParams,
   type SwarmWorkItem,
+  type SwarmWorkflowBatchParams,
+  type SwarmWorkflowBatchResult,
 } from './types.js';
 import { isPrototypeKey } from './swarm-store.js';
+import { HARD_MAX_TOKENS_CEILING } from '@qwen-code/qwen-code-core/agents/runtime/workflow-budget.js';
 import type { SwarmBoardSearchResult } from './swarm-board-index.js';
 import type { SwarmBudgetSummary } from './swarm-budget.js';
 import type {
@@ -39,6 +43,11 @@ import {
   formatOpenFailsLine,
   isSwarmBoardMessageType,
 } from './swarm-evidence.js';
+import {
+  SWARM_WORKFLOW_MAX_ID_CHARS,
+  SWARM_WORKFLOW_MAX_ITEMS,
+  SWARM_WORKFLOW_MAX_WALL_CLOCK_MS,
+} from './swarm-workflow-bridge.js';
 
 export type JsonRpcMessage = Record<string, unknown>;
 
@@ -74,6 +83,7 @@ export interface SwarmMcpToolBackend {
     openFails?: SwarmOpenFailEntry[];
     budgetSummary?: SwarmBudgetSummary;
     kpiLines?: string[];
+    usage?: SwarmUsageLedger;
   }>;
   listModels(
     swarmId: string,
@@ -202,6 +212,11 @@ export interface SwarmMcpToolBackend {
     callerName: string,
     params: SwarmApplyWorkerPatchParams,
   ): Promise<ApplyWorkerPatchResult>;
+  runWorkflowBatch(
+    swarmId: string,
+    callerName: string,
+    params: SwarmWorkflowBatchParams,
+  ): Promise<SwarmWorkflowBatchResult>;
 }
 
 const SWARM_TOOL_DEF = {
@@ -330,6 +345,67 @@ const SWARM_PLAN_TOOL_DEF = {
   description:
     'Coordinator-only tool for atomic partial updates to the Swarm plan (plan.json) powering Overview and workstream progress. Set submissionState when a member hands off work. Set verificationState after evaluating the deliverable against its assignment. A negative review verdict can be a verified success.',
   inputSchema: z.toJSONSchema(planPatch, { target: 'draft-7' }),
+};
+
+const workflowItemId = z
+  .string()
+  .min(1)
+  .max(SWARM_WORKFLOW_MAX_ID_CHARS)
+  .refine((id) => id.trim().length > 0 && !isPrototypeKey(id.trim()));
+
+const workflowBatchSchema = z.strictObject({
+  items: z
+    .array(
+      z.strictObject({
+        id: workflowItemId.describe('Unique input item identifier.'),
+        payload: z
+          .unknown()
+          .optional()
+          .describe('Optional structured input payload for this item.'),
+      }),
+    )
+    .min(1)
+    .max(SWARM_WORKFLOW_MAX_ITEMS)
+    .describe(
+      'Enumerable input manifest. Every item id must be dispatched once via `agent(prompt, { stepId: item.id })` and returned in the collected results.',
+    ),
+  script: z
+    .string()
+    .min(1)
+    .describe(
+      'JavaScript workflow script executed in the Workflow sandbox. Reads `args.items` / `args.itemIds` and returns `[{ id, result }]` covering every input id.',
+    ),
+  args: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe('Optional extra parameters exposed as `args.extra`.'),
+  max_tokens: z
+    .number()
+    .int()
+    .positive()
+    .max(HARD_MAX_TOKENS_CEILING)
+    .optional()
+    .describe(
+      'Optional per-run output token cap (further bounded by the Swarm team budget).',
+    ),
+  max_wall_clock_ms: z
+    .number()
+    .int()
+    .positive()
+    .max(SWARM_WORKFLOW_MAX_WALL_CLOCK_MS)
+    .optional()
+    .describe('Optional wall-clock timeout in milliseconds.'),
+  title: z
+    .string()
+    .optional()
+    .describe('Optional short title recorded in the Swarm usage ledger.'),
+});
+
+const SWARM_WORKFLOW_TOOL_DEF = {
+  name: 'swarm_workflow',
+  description:
+    'Coordinator-only tool to delegate an enumerable N-item batch to ephemeral Dynamic Workflow workers instead of spawning persistent Swarm peers. Enforces pre-dispatch and post-collection input-ID set-equality verification, counts token spend against the Swarm team budget, and propagates Swarm stop/cancel.',
+  inputSchema: z.toJSONSchema(workflowBatchSchema, { target: 'draft-7' }),
 };
 
 const POST_MESSAGE_TOOL_DEF = {
@@ -673,8 +749,23 @@ function formatStatusLines(
   title: string,
   head: number,
   members: readonly SwarmMemberStatusEntry[],
+  usage?: SwarmUsageLedger,
 ): string {
   const lines: string[] = [`Swarm "${title}" (head: #${head})`];
+  if (
+    usage &&
+    (usage.budgetTokens !== null ||
+      usage.totalOutputTokens > 0 ||
+      usage.workflowRuns.length > 0)
+  ) {
+    const budgetPart =
+      usage.budgetTokens !== null
+        ? `${usage.totalOutputTokens} / ${usage.budgetTokens} output tokens`
+        : `${usage.totalOutputTokens} output tokens`;
+    lines.push(
+      `Usage: ${budgetPart} (workflows: ${usage.workflowOutputTokens}, peers: ${usage.memberOutputTokens}, runs: ${usage.workflowRuns.length})`,
+    );
+  }
   for (const m of members) {
     const flags: string[] = [m.state];
     if (m.awaitingApproval) flags.push('awaiting_approval');
@@ -728,6 +819,7 @@ export class SwarmMcpServer {
           SWARM_TOOL_DEF,
           SWARM_PLAN_TOOL_DEF,
           READ_PLAN_TOOL_DEF,
+          SWARM_WORKFLOW_TOOL_DEF,
           POST_MESSAGE_TOOL_DEF,
           SEND_DIRECT_MESSAGE_TOOL_DEF,
           READ_BOARD_TOOL_DEF,
@@ -833,6 +925,8 @@ export class SwarmMcpServer {
           return await this.handleReadPlanTool(context);
         case 'claim_work_item':
           return await this.handleClaimWorkItemTool(args, context);
+        case 'swarm_workflow':
+          return await this.handleSwarmWorkflowTool(args, context);
         case 'post_message':
           return await this.handlePostMessageTool(args, context);
         case 'send_direct_message':
@@ -958,7 +1052,12 @@ export class SwarmMcpServer {
           context.memberName,
         );
         const sections = [
-          formatStatusLines(status.title, status.head, status.members),
+          formatStatusLines(
+            status.title,
+            status.head,
+            status.members,
+            status.usage,
+          ),
           formatOpenFailsLine(status.openFails ?? []),
           ...(status.kpiLines ?? []),
           `swarmId: ${status.swarmId}`,
@@ -971,6 +1070,7 @@ export class SwarmMcpServer {
           head: status.head,
           ...(status.openFails ? { openFails: status.openFails } : {}),
           ...(status.budgetSummary ? { budget: status.budgetSummary } : {}),
+          ...(status.usage ? { usage: status.usage } : {}),
         });
       }
 
@@ -1107,6 +1207,54 @@ export class SwarmMcpServer {
     return toolSuccess(
       `Swarm plan updated (rev ${res.revision}): ${res.doneWorkItems}/${res.totalWorkItems} work items done across ${res.threadsCount} thread(s).`,
     );
+  }
+
+  private async handleSwarmWorkflowTool(
+    args: Record<string, unknown>,
+    context: SwarmMcpCallerContext,
+  ): Promise<unknown> {
+    if (context.role !== 'coordinator') {
+      return toolError('Only the Swarm Coordinator may call `swarm_workflow`.');
+    }
+    const parsed = workflowBatchSchema.safeParse(args);
+    if (!parsed.success) return toolError(parsed.error.message);
+    const data = parsed.data;
+    const res = await this.backend.runWorkflowBatch(
+      context.swarmId,
+      context.memberName,
+      {
+        items: data.items,
+        script: data.script,
+        ...(data.args !== undefined ? { args: data.args } : {}),
+        ...(data.max_tokens !== undefined
+          ? { maxTokens: data.max_tokens }
+          : {}),
+        ...(data.max_wall_clock_ms !== undefined
+          ? { maxWallClockMs: data.max_wall_clock_ms }
+          : {}),
+        ...(data.title !== undefined && data.title.trim()
+          ? { title: data.title.trim() }
+          : {}),
+      },
+    );
+    const budgetSummary =
+      res.usage.teamBudgetTokens !== null
+        ? `${res.usage.teamTotalOutputTokens}/${res.usage.teamBudgetTokens} team tokens`
+        : `${res.usage.teamTotalOutputTokens} team tokens`;
+    const header = `Swarm workflow ${res.runId} verified ${res.verification.collectedCount}/${res.verification.expectedCount} items (${res.usage.outputTokens} run output tokens; ${budgetSummary}).`;
+    const preview = res.results
+      .map((item) => {
+        const rendered =
+          typeof item.result === 'string'
+            ? item.result
+            : (JSON.stringify(item.result) ?? 'null');
+        return `- ${item.id}: ${rendered}`;
+      })
+      .join('\n');
+    return toolSuccess(`${header}\n${preview}`, {
+      type: 'swarm_workflow_result',
+      ...res,
+    });
   }
 
   private async handlePostMessageTool(

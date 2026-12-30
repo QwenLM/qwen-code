@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import * as path from 'node:path';
 import { z } from 'zod';
 import {
   CLIENT_MCP_OVER_WS_CONFIG_FLAG,
@@ -39,7 +40,10 @@ import {
   type SwarmSendDirectMessageParams,
   type SwarmSnapshotResponse,
   type SwarmUpdateEvent,
+  type SwarmUsageLedger,
   type SwarmWaitParams,
+  type SwarmWorkflowBatchParams,
+  type SwarmWorkflowBatchResult,
   type SwarmWorkspaceMode,
   type SwarmWorkItem,
 } from './types.js';
@@ -74,6 +78,15 @@ import {
   type SwarmMcpToolBackend,
   type WakePostPartition,
 } from './swarm-mcp-server.js';
+import {
+  executeSwarmWorkflowBatch,
+  extractSwarmWorkflowFailure,
+  generateSwarmWorkflowRunId,
+  validateBudgetTokens,
+  validateWorkflowItems,
+  validateWorkflowScript,
+  type SwarmWorkflowDispatchFactory,
+} from './swarm-workflow-bridge.js';
 
 import {
   defaultWorktreeOps,
@@ -107,6 +120,9 @@ interface ActiveSwarmSession {
     string,
     { at: number; lastSeq: number; messageId: string }
   >;
+  readonly workflowAborts: Set<AbortController>;
+  readonly inFlightWorkflowTokens: Map<string, number>;
+  persistedTeamOutputTokens: number;
   stallTimer: ReturnType<typeof setTimeout> | null;
   lastStallWakeHead: number;
   goalBatchEpoch: number;
@@ -114,6 +130,14 @@ interface ActiveSwarmSession {
   goalBatchAccepted: boolean;
   goalBatchPriorState: SwarmMemberRecord['state'] | undefined;
   disposed: boolean;
+}
+
+function getLiveTeamOutputTokens(active: ActiveSwarmSession): number {
+  let inFlight = 0;
+  for (const tokens of active.inFlightWorkflowTokens.values()) {
+    inFlight += tokens;
+  }
+  return active.persistedTeamOutputTokens + inFlight;
 }
 
 function bumpCoordinatorStateEpoch(active: ActiveSwarmSession): void {
@@ -125,6 +149,7 @@ export interface SwarmOrchestratorOptions {
   readonly stallWatchdogMs?: number;
   readonly midTurnSteerDedupMs?: number;
   readonly worktreeOps?: SwarmWorktreeOperations;
+  readonly workflowDispatchFactory?: SwarmWorkflowDispatchFactory;
 }
 
 export const SWARM_WORKER_STATIC_PREFIX = [
@@ -142,6 +167,7 @@ export function buildCoordinatorActivationPrompt(goal?: string): string {
     'You are the Coordinator of a daemon-managed Swarm sharing an ordered public message board (#1..#head) through the `swarm` MCP server.',
     '- Right-size the team: skip Swarm for simple (<3 min) tasks and handle them directly. For coupled coding work, default to a 2-4 member surgical pipeline (focused implementer(s) + an independent, cross-family `@verifier`).',
     '- Spawn & model routing: use `swarm(action: "add", ...)` with `workspace: "branch"` for concurrent writers and `"inherit"` for read-only work. Check `swarm(action: "models")` to pick a distinct model family for `@verifier`; avoid blindly lowering core implementer `reasoning_effort` (rework costs more than upfront reasoning).',
+    '- For enumerable N-item fan-out (file audits, batch fixes, sweeps), delegate via `swarm_workflow` with an explicit `items` manifest instead of spawning persistent peers; input-ID coverage is verified before results are accepted, and spend counts toward the Swarm budget.',
     '- Publish the plan early with `swarm_plan`. Group related tasks into threads, name the owners, and update progress and blocking reasons at milestones. Keep `submissionState` and `verificationState` separate.',
     '- Low-noise communication: keep public `post_message` concise (<= 800 chars, link file paths and `#seq` refs), route 1-on-1 review/fix loops through `send_direct_message`, and call `swarm_wait` (strictly non-blocking) to park cleanly at zero idle token cost.',
     '- Verify deliverables & merged worktrees: verify each deliverable against its assignment (a correct audit that finds a problem is a successful audit: record findings and set status "done" + verificationState "passed"; use "failed" for a deficient deliverable). After merging multiple `branch` worktrees, always verify the merged result together.',
@@ -448,6 +474,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
   private readonly stallWatchdogMs: number;
   private readonly midTurnSteerDedupMs: number;
   private readonly worktreeOps: SwarmWorktreeOperations;
+  private readonly workflowDispatchFactory?: SwarmWorkflowDispatchFactory;
 
   constructor(
     private readonly runtime: WorkspaceRuntime,
@@ -457,6 +484,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     this.midTurnSteerDedupMs =
       options.midTurnSteerDedupMs ?? DEFAULT_MID_TURN_STEER_DEDUP_MS;
     this.worktreeOps = options.worktreeOps ?? defaultWorktreeOps;
+    this.workflowDispatchFactory = options.workflowDispatchFactory;
     this.mcpServer = new SwarmMcpServer(this);
   }
 
@@ -792,6 +820,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         ).catch(() => {});
       }
       const head = await active.store.getHead();
+      await this.refreshMemberUsage(active, memberName).catch(() => {});
       this.emitUpdated(active, head, `member_${nextState}`);
 
       let dmDelivered = false;
@@ -1453,11 +1482,18 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     coordinatorSessionId: string,
     params: SwarmActivateParams = {},
   ): Promise<SwarmSnapshotResponse> {
+    const validatedBudgetTokens = validateBudgetTokens(params.budgetTokens);
     const existing = this.getActiveSwarmForSession(coordinatorSessionId);
     if (existing?.disposed) throw new Error('Swarm is stopping.');
     if (existing) {
       if (params.swarmId && params.swarmId !== existing.swarmId) {
         throw new Error('Another Swarm is active in this session.');
+      }
+      if (validatedBudgetTokens !== undefined) {
+        const updated = await existing.store.updateUsage((ledger) => {
+          ledger.budgetTokens = validatedBudgetTokens;
+        });
+        existing.persistedTeamOutputTokens = updated.totalOutputTokens;
       }
       if (params.goal?.trim()) {
         let batchEpoch = 0;
@@ -1616,6 +1652,13 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     }
 
     const existingPosts = await store.readBoard();
+    const initialUsage =
+      params.budgetTokens !== undefined
+        ? await store.updateUsage((ledger) => {
+            ledger.budgetTokens = params.budgetTokens ?? null;
+          })
+        : await store.readUsage();
+
     const active: ActiveSwarmSession = {
       swarmId: store.swarmId,
       coordinatorSessionId,
@@ -1628,6 +1671,9 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       pendingDirectMessages: new Map(),
       steeredBoardSeqs: new Map(),
       lastMidTurnSteerByKey: new Map(),
+      workflowAborts: new Set(),
+      inFlightWorkflowTokens: new Map(),
+      persistedTeamOutputTokens: initialUsage.totalOutputTokens,
       stallTimer: null,
       lastStallWakeHead: -1,
       goalBatchEpoch: 0,
@@ -1712,6 +1758,10 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     active.pendingDirectMessages.clear();
     active.steeredBoardSeqs.clear();
     active.lastMidTurnSteerByKey.clear();
+    for (const ctrl of active.workflowAborts) {
+      ctrl.abort(new Error('Swarm stopped.'));
+    }
+    active.workflowAborts.clear();
     if (active.stallTimer) {
       clearTimeout(active.stallTimer);
       active.stallTimer = null;
@@ -2386,6 +2436,169 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     };
   }
 
+  private async refreshMemberUsage(
+    active: ActiveSwarmSession,
+    memberName: string,
+  ): Promise<void> {
+    const getStats = this.runtime.bridge.getSessionStatsStatus;
+    if (typeof getStats !== 'function') return;
+    const roster = await active.store.readRoster();
+    const member = roster.find((m) => m.name === memberName);
+    if (!member?.sessionId) return;
+    let outputTokens = 0;
+    try {
+      const stats = await getStats.call(this.runtime.bridge, member.sessionId);
+      for (const metrics of Object.values(stats.models ?? {})) {
+        const candidates = metrics?.tokens?.candidates;
+        if (
+          typeof candidates === 'number' &&
+          Number.isFinite(candidates) &&
+          candidates > 0
+        ) {
+          outputTokens += candidates;
+        }
+      }
+    } catch {
+      return;
+    }
+    const updated = await active.store.updateUsage((ledger) => {
+      const prev = ledger.memberTokensByName[memberName] ?? 0;
+      ledger.memberTokensByName[memberName] = Math.max(prev, outputTokens);
+    });
+    active.persistedTeamOutputTokens = updated.totalOutputTokens;
+  }
+
+  private async refreshAllLiveMemberUsage(
+    active: ActiveSwarmSession,
+  ): Promise<void> {
+    if (typeof this.runtime.bridge.getSessionStatsStatus !== 'function') return;
+    const roster = await active.store.readRoster();
+    for (const member of roster) {
+      if (member.sessionId && active.mcpOwners.has(member.sessionId)) {
+        await this.refreshMemberUsage(active, member.name).catch(() => {});
+      }
+    }
+  }
+
+  async runWorkflowBatch(
+    swarmId: string,
+    callerName: string,
+    params: SwarmWorkflowBatchParams,
+  ): Promise<SwarmWorkflowBatchResult> {
+    const active = this.getActiveOrThrow(swarmId);
+    if (callerName !== SWARM_COORDINATOR_NAME) {
+      throw new Error('Only the coordinator can run Swarm workflow batches.');
+    }
+    if (active.disposed) {
+      throw new Error('Swarm has stopped.');
+    }
+
+    // Fail fast on manifest / script validation before creating a ledger entry.
+    const normalizedItems = validateWorkflowItems(params.items);
+    const script = validateWorkflowScript(params.script);
+
+    await this.refreshAllLiveMemberUsage(active);
+    const usageBefore = await active.store.readUsage();
+    active.persistedTeamOutputTokens = usageBefore.totalOutputTokens;
+
+    const runId = generateSwarmWorkflowRunId();
+    const startedAt = Date.now();
+    await active.store.updateUsage((ledger) => {
+      ledger.workflowRuns.push({
+        runId,
+        ...(params.title ? { title: params.title } : {}),
+        itemCount: normalizedItems.length,
+        dispatchedCount: 0,
+        outputTokens: 0,
+        status: 'running',
+        startedAt,
+      });
+    });
+
+    const postsBefore = await active.store.readBoard();
+    const headBefore =
+      postsBefore.length > 0 ? postsBefore[postsBefore.length - 1]!.seq : 0;
+    this.emitUpdated(active, headBefore, 'workflow_started');
+
+    const runAbort = new AbortController();
+    active.workflowAborts.add(runAbort);
+    active.inFlightWorkflowTokens.set(runId, 0);
+    if (active.disposed) {
+      runAbort.abort(new Error('Swarm stopped.'));
+    }
+
+    let finalOutputTokens = 0;
+    let finalDispatchedCount = 0;
+    let finalStatus: 'completed' | 'failed' | 'cancelled' | 'budget_exceeded' =
+      'failed';
+    let finalError: string | undefined;
+
+    try {
+      const execution = await executeSwarmWorkflowBatch(
+        { ...params, items: normalizedItems, script },
+        {
+          runtime: this.runtime,
+          swarmId: active.swarmId,
+          coordinatorSessionId: active.coordinatorSessionId,
+          journalDir: path.join(active.store.dir, 'workflows'),
+          runId,
+          signal: runAbort.signal,
+          teamBudgetTokens: usageBefore.budgetTokens,
+          getTeamSpentTokens: () => getLiveTeamOutputTokens(active),
+          onTokensSpent: (delta) => {
+            active.inFlightWorkflowTokens.set(
+              runId,
+              (active.inFlightWorkflowTokens.get(runId) ?? 0) + delta,
+            );
+          },
+          ...(this.workflowDispatchFactory
+            ? { dispatchFactory: this.workflowDispatchFactory }
+            : {}),
+        },
+      );
+      finalOutputTokens = execution.outputTokens;
+      finalDispatchedCount = execution.dispatchedCount;
+      finalStatus = 'completed';
+      return execution.result;
+    } catch (error) {
+      const failure = extractSwarmWorkflowFailure(error);
+      if (failure) {
+        finalOutputTokens = failure.outputTokens;
+        finalDispatchedCount = failure.dispatchedCount;
+        finalStatus = failure.status;
+        finalError = failure.error.message;
+      } else {
+        finalOutputTokens = active.inFlightWorkflowTokens.get(runId) ?? 0;
+        finalStatus = runAbort.signal.aborted ? 'cancelled' : 'failed';
+        finalError = error instanceof Error ? error.message : String(error);
+      }
+      throw error;
+    } finally {
+      active.workflowAborts.delete(runAbort);
+      try {
+        const settled = await active.store.updateUsage((ledger) => {
+          active.inFlightWorkflowTokens.delete(runId);
+          ledger.workflowOutputTokens += finalOutputTokens;
+          const entry = ledger.workflowRuns.find((r) => r.runId === runId);
+          if (entry) {
+            entry.dispatchedCount = finalDispatchedCount;
+            entry.outputTokens = finalOutputTokens;
+            entry.status = finalStatus;
+            entry.completedAt = Date.now();
+            if (finalError) entry.error = finalError;
+          }
+        });
+        active.persistedTeamOutputTokens = settled.totalOutputTokens;
+      } finally {
+        active.inFlightWorkflowTokens.delete(runId);
+      }
+      const postsAfter = await active.store.readBoard();
+      const headAfter =
+        postsAfter.length > 0 ? postsAfter[postsAfter.length - 1]!.seq : 0;
+      this.emitUpdated(active, headAfter, `workflow_${finalStatus}`);
+    }
+  }
+
   async getStatus(
     swarmId: string,
     _callerName: string,
@@ -2397,12 +2610,14 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     openFails: SwarmOpenFailEntry[];
     budgetSummary: SwarmBudgetSummary;
     kpiLines: string[];
+    usage: SwarmUsageLedger;
   }> {
     const active = this.getActiveOrThrow(swarmId);
-    const [meta, roster, posts] = await Promise.all([
+    const [meta, roster, posts, usage] = await Promise.all([
       active.store.readMeta(),
       active.store.readRoster(),
       active.store.readBoard(),
+      active.store.readUsage(),
     ]);
     if (!meta) throw new Error(`Swarm "${swarmId}" metadata is missing.`);
     await this.refreshBudgetAndEmitNotices(active, roster).catch(() => {});
@@ -2410,6 +2625,18 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     const openFails = computeOpenFails(posts);
     const budgetSummary = active.budgetTracker.getSummary();
     const kpiLines = active.budgetTracker.formatKpiLines();
+    let inFlight = 0;
+    for (const tokens of active.inFlightWorkflowTokens.values()) {
+      inFlight += tokens;
+    }
+    const liveUsage: SwarmUsageLedger =
+      inFlight > 0
+        ? {
+            ...usage,
+            workflowOutputTokens: usage.workflowOutputTokens + inFlight,
+            totalOutputTokens: usage.totalOutputTokens + inFlight,
+          }
+        : usage;
 
     const members: SwarmMemberStatusEntry[] = roster.map((m) => {
       const seen = Math.max(m.lastDeliveredSeq ?? 0, m.waitSince ?? 0);
@@ -2449,6 +2676,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       openFails,
       budgetSummary,
       kpiLines,
+      usage: liveUsage,
     };
   }
 

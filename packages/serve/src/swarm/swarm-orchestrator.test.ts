@@ -451,7 +451,7 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
       { sessionId: 'coord-1', name: SWARM_MCP_SERVER_NAME },
     ]);
 
-    // 2. Coordinator MCP exposes all 5 tools (including swarm_plan)
+    // 2. Coordinator MCP exposes all 6 tools (including swarm_plan and swarm_workflow)
     const mcpDispatch = fake.registry.lookup(SWARM_MCP_SERVER_NAME);
     expect(mcpDispatch).toBeDefined();
     const coordSender = (payload: unknown) =>
@@ -465,6 +465,7 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
       'swarm',
       'swarm_plan',
       'read_plan',
+      'swarm_workflow',
       'post_message',
       'send_direct_message',
       'read_board',
