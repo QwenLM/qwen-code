@@ -626,6 +626,15 @@ export async function finishMove(
   } catch (error) {
     if (error instanceof SessionTransferPrBindingsError)
       rethrowPrBindingsError(error);
+    if (
+      error instanceof SessionMoveError &&
+      error.reason === 'artifact_snapshot'
+    )
+      throw new PortabilityError(
+        409,
+        'session_artifact_snapshot',
+        'Cannot transfer this session (artifact_snapshot).',
+      );
     const status = moveConflictStatus(error);
     if (status) record.status = status;
     else if (error instanceof PortabilityError && error.status >= 500)

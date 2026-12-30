@@ -22,11 +22,13 @@ export function reportDirectory(file: string) {
   return stat;
 }
 
-function draftTempEntries(file: string) {
+function draftTempEntries(
+  file: string,
+  entries = fs.readdirSync(path.dirname(file), { withFileTypes: true }),
+) {
   const dir = path.dirname(file);
   const prefix = `${path.basename(file)}.`;
-  return fs
-    .readdirSync(dir, { withFileTypes: true })
+  return entries
     .filter(
       (entry) =>
         entry.name.startsWith(prefix) &&
@@ -56,9 +58,16 @@ export function hasReportDraftState(file: string) {
   }
 }
 
-export function removeReportDraftTemps(file: string) {
-  for (const { entry, path: tempPath } of draftTempEntries(file)) {
+export async function removeReportDraftTemps(
+  file: string,
+  assertCanRemove?: () => void,
+) {
+  const entries = await fs.promises.readdir(path.dirname(file), {
+    withFileTypes: true,
+  });
+  for (const { entry, path: tempPath } of draftTempEntries(file, entries)) {
     if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+    assertCanRemove?.();
     try {
       fs.unlinkSync(tempPath);
     } catch (error) {
@@ -117,6 +126,13 @@ export function lockDraft(file: string) {
   return acquireDraftLock(file, false);
 }
 
-export function lockDraftForCleanup(file: string) {
+export async function lockDraftForCleanup(file: string) {
+  // A first save uses this directory to take the same lock.
+  if (!reportDirectory(file)) {
+    await fs.promises.mkdir(path.dirname(file), {
+      recursive: true,
+      mode: 0o700,
+    });
+  }
   return acquireDraftLock(file, true);
 }

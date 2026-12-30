@@ -47,7 +47,6 @@ import { sessionRecencyPath } from './session-recency.js';
 import {
   lockDraftForCleanup,
   removeReportDraftTemps,
-  reportDirectory,
   reportDraftPath,
 } from './session-report-storage.js';
 import {
@@ -352,39 +351,34 @@ export async function cleanupRemovedSessionFiles(
     ]);
     const commit = async (lockedPaths: string[]) => {
       assertOwned?.();
-      let draftFile: string | undefined;
-      try {
-        const candidate = reportDraftPath(projectDir, sessionId);
-        if (reportDirectory(candidate)) draftFile = candidate;
-      } catch {
-        warn(`Could not remove report draft for ${sessionId}`);
-      }
+      const draftFile = reportDraftPath(projectDir, sessionId);
       let draftLock:
         | Awaited<ReturnType<typeof lockDraftForCleanup>>
         | undefined;
+      let draftStat: fs.Stats | undefined;
       try {
-        if (draftFile) {
-          try {
-            draftLock = await lockDraftForCleanup(draftFile);
-            const current = fs.lstatSync(draftFile, { throwIfNoEntry: false });
-            if (current && !current.isFile() && !current.isSymbolicLink())
-              throw new Error('Invalid report draft');
-          } catch (error) {
-            assertOwned?.();
-            const code = (error as NodeJS.ErrnoException).code;
-            throw new Error(
-              `Could not remove report draft for ${sessionId}${code ? ` (${code})` : ''}`,
-            );
-          }
+        try {
+          draftLock = await lockDraftForCleanup(draftFile);
+          draftLock.assertHeld();
+          draftStat = fs.lstatSync(draftFile, { throwIfNoEntry: false });
+          if (draftStat && !draftStat.isFile() && !draftStat.isSymbolicLink())
+            throw new Error('Invalid report draft');
+        } catch (error) {
+          assertOwned?.();
+          const code = (error as NodeJS.ErrnoException).code;
+          throw new Error(
+            `Could not remove report draft for ${sessionId}${code ? ` (${code})` : ''}`,
+          );
         }
         if (deletion && !(await deletion.commitTranscripts())) return;
         committed = true;
         assertOwned?.();
-        if (draftLock && draftFile) {
-          draftLock.assertHeld();
-          unlinkFileIfPresent(draftFile);
-          removeReportDraftTemps(draftFile);
-        }
+        draftLock.assertHeld();
+        if (draftStat) unlinkFileIfPresent(draftFile);
+        await removeReportDraftTemps(draftFile, () => {
+          assertOwned?.();
+          draftLock?.assertHeld();
+        });
         await removeWorktreeSidecarsAndSnapshots(
           states.map((s) =>
             path.join(chatsDirs[s], `${sessionId}.worktree.json`),

@@ -5,6 +5,7 @@
  */
 
 import fs from 'node:fs';
+import path from 'node:path';
 import { Storage } from '../config/storage.js';
 import { withHistoryMaintenance } from './history-ownership.js';
 import {
@@ -13,10 +14,16 @@ import {
 } from './session-archive-write-fence.js';
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
 import { cleanupTransferredSessionFiles } from './session-delete-cleanup.js';
+import { SessionMoveError } from './session-errors.js';
 import {
   readSessionPrsDetailed,
   withSessionPrSidecarLock,
 } from './session-pr-service.js';
+import {
+  hasReportDraftState,
+  lockDraftForCleanup,
+  reportDraftPath,
+} from './session-report-storage.js';
 import { SessionTranscriptChangedError } from './session-writer-lease.js';
 import type {
   RemoveSessionOptions,
@@ -84,8 +91,36 @@ export function runTransferredSessionRemoval(params: {
               ),
             () => {},
           );
-        } else if (!(await remove(options, 'active', parent, transfer))) {
-          return false;
+        } else {
+          const draft = reportDraftPath(
+            path.dirname(service.getChatsDirForArchiveState('active')),
+            sessionId,
+          );
+          const lock = await lockDraftForCleanup(draft).catch(() => {
+            throw new SessionMoveError(sessionId, 'artifact_snapshot');
+          });
+          try {
+            lock.assertHeld();
+            if (hasReportDraftState(draft))
+              throw new SessionMoveError(sessionId, 'artifact_snapshot');
+            if (
+              !(await remove(
+                {
+                  ...options,
+                  assertCanMutate: () => {
+                    options.assertCanMutate?.();
+                    lock.assertHeld();
+                  },
+                },
+                'active',
+                parent,
+                transfer,
+              ))
+            )
+              return false;
+          } finally {
+            await lock.release();
+          }
         }
         transfer.assertMetadataUnchanged?.();
         cleanupTransferredSessionFiles(

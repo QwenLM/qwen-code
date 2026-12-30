@@ -69,6 +69,7 @@ import {
   removeDaemonLink,
   sessionTransferLinksPath,
 } from '../daemon-links.js';
+import { sessionReport } from '../server/report-draft.js';
 import { createWorkspaceGenerationGuard } from '../workspace-registry.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { registerTransferRoutes } from './transfer-routes.js';
@@ -647,6 +648,53 @@ describe('cross-daemon moves', () => {
       expect(traffic.uploads).toBe(0);
       expect(await readFile(transcript, 'utf8')).toBe(historyBefore);
       expect(await readFile(draft, 'utf8')).toBe(draftBody);
+    }
+  });
+
+  it('retains a draft written after the final portable move preflight', async () => {
+    const { move, source, transcript } = await setupMove(false);
+    const writer = createWorkspaceRuntimeSessionService(source);
+    const remove = SessionService.prototype.removeTransferredSession;
+    const removal = vi
+      .spyOn(SessionService.prototype, 'removeTransferredSession')
+      .mockImplementationOnce(async function (this: SessionService, ...args) {
+        const time = '2026-12-01T00:00:00Z';
+        const saved = await sessionReport(
+          writer,
+          sessionId,
+          'PUT',
+          {
+            expectedRevision: 0,
+            document: {
+              schemaVersion: 1,
+              id: 'doc',
+              revision: 0,
+              title: 'First draft',
+              description: '',
+              createdAt: time,
+              updatedAt: time,
+              blocks: [],
+            },
+          },
+          () => {},
+        );
+        expect(saved.status).toBe(200);
+        return remove.call(this, ...args);
+      });
+    const original = await readFile(transcript, 'utf8');
+    try {
+      const response = await move().expect(409);
+      expect(response.body.code).toBe('session_artifact_snapshot');
+      expect(removal).toHaveBeenCalledOnce();
+      expect(await readFile(transcript, 'utf8')).toBe(original);
+      expect(
+        await sessionReport(writer, sessionId, 'GET', {}, () => {}),
+      ).toMatchObject({
+        status: 200,
+        body: { revision: 1, document: { title: 'First draft' } },
+      });
+    } finally {
+      removal.mockRestore();
     }
   });
 

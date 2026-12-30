@@ -73,7 +73,7 @@ it('does not release a lock acquired in a replacement directory', async () => {
   expect(fs.existsSync(`${file}.lock`)).toBe(false);
 });
 
-it('cleans only atomic temp files belonging to the draft', () => {
+it('cleans only atomic temp files belonging to the draft', async () => {
   const file = reportDraftPath(root, uuid);
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true });
@@ -84,7 +84,7 @@ it('cleans only atomic temp files belonging to the draft', () => {
     'other.json.0123456789ab.tmp',
   ];
   for (const name of names) fs.writeFileSync(path.join(dir, name), '{}');
-  removeReportDraftTemps(file);
+  await removeReportDraftTemps(file);
   expect(fs.readdirSync(dir).sort()).toEqual(
     [
       `${path.basename(file)}.not-a-hash.tmp`,

@@ -109,8 +109,13 @@ it('does not clean through a linked draft directory', async () => {
   const other = path.join(root, 'other');
   fs.renameSync(dir, other);
   fs.symlinkSync(other, dir, 'junction');
-  expect(await source.removeSession(id)).toBe(true);
-  expect(fs.existsSync(file(source))).toBe(true);
+  await expect(source.removeSession(id)).rejects.toThrow(
+    'Could not remove report draft',
+  );
+  expect(fs.existsSync(source.getSessionTranscriptPath(id))).toBe(true);
+  expect(fs.existsSync(path.join(other, path.basename(file(source))))).toBe(
+    true,
+  );
 });
 
 it('reports a draft cleanup failure without removing the transcript', async () => {
@@ -136,6 +141,43 @@ it('waits for an in-flight draft writer before removing the session draft', asyn
     await lock.release().catch(() => {});
   }
 }, 10_000);
+
+it('serializes a first draft save with transcript deletion', async () => {
+  const draftFile = file(source);
+  fs.rmSync(path.dirname(draftFile), { recursive: true });
+  const writer = new SessionService(source.getProjectRoot(), {
+    runtimeBaseDir: root,
+  });
+  const time = '2026-12-01T00:00:00Z';
+  let save: ReturnType<typeof sessionReport> | undefined;
+  const removed = await source.removeSession(id, {
+    async assertStorageUnchanged() {
+      expect(fs.existsSync(`${draftFile}.lock`)).toBe(true);
+      save = sessionReport(
+        writer,
+        id,
+        'PUT',
+        {
+          expectedRevision: 0,
+          document: {
+            schemaVersion: 1,
+            id: 'doc',
+            revision: 0,
+            title: 'First draft',
+            description: '',
+            createdAt: time,
+            updatedAt: time,
+            blocks: [],
+          },
+        },
+        () => {},
+      );
+    },
+  });
+  expect(removed).toBe(true);
+  await expect(save).resolves.toMatchObject({ status: 404 });
+  expect(fs.existsSync(draftFile)).toBe(false);
+});
 
 function move(
   liveSession?: Pick<

@@ -317,11 +317,17 @@ it('does not read a linked draft from another session', async () => {
   await link(file, alias);
   const response = await api.get(url).set(headers).expect(500);
   expect(response.text).not.toContain(document.title);
-  await api.delete(url).set(headers).send({ discard: true }).expect(200, {
-    revision: 0,
+  const discard = await api
+    .delete(url)
+    .set(headers)
+    .send({ discard: true })
+    .expect(200);
+  expect(discard.body).toEqual({
+    revision: expect.any(Number),
     document: null,
   });
-  await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(discard.body.revision).toBeGreaterThan(1);
+  expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(discard.body);
   expect(JSON.parse(await readFile(alias, 'utf8'))).toMatchObject({
     revision: 1,
   });
@@ -341,21 +347,61 @@ it('discards unreadable drafts only with the explicit DELETE signal', async () =
     .expect(400);
   await api.put(url).set(headers).send(save).expect(500);
   expect(await readFile(file, 'utf8')).toBe('{');
-  await api.delete(url).set(headers).send({ discard: true }).expect(200, {
-    revision: 0,
-    document: null,
-  });
-  await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  const discard = await api
+    .delete(url)
+    .set(headers)
+    .send({ discard: true })
+    .expect(200);
+  const revision: number = discard.body.revision;
+  expect(Number.isSafeInteger(revision)).toBe(true);
+  expect(revision).toBeGreaterThan(1);
+  expect(discard.body.document).toBeNull();
+  expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(discard.body);
   await expect(stat(temp)).rejects.toMatchObject({ code: 'ENOENT' });
-  await api.delete(url).set(headers).send({ discard: true }).expect(200, {
-    revision: 0,
-    document: null,
-  });
-  await api.get(url).set(headers).expect(200, {
-    revision: 0,
-    document: null,
-  });
+  await api.delete(url).set(headers).send({ discard: true }).expect(409);
+  await api.get(url).set(headers).expect(200, discard.body);
+  await api.put(url).set(headers).send(save).expect(409);
+  const replacement = await api
+    .put(url)
+    .set(headers)
+    .send({ ...save, expectedRevision: revision })
+    .expect(200);
+  expect(replacement.body.revision).toBe(revision + 1);
 });
+
+it.each([0, 1])(
+  'advances a known revision on discard and rejects a stale tab after replacement (envelope revision %s)',
+  async (envelopeRevision) => {
+    const { api, file } = setup();
+    const original = await api.put(url).set(headers).send(save).expect(200);
+    await writeFile(
+      file,
+      JSON.stringify({
+        revision: envelopeRevision,
+        document: { ...original.body.document, title: '' },
+      }),
+    );
+    await api.delete(url).set(headers).send({ discard: true }).expect(200, {
+      revision: 2,
+      document: null,
+    });
+    const replacement = await api
+      .put(url)
+      .set(headers)
+      .send({
+        expectedRevision: 2,
+        document: { ...document, title: 'Replacement draft' },
+      })
+      .expect(200);
+    expect(replacement.body.revision).toBe(3);
+    await api
+      .put(url)
+      .set(headers)
+      .send({ ...save, expectedRevision: 1 })
+      .expect(409);
+    await api.get(url).set(headers).expect(200, replacement.body);
+  },
+);
 
 it('does not discard readable, deleted or future-schema drafts', async () => {
   const { api, file } = setup();

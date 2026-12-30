@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { SessionMoveError } from '@qwen-code/qwen-code-core/services/session-errors.js';
@@ -18,7 +19,7 @@ import {
 import path from 'node:path';
 import { openNoFollowWithParentIdentity } from '@qwen-code/qwen-code-core/noFollowOpen';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import { atomicWriteFile } from '@qwen-code/qwen-code-core/atomicFileWrite';
+import { renameWithRetry } from '@qwen-code/qwen-code-core/atomicFileWrite';
 import type { ReportDocumentV1 } from '@qwen-code/web-templates';
 
 function draftPath(service: SessionService, id: string) {
@@ -181,7 +182,10 @@ interface Draft {
 }
 
 class DraftReadError extends Error {
-  constructor(readonly discardable: boolean) {
+  constructor(
+    readonly discardable: boolean,
+    readonly revision?: number,
+  ) {
     super('Cannot read saved report');
     this.name = 'DraftReadError';
   }
@@ -250,13 +254,24 @@ async function readDraft(file: string): Promise<Draft> {
         (document as { schemaVersion?: unknown }).schemaVersion !== 1)
     )
       throw new DraftReadError(false);
+    const documentRevision = document?.revision;
     if (
       Object.keys(saved).length !== 2 ||
       !Number.isSafeInteger(revision) ||
       revision < 1 ||
-      (document !== null && document?.revision !== revision)
-    )
-      throw new DraftReadError(true);
+      (document !== null && documentRevision !== revision)
+    ) {
+      const lastRevision = Math.max(
+        Number.isSafeInteger(revision) ? revision : 0,
+        documentRevision !== undefined && Number.isSafeInteger(documentRevision)
+          ? documentRevision
+          : 0,
+      );
+      throw new DraftReadError(
+        true,
+        lastRevision > 0 ? lastRevision : undefined,
+      );
+    }
     if (document !== null) {
       try {
         assertReportDocument(document);
@@ -266,12 +281,13 @@ async function readDraft(file: string): Promise<Draft> {
           err.code === 'unsupported-schema'
         )
           throw new DraftReadError(false);
-        if (err.code !== 'invalid-field') throw new DraftReadError(true);
+        if (err.code !== 'invalid-field')
+          throw new DraftReadError(true, revision);
         if (
           Buffer.byteLength(JSON.stringify(document)) >
           REPORT_LIMITS.maxDraftBytes
         )
-          throw new DraftReadError(true);
+          throw new DraftReadError(true, revision);
         try {
           const probe = legacyProbe(
             raw,
@@ -284,7 +300,7 @@ async function readDraft(file: string): Promise<Draft> {
             ),
           });
         } catch {
-          throw new DraftReadError(true);
+          throw new DraftReadError(true, revision);
         }
         return { revision, document: undefined };
       }
@@ -296,6 +312,12 @@ async function readDraft(file: string): Promise<Draft> {
   } finally {
     await handle.close().catch(() => {});
   }
+}
+
+function nextRevision(revision: number): number {
+  const next = revision + 1;
+  if (!Number.isSafeInteger(next)) throw new Error('Report revision exhausted');
+  return next;
 }
 
 export async function sessionReport(
@@ -343,25 +365,50 @@ export async function sessionReport(
     }
     const { assertReportDocument, renderReportHtml, ReportValidationError } =
       await import('@qwen-code/web-templates');
+    const writeDraft = async (next: {
+      revision: number;
+      document: ReportDocumentV1 | null;
+    }) => {
+      assertCurrent();
+      const temp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
+      const handle = await fs.promises.open(temp, 'wx', 0o600);
+      try {
+        try {
+          await handle.writeFile(JSON.stringify(next));
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        // Always replace the inode. A corrupt draft may be a hard link.
+        await renameWithRetry(temp, file, 3, 50, (from, to) => {
+          assertCurrent();
+          lock?.assertHeld();
+          return fs.promises.rename(from, to);
+        });
+      } catch (error) {
+        await fs.promises.rm(temp, { force: true }).catch(() => {});
+        throw error;
+      }
+      await removeReportDraftTemps(file, lock?.assertHeld);
+      return { status: 200, body: next };
+    };
     let current: Draft;
     try {
       current = await readDraft(file);
     } catch (err) {
       if (!discard || !(err instanceof DraftReadError) || !err.discardable)
         throw err;
-      assertCurrent();
-      lock?.assertHeld();
-      try {
-        fs.unlinkSync(file);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
-      removeReportDraftTemps(file);
-      return { status: 200, body: { revision: 0, document: null } };
+      // If the counter is gone, start at a fresh opaque safe integer with
+      // room to advance. Resetting to zero lets old clients overwrite drafts.
+      const revision =
+        err.revision !== undefined && err.revision < Number.MAX_SAFE_INTEGER - 1
+          ? nextRevision(err.revision)
+          : 2 ** 51 + Number(randomBytes(8).readBigUInt64BE() >> 13n);
+      return await writeDraft({ revision, document: null });
     }
     assertCurrent();
     if (discard) {
-      removeReportDraftTemps(file);
+      await removeReportDraftTemps(file, lock?.assertHeld);
       if (current.revision === 0 && current.document === null)
         return { status: 200, body: { revision: 0, document: null } };
       return {
@@ -428,9 +475,7 @@ export async function sessionReport(
           },
         };
       }
-      const revision = current.revision + 1;
-      if (!Number.isSafeInteger(revision))
-        throw new Error('Report revision exhausted');
+      const revision = nextRevision(current.revision);
       // Retain the counter even on DELETE so stale writers cannot match a recreated draft.
       const document =
         method === 'PUT'
@@ -439,19 +484,7 @@ export async function sessionReport(
               revision,
             })
           : null;
-      const next = { revision, document };
-      assertCurrent();
-      await atomicWriteFile(file, JSON.stringify(next), {
-        mode: 0o600,
-        forceMode: true,
-        noFollow: true,
-        assertCanCommit() {
-          assertCurrent();
-          lock?.assertHeld();
-        },
-      });
-      removeReportDraftTemps(file);
-      return { status: 200, body: next };
+      return await writeDraft({ revision, document });
     } catch (err) {
       if (!(err instanceof ReportValidationError)) throw err;
       return {
