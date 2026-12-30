@@ -16,6 +16,47 @@ import {
   readWorkflowSnapshot,
   type WorkflowSnapshot,
 } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
+import {
+  getWorkflowTaskMutationKey,
+  tryWithWorkflowTaskMutation,
+} from '@qwen-code/qwen-code-core/agents/workflow-run-registry.js';
+
+export async function saveWorkflowCopy(
+  config: Config,
+  name: string,
+  script: unknown,
+  list: typeof listSavedWorkflows,
+  canUseControls: () => boolean,
+): Promise<SessionWorkflowTaskActionResult> {
+  if (
+    typeof script !== 'string' ||
+    !config.isTrustedFolder() ||
+    (await list(config)).some((saved) => saved.name === name) ||
+    !canUseControls() ||
+    !config.isTrustedFolder()
+  )
+    return { changed: false };
+  const result = await saveWorkflowScript(config, {
+    name,
+    scope: 'project',
+    script,
+  });
+  return { changed: result.status === 'saved' };
+}
+
+export async function captureWorkflowWithLock(
+  config: Config,
+  runId: string,
+  action: 'preview-run' | 'save-run',
+  capture: unknown,
+  unpersisted: () => readonly WorkflowSnapshot[],
+): Promise<SessionWorkflowTaskActionResult> {
+  const attempt = await tryWithWorkflowTaskMutation(
+    getWorkflowTaskMutationKey(config, runId),
+    () => captureWorkflow(config, runId, action, capture, unpersisted),
+  );
+  return attempt.acquired ? attempt.value : { changed: false };
+}
 
 export async function captureWorkflow(
   config: Config,

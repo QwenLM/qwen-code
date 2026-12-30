@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { saveWorkflowScript } from '@qwen-code/qwen-code-core/agents/runtime/workflow-saved.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
@@ -176,7 +175,6 @@ import {
   tryWithWorkflowTaskMutation,
   listSavedWorkflows,
   resolveSavedWorkflowScript,
-  extractAndStripMeta,
   claimInterruptedWorkflowRuns,
   claimInterruptedWorkflowRun,
   isWorkflowRunId,
@@ -622,7 +620,7 @@ import {
   loadTrustedFolders,
 } from '../config/trustedFolders.js';
 import { createParentWorkflowAncestorTrustProvider } from './workflow-ancestor-trust.js';
-import { buildSavedWorkflowPreview } from './acp-agent-workflow-preview.js';
+import { buildSavedWorkflowDetail } from './acp-agent-workflow-preview.js';
 import {
   ACP_PREFLIGHT_KINDS,
   STATUS_SCHEMA_VERSION,
@@ -813,7 +811,10 @@ import {
   BTW_STREAM_TIMEOUT_MS,
 } from './btw-generation.js';
 
-import { captureWorkflow } from './workflow-capture.js';
+import {
+  captureWorkflowWithLock,
+  saveWorkflowCopy,
+} from './workflow-capture.js';
 import { readRunBudget, type RunBudget } from './workflow-run-budget.js';
 
 type SessionOwnedWorkflowTool = {
@@ -10705,32 +10706,7 @@ class QwenAgent implements Agent {
     } catch {
       return envelope(null);
     }
-    if (!resolved.source) return envelope(null);
-    const { script } = resolved;
-    let definition: ReturnType<typeof extractAndStripMeta> | undefined;
-    let metaError: string | undefined;
-    try {
-      definition = extractAndStripMeta(script);
-    } catch {
-      metaError = 'Invalid workflow metadata.';
-    }
-    const preview =
-      definition &&
-      buildSavedWorkflowPreview(definition.stripped, config, script);
-    return envelope({
-      v: STATUS_SCHEMA_VERSION,
-      sessionId,
-      name: resolved.name,
-      source: resolved.source,
-      scriptPath: resolved.scriptPath,
-      script,
-      meta: definition?.meta ?? null,
-      ...(definition?.inputs !== undefined
-        ? { inputs: definition.inputs }
-        : {}),
-      ...(preview ? { preview } : {}),
-      ...(metaError !== undefined ? { metaError } : {}),
-    });
+    return envelope(buildSavedWorkflowDetail(sessionId, config, resolved));
   }
 
   private buildSessionLspStatus(sessionId: string): ServeSessionLspStatus {
@@ -15347,23 +15323,26 @@ class QwenAgent implements Agent {
           return answer({ changed: false });
         }
         if (action === 'save-copy') {
-          const script = params['script'];
-          if (
-            typeof script !== 'string' ||
-            !config.isTrustedFolder() ||
-            (await listSavedWorkflows(config)).some(
-              ({ name }) => name === taskId,
-            ) ||
-            !this.canUseWorkflowControls(config) ||
-            !config.isTrustedFolder()
-          )
-            return answer({ changed: false });
-          const result = await saveWorkflowScript(config, {
-            name: taskId,
-            scope: 'project',
-            script,
-          });
-          return answer({ changed: result.status === 'saved' });
+          return answer(
+            await saveWorkflowCopy(
+              config,
+              taskId,
+              params['script'],
+              listSavedWorkflows,
+              () => this.canUseWorkflowControls(config),
+            ),
+          );
+        }
+        if (action === 'preview-run' || action === 'save-run') {
+          return answer(
+            await captureWorkflowWithLock(
+              config,
+              taskId,
+              action,
+              params['capture'],
+              () => session.getUnpersistedWorkflowHistory(),
+            ),
+          );
         }
         // `taskId` is a run id for the control actions, a definition name for
         // `run-saved` and the caller's own start key for `run-script`. Each
@@ -15375,14 +15354,6 @@ class QwenAgent implements Agent {
             : action === 'run-script'
               ? getWorkflowTaskMutationKey(config, taskId, 'script')
               : getWorkflowTaskMutationKey(config, taskId);
-        if (action === 'preview-run' || action === 'save-run') {
-          const attempt = await tryWithWorkflowTaskMutation(mutationClaim, () =>
-            captureWorkflow(config, taskId, action, params['capture'], () =>
-              session.getUnpersistedWorkflowHistory(),
-            ),
-          );
-          return answer(attempt.acquired ? attempt.value : { changed: false });
-        }
         if (action === 'delete-history') {
           // Recovery treats a held mutation lock as a live run.
           await claimInterruptedWorkflowRun(config, taskId);
