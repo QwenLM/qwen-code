@@ -13,6 +13,9 @@ import type {
   ModelInvocableCommandExecutorResult,
 } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
+import { ApprovalMode } from '../config/approval-mode.js';
+import { Storage } from '../config/storage.js';
+import { isSubpath, realpathNearestExisting } from '../utils/paths.js';
 import type { SkillManager } from '../skills/skill-manager.js';
 import { skillRestrictionNames, type SkillConfig } from '../skills/types.js';
 import {
@@ -1057,7 +1060,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
   private readonly skillName: string;
   /** What the confirmation said that the skill does besides adding text. */
   private confirmedEffects?: SkillEffects;
-  /** The skill a one-shot run loads without approval, as it was checked. */
+  /** The text-only skill as it was checked at permission time. */
   private textSkill?: SkillConfig;
 
   constructor(
@@ -1092,18 +1095,41 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       : `Use skill: "${this.skillName}" with args: "${formatArgsForDescription(this.params.args)}"`;
   }
 
-  /**
-   * Skills load user-defined code that runs with the agent's tool
-   * access — they're a privileged sink. In AUTO mode the classifier
-   * needs to inspect the skill name and any inline args before the
-   * skill loads, but the scheduler short-circuits at L4 when
-   * `finalPermission === 'allow'`. The L3 default must be `'ask'` so
-   * the classifier can review it. One-shot runs and Plan with Full Access
-   * can load text alone and check the calls that follow separately.
-   */
+  private canLoadInAuto(skill: SkillConfig): boolean {
+    if (
+      this.config.getApprovalMode?.() !== ApprovalMode.AUTO ||
+      this.params.args ||
+      skill.model
+    )
+      return false;
+    if (skill.level === 'bundled')
+      return skill.name !== 'review' && !isBundledAutofixPr(skill);
+    if (skill.level === 'project' || !this.config.isTrustedFolder())
+      return false;
+    const roots =
+      skill.level === 'user'
+        ? this.config.storage.getUserSkillsDirs()
+        : [Storage.getUserExtensionsDir()];
+    const file = realpathNearestExisting(skill.filePath);
+    return roots.some((root) =>
+      isSubpath(
+        path.join(
+          realpathNearestExisting(path.dirname(root)),
+          path.basename(root),
+        ),
+        file,
+      ),
+    );
+  }
+
   override async getDefaultPermission(): Promise<PermissionDecision> {
     const headless = resolveInteractionMode(this.config) === 'headless';
-    if (!headless && !canUsePlanFullAccess(this.config, ToolNames.SKILL)) {
+    if (
+      !headless &&
+      this.config.getApprovalMode?.() !== ApprovalMode.AUTO &&
+      !canUsePlanFullAccess(this.config, ToolNames.SKILL)
+    ) {
+      this.textSkill = undefined;
       return 'ask';
     }
     const skill = await this.loadSkill().catch(() => null);
@@ -1111,10 +1137,12 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     // content so execution cannot pick up new hooks or tool grants.
     this.textSkill =
       skill &&
-      (headless || canUsePlanFullAccess(this.config, ToolNames.SKILL)) &&
       isTextOnlySkill(skill) &&
+      (headless ||
+        canUsePlanFullAccess(this.config, ToolNames.SKILL) ||
+        this.canLoadInAuto(skill)) &&
       !skillModelInvocationBlock(this.config, this.skillManager, skill)
-        ? skill
+        ? structuredClone(skill)
         : undefined;
     return this.textSkill ? 'allow' : 'ask';
   }
