@@ -66,6 +66,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
 import { parseSwarmUpdatedEvent } from './actions-swarm.js';
+import { skillReplayTiming } from './skill-replay-timing.js';
 import {
   prefetchHistoryPage,
   readHistoryPage,
@@ -1276,6 +1277,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           if (!activeSession || history.sessionId !== activeSession.sessionId) {
             return;
           }
+          history.skillTimings = undefined;
           // Trimming evicts oldest-first, so it can remove the very record
           // the exclusive `beforeRecordId` anchor points at; the daemon
           // never returns the anchor itself, so the evicted stretch would
@@ -1923,6 +1925,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         suppressOwnUserEcho: false,
       };
       const uiEvents: DaemonUiEvent[] = [];
+      const skills = skillReplayTiming(activeSession.sessionId);
       const encounteredRecordIds = new Set<string>();
       const appendFreshEvent = (event: DaemonUiEvent) => {
         for (const recordId of event.sourceRecordIds ?? []) {
@@ -1955,6 +1958,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             subagentTranscriptModeRef.current === 'summary'
               ? projectMainTranscriptEvents(normalized)
               : normalized;
+          skills.observe(event, projected);
           for (const uiEvent of projected) appendFreshEvent(uiEvent);
           if (event.type === 'turn_complete') {
             const stopReason =
@@ -1971,6 +1975,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           );
         }
       }
+      skills.finish();
       isolatedStore.dispatch(uiEvents);
       const state = isolatedStore.getSnapshot();
       return {
@@ -3491,6 +3496,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 activeSession.lastEventId,
                 activeSession.replayDegraded,
               );
+            const skills = skillReplayTiming(activeSession.sessionId);
             const notificationReplayEvents: DaemonEvent[] = [];
             const eventGroups: Array<{
               transcript: DaemonUiEvent[];
@@ -3535,6 +3541,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   subagentTranscriptModeRef.current === 'summary'
                     ? projectMainTranscriptEvents(transcriptEvents)
                     : transcriptEvents;
+                skills.observe(replayEvent, projectedEvents);
                 const groupEvents = [...projectedEvents];
                 if (replayEvent.type === 'turn_complete') {
                   const stopReason =
@@ -3600,6 +3607,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 eventGroups.push({ transcript: [], sideEffects: [] });
               }
             }
+            const skillTimings = skills.finish();
             const allUiEvents = eventGroups.flatMap(
               (group) => group.transcript,
             );
@@ -3690,6 +3698,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   (block) => (block.sourceRecordIds?.length ?? 0) > 0,
                 )?.sourceRecordIds?.[0];
               }
+              transcriptHistoryRef.current.skillTimings =
+                !repairingEpisode && !replayTrimmed && historyHasMore
+                  ? skillTimings
+                  : undefined;
               // Replay must never ratchet the retention window above the
               // configured cap: the committed cap is what bounds every
               // later dispatch, and an escalation here turned one large
@@ -6555,6 +6567,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           .map(getPersistedReplayRecordId)
           .find((recordId): recordId is string => recordId !== undefined);
         const uiEvents: DaemonUiEvent[] = [];
+        const skills = skillReplayTiming(activeSession.sessionId);
         for (const replayEvent of page.events) {
           try {
             const transcriptEvents = filterDaemonUiEventsForTranscript(
@@ -6569,11 +6582,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               addNotice,
               dismissNotice,
             );
-            uiEvents.push(
-              ...(subagentTranscriptModeRef.current === 'summary'
+            const projected =
+              subagentTranscriptModeRef.current === 'summary'
                 ? projectMainTranscriptEvents(transcriptEvents)
-                : transcriptEvents),
-            );
+                : transcriptEvents;
+            skills.observe(replayEvent, projected);
+            uiEvents.push(...projected);
           } catch (error) {
             const message =
               error instanceof Error ? error.message : String(error);
@@ -6592,6 +6606,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             );
           }
         }
+        const skillTimings = skills.finish(history.skillTimings);
         const admission =
           uiEvents.length > 0
             ? materializeTranscriptHistory(
@@ -6654,6 +6669,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         const { blocks } = store.getSnapshot();
         const hasCapacity =
           blocks.length < maxBlocks || blocks.some(isEvictableModLog);
+        history.skillTimings = page.hasMore ? skillTimings : undefined;
         history.initialPage = undefined;
         history.capacityReached = page.hasMore && !hasCapacity;
         history.cursor =
