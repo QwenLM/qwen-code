@@ -12298,7 +12298,11 @@ export function App({
       editor.getText(),
       `/${pending.name}`,
     );
-    if (spec) editor.insertText(spec.changes.insert, { position: 'start' });
+    if (spec)
+      editor.insertText(spec.changes.insert, {
+        position: 'start',
+        suppressSessionSuggestion: true,
+      });
     editor.focus();
   }, [
     chatActive,
@@ -27628,7 +27632,7 @@ export function App({
             }
             expandMobileComposerIfCollapsed();
             promptLinkAttribution.clear();
-            editor.setText(`/${name} `);
+            editor.insertText(`/${name} `, { suppressSessionSuggestion: true });
             editor.focus();
           },
         };

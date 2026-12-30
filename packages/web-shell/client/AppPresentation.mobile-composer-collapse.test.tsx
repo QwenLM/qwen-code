@@ -616,6 +616,7 @@ describe('App defaultMobileComposerCollapsed', () => {
     await flush();
     expect(editorInsertText).toHaveBeenCalledExactlyOnceWith('/my-skill ', {
       position: 'start',
+      suppressSessionSuggestion: true,
     });
     expect(testState.prompt).toBe('unsent draft');
     testState.prompt = '';
