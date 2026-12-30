@@ -26,6 +26,7 @@ export class ClassifierHealth {
       if (id <= this.ignoreThrough) return result;
       if (!result.unavailable) {
         this.ignoreThrough = id;
+        // Only a success dispatched after the latest failure clears it.
         if (id > this.failed) this.failed = 0;
         this.delay = this.retryAt = 0;
       } else if (result.serviceFailure) {
