@@ -324,6 +324,7 @@ class RuntimeObservationPullerTest {
                         "writerGeneration", writerGeneration));
         assertThat(listed.statusCode()).isEqualTo(200);
         assertThat(JSON.parseObject(listed.body()).getJSONArray("entries")).hasSize(2);
+        assertThat(JSON.parseObject(listed.body()).getJSONArray("givenUp")).isEmpty();
 
         HttpResponse<String> acked = postBroker(
                 serverC,

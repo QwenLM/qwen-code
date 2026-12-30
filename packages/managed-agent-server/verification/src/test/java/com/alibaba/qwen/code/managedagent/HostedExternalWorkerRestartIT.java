@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -17,12 +18,14 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.util.FileSystemUtils;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -48,6 +51,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.quote;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
@@ -59,7 +63,8 @@ import static org.junit.jupiter.api.Assertions.assertAll;
  * A shared External worker restarts in place, on its original boot document and endpoint, under a Session whose
  * extension package brings MCP and a command Hook. The next Turn must run both on the restarted worker, and the
  * Session must still close. A command on the worker also outlives a restart of the server. Once the provider confirms
- * that a container is gone for good, its Sessions go on in a new one.
+ * that a container is gone for good, its Sessions go on in a new one. Background Shells and Monitors outlive the
+ * server and the Harness, and end with the worker that ran them.
  */
 @DisabledOnOs(OS.WINDOWS)
 class HostedExternalWorkerRestartIT {
@@ -88,6 +93,8 @@ class HostedExternalWorkerRestartIT {
     private int workerBoots;
     private int sessions;
     private String writerLease = "15s";
+    private boolean serverObserves;
+    private boolean workerObserves;
     private Pin extension;
     private HttpServer model;
     private HttpServer provider;
@@ -168,11 +175,7 @@ class HostedExternalWorkerRestartIT {
         });
         ProcessHandle command = ProcessHandle.of(Long.parseLong(Files.readString(pid).trim())).orElseThrow();
 
-        Path ledger;
-        try (var files = Files.walk(temporary.resolve("cache/owners"))) {
-            ledger = files.filter(file -> file.getFileName().toString().matches("ledger-[0-9a-f-]+\\.json"))
-                    .findFirst().orElseThrow();
-        }
+        Path ledger = ledger();
         await().atMost(Duration.ofSeconds(10)).until(() -> Files.readString(ledger).contains("\"pgid\":" + command.pid()));
 
         // Without a readable record of the killed worker, nothing is stopped and nothing is given up.
@@ -238,9 +241,12 @@ class HostedExternalWorkerRestartIT {
         assertThat(modelFailure.get()).isNull();
     }
 
-    @Test
+    @ParameterizedTest(name = "server={0}, worker={1}")
+    @CsvSource({"false,false", "true,false", "false,true"})
     @Timeout(180)
-    void aBackgroundCommandIsRefusedToTheModelAndTheSessionGoesOn() throws Exception {
+    void aBackgroundCommandIsRefusedToTheModelAndTheSessionGoesOn(boolean server, boolean worker) throws Exception {
+        serverObserves = server;
+        workerObserves = worker;
         boot();
         String session = openSession();
         completeTurn(session, "EXT_BACKGROUND");
@@ -249,6 +255,147 @@ class HostedExternalWorkerRestartIT {
                 Long.class, session)).as("nothing reaches the Broker").isZero();
         completeTurn(session, "EXT_SHELL");
         assertThat(mount.resolve("shell.txt")).hasContent("EXT_SHELL");
+        close(session);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(240)
+    void backgroundWorkOutlivesTheServerAndTheHarness() throws Exception {
+        bootWithBackgroundWork();
+        String session = openSession();
+        ProcessHandle shell = startBackground(session, "EXT_RUN_A");
+        ProcessHandle watch = startBackground(session, "EXT_WATCH_A");
+        assertWork(2);
+        awaitMoreOutput(session);
+        completeTurn(session, "EXT_SHELL");
+
+        restartServer();
+        awaitMoreOutput(session);
+        // The next Harness reads on, although the Turn it finds still waits for an answer.
+        String turn = submit(session, "EXT_AGAIN");
+        awaitApproval(session);
+        stop(harness);
+        startHarness();
+        awaitMoreOutput(session);
+        awaitCompleted(session, turn, "EXT_AGAIN");
+        assertThat(List.of(shell.isAlive(), watch.isAlive())).containsOnly(true);
+
+        // What the Monitor sees starts one Turn in the idle Session.
+        Files.createFile(mount.resolve("EXT_WATCH_A.say"));
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            allow(session);
+            assertEffects("EXT_AGAIN", "EXT_PING");
+        });
+        Files.createFile(mount.resolve("EXT_RUN_A.end"));
+        awaitTask(session, "child_run", "completed");
+        assertThat(run(session, "child_run").path("exitCode").asInt()).isZero();
+        assertEveryLineOnce(session, "end");
+        assertThat(taskState(session, "monitor_run")).isEqualTo("running");
+
+        close(session);
+        assertThat(watch.isAlive()).isFalse();
+        assertThat(taskState(session, "monitor_run")).isEqualTo("cancelled");
+        assertThat(events("mcp.effect")).hasSize(2);
+        assertWork(0);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(240)
+    void aStoppedBackgroundRunKeepsItsLastOutputAndTheRunsOfOthersGoOn() throws Exception {
+        bootWithBackgroundWork();
+        String session = openSession();
+        String other = openSession();
+        ProcessHandle shell = startBackground(session, "EXT_RUN_A");
+        ProcessHandle watch = startBackground(session, "EXT_WATCH_A");
+        ProcessHandle kept = startBackground(other, "EXT_RUN_B");
+        awaitMoreOutput(session);
+
+        cancelTask(session, "child_run");
+        cancelTask(session, "monitor_run");
+        awaitTask(session, "child_run", "cancelled");
+        awaitTask(session, "monitor_run", "cancelled");
+        assertThat(List.of(shell.isAlive(), watch.isAlive())).containsOnly(false);
+        assertEveryLineOnce(session, "bye");
+
+        ProcessHandle closed = startBackground(session, "EXT_RUN_C");
+        awaitMoreOutput(session);
+        close(session);
+        assertThat(closed.isAlive()).isFalse();
+        assertThat(taskState(session, "child_run")).isEqualTo("cancelled");
+        assertEveryLineOnce(session, "bye");
+
+        assertThat(kept.isAlive()).isTrue();
+        awaitMoreOutput(other);
+        cancelTask(other, "child_run");
+        restartServer();
+        awaitTask(other, "child_run", "cancelled");
+        assertThat(kept.isAlive()).isFalse();
+        assertEveryLineOnce(other, "bye");
+        close(other);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(240)
+    void aRestartedWorkerEndsTheBackgroundRunsOnlyWithProof() throws Exception {
+        bootWithBackgroundWork();
+        String session = openSession();
+        String other = openSession();
+        List<ProcessHandle> processes = List.of(startBackground(session, "EXT_RUN_A"),
+                startBackground(session, "EXT_WATCH_A"), startBackground(other, "EXT_RUN_B"));
+        awaitMoreOutput(session);
+        awaitMoreOutput(other);
+
+        killWorker();
+        Path ledger = ledger();
+        byte[] record = Files.readAllBytes(ledger);
+        Files.writeString(ledger, "{}");
+        startWorker();
+        await().during(Duration.ofSeconds(10)).atMost(Duration.ofSeconds(30)).until(() -> List.of(
+                taskState(session, "child_run"), taskState(session, "monitor_run"), taskState(other, "child_run")),
+                states -> states.stream().allMatch("running"::equals));
+        assertThat(processes).allMatch(ProcessHandle::isAlive);
+
+        killWorker();
+        Files.write(ledger, record);
+        startWorker();
+        awaitTask(session, "child_run", "failed");
+        awaitTask(session, "monitor_run", "failed");
+        awaitTask(other, "child_run", "failed");
+        assertThat(processes).noneMatch(ProcessHandle::isAlive);
+        assertEveryLineOnce(session, null);
+        assertEveryLineOnce(other, null);
+        assertThat(Files.readAllLines(mount.resolve("EXT_RUN_A.pid"))).as("nothing runs again").hasSize(1);
+
+        completeTurn(session, "EXT_SHELL");
+        ProcessHandle next = startBackground(session, "EXT_RUN_C");
+        awaitMoreOutput(session);
+        restartWorker();
+        awaitTask(session, "child_run", "failed");
+        assertThat(next.isAlive()).isFalse();
+        close(session);
+        close(other);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(240)
+    void aDeletedContainerEndsItsBackgroundRuns() throws Exception {
+        bootWithBackgroundWork();
+        String session = openSession();
+        startBackground(session, "EXT_RUN_A");
+        startBackground(session, "EXT_WATCH_A");
+        awaitMoreOutput(session);
+
+        deleteContainer();
+        awaitTask(session, "child_run", "failed");
+        awaitTask(session, "monitor_run", "failed");
+        assertEveryLineOnce(session, null);
+        assertWork(0);
+        completeTurn(session, "EXT_SHELL");
+        assertThat(containers).hasSize(2);
         close(session);
         assertThat(modelFailure.get()).isNull();
     }
@@ -327,6 +474,97 @@ class HostedExternalWorkerRestartIT {
             assertThat(mount.resolve(startedFile)).isNotEmptyFile();
         });
         return turn;
+    }
+
+    private Path ledger() throws IOException {
+        try (var files = Files.walk(temporary.resolve("cache/owners"))) {
+            return files.filter(file -> file.getFileName().toString().matches("ledger-[0-9a-f-]+\\.json"))
+                    .findFirst().orElseThrow();
+        }
+    }
+
+    private void bootWithBackgroundWork() throws Exception {
+        serverObserves = true;
+        workerObserves = true;
+        writerLease = "60s";
+        boot();
+    }
+
+    private ProcessHandle startBackground(String session, String prompt) throws Exception {
+        completeTurn(session, prompt);
+        Path pid = mount.resolve(prompt + ".pid");
+        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> assertThat(pid).isNotEmptyFile());
+        return ProcessHandle.of(Long.parseLong(Files.readString(pid).trim())).orElseThrow();
+    }
+
+    /** The newest background run of the Session in this domain. */
+    private JsonNode run(String session, String domain) {
+        return HostedGateTestSupport.extensionRecords(jdbc, tenant, session, domain).getLast();
+    }
+
+    private String taskPath(String session, String domain) {
+        String record = ManagedExtensionProjection.RECORD_BODIES.get(domain).recordId().apply(run(session, domain));
+        return "/v1/agents/sessions/" + session + "/tasks/"
+                + ManagedExtensionProjection.taskId(ManagedExtensionProjection.recordKey(session, domain, record));
+    }
+
+    private String taskState(String session, String domain) throws Exception {
+        return api("GET", taskPath(session, domain), null, null, 200).path("state").asText();
+    }
+
+    private void awaitTask(String session, String domain, String state) {
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> assertThat(taskState(session, domain)).isEqualTo(state));
+    }
+
+    private void cancelTask(String session, String domain) throws Exception {
+        api("POST", taskPath(session, domain) + "/cancel", null, "cancel-" + session + domain, 202);
+    }
+
+    /** The saved output of the newest background Shell, line by line. */
+    private List<String> output(String session) throws Exception {
+        JsonNode manifest = run(session, "child_run").path("outputRef");
+        var output = new ByteArrayOutputStream();
+        if (!manifest.isNull()) {
+            for (JsonNode content : json.readTree(resource(session, manifest)).path("contents")) {
+                for (JsonNode page : content.at("/body/pages")) {
+                    for (JsonNode segment : json.readTree(resource(session, page.path("ref"))).path("segments")) {
+                        output.write(resource(session, segment.path("ref")));
+                    }
+                }
+            }
+        }
+        return output.toString(StandardCharsets.UTF_8).lines().toList();
+    }
+
+    private byte[] resource(String session, JsonNode ref) {
+        return jdbc.queryForObject("SELECT inline_bytes FROM ma_resource WHERE tenant_id = ? AND session_id = ?"
+                + " AND resource_id = ?", byte[].class, tenant, session, ref.path("resourceId").asText());
+    }
+
+    private void awaitMoreOutput(String session) throws Exception {
+        int before = output(session).size();
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() ->
+                assertThat(output(session)).hasSizeGreaterThan(before + 1));
+    }
+
+    /** The command counts its lines. The last one tells how it ended, unless it was cut off. */
+    private void assertEveryLineOnce(String session, String end) throws Exception {
+        List<String> lines = output(session);
+        int counted = end == null ? lines.size() : lines.size() - 1;
+        assertThat(counted).isPositive();
+        assertThat(lines.subList(0, counted)).isEqualTo(
+                IntStream.rangeClosed(1, counted).mapToObj(line -> "line-" + line).toList());
+        if (end != null) {
+            assertThat(lines.getLast()).isEqualTo(end);
+        }
+    }
+
+    private void assertWork(int backgroundRuns) throws Exception {
+        JsonNode work = send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                + "/internal/managed-ops/v1/runtime/work?provisionRequestId=" + containers.getLast()))
+                .header("Authorization", "Bearer " + TOKEN), "GET", null, 200);
+        assertThat(work.path("runningToolCalls").asInt()).isZero();
+        assertThat(work.path("backgroundRuns").asInt()).isEqualTo(backgroundRuns);
     }
 
     private void restartServer() {
@@ -410,6 +648,7 @@ class HostedExternalWorkerRestartIT {
                 "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused",
                 "--qwen.managed-agent.session-store.writer-lease-duration=" + writerLease,
+                "--qwen.managed-agent.runtime-observation.enabled=" + serverObserves,
                 "--qwen.managed-agent.dispatch.lease-duration=10s",
                 "--qwen.managed-agent.dispatch.lease-renew-interval=3s",
                 "--qwen.managed-agent.harness.enabled=true",
@@ -519,6 +758,9 @@ class HostedExternalWorkerRestartIT {
         var env = builder.environment();
         env.clear();
         env.putAll(Map.of("PATH", System.getenv("PATH"), "HOME", container.toString()));
+        if (workerObserves) {
+            env.put("QWEN_MANAGED_RUNTIME_OBSERVATION", "1");
+        }
         Process started = builder.start();
         assertThat(started.inputReader(StandardCharsets.UTF_8).readLine()).as("worker ready line").isNotBlank();
         worker = started;
@@ -604,9 +846,11 @@ class HostedExternalWorkerRestartIT {
                     .put("created", 0).put("model", "restart-fixture");
             var choice = chunk.putArray("choices").addObject().put("index", 0);
             var delta = choice.putObject("delta").put("role", "assistant");
-            String nativeTool = Map.of("EXT_WRITE", "write_file", "EXT_SHELL", "run_shell_command",
-                    "EXT_LONG", "run_shell_command", "EXT_OUTLIVE", "run_shell_command",
-                    "EXT_BACKGROUND", "run_shell_command").get(prompt);
+            String nativeTool = prompt.startsWith("EXT_RUN_") ? "run_shell_command"
+                    : prompt.startsWith("EXT_WATCH_") ? "monitor"
+                    : Map.of("EXT_WRITE", "write_file", "EXT_SHELL", "run_shell_command",
+                            "EXT_LONG", "run_shell_command", "EXT_OUTLIVE", "run_shell_command",
+                            "EXT_BACKGROUND", "run_shell_command").get(prompt);
             boolean unstarted = result != null && result.toString().contains("this tool was not started");
             boolean call = (result == null || unstarted) && !mcpName.isEmpty();
             if (call) {
@@ -614,14 +858,18 @@ class HostedExternalWorkerRestartIT {
                         .put("id", "call_" + prompt + (unstarted ? "_2" : "")).put("type", "function")
                         .putObject("function").put("name", nativeTool == null ? mcpName : nativeTool)
                         .put("arguments", json.writeValueAsString("write_file".equals(nativeTool)
-                                ? Map.of("file_path", "approved.txt", "content", prompt) : nativeTool != null
+                                ? Map.of("file_path", "approved.txt", "content", prompt) : "monitor".equals(nativeTool)
+                                ? Map.of("description", "watch", "command", ("echo $$ >> X.pid; until [ -e X.say ]; do sleep 0.2;"
+                                        + " done; echo EXT_$(echo PING); exec sleep 300").replace("X", prompt)) : nativeTool != null
                                 ? Map.of("command", switch (prompt) {
                                     case "EXT_LONG" -> "echo $$ >> long.pid; exec sleep 300";
                                     case "EXT_OUTLIVE" -> "echo before-$((1 + 1)); echo run >> outlive.txt;"
                                             + " until [ -e go ]; do sleep 1; done; echo after-$((1 + 1))";
                                     case "EXT_BACKGROUND" -> "printf EXT_BACKGROUND >> background.txt";
-                                    default -> "printf EXT_SHELL >> shell.txt";
-                                }, "is_background", "EXT_BACKGROUND".equals(prompt))
+                                    case "EXT_SHELL" -> "printf EXT_SHELL >> shell.txt";
+                                    default -> ("echo $$ >> X.pid; trap 'echo bye; exit 3' TERM; i=0; until [ -e X.end ];"
+                                            + " do i=$((i+1)); echo line-$i; sleep 0.2; done; echo end").replace("X", prompt);
+                                }, "is_background", "EXT_BACKGROUND".equals(prompt) || prompt.startsWith("EXT_RUN_"))
                                 : Map.of("value", prompt)));
             } else {
                 boolean complete = !"EXT_OUTLIVE".equals(prompt) || String.valueOf(result).contains("before-2")
