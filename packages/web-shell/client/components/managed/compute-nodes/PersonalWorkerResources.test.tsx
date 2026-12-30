@@ -118,6 +118,104 @@ it('still shows a snapshot stamped slightly ahead when the gateway clock leads t
   expect(container.textContent).toContain('Root: 9.0 GiB free');
 });
 
+it('re-arms expiry after the wall clock jumps backwards', () => {
+  const node = makeWorkerNode({
+    resources: { cpuPercent: 20, sampledAt: new Date().toISOString() },
+  });
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <WorkerResourceSummary node={node} showRoot={false} />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toContain('CPU 20%');
+  act(() => {
+    vi.setSystemTime(Date.now() - 60_000);
+    vi.advanceTimersByTime(90_000);
+  });
+  expect(container.textContent).toContain('CPU 20%');
+  act(() => {
+    vi.advanceTimersByTime(61_000);
+  });
+  expect(container.textContent).not.toContain('CPU 20%');
+});
+
+it('keeps dynamic values for a draining node that is still connected', () => {
+  const node = makeWorkerNode({
+    draining: true,
+    online: true,
+    resources: { cpuPercent: 33, sampledAt: new Date().toISOString() },
+  });
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <WorkerResourceSummary node={node} showRoot={false} />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toContain('CPU 33%');
+});
+
+it('hides directory space for an offline node even when a measurement exists', () => {
+  const node = makeWorkerNode({
+    online: false,
+    onlineState: 'OFFLINE',
+    resources: {
+      singleRootFreeBytes: 9 * GiB,
+      sampledAt: new Date().toISOString(),
+    },
+  });
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <WorkerDirectorySpace
+          node={node}
+          measurement={{ bytes: 5 * GiB, sampledAt: Date.now() }}
+        />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toBe('');
+});
+
+it('does not fall back to root space on a multi-root node', () => {
+  const node = makeWorkerNode({
+    allowedRoots: ['/a', '/b'],
+    resources: {
+      singleRootFreeBytes: 9 * GiB,
+      sampledAt: new Date().toISOString(),
+    },
+  });
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <WorkerDirectorySpace node={node} />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toBe('');
+});
+
+it('omits root space from the summary when a directory surface owns it', () => {
+  const node = makeWorkerNode({
+    resources: {
+      cpuPercent: 12,
+      singleRootFreeBytes: 9 * GiB,
+      sampledAt: new Date().toISOString(),
+    },
+  });
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <WorkerResourceSummary node={node} showRoot={false} />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toContain('CPU 12%');
+  expect(container.textContent).not.toContain('Root:');
+});
+
 it('falls back to fresh root space when the directory measurement expires', () => {
   const node = makeWorkerNode({
     allowedRoots: ['/work'],

@@ -10,7 +10,6 @@ import {
   type WorkerGatewayNode,
 } from './worker-gateway-client';
 import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
-import { isPersonalWorkerNodeOnline } from './personal-worker-workspace-meta';
 
 const GiB = 1024 ** 3;
 // Gateway stamps use its wall clock; a lagging browser clock must not hide
@@ -24,7 +23,18 @@ function useFresh(sampledAt: number) {
   const fresh = sampledAt <= now + CLOCK_SKEW_TOLERANCE_MS && now < expires;
   useEffect(() => {
     if (!fresh) return;
-    const timer = setTimeout(expire, Math.max(0, expires - Date.now()));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Re-arm after firing: a backward wall-clock jump can leave the snapshot
+    // fresh again, and a single timer would never schedule its successor.
+    const schedule = () => {
+      const remaining = expires - Date.now();
+      if (remaining <= 0) return;
+      timer = setTimeout(() => {
+        expire();
+        schedule();
+      }, remaining);
+    };
+    schedule();
     return () => clearTimeout(timer);
   }, [expires, fresh]);
   return fresh;
@@ -39,9 +49,10 @@ export function WorkerResourceSummary({
 }) {
   const copy = useWorkerWorkspaceMessages();
   const r = node.resources;
+  // A draining worker is still connected; only a lost connection invalidates
+  // the snapshot, not the picker's separate decision to disable the row.
   const fresh =
-    useFresh(Date.parse(r?.sampledAt ?? '')) &&
-    isPersonalWorkerNodeOnline(node);
+    useFresh(Date.parse(r?.sampledAt ?? '')) && node.online === true;
   if (!r) return null;
   const cpu = fresh ? r.cpuPercent : undefined;
   const available = fresh ? r.availableMemoryBytes : undefined;
@@ -92,8 +103,7 @@ export function WorkerDirectorySpace({
       ? node.resources?.singleRootFreeBytes
       : undefined;
   const size = formatCapacityBytes(bytes);
-  if (!isPersonalWorkerNodeOnline(node) || bytes === undefined || !size)
-    return null;
+  if (node.online !== true || bytes === undefined || !size) return null;
   return (
     <span className="block text-xs text-muted-foreground tabular-nums [overflow-wrap:anywhere]">
       {directoryFresh ? copy.directoryFree(size) : copy.rootFree(size)}

@@ -40,7 +40,7 @@ import type {
   PersonalWorkspaceRecord,
   PublicWorkerNode,
   WorkerNodeRecord,
-  WorkerResources,
+  WorkerResourceSnapshot,
   WorkspaceIsolationClass,
 } from './types.js';
 import { directorySpace, sanitizeResources } from './worker-resources.js';
@@ -115,7 +115,7 @@ export interface EnrollResult {
 export function toPublicWorkerNode(
   node: WorkerNodeRecord,
   isOnline: boolean,
-  resources?: WorkerResources,
+  resources?: WorkerResourceSnapshot,
 ): PublicWorkerNode {
   return {
     ...(resources && { resources }),
@@ -155,7 +155,7 @@ export class WorkerService {
   readonly #offlineGraceMs: number;
   readonly #controlTimeoutMs: number;
   readonly #now: () => number;
-  readonly #resources = new Map<string, WorkerResources>();
+  readonly #resources = new Map<string, WorkerResourceSnapshot>();
   readonly #revocationListeners = new Set<RevocationListener>();
   readonly #syncedNodeShellCapability = new Map<string, boolean>();
   readonly #activeNodeCapabilitySync = new Map<string, Promise<boolean>>();
@@ -654,7 +654,7 @@ export class WorkerService {
     return this.#now() - node.lastHeartbeatAt <= this.#offlineGraceMs;
   }
 
-  getResources(node: WorkerNodeRecord): WorkerResources | undefined {
+  getResources(node: WorkerNodeRecord): WorkerResourceSnapshot | undefined {
     return node.status === 'ACTIVE'
       ? this.#resources.get(`${node.tenantId}\0${node.nodeId}`)
       : undefined;

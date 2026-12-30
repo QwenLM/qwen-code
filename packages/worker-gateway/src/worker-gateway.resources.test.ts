@@ -125,12 +125,20 @@ it('accepts malformed and legacy polls without carrying stale fields across poll
   expect(await poll()).not.toHaveProperty('resources');
   expect(
     await poll({
+      arch: 'wasm32',
       cpuCount: '4',
       cpuPercent: -1,
+      totalMemoryBytes: 0,
       availableMemoryBytes: -2,
       singleRootFreeBytes: 1.5,
     }),
   ).not.toHaveProperty('resources');
+  const bounded = (
+    await poll({ arch: 'x64', cpuCount: 65537, singleRootFreeBytes: -1 })
+  )['resources'];
+  expect(bounded).toMatchObject({ arch: 'x64', sampledAt: sampledAt() });
+  expect(bounded).not.toHaveProperty('cpuCount');
+  expect(bounded).not.toHaveProperty('singleRootFreeBytes');
   expect(await poll([])).not.toHaveProperty('resources');
   const lastSample = { arch: 'x64', cpuPercent: 0, sampledAt: sampledAt() };
   expect((await poll({ arch: 'x64', cpuPercent: 0 }))['resources']).toEqual(
@@ -176,4 +184,25 @@ it('forwards only valid disk space for authorized list and probe results', async
     expect(await request(false, 42)).not.toHaveProperty('diskFreeBytes');
     expect(await request(true, -1)).not.toHaveProperty('diskFreeBytes');
   }
+  const probe = async (patch: Record<string, unknown>) => {
+    Object.assign(result, { allowed: true, diskFreeBytes: 42 }, patch);
+    const res = await postJson(
+      `${url}/probe-directory`,
+      { path: '/tmp' },
+      headers,
+    );
+    expect(res.status).toBe(200);
+    return res.json;
+  };
+  expect(await probe({ exists: false })).not.toHaveProperty('diskFreeBytes');
+  expect(await probe({ isDirectory: false })).not.toHaveProperty(
+    'diskFreeBytes',
+  );
+  Object.assign(result, { exists: false, isDirectory: true, allowed: true });
+  const contradictoryList = await postJson(
+    `${url}/list-directory`,
+    { path: '/tmp' },
+    headers,
+  );
+  expect(contradictoryList.status).toBe(502);
 });

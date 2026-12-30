@@ -101,3 +101,64 @@ it('omits unavailable disk space instead of reporting zero', async () => {
   vi.spyOn(fs, 'statfs').mockRejectedValue(new Error('unavailable'));
   expect(await diskFreeBytes('/gone')).toBeUndefined();
 });
+
+it('drops the CPU baseline after a long gap instead of averaging the disconnect', async () => {
+  const sampler = new WorkerResourceSampler();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+  let user = 100;
+  let idle = 10;
+  vi.spyOn(os, 'cpus').mockImplementation(() => [
+    {
+      model: 'cpu',
+      speed: 1,
+      times: { user, idle, irq: 0, sys: 0, nice: 0 },
+    },
+  ]);
+  await sampler.sample(['/a']);
+  user += 1;
+  idle += 3599;
+  clock.mockReturnValue(3_600_000);
+  expect((await sampler.sample(['/a'])).cpuPercent).toBeUndefined();
+});
+
+it('drops the baseline when the visible CPU count changes', async () => {
+  const sampler = new WorkerResourceSampler();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+  let cores = 8;
+  vi.spyOn(os, 'cpus').mockImplementation(() =>
+    Array.from({ length: cores }, () => ({
+      model: 'cpu',
+      speed: 1,
+      times: { user: 100, idle: 10, irq: 0, sys: 0, nice: 0 },
+    })),
+  );
+  await sampler.sample([]);
+  clock.mockReturnValue(15_000);
+  cores = 4;
+  expect((await sampler.sample([])).cpuPercent).toBeUndefined();
+});
+
+it('reports host core count because the percentage is host-wide', async () => {
+  vi.spyOn(os, 'cpus').mockImplementation(() =>
+    Array.from({ length: 8 }, () => ({
+      model: 'cpu',
+      speed: 1,
+      times: { user: 1, idle: 1, irq: 0, sys: 0, nice: 0 },
+    })),
+  );
+  vi.spyOn(os, 'availableParallelism').mockReturnValue(2);
+  expect((await new WorkerResourceSampler().sample([])).cpuCount).toBe(8);
+});
+
+it('shares one statfs read for a hung mount instead of stacking threads', async () => {
+  vi.useFakeTimers();
+  const statfs = vi
+    .spyOn(fs, 'statfs')
+    .mockImplementation(() => new Promise<never>(() => {}));
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const pending = diskFreeBytes('/hung-mount');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await pending).toBeUndefined();
+  }
+  expect(statfs).toHaveBeenCalledTimes(1);
+});

@@ -89,7 +89,7 @@ export type {
   WorkerNodeRecord,
   WorkerNodeStatus,
   WorkerOnlineState,
-  WorkerResources,
+  WorkerResourceSnapshot,
   WorkspaceIsolationClass,
 } from './types.js';
 export {

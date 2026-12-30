@@ -8,6 +8,9 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 
 const SAMPLE_INTERVAL_MS = 10_000;
+// A long gap (disconnect, suspend) would turn the next percentage into an
+// average of that whole window, so drop the baseline instead.
+const CPU_BASELINE_MAX_GAP_MS = 30_000;
 
 interface WorkerResources {
   arch: string;
@@ -17,6 +20,8 @@ interface WorkerResources {
   availableMemoryBytes?: number;
   singleRootFreeBytes?: number;
 }
+
+const inFlightDiskReads = new Map<string, Promise<number | undefined>>();
 
 // A slow mount must not hold up presence or directory replies.
 async function bestEffort<T>(read: () => Promise<T>): Promise<T | undefined> {
@@ -35,12 +40,27 @@ async function bestEffort<T>(read: () => Promise<T>): Promise<T | undefined> {
   }
 }
 
-export function diskFreeBytes(directory: string) {
-  return bestEffort(async () => {
+async function readDiskFreeBytes(directory: string) {
+  try {
     const { bavail, bsize } = await fs.statfs(directory);
     const bytes = bavail * bsize;
     return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : undefined;
-  });
+  } catch {
+    return undefined;
+  }
+}
+
+export function diskFreeBytes(directory: string) {
+  // statfs cannot be cancelled. Sharing the in-flight read keeps a hung mount
+  // from stacking one pooled thread per sample attempt.
+  let pending = inFlightDiskReads.get(directory);
+  if (!pending) {
+    pending = readDiskFreeBytes(directory).finally(() =>
+      inFlightDiskReads.delete(directory),
+    );
+    inFlightDiskReads.set(directory, pending);
+  }
+  return bestEffort(() => pending);
 }
 
 async function memory() {
@@ -65,6 +85,7 @@ async function memory() {
 export class WorkerResourceSampler {
   #previous?: { count: number; total: number; idle: number };
   #nextSample = 0;
+  #lastSampleAt?: number;
   #root?: string;
   #cached?: Promise<WorkerResources>;
 
@@ -72,6 +93,13 @@ export class WorkerResourceSampler {
     // Wall clock, not performance.now(): the latter stops during suspend, so a
     // post-resume heartbeat would resend the pre-suspend snapshot.
     const now = Date.now();
+    if (
+      this.#lastSampleAt !== undefined &&
+      now - this.#lastSampleAt > CPU_BASELINE_MAX_GAP_MS
+    ) {
+      this.#previous = undefined;
+    }
+    this.#lastSampleAt = now;
     const root = roots.length === 1 ? roots[0] : undefined;
     if (!this.#cached || now >= this.#nextSample || root !== this.#root) {
       this.#nextSample = now + SAMPLE_INTERVAL_MS;
@@ -88,7 +116,8 @@ export class WorkerResourceSampler {
     try {
       const cpus = os.cpus();
       if (cpus.length) {
-        result.cpuCount = Math.min(cpus.length, os.availableParallelism());
+        // Percent is host-wide CPU time, so the count must be host-wide too.
+        result.cpuCount = cpus.length;
         let total = 0;
         let idle = 0;
         for (const { times } of cpus) {

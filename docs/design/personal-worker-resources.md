@@ -14,8 +14,11 @@ Node names, platforms, status and roots alone cannot distinguish suitable build 
 
 ## Boundaries
 
-- `sampledAt` is gateway receipt time. The browser tolerates up to 60 seconds of skew ahead of its own clock, so a lagging browser clock does not hide live snapshots.
-- The CLI samples cache for 10 seconds against the wall clock, so a host resume resamples instead of resending pre-suspend values.
+- `sampledAt` is gateway receipt time. The browser tolerates up to 60 seconds of skew ahead of its own clock, so a lagging browser clock does not hide live snapshots, and the expiry timer re-arms if the wall clock jumps backwards.
+- The CLI samples cache for 10 seconds against the wall clock, so a host resume resamples instead of resending pre-suspend values. A gap longer than 30 seconds discards the CPU baseline rather than reporting an average over a disconnect.
+- CPU percentage is host-wide, so `cpuCount` reports host cores; memory still respects the container limit because it is read from available memory.
+- Concurrent reads of one path share a single `statfs`; a hung mount therefore occupies at most one pooled thread instead of one per sample.
+- A draining node is still connected and keeps live values; only a lost connection or an expired snapshot hides them.
 - When a directory measurement expires, the picker falls back to a single-root estimate labeled as the root, even if that subdirectory sits on another mount. Hiding the value would be the alternative.
 - The compute-node management card does not consume these snapshots; that remains out of scope.
 

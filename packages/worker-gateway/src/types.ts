@@ -68,7 +68,7 @@ export interface WorkerNodeRecord {
   readonly updatedAt: number;
 }
 
-export interface WorkerResources {
+export interface WorkerResourceSnapshot {
   readonly sampledAt: string;
   readonly arch?: string;
   readonly cpuCount?: number;
@@ -79,7 +79,7 @@ export interface WorkerResources {
 }
 
 export interface PublicWorkerNode {
-  readonly resources?: WorkerResources;
+  readonly resources?: WorkerResourceSnapshot;
   readonly nodeId: string;
   readonly displayName: string;
   readonly status: WorkerNodeStatus;

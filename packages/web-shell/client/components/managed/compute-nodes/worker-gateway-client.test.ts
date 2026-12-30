@@ -104,6 +104,37 @@ it('maps only valid resource fields, including zero space, on nodes and director
   });
 });
 
+it('drops disk space from contradictory probes and rejects non-object payloads', async () => {
+  const probe = async (patch: Record<string, unknown>) => {
+    const client = createWorkerGatewayClient({
+      request: async () =>
+        jsonResponse({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: '/work',
+          diskFreeBytes: 42,
+          ...patch,
+        }),
+    });
+    return client.probeDirectory('one', '/work');
+  };
+  expect(await probe({ allowed: false })).not.toHaveProperty('diskFreeBytes');
+  expect(await probe({ exists: false })).not.toHaveProperty('diskFreeBytes');
+  expect(await probe({ isDirectory: false })).not.toHaveProperty(
+    'diskFreeBytes',
+  );
+  expect(await probe({ diskFreeBytes: -1 })).not.toHaveProperty(
+    'diskFreeBytes',
+  );
+  const malformed = createWorkerGatewayClient({
+    request: async () => jsonResponse([1, 2]),
+  });
+  await expect(malformed.probeDirectory('one', '/work')).rejects.toMatchObject({
+    status: 502,
+  });
+});
+
 function parseMsvcCommandLine(commandLine: string): string[] {
   const args: string[] = [];
   let i = 0;

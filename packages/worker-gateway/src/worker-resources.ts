@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { WorkerResources } from './types.js';
+import type { WorkerResourceSnapshot } from './types.js';
 
 function bytes(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -24,7 +24,7 @@ export function sanitizeResources(
   value: unknown,
   rootCount: number,
   now: number,
-): WorkerResources | undefined {
+): WorkerResourceSnapshot | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
   const {
     arch,
