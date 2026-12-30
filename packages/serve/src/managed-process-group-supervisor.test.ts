@@ -85,7 +85,11 @@ describe.skipIf(process.platform === 'win32')(
       });
       runs.push(run);
 
-      expect(await exit(run)).toMatchObject({ exitCode: 7 });
+      await exit(run);
+      expect(await run.settleOnEmpty()).toEqual({
+        exitCode: 7,
+        exitSignal: null,
+      });
       expect(output).toBe('isolated two words\n');
     });
 
