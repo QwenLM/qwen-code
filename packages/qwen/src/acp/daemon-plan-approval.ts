@@ -384,10 +384,15 @@ export class DaemonPlanApprovalController {
         )
       : currentPlanMode;
 
+    const isRestoreChoice =
+      chosen === PLAN_RESTORE_PREVIOUS_OPTION_ID || chosen === 'allow';
     const expected = rawResponse['expectedPlanExecutionMode'];
     if (
       livePlanMode !== undefined &&
-      (typeof expected !== 'string' || expected !== livePlanMode)
+      (isRestoreChoice
+        ? typeof expected !== 'string' || expected !== livePlanMode
+        : expected !== undefined &&
+          (typeof expected !== 'string' || expected !== livePlanMode))
     ) {
       return { outcome: { outcome: 'cancelled' } };
     }
@@ -399,10 +404,7 @@ export class DaemonPlanApprovalController {
       if (!targetMode) {
         return { outcome: { outcome: 'cancelled' } };
       }
-    } else if (
-      chosen === PLAN_RESTORE_PREVIOUS_OPTION_ID ||
-      chosen === 'allow'
-    ) {
+    } else if (isRestoreChoice) {
       targetMode = livePlanMode ?? 'default';
     } else {
       targetMode = parseNonPlanDaemonMode(

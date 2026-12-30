@@ -255,6 +255,28 @@ describe('DaemonPlanApprovalController (#22386 & #22839)', () => {
       outcome: { outcome: 'selected', optionId: 'default' },
     });
     expect(controller.consumePendingExitMode(SESSION_ID)).toBe('auto');
+
+    // Selecting an explicit target mode optionId directly (e.g. 'yolo') names
+    // the approved execution mode itself, so omitting expectedPlanExecutionMode
+    // still succeeds, while a stale expectedPlanExecutionMode is still rejected.
+    await expect(
+      controller.interceptPermission(
+        makeExitPlanRequest(),
+        async () =>
+          ({
+            outcome: { outcome: 'selected', optionId: 'yolo' },
+            expectedPlanExecutionMode: 'default',
+          }) as unknown as RequestPermissionResponse,
+      ),
+    ).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
+    expect(controller.consumePendingExitMode(SESSION_ID)).toBeUndefined();
+
+    await expect(
+      controller.interceptPermission(makeExitPlanRequest(), async () => ({
+        outcome: { outcome: 'selected', optionId: 'yolo' },
+      })),
+    ).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yolo' } });
+    expect(controller.consumePendingExitMode(SESSION_ID)).toBe('yolo');
   });
 
   it('launches sub-session, emits plan_summary tool_call_update, suppresses follow-up update, and interrupts parent turn', async () => {
