@@ -353,6 +353,27 @@ export interface ServeSessionSupportedCommandsStatus
   unavailable?: true;
 }
 
+// Older children accept run-saved but silently ignore an attached budget.
+export function workflowBudgetError(
+  action: string,
+  budget: unknown,
+): string | undefined {
+  if (action !== 'run-saved-with-budget') {
+    return budget === undefined
+      ? undefined
+      : 'A budget requires run-saved-with-budget';
+  }
+  if (
+    !budget ||
+    typeof budget !== 'object' ||
+    Array.isArray(budget) ||
+    !Object.keys(budget).length
+  ) {
+    return 'Expected a non-empty workflow budget';
+  }
+  return undefined;
+}
+
 /**
  * The start input a workflow-action request carries, or `undefined` when it
  * carries none — in which case the request reaching the session runtime is
@@ -366,6 +387,9 @@ export function readServeWorkflowActionInput(
   body: Record<string, unknown>,
 ): ServeWorkflowActionInput | undefined {
   const input: ServeWorkflowActionInput = {};
+  if (Object.hasOwn(body, 'budget')) {
+    input.budget = body['budget'] as ServeWorkflowActionInput['budget'];
+  }
   // `args` is any JSON value, `null` included, so presence decides.
   if (Object.hasOwn(body, 'args')) input.args = body['args'];
   if (Object.hasOwn(body, 'sourceRef')) {

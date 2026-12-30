@@ -330,6 +330,9 @@ conformance.daemonToChildRequest(
           preview: {
             agentCallSites: 0,
             argsMaxDepth: 64,
+            ...(result.workflow.preview.defaultModels !== undefined && {
+              defaultModels: ['openai:other-fake-model'],
+            }),
             warningAgents: 15,
             warningTokens: 1_500_000,
           },

@@ -44,6 +44,7 @@ import {
 import { PlanExecutionView } from './PlanExecutionView';
 import type { OpenSubagentDetails } from '../../subagentDetailsContext';
 import { WorkflowExecutionView } from './WorkflowExecutionView';
+import { WorkflowRecoveryAction } from './WorkflowRecoveryAction';
 import {
   localizeAgentTypeName,
   localizeToolDisplayName,
@@ -702,7 +703,10 @@ export function TasksStatusMessage({
       const sessionId = expectedSessionIdRef.current;
       setBusy(true);
       try {
-        const result = await actions.controlWorkflowTask(task.id, action);
+        const result =
+          action === 'pause'
+            ? await actions.controlWorkflowTask(task.id, action)
+            : await actions.controlWorkflowTask(task.id, action, sessionId);
         if (expectedSessionIdRef.current !== sessionId) return;
         if (!result.changed) {
           setActionError(t('workflow.action.unavailable'));
@@ -1130,6 +1134,7 @@ export function TasksStatusMessage({
                 {expanded && (
                   <div className={styles.inlineDetail} data-kind={task.kind}>
                     <TaskDetail
+                      sessionId={message.snapshot.sessionId}
                       task={task}
                       onOpenSubagent={onOpenSubagent}
                       t={t}
@@ -1185,6 +1190,7 @@ export function TasksStatusMessage({
         <>
           {actionError && <div className={styles.error}>{actionError}</div>}
           <TaskDetail
+            sessionId={message.snapshot.sessionId}
             task={selectedTask}
             onOpenSubagent={onOpenSubagent}
             t={t}
@@ -1282,6 +1288,7 @@ export function shellTaskPanelTitle(
 }
 
 function TaskDetail({
+  sessionId,
   task,
   onOpenSubagent,
   t,
@@ -1295,6 +1302,7 @@ function TaskDetail({
   onDeleteWorkflowHistory,
   onCancelConfirmDismiss,
 }: {
+  sessionId: string;
   task: DaemonSessionTaskStatus;
   onOpenSubagent?: OpenSubagentDetails;
   t: ReturnType<typeof useI18n>['t'];
@@ -1314,9 +1322,27 @@ function TaskDetail({
   // Restarting a run restored from history is a daemon capability: an older
   // daemon answers those actions with `{changed: false}`, so without the flag
   // the controls stay hidden for history the way they were before it existed.
+  const connection = useConnection();
   const retryHistorical =
-    useConnection().supportedCommands?.workflowToolFeatures?.retryHistorical ===
+    connection.supportedCommands?.workflowToolFeatures?.retryHistorical ===
     true;
+  const recovery = (action: 'resume' | 'retry' | 'rerun') =>
+    onWorkflowAction &&
+    connection.sessionId === sessionId && (
+      <WorkflowRecoveryAction
+        key={JSON.stringify([
+          sessionId,
+          task.id,
+          task.startTime,
+          task.status,
+          action,
+        ])}
+        runId={task.id}
+        action={action}
+        busy={busy}
+        onConfirm={() => onWorkflowAction(action)}
+      />
+    );
   const terminalIcon = terminalStatusIcon(task.status);
   const stClass = statusClassName(task.status);
   const isAbandonable = task.kind === 'agent' && task.status === 'paused';
@@ -1329,7 +1355,8 @@ function TaskDetail({
     task.kind === 'workflow' &&
     task.isBackgrounded &&
     task.status === 'running';
-  const canResume = task.kind === 'workflow' && task.status === 'paused';
+  const canResume =
+    task.kind === 'workflow' && !task.isHistorical && task.status === 'paused';
   // A run restored from history restarts like a live one, as long as the
   // daemon takes those actions for history and its history has the args to
   // start it with -- which covers a run whose args were too large to keep and
@@ -1465,16 +1492,14 @@ function TaskDetail({
           </>
         ) : (
           <>
-            {(canPause || canResume) && onWorkflowAction && (
+            {canPause && onWorkflowAction && (
               <button
                 type="button"
                 className={styles.actionButton}
                 disabled={busy}
-                onClick={() => onWorkflowAction(canPause ? 'pause' : 'resume')}
+                onClick={() => onWorkflowAction('pause')}
               >
-                {canPause
-                  ? t('workflow.action.pause')
-                  : t('workflow.action.resume')}
+                {t('workflow.action.pause')}
               </button>
             )}
             {restartWithheld && (
@@ -1482,27 +1507,9 @@ function TaskDetail({
                 {t('workflow.action.argsUnavailable')}
               </span>
             )}
-            {canRetry && onWorkflowAction && (
-              <button
-                type="button"
-                className={`${styles.actionButton} ${styles.primaryActionButton}`}
-                data-tone="primary"
-                disabled={busy}
-                onClick={() => onWorkflowAction('retry')}
-              >
-                {t('workflow.action.retry')}
-              </button>
-            )}
-            {canRerun && onWorkflowAction && (
-              <button
-                type="button"
-                className={styles.actionButton}
-                disabled={busy}
-                onClick={() => onWorkflowAction('rerun')}
-              >
-                {t('workflow.action.rerun')}
-              </button>
-            )}
+            {canResume && recovery('resume')}
+            {canRetry && recovery('retry')}
+            {canRerun && recovery('rerun')}
             {canCancel && onCancel && (
               <button
                 type="button"

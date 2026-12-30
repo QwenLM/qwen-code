@@ -237,6 +237,19 @@ describe('WorkflowBudgetImpl.fromConfig', () => {
     return { sessionId, turns, config, charge, beginTurn };
   }
 
+  it('keeps per-run and turn accounting separate under a stricter host cap', () => {
+    const { config, beginTurn, charge } = session();
+    beginTurn(1000);
+    charge(950);
+    const b = WorkflowBudgetImpl.fromConfig(config, envCap('80'), 100);
+    expect(b.runCap()).toBe(80);
+    expect(b.remaining()).toBe(50);
+    b.recordSpent(81);
+    expect(b.remaining()).toBe(0);
+    expect(b.spent()).toBe(950);
+    expect(b.runSpent()).toBe(81);
+  });
+
   it('prefers the turn directive over the env cap', () => {
     const { config, charge, beginTurn } = session();
     charge(70_000);

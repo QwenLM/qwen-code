@@ -18,7 +18,9 @@
  *     `spent()` stays this run's own agents, as the variable has always
  *     documented.
  *
- * With neither, `total` is `null` and `remaining()` is `Infinity`; `spent()`
+ * A saved start may further restrict this run's reported output. With a
+ * directive, remaining() is the smaller of the turn and run allowances.
+ * With no limits, `total` is `null` and `remaining()` is `Infinity`; `spent()`
  * still reports the turn's spend when a turn is known.
  *
  * Whatever the source, `runSpent()` is this run's own agents and `runCap()`
@@ -102,9 +104,17 @@ export function resolveMaxTokensPerWorkflow(
 }
 
 /** Where a budget's `total` came from. */
-export type WorkflowBudgetSource = 'directive' | 'env';
+export type WorkflowBudgetSource = 'directive' | 'env' | 'run';
+
+export interface WorkflowRunLimits {
+  maxAgents?: number;
+  concurrency?: number;
+  maxOutputTokens?: number;
+  defaultModel?: string;
+}
 
 export interface WorkflowBudgetOptions {
+  runLimit?: number;
   /** Where a non-null `total` came from. Defaults to `'env'`. */
   source?: WorkflowBudgetSource;
   /**
@@ -130,6 +140,7 @@ export class WorkflowBudgetImpl implements WorkflowBudget {
   readonly source: WorkflowBudgetSource | undefined;
   readonly directiveText: string | undefined;
   private readonly turnSpent: (() => number) | undefined;
+  private readonly runLimit?: number;
   private _runSpent: number;
 
   constructor(total: number | null, options: WorkflowBudgetOptions = {}) {
@@ -138,15 +149,17 @@ export class WorkflowBudgetImpl implements WorkflowBudget {
     this.directiveText =
       this.source === 'directive' ? options.directiveText : undefined;
     this.turnSpent = options.turnSpent;
+    this.runLimit = options.runLimit;
     this._runSpent = 0;
   }
 
   /**
    * What the gate and the script measure against `total`: the turn's spend,
-   * unless the total is an operator's per-run cap.
+   * unless the total is a per-run cap.
    */
   spent(): number {
-    if (this.source !== 'env' && this.turnSpent) return this.turnSpent();
+    if (this.source !== 'env' && this.source !== 'run' && this.turnSpent)
+      return this.turnSpent();
     return this._runSpent;
   }
 
@@ -155,14 +168,19 @@ export class WorkflowBudgetImpl implements WorkflowBudget {
     return this._runSpent;
   }
 
-  /** The cap on this run alone: only an operator's env cap is per run. */
   runCap(): number | null {
-    return this.source === 'env' ? this.total : null;
+    return this.source === 'directive' ? (this.runLimit ?? null) : this.total;
   }
 
   remaining(): number {
     if (this.total === null) return Infinity;
-    return Math.max(0, this.total - this.spent());
+    return Math.max(
+      0,
+      Math.min(
+        this.total - this.spent(),
+        (this.runLimit ?? Infinity) - this._runSpent,
+      ),
+    );
   }
 
   /**
@@ -197,6 +215,7 @@ export class WorkflowBudgetImpl implements WorkflowBudget {
   static fromConfig(
     config: Config,
     env: Record<string, string | undefined> = process.env,
+    requested?: number,
   ): WorkflowBudgetImpl {
     const sessionId = config.getSessionId?.();
     const turn =
@@ -211,13 +230,23 @@ export class WorkflowBudgetImpl implements WorkflowBudget {
               turn.outputTokensAtTurnStart,
           )
       : undefined;
+    const runLimit =
+      requested === undefined
+        ? undefined
+        : Math.min(
+            requested,
+            resolveMaxTokensPerWorkflow(env) ?? HARD_MAX_TOKENS_CEILING,
+          );
     if (turn && turn.budget !== null) {
       return new WorkflowBudgetImpl(turn.budget, {
         source: 'directive',
         turnSpent,
+        runLimit,
         directiveText: turn.directiveText,
       });
     }
+    if (runLimit !== undefined)
+      return new WorkflowBudgetImpl(runLimit, { source: 'run' });
     const envCap = resolveMaxTokensPerWorkflow(env);
     if (envCap !== null) {
       return new WorkflowBudgetImpl(envCap, { source: 'env' });

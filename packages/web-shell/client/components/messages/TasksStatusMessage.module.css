@@ -294,11 +294,12 @@
   padding: 4px 9px;
 }
 
-.actionButton:hover:not(:disabled) {
+.actionButton:hover:not(:disabled, [aria-disabled='true']) {
   border-color: var(--agent-blue-500);
 }
 
-.actionButton:disabled {
+.actionButton:disabled,
+.actionButton[aria-disabled='true'] {
   cursor: default;
   opacity: 0.55;
 }

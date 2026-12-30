@@ -225,6 +225,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           argsMaxDepth: 64,
           warningAgents: expect.any(Number),
           warningTokens: expect.any(Number),
+          defaultModels: [],
         },
         meta: {
           name: 'deep-review',
@@ -342,6 +343,52 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     );
     expect(execute).toHaveBeenCalledOnce();
 
+    const start = (budget: unknown) =>
+      agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction, {
+        sessionId,
+        taskId: 'deep-review',
+        action: 'run-saved-with-budget',
+        args: null,
+        budget,
+      });
+    mockListSavedWorkflows.mockResolvedValue([
+      {
+        name: 'deep-review',
+        source: 'project',
+        scriptPath: '/tmp/.qwen/workflows/deep-review.js',
+      },
+    ]);
+    innerConfig.getAvailableModels.mockReturnValue([
+      { authType: 'openai', id: 'small' },
+      { authType: 'openai', id: 'voice', voiceOnly: true },
+      { authType: 'openai', id: 'inherit' },
+      { authType: 'openai', id: 'dup' },
+      { authType: 'openai', id: 'dup' },
+    ]);
+    for (const invalid of [
+      undefined,
+      null,
+      {},
+      { maxAgents: 0 },
+      { concurrency: 1.5 },
+      { maxOutputTokens: '2' },
+      { unknown: 1 },
+      { defaultModel: 'openai:dup' },
+      { defaultModel: 'openai:voice' },
+      { defaultModel: 'openai:inherit' },
+      { defaultModel: 'openai:missing' },
+    ])
+      await expect(start(invalid)).rejects.toMatchObject({
+        errorKind: 'workflow_invalid_params',
+      });
+    expect(execute).toHaveBeenCalledOnce();
+    const budget = { maxAgents: 1, defaultModel: 'openai:small' };
+    await expect(start(budget)).resolves.toMatchObject({ changed: true });
+    expect(buildSessionOwnedBackground).toHaveBeenLastCalledWith(
+      { scriptPath: '/tmp/.qwen/workflows/deep-review.js', args: null },
+      'deep-review',
+      budget,
+    );
     mockConnectionState.resolve();
     await agentPromise;
   });

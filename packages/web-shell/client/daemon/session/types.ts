@@ -36,6 +36,7 @@ import type {
   DaemonRemovePendingPromptResult,
   DaemonSessionContextStatus,
   DaemonSessionSavedWorkflowDetail,
+  DaemonWorkflowActionInput,
   DaemonSessionContextUsageStatus,
   DaemonSessionRecapResult,
   DaemonRewindResult,
@@ -1055,6 +1056,7 @@ export interface DaemonSessionActions {
   controlWorkflowTask(
     taskId: string,
     action: 'pause' | 'resume' | 'retry' | 'rerun' | 'delete-history',
+    expectedSessionId?: string,
   ): Promise<{
     changed: boolean;
     status?: DaemonSessionWorkflowTaskStatus['status'];
@@ -1063,6 +1065,8 @@ export interface DaemonSessionActions {
   runSavedWorkflow(
     name: string,
     args?: unknown,
+    budget?: DaemonWorkflowActionInput['budget'],
+    expectedSessionId?: string,
   ): Promise<{
     started: boolean;
     status?: DaemonSessionWorkflowTaskStatus['status'];

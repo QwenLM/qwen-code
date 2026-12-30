@@ -3842,6 +3842,7 @@ export interface DaemonSessionSupportedCommandsStatus {
     workflowStepId: boolean;
     /** Whether `run-saved` reads `args` and `sourceRef` from the request. */
     runSavedArgs?: boolean;
+    runSavedBudget?: boolean;
     /** Whether the `run-script` action exists. */
     runScript?: boolean;
     /**
@@ -3886,10 +3887,13 @@ export interface DaemonSessionSavedWorkflowDetail {
   /** Unvalidated literal meta.inputs for the launch form, never executed. */
   inputs?: unknown;
   preview?: {
+    error?: 'syntax' | 'agent' | 'parallel' | 'pipeline';
+    fanOut?: boolean;
     agentCallSites: number;
     argsMaxDepth: number;
     warningAgents: number;
     warningTokens: number;
+    defaultModels?: string[];
   };
   /** Why `meta` is null although a meta block is present. */
   metaError?: string;
@@ -4074,6 +4078,13 @@ export interface DaemonWorkflowCallTrace {
  * `args` and `sourceRef`. Mirrors the daemon's `ServeWorkflowActionInput`.
  */
 export interface DaemonWorkflowActionInput {
+  /** Only for run-saved with runSavedBudget. In-flight agents can overshoot output limits. */
+  budget?: {
+    maxAgents?: number;
+    concurrency?: number;
+    maxOutputTokens?: number;
+    defaultModel?: string;
+  };
   /** Bound to the script's `args` global; any JSON value. */
   args?: unknown;
   /** The caller's own definition id and revision, recorded on the run. */

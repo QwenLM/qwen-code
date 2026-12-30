@@ -2135,6 +2135,21 @@ await agent('scan package.json')
     );
   });
 
+  it('attributes a saved start cap to the run, not the environment', async () => {
+    const { config, registry } = configWithRegistry();
+    registry.setCompletionCallback(vi.fn());
+    const result = await new WorkflowTool(config, { dispatch: unused })
+      .buildSessionOwnedBackground({ script: 'return 1' }, 'saved', {
+        maxOutputTokens: 42,
+      })
+      .execute(live());
+    await registry.getHandle(result.workflowRunId!)?.completion;
+    expect(result.returnDisplay).toContain(
+      'Workflow token cap is 42 (this run)',
+    );
+    expect(registry.get(result.workflowRunId!)?.tokenBudgetTotal).toBe(42);
+  });
+
   it('P5 R1 #10: capped banner shape (`total !== null`) — was untested', async () => {
     const { config } = configWithRegistry();
     vi.stubEnv('QWEN_CODE_MAX_TOKENS_PER_WORKFLOW', '50000');

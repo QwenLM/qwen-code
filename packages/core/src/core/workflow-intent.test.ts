@@ -313,6 +313,34 @@ describe('DW03: workflow intent capability', () => {
     },
   );
 
+  // Measure delivery, not whether a model follows the advice.
+  it.each([
+    ['workflow: Fix one typo', 'proceed normally for a single step'],
+    [
+      'workflow: Check two independent files',
+      'ordinary tool calls for a few independent checks',
+    ],
+    [
+      'workflow: Audit packages, verify findings and summarize',
+      'consider the Workflow tool for multi-stage fan-out with verification',
+    ],
+    ['Run the saved lint workflow', 'Respect explicit tool choices'],
+  ])('delivers the applicable guidance once: %s', (text, advice) => {
+    const { config } = fixture();
+    const reminder = resolveWorkflowIntent(config, { text })?.reminder;
+    expect(reminder?.split(advice)).toHaveLength(2);
+    expect(reminder).not.toContain('strongly prefer');
+  });
+
+  it('does not infer opt-in from a good fit', () => {
+    const { config } = fixture();
+    expect(
+      resolveWorkflowIntent(config, {
+        text: 'Audit packages, verify findings and summarize',
+      }),
+    ).toBeNull();
+  });
+
   it('keeps the reminder a soft nudge', () => {
     expect(buildWorkflowSteeringNotice()).toContain('proceed normally');
   });

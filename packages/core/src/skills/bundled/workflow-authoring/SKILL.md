@@ -9,22 +9,19 @@ Everything below is about _writing_ the script. Whether a workflow may run at
 all is decided by the Workflow tool's own opt-in rule — this reference does
 not authorize a run.
 
-Reach for one to be comprehensive (decompose the work and cover every part in
-parallel), to be confident (independent perspectives and adversarial checks
-before an answer is committed to), or to take on scale a single context cannot
-hold — migrations, audits, broad sweeps. The script is where that structure is
-encoded: what fans out, what verifies, what synthesizes. Parallelism on its own
-is not a reason; work that is already one short sequence of edits belongs in
-the main loop.
+Parallelism on its own is not a reason to add agents. Scope each prompt to
+one assignment. Pass only relevant paths and findings instead of copying the
+whole conversation or every prior result. Give parallel writers disjoint files.
+Serialize edits to shared files, or have read-only agents propose changes for
+one writer to apply.
 
 ## Scout first, then orchestrate
 
 The strongest pattern is hybrid: discover the work list in the main loop (list
 the files, scope the diff, read the failing test), then hand that list to a
 workflow. You do not need to know the shape of the work before the task — only
-before the orchestration step. When the work has distinct phases, run several
-small workflows across turns and read each result before choosing the next,
-rather than authoring one large script that runs unattended.
+before the orchestration step. If a later phase depends on a decision, read
+the results before planning that phase rather than launching it unattended.
 
 Common single-phase shapes: understand (parallel readers over subsystems,
 merged into one map), design (independent approaches, judged, then
@@ -325,10 +322,9 @@ produces the next round of real work.
 
 ## Report honestly
 
-Scale the fleet to what was actually asked: a quick check gets a few agents and
-one verification pass; an explicit request to be thorough or exhaustive earns a
-larger pool and a multi-vote adversarial round. Whenever a run bounds its own
-coverage — top-N, sampling, no retry — `log()` what was dropped. Silent
+Match coverage to the request. Add verifiers only for distinct checks within
+the user's limits. Whenever a run bounds its own coverage — top-N, sampling,
+no retry — `log()` what was dropped. Silent
 truncation reads as full coverage, which is worse than a smaller honest result.
 
 ## Saved workflows and workflow()

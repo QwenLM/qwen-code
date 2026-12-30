@@ -1266,6 +1266,7 @@ interface FakeBridgeOpts {
       | 'rerun'
       | 'delete-history'
       | 'run-saved'
+      | 'run-saved-with-budget'
       | 'run-script',
     context?: BridgeClientRequestContext,
     input?: ServeWorkflowActionInput,
@@ -1615,6 +1616,7 @@ interface FakeBridge extends AcpSessionBridge {
       | 'rerun'
       | 'delete-history'
       | 'run-saved'
+      | 'run-saved-with-budget'
       | 'run-script';
     context?: BridgeClientRequestContext;
     input?: ServeWorkflowActionInput;

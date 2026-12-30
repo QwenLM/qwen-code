@@ -166,9 +166,13 @@ it('requires confirmation for each parameterized attempt and classifies the reje
     await act(async () => run().click());
     expect(actions.runSavedWorkflow).toHaveBeenCalledTimes(attempt - 1);
     await confirmRun();
-    expect(actions.runSavedWorkflow).toHaveBeenNthCalledWith(attempt, 'audit', {
-      dry: false,
-    });
+    expect(actions.runSavedWorkflow).toHaveBeenNthCalledWith(
+      attempt,
+      'audit',
+      { dry: false },
+      undefined,
+      'a',
+    );
     if (attempt === 1) {
       expect(alert()?.textContent).toContain('busy');
       expect(document.body.textContent).not.toContain('secret-input');

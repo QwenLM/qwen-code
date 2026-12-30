@@ -73,6 +73,30 @@ describe('controlSessionWorkflowTask start input', () => {
     return calls[calls.length - 1]?.params as Record<string, unknown>;
   }
 
+  it('rejects mismatched budgets without contacting the session runtime', async () => {
+    const { bridge, handle, session } = await setup();
+    try {
+      for (const [action, input] of [
+        ['run-saved', { budget: { maxAgents: 2 } }],
+        ['rerun', { budget: { concurrency: 1 } }],
+        ['run-saved-with-budget', undefined],
+      ] as const) {
+        await expect(
+          bridge.controlSessionWorkflowTask(
+            session.sessionId,
+            'deep-review',
+            action,
+            { clientId: session.clientId },
+            input,
+          ),
+        ).rejects.toMatchObject({ code: -32602 });
+      }
+      expect(lastWorkflowParams(handle)).toBeUndefined();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('forwards args, sourceRef and script to the session runtime', async () => {
     const { bridge, handle, session } = await setup();
     try {
@@ -152,6 +176,19 @@ describe('controlSessionWorkflowTask start input', () => {
         sessionId: session.sessionId,
         taskId: 'deep-review',
         action: 'run-saved',
+        args: null,
+      });
+      const budget = { maxAgents: 2, defaultModel: 'test:small' };
+      await bridge.controlSessionWorkflowTask(
+        session.sessionId,
+        'deep-review',
+        'run-saved-with-budget',
+        { clientId: session.clientId },
+        readServeWorkflowActionInput({ budget, args: null }),
+      );
+      expect(lastWorkflowParams(handle)).toMatchObject({
+        action: 'run-saved-with-budget',
+        budget,
         args: null,
       });
     } finally {

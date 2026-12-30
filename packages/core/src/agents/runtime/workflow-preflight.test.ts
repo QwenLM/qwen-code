@@ -1,0 +1,43 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { describe, expect, it } from 'vitest';
+import { workflowPreflightError } from './workflow-preflight.js';
+
+describe('saved workflow static preflight', () => {
+  it.each([
+    ['return ( PRIVATE ;', 'syntax'],
+    ["return import('PRIVATE')", 'syntax'],
+    ['agent()', 'agent'],
+    ['return await agent(42)', 'agent'],
+    [
+      "export const meta = { name: 'test', description: 'test' };\nawait agent('')",
+      'agent',
+    ],
+    ['await parallel({})', 'parallel'],
+    ['return parallel([42])', 'parallel'],
+    ['await pipeline(null)', 'pipeline'],
+    ['pipeline([], false)', 'pipeline'],
+  ])('classifies %s without returning source', (source, code) => {
+    expect(workflowPreflightError(source)).toBe(code);
+  });
+
+  it.each([
+    'throw new Error("not executed")',
+    'return await agent(args)',
+    'agent(...args)',
+    'return agent(42); function agent() {}',
+    'const agent = x => x; return agent(42)',
+    'if (args) await agent(42)',
+    'return 1; await agent(42)',
+    'try { await agent(42) } catch {}',
+    'await obj.agent(42)',
+    'return /agent\\(42\\)/',
+    'return parallel([() => agent("go"), ...args])',
+    'return pipeline([], x => x)',
+  ])('does not block %s', (source) => {
+    expect(workflowPreflightError(source)).toBeUndefined();
+  });
+});

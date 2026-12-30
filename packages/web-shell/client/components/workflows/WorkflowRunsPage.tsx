@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DaemonSessionSavedWorkflowDetail,
+  DaemonWorkflowActionInput,
   DaemonSessionSupportedCommandsStatus,
   DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionWorkflowTasksStatus,
@@ -283,8 +284,13 @@ export function WorkflowRunsPage({
   }, [startingName]);
 
   const runSavedWorkflow = useCallback(
-    async (workflow: SavedWorkflow, args?: unknown) => {
-      const sessionId = activeSessionIdRef.current;
+    async (
+      workflow: SavedWorkflow,
+      sessionId: string,
+      args?: unknown,
+      budget?: DaemonWorkflowActionInput['budget'],
+    ) => {
+      if (sessionId !== activeSessionIdRef.current) return;
       const generation = ++startGenerationRef.current;
       const isCurrent = () =>
         activeSessionIdRef.current === sessionId &&
@@ -294,7 +300,9 @@ export function WorkflowRunsPage({
       try {
         const result = await actions.runSavedWorkflow(
           workflow.name,
-          ...(args === undefined ? [] : [args]),
+          args,
+          budget,
+          sessionId,
         );
         if (!isCurrent()) return;
         if (!result.started) {
@@ -441,8 +449,13 @@ export function WorkflowRunsPage({
                               key={connection.sessionId}
                               workflow={workflow}
                               startingName={startingName}
-                              onRun={(args) =>
-                                void runSavedWorkflow(workflow, args)
+                              onRun={(sessionId, args, budget) =>
+                                void runSavedWorkflow(
+                                  workflow,
+                                  sessionId,
+                                  args,
+                                  budget,
+                                )
                               }
                             />
                           </div>

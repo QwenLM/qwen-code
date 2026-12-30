@@ -15,7 +15,9 @@ const { actions, connection, useActions } = vi.hoisted(() => ({
   useActions: vi.fn(),
   connection: {
     sessionId: 's',
-    supportedCommands: { workflowToolFeatures: { runSavedArgs: true } },
+    supportedCommands: {
+      workflowToolFeatures: { runSavedArgs: true, runSavedBudget: true },
+    },
   },
 }));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -102,7 +104,7 @@ describe('saved workflow preview', () => {
     });
     expect(run).not.toHaveBeenCalled();
     await act(async () => confirm().click());
-    expect(run).toHaveBeenCalledExactlyOnceWith({
+    expect(run).toHaveBeenCalledExactlyOnceWith('s', {
       topic: 'hello\nworld',
       limit: 0,
       dry: false,
@@ -116,7 +118,75 @@ describe('saved workflow preview', () => {
     expect(confirm().disabled).toBe(true);
     await fill(input, 'null');
     await act(async () => confirm().click());
-    expect(run).toHaveBeenCalledExactlyOnceWith(null);
+    expect(run).toHaveBeenCalledExactlyOnceWith('s', null);
+  });
+  it('keeps budget out of args and blocks unsafe limits', async () => {
+    const dialog = await open({
+      ...detail,
+      preview: { ...detail.preview, defaultModels: ['test:small'] },
+    });
+    const input = dialog.querySelector('input')!;
+    for (const invalid of ['0', '1.5', '9007199254740992']) {
+      await fill(input, invalid);
+      expect(confirm().disabled).toBe(true);
+    }
+    await fill(input, '2');
+    await act(async () => {
+      const select = dialog.querySelector('select')!;
+      select.value = 'test:small';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => confirm().click());
+    expect(run).toHaveBeenCalledExactlyOnceWith('s', undefined, {
+      maxAgents: 2,
+      defaultModel: 'test:small',
+    });
+  });
+  it.each([
+    [{ metaError: 'PRIVATE' }, 'metadata'],
+    [{ preview: { ...detail.preview, error: 'syntax' } }, 'syntax'],
+    [{ preview: { ...detail.preview, error: 'agent' } }, 'agent()'],
+    [{ preview: { ...detail.preview, error: 'parallel' } }, 'parallel()'],
+    [{ preview: { ...detail.preview, error: 'pipeline' } }, 'pipeline()'],
+  ] as const)(
+    'blocks known errors without quoting source %#',
+    async (problem, label) => {
+      const dialog = await open({ ...detail, script: 'PRIVATE', ...problem });
+      expect(dialog.querySelector('[role=alert]')?.textContent).toContain(
+        label,
+      );
+      expect(dialog.textContent).not.toContain('PRIVATE');
+      expect(confirm()).toBeUndefined();
+    },
+  );
+  it.each(['PRIVATE', 'metadata'])(
+    'keeps scale hints and unknown codes non-blocking: %s',
+    async (error) => {
+      const dialog = await open({
+        ...detail,
+        preview: { ...detail.preview, error, fanOut: true },
+      });
+      expect(dialog.querySelector('[role=status]')?.textContent).toContain(
+        'loops',
+      );
+      expect(dialog.textContent).not.toContain('PRIVATE');
+      await act(async () => confirm().click());
+      expect(run).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('preserves args and limits when confirming a fan-out warning', async () => {
+    const dialog = await open({
+      ...detail,
+      preview: { ...detail.preview, fanOut: true },
+    });
+    expect(dialog.querySelector('[role=status]')?.textContent).toContain(
+      'loops',
+    );
+    await fill(dialog.querySelector('textarea')!, 'false');
+    await fill(dialog.querySelector('input')!, '2');
+    expect(run).not.toHaveBeenCalled();
+    await act(async () => confirm().click());
+    expect(run).toHaveBeenCalledExactlyOnceWith('s', false, { maxAgents: 2 });
   });
   it('keeps drafts only while the input declaration stays the same', async () => {
     const topic = { name: 'topic', type: 'string', default: 'initial' };

@@ -14632,6 +14632,25 @@ describe('DaemonClient', () => {
 
       expect(JSON.parse(calls[0]!.body!)).toEqual({ action: 'rerun' });
       expect(JSON.parse(calls[1]!.body!)).toEqual({ action: 'run-saved' });
+      const budget = { maxAgents: 1 };
+      await client.sessionWorkflowTaskAction(
+        's-1',
+        'deep-review',
+        'run-saved',
+        undefined,
+        { args: null, budget },
+      );
+      expect(JSON.parse(calls[2]!.body!)).toEqual({
+        action: 'run-saved-with-budget',
+        args: null,
+        budget,
+      });
+      await expect(
+        client.sessionWorkflowTaskAction('s-1', 'wf-1', 'retry', undefined, {
+          budget,
+        }),
+      ).rejects.toThrow(/run-saved/);
+      expect(calls).toHaveLength(3);
     });
   });
 });

@@ -7,6 +7,8 @@
 import type { ServeSessionSavedWorkflowDetail } from '@qwen-code/acp-bridge/status';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { ARGS_MAX_DEPTH } from '@qwen-code/qwen-code-core/agents/runtime/workflow-sandbox.js';
+import { workflowModels } from './workflow-run-budget.js';
+import { workflowPreflightError } from '@qwen-code/qwen-code-core/agents/runtime/workflow-preflight.js';
 import { scanWorkflowScriptShape } from '@qwen-code/qwen-code-core/agents/runtime/workflow-script-shape.js';
 import {
   resolveWorkflowSizeCaps,
@@ -19,6 +21,7 @@ const MAX_WORKFLOW_PREVIEW_BYTES = 8 * 1024;
 export function buildSavedWorkflowPreview(
   body: string,
   config: Config,
+  script: string,
 ): ServeSessionSavedWorkflowDetail['preview'] {
   if (Buffer.byteLength(body) > MAX_WORKFLOW_PREVIEW_BYTES) return undefined;
   try {
@@ -26,8 +29,15 @@ export function buildSavedWorkflowPreview(
       config.getWorkflowSizeGuideline?.() ??
         resolveWorkflowSizeGuidelineSetting(undefined),
     );
+    const shape = scanWorkflowScriptShape(body);
+    const error = workflowPreflightError(script);
     return {
-      agentCallSites: scanWorkflowScriptShape(body).agentCalls,
+      ...(error ? { error } : {}),
+      ...(shape.rows.some((row) => row.kind !== 'step')
+        ? { fanOut: true }
+        : {}),
+      defaultModels: workflowModels(config),
+      agentCallSites: shape.agentCalls,
       argsMaxDepth: ARGS_MAX_DEPTH,
       warningAgents: caps.agentCap,
       warningTokens: caps.tokenCap,

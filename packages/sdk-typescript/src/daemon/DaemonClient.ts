@@ -5237,6 +5237,7 @@ export class DaemonClient {
       | 'rerun'
       | 'delete-history'
       | 'run-saved'
+      | 'run-saved-with-budget'
       | 'run-script',
     clientId?: string,
     input?: DaemonWorkflowActionInput,
@@ -5245,6 +5246,11 @@ export class DaemonClient {
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;
   }> {
+    if (action === 'run-saved-with-budget') {
+      if (!input?.budget) throw new Error('A workflow budget is required');
+    } else if (input?.budget !== undefined && action !== 'run-saved') {
+      throw new Error('Only run-saved supports a workflow budget');
+    }
     return await this.sessionTaskMutation<{
       changed: boolean;
       status?: DaemonSessionWorkflowTaskStatus['status'];
@@ -5254,7 +5260,12 @@ export class DaemonClient {
       taskId,
       'workflow-action',
       {
-        action,
+        // An old daemon must reject this start, not silently drop its limits.
+        action:
+          input?.budget !== undefined && action === 'run-saved'
+            ? 'run-saved-with-budget'
+            : action,
+        ...(input?.budget !== undefined ? { budget: input.budget } : {}),
         // Sent only when supplied, so a control action's body is what it was
         // before start input existed.
         ...(input?.args !== undefined ? { args: input.args } : {}),

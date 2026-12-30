@@ -93,6 +93,15 @@ describe('bundled workflow-authoring skill', () => {
     expect(skillProse()).toContain('does not authorize a run');
   });
 
+  it('keeps task fit subordinate to opt-in in the tool description', () => {
+    const description = pointerDescription();
+    expect(description).toContain('Otherwise do not call it');
+    expect(description.indexOf('multi-stage fan-out')).toBeGreaterThan(
+      description.indexOf('Otherwise do not call it'),
+    );
+    expect(description).toContain('ordinary tools for a few independent tasks');
+  });
+
   it('ties the schema refusal prose to the runtime pre-flight checks', () => {
     // A schema JSON cannot express exactly — a circular object, a `BigInt`
     // value — fails the pre-compile copy, not any schema check.
@@ -196,6 +205,9 @@ describe('bundled workflow-authoring skill', () => {
   // would let the guidance vanish, or be pasted back, with every test green.
   describe.each([
     ['only before the orchestration step'],
+    ['Pass only relevant paths and findings'],
+    ['Serialize edits to shared files'],
+    ['Give parallel writers disjoint files'],
     ['Common single-phase shapes'],
     ['Default to `pipeline()`'],
     ['A barrier is right only when'],

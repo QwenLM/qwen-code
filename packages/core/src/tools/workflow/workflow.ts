@@ -62,6 +62,7 @@ import {
   MAX_TOKENS_PER_WORKFLOW_ENV,
   WorkflowBudgetImpl,
   type WorkflowBudgetSource,
+  type WorkflowRunLimits,
 } from '../../agents/runtime/workflow-budget.js';
 import {
   hostSupportsBackgroundWorkflows,
@@ -311,6 +312,7 @@ class WorkflowToolInvocation extends BaseToolInvocation<
      * model or client call. The name-only lock does not reach such a run.
      */
     private readonly sessionOwned = false,
+    private readonly limits?: WorkflowRunLimits,
   ) {
     super(params);
   }
@@ -566,6 +568,7 @@ class WorkflowToolInvocation extends BaseToolInvocation<
         config: this.config,
         signal,
         toolUseId: this.callId,
+        limits: this.limits,
         ...(this.workflowName ? { workflowName: this.workflowName } : {}),
         ...authoringHintOption(this.authoredScriptHint()),
         script: this.params.script,
@@ -1425,7 +1428,7 @@ interface UsageBannerBudget {
  * P5 T7: build the one-time usage-warning banner. Three shapes:
  * (a) `total === null` — explain the uncapped state and both ways to cap it;
  * (b) a turn directive — confirm the turn's target and what it stops;
- * (c) an env cap — confirm the per-run cap is in effect.
+ * (c) a per-run cap — confirm the cap and its source.
  *
  * Every shape mentions `skipWorkflowUsageWarning` so the user knows how
  * to suppress further banners. The banner ends with two newlines so it
@@ -1458,9 +1461,12 @@ function buildUsageBanner(budget: UsageBannerBudget): string {
       `in settings.\n\n`
     );
   }
+  const source =
+    budget.source === 'run'
+      ? 'this run'
+      : `per \`${MAX_TOKENS_PER_WORKFLOW_ENV}\``;
   return (
-    `> Workflow token cap is ${budget.total} (per ` +
-    `\`${MAX_TOKENS_PER_WORKFLOW_ENV}\`). ` +
+    `> Workflow token cap is ${budget.total} (${source}). ` +
     `Suppress this notice with \`skipWorkflowUsageWarning: true\` ` +
     `in settings.\n\n`
   );
@@ -1549,7 +1555,7 @@ Otherwise do not call it, however well the task would parallelize. Do the work i
 
 **What a workflow is for**
 
-Reach for one to be comprehensive (cover every part of the work in parallel), to be confident (independent perspectives and adversarial checks before an answer is committed to), or to take on scale a single context cannot hold. Parallelism on its own is not a reason; work that is already one short sequence of edits belongs in the main loop.`;
+Parallelism on its own is not a reason. When the choice is yours, keep simple work in the main loop and use ordinary tools for a few independent tasks. Consider a workflow for multi-stage fan-out, such as auditing packages, independently verifying findings and merging the results.`;
 
 /**
  * The runtime facts a model needs to plan a run and to read back a result it
@@ -1905,6 +1911,7 @@ export class WorkflowTool extends BaseDeclarativeTool<
   buildSessionOwnedBackground(
     params: Omit<WorkflowParams, 'run_in_background'>,
     workflowName?: string,
+    limits?: WorkflowRunLimits,
   ): ToolInvocation<WorkflowParams, WorkflowToolResult> {
     const validationError = this.validateToolParams(params);
     if (validationError) {
@@ -1922,6 +1929,7 @@ export class WorkflowTool extends BaseDeclarativeTool<
       buildWorkflowAuthoringHint(this.authoringSurface),
       workflowName,
       /* sessionOwned */ true,
+      limits,
     );
   }
 

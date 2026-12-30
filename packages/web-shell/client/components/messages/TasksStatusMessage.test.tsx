@@ -43,6 +43,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     controlWorkflowTask: controlWorkflowTaskMock,
   }),
   useConnection: () => ({
+    sessionId: 'session-1',
     supportedCommands: {
       workflowToolFeatures: { retryHistorical },
     },
@@ -152,6 +153,20 @@ function workflowTask(
     pendingApprovals: [],
     ...overrides,
   };
+}
+
+async function confirmRecovery(trigger: HTMLButtonElement) {
+  const before = controlWorkflowTaskMock.mock.calls.length;
+  await act(async () => trigger.click());
+  expect(controlWorkflowTaskMock).toHaveBeenCalledTimes(before);
+  const confirm = document.querySelector<HTMLButtonElement>(
+    '[data-slot="alert-dialog-action"]',
+  )!;
+  await act(async () => {
+    confirm.click();
+    confirm.click();
+  });
+  expect(controlWorkflowTaskMock).toHaveBeenCalledTimes(before + 1);
 }
 
 function renderPanel(
@@ -786,11 +801,12 @@ describe('TasksStatusMessage workflow details', () => {
       pausedContainer.querySelectorAll<HTMLButtonElement>('button'),
     ).find((button) => button.textContent === 'Resume');
 
-    await act(async () => resume!.click());
+    await confirmRecovery(resume!);
 
     expect(controlWorkflowTaskMock).toHaveBeenLastCalledWith(
       'workflow-1',
       'resume',
+      'session-1',
     );
   });
 
@@ -889,6 +905,49 @@ describe('TasksStatusMessage workflow details', () => {
     );
   });
 
+  it.each([
+    ['failed', 'Retry failed path', 'same run ID'],
+    ['completed', 'Rerun all', 'No previous results'],
+    ['paused', 'Resume', 'paused run online'],
+  ] as const)(
+    'previews %s recovery without dispatch or private data',
+    async (status, label, explanation) => {
+      const task = workflowTask({
+        status,
+        isHistorical: status !== 'paused',
+        agentsCompleted: 732,
+      });
+      const container = renderPanel([task], { embedded: true });
+      act(() =>
+        container.querySelector<HTMLElement>('[aria-expanded]')!.click(),
+      );
+      const trigger = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent === label,
+      )!;
+      await act(async () => trigger.click());
+      const dialog = document.querySelector('[role="alertdialog"]')!;
+      expect(dialog.textContent).toContain(explanation);
+      expect(dialog.textContent).toContain(task.id);
+      expect(dialog.textContent).not.toContain('Review behavior regressions');
+      expect(dialog.textContent).not.toContain('732');
+      if (status === 'failed') {
+        expect(dialog.textContent).toContain('all later calls');
+        expect(dialog.textContent).toContain('unknown');
+      }
+      if (status !== 'paused')
+        expect(dialog.textContent).toContain('external requests may repeat');
+      await act(async () =>
+        dialog
+          .querySelector<HTMLButtonElement>(
+            '[data-slot="alert-dialog-cancel"]',
+          )!
+          .click(),
+      );
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+      expect(controlWorkflowTaskMock).not.toHaveBeenCalled();
+    },
+  );
+
   it('refuses a retry the daemon says is no longer valid', async () => {
     // The daemon answers { changed: false } when the transition is no
     // longer valid — e.g. Retry clicked while a concurrent 3s poll is
@@ -920,9 +979,13 @@ describe('TasksStatusMessage workflow details', () => {
     ).find((button) => button.textContent === 'Retry failed path');
     expect(retry).toBeDefined();
 
-    await act(async () => retry!.click());
+    await confirmRecovery(retry!);
 
-    expect(controlWorkflowTaskMock).toHaveBeenCalledWith('workflow-1', 'retry');
+    expect(controlWorkflowTaskMock).toHaveBeenCalledWith(
+      'workflow-1',
+      'retry',
+      'session-1',
+    );
     expect(onWorkflowRunStarted).not.toHaveBeenCalled();
     expect(getWorkflowTasksMock).not.toHaveBeenCalled();
     expect(container.textContent).toContain(
@@ -967,9 +1030,13 @@ describe('TasksStatusMessage workflow details', () => {
     ).find((button) => button.textContent === 'Retry failed path');
     expect(retry).toBeDefined();
 
-    await act(async () => retry!.click());
+    await confirmRecovery(retry!);
 
-    expect(controlWorkflowTaskMock).toHaveBeenCalledWith('workflow-1', 'retry');
+    expect(controlWorkflowTaskMock).toHaveBeenCalledWith(
+      'workflow-1',
+      'retry',
+      'session-1',
+    );
     expect(onWorkflowRunStarted).toHaveBeenCalledOnce();
     expect(getWorkflowTasksMock).toHaveBeenCalledOnce();
     expect(getTasksMock).not.toHaveBeenCalled();
@@ -1022,9 +1089,13 @@ describe('TasksStatusMessage workflow details', () => {
     );
     expect(rerunAll).toBeDefined();
 
-    await act(async () => rerunAll!.click());
+    await confirmRecovery(rerunAll!);
 
-    expect(controlWorkflowTaskMock).toHaveBeenCalledWith('workflow-1', 'rerun');
+    expect(controlWorkflowTaskMock).toHaveBeenCalledWith(
+      'workflow-1',
+      'rerun',
+      'session-1',
+    );
     expect(onWorkflowRunStarted).toHaveBeenCalledOnce();
     expect(container.textContent).toContain('Fresh run agent');
     expect(container.textContent).toContain('Compare runs');
@@ -1113,7 +1184,7 @@ describe('TasksStatusMessage workflow details', () => {
       const retry = Array.from(container.querySelectorAll('button')).find(
         (button) => button.textContent === 'Retry failed path',
       );
-      await act(async () => retry?.click());
+      await confirmRecovery(retry!);
     };
 
     controlWorkflowTaskMock.mockRejectedValue(refusal);
