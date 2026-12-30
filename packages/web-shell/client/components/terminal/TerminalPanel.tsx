@@ -30,6 +30,7 @@ interface TerminalPanelProps {
   cwd?: string;
   active?: boolean;
   enabled?: boolean;
+  unavailable?: boolean;
   onUnavailable?: (id: string, unavailable: boolean) => void;
 }
 
@@ -132,6 +133,7 @@ export function TerminalPanel({
   cwd,
   active = true,
   enabled = true,
+  unavailable = false,
   onUnavailable,
 }: TerminalPanelProps) {
   const theme = presets[usePresetId()].terminal;
@@ -144,6 +146,7 @@ export function TerminalPanel({
   const wsRef = useRef<WebSocket | null>(null);
   const unavailableRef = useRef(onUnavailable);
   unavailableRef.current = onUnavailable;
+  const unavailableAtMountRef = useRef(unavailable);
   const activeRef = useRef(active);
   activeRef.current = active;
   // The mount effect does not re-run on a language switch, so hand the surface
@@ -158,7 +161,7 @@ export function TerminalPanel({
   }, [theme]);
 
   useEffect(() => {
-    if (!runtime || runtime === 'failed') {
+    if (!runtime || runtime === 'failed' || unavailableAtMountRef.current) {
       if (runtime === 'failed') unavailableRef.current?.(terminalId, true);
       const release = () =>
         releaseDetachedWebTerminal(baseUrl, terminalId, cwd);
@@ -403,10 +406,17 @@ export function TerminalPanel({
           padding: '0.25rem 0.5rem',
         }}
       >
-        {enabled && (!runtime || runtime === 'failed') && (
-          <div role={runtime === 'failed' ? 'alert' : 'status'}>
-            {t(runtime === 'failed' ? 'common.failedToLoad' : 'common.loading')}
-          </div>
+        {unavailableAtMountRef.current ? (
+          <div role="status">{t('terminal.notice.lost')}</div>
+        ) : (
+          enabled &&
+          (!runtime || runtime === 'failed') && (
+            <div role={runtime === 'failed' ? 'alert' : 'status'}>
+              {t(
+                runtime === 'failed' ? 'common.failedToLoad' : 'common.loading',
+              )}
+            </div>
+          )
         )}
       </div>
     </div>

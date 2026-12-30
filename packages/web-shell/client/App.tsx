@@ -25804,7 +25804,10 @@ export function App({
         if (
           e.defaultPrevented ||
           !webTerminalAvailable ||
-          chatViewBlocked ||
+          managedModeRef.current ||
+          modalDialogOpen ||
+          activePanelRef.current !== null ||
+          !['chat', 'split'].includes(mainViewRef.current) ||
           pendingApproval ||
           artifactPanelRestoring
         )
@@ -25832,9 +25835,7 @@ export function App({
         }
       }
       if (!open) return;
-      // Covering surfaces keep the keyboard: a shell modal or a host
-      // interaction block (both in modalDialogOpen), a component-owned modal,
-      // and the web terminal. Fullscreen still allows its own panel shortcut.
+      // Covering surfaces keep the keyboard; fullscreen allows Backquote.
       if (
         modalDialogOpen ||
         (artifactPanelFullscreen && e.code !== 'Backquote')
@@ -25865,7 +25866,6 @@ export function App({
     artifactPanelFullscreen,
     artifactPanelRestoring,
     closeArtifactPanel,
-    chatViewBlocked,
     openTerminalTab,
     pendingApproval,
     webTerminalAvailable,

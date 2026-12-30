@@ -1631,6 +1631,7 @@ export function ArtifactPanel({
             >
               <TerminalPanel
                 terminalId={tab.id}
+                unavailable={tab.unavailable}
                 onUnavailable={onTerminalUnavailable}
                 cwd={tab.workspaceCwd ?? workspaceCwd}
                 active={tab.id === activeTab?.id}

@@ -107,6 +107,7 @@ vi.mock('../../i18n', () => {
         'terminal.notice.error': `Error: ${values?.['message'] ?? ''}`,
         'terminal.notice.unknownError': 'Unknown error',
         'terminal.notice.reconnecting': 'Connection lost — reconnecting…',
+        'terminal.notice.lost': 'This terminal is no longer available.',
         'terminal.notice.protocolMismatch':
           'Terminal protocol changed; restart the daemon and reload this page.',
       };
@@ -435,6 +436,41 @@ describe('TerminalPanel', () => {
       expect(ws.send).not.toHaveBeenCalledWith('\x00{"type":"release"}');
     },
   );
+
+  it('does not reconnect a terminal that was already unavailable at mount', async () => {
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          unavailable
+        />,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    expect(container.textContent).toContain(
+      'This terminal is no longer available.',
+    );
+  });
+
+  it('keeps the mounted surface when a live terminal becomes unavailable', async () => {
+    const ws = await render();
+    const count = terminalInstances.length;
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          unavailable
+        />,
+      );
+    });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(ws.close).not.toHaveBeenCalled();
+    expect(terminalInstances).toHaveLength(count);
+    expect(terminalInstances[0]!.dispose).not.toHaveBeenCalled();
+  });
 
   it('keeps a reconnect eligible and restores it without reporting unavailable', async () => {
     const ws = await render();

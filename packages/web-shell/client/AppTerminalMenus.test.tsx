@@ -6,6 +6,7 @@
 
 // @vitest-environment jsdom
 import {
+  type App,
   flush,
   mockConnection,
   mockWorkspace,
@@ -160,7 +161,7 @@ it('keeps Ctrl+Backquote working inside the floating artifact drawer', async () 
   }
 });
 
-it('keeps an exited terminal unavailable across a session round-trip', async () => {
+it('keeps an exited active terminal unavailable across a session round-trip', async () => {
   mockConnection.capabilities.features = ['web_terminal'];
   mockWorkspace.capabilities = {
     workspaceCwd: '/tmp/project',
@@ -169,7 +170,7 @@ it('keeps an exited terminal unavailable across a session round-trip', async () 
     ],
   } as typeof mockWorkspace.capabilities;
   const { rerender } = renderApp({
-    rightPanel: { items: ['files', 'terminal'] },
+    rightPanel: { items: ['terminal'] },
   });
   await flush();
   const panel = () =>
@@ -197,9 +198,6 @@ it('keeps an exited terminal unavailable across a session round-trip', async () 
     testState.latestArtifactPanelProps?.onTerminalUnavailable?.(endedId, true),
   );
   await flush();
-  act(() => testState.latestArtifactPanelProps?.onOpenFiles?.());
-  await flush();
-  expect(panel().activeTabId).not.toBe(endedId);
 
   mockConnection.loadingTranscript = true;
   mockConnection.sessionId = 'session-2';
@@ -217,10 +215,61 @@ it('keeps an exited terminal unavailable across a session round-trip', async () 
   rerender();
   await flush();
 
-  expect(panel().activeTabId).not.toBe(endedId);
-  await press();
+  expect(panel().activeTabId).toBe(endedId);
+  expect(
+    testState.latestArtifactPanelProps?.tabs.find((tab) => tab.id === endedId),
+  ).toMatchObject({ kind: 'terminal', unavailable: true });
+  act(() => testState.latestArtifactPanelProps?.onOpenTerminal?.());
+  await flush();
   expect(panel().activeTabId).not.toBe(endedId);
   expect(
     panel().tabs.filter((tab: { kind: string }) => tab.kind === 'terminal'),
   ).toHaveLength(2);
+});
+
+it('keeps Ctrl+Backquote working in split view', async () => {
+  mockConnection.capabilities.features = ['web_terminal'];
+  mockWorkspace.capabilities = {
+    workspaceCwd: '/tmp/project',
+    workspaces: [
+      { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+    ],
+  } as typeof mockWorkspace.capabilities;
+  const sidebar: React.ComponentProps<typeof App>['sidebar'] = {
+    enabled: true,
+    footer: { items: ['splitView'] },
+  };
+  renderApp({
+    rightPanel: { items: ['terminal'] },
+    sidebar,
+  });
+  await flush();
+  const panel = () =>
+    JSON.parse(
+      window.localStorage.getItem('qwen-code-web-shell-right-panel-state')!,
+    )['/tmp/project\0session-1'];
+  const press = async (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent('keydown', {
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    act(() => window.dispatchEvent(event));
+    await flush();
+  };
+
+  await press({ key: '\\', code: 'Backslash', ctrlKey: true });
+  expect(
+    document.querySelector('[data-testid="split-view-page"]'),
+  ).not.toBeNull();
+  await press({ key: '`', code: 'Backquote', ctrlKey: true });
+  expect(panel().activeTabId).toMatch(/^terminal:/);
+  expect(
+    document.querySelector(
+      '[data-slot="drawer-content"][data-artifact-panel-drawer="true"]',
+    ),
+  ).not.toBeNull();
+  await press({ key: '`', code: 'Backquote', ctrlKey: true });
+  expect(panel().open).toBe(false);
+  expect(document.querySelector('[data-slot="drawer-content"]')).toBeNull();
 });
