@@ -1,0 +1,17 @@
+# Event Inbox：隔离式 PR 评审
+
+[English](inbox-pr-docker.md) | [简体中文](inbox-pr-docker.zh-CN.md)
+
+## 边界
+
+仅靠 Flash 中继无法隔离不可信的 PR 文件。`packages/serve/src/inbox/github-pr-isolation.ts` 为每次评审租用独立私有 ACP 桥（初始化 60 秒）。在抓取前拒绝 `verify-pr` 和发布。调用方必须授权来源、镜像、CLI 包及 Flash 路由，并在接受结果前复核时效性。
+
+## 执行
+
+通过 `gh pr view` 固定开放 PR 的 head 和目标（`baseRefName`、`baseRefOid`）。按 32/128/512/2048 的深度将两个引用原子抓取到临时裸仓，每轮核对两端提交。要求唯一 merge-base，且其自身和祖先之外不得存在浅历史边界，否则拒绝。以该 `baseSha` 到 `headSha` 生成有大小限制的差异。按这两个端点和改动行校验报告，写入前复核开放状态、head 和目标，私有回执同时记录两个目标字段和 `patchSha256`。仅展开普通文件，排除项目配置。`github-pr-docker.ts` 在非 root、禁用网络、使用临时家目录的容器中只读挂载快照、差异、CLI 和 Unix 套接字。只开放 `read_file`、`grep_search` 和 `glob`，输出上限为 4096 tokens，关闭后续建议。仅宿主持有上游凭证。
+
+## 验收
+
+`end_turn` 不代表评审成功。调用方收集报告，必须等待宿主依据补丁及固定 SHA 校验。始终释放租约；预算拒绝会中断通道，并在清理后抛出注入的错误。用量保留在临时目录之外。执行器、报告格式、存储及发布不在范围内。
+
+用本地 Git 引用运行相邻测试，将 `PR_DOCKER_TEST_IMAGE` 设为已有 Node 镜像 ID。使用可信 CLI 包和模拟上游，核对真实差异与源码工具结果、请求限制、无尾请求、拒绝及清理。测试不证明模型质量。

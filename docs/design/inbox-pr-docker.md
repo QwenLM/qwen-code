@@ -1,0 +1,17 @@
+# Event Inbox: isolated PR review
+
+[English](inbox-pr-docker.md) | [简体中文](inbox-pr-docker.zh-CN.md)
+
+## Boundary
+
+The Flash relay alone cannot isolate untrusted PR files. `packages/serve/src/inbox/github-pr-isolation.ts` leases a private ACP bridge per review (60 s initialization). Reject `verify-pr` and publication before fetching. The caller must authorize the origin, image, CLI bundle and Flash route and recheck freshness before accepting results.
+
+## Execution
+
+Pin the open PR's head and target (`baseRefName`, `baseRefOid`) via `gh pr view`. Atomically fetch both refs into a temporary bare repo at depths 32/128/512/2048, checking both tips each time. Require a unique merge-base with no shallow boundary outside its ancestry; otherwise fail closed. Generate the bounded diff from that `baseSha` to `headSha`. Check the report against those endpoints and changed lines, recheck the open PR, head and target before writing, and retain both target fields and `patchSha256` in the private receipt. Materialize ordinary blobs only, excluding project configuration. `github-pr-docker.ts` mounts the snapshot, diff, CLI and Unix socket read-only in a non-root, network-disabled container with temporary home. Expose only `read_file`, `grep_search` and `glob`; cap output at 4096 tokens and disable follow-ups. Only the host holds upstream credentials.
+
+## Acceptance
+
+`end_turn` is not evidence of success. The caller collects the report and must await host validation against the patch and pinned SHAs. Always dispose the lease; budget denial aborts the channel and surfaces the injected error after cleanup. Keep usage outside the temporary tree. Executor, report schema, storage and publication are out of scope.
+
+Run the adjacent tests with local Git refs and `PR_DOCKER_TEST_IMAGE` set to an installed Node image ID. With a trusted CLI bundle and mocked upstream, verify actual diff and source tool results, request limits, no trailing request, refusal and cleanup. This does not establish model quality.
