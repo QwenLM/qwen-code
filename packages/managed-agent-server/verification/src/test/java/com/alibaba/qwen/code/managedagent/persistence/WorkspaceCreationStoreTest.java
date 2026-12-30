@@ -270,7 +270,8 @@ class WorkspaceCreationStoreTest {
                 new String[] {"upload", "WORKSPACE_UPLOAD", "completed"},
                 new String[] {"watch", "PR_WATCH_INJECT", "admitted"},
                 new String[] {"quarantined", "TOOL_RESULT_PROJECTION", "QUARANTINED"},
-                new String[] {"recovery", "WORKSPACE_RECOVERY", "SEALED"})) {
+                new String[] {"recovery", "WORKSPACE_RECOVERY", "SEALED"},
+                new String[] {"invalidated", "WORKSPACE_RECOVERY", "INVALIDATED"})) {
             jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
                     + " tenant_id, workspace_id, session_id, target_kind, target_id, execution_call_id, request_json,"
                     + " request_digest, phase, state, gmt_create, gmt_modified) VALUES (?, 'SESSION', 'scope', ?, ?,"
@@ -293,6 +294,10 @@ class WorkspaceCreationStoreTest {
         assertThat(idle.blocked()).isFalse();
         creation.remove("tenant", "actor", id);
         assertThat(creation.restore("tenant", "actor", id, null).state()).isEqualTo("ACTIVE");
+        jdbc.update("DELETE FROM ma_storage_owner WHERE tenant_id = 'tenant'");
+        var damaged = creation.actions("tenant", "actor", List.of(id)).get(id);
+        assertThat(damaged.remove()).isFalse();
+        assertThat(damaged.blocked()).isTrue();
     }
 
     @Test

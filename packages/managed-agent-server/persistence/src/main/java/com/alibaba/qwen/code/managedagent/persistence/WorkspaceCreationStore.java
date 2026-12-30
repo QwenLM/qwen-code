@@ -232,14 +232,15 @@ public class WorkspaceCreationStore {
 
     static final String TERMINAL_OPERATION_STATES =
             "'COMPLETED','FAILED','CANCELLED','SUPERSEDED','READY','SUCCEEDED','RETURNED','SUPPRESSED','REMOVED',"
-                    + "'SEALED','VERIFIED','ABORTED','QUARANTINED','UNSUPPORTED','completed','failed'";
+                    + "'SEALED','VERIFIED','ABORTED','INVALIDATED','QUARANTINED','UNSUPPORTED','completed','failed'";
     static final String TERMINAL_OPERATION_KINDS =
             " AND NOT (operation_kind IN ('CHILD_SESSION_START','CHILD_SESSION_CLOSE') AND state IN ('done','orphaned','unknown'))"
                     + " AND NOT (operation_kind IN ('CHANNEL_INGRESS','PR_WATCH_INJECT') AND state = 'admitted')";
+    // Mirrors AgentLifecycleOperations.hasLiveTurn: only the permanently
+    // refused workflow error settles a Turn without completing it.
     static final String LIVE_TURN =
             "t.status IN ('ACCEPTED','RUNNING','CANCELLING') AND (t.status = 'CANCELLING'"
-                    + " OR t.error_code IS NULL OR t.error_code NOT IN ('"
-                    + AgentStateStore.WORKFLOW_RECOVERY_BLOCKED + "','" + AgentStateStore.RUNTIME_RECOVERY_BLOCKED + "'))";
+                    + " OR t.error_code IS NULL OR t.error_code <> '" + AgentStateStore.WORKFLOW_RECOVERY_BLOCKED + "')";
 
     public List<RemovedWorkspace> removed(String tenant, String actor, String localPath) {
         ManagedWorkspaceRegistry.actorKey(tenant, actor);
@@ -319,6 +320,8 @@ public class WorkspaceCreationStore {
                         + " OR EXISTS (SELECT 1 FROM ma_runtime_session x WHERE x.execution_storage_id = s.physical_id"
                         + " OR (x.tenant_id = w.tenant_id AND x.workspace_id = w.workspace_id"
                         + " AND (x.session_state NOT IN ('RELEASED','FAILED') OR x.mount_operation_id IS NOT NULL)))"
+                        + " OR NOT EXISTS (SELECT 1 FROM ma_storage_owner x WHERE x.physical_id = s.physical_id"
+                        + " AND x.tenant_id = w.tenant_id AND x.storage_id = w.storage_id)"
                         + " OR EXISTS (SELECT 1 FROM ma_storage_owner x WHERE x.physical_id = s.physical_id"
                         + " AND x.tenant_id = w.tenant_id AND x.storage_id = w.storage_id"
                         + " AND (x.mount_state <> 'READY' OR x.mount_operation_id IS NOT NULL OR x.member_count <> 0"
