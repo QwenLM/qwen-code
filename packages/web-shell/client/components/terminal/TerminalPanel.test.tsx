@@ -885,6 +885,8 @@ describe('TerminalPanel', () => {
           onUnavailable={unavailable}
         />,
       );
+    });
+    act(() => {
       ws.open();
       ws.message(
         '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":true}',
