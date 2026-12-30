@@ -161,6 +161,26 @@ test('keeps row positions stable when keyboard focus moves into a mouse click @s
   await expect(page).toHaveURL(/\/session\/fix-tests-a(?:\?|$)/);
 });
 
+test('shows the full title after Tab scrolls a row into view @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1366, height: 200 });
+  const { longRow } = await openQueue(
+    page,
+    String(testInfo.project.use.baseURL),
+  );
+  await page.mouse.move(1200, 100);
+  await expect(longRow).not.toBeInViewport({ ratio: 1 });
+  await focusByTab(page, longRow);
+  await expect(longRow).toBeInViewport({ ratio: 1 });
+  await expect(longRow).toHaveAttribute('data-state', 'instant-open');
+  const tooltip = page.getByRole('tooltip');
+  await expect(tooltip).toHaveText(`${longTitle} · 待批准 · 需输入`);
+  await page.keyboard.press('Escape');
+  await expect(tooltip).toHaveCount(0);
+  await expect(longRow).toBeFocused();
+});
+
 test('keeps an upper row clickable while a lower row tooltip overlaps it @smoke', async ({
   page,
 }, testInfo) => {

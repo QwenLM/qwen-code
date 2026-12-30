@@ -1,4 +1,11 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { ListFilterIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { sessionActionMessages } from '../../i18n/session-action-queue';
@@ -95,6 +102,49 @@ export interface SessionActionQueueProps {
 const control =
   'min-h-8 rounded-md px-2 text-xs hover:bg-accent aria-pressed:bg-accent aria-pressed:font-semibold focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11';
 
+function ActionRowTooltip({
+  title,
+  reason,
+  children,
+}: {
+  title: string;
+  reason: string;
+  children: ReactNode;
+}) {
+  const [showContent, setShowContent] = useState(false);
+  const frame = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+
+  function onOpenChange(open: boolean) {
+    cancelAnimationFrame(frame.current);
+    // Radix dismisses on scroll. Let Tab scroll the trigger into view first.
+    if (open) frame.current = requestAnimationFrame(() => setShowContent(true));
+    else setShowContent(false);
+  }
+
+  return (
+    <Tooltip onOpenChange={onOpenChange}>
+      <TooltipTrigger asChild aria-describedby={undefined}>
+        {children}
+      </TooltipTrigger>
+      {showContent && (
+        <TooltipContent
+          side="top"
+          align="start"
+          aria-label={reason ? `${title} · ${reason}` : title}
+          data-web-shell-action-queue-tooltip
+          className="pointer-events-none whitespace-normal"
+        >
+          <span className="flex min-w-0 flex-col items-start gap-0.5 [overflow-wrap:anywhere]">
+            <bdi className="font-medium">{title}</bdi>
+            {reason && <span>{reason}</span>}
+          </span>
+        </TooltipContent>
+      )}
+    </Tooltip>
+  );
+}
+
 export function SessionActionQueue({
   view,
   rows,
@@ -116,13 +166,6 @@ export function SessionActionQueue({
         ? row.manualReasons.map((key) => manualLabels[key]).join(' · ')
         : labels[reason],
     ).join(' · ');
-  }
-  function reasonLabel(row: SessionActionQueueRow) {
-    return (
-      <span className="min-w-0 truncate font-medium [@media(any-pointer:coarse)]:whitespace-normal">
-        {reasonText(row)}
-      </span>
-    );
   }
   const { filter, open } = view;
   const complete = coverage === 'complete';
@@ -294,41 +337,32 @@ export function SessionActionQueue({
                 const reason = reasonText(row);
                 return (
                   <li key={JSON.stringify([row.workspaceCwd, row.sessionId])}>
-                    <Tooltip>
-                      <TooltipTrigger asChild aria-describedby={undefined}>
-                        <button
-                          type="button"
-                          className="grid min-h-11 w-full grid-cols-[minmax(0,1fr)_fit-content(50%)] items-center gap-x-2 gap-y-0.5 rounded-md px-2 py-1.5 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-accent"
-                          aria-current={row.current ? 'page' : undefined}
-                          onClick={() => onSelect(row)}
-                        >
-                          <bdi className="truncate text-sm font-medium [@media(any-pointer:coarse)]:whitespace-normal">
-                            {title}
-                          </bdi>
-                          {row.reasons.length > 0 && reasonLabel(row)}
-                          <span className="col-span-2 text-muted-foreground">
-                            <bdi>{row.workspaceLabel || row.workspaceCwd}</bdi>
-                            {row.pullRequests?.map((pr) => (
-                              <span key={pr}>
-                                {' '}
-                                · <bdi>{pr}</bdi>
-                              </span>
-                            ))}
-                          </span>
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent
-                        side="top"
-                        align="start"
-                        aria-label={reason ? `${title} · ${reason}` : title}
-                        className="pointer-events-none whitespace-normal"
+                    <ActionRowTooltip title={title} reason={reason}>
+                      <button
+                        type="button"
+                        className="grid min-h-11 w-full grid-cols-[minmax(0,1fr)_fit-content(50%)] items-center gap-x-2 gap-y-0.5 rounded-md px-2 py-1.5 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-accent"
+                        aria-current={row.current ? 'page' : undefined}
+                        onClick={() => onSelect(row)}
                       >
-                        <span className="flex min-w-0 flex-col items-start gap-0.5 [overflow-wrap:anywhere]">
-                          <bdi className="font-medium">{title}</bdi>
-                          {reason && <span>{reason}</span>}
+                        <bdi className="truncate text-sm font-medium [@media(any-pointer:coarse)]:whitespace-normal">
+                          {title}
+                        </bdi>
+                        {reason && (
+                          <span className="min-w-0 truncate font-medium [@media(any-pointer:coarse)]:whitespace-normal">
+                            {reason}
+                          </span>
+                        )}
+                        <span className="col-span-2 text-muted-foreground">
+                          <bdi>{row.workspaceLabel || row.workspaceCwd}</bdi>
+                          {row.pullRequests?.map((pr) => (
+                            <span key={pr}>
+                              {' '}
+                              · <bdi>{pr}</bdi>
+                            </span>
+                          ))}
                         </span>
-                      </TooltipContent>
-                    </Tooltip>
+                      </button>
+                    </ActionRowTooltip>
                   </li>
                 );
               })}

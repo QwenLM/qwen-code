@@ -225,6 +225,14 @@
   }
 }
 
+/* The Radix wrapper can otherwise intercept clicks on adjacent queue rows. */
+:is([data-web-shell-root], [data-web-shell-portal-root])
+  [data-radix-popper-content-wrapper]:has(
+    > [data-web-shell-action-queue-tooltip]
+  ) {
+  pointer-events: none;
+}
+
 /*
  * Honor prefers-reduced-motion inside the Web Shell root and portal root so
  * drawers, overlays (dialogs/popovers/tooltips/menus), panel transitions,
@@ -232,13 +240,6 @@
  * pages. Keeping animation: none lets Radix Presence unmount immediately
  * instead of waiting on animationend.
  */
-:is([data-web-shell-root], [data-web-shell-portal-root])
-  [data-radix-popper-content-wrapper]:has(
-    > [data-slot='tooltip-content'][class~='pointer-events-none']
-  ) {
-  pointer-events: none;
-}
-
 @media (prefers-reduced-motion: reduce) {
   :is(
       [data-web-shell-root]:where([data-web-shell-shadcn]),
