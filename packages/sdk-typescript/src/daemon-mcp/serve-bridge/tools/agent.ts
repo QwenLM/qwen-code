@@ -217,6 +217,15 @@ export function agentTools(state: BridgeState): any[] {
           return formatJsonResult({ ok: true, sessionId });
         }
         const collector = stream?.activeCollector;
+        // A blocking response with its answer is already draining queued
+        // chunks. A late cancel must not overwrite that successful response.
+        if (
+          collector?.legacyBlockingResponse &&
+          collector.legacyAnswerReady &&
+          !collector.interrupted
+        ) {
+          return formatJsonResult({ ok: true, sessionId });
+        }
         // Record cancellation in stream order before awaiting the daemon.
         interruptPromptCollector(collector, 'cancel');
         // Best-effort cancel — must not prevent collector resolution

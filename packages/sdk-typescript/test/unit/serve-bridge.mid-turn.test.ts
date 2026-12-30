@@ -89,6 +89,17 @@ describe('serve-bridge legacy output without prompt IDs', () => {
     }
   });
 
+  it('protects a directly collected final usage chunk from later text and cleanup', async () => {
+    const { state, collector } = await collect([
+      frame('completed answer', { usage: { output: 2 } }),
+      frame('next turn'),
+    ]);
+    stopEventStream(state, 'session');
+    expect(collector.texts).toEqual(['completed answer']);
+    expect(collector.completed).toBe(true);
+    expect(collector.interrupted).toBeUndefined();
+  });
+
   it('reports a stream stopped after intermediate usage as interrupted', async () => {
     const { state, collector } = await collect([
       frame('round one'),

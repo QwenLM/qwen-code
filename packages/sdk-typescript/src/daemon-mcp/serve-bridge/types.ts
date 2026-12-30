@@ -48,8 +48,10 @@ export interface PromptCollector {
   promptId?: string;
   result?: PromptResult;
   error?: Error;
-  /** Successful legacy blocking reply, used to latch the final metadata frame. */
+  /** The daemon has returned a blocking response without a turn ID. */
   legacyBlockingResponse?: boolean;
+  /** Main answer text arrived at or after the latest legacy round marker. */
+  legacyAnswerReady?: boolean;
   /** Set only by a terminal event or a successful, fully collected prompt reply. */
   completed?: boolean;
   /** Set when collection ends before the prompt completes. */

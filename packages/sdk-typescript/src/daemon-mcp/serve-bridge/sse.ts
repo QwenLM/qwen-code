@@ -69,8 +69,8 @@ export function bindPromptCollector(
   for (const event of pending) {
     if (
       event === null &&
-      !promptId &&
-      collector.resolved &&
+      collector.legacyBlockingResponse &&
+      collector.legacyAnswerReady &&
       !collector.interrupted
     ) {
       completePromptCollector(collector);
@@ -134,7 +134,7 @@ function collectPromptEvent(
     return;
   }
   if (error) {
-    interruptPromptCollector(collector);
+    interruptPromptCollector(collector, 'cancel');
     return;
   }
   const content = update?.['content'] as Record<string, unknown> | undefined;
@@ -146,15 +146,40 @@ function collectPromptEvent(
     meta !== null &&
     (Object.hasOwn(meta, 'executionLifecycle') ||
       Object.hasOwn(meta, 'hookLifecycle'));
-  // Only legacy blocking replies use metadata to release the collection wait.
-  // Nonblocking replies need the matching terminal on this same stream.
-  if (!collector.promptId && '_meta' in update && !lifecycle) {
+  if (collector.promptId || lifecycle) return;
+  // Subagent attribution describes a chunk, not the end of a model round.
+  if (
+    typeof meta === 'object' &&
+    meta !== null &&
+    (Object.hasOwn(meta, 'parentToolCallId') ||
+      Object.hasOwn(meta, 'subagentType'))
+  ) {
+    if (collector.legacyBlockingResponse) collector.legacyAnswerReady = false;
+    return;
+  }
+  const hasText = typeof text === 'string' && text.length > 0;
+  if ('_meta' in update || (hasText && collector.legacyAnswerReady === false)) {
     collector.resolve();
-    // Empty usage, goal and hook frames can occur between rounds. Only
-    // an answer carrying its own metadata closes the blocking reply here.
-    if (collector.legacyBlockingResponse && typeof text === 'string' && text) {
+    // Only standalone collectors lack an HTTP response boundary. A final
+    // usage-bearing answer is their terminal signal; empty usage is not.
+    if (
+      !collector.legacyBlockingResponse &&
+      hasText &&
+      typeof meta === 'object' &&
+      meta !== null &&
+      Object.hasOwn(meta, 'usage')
+    ) {
       completePromptCollector(collector);
     }
+  }
+  // An empty round marker invalidates earlier text as evidence of a final
+  // answer. Keep collecting until the blocking response drain finishes.
+  if (
+    collector.legacyBlockingResponse &&
+    collector.resolved &&
+    (hasText || '_meta' in update)
+  ) {
+    collector.legacyAnswerReady = hasText;
   }
 }
 
@@ -224,7 +249,7 @@ export function startEventStream(state: BridgeState, sessionId: string): void {
       const collector = stream.activeCollector;
       if (
         collector?.legacyBlockingResponse &&
-        collector.resolved &&
+        collector.legacyAnswerReady &&
         !abortCtrl.signal.aborted
       ) {
         completePromptCollector(collector);

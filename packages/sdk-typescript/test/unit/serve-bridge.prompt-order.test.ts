@@ -52,7 +52,8 @@ function terminal(promptId = 'own-prompt'): DaemonEvent {
 function start(
   options: {
     blocking?: boolean;
-    legacyMode?: 'rounds' | 'silent' | 'cancel' | 'late';
+    legacyMode?:
+      'rounds' | 'silent' | 'cancel' | 'attributed' | 'eof' | 'error' | 'live';
     foreignTerminal?: boolean;
     acceptAfterTerminal?: boolean;
     endAfterTerminal?: boolean;
@@ -109,6 +110,9 @@ function start(
           return;
         }
         if (
+          options.legacyMode === 'eof' ||
+          options.legacyMode === 'error' ||
+          options.legacyMode === 'live' ||
           options.legacyMode === 'rounds' ||
           options.legacyMode === 'cancel'
         ) {
@@ -116,10 +120,27 @@ function start(
           yield textFrame('', { usage: { output: 2 } });
           middle.resolve();
           if (options.legacyMode === 'cancel') await tail.promise;
-          yield textFrame('final answer');
+          if (options.legacyMode === 'error') {
+            yield {
+              v: 1,
+              type: 'session_update',
+              data: { update: { sessionUpdate: 'error' } },
+            };
+          } else if (options.legacyMode !== 'eof') {
+            yield textFrame('final answer');
+          }
+          if (options.legacyMode === 'live') {
+            terminalEmitted.resolve();
+            await tail.promise;
+          }
+        } else if (options.legacyMode === 'attributed') {
+          yield textFrame('subagent text', {
+            parentToolCallId: 'child',
+            subagentType: 'review',
+          });
+          yield textFrame('main answer');
         } else {
           yield textFrame('completed answer', { usage: { output: 2 } });
-          if (options.legacyMode === 'late') yield textFrame('next turn');
         }
         terminalEmitted.resolve();
         return;
@@ -321,17 +342,61 @@ it.each([false, true])(
   },
 );
 
-it('drops text after the metadata-bearing blocking answer', async () => {
-  const run = start({
-    blocking: true,
-    legacyMode: 'late',
-    acceptAfterTerminal: true,
-  });
+it.each([true, false])(
+  'retains the main answer after attributed text (buffered: %s)',
+  async (acceptAfterTerminal) => {
+    const run = start({
+      blocking: true,
+      legacyMode: 'attributed',
+      acceptAfterTerminal,
+    });
+    try {
+      const result = await run.result;
+      expect(result.isError).not.toBe(true);
+      expect(JSON.parse(result.content[0]!.text).response).toBe(
+        'subagent textmain answer',
+      );
+    } finally {
+      stopEventStream(run.state, 'session');
+    }
+  },
+);
+
+it.each(['eof', 'error'] as const)(
+  'interrupts a legacy reply on %s after intermediate usage',
+  async (legacyMode) => {
+    for (const acceptAfterTerminal of [true, false]) {
+      const run = start({ blocking: true, legacyMode, acceptAfterTerminal });
+      try {
+        const result = await run.result;
+        expect(result.isError).toBe(true);
+        expect(JSON.parse(result.content[0]!.text)).toMatchObject({
+          response: 'round one',
+          stop_reason: 'interrupted',
+        });
+      } finally {
+        stopEventStream(run.state, 'session');
+      }
+    }
+  },
+);
+
+it('preserves the blocking answer during a late cancel on a live stream', async () => {
+  const run = start({ blocking: true, legacyMode: 'live' });
   try {
-    expect(JSON.parse((await run.result).content[0]!.text).response).toBe(
-      'completed answer',
+    await run.middle.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    vi.spyOn(run.state.client, 'cancel').mockResolvedValue(undefined);
+    await agentTools(run.state)
+      .find((entry) => entry.name === 'prompt_cancel')!
+      .handler({}, undefined);
+    const result = await run.result;
+    expect(result.isError).not.toBe(true);
+    expect(JSON.parse(result.content[0]!.text).response).toBe(
+      'round onefinal answer',
     );
   } finally {
+    run.tail.resolve();
     stopEventStream(run.state, 'session');
   }
 });
