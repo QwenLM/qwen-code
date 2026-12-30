@@ -370,21 +370,7 @@ export async function startManagedLocalGateway(
     next();
   });
 
-  if (teamAuth) {
-    app.use(bearerAuth({ isOpen: () => false, verify: verifyAdmin }));
-    if (managedWebOptions.personalWorker) {
-      managedWebOptions.personalWorker = {
-        ...managedWebOptions.personalWorker,
-        authorized: (req) =>
-          verifyAdmin(
-            /^Bearer +([^\s]+)$/i.exec(req.headers.authorization ?? '')?.[1] ??
-              '',
-          ),
-      };
-    }
-  }
-
-  // process-global: pre-auth only in personal mode
+  // process-global: the inert, origin-bound sandbox shell is pre-auth in both modes.
   const mcpAppSandboxHandle = mountLazyRoutes(app, {
     match: (req) => /^\/mcp-app-sandbox\/?$/i.test(req.path),
     register: async (router) =>
@@ -407,7 +393,26 @@ export async function startManagedLocalGateway(
       ),
   });
 
-  if (!teamAuth) app.use(bearerAuth(token));
+  if (teamAuth) {
+    if ((options.allowOrigins?.length ?? 0) > 0) {
+      writeStderrLine(
+        'qwen serve: --allow-origin has no effect with --team; team mode accepts same-origin requests only.',
+      );
+    }
+    app.use(bearerAuth({ isOpen: () => false, verify: verifyAdmin }));
+    if (managedWebOptions.personalWorker) {
+      managedWebOptions.personalWorker = {
+        ...managedWebOptions.personalWorker,
+        authorized: (req) =>
+          verifyAdmin(
+            /^Bearer +([^\s]+)$/i.exec(req.headers.authorization ?? '')?.[1] ??
+              '',
+          ),
+      };
+    }
+  } else {
+    app.use(bearerAuth(token));
+  }
   registerDaemonAuditRoute(app, accessAudit, false);
 
   const startedAtMs = Date.now();

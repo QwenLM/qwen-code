@@ -38,6 +38,9 @@ function MembersPanel({ token, onUnauthorized }: Props) {
       ? '用户信息冲突，请检查用户名或刷新列表。'
       : 'User conflict. Check the username or refresh the list.',
     failure: zh ? '请求失败，请重试。' : 'Request failed. Please try again.',
+    full: zh
+      ? '成员数量已达到上限，无法继续添加。'
+      : 'Member limit reached. No more members can be added.',
     password: zh
       ? '密码应为 12–128 个字符。'
       : 'Password must be 12–128 characters.',
@@ -90,6 +93,10 @@ function MembersPanel({ token, onUnauthorized }: Props) {
         }
         if (!response.ok) {
           const { error: code } = await response.json();
+          if (response.status === 507 || code === 'state_full') {
+            setError('full');
+            return;
+          }
           if (response.status === 409 || code === 'username_taken') {
             setError('conflict');
             return;

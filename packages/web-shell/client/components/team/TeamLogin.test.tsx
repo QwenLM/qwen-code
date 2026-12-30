@@ -215,6 +215,38 @@ it.each(['logout', 'password'] as const)(
   },
 );
 
+it('shows an alert instead of signing out when the current password is wrong', async () => {
+  const onLogout = vi.fn();
+  fetchMock.mockResolvedValueOnce(
+    Response.json({ error: 'invalid_password' }, { status: 400 }),
+  );
+  render(
+    <I18nProvider language="en">
+      <TeamAccount user={user} token={token} onLogout={onLogout} />
+    </I18nProvider>,
+  );
+  click('Change password');
+  fill('Current password', password);
+  fill(/^New password/, 'b'.repeat(12));
+  click('Save and sign out');
+  await screen.findByRole('alert');
+  expect(onLogout).not.toHaveBeenCalled();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it('clears the local session when the logout request fails offline', async () => {
+  const onLogout = vi.fn();
+  fetchMock.mockRejectedValueOnce(new Error('offline'));
+  render(
+    <I18nProvider language="en">
+      <TeamAccount user={user} token={token} onLogout={onLogout} />
+    </I18nProvider>,
+  );
+  click('Sign out');
+  await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 it('blocks duplicate sign-out and ignores completion after unmount', async () => {
   const onLogout = vi.fn();
   fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));

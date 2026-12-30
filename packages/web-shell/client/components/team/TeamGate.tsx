@@ -11,7 +11,13 @@ import styles from './TeamGate.module.css';
 import AppStyles from '../../App.module.css';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import { WebShellThemeId } from '../../themeContext';
-import { readMode, resolveMode } from '../../themes/browser-theme';
+import { useCareMode } from '../../care-mode/useCareMode';
+import {
+  readAppearance,
+  readMode,
+  resolveMode,
+} from '../../themes/browser-theme';
+import { editStyle, resolvePreset } from '../../themes/presets';
 
 interface TeamGateProps {
   bootstrapToken?: string;
@@ -20,14 +26,28 @@ interface TeamGateProps {
 }
 
 export function TeamGate(props: TeamGateProps) {
-  const light = resolveMode(readMode()) === WebShellThemeId.Light;
+  const theme = resolveMode(readMode());
+  const appearance = readAppearance();
+  const { enabled: careMode } = useCareMode();
+  const presetId = resolvePreset(theme, appearance[theme]);
+  const gateStyle = editStyle(
+    presetId,
+    appearance.overrides?.[presetId],
+    careMode,
+  );
+  const light = theme === WebShellThemeId.Light;
   return (
     <I18nProvider language={props.language}>
       <div
         lang={props.language}
+        dir={props.language === 'ar' ? 'rtl' : 'ltr'}
         data-web-shell-root
         data-web-shell-shadcn
         data-web-shell-gate
+        data-web-shell-preset={presetId}
+        data-web-shell-care-mode={careMode || undefined}
+        data-web-shell-ui-font={appearance.overrides?.[presetId]?.font}
+        style={gateStyle}
         className={`${styles.root} ${light ? AppStyles.themeLight : `${AppStyles.themeDark} dark`}`}
       >
         <TeamSession {...props} />

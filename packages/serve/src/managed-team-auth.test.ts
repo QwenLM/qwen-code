@@ -108,10 +108,20 @@ it('checks origin, JSON types, parsing and size before authenticating', async ()
     .send({ ...credentials, password: 'x'.repeat(9000) })
     .expect(400);
   expect(users.authenticate).not.toHaveBeenCalled();
-  await post()
+  for (const site of ['same-origin', 'none'] as const) {
+    await post()
+      .set('Origin', 'http://local:1234')
+      .set('Sec-Fetch-Site', site)
+      .send(credentials)
+      .expect('Cache-Control', 'no-store')
+      .expect(200);
+  }
+  await api
+    .post('/team/auth/login')
+    .set('Host', 'LOCAL:1234')
     .set('Origin', 'http://local:1234')
+    .set('Sec-Fetch-Site', 'same-origin')
     .send(credentials)
-    .expect('Cache-Control', 'no-store')
     .expect(200);
 });
 
@@ -192,10 +202,9 @@ it.each(['change', 'reset', 'disable'])(
           .put('/team/auth/password')
           .auth(one, { type: 'bearer' })
           .send({ currentPassword: password, password: 'replacement' });
-      users.changePassword.mockRejectedValueOnce(
-        new Error('invalid_credentials'),
-      );
-      await change().expect(401);
+      users.changePassword.mockRejectedValueOnce(new Error('invalid_password'));
+      await change().expect(400, { error: 'invalid_password' });
+      expect(resolve(one)).toEqual(member);
       expect(resolve(two)).toEqual(member);
       await change().expect(204);
       expect(users.changePassword).toHaveBeenCalledWith(
@@ -256,6 +265,17 @@ it('limits failed logins across usernames and recovers after the window', async 
   expect(users.authenticate).toHaveBeenCalledTimes(10);
   vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
   await login();
+});
+
+it('reports full team state distinctly from a username conflict', async () => {
+  const { api, login, users } = fixture();
+  const root = await login(admin);
+  users.create.mockRejectedValueOnce(new Error('state_full'));
+  await api
+    .post('/team/users')
+    .auth(root, { type: 'bearer' })
+    .send({ username: 'new-user', password })
+    .expect(507, { error: 'state_full' });
 });
 
 it('does not expose unexpected error messages', async () => {

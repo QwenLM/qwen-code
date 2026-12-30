@@ -123,7 +123,7 @@ it('enforces identity, role and password boundaries without changing state on re
   expect(await users.authenticate('missing', first)).toBeUndefined();
   await expect(
     users.changePassword(admin.actorId, second, first),
-  ).rejects.toThrow('invalid_credentials');
+  ).rejects.toThrow('invalid_password');
   expect(await readFile(file, 'utf8')).toBe(original);
   await users.changePassword(admin.actorId, first, second);
   expect(await users.authenticate('admin', first)).toBeUndefined();
@@ -138,7 +138,7 @@ it('keeps a reset member disabled until explicitly re-enabled', async () => {
   expect(await users.authenticate('alice', second)).toBeUndefined();
   await expect(
     users.changePassword(alice.actorId, second, first),
-  ).rejects.toThrow('invalid_credentials');
+  ).rejects.toThrow('invalid_password');
   await users.setEnabled(alice.actorId, true);
   expect(await users.authenticate('alice', first)).toBeUndefined();
   expect(await users.authenticate('alice', second)).toEqual(alice);
@@ -152,7 +152,7 @@ it('refuses a write that would exceed the restart read limit', async () => {
   await writeFile(file, original);
   handle = await openManagedLocalState(handle.directory, options);
   users = createTeamUsers(handle.directory, handle.state);
-  await expect(users.setup(first)).rejects.toThrow('conflict');
+  await expect(users.setup(first)).rejects.toThrow('state_full');
   expect(users.needsSetup()).toBe(true);
   expect(await readFile(file, 'utf8')).toBe(original);
 });

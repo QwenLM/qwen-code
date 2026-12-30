@@ -14,11 +14,13 @@ import type { TeamUser, TeamUsers } from './managed-team-users.js';
 
 const statuses = new Map([
   ['invalid_input', 400],
+  ['invalid_password', 400],
   ['invalid_credentials', 401],
   ['forbidden', 403],
   ['not_found', 404],
   ['conflict', 409],
   ['rate_limited', 429],
+  ['state_full', 507],
 ]);
 
 function bearer(req: Request): string {
@@ -75,9 +77,18 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
     res.set('Cache-Control', 'no-store');
     const origin = req.headers.origin;
     const site = req.get('Sec-Fetch-Site');
+    const host = req.headers.host;
+    let ownOrigin: string | undefined;
+    try {
+      ownOrigin = host
+        ? new URL(`${req.protocol}://${host}`).origin
+        : undefined;
+    } catch {
+      ownOrigin = undefined;
+    }
     if (
-      (origin !== undefined &&
-        origin !== `${req.protocol}://${req.headers.host}`) ||
+      !ownOrigin ||
+      (origin !== undefined && origin !== ownOrigin) ||
       (site && site !== 'same-origin' && site !== 'none')
     ) {
       res.status(403).json({ error: 'forbidden' });

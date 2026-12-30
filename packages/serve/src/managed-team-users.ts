@@ -149,7 +149,7 @@ export function createTeamUsers(directory: string, state: ManagedLocalState) {
       return update(async (users) => {
         const user = findUser(users, actorId);
         if (!(await matches(user, currentPassword)))
-          throw new Error('invalid_credentials');
+          throw new Error('invalid_password');
         user.passwordDigest = await digest(password);
       });
     },

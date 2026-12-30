@@ -162,6 +162,19 @@ it.each([false, true])(
   },
 );
 
+it('reports a full team directory distinctly from a username conflict', async () => {
+  await mount();
+  enter(/^Username/, 'carol');
+  enter(/^New password/, secret);
+  request.mockResolvedValueOnce(
+    Response.json({ error: 'state_full' }, { status: 507 }),
+  );
+  fireEvent.click(button('Create member'));
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('Member limit reached');
+  expect(alert.textContent).not.toContain('User conflict');
+});
+
 it('only changes enabled state on success and reports expired authorization', async () => {
   await mount();
   const disable = button('Disable: bob_2-x');

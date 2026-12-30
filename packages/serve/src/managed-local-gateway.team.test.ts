@@ -149,7 +149,6 @@ describe('managed local team gateway', () => {
         '/health',
         '/managed/boot',
         '/daemon/update',
-        '/mcp-app-sandbox',
         '/image-proxy',
         '/managed/local/ops/status',
       ]) {
@@ -179,6 +178,18 @@ describe('managed local team gateway', () => {
       .expect(200);
     expect(upstream[0].headers['x-qwen-actor-id']).toBe('owner');
     expect(upstream[0].headers.authorization).toBeUndefined();
+    const sandbox = await client
+      .get(`/mcp-app-sandbox?hostOrigin=${encodeURIComponent(gateway.url)}`)
+      .redirects(0)
+      .expect(302);
+    expect(sandbox.headers['location']).toMatch(
+      /^http:\/\/[0-9a-f-]+\.localhost:\d+\/mcp-app-sandbox$/u,
+    );
+    await client
+      .get(
+        `/mcp-app-sandbox?hostOrigin=${encodeURIComponent('https://evil.example')}`,
+      )
+      .expect(400);
     sessions.delete('admin');
     await client
       .post('/acp')

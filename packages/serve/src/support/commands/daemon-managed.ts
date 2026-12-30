@@ -739,6 +739,7 @@ export async function probeManagedLocalFrontDoorReady(
         record.auth !== 'bearer' ||
         !record.requireAuth ||
         !['127.0.0.1', '::1', '[::1]'].includes(record.hostname) ||
+        !record.url.startsWith('http://') ||
         record.url !==
           `http://${formatHostForAuthority(record.hostname)}:${record.port}` ||
         !listenerIdentityVerified(record)

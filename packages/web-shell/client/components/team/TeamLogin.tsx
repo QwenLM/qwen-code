@@ -293,12 +293,8 @@ export function TeamAccount({
           void run(async (signal) => {
             try {
               await request('logout', signal, undefined, token);
-            } catch (error) {
-              if (error instanceof TeamRequestError && error.status === 401) {
-                if (!signal.aborted) onLogout();
-                return;
-              }
-              throw error;
+            } catch {
+              // Local sign-out must remain possible when the server is unreachable.
             }
             if (!signal.aborted) onLogout();
           })

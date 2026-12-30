@@ -913,7 +913,7 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         new URL('/team/auth/status', record.url),
         expect.not.objectContaining({ headers: expect.anything() }),
       );
-      vi.stubEnv('QWEN_SERVER_TOKEN', '');
+      vi.stubEnv('QWEN_SERVER_TOKEN', 'setup-only');
       const detail = vi.fn(async () => DAEMON_DETAIL_AUTH_REQUIRED);
       probe.mockResolvedValueOnce(Response.json({ needsSetup: true }));
       expect(

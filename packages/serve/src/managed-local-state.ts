@@ -976,7 +976,7 @@ const MAX_STATE_BYTES = 16 * 1024;
 
 async function writeState(directory: string, state: ManagedLocalState) {
   const data = `${JSON.stringify(state, null, 2)}\n`;
-  if (Buffer.byteLength(data) > MAX_STATE_BYTES) throw new Error('conflict');
+  if (Buffer.byteLength(data) > MAX_STATE_BYTES) throw new Error('state_full');
   const temporary = path.join(directory, `state-${randomUUID()}.tmp`);
   try {
     await writeFile(temporary, data, { mode: 0o600, flag: 'wx' });
@@ -1011,7 +1011,8 @@ export async function updateTeamUsers<T>(
         team: { ...team, users },
       });
       await writeState(directory, next);
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.message === 'state_full') throw error;
       throw new Error('conflict');
     }
     team.users = users;

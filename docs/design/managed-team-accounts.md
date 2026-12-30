@@ -16,7 +16,7 @@ After administrator setup, run `qwen daemon restart` without `--token`. Team res
 
 ## Preview limits
 
-Use `qwen serve --managed --team --open-with-auth` on a private machine for setup. This option passes the initial token to the browser launcher. Later, sign in as `admin` or a member. Refresh requires a new login; server sessions expire after 12 hours. The browser ACP and terminal WebSockets carry only a Java ticket, so team mode rejects them until they can also prove the current team session. Fixed-token health and status clients cannot access the team gateway.
+Use `qwen serve --managed --team --open-with-auth` on a private machine for setup. This option passes the initial token to the browser launcher. Later, sign in as `admin` or a member. Refresh requires a new login; server sessions expire after 12 hours. Team mode supports loopback HTTP only: TLS flags and `--allow-origin` are rejected. The browser ACP and terminal WebSockets carry only a Java ticket, so team mode rejects them until they can also prove the current team session. Fixed-token health and status clients cannot access the team gateway.
 
 ## Acceptance
 

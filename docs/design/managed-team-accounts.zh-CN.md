@@ -16,7 +16,7 @@ Node 网关负责同源 `/team/auth/{status,setup,login,logout,me,password}` 和
 
 ## 预览限制
 
-首次在私有机器上使用 `qwen serve --managed --team --open-with-auth` 初始化，此选项会把初始令牌传给浏览器启动器。之后使用 `admin` 或成员账号登录。刷新页面后需重新登录，服务端会话 12 小时过期。浏览器 ACP 与终端 WebSocket 只携带 Java 票据，在能同时验证当前团队会话前，团队模式拒绝此类连接。固定令牌的健康与状态查询客户端不能访问团队网关。
+首次在私有机器上使用 `qwen serve --managed --team --open-with-auth` 初始化，此选项会把初始令牌传给浏览器启动器。之后使用 `admin` 或成员账号登录。刷新页面后需重新登录，服务端会话 12 小时过期。团队模式仅支持回环 HTTP，不接受 TLS 参数与 `--allow-origin`。浏览器 ACP 与终端 WebSocket 只携带 Java 票据，在能同时验证当前团队会话前，团队模式拒绝此类连接。固定令牌的健康与状态查询客户端不能访问团队网关。
 
 ## 验收
 

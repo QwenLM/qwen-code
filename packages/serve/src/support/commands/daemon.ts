@@ -473,14 +473,14 @@ export async function waitForDaemonReady(
     if (!identityVerified()) {
       return 'daemon process exited before readiness';
     }
-    const teamRestart = record.managedLocal?.team && !effectiveToken;
-    result = teamRestart
+    const teamDaemon = Boolean(record.managedLocal?.team);
+    result = teamDaemon
       ? 'Team setup could not be verified. Check the original team directory and sign in through the Web Shell.'
       : await fetchDetail(record, true);
     if (
       record.managedLocal?.enabled &&
-      !effectiveToken &&
-      (teamRestart || result === DAEMON_DETAIL_AUTH_REQUIRED) &&
+      (teamDaemon ||
+        (!effectiveToken && result === DAEMON_DETAIL_AUTH_REQUIRED)) &&
       (await probeManagedReady(record))
     ) {
       result = { status: 'ok', issues: [] };
