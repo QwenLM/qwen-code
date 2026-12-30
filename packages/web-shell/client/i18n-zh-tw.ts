@@ -62,6 +62,7 @@ import { TEAM_PANEL_MESSAGES_ZH_TW } from './components/team/team-messages.js';
 import { SWARM_PANEL_MESSAGES_ZH_TW } from './components/swarm/swarm-messages.js';
 import { ARTIFACT_LIST_MESSAGES_ZH_TW } from './components/artifacts/artifact-list-messages.js';
 import { ARTIFACT_EDIT_MESSAGES_ZH_TW } from './components/artifacts/artifact-edit-messages.js';
+import { HTML_PREVIEW_WORKBENCH_MESSAGES_ZH_TW } from './components/artifacts/html-preview-workbench-messages.js';
 
 type MessageValue =
   | string
@@ -2841,6 +2842,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'turnOutputs.artifactContentUnavailable': '內容不可用',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path ? `工作區中未找到該檔案 · ${v.path}` : '工作區中未找到該檔案',
+  'turnOutputs.sourceCurrent': '目前工作區檔案',
+  'turnOutputs.previewCurrentSource': '檢視目前原始檔案',
+  'turnOutputs.previewSavedSnapshot': '檢視已儲存的預覽',
+  'turnOutputs.largeSourcePrompt': '檔案過大，請完整排版預覽後檢視。',
   'turnOutputs.sourceChanged': '原始檔案發佈後已修改',
   'turnOutputs.sourceMissing': '原始檔案已不存在',
   'turnOutputs.sourceUnavailable': '原始檔案無法使用',
@@ -8311,6 +8316,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...SWARM_PANEL_MESSAGES_ZH_TW,
   ...ARTIFACT_LIST_MESSAGES_ZH_TW,
   ...ARTIFACT_EDIT_MESSAGES_ZH_TW,
+  ...HTML_PREVIEW_WORKBENCH_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,

@@ -1,7 +1,8 @@
-import type {
-  WebShellLinkedSourceArtifact,
-  WebShellLinkedSourceState,
-  WebShellSessionArtifact,
+import {
+  isSafeRelativeWorkspacePath,
+  type WebShellLinkedSourceArtifact,
+  type WebShellLinkedSourceState,
+  type WebShellSessionArtifact,
 } from './session-artifact-contract';
 import type { ACPToolCall, Message } from '../../adapters/types';
 import { parseUnifiedDiff } from '../../utils/unifiedDiff';
@@ -51,21 +52,6 @@ function getSnapshotPublishedUrl(
   return typeof publishedUrl === 'string' && publishedUrl.trim().length > 0
     ? publishedUrl
     : undefined;
-}
-
-function isSafeRelativeWorkspacePath(value: string): boolean {
-  if (
-    !value ||
-    value.startsWith('/') ||
-    value.endsWith('/') ||
-    value.includes('\\') ||
-    /^[A-Za-z]:/.test(value)
-  ) {
-    return false;
-  }
-  return !value
-    .split('/')
-    .some((segment) => segment === '' || segment === '.' || segment === '..');
 }
 
 function getSnapshotSourceLink(

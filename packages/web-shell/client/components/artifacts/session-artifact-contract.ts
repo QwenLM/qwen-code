@@ -17,6 +17,9 @@ export type WebShellArtifactContentStatus =
 export type WebShellArtifactRole = 'deliverable' | 'reference';
 
 export type WebShellLinkedSourceState = 'current' | 'changed' | 'missing';
+export type WebShellLinkedSourceDisplayState =
+  | WebShellLinkedSourceState
+  | 'unavailable';
 
 export interface WebShellLinkedSourceArtifact {
   /** Registered workspace source artifact, when still present in the session list. */
@@ -151,6 +154,21 @@ export function isArtifactContentReadBlocked(
     return true;
   }
   return false;
+}
+
+export function isSafeRelativeWorkspacePath(value: string): boolean {
+  if (
+    !value ||
+    value.startsWith('/') ||
+    value.endsWith('/') ||
+    value.includes('\\') ||
+    /^[A-Za-z]:/.test(value)
+  ) {
+    return false;
+  }
+  return !value
+    .split('/')
+    .some((segment) => segment === '' || segment === '.' || segment === '..');
 }
 
 export interface DeliverableDetailField {

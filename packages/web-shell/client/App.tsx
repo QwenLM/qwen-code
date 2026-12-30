@@ -653,6 +653,13 @@ import {
   type PendingArtifactJumpOpenRequest,
 } from './components/artifacts/artifactUtils';
 import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceArtifactLibraryPage';
+import {
+  buildLinkedSourcesByArtifactId,
+  syncPaneArtifactTabs,
+  updatePaneArtifactSnapshots,
+} from './components/artifacts/artifact-source-map';
+import { ArtifactSourceProvider } from './components/artifacts/artifact-source-context';
+import type { WebShellSessionArtifact } from './components/artifacts/session-artifact-contract';
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
 import { useTableAnalysis } from './hooks/use-table-analysis';
@@ -1157,9 +1164,6 @@ interface ArtifactPanelSessionState {
   extraArtifacts: DaemonSessionArtifact[];
   width: number;
   pendingRestore?: boolean;
-}
-interface PaneArtifactSnapshot {
-  artifacts: readonly DaemonSessionArtifact[];
 }
 const BOUND_RUN_SWITCH_TIMEOUT_MS = 30_000;
 
@@ -5546,7 +5550,7 @@ export function App({
   const [artifactPanelExtraArtifacts, setArtifactPanelExtraArtifacts] =
     useState<DaemonSessionArtifact[]>([]);
   const [paneArtifactSnapshots, setPaneArtifactSnapshots] = useState<
-    Map<string, PaneArtifactSnapshot>
+    Map<string, readonly WebShellSessionArtifact[]>
   >(() => new Map());
   const [artifactPanelTabs, setArtifactPanelTabs] = useState<
     ArtifactPanelTab[]
@@ -5595,10 +5599,7 @@ export function App({
     });
   }, [artifacts, artifactPanelExtraArtifacts.length, artifactPanelTabs]);
   const paneArtifactExtras = useMemo(
-    () =>
-      Array.from(paneArtifactSnapshots.values()).flatMap((snapshot) => [
-        ...snapshot.artifacts,
-      ]),
+    () => Array.from(paneArtifactSnapshots.values()).flat(),
     [paneArtifactSnapshots],
   );
   const artifactPanelArtifacts = useMemo(() => {
@@ -5625,7 +5626,7 @@ export function App({
   const handlePaneArtifactsChange = useCallback(
     (
       paneSessionId: string,
-      paneArtifacts: readonly DaemonSessionArtifact[],
+      paneArtifacts: readonly WebShellSessionArtifact[],
     ) => {
       if (paneArtifacts.length > 0) {
         const paneArtifactIds = new Set(
@@ -5647,35 +5648,9 @@ export function App({
           return next.length === current.length ? current : next;
         });
       }
-      setPaneArtifactSnapshots((current) => {
-        const previous = current.get(paneSessionId);
-        const unchanged =
-          previous?.artifacts.length === paneArtifacts.length &&
-          previous.artifacts.every((artifact, index) => {
-            const nextArtifact = paneArtifacts[index];
-            // `metadata` is deliberately not compared: artifact events carry
-            // freshly parsed objects, so an identity check here would defeat
-            // the guard without catching a realistic change.
-            return (
-              nextArtifact?.id === artifact.id &&
-              nextArtifact.status === artifact.status &&
-              nextArtifact.updatedAt === artifact.updatedAt &&
-              nextArtifact.sizeBytes === artifact.sizeBytes &&
-              nextArtifact.title === artifact.title &&
-              nextArtifact.workspacePath === artifact.workspacePath
-            );
-          });
-        if (unchanged) return current;
-        const next = new Map(current);
-        if (paneArtifacts.length === 0) {
-          next.delete(paneSessionId);
-        } else {
-          next.set(paneSessionId, {
-            artifacts: [...paneArtifacts],
-          });
-        }
-        return next;
-      });
+      setPaneArtifactSnapshots((current) =>
+        updatePaneArtifactSnapshots(current, paneSessionId, paneArtifacts),
+      );
     },
     [],
   );
@@ -5706,6 +5681,17 @@ export function App({
     artifactsByTurn,
     onChange: onSessionArtifactsChange,
   });
+  const linkedSourcesByArtifactId = useMemo(
+    () => buildLinkedSourcesByArtifactId(artifacts, artifactsByTurn),
+    [artifacts, artifactsByTurn],
+  );
+  useEffect(() => {
+    if (paneArtifactSnapshots.size) {
+      setArtifactPanelTabs((tabs) =>
+        syncPaneArtifactTabs(tabs, paneArtifactSnapshots),
+      );
+    }
+  }, [paneArtifactSnapshots, artifactPanelTabs]);
   const fileChangesByTurn = useWorkspaceFileChanges(
     toolActivityMessages,
     artifactsByTurn,
@@ -9433,6 +9419,7 @@ export function App({
         ...(request.previewContent !== undefined
           ? { previewContent: request.previewContent }
           : {}),
+        linkedSource: request.artifact.linkedSource,
       };
       setArtifactPanelTabs((tabs) =>
         tabs.some((item) => item.id === tab.id)
@@ -28411,6 +28398,7 @@ export function App({
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
     artifactTurnId,
+    linkedSourcesByArtifactId,
     onOpenArtifact: openArtifactPanel,
     tabs: lockedWorkspaceTabs(artifactPanelTabs, lockedWorkspaceCwd),
     contextUsageControls,
@@ -29188,6 +29176,7 @@ export function App({
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <ArtifactSourceProvider>
           <SwarmProgressProvider enabled={swarm.enabled} sessionId={connection.sessionId} panelId={artifactPanelOpen ? activeArtifactPanelTabId : null} connectionStatus={connection.status} swarmUpdate={connection.swarmUpdate} getSwarm={sessionActions.getSwarm}>
           <SessionSourceNavigation.Provider value={resolveSessionSource}>
           <ImageProxyContext.Provider value={imageProxyConfig}>
@@ -32914,6 +32903,7 @@ export function App({
         </ImageProxyContext.Provider>
         </SessionSourceNavigation.Provider>
         </SwarmProgressProvider>
+        </ArtifactSourceProvider>
         </WorkspaceRuntimeContext.Provider>
         </prPanel.PrPanelIntegrationProvider>
         </AutofixPrContext.Provider>

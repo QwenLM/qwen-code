@@ -706,7 +706,9 @@ const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
       ? t('turnOutputs.sourceMissing')
       : !downloadable
         ? t('turnOutputs.sourceUnavailable')
-        : sourceState === 'changed' && t('turnOutputs.sourceChanged'));
+        : sourceState === 'changed'
+          ? t('turnOutputs.sourceChanged')
+          : t('turnOutputs.sourceCurrent'));
   const missingDownloadReason =
     linkedSource && !downloadable
       ? sourceState === 'missing'

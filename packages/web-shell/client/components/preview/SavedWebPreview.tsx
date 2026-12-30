@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckIcon, DownloadIcon, RefreshCwIcon } from 'lucide-react';
+import { CheckIcon, DownloadIcon, EyeIcon, RefreshCwIcon } from 'lucide-react';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import {
   useConnection,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
+import { extractErrorDetail } from '../../utils/errorDetail';
 import {
   savedWebPreviewFilename,
   triggerBlobDownload,
@@ -14,18 +15,57 @@ import {
   artifactPreviewDocument,
   isArtifactSnapshotUnavailableError,
   isSessionNotFoundArtifactError,
+  loadArtifactPreviewDocument,
+  readDaemonHttpErrorInfo,
 } from '../artifacts/artifactUtils';
 import { Button } from '../ui/button';
+import { useSourceObservation } from '../artifacts/artifact-source-context';
+import type { ArtifactWorkspaceActions } from '../artifacts/artifact-workspace-target';
+import {
+  canDownloadLinkedWorkspaceSource,
+  downloadVerifiedLinkedWorkspaceSource,
+  readBlobText,
+  readVerifiedLinkedWorkspaceSource,
+} from '../artifacts/turn-output-snapshot-download';
+import type {
+  WebShellLinkedSourceArtifact,
+  WebShellLinkedSourceDisplayState,
+} from '../artifacts/session-artifact-contract';
 
 const DOWNLOAD_CONFIRMED_MS = 1500;
+const LARGE_SOURCE_PREVIEW_BYTES = 1024 * 1024;
+
+export type SavedWebPreviewSource = WebShellLinkedSourceArtifact;
+
+function initialSourceState(
+  linkedSource: SavedWebPreviewSource | undefined,
+  workspaceActions: ArtifactWorkspaceActions | undefined,
+): WebShellLinkedSourceDisplayState {
+  if (!linkedSource) return 'unavailable';
+  if (linkedSource.state === 'missing') return 'missing';
+  if (
+    !canDownloadLinkedWorkspaceSource(
+      linkedSource,
+      linkedSource.artifact,
+      workspaceActions,
+    )
+  ) {
+    return 'unavailable';
+  }
+  return linkedSource.state;
+}
 
 export function SavedWebPreview({
   artifact,
   sourceSessionId,
+  linkedSource,
+  workspaceActions,
   onSessionNotFound,
 }: {
   artifact: DaemonSessionArtifact;
   sourceSessionId?: string;
+  linkedSource?: SavedWebPreviewSource;
+  workspaceActions?: ArtifactWorkspaceActions;
   onSessionNotFound?: () => void;
 }) {
   const { t } = useI18n();
@@ -39,6 +79,30 @@ export function SavedWebPreview({
   const [attempt, setAttempt] = useState(0);
   const [frameRevision, setFrameRevision] = useState(0);
   const [downloaded, setDownloaded] = useState(false);
+  const computedInitialSourceState = initialSourceState(
+    linkedSource,
+    workspaceActions,
+  );
+  const { observedState, observe, sourceKey } = useSourceObservation(
+    sessionId,
+    artifact.id,
+    linkedSource,
+  );
+  const sourceState =
+    computedInitialSourceState === 'current' ||
+    computedInitialSourceState === 'changed'
+      ? (observedState ?? computedInitialSourceState)
+      : computedInitialSourceState;
+  const [sourceBusy, setSourceBusy] = useState(false);
+  const [sourceError, setSourceError] = useState<string>();
+  const [sourcePreview, setSourcePreview] = useState<{
+    key: string;
+    state: WebShellLinkedSourceDisplayState;
+    large?: Blob;
+    document?: string;
+  }>();
+  const sourceRequestRef = useRef(0);
+  const sourceAbortRef = useRef<AbortController | undefined>(undefined);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -61,6 +125,19 @@ export function SavedWebPreview({
       }
     };
   }, [key]);
+  useEffect(() => {
+    sourceRequestRef.current += 1;
+    sourceAbortRef.current?.abort();
+    sourceAbortRef.current = undefined;
+    setSourceError(undefined);
+    setSourcePreview(undefined);
+    setSourceBusy(false);
+    return () => {
+      sourceRequestRef.current += 1;
+      sourceAbortRef.current?.abort();
+      sourceAbortRef.current = undefined;
+    };
+  }, [computedInitialSourceState, sourceKey, workspaceActions]);
   useEffect(() => {
     const controller = new AbortController();
     if (!sessionId) {
@@ -106,12 +183,159 @@ export function SavedWebPreview({
         : artifactPreviewDocument(current.html, title),
     [current?.html, title],
   );
+  const sourcePath = linkedSource?.workspacePath;
+  const sourceActionsAvailable =
+    sourceState === 'current' || sourceState === 'changed';
+  const sourceViewOpen =
+    sourceActionsAvailable &&
+    sourcePreview?.key === sourceKey &&
+    sourcePreview.state === sourceState;
+  const sourcePreviewDocument = sourceViewOpen
+    ? sourcePreview.document
+    : undefined;
+  const showingCurrentSource = sourcePreviewDocument !== undefined;
+  const sourceMimeType = linkedSource?.artifact?.mimeType ?? 'text/html';
+  const sourceLabel =
+    sourceState === 'current'
+      ? t('turnOutputs.sourceCurrent')
+      : sourceState === 'changed'
+        ? t('turnOutputs.sourceChanged')
+        : sourceState === 'missing'
+          ? t('turnOutputs.sourceMissing')
+          : t('turnOutputs.sourceUnavailable');
+  const observeSource = async (action: 'preview' | 'download' | 'render') => {
+    if (
+      !linkedSource ||
+      !workspaceActions ||
+      !sourcePath ||
+      !sourceActionsAvailable ||
+      sourceBusy
+    )
+      return;
+    const requestId = ++sourceRequestRef.current;
+    sourceAbortRef.current?.abort();
+    const controller = new AbortController();
+    sourceAbortRef.current = controller;
+    const isCurrentRequest = () =>
+      sourceRequestRef.current === requestId && !controller.signal.aborted;
+    setSourceBusy(true);
+    setSourceError(undefined);
+    try {
+      let blob: Blob;
+      let state = sourceState;
+      if (action === 'render') {
+        if (!sourcePreview?.large) return;
+        blob = sourcePreview.large;
+      } else {
+        const read =
+          action === 'download'
+            ? downloadVerifiedLinkedWorkspaceSource
+            : readVerifiedLinkedWorkspaceSource;
+        const result = await read({
+          linkedSource,
+          workspacePath: sourcePath,
+          workspaceActions,
+          mimeType: sourceMimeType,
+          verifyHash: sourceState === 'current',
+          isCancelled: () => !isCurrentRequest(),
+        });
+        if (!isCurrentRequest()) return;
+        if (result.changed) {
+          state = 'changed';
+          observe(state);
+        }
+        if (action === 'download' && (!result.changed || !sourceViewOpen))
+          return;
+        blob = result.blob;
+        if (blob.size > LARGE_SOURCE_PREVIEW_BYTES) {
+          setSourcePreview({ key: sourceKey, state, large: blob });
+          return;
+        }
+      }
+      const text = await readBlobText(blob);
+      if (!isCurrentRequest()) return;
+      const document = await loadArtifactPreviewDocument(
+        text,
+        sourcePath,
+        controller.signal,
+      );
+      if (!isCurrentRequest()) return;
+      setSourcePreview({ key: sourceKey, state, document });
+      if (showingCurrentSource) setFrameRevision((value) => value + 1);
+    } catch (error) {
+      if (!isCurrentRequest()) return;
+      const { status } = readDaemonHttpErrorInfo(error);
+      if (status === 403 || status === 404) {
+        observe('unavailable');
+        setSourcePreview(undefined);
+      }
+      setSourceError(extractErrorDetail(error));
+    } finally {
+      if (isCurrentRequest()) {
+        setSourceBusy(false);
+        sourceAbortRef.current = undefined;
+      }
+    }
+  };
 
   return (
     <section
       className="flex h-full min-h-0 flex-col gap-3"
       data-web-shell-saved-preview
     >
+      {linkedSource && (
+        <div
+          className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm"
+          data-source-state={sourceState}
+        >
+          <div className="min-w-[min(100%,12rem)] flex-1">
+            <div className="font-medium">{sourceLabel}</div>
+            <div
+              className="truncate font-mono text-xs text-muted-foreground"
+              title={sourcePath}
+            >
+              {sourcePath}
+            </div>
+            {sourceError && (
+              <div role="alert" className="mt-1 text-xs text-destructive">
+                {sourceError}
+              </div>
+            )}
+          </div>
+          {sourceActionsAvailable && (
+            <div className="flex max-w-full flex-wrap items-center gap-1">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="[@media(any-pointer:coarse)]:h-8"
+                disabled={sourceBusy}
+                onClick={() =>
+                  sourceViewOpen
+                    ? setSourcePreview(undefined)
+                    : void observeSource('preview')
+                }
+              >
+                <EyeIcon aria-hidden="true" />
+                {t(
+                  sourceViewOpen
+                    ? 'turnOutputs.previewSavedSnapshot'
+                    : 'turnOutputs.previewCurrentSource',
+                )}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="[@media(any-pointer:coarse)]:h-8"
+                disabled={sourceBusy}
+                onClick={() => void observeSource('download')}
+              >
+                <DownloadIcon aria-hidden="true" />
+                {t('turnOutputs.downloadCurrentSource')}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
       <div className="flex shrink-0 items-center justify-between gap-2 text-xs text-muted-foreground">
         <p
           className="min-w-0 truncate"
@@ -120,14 +344,21 @@ export function SavedWebPreview({
           {t('webPreview.saved')} ·{' '}
           <time dateTime={artifact.createdAt}>{savedTimeText}</time>
         </p>
-        {current?.failed !== 'unavailable' && (
+        {(current?.failed !== 'unavailable' || sourceViewOpen) && (
           <div className="flex shrink-0 items-center gap-1">
             <Button
               variant="ghost"
               size="sm"
               className="[@media(any-pointer:coarse)]:h-8"
+              disabled={
+                sourceViewOpen && sourceBusy && current?.failed !== 'request'
+              }
               onClick={() => {
-                if (current?.html !== undefined) {
+                if (current?.failed === 'request') {
+                  setAttempt((value) => value + 1);
+                } else if (sourceViewOpen) {
+                  void observeSource('preview');
+                } else if (current?.html !== undefined) {
                   setFrameRevision((value) => value + 1);
                 } else {
                   setAttempt((value) => value + 1);
@@ -135,7 +366,11 @@ export function SavedWebPreview({
               }}
             >
               <RefreshCwIcon aria-hidden="true" />
-              {t(current?.failed ? 'common.retry' : 'webPreview.refresh')}
+              {t(
+                current?.failed === 'request'
+                  ? 'common.retry'
+                  : 'webPreview.refresh',
+              )}
             </Button>
             {current?.html !== undefined && (
               <Button
@@ -172,7 +407,37 @@ export function SavedWebPreview({
           </div>
         )}
       </div>
-      {current?.failed ? (
+      {sourceViewOpen && !showingCurrentSource ? (
+        <div className="flex min-h-0 flex-1 flex-col items-start gap-2 rounded-lg border border-border p-3 text-sm">
+          <p className="text-muted-foreground">
+            {t('turnOutputs.largeSourcePrompt')}
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            className="[@media(any-pointer:coarse)]:h-8"
+            disabled={sourceBusy}
+            onClick={() => void observeSource('render')}
+          >
+            {t('artifact.renderFullPreview')}
+          </Button>
+        </div>
+      ) : showingCurrentSource || current?.html !== undefined ? (
+        <iframe
+          key={frameRevision}
+          className="min-h-0 w-full flex-1 rounded-lg border border-border bg-white"
+          title={
+            showingCurrentSource
+              ? t('turnOutputs.previewCurrentSource')
+              : t('webPreview.savedFrame')
+          }
+          referrerPolicy="no-referrer"
+          sandbox="allow-scripts"
+          srcDoc={
+            showingCurrentSource ? sourcePreviewDocument : previewDocument
+          }
+        />
+      ) : current?.failed ? (
         <p role="alert" className="text-sm text-destructive">
           {t(
             current.failed === 'unavailable'
@@ -180,15 +445,6 @@ export function SavedWebPreview({
               : 'webPreview.savedLoadFailed',
           )}
         </p>
-      ) : current?.html !== undefined ? (
-        <iframe
-          key={frameRevision}
-          className="min-h-0 w-full flex-1 rounded-lg border border-border bg-white"
-          title={t('webPreview.savedFrame')}
-          referrerPolicy="no-referrer"
-          sandbox="allow-scripts"
-          srcDoc={previewDocument}
-        />
       ) : (
         <p role="status" className="text-sm text-muted-foreground">
           {t('common.loading')}

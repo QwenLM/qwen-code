@@ -236,6 +236,7 @@ import {
   getFileChangesByTurn,
   getScheduledTasksByTurn,
 } from './artifacts/turnOutputSelectors';
+import { usePaneArtifactsChange } from './artifacts/artifact-source-map';
 import { nonEmptyCwd } from '../utils/autofixPrWatches';
 import { PaneHeaderActions } from './PaneHeaderActions';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
@@ -712,14 +713,6 @@ export function ChatPane({
     },
     [actions, onOpenMonitor, supportsTasks],
   );
-  useEffect(() => {
-    const sessionId = connection.sessionId;
-    if (!sessionId) return;
-    onPaneArtifactsChange?.(sessionId, artifacts);
-    return () => {
-      onPaneArtifactsChange?.(sessionId, []);
-    };
-  }, [artifacts, connection.sessionId, onPaneArtifactsChange]);
   const streamingStateRef = useRef(streamingState);
   streamingStateRef.current = streamingState;
   const catalogOwnerCwd =
@@ -1070,6 +1063,12 @@ export function ChatPane({
     () =>
       getArtifactsByTurn(messages, artifacts, connection.workspaceCwd || ''),
     [messages, artifacts, connection.workspaceCwd],
+  );
+  usePaneArtifactsChange(
+    connection.sessionId,
+    artifacts,
+    artifactsByTurn,
+    onPaneArtifactsChange,
   );
   const fileChangesByTurn = useWorkspaceFileChanges(
     messages,

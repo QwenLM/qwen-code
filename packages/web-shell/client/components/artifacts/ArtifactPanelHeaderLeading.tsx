@@ -9,6 +9,7 @@ import { useI18n } from '../../i18n';
 import { explainDisplayLabel } from '../../utils/composerTasks';
 import type { ArtifactEditOptions } from './artifact-composer';
 import { renderArtifactEditButton } from './TurnOutputs';
+import { useSourceObservation } from './artifact-source-context';
 import type { WebShellSessionArtifact } from './session-artifact-contract';
 import styles from './ArtifactPanel.module.css';
 
@@ -26,7 +27,12 @@ export function ArtifactPanelHeaderLeading({
   onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
 }) {
   const { t } = useI18n();
-  if (editTarget && artifactEdit) {
+  const { observedState } = useSourceObservation(
+    currentSessionId,
+    editTarget?.id ?? '',
+    editTarget?.linkedSource,
+  );
+  if (editTarget && artifactEdit && observedState !== 'unavailable') {
     return renderArtifactEditButton(
       editTarget,
       currentSessionId,

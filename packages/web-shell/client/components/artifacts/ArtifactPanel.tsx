@@ -102,6 +102,8 @@ import {
   type ArtifactEditOptions,
 } from './artifact-composer';
 import { ArtifactPanelHeaderLeading } from './ArtifactPanelHeaderLeading';
+import { ArtifactDetailTab } from './ArtifactDetailTab';
+import { resolveArtifactTabLinkedSource } from './artifact-source-map';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -147,8 +149,6 @@ import {
   MAX_WORKSPACE_FILE_BLOB_BYTES,
   normalizeArtifactMimeType,
   readWorkspaceFileAsBlob,
-  loadArtifactPreviewBody,
-  wrapArtifactPreview,
 } from './artifactUtils';
 import {
   displayPath,
@@ -166,9 +166,11 @@ import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import {
   getDeliverableDetailFields,
   isArtifactContentReadBlocked,
+  type WebShellLinkedSourceArtifact,
   type WebShellSessionArtifact,
 } from './session-artifact-contract';
 import { ArtifactIcon } from './ArtifactIcon';
+import { HtmlArtifactPreviewSurface } from './HtmlArtifactPreviewSurface';
 import {
   useWorkspaceFileDownload,
   WorkspaceFileDownloadFrame,
@@ -351,6 +353,7 @@ export type ArtifactPanelTab =
       workspaceId?: string;
       sourceSessionId?: string;
       previewContent?: string;
+      linkedSource?: WebShellLinkedSourceArtifact;
     }
   | {
       id: string;
@@ -561,6 +564,10 @@ interface ArtifactPanelProps {
   artifactTurnId?: string;
   /** Open an artifact preview tab from the artifacts list tab. */
   onOpenArtifact?: (artifactId: string) => void;
+  linkedSourcesByArtifactId?: ReadonlyMap<
+    string,
+    WebShellLinkedSourceArtifact | undefined
+  >;
   tabs: readonly ArtifactPanelTab[];
   activeTabId: string | null;
   reviewChanges: readonly TurnOutputFileChange[];
@@ -836,6 +843,8 @@ function WorkspaceFilesPane({
               artifactVersion={String(version)}
               workspaceActions={actions}
               previewKind={source ? 'source' : undefined}
+              showWorkbenchRefreshControl={false}
+              showWorkbenchSourceControl={false}
               sourceRenderer={(content) => (
                 <ErrorBoundary
                   label="workspace file source"
@@ -866,6 +875,7 @@ export function ArtifactPanel({
   artifactTurnId,
   artifactEdit,
   onOpenArtifact,
+  linkedSourcesByArtifactId,
   tabs,
   activeTabId,
   reviewChanges,
@@ -1001,10 +1011,12 @@ export function ArtifactPanel({
     !activeTab.sourceSessionId ||
     !liveSessionScheduledTasksOwnerSessionId ||
     activeTab.sourceSessionId === liveSessionScheduledTasksOwnerSessionId;
+  const htmlFile =
+    activeTab?.kind === 'file' && /\.html?$/i.test(activeTab.workspacePath);
   const sourceHtmlPreview =
     activeTab?.kind === 'file' &&
     activeTab.sourcePreview &&
-    (/\.html?$/i.test(activeTab.workspacePath) ||
+    (htmlFile ||
       normalizeArtifactMimeType(
         activeTab.previewMimeType || activeTab.previewData?.type,
       ) === 'text/html');
@@ -1012,7 +1024,7 @@ export function ArtifactPanel({
     activeTab?.kind === 'file' &&
     activeTab.previewOnly === true &&
     !sourceHtmlPreview &&
-    /\.(?:html?|md|markdown)$/i.test(activeTab.workspacePath) &&
+    (htmlFile || /\.(?:md|markdown)$/i.test(activeTab.workspacePath)) &&
     (activeTab.previewContent !== undefined ||
       !activeTab.previewData ||
       Boolean(
@@ -1551,7 +1563,9 @@ export function ArtifactPanel({
       bodyClassName={
         activeTab?.kind === 'side_task' || activeTab?.kind === 'files'
           ? styles.bodySideTask
-          : undefined
+          : canPreviewAttachment && htmlFile
+            ? styles.htmlAttachmentBody
+            : undefined
       }
       restoring={restoring}
       panelWidth={panelWidth}
@@ -1852,6 +1866,7 @@ export function ArtifactPanel({
                 previewData={activeTab.previewData}
                 previewMimeType={activeTab.previewMimeType}
                 previewOnly={activeTab.previewOnly}
+                showWorkbenchSourceControl={!canPreviewAttachment}
                 showDownloadBar={
                   Boolean(activeWorkspaceActions) &&
                   !activeTab.previewOnly &&
@@ -1882,6 +1897,17 @@ export function ArtifactPanel({
               previewContent={activeTab.previewContent}
               loading={loading}
               error={error}
+              renderArtifact={(artifact, props) => (
+                <ArtifactDetail
+                  artifact={artifact}
+                  {...props}
+                  linkedSource={resolveArtifactTabLinkedSource(
+                    activeTab,
+                    currentSessionId,
+                    linkedSourcesByArtifactId,
+                  )}
+                />
+              )}
             />
           ) : activeTab.kind === 'subagent' ? (
             deferSubagentMount ? null : (
@@ -2180,44 +2206,6 @@ function TabScheduledTaskIcon() {
       />
     </svg>
   );
-}
-
-function ArtifactDetailTab({
-  artifacts,
-  artifactId,
-  sourceSessionId,
-  workspaceActions,
-  previewContent,
-  loading,
-  error,
-}: {
-  artifacts: readonly DaemonSessionArtifact[];
-  artifactId: string;
-  sourceSessionId?: string;
-  workspaceActions?: ArtifactWorkspaceActions;
-  previewContent?: string;
-  loading?: boolean;
-  error?: string | null;
-}) {
-  const { t } = useI18n();
-  const artifact = artifacts.find((item) => item.id === artifactId);
-  if (artifact) {
-    return (
-      <ArtifactDetail
-        artifact={artifact}
-        sourceSessionId={sourceSessionId}
-        workspaceActions={workspaceActions}
-        previewContent={previewContent}
-      />
-    );
-  }
-  if (loading) {
-    return <div className={styles.empty}>{t('artifact.loading')}</div>;
-  }
-  if (error) {
-    return <div className={styles.empty}>{error}</div>;
-  }
-  return <div className={styles.empty}>{t('artifact.notFound')}</div>;
 }
 
 function matchesScheduledTaskScope(
@@ -4085,6 +4073,7 @@ function sortTree(node: FileTreeNode) {
 
 export function ArtifactDetail({
   artifact,
+  linkedSource,
   sourceSessionId,
   workspaceActions,
   previewContent,
@@ -4092,6 +4081,7 @@ export function ArtifactDetail({
   onSnapshotSessionNotFound,
 }: {
   artifact: DaemonSessionArtifact;
+  linkedSource?: WebShellLinkedSourceArtifact;
   sourceSessionId?: string;
   workspaceActions?: ArtifactWorkspaceActions;
   previewContent?: string;
@@ -4115,6 +4105,8 @@ export function ArtifactDetail({
       <SavedWebPreview
         artifact={artifact}
         sourceSessionId={sourceSessionId}
+        linkedSource={linkedSource}
+        workspaceActions={workspaceActions}
         onSessionNotFound={onSnapshotSessionNotFound}
       />
     );
@@ -4760,6 +4752,8 @@ function WorkspaceFilePreview({
   imageMimeType,
   previewKind,
   previewOnly,
+  showWorkbenchRefreshControl = true,
+  showWorkbenchSourceControl = true,
   showDownloadBar,
   onLoadError,
   sourceRenderer,
@@ -4777,6 +4771,8 @@ function WorkspaceFilePreview({
   imageMimeType?: string;
   previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   previewOnly?: boolean;
+  showWorkbenchRefreshControl?: boolean;
+  showWorkbenchSourceControl?: boolean;
   showDownloadBar?: boolean;
   onLoadError?: (error: string) => void;
 }) {
@@ -4874,6 +4870,8 @@ function WorkspaceFilePreview({
         data={previewData}
         mimeType={previewMimeType}
         previewKind={previewKind}
+        showWorkbenchRefreshControl={showWorkbenchRefreshControl}
+        showWorkbenchSourceControl={showWorkbenchSourceControl}
         onLoadError={onLoadError}
       />
     );
@@ -4931,6 +4929,8 @@ function WorkspaceFilePreview({
       <HtmlArtifactPreview
         {...commonProps}
         previewSizeBytes={previewSizeBytes}
+        showWorkbenchRefreshControl={showWorkbenchRefreshControl}
+        showWorkbenchSourceControl={showWorkbenchSourceControl}
       />
     ) : resolvedPreviewKind === 'markdown' ? (
       <MarkdownArtifactPreview
@@ -4976,6 +4976,8 @@ function AttachmentBlobPreview({
   data,
   mimeType,
   previewKind,
+  showWorkbenchRefreshControl,
+  showWorkbenchSourceControl,
   onLoadError,
 }: {
   workspacePath: string;
@@ -4983,6 +4985,8 @@ function AttachmentBlobPreview({
   data: Blob;
   mimeType?: string;
   previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
+  showWorkbenchRefreshControl?: boolean;
+  showWorkbenchSourceControl?: boolean;
   onLoadError?: (error: string) => void;
 }) {
   const resolvedMimeType = (mimeType || data.type || 'application/octet-stream')
@@ -5014,6 +5018,8 @@ function AttachmentBlobPreview({
       data={data}
       mimeType={resolvedMimeType}
       previewKind={previewKind}
+      showWorkbenchRefreshControl={showWorkbenchRefreshControl}
+      showWorkbenchSourceControl={showWorkbenchSourceControl}
       onLoadError={onLoadError}
     />
   );
@@ -5025,6 +5031,8 @@ function TextAttachmentPreview({
   data,
   mimeType,
   previewKind,
+  showWorkbenchRefreshControl,
+  showWorkbenchSourceControl,
   onLoadError,
 }: {
   workspacePath: string;
@@ -5032,6 +5040,8 @@ function TextAttachmentPreview({
   data: Blob;
   mimeType?: string;
   previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
+  showWorkbenchRefreshControl?: boolean;
+  showWorkbenchSourceControl?: boolean;
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
@@ -5065,6 +5075,8 @@ function TextAttachmentPreview({
       previewMimeType={mimeType}
       previewOnly
       previewKind={previewKind}
+      showWorkbenchRefreshControl={showWorkbenchRefreshControl}
+      showWorkbenchSourceControl={showWorkbenchSourceControl}
     />
   );
 }
@@ -5313,6 +5325,8 @@ function HtmlArtifactPreview({
   previewContent,
   previewSizeBytes,
   previewOnly,
+  showWorkbenchRefreshControl,
+  showWorkbenchSourceControl,
   onLoadError,
 }: {
   workspacePath: string;
@@ -5321,6 +5335,8 @@ function HtmlArtifactPreview({
   previewContent?: string;
   previewSizeBytes?: number;
   previewOnly?: boolean;
+  showWorkbenchRefreshControl?: boolean;
+  showWorkbenchSourceControl?: boolean;
   onLoadError?: (error: string) => void;
 }) {
   const { content, error, sizeBytes } = useWorkspaceFileContent({
@@ -5346,65 +5362,26 @@ function HtmlArtifactPreview({
           workspacePath={workspacePath}
           workspaceActions={workspaceActions}
         >
-          {() => (
-            <RenderedHtmlPreview
+          {(large) => (
+            <HtmlArtifactPreviewSurface
               content={content}
               workspacePath={workspacePath}
+              showRefreshControl={showWorkbenchRefreshControl}
+              showSourceControl={large ? false : showWorkbenchSourceControl}
+              renderSource={(source) => (
+                <FileArtifactPreview
+                  workspacePath={workspacePath}
+                  workspaceActions={workspaceActions}
+                  previewContent={source}
+                  previewOnly
+                />
+              )}
             />
           )}
         </LargeDocumentPreview>
       )}
       {error && <div className={styles.previewError}>{error}</div>}
     </div>
-  );
-}
-
-function RenderedHtmlPreview({
-  content,
-  workspacePath,
-}: {
-  content: string;
-  workspacePath: string;
-}) {
-  const { t } = useI18n();
-  const title = t('artifact.previewTitle', { path: workspacePath });
-  const [previewBody, setPreviewBody] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    setPreviewBody(null);
-    setError(null);
-    void loadArtifactPreviewBody(content, controller.signal).then(
-      (body) => {
-        if (!controller.signal.aborted) setPreviewBody(body);
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted) setError(extractErrorDetail(error));
-      },
-    );
-    return () => controller.abort();
-  }, [content]);
-  const document = useMemo(
-    () =>
-      previewBody === null ? null : wrapArtifactPreview(previewBody, title),
-    [previewBody, title],
-  );
-  if (error)
-    return (
-      <div className={styles.previewError}>
-        {t('artifact.previewFailed', { message: error })}
-      </div>
-    );
-  if (document === null)
-    return <div className={styles.empty}>{t('attachment.loadingPreview')}</div>;
-  return (
-    <iframe
-      className={styles.htmlPreview}
-      referrerPolicy="no-referrer"
-      sandbox="allow-scripts"
-      srcDoc={document}
-      title={title}
-    />
   );
 }
 
@@ -5491,7 +5468,7 @@ function LargeDocumentPreview({
   sizeBytes?: number;
   workspacePath: string;
   workspaceActions?: ArtifactWorkspaceActions;
-  children: () => ReactNode;
+  children: (large: boolean) => ReactNode;
 }) {
   const { t } = useI18n();
   const [renderedContent, setRenderedContent] = useState<string | null>(null);
@@ -5500,7 +5477,7 @@ function LargeDocumentPreview({
       (sizeBytes ?? new TextEncoder().encode(content).byteLength) > 1024 * 1024,
     [content, sizeBytes],
   );
-  if (!large) return children();
+  if (!large) return children(false);
   const rendered = renderedContent === content;
   return (
     <div className="absolute inset-3 flex min-h-0 flex-col gap-2">
@@ -5517,7 +5494,7 @@ function LargeDocumentPreview({
       </div>
       <div className="relative min-h-0 flex-1 overflow-auto">
         {rendered ? (
-          children()
+          children(true)
         ) : (
           <FileArtifactPreview
             workspacePath={workspacePath}

@@ -63,6 +63,7 @@ import { TEAM_PANEL_MESSAGES_AR } from './components/team/team-messages.js';
 import { SWARM_PANEL_MESSAGES_AR } from './components/swarm/swarm-messages.js';
 import { ARTIFACT_LIST_MESSAGES_AR } from './components/artifacts/artifact-list-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_AR } from './components/new-session-policy-messages.js';
+import { HTML_PREVIEW_WORKBENCH_MESSAGES_AR } from './components/artifacts/html-preview-workbench-messages.js';
 
 export const AR: Messages = {
   ...(import.meta.env.MODE === 'transcript'
@@ -153,6 +154,7 @@ export const AR: Messages = {
   ...SWARM_PANEL_MESSAGES_AR,
   ...ARTIFACT_LIST_MESSAGES_AR,
   ...NEW_SESSION_POLICY_MESSAGES_AR,
+  ...HTML_PREVIEW_WORKBENCH_MESSAGES_AR,
   'user.sentFrom': (v) => `من ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `إلى ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentFromParent': (v) => `الجلسة الأصل · ${v?.session ?? ''}`,

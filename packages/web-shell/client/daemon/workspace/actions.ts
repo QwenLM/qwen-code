@@ -1084,11 +1084,11 @@ export function createDaemonWorkspaceActions({
         'Stat file timed out',
       );
       if (!res.ok) {
-        throw new DaemonHttpError(
-          res.status,
-          undefined,
-          await readDaemonError(res, 'GET /stat'),
+        const { body, message } = await readDaemonErrorDetails(
+          res,
+          'GET /stat',
         );
+        throw new DaemonHttpError(res.status, body, message);
       }
       return (await res.json()) as DaemonFileStat;
     },
@@ -2317,6 +2317,10 @@ async function readDaemonError(
   res: Response,
   fallback: string,
 ): Promise<string> {
+  return (await readDaemonErrorDetails(res, fallback)).message;
+}
+
+async function readDaemonErrorDetails(res: Response, fallback: string) {
   try {
     const data = (await res.json()) as { error?: unknown; message?: unknown };
     const message =
@@ -2325,10 +2329,13 @@ async function readDaemonError(
         : typeof data.message === 'string'
           ? data.message
           : undefined;
-    return message
-      ? `${fallback}: ${message}`
-      : `${fallback}: HTTP ${res.status}`;
+    return {
+      body: data,
+      message: message
+        ? `${fallback}: ${message}`
+        : `${fallback}: HTTP ${res.status}`,
+    };
   } catch {
-    return `${fallback}: HTTP ${res.status}`;
+    return { body: undefined, message: `${fallback}: HTTP ${res.status}` };
   }
 }

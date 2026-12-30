@@ -41,6 +41,23 @@ describe('Japanese Web Shell language tags', () => {
     );
   });
 
+  it('localizes linked artifact download labels', () => {
+    const t = getTranslator('ja');
+    expect(t('turnOutputs.downloadCurrentSource')).toBe(
+      '現在のソースをダウンロード',
+    );
+    expect(
+      t('turnOutputs.downloadSourceChanged', { name: 'report.html' }),
+    ).toBe(
+      'report.htmlをダウンロード（ワークスペースのファイルは公開後に変更されています）',
+    );
+    expect(
+      t('turnOutputs.downloadSourceMissing', { path: 'reports/report.html' }),
+    ).toBe(
+      'ワークスペースにソースファイルが見つかりません: reports/report.html',
+    );
+  });
+
   it('localizes settings schema labels', () => {
     const t = getTranslator('ja');
     expect(t('settings.category.General')).toBe('一般');

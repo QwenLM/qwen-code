@@ -27,6 +27,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARTIFACT_LIST_MESSAGES_EN } from './components/artifacts/artifact-list-messages.js';
+import { HTML_PREVIEW_WORKBENCH_MESSAGES_EN } from './components/artifacts/html-preview-workbench-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_EN } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
@@ -3120,6 +3121,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     v?.path
       ? `File not found in the workspace · ${v.path}`
       : 'File not found in the workspace',
+  'turnOutputs.sourceCurrent': 'Current workspace file',
+  'turnOutputs.previewCurrentSource': 'View current source',
+  'turnOutputs.previewSavedSnapshot': 'View saved preview',
+  'turnOutputs.largeSourcePrompt':
+    'This file is large. Render the full preview to view it.',
   'turnOutputs.sourceChanged': 'Source modified since published',
   'turnOutputs.sourceMissing': 'Source file missing',
   'turnOutputs.sourceUnavailable': 'Source file unavailable',
@@ -6644,6 +6650,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...EVENT_INBOX_MESSAGES_EN,
   ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,
+  ...HTML_PREVIEW_WORKBENCH_MESSAGES_EN,
 };
 
 export const TOOL_SUMMARY_KEYS = Object.keys(EN).filter((key) =>

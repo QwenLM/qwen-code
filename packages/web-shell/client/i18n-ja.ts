@@ -31,6 +31,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_JA } from './components/managed/managed
 import { ARTIFACT_LIBRARY_MESSAGES_JA } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARTIFACT_LIST_MESSAGES_JA } from './components/artifacts/artifact-list-messages.js';
+import { HTML_PREVIEW_WORKBENCH_MESSAGES_JA } from './components/artifacts/html-preview-workbench-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_JA } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_JA } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_JA } from './components/sidebar/archived-sessions-messages.js';
@@ -3056,6 +3057,21 @@ ${v.url}`
     v?.path
       ? `ワークスペースにファイルが見つかりません · ${v.path}`
       : 'ワークスペースにファイルが見つかりません',
+  'turnOutputs.sourceCurrent': '現在のワークスペースファイル',
+  'turnOutputs.previewCurrentSource': '現在のソースを表示',
+  'turnOutputs.previewSavedSnapshot': '保存したプレビューを表示',
+  'turnOutputs.largeSourcePrompt':
+    'ファイルが大きいため、完全なプレビューをレンダリングして表示してください。',
+  'turnOutputs.sourceChanged': '公開後にソースが変更されました',
+  'turnOutputs.sourceMissing': 'ソースファイルがありません',
+  'turnOutputs.sourceUnavailable': 'ソースファイルを利用できません',
+  'turnOutputs.downloadCurrentSource': '現在のソースをダウンロード',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `${v?.name ?? ''}をダウンロード（ワークスペースのファイルは公開後に変更されています）`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path
+      ? `ワークスペースにソースファイルが見つかりません: ${v.path}`
+      : 'ワークスペースにソースファイルが見つかりません',
   'sidebar.label': 'ワークスペースサイドバー',
   'sidebar.home': 'ホーム',
   'sidebar.channelSettings': '設定',
@@ -6553,4 +6569,5 @@ ${v?.facts ?? ''}`,
   ...WORKSPACE_REMOVAL_MESSAGES_JA,
   ...CHAT_NOISE_MODE_MESSAGES_JA,
   ...REPLY_QUOTE_MESSAGES_JA,
+  ...HTML_PREVIEW_WORKBENCH_MESSAGES_JA,
 };

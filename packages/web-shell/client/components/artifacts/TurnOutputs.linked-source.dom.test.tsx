@@ -7,7 +7,17 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellCustomizationProvider } from '../../customization';
-import type { WebShellSessionArtifact } from './session-artifact-contract';
+import type {
+  WebShellLinkedSourceArtifact,
+  WebShellSessionArtifact,
+} from './session-artifact-contract';
+import { ArtifactSourceProvider } from './artifact-source-context';
+import {
+  buildLinkedSourcesByArtifactId,
+  resolveArtifactTabLinkedSource,
+  syncPaneArtifactTabs,
+  updatePaneArtifactSnapshots,
+} from './artifact-source-map';
 import type { TurnOutputOpenRequest } from './TurnOutputs';
 
 const { readFileBytes, stat, workspaceByCwd, readSessionArtifactContent } =
@@ -108,6 +118,7 @@ function renderOutputs(
   artifacts: readonly WebShellSessionArtifact[],
   options?: {
     onOpenRequest?: (req: TurnOutputOpenRequest) => void;
+    onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
     filterArtifact?: (artifact: WebShellSessionArtifact) => boolean;
     onEditArtifact?: (path: string) => void;
     onArtifactUnavailable?: (source: WebShellSessionArtifact) => void;
@@ -132,6 +143,7 @@ function renderOutputs(
             onArtifactUnavailable={options?.onArtifactUnavailable}
             onError={vi.fn()}
             onOpenRequest={options?.onOpenRequest ?? (() => {})}
+            onDownloadArtifact={options?.onDownloadArtifact}
             onOpenScheduledTask={() => {}}
           />
         </WebShellCustomizationProvider>
@@ -377,6 +389,78 @@ describe('TurnOutputs artifact summaries', () => {
 });
 
 describe('TurnOutputs linked HTML source + saved preview card', () => {
+  it('shares changed state only for the same session and source version', async () => {
+    mockWorkspaceHtmlDownload('<h1>Edited</h1>');
+    const { root, container } = mountCard();
+    const render = (revision: number) => {
+      const card = makeLinkedCard('current', {
+        ...sourceHtmlArtifact,
+        revision,
+      });
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <ArtifactSourceProvider>
+              {['first', 'first', 'other'].map((session, index) => (
+                <section key={index}>
+                  <TurnOutputs
+                    turnId={String(index)}
+                    sourceSessionId={session}
+                    workspaceCwd="/primary"
+                    changes={[]}
+                    artifacts={[card]}
+                    scheduledTasks={[]}
+                    onReviewChanges={vi.fn()}
+                    onOpenScheduledTask={vi.fn()}
+                  />
+                </section>
+              ))}
+            </ArtifactSourceProvider>
+          </I18nProvider>,
+        ),
+      );
+    };
+    render(1);
+    const [first, same, other] = container.querySelectorAll('section');
+    const download = Array.from(first!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Download',
+    );
+    await act(async () => download!.click());
+    expect(same!.textContent).toContain('Source modified since published');
+    expect(other!.textContent).toContain('Current workspace file');
+    render(1);
+    expect(same!.textContent).toContain('Source modified since published');
+    render(2);
+    expect(same!.textContent).toContain('Current workspace file');
+  });
+
+  it('updates only the owning pane tab and clears a removed link', () => {
+    const snapshot = makeLinkedCard('current', sourceHtmlArtifact);
+    const tab = {
+      kind: 'artifact' as const,
+      id: 'pane:snapshot',
+      title: snapshot.title,
+      artifactId: snapshot.id,
+      sourceSessionId: 'pane',
+      linkedSource: snapshot.linkedSource,
+    };
+    const other = { ...tab, id: 'other:snapshot', sourceSessionId: 'other' };
+    const original = updatePaneArtifactSnapshots(new Map(), 'pane', [snapshot]);
+    expect(
+      updatePaneArtifactSnapshots(original, 'pane', [
+        makeLinkedCard('current', { ...sourceHtmlArtifact }),
+      ]),
+    ).toBe(original);
+    const panes = updatePaneArtifactSnapshots(original, 'pane', [
+      { ...snapshot, linkedSource: undefined },
+    ]);
+    const next = syncPaneArtifactTabs([tab, other], panes);
+    expect(next[0]).toEqual({ ...tab, linkedSource: undefined });
+    expect(next[1]).toBe(other);
+    expect(syncPaneArtifactTabs(next, panes)).toBe(next);
+    expect(updatePaneArtifactSnapshots(panes, 'pane', []).size).toBe(0);
+  });
+
   it('renders one report.html card where Download fetches the workspace source and Preview opens the saved snapshot', async () => {
     mockWorkspaceHtmlDownload('<!doctype html><h1>Source</h1>');
     const downloads: string[] = [];
@@ -393,6 +477,7 @@ describe('TurnOutputs linked HTML source + saved preview card', () => {
     );
 
     expect(container.textContent).toContain('report.html');
+    expect(container.textContent).toContain('Current workspace file');
     expect(container.textContent).toContain('HTML · Saved version · 1.0 KB');
 
     const buttons = Array.from(container.querySelectorAll('button'));
@@ -432,6 +517,58 @@ describe('TurnOutputs linked HTML source + saved preview card', () => {
       }),
     );
     anchorClick.mockRestore();
+  });
+
+  it('never lets a linked source provider downloader bypass workspace hash verification', async () => {
+    mockWorkspaceHtmlDownload('<!doctype html><h1>Edited</h1>');
+    const providerDownload = vi.fn(async () => {});
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+    const container = renderOutputs(
+      [makeLinkedCard('current', sourceHtmlArtifact)],
+      { onDownloadArtifact: providerDownload },
+    );
+    const downloadBtn = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Download',
+    );
+    expect(downloadBtn?.disabled).toBe(false);
+    await act(async () => {
+      downloadBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(providerDownload).not.toHaveBeenCalled();
+    expect(stat).toHaveBeenCalledWith('reports/report.html');
+    expect(readFileBytes).toHaveBeenCalledWith(
+      'reports/report.html',
+      expect.objectContaining({ offset: 0 }),
+    );
+    expect(anchorClick).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Source modified since published');
+    anchorClick.mockRestore();
+  });
+
+  it('keeps missing linked source downloads disabled even with a host provider downloader', () => {
+    const providerDownload = vi.fn(async () => {});
+    const container = renderOutputs(
+      [
+        makeLinkedCard('missing', {
+          ...sourceHtmlArtifact,
+          canReadContent: true,
+        }),
+      ],
+      { onDownloadArtifact: providerDownload },
+    );
+    const download = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Download',
+    );
+    expect(download).toBeDefined();
+    expect(download?.disabled).toBe(true);
+    act(() => download?.click());
+    expect(providerDownload).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Source file missing');
   });
 
   it('requires an explicit current-source download for a same-size edit after listing', async () => {
@@ -564,5 +701,94 @@ describe('TurnOutputs linked HTML source + saved preview card', () => {
     });
     expect(onlySnapshot.textContent).toContain('Quarterly Report');
     expect(onlySnapshot.textContent).toContain('Saved version');
+  });
+
+  it('fails closed to unavailable when a linked source has an unsafe relative path', () => {
+    const base = makeLinkedCard('current', sourceHtmlArtifact);
+    const unsafe: WebShellSessionArtifact = {
+      ...base,
+      linkedSource: {
+        ...base.linkedSource!,
+        workspacePath: '../secret.html',
+      },
+    };
+    const container = renderOutputs([unsafe]);
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const download = buttons.find((b) => b.textContent?.trim() === 'Download');
+    expect(download?.disabled).toBe(true);
+    expect(container.textContent).toContain('Source file unavailable');
+    expect(
+      buttons.find((b) => b.textContent?.trim() === 'Preview')?.disabled,
+    ).toBe(false);
+    expect(stat).not.toHaveBeenCalled();
+    expect(readFileBytes).not.toHaveBeenCalled();
+  });
+
+  it('preserves verified linked sources across multi-turn maps and clears unlinked live artifacts', () => {
+    const linked = makeLinkedCard('current', sourceHtmlArtifact);
+    const unlinked: WebShellSessionArtifact = {
+      ...linked,
+      id: 'snap-unlinked',
+      linkedSource: undefined,
+    };
+    const listOnly: WebShellSessionArtifact = {
+      ...unlinked,
+      id: 'snap-list-only',
+    };
+    const map = buildLinkedSourcesByArtifactId(
+      [linked, unlinked, listOnly],
+      new Map([
+        ['turn-1', [linked]],
+        ['turn-2', [{ ...linked, linkedSource: undefined }, unlinked]],
+      ]),
+    );
+    expect(map.get('snap-report')).toEqual(linked.linkedSource);
+    expect(map.has('snap-unlinked')).toBe(true);
+    expect(map.get('snap-unlinked')).toBeUndefined();
+    expect(map.has('snap-list-only')).toBe(true);
+    expect(map.get('snap-list-only')).toBeUndefined();
+  });
+
+  it('prefers live session-map linkedSource for active-session tabs and keeps the tab projection otherwise', () => {
+    const tabSource = makeLinkedCard(
+      'current',
+      sourceHtmlArtifact,
+    ).linkedSource!;
+    const live: WebShellLinkedSourceArtifact = {
+      ...tabSource,
+      workspacePath: 'reports/live.html',
+      state: 'changed',
+    };
+    const map = new Map<string, WebShellLinkedSourceArtifact | undefined>([
+      ['snap-report', live],
+      ['snap-cleared', undefined],
+    ]);
+    const tab = {
+      artifactId: 'snap-report',
+      sourceSessionId: 'session-1',
+      linkedSource: tabSource,
+    };
+    expect(resolveArtifactTabLinkedSource(tab, 'session-1', map)).toBe(live);
+    expect(
+      resolveArtifactTabLinkedSource(
+        { ...tab, artifactId: 'snap-cleared' },
+        'session-1',
+        map,
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveArtifactTabLinkedSource(
+        { ...tab, sourceSessionId: 'session-2' },
+        'session-1',
+        map,
+      ),
+    ).toBe(tabSource);
+    expect(
+      resolveArtifactTabLinkedSource(
+        { ...tab, artifactId: 'snap-absent' },
+        'session-1',
+        map,
+      ),
+    ).toBe(tabSource);
   });
 });

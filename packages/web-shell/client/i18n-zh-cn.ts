@@ -78,6 +78,7 @@ import { SWARM_PANEL_MESSAGES_ZH } from './components/swarm/swarm-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_ZH } from './components/workspaces/workspace-removal-messages.js';
+import { HTML_PREVIEW_WORKBENCH_MESSAGES_ZH } from './components/artifacts/html-preview-workbench-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -3008,6 +3009,10 @@ export const ZH: Messages = {
   'turnOutputs.artifactContentUnavailable': '内容不可用',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path ? `工作区中未找到该文件 · ${v.path}` : '工作区中未找到该文件',
+  'turnOutputs.sourceCurrent': '当前工作区文件',
+  'turnOutputs.previewCurrentSource': '查看当前源文件',
+  'turnOutputs.previewSavedSnapshot': '查看保存的预览',
+  'turnOutputs.largeSourcePrompt': '文件过大，请渲染完整预览后查看。',
   'turnOutputs.sourceChanged': '源文件发布后已修改',
   'turnOutputs.sourceMissing': '源文件已不存在',
   'turnOutputs.sourceUnavailable': '源文件不可用',
@@ -6268,4 +6273,5 @@ export const ZH: Messages = {
   ...EVENT_INBOX_MESSAGES_ZH,
   ...CHANNELS_HUB_MESSAGES_ZH,
   ...WORKSPACE_REMOVAL_MESSAGES_ZH,
+  ...HTML_PREVIEW_WORKBENCH_MESSAGES_ZH,
 };
