@@ -1612,7 +1612,7 @@ function enqueuePrMutation<T>(
   const previous = mutationQueue.get(key) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
-    .then(() => withSessionPrSidecarLock(key, run));
+    .then(() => withSessionPrSidecarLock(filePath, run));
   mutationQueue.set(key, next);
   // The cleanup chain must absorb `next`'s rejection too — a derived
   // finally/catch promise would otherwise reject unhandled whenever the
@@ -2128,9 +2128,9 @@ export function withSessionPrSidecarLocks(
     return Promise.reject(error);
   }
   if (aPath === bPath) {
-    return enqueuePrMutation(aPath, run);
+    return enqueuePrMutation(a, run);
   }
-  const [first, second] = aPath <= bPath ? [aPath, bPath] : [bPath, aPath];
+  const [first, second] = aPath <= bPath ? [a, b] : [b, a];
   return enqueuePrMutation(first, () => withSessionPrSidecarLock(second, run));
 }
 
