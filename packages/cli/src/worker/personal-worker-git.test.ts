@@ -1,0 +1,214 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { devNull, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { PersonalWorkerAgent } from './personal-worker-agent.js';
+
+describe('personal worker workspace Git', () => {
+  let temp: string;
+  let root: string;
+  let markerId: string;
+  let agent: PersonalWorkerAgent;
+  function git(...args: string[]) {
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=test',
+        '-c',
+        'user.email=test@example.com',
+        '-c',
+        `core.hooksPath=${devNull}`,
+        ...args,
+      ],
+      {
+        cwd: root,
+        env: {
+          PATH: process.env['PATH'],
+          SYSTEMROOT: process.env['SYSTEMROOT'],
+          GIT_CONFIG_GLOBAL: devNull,
+          GIT_CONFIG_NOSYSTEM: '1',
+        },
+      },
+    );
+  }
+  async function register(path: string) {
+    const reply = await agent.handleRequest({
+      requestId: 'register',
+      kind: 'REGISTER_STORAGE',
+      method: 'POST',
+      path: '/register-storage',
+      headers: {},
+      body: JSON.stringify({ path }),
+    });
+    expect(reply.status).toBe(200);
+    return JSON.parse(reply.body!).markerId as string;
+  }
+  function read(
+    operation = 'status',
+    extra: Record<string, unknown> = {},
+    expiresAt?: number,
+  ) {
+    return agent.handleRequest({
+      requestId: 'read',
+      kind: 'WORKSPACE_GIT',
+      method: 'POST',
+      path: '/workspace-git',
+      headers: {},
+      body: JSON.stringify({ operation, path: root, markerId, ...extra }),
+      expiresAt,
+    });
+  }
+  beforeEach(async () => {
+    temp = await realpath(await mkdtemp(join(tmpdir(), 'worker-git-test-')));
+    root = join(temp, 'repo');
+    await mkdir(root);
+    agent = new PersonalWorkerAgent({
+      config: {
+        version: 1,
+        serverUrl: 'http://127.0.0.1:1',
+        nodeId: 'node',
+        deviceToken: 'test',
+        displayName: 'worker',
+        allowedRoots: [root],
+        allowShell: false,
+      },
+      clientVersion: '0.35.0',
+    });
+    markerId = await register(root);
+    expect(markerId).toBeTruthy();
+    git('init', '-q', '-b', 'main');
+  });
+  afterEach(async () => {
+    await agent.stop();
+    await rm(temp, { recursive: true, force: true });
+  });
+  it('counts both layers once, includes untracked changes and never updates the real index', async () => {
+    expect(agent.capabilities()).toContain('workspace/git/1');
+    const tracked = join(root, 'tracked');
+    await writeFile(tracked, 'initial\n');
+    git('add', 'tracked');
+    git('commit', '-qm', 'initial');
+    await writeFile(tracked, 'staged\n');
+    git('add', 'tracked');
+    await writeFile(tracked, 'working\n');
+    await writeFile(join(root, 'new file'), 'untracked\n');
+    const index = join(root, '.git', 'index');
+    const before = await lstat(index, { bigint: true });
+    const status = await read();
+    expect(status.status).toBe(200);
+    expect(JSON.parse(status.body!)).toEqual({ branch: 'main', changed: 2 });
+    const reply = await read('diff');
+    expect(reply.status).toBe(200);
+    const body = JSON.parse(reply.body!);
+    expect(body.changed).toBe(2);
+    for (const line of ['+staged', '+working', '+untracked'])
+      expect(body.diff).toContain(line);
+    expect((await lstat(index, { bigint: true })).ctimeNs).toBe(before.ctimeNs);
+    expect(await readFile(tracked, 'utf8')).toBe('working\n');
+    git('checkout', '--detach', '-q');
+    expect(JSON.parse((await read()).body!)).toEqual({
+      branch: null,
+      changed: 2,
+    });
+  });
+  it('handles unborn HEAD, renames, and missing repositories without parent discovery', async () => {
+    expect(JSON.parse((await read('diff')).body!)).toEqual({
+      branch: 'main',
+      changed: 0,
+      diff: '',
+    });
+    await writeFile(join(root, 'a'), 'new\n');
+    git('add', 'a');
+    expect(JSON.parse((await read('diff')).body!).diff).toContain('+new');
+    git('commit', '-qm', 'first');
+    git('mv', 'a', 'b');
+    expect(JSON.parse((await read()).body!)).toEqual({
+      branch: 'main',
+      changed: 1,
+    });
+    const child = join(root, 'child');
+    await mkdir(child);
+    expect(
+      (await read('status', { path: child, markerId: await register(child) }))
+        .status,
+    ).toBe(409);
+  });
+  it('requires exact canonical root, marker, and a closed read operation', async () => {
+    for (const extra of [
+      { markerId: null },
+      { markerId: 'other' },
+      { path: temp },
+      { path: root + '/.' },
+    ])
+      expect((await read('status', extra)).status).toBe(403);
+    expect((await read('commit')).status).toBe(400);
+    expect((await read('status', { args: ['-c'] })).status).toBe(400);
+    await rename(root, join(temp, 'old'));
+    await mkdir(root);
+    git('init', '-q');
+    expect((await read()).status).toBe(403);
+  });
+  it('rejects local execution, outside config and object indirection', async () => {
+    for (const key of [
+      'filter.test.clean',
+      'core.fsmonitor',
+      'diff.external',
+      'include.path',
+      'core.worktree',
+      'remote.origin.promisor',
+    ]) {
+      git(
+        'config',
+        key,
+        key.endsWith('promisor') ? 'true' : join(temp, 'outside'),
+      );
+      expect((await read('diff')).status).toBe(409);
+      git('config', '--unset', key);
+    }
+    await writeFile(
+      join(root, '.git', 'objects', 'info', 'alternates'),
+      temp + '\n',
+    );
+    expect((await read()).status).toBe(409);
+  });
+  it.skipIf(process.platform === 'win32')(
+    'does not follow symlinks for untracked contents or repository metadata',
+    async () => {
+      const outside = join(temp, 'outside');
+      await writeFile(outside, 'outside contents');
+      await symlink(outside, join(root, 'file'));
+      const reply = await read('diff');
+      expect(reply.status).toBe(409);
+      expect(reply.body).not.toContain('outside contents');
+      await rename(join(root, '.git'), join(temp, 'metadata'));
+      await symlink(join(temp, 'metadata'), join(root, '.git'));
+      expect((await read()).status).toBe(409);
+    },
+  );
+  it('bounds expired, concurrent, and oversized reads', async () => {
+    expect((await read('status', {}, Date.now() - 1)).status).toBe(408);
+    const replies = await Promise.all([read(), read(), read()]);
+    expect(replies.map((r) => r.status)).toEqual([200, 200, 429]);
+    await writeFile(join(root, 'large'), 'x'.repeat(300000));
+    expect((await read('diff')).status).toBe(409);
+    expect((await read()).status).toBe(200);
+  });
+});

@@ -13,7 +13,51 @@ import { signedManagedHeaders } from './managed-local-signed-headers.js';
 
 const base = '/v1/personal-workers';
 const runnerPath = /^\/nodes\/[\w-]{1,128}\/runner$/;
+const workspaceAction = /^\/workspaces\/(pw_[a-f0-9]{16})\/(git|manage)$/;
 const responseLimit = 1024 * 1024;
+const diffLimit = 512 * 1024;
+
+function workspacePayload(route: string, input?: Record<string, unknown>) {
+  const operation = input?.['operation'];
+  if (route === 'git') {
+    return operation === 'status' || operation === 'diff'
+      ? { operation }
+      : null;
+  }
+  if (operation === 'remove') return { operation };
+  const name = input?.['displayName'];
+  if (
+    operation !== 'rename' ||
+    typeof name !== 'string' ||
+    !name.trim() ||
+    name.trim().length > 128 ||
+    /\p{Cc}/u.test(name)
+  )
+    return null;
+  return { operation, displayName: name.trim() };
+}
+
+function workspaceResult(result: Record<string, unknown>, operation: string) {
+  if (operation === 'remove' || operation === 'rename') {
+    if (result['ok'] !== true) throw new Error('Invalid management result');
+    return { ok: true };
+  }
+  const { branch, changed, diff } = result;
+  if (
+    (branch !== null &&
+      (typeof branch !== 'string' ||
+        !branch ||
+        branch.length > 1024 ||
+        /\p{Cc}/u.test(branch))) ||
+    typeof changed !== 'number' ||
+    !Number.isSafeInteger(changed) ||
+    changed < 0 ||
+    (operation === 'diff' &&
+      (typeof diff !== 'string' || Buffer.byteLength(diff) > diffLimit))
+  )
+    throw new Error('Invalid Git result');
+  return operation === 'diff' ? { branch, changed, diff } : { branch, changed };
+}
 
 export function isLoopbackWorkerGatewayHost(hostname: string): boolean {
   return isLoopbackBind(hostname);
@@ -141,8 +185,19 @@ function parseWorkerWorkspace(
     )
     .digest('hex')
     .slice(0, 48)}`;
+  if (
+    typeof registrationRevision !== 'number' ||
+    !Number.isSafeInteger(registrationRevision) ||
+    registrationRevision < 1
+  ) {
+    throw new Error('Invalid workspace revision');
+  }
   const derivedWorkspaceId = `pw_${createHash('sha256')
-    .update(`personal-worker-workspace/1\0${physicalKey}`)
+    .update(
+      registrationRevision === 1
+        ? `personal-worker-workspace/1\0${physicalKey}`
+        : `personal-worker-workspace/2\0${physicalKey}\0${registrationRevision}`,
+    )
     .digest('hex')
     .slice(0, 16)}`;
   if (
@@ -153,10 +208,7 @@ function parseWorkerWorkspace(
     aliasPath !== virtualMountRoot ||
     !/^(?:\/|[A-Za-z]:[\\/])/.test(canonicalRoot) ||
     canonicalRoot.includes('\0') ||
-    (isolationClass !== 'session' && isolationClass !== 'workspace') ||
-    typeof registrationRevision !== 'number' ||
-    !Number.isSafeInteger(registrationRevision) ||
-    registrationRevision < 1
+    (isolationClass !== 'session' && isolationClass !== 'workspace')
   ) {
     throw new Error('Invalid workspace response');
   }
@@ -296,12 +348,12 @@ async function readJavaWorkspaces(
   return result as Record<string, unknown>;
 }
 
-async function javaWorkspaceVisible(
+async function javaWorkspaceState(
   java: WorkerJavaOptions,
   workspaceId: string,
   tenantId: string,
   actorId: string,
-): Promise<boolean> {
+): Promise<'absent' | 'removed' | 'visible'> {
   const result = await readJavaWorkspaces(
     java,
     tenantId,
@@ -309,11 +361,11 @@ async function javaWorkspaceVisible(
     { workspaceId },
     AbortSignal.timeout(15_000),
   );
-  if (!result) return false;
+  if (!result) return 'absent';
   if (result['workspaceId'] !== workspaceId) {
     throw new Error('Invalid Java workspace response');
   }
-  return true;
+  return result['state'] === 'removed' ? 'removed' : 'visible';
 }
 
 function hasWorkspaceId(value: unknown): value is { workspaceId: string } {
@@ -357,7 +409,9 @@ async function listBoundWorkspaces(
       if (!hasWorkspaceId(item)) {
         throw new Error('Invalid Java workspace summary');
       }
-      missing.delete(item.workspaceId);
+      if (!('state' in item) || item.state !== 'removed') {
+        missing.delete(item.workspaceId);
+      }
     }
     if (!page['hasMore']) break;
     const next = page['nextCursor'];
@@ -398,12 +452,14 @@ async function confirmJavaWorkspace(
   workspace: WorkerWorkspace,
   tenantId: string,
   actorId: string,
-): Promise<void> {
-  if (
-    await javaWorkspaceVisible(java, workspace.workspaceId, tenantId, actorId)
-  ) {
-    return;
-  }
+): Promise<'visible' | 'removed'> {
+  const state = await javaWorkspaceState(
+    java,
+    workspace.workspaceId,
+    tenantId,
+    actorId,
+  );
+  if (state !== 'absent') return state;
   const baseKey = `pw-reg-${workspace.workspaceId}`;
   const storage = await javaOperatorPost(
     java,
@@ -446,15 +502,16 @@ async function confirmJavaWorkspace(
     throw new Error('Java workspace materialization failed');
   }
   if (
-    !(await javaWorkspaceVisible(
+    (await javaWorkspaceState(
       java,
       workspace.workspaceId,
       tenantId,
       actorId,
-    ))
+    )) !== 'visible'
   ) {
     throw new Error('Java workspace was not confirmed');
   }
+  return 'visible';
 }
 
 async function gatewayJson(
@@ -463,6 +520,8 @@ async function gatewayJson(
   token?: string,
 ): Promise<Record<string, unknown>> {
   if (!response.body) throw new Error('Missing gateway response');
+  // Allow for JSON escaping of each diff byte plus the status fields.
+  const limit = path.endsWith('/git') ? 6 * diffLimit + 8192 : responseLimit;
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -470,7 +529,7 @@ async function gatewayJson(
     const { done, value } = await reader.read();
     if (done) break;
     size += value.length;
-    if (size > responseLimit) {
+    if (size > limit) {
       await reader.cancel();
       throw new Error('Oversized gateway response');
     }
@@ -558,6 +617,7 @@ export function mountManagedLocalWorkerManagement(
 
   // Standalone gateways without a Java client return the current capability
   // on bind and list. Only Serve has the loopback operator credential.
+  const managing = new Set<string>();
   const synced = new Map<string, boolean>();
   let writes = Promise.resolve();
   function syncCapability(workspace: WorkerWorkspace, signal?: AbortSignal) {
@@ -675,6 +735,7 @@ export function mountManagedLocalWorkerManagement(
         return;
       }
       const runner = req.method === 'POST' && runnerPath.test(req.path);
+      const action = req.method === 'POST' && workspaceAction.exec(req.path);
       let required: string[] = [];
       let optional: string[] = [];
       if (req.method === 'PATCH' && node) {
@@ -697,7 +758,7 @@ export function mountManagedLocalWorkerManagement(
       } else if (req.method === 'POST' && req.path === '/workspaces') {
         required = ['nodeId', 'path'];
         optional = ['displayName', 'isolationClass', 'idempotencyKey'];
-      } else if (!runner) {
+      } else if (!runner && !action) {
         res.sendStatus(404);
         return;
       }
@@ -707,6 +768,17 @@ export function mountManagedLocalWorkerManagement(
           return;
         }
         const input = req.body as Record<string, unknown> | undefined;
+        if (action) {
+          const payload = workspacePayload(action[2]!, input);
+          if (!payload) {
+            res.sendStatus(400);
+            return;
+          }
+          res.locals['workerInput'] = payload;
+          res.locals['workerBody'] = JSON.stringify(payload);
+          next();
+          return;
+        }
         if (runner) {
           const enabled = input?.['enabled'];
           const revision = input?.['revision'];
@@ -747,20 +819,118 @@ export function mountManagedLocalWorkerManagement(
           ? '?includeRevoked=true'
           : '';
       const signal = AbortSignal.timeout(30_000);
+      const action = workspaceAction.exec(req.path);
+      const mutation = action?.[2] === 'manage' ? action[1] : undefined;
+      if (mutation) {
+        if (managing.has(mutation)) {
+          res.sendStatus(409);
+          return;
+        }
+        managing.add(mutation);
+      }
       try {
-        const response = await fetch(
-          `${gateway.origin}${base}${req.path}${query}`,
-          {
+        const headers: Record<string, string> = { ...gatewayHeaders };
+        if (body) headers['Content-Type'] = 'application/json';
+        const payload = res.locals['workerInput'] as { operation: string };
+        if (action) {
+          if (!managementToken?.trim()) {
+            res.sendStatus(403);
+            return;
+          }
+          const workspaceId = action[1]!;
+          const detail = `/workspaces/${workspaceId}`;
+          const owned = await fetch(`${gateway.origin}${base}${detail}`, {
+            method: 'GET',
+            redirect: 'error',
+            headers: gatewayHeaders,
+            signal,
+          });
+          if (!owned.ok) {
+            await owned.body?.cancel();
+            res.sendStatus(
+              owned.status === 404 || owned.status === 403 ? 404 : 502,
+            );
+            return;
+          }
+          const binding = parseWorkerWorkspace(
+            await gatewayJson(owned, detail, managementToken),
+            tenantId,
+            actorId,
+          );
+          if (binding.workspaceId !== workspaceId)
+            throw new Error('Wrong workspace');
+          if (
+            mutation &&
+            owned.headers.get('X-Qwen-Workspace-Management') !== '1'
+          ) {
+            res.sendStatus(501);
+            return;
+          }
+          const summary = await readJavaWorkspaces(
+            java,
+            tenantId,
+            actorId,
+            { workspaceId },
+            signal,
+          );
+          if (
+            summary?.['workspaceId'] !== workspaceId ||
+            (summary['state'] !== 'active' &&
+              !(
+                payload.operation === 'remove' && summary['state'] === 'removed'
+              ))
+          ) {
+            res.sendStatus(404);
+            return;
+          }
+          if (action[2] === 'manage') {
+            const status = await javaOperatorPost(
+              java,
+              tenantId,
+              '/internal/managed-workspaces/v1/workspace:manage-external',
+              {
+                workspaceId,
+                ownerActorId: actorId,
+                ...payload,
+                requestId: randomUUID(),
+              },
+              signal,
+            );
+            if (status === 409) {
+              res.status(409).json({
+                error: {
+                  code: 'workspace_conflict',
+                  message: 'Workspace conflict',
+                },
+              });
+              return;
+            }
+            if (status !== 200)
+              throw new Error('Java workspace management failed');
+            headers['X-Qwen-Workspace-Revision'] = String(
+              binding.registrationRevision,
+            );
+          }
+        }
+        const forward = () =>
+          fetch(`${gateway.origin}${base}${req.path}${query}`, {
             method: req.method,
             redirect: 'error',
             signal,
-            headers: {
-              ...gatewayHeaders,
-              ...(body ? { 'Content-Type': 'application/json' } : {}),
-            },
+            headers,
             body,
-          },
-        );
+          });
+        // Archiving hides the row. Retry transient failures with the original
+        // revision so a new binding cannot be removed by this request.
+        let response: Response;
+        if (action && payload.operation === 'remove') {
+          const first = await forward().catch(() => undefined);
+          if (first && first.status < 500) response = first;
+          else {
+            await first?.body?.cancel();
+            response = await forward();
+          }
+        } else response = await forward();
         if (!response.ok) {
           const code = await gatewayErrorCode(response, managementToken);
           res.status(response.status >= 400 ? response.status : 502).json({
@@ -784,7 +954,7 @@ export function mountManagedLocalWorkerManagement(
           const input = res.locals['workerInput'] as
             | { nodeId?: unknown; path?: unknown }
             | undefined;
-          const workspace = parseWorkerWorkspace(result, tenantId, actorId);
+          let workspace = parseWorkerWorkspace(result, tenantId, actorId);
           if (
             !input ||
             typeof input.path !== 'string' ||
@@ -793,12 +963,59 @@ export function mountManagedLocalWorkerManagement(
           ) {
             throw new Error('Workspace does not match the request');
           }
-          await confirmJavaWorkspace(java, workspace, tenantId, actorId);
+          // A crash after Java retired the alias can leave the old Gateway row hidden.
+          if (
+            (await confirmJavaWorkspace(java, workspace, tenantId, actorId)) ===
+            'removed'
+          ) {
+            if (!managementToken?.trim())
+              throw new Error('Management unavailable');
+            const path = `/workspaces/${workspace.workspaceId}/manage`;
+            const retired = await fetch(`${gateway.origin}${base}${path}`, {
+              method: 'POST',
+              redirect: 'error',
+              signal,
+              headers: {
+                ...headers,
+                'X-Qwen-Workspace-Revision': String(
+                  workspace.registrationRevision,
+                ),
+              },
+              body: JSON.stringify({ operation: 'remove' }),
+            });
+            if (!retired.ok) {
+              await retired.body?.cancel();
+              throw new Error('Workspace removal was not confirmed');
+            }
+            workspaceResult(
+              await gatewayJson(retired, path, managementToken),
+              'remove',
+            );
+            const retry = await forward();
+            if (!retry.ok) {
+              await retry.body?.cancel();
+              throw new Error('Workspace rebind failed');
+            }
+            const next = parseWorkerWorkspace(
+              await gatewayJson(retry, req.path, managementToken),
+              tenantId,
+              actorId,
+            );
+            if (
+              next.physicalKey !== workspace.physicalKey ||
+              next.registrationRevision <= workspace.registrationRevision ||
+              (await confirmJavaWorkspace(java, next, tenantId, actorId)) !==
+                'visible'
+            ) {
+              throw new Error('Invalid replacement workspace');
+            }
+            workspace = next;
+          }
           await syncCapability(workspace);
           res.json(workspace);
           return;
         }
-        res.json(result);
+        res.json(action ? workspaceResult(result, payload.operation) : result);
       } catch {
         const code = signal.aborted
           ? 'worker_gateway_timeout'
@@ -806,6 +1023,8 @@ export function mountManagedLocalWorkerManagement(
         res.status(signal.aborted ? 504 : 502).json({
           error: { code, message: 'Worker Gateway request failed' },
         });
+      } finally {
+        if (mutation) managing.delete(mutation);
       }
     },
   );

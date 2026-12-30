@@ -1,0 +1,299 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import express from 'express';
+import request from 'supertest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mountManagedLocalWorkerManagement } from './managed-local-worker-management.js';
+
+const app = express();
+const tenantId = 'installation';
+const actorId = 'local-user';
+const gateway = 'https://gateway.example';
+const java = {
+  url: 'http://127.0.0.1:18881',
+  internalUrl: 'http://127.0.0.1:18882',
+  signingKey: 'signing-test',
+  operatorToken: 'operator-test',
+};
+mountManagedLocalWorkerManagement(app, {
+  publicUrl: gateway,
+  managementToken: 'management-test',
+  tenantId,
+  actorId,
+  authorized: (req) => req.headers.authorization === 'Bearer test',
+  java,
+});
+const workspaceId = 'pw_64839b025a3f353f';
+const workspace = {
+  tenantId,
+  actorId,
+  workspaceId,
+  nodeId: 'pwn_1',
+  canonicalRoot: '/project',
+  virtualMountRoot: `/personal/${workspaceId}`,
+  aliasPath: `/personal/${workspaceId}`,
+  providerId: 'worker-gateway',
+  physicalKey: 'pwk_ebcd8389b7e0a1bd41fdba8734187296e95fddf19c80854f',
+  registrationRevision: 7,
+  displayName: 'demo',
+  isolationClass: 'workspace',
+};
+const path = `/v1/personal-workers/workspaces/${workspaceId}`;
+const upstream = vi.fn<typeof fetch>();
+beforeEach(() => {
+  vi.stubGlobal('fetch', upstream.mockReset());
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+function visible(state = 'active') {
+  upstream
+    .mockResolvedValueOnce(
+      Response.json(workspace, {
+        headers: { 'X-Qwen-Workspace-Management': '1' },
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ workspaceId, state }));
+}
+function post(route: string, body: object) {
+  return request(app)
+    .post(`${path}/${route}`)
+    .set('Authorization', 'Bearer test')
+    .set('X-Qwen-Workspace-Revision', '999')
+    .send(body);
+}
+
+it('rejects unauthenticated or invalid operations before discovery', async () => {
+  await request(app)
+    .post(`${path}/git`)
+    .send({ operation: 'diff' })
+    .expect(403);
+  await post('git', { operation: 'rename' }).expect(400);
+  await post('manage', { operation: 'status' }).expect(400);
+  for (const displayName of ['', '  ', 9, 'bad\nname', 'x'.repeat(129)]) {
+    await post('manage', { operation: 'rename', displayName }).expect(400);
+  }
+  expect(upstream).not.toHaveBeenCalled();
+});
+
+it('checks the owned binding and signed Java visibility before Git and projects only the selected data', async () => {
+  visible();
+  const data = { branch: null, changed: 1, diff: '+hey' };
+  upstream.mockResolvedValueOnce(Response.json({ ...data, internal: true }));
+  await post('git', {
+    operation: 'diff',
+    path: '/elsewhere',
+    actorId: 'other',
+  }).expect(200, data);
+  expect(upstream.mock.calls[0]).toMatchObject([
+    gateway + path,
+    {
+      method: 'GET',
+      headers: {
+        'X-Qwen-Actor-Id': actorId,
+        'X-Qwen-Tenant-Id': tenantId,
+        'X-Qwen-Management-Token': 'management-test',
+      },
+    },
+  ]);
+  expect(upstream.mock.calls[1]?.[0]).toBe(
+    `${java.url}/api/agent/web-shell/v1/workspaces/get`,
+  );
+  expect(
+    new Headers(upstream.mock.calls[1]?.[1]?.headers).get('X-Qwen-Signature'),
+  ).toMatch(/^v1=/);
+  expect(upstream.mock.calls[2]).toMatchObject([
+    `${gateway}${path}/git`,
+    { method: 'POST', body: JSON.stringify({ operation: 'diff' }) },
+  ]);
+  visible();
+  upstream.mockResolvedValueOnce(Response.json(data));
+  await post('git', { operation: 'status' }).expect(200, {
+    branch: null,
+    changed: 1,
+  });
+});
+
+it('bounds the decoded diff independently of JSON escapes', async () => {
+  const diff = '\\'.repeat(512 * 1024);
+  visible();
+  const data = { branch: 'main', changed: 1, diff };
+  upstream.mockResolvedValueOnce(Response.json(data));
+  await post('git', { operation: 'diff' }).expect(200, data);
+  visible();
+  upstream.mockResolvedValueOnce(Response.json({ ...data, diff: diff + 'x' }));
+  await post('git', { operation: 'diff' }).expect(502);
+});
+
+it('never reports malformed or unavailable Git as a clean tree', async () => {
+  visible();
+  upstream.mockResolvedValueOnce(Response.json({ branch: null, changed: 0 }));
+  await post('git', { operation: 'diff' }).expect(502);
+  visible();
+  upstream.mockResolvedValueOnce(
+    Response.json({ error: 'worker_offline' }, { status: 503 }),
+  );
+  const response = await post('git', { operation: 'status' }).expect(503);
+  expect(response.body.error.code).toBe('worker_offline');
+});
+
+it('blocks foreign bindings, missing grants and archived Git', async () => {
+  upstream.mockResolvedValueOnce(
+    Response.json({ ...workspace, actorId: 'other' }),
+  );
+  await post('manage', { operation: 'remove' }).expect(502);
+  upstream
+    .mockResolvedValueOnce(
+      Response.json(workspace, {
+        headers: { 'X-Qwen-Workspace-Management': '1' },
+      }),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await post('manage', { operation: 'remove' }).expect(404);
+  visible('removed');
+  await post('git', { operation: 'status' }).expect(404);
+  expect(upstream).toHaveBeenCalledTimes(5);
+});
+
+it('finishes interrupted removal on explicit rebind without reusing the old ID', async () => {
+  const id = 'pw_48d13e299c41507e';
+  const next = {
+    ...workspace,
+    workspaceId: id,
+    registrationRevision: 8,
+    virtualMountRoot: `/personal/${id}`,
+    aliasPath: `/personal/${id}`,
+  };
+  visible('removed');
+  upstream
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(Response.json(next))
+    .mockResolvedValueOnce(Response.json({ workspaceId: id, state: 'active' }));
+  const list = '/v1/personal-workers/workspaces';
+  await request(app)
+    .post(list)
+    .set('Authorization', 'Bearer test')
+    .send({ nodeId: workspace.nodeId, path: workspace.canonicalRoot })
+    .expect(200, next);
+  expect(upstream.mock.calls[2]).toMatchObject([
+    `${gateway}${path}/manage`,
+    {
+      headers: { 'X-Qwen-Workspace-Revision': '7' },
+      body: JSON.stringify({ operation: 'remove' }),
+    },
+  ]);
+  expect(upstream.mock.calls[3]).toEqual(upstream.mock.calls[0]);
+});
+
+it('rejects a mismatched generation before consulting Java', async () => {
+  upstream.mockResolvedValueOnce(
+    Response.json({ ...workspace, registrationRevision: 8 }),
+  );
+  await post('manage', { operation: 'remove' }).expect(502);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
+
+it('does not commit Java changes against a legacy gateway', async () => {
+  upstream.mockResolvedValueOnce(Response.json(workspace));
+  await post('manage', { operation: 'remove' }).expect(501);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
+
+it('rejects concurrent mutations until both stores have acknowledged the first', async () => {
+  visible();
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  upstream
+    .mockResolvedValueOnce(Response.json({}))
+    .mockReturnValueOnce(pending);
+  const first = post('manage', { operation: 'rename', displayName: 'A' })
+    .expect(200)
+    .then(() => {});
+  try {
+    await vi.waitFor(() => expect(upstream).toHaveBeenCalledTimes(4));
+    await post('manage', { operation: 'rename', displayName: 'B' }).expect(409);
+    expect(upstream).toHaveBeenCalledTimes(4);
+  } finally {
+    finish(Response.json({ ok: true }));
+    await first;
+  }
+});
+
+it('renames through the operator first, then forwards only server-fenced data', async () => {
+  visible();
+  upstream
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({ ok: true, internal: true }));
+  await post('manage', {
+    operation: 'rename',
+    displayName: ' New ',
+    ownerActorId: 'other',
+    requestId: 'other',
+  }).expect(200, { ok: true });
+  expect(upstream.mock.calls[2]).toMatchObject([
+    `${java.internalUrl}/internal/managed-workspaces/v1/workspace:manage-external`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${java.operatorToken}`,
+        'X-Qwen-Tenant-Id': tenantId,
+      },
+    },
+  ]);
+  expect(JSON.parse(String(upstream.mock.calls[2]?.[1]?.body))).toEqual({
+    workspaceId,
+    ownerActorId: actorId,
+    operation: 'rename',
+    displayName: 'New',
+    requestId: expect.stringMatching(/^[\da-f-]{36}$/),
+  });
+  expect(upstream.mock.calls[3]).toMatchObject([
+    `${gateway}${path}/manage`,
+    {
+      headers: { 'X-Qwen-Workspace-Revision': '7' },
+      body: JSON.stringify({ operation: 'rename', displayName: 'New' }),
+    },
+  ]);
+});
+
+it.each([409, 404])(
+  'does not modify Gateway when Java rejects removal with %s',
+  async (status) => {
+    visible();
+    upstream.mockResolvedValueOnce(new Response(null, { status }));
+    await post('manage', { operation: 'remove' }).expect(
+      status === 409 ? 409 : 502,
+    );
+    expect(upstream).toHaveBeenCalledTimes(3);
+  },
+);
+
+it('retries a transient removal failure without refreshing the binding revision', async () => {
+  visible('removed');
+  upstream
+    .mockResolvedValueOnce(Response.json({}))
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(Response.json({ ok: true }));
+  await post('manage', { operation: 'remove', displayName: 'ignored' }).expect(
+    200,
+    { ok: true },
+  );
+  expect(
+    JSON.parse(String(upstream.mock.calls[2]?.[1]?.body)),
+  ).not.toHaveProperty('displayName');
+  expect(upstream.mock.calls.slice(3)).toEqual(
+    Array(2).fill([
+      `${gateway}${path}/manage`,
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'X-Qwen-Workspace-Revision': '7' }),
+        body: JSON.stringify({ operation: 'remove' }),
+      }),
+    ]),
+  );
+});

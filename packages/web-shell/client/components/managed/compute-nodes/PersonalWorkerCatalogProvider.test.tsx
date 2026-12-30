@@ -365,6 +365,51 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
     expect(authHeaders).toContain('Bearer tok-v2');
   });
 
+  it('refreshes both workspace lists only after a confirmed change', async () => {
+    const ws = makePersonalWorkspace();
+    let busy = true;
+    const request: WorkerGatewayRequester = async (path) => {
+      if (path.endsWith('/manage')) {
+        return busy ? jsonResponse({}, 409) : jsonResponse({ ok: true });
+      }
+      if (path.endsWith('/workspaces')) {
+        return jsonResponse({ workspaces: busy ? [ws] : [] });
+      }
+      return jsonResponse({ nodes: [makeWorkerNode()] });
+    };
+    const refresh = vi.fn();
+    const unsubscribe = subscribeManagedWorkspaceRefresh(
+      'provider:local',
+      refresh,
+    );
+    try {
+      await act(async () => {
+        root.render(
+          <PersonalWorkerCatalogProvider
+            enabled
+            request={request}
+            managedProviderStorageKey="provider:local"
+          >
+            <Probe />
+          </PersonalWorkerCatalogProvider>,
+        );
+      });
+      await flushMicrotasks();
+      const remove = () =>
+        latest.manageWorkspace!(ws.workspaceId, { operation: 'remove' });
+      await expect(remove()).rejects.toMatchObject({ status: 409 });
+      expect(refresh).not.toHaveBeenCalled();
+      expect(latest.workspaces).toEqual([ws]);
+      busy = false;
+      await act(remove);
+      await flushMicrotasks();
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(latest.workspaces).toEqual([]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it('optimistically inserts bound workspaces and notifies managed workspace subscribers', async () => {
     const node = makeWorkerNode();
     const initialWorkspaces: PersonalWorkspaceRecord[] = [];

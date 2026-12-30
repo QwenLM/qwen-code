@@ -142,6 +142,76 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
     }
   });
 
+  it('fences a late materialization and scopes both Java receipts to the new binding', async () => {
+    const store = new SqliteGatewayStore(':memory:');
+    cleanups.push(() => store.close());
+    const relay = {
+      send: async () => ({
+        status: 200,
+        body: JSON.stringify({
+          allowed: true,
+          canonicalRoot: '/repo',
+          markerId: 'same',
+        }),
+      }),
+    } as unknown as RelayCoordinator;
+    let resume!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const keys: string[] = [];
+    const service = new WorkerService({
+      store,
+      relay,
+      hasActiveStream: () => true,
+      providerId: 'worker-gateway',
+      javaClient: {
+        registerExternalStorage: async (input) => {
+          keys.push(input.idempotencyKey!);
+          return {};
+        },
+        materializeExternalWorkspace: async (input) => {
+          keys.push(input.idempotencyKey!);
+          if (keys.length === 2) await blocked;
+          return {};
+        },
+      },
+    });
+    const token = service.createEnrollmentToken('tenant-1', 'alice', 'Node');
+    const { nodeId } = service.enrollWithToken({
+      enrollmentToken: token.enrollmentToken,
+      platform: 'linux',
+    });
+    const register = () =>
+      service.registerWorkspace({
+        tenantId: 'tenant-1',
+        actorId: 'alice',
+        nodeId,
+        path: '/repo',
+        idempotencyKey: 'same-key',
+      });
+    const late = register();
+    await vi.waitFor(() => expect(keys).toHaveLength(2));
+    const first = await register();
+    service.manageWorkspace('tenant-1', 'alice', first.workspaceId, '1', null);
+    const second = await register();
+    resume();
+    await expect(late).rejects.toMatchObject({ code: 'workspace_changed' });
+    expect(keys).toEqual([
+      'same-key:storage',
+      'same-key:workspace',
+      'same-key:storage',
+      'same-key:workspace',
+      `pw-reg-${second.workspaceId}:storage`,
+      `pw-reg-${second.workspaceId}:workspace`,
+    ]);
+    expect(
+      store
+        .listWorkspacesByOwner('tenant-1', 'alice')
+        .map((ws) => ws.workspaceId),
+    ).toEqual([second.workspaceId]);
+  });
+
   it('retries partial Java registration after node shell toggle without idempotency digest conflict', async () => {
     const store = new SqliteGatewayStore(':memory:');
     cleanups.push(() => store.close());

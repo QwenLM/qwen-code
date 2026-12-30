@@ -66,6 +66,7 @@ async function setupProvisionedGateway(options?: {
     frame: Record<string, unknown>,
     send: (reply: Record<string, unknown>) => void,
   ) => void;
+  beforeRuntimeReply?: () => void;
   readyOverride?: (bootObj: Record<string, unknown>) => Record<string, unknown>;
 }): Promise<{
   gateway: WorkerGatewayInstance;
@@ -120,7 +121,15 @@ async function setupProvisionedGateway(options?: {
           }),
         };
       }
+      if (req['kind'] === 'OBSERVE') {
+        options?.beforeRuntimeReply?.();
+        return {
+          status: 200,
+          body: JSON.stringify({ ...bodyObj, state: 'alive' }),
+        };
+      }
       if (req['kind'] === 'PROVISION') {
+        options?.beforeRuntimeReply?.();
         const bootObj = bodyObj['boot'] as Record<string, unknown>;
         const ready = options?.readyOverride
           ? options.readyOverride(bootObj)
@@ -204,6 +213,52 @@ async function setupProvisionedGateway(options?: {
 }
 
 describe('Worker Gateway #21807 contract & security hardening', () => {
+  it.each(['provision', 'observe', 'reattach'])(
+    'does not confirm %s after removal during relay',
+    async (route) => {
+      const hooks: { beforeRuntimeReply?: () => void } = {};
+      const { gateway, workspaceId, virtualMountRoot, physicalKey } =
+        await setupProvisionedGateway(hooks);
+      hooks.beforeRuntimeReply = () =>
+        gateway.workerService.manageWorkspace(
+          'tenant-h',
+          'alice',
+          workspaceId,
+          '1',
+          null,
+        );
+      const body =
+        route === 'provision'
+          ? buildJavaProvisionBody({
+              tenantId: 'tenant-h',
+              workspaceId,
+              virtualMountRoot,
+              physicalKey,
+              handle: 'handle-late',
+              leaseId: 'lease-late',
+              leaseToken: 'lease-tok-late',
+              leaseEpoch: 1,
+              runtimeInstanceId: 'rt-late',
+              runtimeIncarnation: 'inc-late',
+              provisionRequestId: 'prov-late',
+            })
+          : { protocolVersion: 1, handle: 'handle-h-1' };
+      const result = await postJson(`${gateway.providerUrl}/${route}`, body, {
+        Authorization: 'Bearer java-provider-secret',
+      });
+      expect(
+        gateway.store.findWorkspaceById('tenant-h', workspaceId),
+      ).toBeNull();
+      expect(result.json['storage']).toBeUndefined();
+      if (route === 'provision') {
+        expect(result.status).toBe(409);
+        expect(gateway.store.findLeaseById('lease-late')).toBeNull();
+      } else {
+        expect(result.json['state']).toBe('GONE');
+        expect(gateway.store.findLeaseById('lease-h-1')?.state).toBe('STOPPED');
+      }
+    },
+  );
   it('refuses HTTP redirects and invalid baseUrls in HttpJavaWorkspaceClient, propagates 409 external_workspace_conflict, and recovers cleanly from partial materialization failure', async () => {
     expect(
       () =>

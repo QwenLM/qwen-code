@@ -33,6 +33,10 @@ import {
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
 import {
+  handleWorkspaceGit,
+  workspaceIdentity,
+} from './personal-worker-git.js';
+import {
   diskFreeBytes,
   WorkerResourceSampler,
 } from './personal-worker-resources.js';
@@ -150,6 +154,7 @@ export interface RelayedWorkerRequest {
   kind:
     | 'PROBE_DIR'
     | 'LIST_DIR'
+    | 'WORKSPACE_GIT'
     | 'REGISTER_STORAGE'
     | 'PROVISION'
     | 'OBSERVE'
@@ -396,9 +401,9 @@ export class PersonalWorkerAgent {
   }
 
   capabilities(): string[] {
-    return this.#config.allowShell
-      ? ['files/1', 'files/list-dir/1', 'fg-shell/1', 'terminal/1']
-      : ['files/1', 'files/list-dir/1'];
+    const capabilities = ['files/1', 'files/list-dir/1', 'workspace/git/1'];
+    if (this.#config.allowShell) capabilities.push('fg-shell/1', 'terminal/1');
+    return capabilities;
   }
 
   async start(externalSignal?: AbortSignal): Promise<void> {
@@ -546,6 +551,10 @@ export class PersonalWorkerAgent {
     }
     if (kind === 'LIST_DIR' || pathname === '/list-directory') {
       return this.#handleListDirectory(req);
+    }
+    if (kind === 'WORKSPACE_GIT' || pathname === '/workspace-git') {
+      const result = await handleWorkspaceGit(req, this.#config.allowedRoots);
+      return this.#jsonReply(result.status, result.body, result.errorCode);
     }
     if (kind === 'REGISTER_STORAGE' || pathname === '/register-storage') {
       return this.#handleRegisterStorage(req);
@@ -822,6 +831,7 @@ export class PersonalWorkerAgent {
     return this.#jsonReply(200, {
       allowed: true,
       canonicalRoot: access.canonicalPath,
+      markerId: (await workspaceIdentity(access.canonicalPath)).markerId,
       displayName: displayName || path.basename(access.canonicalPath),
     });
   }

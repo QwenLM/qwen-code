@@ -1525,6 +1525,72 @@ class ExternalWorkspaceMaterializationTest {
                 "idempotency_conflict");
     }
 
+    @Test
+    void managesPrivateExternalWorkspaceAndPreservesHistory() throws Exception {
+        String route = "/internal/managed-workspaces/v1/workspace:manage-external";
+        String rename = """
+                {"workspaceId":"personal","ownerActorId":"owner","operation":"rename","displayName":"After","requestId":"rename"}
+                """;
+        String remove = """
+                {"workspaceId":"personal","ownerActorId":"owner","operation":"remove","requestId":"remove"}
+                """;
+        registerPrivate("personal", 1);
+        mvc.perform(post(route).contentType("application/json").header("X-Qwen-Tenant-Id", "tenant").content(remove))
+                .andExpect(status().isForbidden());
+        mvc.perform(operator(route).content(remove.replace("remove\"}", "remove\",\"displayName\":null}")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(operator(route).content(remove.replace("\"owner\"", "\"other\""))).andExpect(status().isConflict());
+        mvc.perform(operator(route).content(rename)).andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"));
+        assertThat(registry.findReadable("tenant", "owner", "personal").displayName()).isEqualTo("After");
+        mvc.perform(operator(route).content(rename.replace("After", "Changed"))).andExpect(status().isConflict());
+        store.manage("tenant", "personal", "owner", "rename", "Latest", "next");
+        mvc.perform(operator(route).content(rename)).andExpect(status().isOk());
+        assertThat(registry.findReadable("tenant", "owner", "personal").displayName()).isEqualTo("Latest");
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id, workspace_generation,"
+                + " workspace_storage_id, cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref)"
+                + " VALUES ('tenant', 'history', 'agent', 1, 1, 'personal', 1, 'personal', '.', 'ctx', 1, 'cfg', 'policy')");
+        mvc.perform(operator(route).content(remove)).andExpect(status().isConflict());
+        jdbc.update("UPDATE ma_session SET status = 'ARCHIVED' WHERE session_id = 'history'");
+        mvc.perform(operator(route).content(remove)).andExpect(status().isOk());
+        assertThat(registry.listReadable("tenant", "owner", null, 10)).isEmpty();
+        assertThat(registry.findReadable("tenant", "owner", "personal").canCreateSession()).isFalse();
+        assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE session_id = 'history'", String.class)).isEqualTo("ARCHIVED");
+        assertThat(registrations.find("tenant", "personal")).isEmpty();
+        conflict(() -> store.materialize("tenant", "personal", "Before", "owner", "personal", null), "external_workspace_conflict");
+        registerPrivate("replacement", 2);
+        mvc.perform(operator(route).content(remove)).andExpect(status().isOk());
+        mvc.perform(operator(route).content(remove.replace("\"remove\"}", "\"retry\"}"))).andExpect(status().isOk());
+        assertThat(registrations.find("tenant", "replacement").orElseThrow().registrationRevision()).isEqualTo(2L);
+        store.manage("tenant", "replacement", "owner", "remove", null, "second-remove");
+        registerPrivate("third", 3);
+        assertThat(registrations.find("tenant", "third").orElseThrow().registrationRevision()).isEqualTo(3L);
+        assertThat(store.findByPhysicalKey("tenant", "provider", "private-root").orElseThrow().workspaceId()).isEqualTo("third");
+        assertThat(registry.listReadable("tenant", "owner", null, 10)).singleElement()
+                .satisfies(row -> assertThat(row.workspaceId()).isEqualTo("third"));
+    }
+
+    @Test
+    void refusesSharedForeignRevokedAndFencedExternalWorkspaces() {
+        store.materialize("tenant", "workspace", "Shared", "owner", "shared", null);
+        conflict(() -> store.manage("tenant", "workspace", "owner", "remove", null, "k"), "external_workspace_conflict");
+        registerPrivate("personal", 1);
+        conflict(() -> store.manage("foreign", "personal", "owner", "remove", null, "k"), "external_workspace_conflict");
+        jdbc.update("UPDATE ma_storage SET fence_operation_id = 'busy' WHERE storage_id = 'personal'");
+        conflict(() -> store.manage("tenant", "personal", "owner", "remove", null, "k"), "external_workspace_conflict");
+        jdbc.update("UPDATE ma_storage SET fence_operation_id = NULL WHERE storage_id = 'personal'");
+        jdbc.update("UPDATE ma_workspace_access SET role = 'READER' WHERE workspace_id = 'personal'");
+        conflict(() -> store.manage("tenant", "personal", "owner", "remove", null, "k"), "external_workspace_conflict");
+        assertThat(registrations.find("tenant", "personal")).isPresent();
+    }
+
+    private void registerPrivate(String workspace, long revision) {
+        registrations.registerExternalStorage("tenant", workspace + ":storage", new ExternalStorageRegistration(
+                new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-root", revision),
+                new ExternalStorageRegistration.StorageAlias(workspace, "/private/" + workspace, "/private/" + workspace,
+                        "session", "owner", true)));
+        store.materialize("tenant", workspace, "Before", "owner", workspace, null);
+    }
+
     private void register(String tenant, String workspace) {
         registrations.registerExternalStorage(tenant, "registration-" + workspace,
                 new ExternalStorageRegistration(new ExternalStorageRegistration.ExternalStorageIdentity("provider", tenant + "-" + workspace, 1),
@@ -1532,7 +1598,11 @@ class ExternalWorkspaceMaterializationTest {
     }
 
     private MockHttpServletRequestBuilder operator() {
-        return post(ROUTE).contentType("application/json").header("X-Qwen-Tenant-Id", "tenant")
+        return operator(ROUTE);
+    }
+
+    private MockHttpServletRequestBuilder operator(String route) {
+        return post(route).contentType("application/json").header("X-Qwen-Tenant-Id", "tenant")
                 .header("Authorization", "Bearer operator-secret").with(request -> {
                     request.setLocalAddr("127.0.0.1");
                     request.setRemoteAddr("127.0.0.1");

@@ -19,6 +19,7 @@ export type WorkspaceIsolationClass = 'session' | 'workspace';
 export type RelayKind =
   | 'PROBE_DIR'
   | 'LIST_DIR'
+  | 'WORKSPACE_GIT'
   | 'REGISTER_STORAGE'
   | 'PROVISION'
   | 'OBSERVE'

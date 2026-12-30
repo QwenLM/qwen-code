@@ -431,7 +431,16 @@ export class ExternalProviderService {
       createdAt: now,
       updatedAt: now,
     };
-    this.#store.upsertLease(leaseRecord);
+    this.#store.runInTransaction(() => {
+      if (!this.#bindingIsCurrent(leaseRecord)) {
+        throw new GatewayError(
+          409,
+          'workspace_changed',
+          'Workspace binding changed during provision.',
+        );
+      }
+      this.#store.upsertLease(leaseRecord);
+    });
 
     return {
       protocolVersion: 1,
@@ -541,6 +550,17 @@ export class ExternalProviderService {
     return this.#observeLease(lease);
   }
 
+  #bindingIsCurrent(lease: RuntimeLeaseRecord): boolean {
+    const workspace = this.#store.findWorkspaceById(
+      lease.tenantId,
+      lease.workspaceId,
+    );
+    return (
+      workspace?.registrationRevision === lease.registrationRevision &&
+      workspace.storageRef === lease.storageRef
+    );
+  }
+
   async #observeLease(
     lease: RuntimeLeaseRecord,
   ): Promise<ExternalProviderResponse> {
@@ -553,13 +573,9 @@ export class ExternalProviderService {
       };
     }
 
-    const workspace = this.#store.findWorkspaceById(
-      lease.tenantId,
-      lease.workspaceId,
-    );
     const node = this.#store.findNodeById(lease.tenantId, lease.nodeId);
     if (
-      !workspace ||
+      !this.#bindingIsCurrent(lease) ||
       !node ||
       node.status !== 'ACTIVE' ||
       node.actorId !== lease.actorId
@@ -650,6 +666,7 @@ export class ExternalProviderService {
 
     if (workerState === 'alive') {
       if (
+        !this.#bindingIsCurrent(lease) ||
         observedRuntimeId !== lease.runtimeInstanceId ||
         observedIncarnation !== lease.runtimeIncarnation
       ) {
@@ -705,10 +722,7 @@ export class ExternalProviderService {
     physicalKey: string | null,
   ): PersonalWorkspaceRecord | null {
     if (workspaceId) {
-      const byId = this.#store.findWorkspaceById(tenantId, workspaceId);
-      if (byId) {
-        return byId;
-      }
+      return this.#store.findWorkspaceById(tenantId, workspaceId);
     }
     if (physicalKey) {
       return this.#store.findWorkspaceByPhysicalKey(tenantId, physicalKey);

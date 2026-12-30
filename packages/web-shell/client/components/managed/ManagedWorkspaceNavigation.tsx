@@ -35,6 +35,7 @@ import {
   type PersonalWorkerWorkspaceMeta,
 } from './compute-nodes/personal-worker-workspace-meta';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
+import { PersonalWorkerWorkspaceMenu } from './compute-nodes/PersonalWorkerWorkspaceMenu';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
 import { subscribeManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import type {
@@ -341,6 +342,11 @@ export function ManagedWorkspaceNavigation({
         const mounted = id ? workspaceTargets?.get(id) : undefined;
         const target = mounted?.isConnected ? mounted : undefined;
         const key = JSON.stringify([provider.storageKey, id]);
+        const bindingRecord =
+          workerMeta &&
+          personalWorkerCatalog.workspaces.find(
+            (item) => item.workspaceId === id,
+          );
         const row = (
           <ManagedWorkspaceGroup
             key={key}
@@ -349,6 +355,25 @@ export function ManagedWorkspaceNavigation({
             workspaceId={id}
             label={label}
             workerMeta={workerMeta}
+            workerActions={
+              workerMeta && group.workspace?.state === 'active' ? (
+                <PersonalWorkerWorkspaceMenu
+                  key={JSON.stringify([
+                    personalWorkerCatalog.scopeKey,
+                    clientId,
+                    workerMeta.nodeId,
+                    workerMeta.canonicalRoot,
+                    bindingRecord?.markerId,
+                    bindingRecord?.registrationRevision,
+                  ])}
+                  legacyBinding={Boolean(
+                    bindingRecord && !bindingRecord.markerId,
+                  )}
+                  meta={workerMeta}
+                  label={label}
+                />
+              ) : undefined
+            }
             showExecutionBadge={Boolean(id && (workerMeta || hasWorkerContext))}
             sessions={visible}
             sessionId={sessionId}
@@ -368,7 +393,7 @@ export function ManagedWorkspaceNavigation({
                 : undefined
             }
             gitDiscoveryEnabled={Boolean(provider.gitDiscovery)}
-            onOpenGit={group.workspace ? onOpenGit : undefined}
+            onOpenGit={group.workspace && !workerMeta ? onOpenGit : undefined}
             onOpenGitHubPrs={
               !provider.githubPrs
                 ? undefined
@@ -419,6 +444,7 @@ function ManagedWorkspaceGroup({
   workspaceId,
   label,
   workerMeta,
+  workerActions,
   showExecutionBadge,
   gitScope,
   gitDiscoveryEnabled,
@@ -441,6 +467,7 @@ function ManagedWorkspaceGroup({
   workspaceId?: string;
   label: string;
   workerMeta?: PersonalWorkerWorkspaceMeta;
+  workerActions?: ReactNode;
   showExecutionBadge: boolean;
   gitScope?: { workspaceId: string; cwdRelative: string };
   gitDiscoveryEnabled: boolean;
@@ -550,10 +577,15 @@ function ManagedWorkspaceGroup({
           : undefined
       }
       sectionProps={sectionProps}
-      headerRowProps={{ className: 'group/managed-workspace' }}
+      headerRowProps={{
+        className: workerActions
+          ? 'group/managed-workspace flex-wrap [&>button]:basis-0!'
+          : 'group/managed-workspace',
+      }}
       headerActions={
         workspaceId &&
         (onSelectWorkspace ||
+          workerActions ||
           showGitMenu ||
           onOpenGitHubPrs ||
           onOpenArtifactLibrary) ? (
@@ -561,7 +593,9 @@ function ManagedWorkspaceGroup({
             className={cn(
               sidebarStyles.workspaceHeaderActions,
               mixed && sidebarStyles.inlineWorkspaceActions,
-              'pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100',
+              workerActions
+                ? 'contents! [@media(hover:hover)_and_(pointer:fine)]:[&>button]:opacity-0 group-hover/managed-workspace:[&>button]:opacity-100 group-focus-within/managed-workspace:[&>button]:opacity-100 [[data-action-sheet]_&]:[&>button]:opacity-100'
+                : 'pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100',
             )}
             data-workspace-actions=""
           >
@@ -677,6 +711,7 @@ function ManagedWorkspaceGroup({
                 <SquarePenIcon size={16} strokeWidth={1.2} aria-hidden="true" />
               </button>
             )}
+            {workerActions}
           </div>
         ) : undefined
       }
