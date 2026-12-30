@@ -475,9 +475,8 @@ final class RuntimeBrokerSupport {
             SessionContext context, ToolExecutionRecord record, ToolExecutionRecord current,
             RuntimePublicationGrant grant, Object channel) {
         ToolExecutionRecord result = current == null ? record : current;
-        // UNKNOWN stays recoverable; its never-started channel must survive for takeover.
-        boolean abandoned = current == null || current.isTerminal() || current.isCancelRequested();
-        if (abandoned && channel instanceof String && shell != null) {
+        if (RuntimeExecutionExternalShell.unusedChannel(current)
+                && channel instanceof String && shell != null) {
             return shell.discard(context.lease(), context.binding(), record, grant)
                     .thenApply(ignored -> result);
         }
@@ -485,7 +484,7 @@ final class RuntimeBrokerSupport {
     }
 
     static ToolExecutionRecord settleClosedPrepared(ToolExecutionRepository executionRepository,
-            Clock clock, String executionId, ToolExecutionRecord current) {
+            Clock clock, String executionId) {
         ToolExecutionRecord latest = executionRepository.findByExecutionCallId(executionId);
         if (latest == null) {
             return null;

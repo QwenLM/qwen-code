@@ -1062,7 +1062,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                 context.session().getScope(), record, toolName, payload.get("input"));
                         if (v3) {
                             if (!"run_shell_command".equals(payload.get("toolName"))
-                                    && (!"monitor".equals(payload.get("toolName")) || WorkspaceExecutionProfile.usesExternalBrokerPull(context.binding().getRequest()))) {
+                                    && !"monitor".equals(payload.get("toolName"))) {
                                 throw invalid("runtime_payload_invalid", "Tool v3 requires Shell or Monitor");
                             }
                             RuntimePublicationGrant grant = publicationVerifier.verify(record,
@@ -1097,7 +1097,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                                     || current.getState() == ToolExecutionRecord.State.UNKNOWN) {
                                                 return RuntimeBrokerSupport.discardUnusedChannel(externalShell, context, record,
                                                         closed.get() ? RuntimeBrokerSupport.settleClosedPrepared(
-                                                                executionRepository, clock, executionId, current) : current,
+                                                                executionRepository, clock, executionId) : current,
                                                         grant, channel);
                                             }
                                             // The detached family holds its Runtime

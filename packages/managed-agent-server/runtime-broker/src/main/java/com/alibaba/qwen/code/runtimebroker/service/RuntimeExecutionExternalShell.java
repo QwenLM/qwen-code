@@ -9,11 +9,13 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.Sessio
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.invalid;
@@ -50,7 +52,13 @@ final class RuntimeExecutionExternalShell {
     private static boolean ownsDispatch(ToolExecutionRecord current,
             ToolExecutionRecord claimed) {
         return claimed.getDispatchGeneration() == current.getDispatchGeneration()
-                && claimed.getDispatchOwner().equals(current.getDispatchOwner());
+                && Objects.equals(claimed.getDispatchOwner(), current.getDispatchOwner());
+    }
+
+    static boolean unusedChannel(ToolExecutionRecord current) {
+        return current == null || (current.getState() != ToolExecutionRecord.State.UNKNOWN
+                && current.getDispatchOwner() == null
+                && (current.isTerminal() || current.isCancelRequested()));
     }
 
     /**
@@ -112,14 +120,70 @@ final class RuntimeExecutionExternalShell {
 
     CompletionStage<Void> discard(SessionContext context, ToolExecutionRecord executing,
             RuntimePublicationGrant grant) {
+        return discard(publicationVerifier, context, executing, grant);
+    }
+
+    static CompletionStage<Void> discardUnused(RuntimePublicationVerifier verifier,
+            ToolExecutionRepository executionRepository, SessionContext context,
+            ToolExecutionRecord execution, RuntimePublicationGrant grant) {
+        ToolExecutionRecord current = executionRepository.findByExecutionCallId(
+                execution.getExecutionCallId());
+        return unusedChannel(current)
+                ? discard(verifier, context, execution, grant)
+                : CompletableFuture.completedFuture(null);
+    }
+
+    private static CompletionStage<Void> discard(RuntimePublicationVerifier verifier,
+            SessionContext context, ToolExecutionRecord executing,
+            RuntimePublicationGrant grant) {
         if (!lane(context, executing)) {
             return CompletableFuture.completedFuture(null);
         }
-        var producer = publicationVerifier == null ? null : publicationVerifier.externalShell();
-        if (producer == null || grant == null) {
+        var producer = verifier == null ? null : verifier.externalShell();
+        if (producer == null) {
             return CompletableFuture.completedFuture(null);
         }
         return safeStage(() -> producer.discard(context.lease(), context.binding(), executing, grant));
+    }
+
+    CompletionStage<Map<String, Object>> discardSkipped(SessionContext context,
+            ToolExecutionRecord executing, RuntimePublicationGrant grant) {
+        ToolExecutionRecord latest = executionRepository.findByExecutionCallId(
+                executing.getExecutionCallId());
+        if (latest != null && (latest.getState() == ToolExecutionRecord.State.UNKNOWN
+                || latest.getDispatchOwner() != null && !ownsDispatch(latest, executing))) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return discard(context, executing, grant)
+                .thenApply(ignored -> RuntimeBrokerSupport.skippedDispatch(executing));
+    }
+
+    CompletionStage<Void> discardUnstartedAfterCancel(SessionContext context,
+            ToolExecutionRecord claimed, ToolExecutionRecord executing,
+            RuntimePublicationGrant grant) {
+        if (executing == null || !executing.isTerminal()
+                || !ownsDispatch(executing, claimed)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return discard(context, executing, grant);
+    }
+
+    CompletionStage<Void> dispatchOrDiscard(ToolExecutionRecord claimed,
+            SessionContext context, ToolExecutionRecord prepared,
+            RuntimePublicationGrant grant, Supplier<CompletionStage<Void>> dispatch) {
+        if (claimed == null || claimed.getState() != ToolExecutionRecord.State.DISPATCHING) {
+            return discardUnused(publicationVerifier, executionRepository, context,
+                    claimed == null ? prepared : claimed, grant);
+        }
+        return dispatch.get();
+    }
+
+    CompletionStage<Void> discardUnusedAfterWait(SessionContext context,
+            ToolExecutionRecord prepared, RuntimePublicationGrant grant, String externalChannelId) {
+        if (externalChannelId == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return discardUnused(publicationVerifier, executionRepository, context, prepared, grant);
     }
 
     /**

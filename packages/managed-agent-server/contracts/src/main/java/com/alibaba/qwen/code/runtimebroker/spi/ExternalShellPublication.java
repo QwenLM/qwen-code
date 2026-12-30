@@ -56,6 +56,8 @@ public interface ExternalShellPublication {
     /**
      * Retires a channel whose execution never started, freeing its worker slot
      * and drained-stop state. A channel whose capture started is left intact.
+     * The grant may be null when cancellation cleanup happens before a grant
+     * is available; discard addresses the execution by identity.
      */
     CompletionStage<Void> discard(RuntimeLease lease,
             RuntimeBindingRecord binding, ToolExecutionRecord execution,

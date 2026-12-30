@@ -150,8 +150,14 @@ final class RuntimeExecutionCancellation {
                                                     executionId)
                                             && !publicationV3
                                             && !requested.observableAfterLoss())) {
-                                return CompletableFuture.completedFuture(
-                                        requested);
+                                if (!requested.isTerminal()) {
+                                    return CompletableFuture.completedFuture(
+                                            requested);
+                                }
+                                return RuntimeExecutionExternalShell.discardUnused(
+                                        publicationVerifier, executionRepository,
+                                        context, requested, null)
+                                        .thenApply(ignored -> requested);
                             }
                         } finally {
                             context.unlock();

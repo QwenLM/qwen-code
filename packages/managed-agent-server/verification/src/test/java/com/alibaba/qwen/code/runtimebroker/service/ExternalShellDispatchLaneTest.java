@@ -43,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -285,7 +286,7 @@ class ExternalShellDispatchLaneTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"closed", "cancelled", "fenced", "transient", "store"})
+    @ValueSource(strings = {"closed", "cancelled", "fenced", "other-owner", "transient", "store"})
     @Timeout(15)
     void pendingChannelRechecksBeforeStartingTheShell(String reason) {
         var fixture = new Fixture();
@@ -310,10 +311,20 @@ class ExternalShellDispatchLaneTest {
                     .thenThrow(new StoreFailureException("Store unavailable", new IllegalStateException("down")));
         } else {
             when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE)).thenReturn(null);
+            var fenced = mock(ToolExecutionRecord.class);
+            when(fenced.getState()).thenReturn("other-owner".equals(reason)
+                    ? ToolExecutionRecord.State.EXECUTING
+                    : ToolExecutionRecord.State.UNKNOWN);
+            when(fenced.getDispatchOwner()).thenReturn("other-owner".equals(reason)
+                    ? "other-broker"
+                    : "broker");
+            when(fenced.getDispatchGeneration()).thenReturn(7L);
+            when(fixture.executions.findByExecutionCallId("execution")).thenReturn(fenced);
         }
         fixture.channel.complete("channel");
+        boolean preserved = "fenced".equals(reason) || "other-owner".equals(reason);
         boolean undecided = "transient".equals(reason) || "store".equals(reason);
-        if (undecided) {
+        if (preserved || undecided) {
             assertEquals(List.of("begin"), fixture.events);
             verify(fixture.state, never()).settleExecution(any(), any());
             verify(fixture.state, never()).markUnknown(any());
@@ -327,6 +338,122 @@ class ExternalShellDispatchLaneTest {
         }
         verify(fixture.registry, never()).workerFailed(any());
         verify(fixture.transport, never()).executeV3(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void discardUnusedChannelKeepsUnknownAndOwnedCancellations() {
+        var shell = mock(ExternalShellPublication.class);
+        var context = mock(SessionContext.class);
+        var record = mock(ToolExecutionRecord.class);
+        var grant = mock(RuntimePublicationGrant.class);
+        for (var variant : List.of(
+                new Object[] {ToolExecutionRecord.State.UNKNOWN, null},
+                new Object[] {ToolExecutionRecord.State.UNKNOWN, "broker"},
+                new Object[] {ToolExecutionRecord.State.CANCEL_REQUESTED, "broker"})) {
+            var current = mock(ToolExecutionRecord.class);
+            when(current.getState()).thenReturn((ToolExecutionRecord.State) variant[0]);
+            when(current.getDispatchOwner()).thenReturn((String) variant[1]);
+            when(current.isCancelRequested()).thenReturn(true);
+            when(current.isTerminal()).thenReturn(false);
+            var result = RuntimeBrokerSupport.discardUnusedChannel(
+                    shell, context, record, current, grant, "channel")
+                    .toCompletableFuture().join();
+            assertSame(current, result);
+        }
+        verifyNoInteractions(shell);
+    }
+
+    @Test
+    void terminalOwnerlessChannelIsDiscardedWithoutAGrant() {
+        var fixture = Fixture.forSharedExtensionWorkspace();
+        var current = mock(ToolExecutionRecord.class);
+        when(current.getState()).thenReturn(ToolExecutionRecord.State.SETTLED);
+        when(current.getDispatchOwner()).thenReturn(null);
+        when(current.isTerminal()).thenReturn(true);
+        when(fixture.executions.findByExecutionCallId("execution")).thenReturn(current);
+        RuntimeExecutionExternalShell.discardUnused(fixture.verifier(), fixture.executions,
+                fixture.context, fixture.prepared, null).toCompletableFuture().join();
+        assertEquals(List.of("discard"), fixture.events);
+    }
+
+    @Test
+    void cancelledDispatchBeforeStartDiscardsTheOpenedChannel() {
+        var fixture = new Fixture();
+        var cancelled = fixture.prepared;
+        when(cancelled.isCancelRequested()).thenReturn(true);
+        var terminal = mock(ToolExecutionRecord.class);
+        when(terminal.isTerminal()).thenReturn(true);
+        when(terminal.getDispatchOwner()).thenReturn("broker");
+        when(terminal.getDispatchGeneration()).thenReturn(7L);
+        when(terminal.getExecutionCallId()).thenReturn("execution");
+        when(terminal.getReference()).thenReturn(Fixture.REFERENCE);
+        when(cancelled.withResult(any(), anyLong(), any())).thenReturn(terminal);
+        when(fixture.executions.compareAndSet(eq(cancelled), eq(terminal), eq("broker"), eq(7L)))
+                .thenReturn(terminal);
+        fixture.dispatcher.beginDispatch(fixture.context, cancelled, Fixture.PAYLOAD,
+                fixture.grant, null, "channel");
+        assertEquals(List.of("discard"), fixture.events);
+        verify(fixture.state, never()).settleExecution(any(), any());
+        verify(fixture.transport, never()).executeV3(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @Timeout(15)
+    void sharedWaitCleanupKeepsAChannelOwnedByAnotherDispatcher() {
+        var fixture = Fixture.forSharedExtensionWorkspace();
+        var ticks = new ArrayList<Runnable>();
+        when(fixture.scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))
+                .thenAnswer(call -> {
+                    ticks.add(call.getArgument(0));
+                    return mock(ScheduledFuture.class);
+                });
+        when(fixture.executions.claimValidatedDispatch(eq("execution"), eq("broker"), eq(Fixture.LEASE), any()))
+                .thenReturn(null);
+        var other = mock(ToolExecutionRecord.class);
+        when(other.getState()).thenReturn(ToolExecutionRecord.State.EXECUTING);
+        when(other.getDispatchOwner()).thenReturn("other-broker");
+        when(other.getDispatchGeneration()).thenReturn(8L);
+        when(fixture.executions.findByExecutionCallId("execution")).thenReturn(other);
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD,
+                fixture.grant,
+                com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of(
+                        "digest", "run_shell_command"),
+                "channel");
+        ticks.getFirst().run();
+        assertEquals(List.of(), fixture.events);
+    }
+
+    @Test
+    @Timeout(15)
+    void sharedWaitCleanupDiscardsAnOpenedChannelWhenCloseSettlesTheRecord() {
+        var fixture = Fixture.forSharedExtensionWorkspace();
+        when(fixture.scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))
+                .thenReturn(mock(ScheduledFuture.class));
+        var current = new AtomicReference<ToolExecutionRecord>(fixture.prepared);
+        when(fixture.prepared.getState()).thenReturn(ToolExecutionRecord.State.PREPARED);
+        when(fixture.executions.findByExecutionCallId("execution")).thenAnswer(call -> current.get());
+        when(fixture.executions.claimValidatedDispatch(eq("execution"), eq("broker"), eq(Fixture.LEASE), any()))
+                .thenReturn(null);
+        var settled = mock(ToolExecutionRecord.class);
+        when(settled.getState()).thenReturn(ToolExecutionRecord.State.SETTLED);
+        when(settled.getDispatchOwner()).thenReturn(null);
+        when(settled.isTerminal()).thenReturn(true);
+        when(fixture.executions.settlePrepared(eq(fixture.prepared), any(), any()))
+                .thenAnswer(call -> {
+                    current.set(settled);
+                    return settled;
+                });
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD,
+                fixture.grant,
+                com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of(
+                        "digest", "run_shell_command"),
+                "channel");
+        fixture.dispatcher.cancelPendingOperations();
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (!fixture.events.contains("discard") && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertEquals(List.of("discard"), fixture.events);
     }
 
     @Test

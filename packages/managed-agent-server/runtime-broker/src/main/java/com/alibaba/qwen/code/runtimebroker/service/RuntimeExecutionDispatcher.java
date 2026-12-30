@@ -134,7 +134,7 @@ final class RuntimeExecutionDispatcher {
         this.sharedDispatchWait = new SharedDispatchWait(bindingRegistry,
                 executionState, bindingRepository, executionRepository, scheduler,
                 renewalScheduler, this::dispatchClaimed, brokerOwnerId,
-                dispatchLeaseDuration, v3ResultWindow, clock, closed);
+                dispatchLeaseDuration, v3ResultWindow, clock, closed, externalShellLane);
     }
 
     void setSharedSlotOccupantReconciler(
@@ -291,24 +291,21 @@ final class RuntimeExecutionDispatcher {
             return sharedDispatchWait.await(context, prepared, payload, grant,
                     verifiedPayload, externalChannelId);
         }
-        return dispatchClaimed(context, claimed, payload, grant, externalChannelId);
+        return externalShellLane.dispatchOrDiscard(claimed, context, prepared, grant,
+                () -> dispatchClaimed(context, claimed, payload, grant, externalChannelId));
     }
 
     private CompletionStage<Void> dispatchClaimed(
             SessionContext context, ToolExecutionRecord claimed,
             Map<String, Object> payload,
             RuntimePublicationGrant grant, String externalChannelId) {
-        if (claimed == null
-                || claimed.getState()
-                        != ToolExecutionRecord.State.DISPATCHING) {
-            return CompletableFuture.completedFuture(null);
-        }
         ToolExecutionRecord executing = enterExecuting(claimed);
         if (executing == null || executing.isTerminal()
                 || executing.getState()
                         != ToolExecutionRecord.State.EXECUTING
                 || !ownsDispatch(executing, claimed)) {
-            return CompletableFuture.completedFuture(null);
+            return externalShellLane.discardUnstartedAfterCancel(context, claimed,
+                    executing, grant);
         }
         return drive(context, executing, payload, grant, externalChannelId, false);
     }
@@ -383,8 +380,7 @@ final class RuntimeExecutionDispatcher {
                     }
                     if (Boolean.FALSE.equals(gate)) {
                         activationSkipped.set(true);
-                        return externalShellLane.discard(context, executing, grant)
-                                .thenApply(ignored -> skippedDispatch(executing));
+                        return externalShellLane.discardSkipped(context, executing, grant);
                     }
                     CompletionStage<Map<String, Object>> raw = started
                             ? awaitV3Result(context, executing, clock.instant().plus(v3ResultWindow))

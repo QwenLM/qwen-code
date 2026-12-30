@@ -1086,7 +1086,7 @@ class DeploymentEvidenceTest {
     }
 
     @Test
-    void publicationInstallKeepsTheChannelWhenExecutionBecameUnknown() {
+    void publicationInstallKeepsTheChannelWhenUnknownExecutionIsCancelled() {
         stubAttestation();
         when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
         var source = source();
@@ -1110,6 +1110,9 @@ class DeploymentEvidenceTest {
                 var unknown = executions.compareAndSet(claimed, claimed.withUnknown(), "broker",
                         claimed.getDispatchGeneration());
                 assertNotNull(unknown);
+                var cancelled = executions.requestCancel(unknown.getExecutionCallId(), unknown.getVersion());
+                assertNotNull(cancelled);
+                assertTrue(cancelled.isCancelRequested());
                 return completedFuture("channel");
             }
 
@@ -1166,6 +1169,7 @@ class DeploymentEvidenceTest {
                     payload, "pub-1", "token").toCompletableFuture().join();
             assertFalse(discarded.get());
             assertEquals(ToolExecutionRecord.State.UNKNOWN, started.getState());
+            assertTrue(started.isCancelRequested());
             verify(transport, never()).executeV3(any(), any(), any(), any(), any());
         }
     }
