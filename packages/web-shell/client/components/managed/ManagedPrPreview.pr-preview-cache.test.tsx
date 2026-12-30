@@ -518,17 +518,27 @@ describe('ManagedGitHubPrsDialogs preview cache wiring', () => {
   ])(
     'passes githubPrListCache=$listCache into full list request after Open full list',
     async ({ listCache }) => {
-      const listWorkspacePrs = vi.fn().mockResolvedValue({
-        v: 1,
-        available: true,
-        workspaceCwd: 'ws-1',
-        truncated: false,
-        limit: 30,
-        fetchedAt: Date.now(),
-        cacheState: 'fresh',
-        pullRequests: [],
-        hasMore: false,
-      });
+      const listWorkspacePrs = vi
+        .fn()
+        .mockImplementation(
+          (_workspaceId: string, query?: Record<string, unknown>) => {
+            const negotiated = query?.cacheMode === 'prefer';
+            return Promise.resolve({
+              v: 1,
+              available: true,
+              workspaceCwd: 'ws-1',
+              truncated: false,
+              limit: 30,
+              fetchedAt: Date.now(),
+              cacheState: negotiated ? 'fresh' : 'live',
+              ...(negotiated
+                ? { entryId: 'entry-1', remainingMs: 30_000 }
+                : {}),
+              pullRequests: [],
+              hasMore: false,
+            });
+          },
+        );
       const list = vi.fn<PreviewApi['list']>().mockResolvedValue({
         kind: 'preview',
         version: 1,
@@ -586,12 +596,55 @@ describe('ManagedGitHubPrsDialogs preview cache wiring', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Open preview' }));
       await screen.findByText('#42 Cached preview row');
       fireEvent.click(screen.getByRole('button', { name: 'Open full list' }));
-      await waitFor(() => expect(listWorkspacePrs).toHaveBeenCalled());
+      await screen.findByText('No open pull requests');
+      expect(screen.queryByText('Failed to load pull requests')).toBeNull();
       const req = listWorkspacePrs.mock.calls[0][1] as Record<string, unknown>;
       if (listCache === true) {
         expect(req).toMatchObject({ cacheMode: 'prefer' });
       } else {
         expect('cacheMode' in req).toBe(false);
+      }
+    },
+  );
+});
+
+describe('ManagedPrPreview interval lifecycle on non-cached data', () => {
+  it.each([
+    { label: 'negotiated fromCache false', negotiated: true, fromCache: false },
+    { label: 'legacy unnegotiated', negotiated: false, fromCache: undefined },
+  ])(
+    'starts no 1s age interval for $label preview while still scheduling expiry timeout',
+    async ({ negotiated, fromCache }) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_710_000_000_000);
+      const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+      try {
+        const { cachedAt: _omitC, fromCache: _omitF, ...baseBody } = cachedBody;
+        void _omitC;
+        void _omitF;
+        const body = {
+          ...baseBody,
+          remainingMs: 45_000,
+          ...(negotiated ? { fromCache: Boolean(fromCache) } : {}),
+        } as Preview;
+        const api = {
+          list: vi.fn<PreviewApi['list']>().mockResolvedValue(body),
+          checks: vi.fn(),
+        };
+        const view = renderPreview(api, negotiated);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(screen.getByText('#42 Cached preview row')).toBeTruthy();
+        const ageIntervalCalls = setIntervalSpy.mock.calls.filter(
+          ([, ms]) => ms === 1_000,
+        );
+        expect(ageIntervalCalls).toHaveLength(0);
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+        view.unmount();
+      } finally {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
       }
     },
   );

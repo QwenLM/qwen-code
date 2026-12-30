@@ -287,6 +287,41 @@ class ManagedGitHubPrPreviewCacheGuardTest {
     }
 
     @Test
+    void detailChecksActorRotationEpochArmFiresWhileHandleAndScopeMatch() throws Exception {
+        var open = service.read("t", "actorA", negotiated("ws", ".", "tab-a", "prefer"), false);
+        assertThat(service.activeHandles()).isOne();
+
+        var detailEntered = new CountDownLatch(1);
+        var releaseDetail = new CountDownLatch(1);
+        var detailReleaseOk = new AtomicBoolean();
+        doAnswer(call -> {
+            detailEntered.countDown();
+            detailReleaseOk.set(releaseDetail.await(5, TimeUnit.SECONDS));
+            return checksResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        Throwable detailFailure;
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Map<String, Object>> detailFuture = pool.submit(() -> service.read(
+                    "t", "actorA", detail("ws", ".", "tab-a", open.get("previewId")), true));
+            try {
+                assertThat(detailEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(service.activeHandles()).isOne();
+                cache.revokeWorkspace("t", "actorA", "ws");
+            } finally {
+                releaseDetail.countDown();
+            }
+            detailFailure = failureOf(detailFuture);
+        } finally {
+            releaseDetail.countDown();
+        }
+        assertThat(detailReleaseOk).isTrue();
+        assertUnavailable(detailFailure);
+        assertThat(service.activeHandles()).isZero();
+        assertThat(cache.epochBucketCount()).isZero();
+    }
+
+    @Test
     void cacheIdentityChangeEpochBumpIsIsolatedFromRotationEpochAndPendingDiscard() {
         var rawCache = new ManagedGitHubPrPreviewCache();
         var scope = currentScope.get();
@@ -396,20 +431,28 @@ class ManagedGitHubPrPreviewCacheGuardTest {
         cache.releaseTicket(putTicket);
         assertThat(cache.size()).isOne();
 
+        var liveCalls = new AtomicInteger();
         doAnswer(call -> {
             @SuppressWarnings("unchecked")
             Map<String, Object> req = call.getArgument(4);
             if ("previewChecks".equals(req.get("operation"))) {
-                return checksResult(scope, "repo-2", "owner/repo", "PUBLIC");
+                return checksResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC");
             }
-            // Transient fallthrough leaves cache untouched in applyFailure, so only the superseded
-            // branch's cache.evictKey can have removed oldEntry.
-            throw new IllegalStateException("transient live fallthrough");
+            liveCalls.incrementAndGet();
+            return summaryResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC",
+                    "fresh after superseded fallthrough");
         }).when(executor).preview(any(), any(), any(), any(), any(), any());
 
-        assertReadUnavailable(() -> preview.read(
-                "t", "actorA", negotiated("ws", ".", "tab-prefer", "prefer"), false));
-        assertThat(cache.size()).isZero();
+        var result = preview.read("t", "actorA", negotiated("ws", ".", "tab-prefer", "prefer"), false);
+        assertThat(result).containsEntry("fromCache", false);
+        assertThat(result.get("previewId")).isNotNull();
+        @SuppressWarnings("unchecked")
+        var rows = (List<Map<String, Object>>) result.get("rows");
+        assertThat(rows.getFirst().get("title")).isEqualTo("fresh after superseded fallthrough");
+        assertThat(liveCalls.get()).isOne();
+        assertThat(cache.size()).isOne();
+        assertThat(preview.activeHandles()).isOne();
+        assertThat(cache.epochBucketCount()).isZero();
     }
 
     @Test

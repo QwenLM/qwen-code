@@ -383,8 +383,10 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
     @Test
     void sharedWorkspaceActorARepoReplacementOrProofInvalidationFencesConcurrentActorB() throws Exception {
         service.read("t", "actorA", negotiated("ws-shared", ".", "tab", "prefer"), false);
-        service.read("t", "actorB", negotiated("ws-shared", ".", "tab", "prefer"), false);
+        var actorBOpen = service.read("t", "actorB", negotiated("ws-shared", ".", "tab", "prefer"), false);
+        String actorBPreviewId = (String) actorBOpen.get("previewId");
         assertThat(service.cacheSize()).isEqualTo(2);
+        assertThat(service.activeHandles()).isEqualTo(2);
 
         var actorBProbeEntered = new CountDownLatch(1);
         var releaseActorB = new CountDownLatch(1);
@@ -421,6 +423,13 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
         }
         assertThat(service.cacheSize()).isOne();
         assertThat(service.epochBucketCount()).isZero();
+        assertThat(service.activeHandles()).isOne();
+        assertThatThrownBy(() -> service.read("t", "actorB",
+                detail("ws-shared", ".", "tab", actorBPreviewId), true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                });
     }
 
     @Test

@@ -500,7 +500,8 @@ final class ManagedGitHubPrPreviewCache {
 
     synchronized void revokeObservedRepository(boolean proofInvalidated, boolean remoteProofRejected,
             String tenant, String observedActor, String workspaceId, String cwdRelative,
-            String repositoryId, String repositoryName, PreviewScope observedScope, long maxGenerationExclusive) {
+            String repositoryId, String repositoryName, PreviewScope observedScope, long maxGenerationExclusive,
+            long creationBoundExclusive) {
         bumpWorkspaceEpoch(tenant, workspaceId);
         List<SummaryKey> doomed = new ArrayList<>();
         for (SummaryEntry entry : entries.values()) {
@@ -508,7 +509,8 @@ final class ManagedGitHubPrPreviewCache {
             if (!scope.tenant().equals(tenant) || !scope.workspaceId().equals(workspaceId)) {
                 continue;
             }
-            if (matchesObservedInvalidation(proofInvalidated, remoteProofRejected, scope.actor(), scope.cwdRelative(),
+            if (entry.generation() < creationBoundExclusive
+                    && matchesObservedInvalidation(proofInvalidated, remoteProofRejected, scope.actor(), scope.cwdRelative(),
                     entry.repositoryId(), entry.repositoryName(), entry.scope(), entry.generation(),
                     observedActor, cwdRelative, repositoryId, repositoryName, observedScope,
                     maxGenerationExclusive)) {

@@ -518,7 +518,7 @@ public final class ManagedGitHubPrPreview {
                     ? cache.withCredentialGeneration(ticket, observedScope.credentialGeneration()) : ticket;
             boolean alreadyFenced = boundTicket != null
                     ? !cache.isRotationEpochUnchanged(boundTicket)
-                    : !removedOwn;
+                    : (!detail && !removedOwn);
             if (alreadyFenced) {
                 return;
             }
@@ -587,7 +587,9 @@ public final class ManagedGitHubPrPreview {
             String matchRepoName = effectiveRepoName;
             PreviewScope matchScope = effectiveScope;
             String matchScopeActor = effectiveScopeActor;
+            long creationBoundExclusive = detail && !removedOwn && !proofInvalidated && !remoteProofRejected ? effectiveGeneration : Long.MAX_VALUE;
             handles.values().removeIf(h -> h.owner().sameWorkspace(tenant, null, workspace)
+                    && h.sequence() < creationBoundExclusive
                     && ManagedGitHubPrPreviewCache.matchesObservedInvalidation(proofInvalidated, remoteProofRejected,
                     h.owner().actor(), h.owner().workspace().cwdRelative(),
                     h.repositoryId(), h.repositoryName(), h.scope(), h.sequence(),
@@ -599,7 +601,7 @@ public final class ManagedGitHubPrPreview {
             if (previewCacheActive) {
                 cache.revokeObservedRepository(proofInvalidated, remoteProofRejected,
                         tenant, matchScopeActor, workspace, cwd,
-                        matchRepoId, matchRepoName, matchScope, effectiveGeneration);
+                        matchRepoId, matchRepoName, matchScope, effectiveGeneration, creationBoundExclusive);
             }
         }
     }
