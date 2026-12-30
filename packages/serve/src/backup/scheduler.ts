@@ -7,7 +7,7 @@
 export interface BackupJob {
   id: string;
   name: string;
-  type: 'directory';
+  type: 'directory' | 'oss';
   intervalMinutes: number;
   run(signal: AbortSignal): Promise<void>;
 }
@@ -45,7 +45,7 @@ export class BackupScheduler {
       if (
         typeof id !== 'string' ||
         !/^[a-zA-Z0-9_-]{1,64}$/.test(id) ||
-        job.type !== 'directory' ||
+        (job.type !== 'directory' && job.type !== 'oss') ||
         typeof name !== 'string' ||
         !/^[\p{L}\p{N} _-]{1,80}$/u.test(name) ||
         !name.trim() ||

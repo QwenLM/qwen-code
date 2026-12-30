@@ -198,6 +198,14 @@ class HostedExternalWorkerRestartIT {
         await().atMost(Duration.ofSeconds(60)).until(() -> turnStatus(session, turn), "CANCELLED"::equals);
         completeTurn(session, "EXT_SHELL");
         assertThat(mount.resolve("shell.txt")).hasContent("EXT_SHELL");
+
+        // The close leaves the given-up call as it is, and the command of the other Session running.
+        String running = startCommand(other, "EXT_OUTLIVE", "outlive.txt");
+        close(session);
+        assertThat(jdbc.queryForList("SELECT execution_state FROM ma_tool_execution WHERE harness_session_id = ? ORDER BY id",
+                String.class, session)).containsExactly("ABANDONED", "SETTLED");
+        Files.createFile(mount.resolve("go"));
+        awaitCompleted(other, running, "EXT_OUTLIVE");
         close(other);
         assertThat(modelFailure.get()).isNull();
     }
@@ -295,6 +303,7 @@ class HostedExternalWorkerRestartIT {
         assertEffects("EXT_BEFORE", "EXT_AFTER");
         assertThat(jdbc.queryForList("SELECT execution_state FROM ma_tool_execution WHERE harness_session_id = ? ORDER BY id",
                 String.class, session)).filteredOn("ABANDONED"::equals).hasSize(2);
+        close(session);
         assertThat(containers).hasSize(4);
         assertThat(modelFailure.get()).isNull();
     }
