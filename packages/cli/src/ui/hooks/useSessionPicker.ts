@@ -123,6 +123,8 @@ export interface UseSessionPickerResult {
   isSearchActive: boolean;
   /** Move selection to a specific filtered index (used by mouse hover/wheel). */
   setSelectedIndex: React.Dispatch<React.SetStateAction<number>>;
+  /** Step selection up or down by one clamped row (used by keyboard & mouse wheel). */
+  moveSelection: (delta: -1 | 1) => void;
   /** Activate (select or toggle) the session at a filtered index on click. */
   activateIndex: (index: number) => void;
   /** Focus the search box (used by mouse click). */
@@ -612,6 +614,7 @@ export function useSessionPicker({
     searchQuery,
     isSearchActive: viewMode === 'search',
     setSelectedIndex,
+    moveSelection,
     activateIndex,
     enterSearch,
   };

@@ -83,8 +83,16 @@ export function MultiSelect<T>({
   const [scrollOffset, setScrollOffset] = useState(0);
   const selectedKeySet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
 
-  const { activeIndex, setActiveIndex } = useSelectionList({
-    items,
+  const selectionItems = useMemo(
+    () =>
+      items.map((item) =>
+        item.separator && !item.disabled ? { ...item, disabled: true } : item,
+      ),
+    [items],
+  );
+
+  const { activeIndex, setActiveIndex, moveUp, moveDown } = useSelectionList({
+    items: selectionItems,
     initialIndex,
     isFocused,
     disableVimNav,
@@ -172,7 +180,7 @@ export function MultiSelect<T>({
 
   const activeTheme = themeManager.getActiveTheme();
   const paletteRowBg =
-    theme.background.surface ??
+    theme.background?.surface ??
     (activeTheme.name === 'NoColor'
       ? undefined
       : activeTheme.type === 'light'
@@ -192,6 +200,9 @@ export function MultiSelect<T>({
           }
           onHoverIndex={setActiveIndex}
           onSelectIndex={handleMouseSelect}
+          onWheel={(direction) =>
+            direction === 'up' ? moveUp(false) : moveDown(false)
+          }
         />
       )}
       {showScrollArrows && hasMoreAbove && (

@@ -435,6 +435,9 @@ export function SessionPicker(props: SessionPickerProps) {
                 }
               }}
               onSelectIndex={(index) => picker.activateIndex(index)}
+              onWheel={(direction) =>
+                picker.moveSelection(direction === 'up' ? -1 : 1)
+              }
             />
           )}
           {!sessionService || picker.isLoading ? (

@@ -42,6 +42,7 @@ import {
   type SessionState,
 } from '../utils/sessionPickerUtils.js';
 import { formatRelativeTime } from '../utils/formatters.js';
+import { useWheelHoverGuard , dialogAreaWidth } from './dialogs-shared.js';
 import {
   isPrintableSearchChar,
   useSessionSearchInput,
@@ -50,7 +51,6 @@ import { toOriginalKey } from './key-map.js';
 import { isPrintableKeyInput } from './input-prompt-key.js';
 import { getCachedStringWidth, truncateToWidth } from '../utils/textUtils.js';
 import { useBatchSafeCursor, useBatchSafeState } from './batch-cursor.js';
-import { dialogAreaWidth } from './dialogs-shared.js';
 import { clampDialogHeight } from '../utils/layoutUtils.js';
 import { OpenTuiTranscriptView } from './transcript-view.js';
 import { resumeEventsFromSession } from './resume-session.js';
@@ -217,6 +217,7 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
     useSessionSearchInput({ onExitToList: exitToList });
 
   const isLoadingMoreRef = useRef(false);
+  const pickerHoverGuard = useWheelHoverGuard();
 
   const filteredSessions = useMemo(
     () =>
@@ -698,8 +699,11 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
         overflow="hidden"
         onMouseScroll={(e) => {
           const direction = e.scroll?.direction;
+          if (direction !== 'up' && direction !== 'down') return;
+          e.stopPropagation?.();
+          pickerHoverGuard.recordWheel(e);
           if (direction === 'up') moveSelection(-1);
-          else if (direction === 'down') moveSelection(1);
+          else moveSelection(1);
         }}
       >
         {!sessionService || isLoading ? (
@@ -739,7 +743,8 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
                     ? t('current — cannot delete')
                     : undefined
                 }
-                onHover={() => {
+                onHover={(e) => {
+                  if (pickerHoverGuard.shouldIgnoreHover(e)) return;
                   setViewMode('list');
                   setSelectedIndex(actualIndex);
                 }}
@@ -809,7 +814,7 @@ interface SessionRowProps {
   isChecked?: boolean;
   isDisabled: boolean;
   disabledHint?: string;
-  onHover?: () => void;
+  onHover?: (event?: { x?: number; y?: number }) => void;
   onClick?: () => void;
 }
 

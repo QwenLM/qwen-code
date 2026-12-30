@@ -2282,9 +2282,9 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
           ? reverseSearchCompletion
           : completion;
       if (direction === 'up') {
-        target.navigateUp();
+        target.navigateUp(false);
       } else {
-        target.navigateDown();
+        target.navigateDown(false);
       }
     },
     [

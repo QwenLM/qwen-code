@@ -5,8 +5,8 @@
  */
 
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Box, Text } from 'ink';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Box, Text, type DOMElement } from 'ink';
 import { theme } from '../semantic-colors.js';
 import { themeManager } from '../themes/theme-manager.js';
 import { type SlashCommand } from '../commands/types.js';
@@ -19,6 +19,13 @@ import {
   getCommandSubcommandNames,
 } from '../../services/commandMetadata.js';
 import { useKeypress } from '../hooks/useKeypress.js';
+import { useMouseEvents } from '../hooks/useMouseEvents.js';
+import { useTerminalSize } from '../hooks/useTerminalSize.js';
+import {
+  layoutRowForEvent,
+  measureElementPosition,
+} from '../utils/measure-element-position.js';
+import type { MouseEvent } from '../utils/mouse.js';
 import type { HelpTab } from '../contexts/UIActionsContext.js';
 import { useDialogSize } from '../contexts/DialogSizeContext.js';
 import { ScrollableList } from './shared/ScrollableList.js';
@@ -162,7 +169,7 @@ const HelpTabs: React.FC<{
         ? '#ECEAF8'
         : '#252236';
   const hoverBg =
-    theme.background.surface ??
+    theme.background?.surface ??
     (activeTheme.name === 'NoColor'
       ? undefined
       : activeTheme.type === 'light'
@@ -306,6 +313,8 @@ const CommandsHelp: React.FC<{
   );
   const maxScroll = Math.max(0, lines.length - visibleCount);
   const [scrollOffset, setScrollOffset] = useState(0);
+  const containerRef = useRef<DOMElement | null>(null);
+  const { rows: terminalHeight } = useTerminalSize();
 
   useEffect(() => {
     setScrollOffset(0);
@@ -314,6 +323,43 @@ const CommandsHelp: React.FC<{
   useEffect(() => {
     setScrollOffset((offset) => Math.min(offset, maxScroll));
   }, [maxScroll]);
+
+  const handleMouse = useCallback(
+    (event: MouseEvent) => {
+      if (
+        (event.name !== 'scroll-up' && event.name !== 'scroll-down') ||
+        !containerRef.current
+      ) {
+        return;
+      }
+      const rect = measureElementPosition(containerRef.current);
+      const col = event.col - 1;
+      const row = layoutRowForEvent(
+        containerRef.current,
+        event.row,
+        terminalHeight,
+      );
+      if (
+        col < rect.x ||
+        col >= rect.x + rect.width ||
+        row < rect.y ||
+        row >= rect.y + rect.height
+      ) {
+        return;
+      }
+      if (event.name === 'scroll-up') {
+        setScrollOffset((offset) => Math.max(0, offset - 1));
+      } else {
+        setScrollOffset((offset) => Math.min(maxScroll, offset + 1));
+      }
+    },
+    [maxScroll, terminalHeight],
+  );
+
+  useMouseEvents(handleMouse, {
+    isActive: isInteractive && maxScroll > 0,
+    tracking: 'button',
+  });
 
   useKeypress(
     (key) => {
@@ -343,7 +389,7 @@ const CommandsHelp: React.FC<{
   const visibleLines = lines.slice(scrollOffset, scrollOffset + visibleCount);
 
   return (
-    <Box flexDirection="column">
+    <Box ref={containerRef} flexDirection="column">
       <Box marginBottom={1}>
         <Text color={theme.text.primary}>
           {customOnly

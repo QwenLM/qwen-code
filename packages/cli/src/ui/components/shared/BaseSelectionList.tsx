@@ -87,15 +87,16 @@ export function BaseSelectionList<
   highlightStyle = 'classic',
   renderItem,
 }: BaseSelectionListProps<T, TItem>): React.JSX.Element {
-  const { activeIndex, setActiveIndex, selectIndex } = useSelectionList({
-    items,
-    initialIndex,
-    onSelect,
-    onHighlight,
-    isFocused,
-    showNumbers,
-    ignoreKey,
-  });
+  const { activeIndex, setActiveIndex, selectIndex, moveUp, moveDown } =
+    useSelectionList({
+      items,
+      initialIndex,
+      onSelect,
+      onHighlight,
+      isFocused,
+      showNumbers,
+      ignoreKey,
+    });
 
   const [scrollOffset, setScrollOffset] = useState(() =>
     getScrollOffsetForIndex(activeIndex, items.length, maxItemsToShow),
@@ -142,7 +143,7 @@ export function BaseSelectionList<
   const numberColumnWidth = String(items.length).length;
   const activeTheme = themeManager.getActiveTheme();
   const paletteRowBg =
-    theme.background.surface ??
+    theme.background?.surface ??
     (activeTheme.name === 'NoColor'
       ? undefined
       : activeTheme.type === 'light'
@@ -159,6 +160,9 @@ export function BaseSelectionList<
           isDisabled={(index) => !!items[index]?.disabled}
           onHoverIndex={setActiveIndex}
           onSelectIndex={selectIndex}
+          onWheel={(direction) =>
+            direction === 'up' ? moveUp(false) : moveDown(false)
+          }
         />
       )}
       {/* Use conditional coloring instead of conditional rendering */}

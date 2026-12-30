@@ -224,19 +224,42 @@ describe('OpenTuiInputPrompt dropdown mouse wheel scrolling', () => {
     expect(onScroll).toBeTypeOf('function');
 
     const stopPropagation = vi.fn();
+    // Scrolling up at the very top clamps at the first item (no wrap-around).
     act(() => {
-      onScroll?.({ scroll: { direction: 'down' }, stopPropagation });
+      onScroll?.({ scroll: { direction: 'up' }, stopPropagation });
     });
     expect(stopPropagation).toHaveBeenCalledTimes(1);
     expect(
       container.querySelector('[data-id="screen-reader-selected-suggestion"]')
         ?.textContent,
-    ).toContain('model');
+    ).toContain('help');
 
     act(() => {
-      onScroll?.({ scroll: { direction: 'up' }, stopPropagation });
+      onScroll?.({ scroll: { direction: 'down' }, stopPropagation });
     });
     expect(stopPropagation).toHaveBeenCalledTimes(2);
+    expect(
+      container.querySelector('[data-id="screen-reader-selected-suggestion"]')
+        ?.textContent,
+    ).toContain('model');
+
+    // Scroll to the last item and verify further wheel-down clamps at the bottom.
+    act(() => {
+      onScroll?.({ scroll: { direction: 'down' }, stopPropagation });
+      onScroll?.({ scroll: { direction: 'down' }, stopPropagation });
+      onScroll?.({ scroll: { direction: 'down' }, stopPropagation });
+    });
+    expect(
+      container.querySelector('[data-id="screen-reader-selected-suggestion"]')
+        ?.textContent,
+    ).toContain('settings');
+
+    // Scroll back up to top and verify it clamps at `help`.
+    act(() => {
+      onScroll?.({ scroll: { direction: 'up' }, stopPropagation });
+      onScroll?.({ scroll: { direction: 'up' }, stopPropagation });
+      onScroll?.({ scroll: { direction: 'up' }, stopPropagation });
+    });
     expect(
       container.querySelector('[data-id="screen-reader-selected-suggestion"]')
         ?.textContent,

@@ -541,7 +541,7 @@ describe('InputPrompt suggestion mouse routing', () => {
     unmount();
   });
 
-  it('routes mouse wheel up/down inside /xxx and @xxx dropdowns to completion navigation', () => {
+  it('routes mouse wheel up/down inside /xxx and @xxx dropdowns to clamped completion navigation', () => {
     const { unmount } = renderWithProviders(<InputPrompt {...props} />);
     const onWheel = captured.props!['onWheel'] as (dir: 'up' | 'down') => void;
     expect(typeof onWheel).toBe('function');
@@ -550,8 +550,8 @@ describe('InputPrompt suggestion mouse routing', () => {
       onWheel('down');
       onWheel('up');
     });
-    expect(mockCommandCompletion.navigateDown).toHaveBeenCalledTimes(1);
-    expect(mockCommandCompletion.navigateUp).toHaveBeenCalledTimes(1);
+    expect(mockCommandCompletion.navigateDown).toHaveBeenCalledWith(false);
+    expect(mockCommandCompletion.navigateUp).toHaveBeenCalledWith(false);
     unmount();
   });
 });

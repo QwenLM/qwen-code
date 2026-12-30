@@ -468,6 +468,13 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
             setHelpTab(nextTab);
             setHelpScroll(0);
           }}
+          onWheel={(direction) =>
+            setHelpScroll((prev) =>
+              direction === 'up'
+                ? Math.max(0, prev - 1)
+                : Math.min(helpMaxScroll, prev + 1),
+            )
+          }
         />
       );
     }

@@ -905,6 +905,7 @@ export function OpenTuiPermissionsDialog(props: OpenTuiPermissionsDialogProps) {
           showNumbers={true}
           focused={view === 'ws-dir-list'}
           onHover={dirList.setActiveIndex}
+          onWheel={dirList.wheelScroll}
           onSelectIndex={dirList.selectIndex}
           renderLabel={(item, { titleColor }) => (
             <text fg={titleColor}>
@@ -992,6 +993,7 @@ export function OpenTuiPermissionsDialog(props: OpenTuiPermissionsDialogProps) {
             showNumbers={true}
             focused={true}
             onHover={scopeList.setActiveIndex}
+            onWheel={scopeList.wheelScroll}
             onSelectIndex={scopeList.selectIndex}
             renderLabel={(item, { titleColor }) => (
               <text fg={titleColor}>
@@ -1134,6 +1136,7 @@ export function OpenTuiPermissionsDialog(props: OpenTuiPermissionsDialogProps) {
         showNumbers={true}
         focused={view === 'rule-list'}
         onHover={ruleList.setActiveIndex}
+        onWheel={ruleList.wheelScroll}
         onSelectIndex={ruleList.selectIndex}
         renderLabel={(item, { titleColor }) => (
           <text fg={titleColor}>

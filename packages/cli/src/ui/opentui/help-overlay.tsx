@@ -206,8 +206,9 @@ export function HelpOverlay(props: {
    */
   width: number;
   onTabChange?: (tab: HelpTab) => void;
+  onWheel?: (direction: 'up' | 'down') => void;
 }) {
-  const { commands, tab, scroll, bodyRows, onTabChange } = props;
+  const { commands, tab, scroll, bodyRows, onTabChange, onWheel } = props;
   const [hoveredTab, setHoveredTab] = useState<HelpTab | null>(null);
   const layout = computeHelpWidthLayout(props.width);
   const activeTabBg = C.text === '' ? undefined : C.bg ? '#ECEAF8' : '#252236';
@@ -274,6 +275,14 @@ export function HelpOverlay(props: {
             flexDirection="column"
             maxHeight={bodyRows}
             overflow="hidden"
+            onMouseScroll={(event) => {
+              const direction = event.scroll?.direction;
+              if (direction !== 'up' && direction !== 'down') return;
+              event.stopPropagation?.();
+              if (tab !== 'general') {
+                onWheel?.(direction);
+              }
+            }}
           >
             {tab === 'general' && <GeneralHelp layout={layout} />}
             {tab === 'commands' && (

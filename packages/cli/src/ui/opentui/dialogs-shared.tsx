@@ -41,6 +41,7 @@ import {
   applyNumberSelectKey,
   computeInitialActiveIndex,
   findNextEnabledIndex,
+  findNextEnabledIndexClamped,
   followScrollOffset,
   getSelectionScrollOffset,
   selectionWindow,
@@ -231,6 +232,8 @@ export interface UseDialogSelectResult<TItem extends DialogListItem<unknown>> {
   setActiveIndex: (index: number) => void;
   /** Click-to-choose: highlight + select the row (disabled rows ignored). */
   selectIndex: (index: number) => void;
+  /** Scroll one enabled row up or down without wrapping (mouse wheel). */
+  wheelScroll: (direction: 'up' | 'down') => void;
   highlightIndex: (index: number) => void;
   items: readonly TItem[];
 }
@@ -436,6 +439,18 @@ export function useDialogSelect<TItem extends DialogListItem<unknown>>(
     onSelect?.(item.value);
   };
 
+  const wheelScroll = (direction: 'up' | 'down') => {
+    if (items.length === 0) return;
+    const next = findNextEnabledIndexClamped(
+      items,
+      cursorRef.current,
+      direction,
+    );
+    if (next !== cursorRef.current) {
+      setActiveIndex(next);
+    }
+  };
+
   const handleKey = (key: KeyEvent) => {
     if (!focused || items.length === 0) return;
     const original = toOriginalKey(key);
@@ -578,6 +593,7 @@ export function useDialogSelect<TItem extends DialogListItem<unknown>>(
     setScrollOffset,
     setActiveIndex,
     selectIndex,
+    wheelScroll,
     highlightIndex,
     items,
   };
@@ -609,9 +625,33 @@ export interface DialogSelectProps<TItem extends DialogListItem<unknown>> {
  * 2-wide `›` indicator, right-aligned `N.` number column, then the label;
  * selected rows use the success color, disabled rows dim.
  */
+export function useWheelHoverGuard() {
+  const wheelPosRef = useRef<{ x: number; y: number } | null>(null);
+  return {
+    recordWheel(event?: { x?: number; y?: number }) {
+      if (typeof event?.x === 'number' && typeof event?.y === 'number') {
+        wheelPosRef.current = { x: event.x, y: event.y };
+      }
+    },
+    shouldIgnoreHover(event?: { x?: number; y?: number }): boolean {
+      const pos = wheelPosRef.current;
+      if (!pos) return false;
+      if (typeof event?.x !== 'number' || typeof event?.y !== 'number') {
+        return false;
+      }
+      if (event.x === pos.x && event.y === pos.y) {
+        return true;
+      }
+      wheelPosRef.current = null;
+      return false;
+    },
+  };
+}
+
 export function DialogSelect<TItem extends DialogListItem<unknown>>(
   props: DialogSelectProps<TItem>,
 ) {
+  const hoverGuard = useWheelHoverGuard();
   const {
     items,
     activeIndex,
@@ -637,7 +677,11 @@ export function DialogSelect<TItem extends DialogListItem<unknown>>(
       flexDirection="column"
       onMouseScroll={(e) => {
         const direction = e.scroll?.direction;
-        if (direction === 'up' || direction === 'down') onWheel?.(direction);
+        if (direction === 'up' || direction === 'down') {
+          e.stopPropagation?.();
+          hoverGuard.recordWheel(e);
+          onWheel?.(direction);
+        }
       }}
     >
       {showScrollArrows && <text fg={window_.showUp ? C.text : C.dim}>▲</text>}
@@ -666,7 +710,8 @@ export function DialogSelect<TItem extends DialogListItem<unknown>>(
             flexDirection="row"
             width={isPalette ? '100%' : undefined}
             backgroundColor={isPalette && isSelected ? C.hover : undefined}
-            onMouseOver={() => {
+            onMouseOver={(e) => {
+              if (hoverGuard.shouldIgnoreHover(e)) return;
               if (!item.disabled) onHover?.(itemIndex);
             }}
             onMouseUp={(e) => {

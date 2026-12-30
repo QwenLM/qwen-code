@@ -1406,6 +1406,24 @@ export function SettingsDialog({
                   setActiveSettingIndex(index);
                   activateSettingAtIndex(index, true);
                 }}
+                onWheel={(direction) => {
+                  if (items.length === 0) return;
+                  setFocusZone('list');
+                  setActiveSettingIndex((prev) => {
+                    const next =
+                      direction === 'up'
+                        ? Math.max(0, prev - 1)
+                        : Math.min(items.length - 1, prev + 1);
+                    setScrollOffset((prevOffset) => {
+                      if (next < prevOffset) return next;
+                      if (next >= prevOffset + effectiveMaxItemsToShow) {
+                        return next - effectiveMaxItemsToShow + 1;
+                      }
+                      return prevOffset;
+                    });
+                    return next;
+                  });
+                }}
               />
             )}
             {visibleItems.map((item, idx) => {

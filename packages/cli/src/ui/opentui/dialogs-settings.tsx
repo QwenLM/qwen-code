@@ -64,6 +64,7 @@ import {
   DialogSelect,
   dialogContentWidth,
   useDialogSelect,
+  useWheelHoverGuard,
 } from './dialogs-shared.js';
 
 import { getCachedStringWidth, truncateToWidth } from '../utils/textUtils.js';
@@ -310,6 +311,7 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
     cursorRef: activeSettingIndexRef,
     setCursor: setActiveSettingIndex,
   } = useBatchSafeCursor();
+  const settingsHoverGuard = useWheelHoverGuard();
   const [scrollOffset, setScrollOffset] = useState(0);
   const [activeTab, setActiveTab] = useState<SettingsTab>('settings');
   const [focusZone, setFocusZone] = useState<'tabs' | 'search' | 'list'>(
@@ -957,9 +959,16 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
       ) : (
         <box
           flexDirection="column"
-          onMouseScroll={(event: { scroll?: { direction?: string } }) => {
+          onMouseScroll={(event: {
+            x?: number;
+            y?: number;
+            scroll?: { direction?: string };
+            stopPropagation?: () => void;
+          }) => {
             const dir = event?.scroll?.direction;
             if (dir !== 'up' && dir !== 'down') return;
+            event.stopPropagation?.();
+            settingsHoverGuard.recordWheel(event);
             if (items.length === 0) return;
             const delta = dir === 'down' ? 1 : -1;
             const next = Math.max(
@@ -968,6 +977,11 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
             );
             setFocusZone('list');
             setActiveSettingIndex(next);
+            if (maxItemsToShow > 0) {
+              setScrollOffset((prev) =>
+                followScrollOffset(next, prev, items.length, maxItemsToShow),
+              );
+            }
           }}
         >
           <box
@@ -1089,7 +1103,8 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
                 key={item.key}
                 flexDirection="row"
                 backgroundColor={isActive ? C.hover : undefined}
-                onMouseOver={() => {
+                onMouseOver={(e) => {
+                  if (settingsHoverGuard.shouldIgnoreHover(e)) return;
                   setActiveSettingIndex(itemIndex);
                   setFocusZone('list');
                 }}

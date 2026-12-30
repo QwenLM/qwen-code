@@ -121,6 +121,7 @@ import {
 } from '../utils/textUtils.js';
 import { C } from './theme.js';
 import { useBatchSafeCursor, useBatchSafeState } from './batch-cursor.js';
+import { useWheelHoverGuard } from './dialogs-shared.js';
 import { useFollowupSuggestionsCLI } from '../hooks/useFollowupSuggestions.js';
 import { useAtCompletion } from '../hooks/useAtCompletion.js';
 import { categoryLabel } from '../components/SuggestionsDisplay.js';
@@ -537,6 +538,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
     cursorRef: activeIndexRef,
     setCursor: setActiveIndex,
   } = useBatchSafeCursor();
+  const suggestionHoverGuard = useWheelHoverGuard();
   const activeIndex = searchActive
     ? search.activeSuggestionIndex
     : completionIndex;
@@ -2358,23 +2360,21 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
             const direction = event.scroll?.direction;
             if (direction !== 'up' && direction !== 'down') return;
             event.stopPropagation?.();
+            suggestionHoverGuard.recordWheel(event);
             if (searchActiveRef.current) {
-              if (direction === 'up') search.navigateUp();
-              else search.navigateDown();
+              if (direction === 'up') search.navigateUp(false);
+              else search.navigateDown(false);
               return;
             }
             if (suggestions.length <= 1) return;
-            suggestionNavigatedRef.current = true;
             const prev = activeIndexRef.current;
             const last = suggestions.length - 1;
             const next =
               direction === 'up'
-                ? prev <= 0
-                  ? last
-                  : prev - 1
-                : prev >= last
-                  ? 0
-                  : prev + 1;
+                ? Math.max(0, prev - 1)
+                : Math.min(last, prev + 1);
+            if (next === prev) return;
+            suggestionNavigatedRef.current = true;
             setActiveIndex(next);
           }}
         >
@@ -2528,7 +2528,8 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
                 }
                 flexDirection="row"
                 backgroundColor={isActive ? C.hover : undefined}
-                onMouseOver={() => {
+                onMouseOver={(event) => {
+                  if (suggestionHoverGuard.shouldIgnoreHover(event)) return;
                   suggestionNavigatedRef.current = true;
                   setActiveIndex(originalIndex);
                 }}
