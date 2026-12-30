@@ -1610,6 +1610,8 @@ export interface ConfigParameters {
   skipStartupContext?: boolean;
   bareMode?: boolean;
   sdkMode?: boolean;
+  /** Whether SDK initialization may replace the CLI's implicit Auto Mode. */
+  sdkMayChooseApprovalDefault?: boolean;
   sessionSubagents?: SubagentConfig[];
   channel?: string;
   /**
@@ -2652,6 +2654,7 @@ export class Config {
   private memoryCorpusRevision = '';
   private memoryRecallModeInitialized = false;
   private sdkMode: boolean;
+  readonly sdkMayChooseApprovalDefault: boolean;
   private memoryFileCount: number;
   private loadedContextFilePaths: string[] = [];
   private conditionalRulesRegistry: ConditionalRulesRegistry | undefined;
@@ -3173,6 +3176,8 @@ export class Config {
       (Number.isFinite(parsedEnv) && parsedEnv >= 0 ? parsedEnv : 300000); // 5 minutes default
     this.sessionSubagents = params.sessionSubagents ?? [];
     this.sdkMode = params.sdkMode ?? false;
+    this.sdkMayChooseApprovalDefault =
+      params.sdkMayChooseApprovalDefault ?? false;
     this.userMemory = params.userMemory ?? '';
     this.memoryFileCount =
       params.memoryFileCount ?? params.geminiMdFileCount ?? 0;
