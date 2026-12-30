@@ -898,10 +898,13 @@ function terminalDispatchError(
       // the message reports it beside the mode, as it reports a hook's stop
       // reason; the script still gets null. The answer gets the cleaning a
       // model error gets — line breaks collapsed before the strip, format
-      // characters dropped — and a bound, so the message stays readable.
+      // characters dropped — and is bounded to the room the run registry
+      // leaves a dispatch error once the message and the joining space are
+      // in it, so its ellipsis survives the registry's own cut.
+      const answerRoom = 4_096 - message.length - 2;
       const answer = boundModelErrorText(
         collapseModelErrorText(subagent.getFinalText()),
-        4_000,
+        answerRoom,
       );
       return new WorkflowAgentFailedError(
         answer ? `${message} ${answer}` : message,

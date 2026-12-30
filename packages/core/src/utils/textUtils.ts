@@ -35,14 +35,15 @@ export function stripAnsiAndControl(text: string): string {
  * `\p{Cf}` covers the characters that reorder a row (U+202E) or hide text
  * (zero-width), which `stripAnsiAndControl` leaves alone and which would
  * otherwise survive into text that is rendered for a human and grepped by
- * later consumers. Same clean step as `sanitizeForStderr`
- * (`packages/cli/src/utils/errors.ts`); it is *not* the same pass as
+ * later consumers. The join controls are kept: U+200C and U+200D are part of
+ * a glyph in Persian, Urdu and emoji sequences, as the other cleaners of
+ * model text keep them. This is *not* the same pass as
  * `sanitizeDescription`, which strips before it collapses whitespace and so
  * welds the token boundaries this step exists to keep.
  */
 export function collapseModelErrorText(text: string): string {
   return stripAnsiAndControl(text.replace(/\s+/g, ' '))
-    .replace(/\p{Cf}/gu, '')
+    .replace(/(?!\p{Join_Control})\p{Cf}/gu, '')
     .trim();
 }
 
