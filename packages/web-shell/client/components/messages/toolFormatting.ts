@@ -795,6 +795,7 @@ export function collapsedReadDescription(
 ): string {
   const suffix = ` ${readFileTitleSuffix(tool.args)}`;
   return description.endsWith(suffix) &&
+    !getDescriptionFromArgs(tool, workspaceCwd).text.endsWith(suffix) &&
     isMachineToolDescription(tool, description, workspaceCwd)
     ? description.slice(0, -suffix.length)
     : description;
