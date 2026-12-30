@@ -33,6 +33,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -175,8 +176,9 @@ class WorkspaceGitCloneTest {
         assertThatThrownBy(() -> store.create("t", "a", "Project", key)).isInstanceOf(ManagedAgentException.class);
     }
 
-    @Test
-    void retriesRejectedReservationButBlocksUnknownDispatch() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void retriesRejectedReservationButBlocksUnknownDispatch(boolean revokedBeforeReserve) {
         var supervisor = mock(LocalGitCloneSupervisor.class);
         when(supervisor.hostId()).thenReturn("host");
         when(supervisor.bootId()).thenReturn("boot");
@@ -188,19 +190,25 @@ class WorkspaceGitCloneTest {
         var domain = mock(LocalGitCloneSupervisor.Domain.class);
         when(domain.id()).thenReturn("domain");
         when(domain.dispatch(any(), any(), any())).thenThrow(new IllegalStateException());
-        when(supervisor.reserve(any())).thenThrow(new IllegalStateException()).thenReturn(domain);
+        when(supervisor.reserve(first)).thenThrow(new IllegalStateException());
 
-        channel.execute(service, journal, "t", "a", id);
-        verify(supervisor).reserve(first);
+        var execution = revokedBeforeReserve
+                ? new WorkspaceGitClone(store, guard, (tenant, actor) -> Files.notExists(first)) : service;
+        channel.execute(execution, journal, "t", "a", id);
+        verify(supervisor, times(revokedBeforeReserve ? 0 : 1)).reserve(any());
         assertThat(status(id)).containsEntry("state", "failed");
         var facts = (Map<?, ?>) journal.get("t", "a", id).data().get("evidence");
         assertThat(facts.containsKey("isolationId")).isFalse();
         assertThat(((Map<?, ?>) facts.get("proof")).get("kind")).isEqualTo("notDispatched");
 
-        var retry = service.handle("t", "a", Map.of("operation", "cloneRetry", "requestId", "retry", "jobId", id), ledger);
+        var request = Map.<String, Object>of("operation", "cloneRetry", "requestId", "retry", "jobId", id);
+        var retry = service.handle("t", "a", request, ledger);
+        assertThat(service.handle("t", "a", request, ledger)).isEqualTo(retry);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt", Integer.class)).isEqualTo(2);
         String next = (String) retry.get("jobId");
         var intent = (Map<?, ?>) journal.get("t", "a", next).data().get("intent");
         Path second = first.resolveSibling((String) intent.get("receiptKey"));
+        when(supervisor.reserve(second)).thenReturn(domain);
         channel.execute(service, journal, "t", "a", next);
         verify(supervisor).reserve(second);
         verify(domain).dispatch(any(), any(), any());
