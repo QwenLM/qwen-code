@@ -1988,9 +1988,9 @@ function CompactionRow({
 function ErrorRow({ text, hint }: { text: string; hint?: string }) {
   return (
     <box flexDirection="row">
-      {/* ink's error prefix is a literal ✕, not the shared ICON.CROSS. */}
+      {/* Parity with ink ErrorMessage's clean geometric cross prefix. */}
       <text fg={C.red} flexShrink={0}>
-        {'✕ '}
+        {'× '}
       </text>
       <text fg={C.red} {...selectionProps()}>
         {sanitizeTerminalText(text)}
@@ -2208,10 +2208,10 @@ function ArenaAgentRow({ agent }: { agent: ArenaAgentCardData }) {
         {`  Tool Calls: ${agent.toolCalls}`}
         {failed ? ' (' : null}
         {failed ? (
-          <span fg={C.green}>{`✓ ${agent.successfulToolCalls}`}</span>
+          <span fg={C.green}>{`● ${agent.successfulToolCalls}`}</span>
         ) : null}
         {failed ? (
-          <span fg={C.red}>{` ✕ ${agent.failedToolCalls}`}</span>
+          <span fg={C.red}>{` × ${agent.failedToolCalls}`}</span>
         ) : null}
         {failed ? ')' : null}
       </text>

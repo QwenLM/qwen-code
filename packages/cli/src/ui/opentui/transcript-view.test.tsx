@@ -850,7 +850,7 @@ describe('OpenTuiTranscriptView', () => {
         ]}
       />,
     );
-    expect(container.textContent).toContain('✕ Model not found (try /model)');
+    expect(container.textContent).toContain('× Model not found (try /model)');
   });
 
   it.each([

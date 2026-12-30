@@ -115,11 +115,11 @@ export interface McpResourceInfo {
 export function mcpStatusIcon(status: string): string {
   switch (status) {
     case 'connected':
-      return '✓';
+      return '●';
     case 'connecting':
       return '…';
     case 'disconnected':
-      return '✗';
+      return '×';
     default:
       return '?';
   }

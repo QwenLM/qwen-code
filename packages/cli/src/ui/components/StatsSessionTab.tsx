@@ -96,9 +96,9 @@ export function useSessionTabSections(bodyWidth?: number): SessionTabSection[] {
         <Text color={theme.text.primary}>
           {metrics.tools.totalCalls} ({' '}
           <Text color={theme.status.success}>
-            ✓ {metrics.tools.totalSuccess}
+            ● {metrics.tools.totalSuccess}
           </Text>{' '}
-          <Text color={theme.status.error}>✗ {metrics.tools.totalFail}</Text> )
+          <Text color={theme.status.error}>× {metrics.tools.totalFail}</Text> )
         </Text>
       </Box>
       <Box>

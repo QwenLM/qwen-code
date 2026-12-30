@@ -429,7 +429,7 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
                       >
                         {primaryName}
                       </text>
-                      {isCurrent ? <text fg={C.green}>{' ✓'}</text> : null}
+                      {isCurrent ? <text fg={C.green}>{' ●'}</text> : null}
                       {statusSuffix ? (
                         <text fg={C.yellow}>{` · ${statusSuffix}`}</text>
                       ) : null}
@@ -482,7 +482,7 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
 
       {errorMessage && (
         <box marginTop={1} paddingX={1}>
-          <text fg={C.red}>✕ {errorMessage}</text>
+          <text fg={C.red}>× {errorMessage}</text>
         </box>
       )}
 

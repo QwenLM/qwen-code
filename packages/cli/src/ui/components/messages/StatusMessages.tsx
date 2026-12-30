@@ -465,7 +465,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
 export const SuccessMessage: React.FC<StatusTextProps> = ({ text }) => (
   <StatusMessage
     text={text}
-    prefix="✓"
+    prefix="●"
     prefixColor={theme.status.success}
     textColor={theme.status.success}
   />
@@ -491,7 +491,7 @@ export const ErrorMessage: React.FC<StatusTextProps & { hint?: string }> = ({
         ? t(text)
         : text
     }
-    prefix="✕"
+    prefix="×"
     prefixColor={theme.status.error}
     textColor={theme.status.error}
   >

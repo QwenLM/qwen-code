@@ -263,9 +263,9 @@ export function OpenTuiStatsDialog(props: {
       <Row label="Tool Calls:" labelWidth={leftLabelW}>
         <box flexDirection="row">
           <text fg={C.text}>{`${metrics.tools.totalCalls} ( `}</text>
-          <text fg={C.green}>{`✓ ${metrics.tools.totalSuccess}`}</text>
+          <text fg={C.green}>{`● ${metrics.tools.totalSuccess}`}</text>
           <text fg={C.text}> </text>
-          <text fg={C.red}>{`✗ ${metrics.tools.totalFail}`}</text>
+          <text fg={C.red}>{`× ${metrics.tools.totalFail}`}</text>
           <text fg={C.text}>{' )'}</text>
         </box>
       </Row>

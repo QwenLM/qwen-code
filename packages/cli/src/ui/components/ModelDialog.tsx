@@ -918,7 +918,7 @@ export function ModelDialog({
             title: (
               <Text>
                 {option.title}
-                <Text color={theme.status.success}> ✓</Text>
+                <Text color={theme.status.success}> ●</Text>
               </Text>
             ),
           }
@@ -1547,7 +1547,7 @@ export function ModelDialog({
       {errorMessage && (
         <Box marginTop={1} flexDirection="column" paddingX={1}>
           <Text color={theme.status.error} wrap="wrap">
-            ✕ {errorMessage}
+            × {errorMessage}
           </Text>
         </Box>
       )}
