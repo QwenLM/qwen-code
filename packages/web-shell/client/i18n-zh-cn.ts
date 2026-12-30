@@ -5352,7 +5352,7 @@ export const ZH: Messages = {
         'toolGroup.summary.nonShellFailed': (v) =>
           `非 Shell 工具失败 ${v?.count}`,
         'toolGroup.summary.successfulFiles': (v) =>
-          `成功 ${v?.prefix ?? ''}${v?.count} 个文件`,
+          `${v?.text}（成功 ${v?.prefix ?? ''}${v?.count} 个文件）`,
       } satisfies Messages)),
   'toolGroup.summary.ranAgents': (v) =>
     v?.compact

@@ -9,7 +9,12 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ACPToolCall } from '../../adapters/types';
-import { I18nProvider } from '../../i18n';
+import { I18nProvider, loadLanguage } from '../../i18n';
+import { fileAction } from './tool-outcome-summary';
+import {
+  ToolDetailsContext,
+  type ToolDetailsLoader,
+} from './tools/ToolDetailsContext';
 import { ToolGroup } from './ToolGroup';
 
 vi.mock('../../WebShellContexts', async () => {
@@ -21,16 +26,18 @@ vi.mock('../../WebShellContexts', async () => {
 });
 
 const container = document.createElement('div');
-let root: ReturnType<typeof createRoot>;
+let root: ReturnType<typeof createRoot> | undefined;
 
 afterEach(() => {
-  act(() => root.unmount());
+  act(() => root?.unmount());
+  root = undefined;
   vi.unstubAllGlobals();
 });
 
 function renderGroup(
   calls: Array<Partial<ACPToolCall>>,
-  language: 'en' | 'zh-CN' = 'en',
+  language: 'en' | 'zh-CN' | 'ja' = 'en',
+  loader?: ToolDetailsLoader,
 ) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const tools = calls.map(
@@ -43,14 +50,61 @@ function renderGroup(
   );
   root = createRoot(container);
   act(() =>
-    root.render(
+    root?.render(
       <I18nProvider language={language}>
-        <ToolGroup tools={tools} compactSummary />
+        <ToolDetailsContext.Provider value={loader}>
+          <ToolGroup tools={tools} compactSummary />
+        </ToolDetailsContext.Provider>
       </I18nProvider>,
     ),
   );
   return container.querySelector('button')!;
 }
+
+it('classifies raw wire names', () => {
+  expect(fileAction('WriteFile')).toBe('editedFiles');
+  expect(fileAction('ReadFile')).toBe('readFiles');
+});
+
+const read = { args: { path: 'a' } };
+
+it('counts projected agent cancellations before failures, not MCP data', () => {
+  const agent = { toolName: 'Agent', rawOutput: { status: 'cancelled' } };
+  const header = renderGroup([
+    read,
+    agent,
+    { ...agent, status: 'failed' },
+    { ...agent, toolName: 'mcp__jobs__lookup' },
+  ]);
+  expect(header.textContent).toContain('success on 1 file');
+  expect(header.textContent).toContain('2 cancelled');
+  expect(header.textContent).not.toContain('failed');
+});
+
+it('uses Japanese punctuation around file outcomes', async () => {
+  await loadLanguage('ja');
+  expect(renderGroup([read, read], 'ja').textContent).toBe(
+    '2 ファイル読み取り（1 ファイルで成功）',
+  );
+});
+
+it('keeps the managed summary with a detail loader', () => {
+  expect(renderGroup([read, read], 'en', vi.fn()).textContent).toBe(
+    'Read files 2 times',
+  );
+});
+
+it('keeps a single shell cancellation visible when expanded', () => {
+  const header = renderGroup([{ toolName: 'Shell', wasCancelled: true }, read]);
+  act(() => header.click());
+  expect(header.getAttribute('aria-expanded')).toBe('true');
+  expect(header.textContent).toContain('1 cancelled');
+});
+
+it('keeps the fallback for unclassified calls', () => {
+  const other = { toolName: 'unknown' };
+  expect(renderGroup([other, other]).textContent).toBe('Called 2 other tools');
+});
 
 it('marks a lower bound only for actions with missing paths', () => {
   const header = renderGroup([

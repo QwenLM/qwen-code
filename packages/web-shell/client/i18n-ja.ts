@@ -5571,7 +5571,7 @@ ${v?.facts ?? ''}`,
   'toolGroup.summary': actionCount('ツール', '実行 '),
   'toolGroup.summary.nonShellFailed': (v) => `シェル以外の失敗: ${v?.count}`,
   'toolGroup.summary.successfulFiles': (v) =>
-    `${v?.prefix ?? ''}${v?.count} ファイルで成功`,
+    `${v?.text}（${v?.prefix ?? ''}${v?.count} ファイルで成功）`,
   'toolGroup.summary.ranAgents': actionCount('agent', '実行 '),
   'toolGroup.summary.editedFiles': actionCount(
     'ファイル編集',

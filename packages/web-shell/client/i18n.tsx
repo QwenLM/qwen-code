@@ -5695,7 +5695,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'toolGroup.summary.nonShellFailed': (v) =>
           `Non-shell: ${v?.count} failed`,
         'toolGroup.summary.successfulFiles': (v) =>
-          `success on ${v?.prefix ?? ''}${v?.count} file${v?.count === 1 ? '' : 's'}`,
+          `${v?.text} (success on ${v?.prefix ?? ''}${v?.count} file${v?.count === 1 ? '' : 's'})`,
       } satisfies Messages)),
   'toolGroup.summary.ranAgents': actionCount('agent', 'Ran '),
   'toolGroup.summary.editedFiles': actionCount(

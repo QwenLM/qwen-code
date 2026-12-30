@@ -5,9 +5,11 @@
  */
 
 import type { ACPToolCall } from '../../adapters/types';
-import { isShellToolName } from './toolFormatting';
+import { isSubAgentToolCall } from '../../adapters/toolClassification';
+import { isAgentCancelled, isShellToolName } from './toolFormatting';
 
-export function fileAction(name: string) {
+export function fileAction(toolName: string) {
+  const name = toolName.toLowerCase();
   if (name === 'read' || name === 'read_file' || name === 'readfile')
     return 'readFiles';
   if (['edit', 'editfile', 'write', 'write_file', 'writefile'].includes(name))
@@ -32,7 +34,10 @@ export function summarizeToolOutcomes(
     const name = tool.toolName.toLowerCase();
     if (isShellToolName(name)) {
       commands++;
-    } else if (tool.wasCancelled) {
+    } else if (
+      tool.wasCancelled ||
+      (isSubAgentToolCall(tool) && isAgentCancelled(tool))
+    ) {
       cancelled++;
     } else if (tool.status === 'failed') {
       failed++;
