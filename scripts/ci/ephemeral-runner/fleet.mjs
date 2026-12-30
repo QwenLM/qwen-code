@@ -198,9 +198,61 @@ export async function runFleet(
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   let state = 'draining';
   let cleanupFailed = false;
+  let unresolved = {};
   let completion;
   let lease;
   let pendingReport;
+  let shutdownError;
+  let shutdownDeferred = false;
+  async function reportShutdownCleanup() {
+    if (!unresolved.pendingCleanup && !cleanupFailed) return;
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () =>
+        controller.abort(new DOMException('request timeout', 'TimeoutError')),
+      requestTimeout,
+    );
+    try {
+      const response = await request(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${worker.deviceToken}`,
+          'Content-Type': 'application/json',
+        },
+        redirect: 'error',
+        signal: controller.signal,
+        body: encodeReport({
+          sampledAt: Date.now(),
+          resources: {
+            cpuCount: Math.max(1, os.availableParallelism()),
+            memoryBytes: Math.max(1, os.totalmem()),
+            freeDiskBytes: 0,
+            slots,
+            slotUsage: {
+              busy: 0,
+              idle: 0,
+              failed: 0,
+              unknown: slots,
+              draining: slots,
+            },
+            budget: {
+              ...unresolved,
+              ...(cleanupFailed && { cleanupFailed }),
+            },
+          },
+          runner: { repo, poolId, labels, state: 'draining' },
+        }),
+      });
+      if (!response?.ok)
+        console.error(
+          `fleet: shutdown cleanup report failed (HTTP ${response?.status})`,
+        );
+    } catch (error) {
+      console.error('fleet: shutdown cleanup report failed', error?.message);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   // A stopped manager can resolve even when its final slot cleanup failed.
   // Verify under the pool lock before advertising stopped or accepting grants.
   async function reconcile() {
@@ -216,19 +268,23 @@ export async function runFleet(
       await manager.start({ cleanupOnly: true });
       state = 'stopped';
       cleanupFailed = false;
+      unresolved = {};
     } catch (error) {
-      if (error?.retryAt ?? error?.cause?.retryAt) {
-        console.error(
-          'fleet: cleanup deferred by budget cooldown',
-          error.message,
-        );
-      } else {
-        cleanupFailed = true;
+      const currentCleanup = manager.cleanupStatus?.() ?? {};
+      if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
+      const deferred = error?.retryAt ?? error?.cause?.retryAt;
+      cleanupFailed = !deferred || Boolean(unresolved.cleanupIssue);
+      if (cleanupFailed)
         console.error(
           'fleet: cleanup failed; remaining in drain',
-          error.message,
+          unresolved.cleanupIssue ?? 'unknown',
+          error?.message,
         );
-      }
+      else if (!error.pending)
+        console.error(
+          'fleet: cleanup deferred by budget cooldown',
+          error?.message,
+        );
       manager = newManager();
     } finally {
       signal.removeEventListener('abort', stopCleanup);
@@ -359,6 +415,8 @@ export async function runFleet(
             reset: quota.headerResetAt === quota.resetAt,
           }),
           ...(quota.until > now && { cooldownMs: quota.until - now }),
+          ...unresolved,
+          ...manager.cleanupStatus?.(),
           ...(cleanupFailed && { cleanupFailed }),
         };
         requestDeadline = controller.signal;
@@ -438,6 +496,8 @@ export async function runFleet(
           .finally(() => {
             clearTimeout(lease);
             state = 'draining';
+            const currentCleanup = manager.cleanupStatus?.() ?? {};
+            if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
             manager = newManager();
             return reconcile();
           });
@@ -472,9 +532,25 @@ export async function runFleet(
     // The reporting loop can no longer retry a failed reconciliation.
     if (state === 'draining') {
       if (signal.aborted) manager.stop();
-      await manager.start({ cleanupOnly: true });
+      try {
+        await manager.start({ cleanupOnly: true });
+        unresolved = {};
+        cleanupFailed = false;
+      } catch (error) {
+        const currentCleanup = manager.cleanupStatus?.() ?? {};
+        if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
+        if (error?.pending && !currentCleanup.cleanupIssue) {
+          shutdownDeferred = true;
+          console.error(
+            'fleet: shutdown cleanup deferred; record retained',
+            error?.message,
+          );
+        } else shutdownError = error;
+      }
     }
   }
+  if (shutdownDeferred) await reportShutdownCleanup();
+  if (shutdownError) throw shutdownError;
 }
 
 async function readConfig(path) {
