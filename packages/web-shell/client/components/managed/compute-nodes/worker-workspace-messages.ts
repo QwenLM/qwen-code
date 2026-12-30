@@ -25,10 +25,6 @@ export interface WorkerWorkspaceMessages {
   readonly moreAllowedRoots: (count: number) => string;
   readonly localBadge: string;
   readonly remoteWorkerBadge: string;
-  readonly remoteNodeStatusSuffix: (
-    nodeName: string,
-    statusLabel: string,
-  ) => string;
   readonly statusOnline: string;
   readonly statusDraining: string;
   readonly statusOffline: string;
@@ -84,8 +80,6 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `+${count} more`,
   localBadge: 'This machine',
   remoteWorkerBadge: 'Remote worker',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName} (${statusLabel})`,
   statusOnline: 'Online',
   statusDraining: 'Draining',
   statusOffline: 'Offline',
@@ -139,8 +133,6 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `另有 ${count} 个`,
   localBadge: '本机',
   remoteWorkerBadge: '远程节点',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName}（${statusLabel}）`,
   statusOnline: '在线',
   statusDraining: '排空中',
   statusOffline: '离线',
@@ -193,8 +185,6 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `另有 ${count} 個`,
   localBadge: '本機',
   remoteWorkerBadge: '遠端節點',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName}（${statusLabel}）`,
   statusOnline: '線上',
   statusDraining: '排空中',
   statusOffline: '離線',
@@ -248,8 +238,6 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `他 ${count} 件`,
   localBadge: 'このマシン',
   remoteWorkerBadge: 'リモート Worker',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName}（${statusLabel}）`,
   statusOnline: 'オンライン',
   statusDraining: 'ドレイン中',
   statusOffline: 'オフライン',
@@ -304,8 +292,6 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `и ещё ${count}`,
   localBadge: 'Этот компьютер',
   remoteWorkerBadge: 'Удалённый узел',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName} (${statusLabel})`,
   statusOnline: 'В сети',
   statusDraining: 'Освобождается',
   statusOffline: 'Не в сети',
@@ -361,8 +347,6 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `+${count} إضافية`,
   localBadge: 'هذا الجهاز',
   remoteWorkerBadge: 'عقدة بعيدة',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName} (${statusLabel})`,
   statusOnline: 'متصل',
   statusDraining: 'جارٍ التفريغ',
   statusOffline: 'غير متصل',

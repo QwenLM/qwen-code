@@ -236,7 +236,7 @@ describe('personal-worker-workspace-meta', () => {
     expect(isPersonalWorkerCapacitySaturated(saturatedMeta)).toBe(true);
     expect(formatPersonalWorkerBadgeParts(saturatedMeta, en)).toEqual({
       host: 'MacBook Pro',
-      statusLabel: 'Busy',
+      status: { state: 'BUSY', suffix: ' (Busy)' },
     });
     expect(formatPersonalWorkerBadgeText(saturatedMeta, en)).toBe(
       'MacBook Pro (Busy)',

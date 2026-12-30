@@ -53,7 +53,58 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
     await act(async () => {
       root.unmount();
     });
+    vi.useRealTimers();
     container.remove();
+  });
+
+  it('refreshes only nodes while visible and stops without limits', async () => {
+    vi.useFakeTimers();
+    const ws = makePersonalWorkspace();
+    let node = makeWorkerNode({ activeSessions: 8 });
+    const request = vi.fn<WorkerGatewayRequester>(async (path) =>
+      path.includes('/nodes')
+        ? jsonResponse({ nodes: [node] })
+        : jsonResponse({ workspaces: [ws] }),
+    );
+    const capacity = () => latest.getWorkspaceMeta(ws.workspaceId)?.capacity;
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider enabled request={request}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    expect(capacity()?.activeSessions).toBe(8);
+
+    node = makeWorkerNode();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(capacity()?.activeSessions).toBe(0);
+    hidden.mockReturnValue(true);
+    node = makeWorkerNode({ activeTurns: 4 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(request).toHaveBeenCalledTimes(3);
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(capacity()?.activeTurns).toBe(4);
+
+    node = makeWorkerNode({ maxSessions: undefined, maxTurns: undefined });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(
+      request.mock.calls.filter(([path]) => path.endsWith('/workspaces')),
+    ).toHaveLength(1);
   });
 
   it('makes zero requests when disabled and still falls back on 16-hex pw_ IDs', async () => {
@@ -128,6 +179,10 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
     await flushMicrotasks();
     expect(latest.error).toBeTruthy();
     expect(latest.nodes).toHaveLength(2);
+    expect(latest.getWorkspaceMeta(ws.workspaceId)?.capacity).toEqual({
+      maxSessions: 8,
+      maxTurns: 4,
+    });
     expect(latest.getWorkspaceMeta(ws.workspaceId)?.nodeDisplayName).toBe(
       'MacBook Pro',
     );

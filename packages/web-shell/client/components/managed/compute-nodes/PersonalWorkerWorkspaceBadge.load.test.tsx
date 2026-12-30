@@ -35,6 +35,7 @@ describe('PersonalWorkerWorkspaceBadge load', () => {
   function renderBadge(
     overrides: Partial<WorkerGatewayNode>,
     variant: 'inline' | 'header' = 'inline',
+    language: 'en' | 'ru' = 'en',
   ): HTMLElement {
     const meta = resolvePersonalWorkerWorkspaceMeta(
       'pw_e3690eef6ced117d',
@@ -43,7 +44,7 @@ describe('PersonalWorkerWorkspaceBadge load', () => {
     );
     act(() => {
       root.render(
-        <I18nProvider language="en">
+        <I18nProvider language={language}>
           <PersonalWorkerWorkspaceBadge
             workspaceLabel="fastjson2"
             meta={meta}
@@ -88,5 +89,18 @@ describe('PersonalWorkerWorkspaceBadge load', () => {
   it('announces occupancy to assistive technology on the header badge', () => {
     const badge = renderBadge({ activeSessions: 3 }, 'header');
     expect(badge.getAttribute('aria-label')).toContain('3/8 sessions');
+  });
+
+  it('keeps the full state accessible when the narrow header shows an icon', () => {
+    const badge = renderBadge(
+      { draining: true, activeSessions: 8 },
+      'header',
+      'ru',
+    );
+    expect(badge.getAttribute('aria-label')).toContain(
+      'MacBook Pro (Освобождается)',
+    );
+    expect(badge.querySelector('svg.lucide-hourglass')).not.toBeNull();
+    expect(badge.textContent).not.toContain('Занят');
   });
 });

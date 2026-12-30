@@ -98,6 +98,46 @@ function renderSelector(
 
 describe('WorkspaceSelector mobile sheet edge cases', () => {
   it.each(['desktop', 'mobile'])(
+    'keeps the busy suffix separate on the %s trigger and menu item',
+    async (mode) => {
+      if (mode === 'mobile') mockCoarseSheetMedia();
+      else stubMedia(() => false);
+      const host = 'Fixture Worker With A Very Long Name';
+      const { container: view } = renderSelector({
+        workspaces: [
+          {
+            id: 'remote',
+            cwd: 'remote',
+            label: 'Project',
+            primary: true,
+            trusted: true,
+            remoteWorker: true,
+            executionBadge: host,
+            executionStatus: { state: 'BUSY', suffix: ' (Busy)' },
+          },
+        ],
+      });
+      const trigger = view.querySelector('button')!;
+      expect(trigger.getAttribute('aria-label')).toContain(`${host} (Busy)`);
+      await act(async () => {
+        if (mode === 'mobile') trigger.click();
+        else
+          trigger.dispatchEvent(
+            new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+          );
+      });
+      const item = document.querySelector('[role="menuitemradio"]')!;
+      for (const row of [trigger, item]) {
+        const pill = row.querySelector(
+          '[data-workspace-execution="remote-worker"]',
+        )!;
+        expect(pill.firstElementChild?.textContent).toBe(host);
+        expect(pill.lastElementChild?.textContent).toBe(' (Busy)');
+      }
+    },
+  );
+
+  it.each(['desktop', 'mobile'])(
     'shows the SSH destination but selects the daemon cwd on %s',
     async (mode) => {
       if (mode === 'mobile') mockCoarseSheetMedia();

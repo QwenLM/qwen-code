@@ -6,11 +6,14 @@
 
 import * as React from 'react';
 import {
+  BanIcon,
   FolderClosedIcon,
   FolderOpenIcon,
   Globe2Icon,
+  HourglassIcon,
   LaptopIcon,
   ServerIcon,
+  WifiOffIcon,
 } from 'lucide-react';
 import { cn } from '../../../lib/utils';
 import sectionStyles from '../../sidebar/WorkspaceSection.module.css';
@@ -25,6 +28,7 @@ import {
   formatPersonalWorkerBadgeParts,
   formatPersonalWorkerCapacity,
   formatPersonalWorkerTooltip,
+  type PersonalWorkerBadgeStatus,
   type PersonalWorkerNodeState,
   type PersonalWorkerWorkspaceMeta,
 } from './personal-worker-workspace-meta';
@@ -86,16 +90,46 @@ export const RemoteWorkerFolderIcon = React.forwardRef<
   );
 });
 
+function WorkerBadgeStatus({
+  status,
+  compact,
+}: {
+  status: PersonalWorkerBadgeStatus;
+  compact?: boolean;
+}) {
+  if (status.state === 'BUSY') {
+    return <span className="shrink-0">{status.suffix}</span>;
+  }
+  const Icon = {
+    DRAINING: HourglassIcon,
+    OFFLINE: WifiOffIcon,
+    REVOKED: BanIcon,
+  }[status.state];
+  return (
+    <>
+      <Icon
+        className={cn('size-3 shrink-0', !compact && 'sm:hidden')}
+        aria-hidden="true"
+      />
+      <span className={compact ? 'sr-only' : 'shrink-0 max-sm:sr-only'}>
+        {status.suffix}
+      </span>
+    </>
+  );
+}
+
 export interface WorkspaceExecutionPillProps
   extends React.HTMLAttributes<HTMLSpanElement> {
   readonly remote?: boolean;
+  readonly status?: PersonalWorkerBadgeStatus;
+  readonly compact?: boolean;
 }
 
 export const WorkspaceExecutionPill = React.forwardRef<
   HTMLSpanElement,
   WorkspaceExecutionPillProps
 >(function WorkspaceExecutionPill(
-  { remote = false, className, children, ...rest },
+  { remote = false, status, compact, className, children, ...rest },
   ref,
 ) {
   return (
@@ -104,6 +138,11 @@ export const WorkspaceExecutionPill = React.forwardRef<
       data-workspace-execution={remote ? 'remote-worker' : 'local'}
       className={cn(
         'max-w-[45%] shrink-0 truncate rounded-full px-1.5 py-0.5 text-xs leading-none',
+        status && 'inline-flex items-center gap-1',
+        status && !compact && 'sm:max-w-[60%]',
+        status &&
+          compact &&
+          'max-w-[55%] gap-0.5 px-1 text-[length:var(--web-shell-text-2xs)]',
         remote
           ? 'border border-[var(--agent-blue-500)]/35 bg-[var(--agent-blue-500)]/10 text-foreground'
           : 'bg-muted text-muted-foreground',
@@ -111,7 +150,14 @@ export const WorkspaceExecutionPill = React.forwardRef<
       )}
       {...rest}
     >
-      {children}
+      {status ? (
+        <>
+          <span className="min-w-0 truncate">{children}</span>
+          <WorkerBadgeStatus status={status} compact={compact} />
+        </>
+      ) : (
+        children
+      )}
     </span>
   );
 });
@@ -166,9 +212,7 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
     ? formatPersonalWorkerBadgeParts(meta, copy)
     : undefined;
   const badgeText = badgeParts
-    ? badgeParts.statusLabel
-      ? copy.remoteNodeStatusSuffix(badgeParts.host, badgeParts.statusLabel)
-      : badgeParts.host
+    ? badgeParts.host + (badgeParts.status?.suffix ?? '')
     : copy.localBadge;
   const tooltipText = meta
     ? formatPersonalWorkerTooltip(workspaceLabel, meta, copy, cwdRelative)
@@ -188,11 +232,7 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
       <span className="min-w-0 truncate">
         {badgeParts?.host ?? copy.localBadge}
       </span>
-      {badgeParts?.statusLabel && (
-        <span className="shrink-0">
-          {copy.badgeStatusSuffix(badgeParts.statusLabel)}
-        </span>
-      )}
+      {badgeParts?.status && <WorkerBadgeStatus status={badgeParts.status} />}
     </>
   );
 
@@ -203,6 +243,9 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
     const badgeClasses = cn(
       badgeVariants({ variant: badgeVariant }),
       'min-w-0 max-w-[116px] shrink gap-1.5 font-medium sm:max-w-[240px]',
+      badgeParts?.status && 'max-sm:gap-0.5 max-sm:px-1',
+      badgeParts?.status?.state === 'BUSY' &&
+        'max-sm:min-w-[88px] max-sm:text-[length:var(--web-shell-text-2xs)]',
       isRemote &&
         'border-[var(--agent-blue-500)]/40 bg-[var(--agent-blue-500)]/10 text-foreground',
       className,
@@ -212,7 +255,10 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
         {isRemote ? (
           <>
             <ServerIcon
-              className="size-3 shrink-0 text-[var(--agent-blue-500)]"
+              className={cn(
+                'size-3 shrink-0 text-[var(--agent-blue-500)]',
+                badgeParts?.status && 'max-sm:hidden',
+              )}
               aria-hidden="true"
             />
             <span
@@ -284,6 +330,7 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
       className={cn(
         sectionStyles.badge,
         'inline-flex min-w-0 max-w-[48%] shrink-0 items-center gap-1 truncate',
+        badgeParts?.status && 'sm:max-w-[60%]',
         isRemote &&
           'border border-[var(--agent-blue-500)]/35 bg-[var(--agent-blue-500)]/10 text-foreground',
         className,

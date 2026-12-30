@@ -22,7 +22,8 @@ In Local Managed Agent, a workspace can execute on a remote Personal Worker node
 - No capacity, or no active sessions and turns: the badge stays exactly as it is today.
 - Active sessions or turns: the badge tooltip and accessible name add `n/m sessions · n/m turns` for the dimensions the node reports.
 - Sessions or turns at their limit: the badge text adds a localized `(Busy)` suffix. Draining, offline, and revoked state still take precedence.
-- The host name and the status suffix render as separate spans. A long node name truncates first, so the busy or state suffix stays visible.
+- The sidebar, header, workspace selector and filter menus render the host and status separately. Long names truncate first. Narrow layouts and the compact selector button use icons for draining, offline and revoked nodes and retain the localized text for assistive technology. Busy stays visible as text.
+- When there are bound workspaces and the gateway supplies capacity limits, the visible page refreshes nodes every 10 seconds and on return to the foreground. Polling skips pending requests and does not reload workspace paths. A transient failure clears active counts and preserves node identity and limits for retries.
 - Inline badges expose the detail through `title`; header badges expose it through the tooltip and `aria-label`.
 
 ## Decisions
@@ -43,7 +44,8 @@ In Local Managed Agent, a workspace can execute on a remote Personal Worker node
 - Unit tests cover idle, active, saturated, draining precedence, all six locales, tooltip text, and the header accessible name.
 - A real Chromium harness at 280 px and 360 px confirms a long node name truncates before the busy suffix in light and dark themes.
 - Real gateway verification requires a node that reports capacity; otherwise confirm the badge is unchanged.
-- Check desktop and narrow layouts for badge truncation and touch reachability.
+- Check the desktop picker and touch drawer with a long name, and a Russian draining node beside the session phase at 320 and 390 px.
+- Change occupancy from full to idle and back without remounting. Verify that hidden tabs and gateways without capacity produce no periodic requests.
 
 ## Acceptance
 

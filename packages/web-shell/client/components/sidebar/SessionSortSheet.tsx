@@ -546,6 +546,7 @@ export function SessionSortSheet({
                       {workspace.executionLabel && (
                         <WorkspaceExecutionPill
                           remote={Boolean(workspace.remoteWorker)}
+                          status={workspace.executionStatus}
                         >
                           {workspace.executionLabel}
                         </WorkspaceExecutionPill>

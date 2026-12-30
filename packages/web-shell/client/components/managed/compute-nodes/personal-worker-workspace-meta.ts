@@ -178,9 +178,14 @@ export function formatPersonalWorkerCapacity(
   return parts.length > 0 ? parts.join(' · ') : undefined;
 }
 
+export interface PersonalWorkerBadgeStatus {
+  readonly state: Exclude<PersonalWorkerNodeState, 'ONLINE'> | 'BUSY';
+  readonly suffix: string;
+}
+
 export interface PersonalWorkerBadgeParts {
   readonly host: string;
-  readonly statusLabel?: string;
+  readonly status?: PersonalWorkerBadgeStatus;
 }
 
 export function formatPersonalWorkerBadgeParts(
@@ -192,11 +197,22 @@ export function formatPersonalWorkerBadgeParts(
   if (meta.nodeState && meta.nodeState !== 'ONLINE') {
     return {
       host,
-      statusLabel: formatPersonalWorkerNodeStateLabel(meta.nodeState, copy),
+      status: {
+        state: meta.nodeState,
+        suffix: copy.badgeStatusSuffix(
+          formatPersonalWorkerNodeStateLabel(meta.nodeState, copy),
+        ),
+      },
     };
   }
   if (isPersonalWorkerCapacitySaturated(meta)) {
-    return { host, statusLabel: copy.statusBusy };
+    return {
+      host,
+      status: {
+        state: 'BUSY',
+        suffix: copy.badgeStatusSuffix(copy.statusBusy),
+      },
+    };
   }
   return { host };
 }
@@ -205,8 +221,8 @@ export function formatPersonalWorkerBadgeText(
   meta: PersonalWorkerWorkspaceMeta,
   copy: WorkerWorkspaceMessages,
 ): string {
-  const { host, statusLabel } = formatPersonalWorkerBadgeParts(meta, copy);
-  return statusLabel ? copy.remoteNodeStatusSuffix(host, statusLabel) : host;
+  const { host, status } = formatPersonalWorkerBadgeParts(meta, copy);
+  return host + (status?.suffix ?? '');
 }
 
 export function formatPersonalWorkerRemotePath(
