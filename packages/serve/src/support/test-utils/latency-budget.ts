@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
@@ -33,24 +34,42 @@ export interface BoundedLatencyBudgetOptions extends LatencyBudgetOptions {
    * on the pool, `budgetMs` off the pool).
    */
   timeoutMs?: number;
+  /**
+   * Maximum time (ms) allowed for the worker to import the module and report
+   * ready before being terminated. Defaults to
+   * `Math.max(deadlineMs, 10_000)`.
+   */
+  startupTimeoutMs?: number;
 }
 
 /** Serializable module entrypoint executed inside an isolated worker. */
 export interface IsolatedCall<
   Args extends readonly unknown[] = readonly unknown[],
 > {
-  /** Module URL or filesystem path to import in the worker. */
+  /**
+   * Module `URL`, scheme-prefixed URL string (e.g. `file://`, `data:`,
+   * `node:`), or absolute filesystem path (including Windows drive paths).
+   * Relative non-URL strings throw `TypeError`.
+   */
   moduleUrl: string | URL;
   /** Exported function name on that module (defaults to `'default'`). */
   exportName?: string;
-  /** Structured-cloneable arguments passed to the exported function. */
+  /**
+   * Structured-cloneable arguments passed to the exported function. In worker
+   * mode, both `args` and the returned value are cloned via `postMessage`
+   * (prototypes, methods, and symbols are lost; non-cloneable values reject
+   * with `DataCloneError`).
+   */
   args?: Args;
 }
 
 const DEFAULT_WORKER_STARTUP_TIMEOUT_MS = 10_000;
+const WORKER_TERMINATE_GRACE_MS = 250;
+const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+\-.]*:/;
+const WINDOWS_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
 
 interface WorkerReply {
-  type: 'ready' | 'result' | 'error';
+  type: 'ready' | 'started' | 'result' | 'error';
   value?: unknown;
   elapsedMs?: number;
   name?: string;
@@ -59,8 +78,9 @@ interface WorkerReply {
 }
 
 // Executed with eval: true so the helper needs no companion runtime file in
-// dist/ or src/. Module import happens before posting 'ready' so startup time
-// is excluded from the measured call duration and deadline.
+// dist/ or src/. Module import happens before posting 'ready', and 'started'
+// is posted immediately before timing the call, so spawn, import, and dispatch
+// IPC are excluded from both elapsedMs and the parent kill timer.
 const WORKER_SCRIPT = `
 const { parentPort, workerData } = require('node:worker_threads');
 const { performance } = require('node:perf_hooks');
@@ -87,6 +107,7 @@ let fn;
 parentPort.on('message', async (msg) => {
   if (msg?.type !== 'run') return;
   try {
+    parentPort.postMessage({ type: 'started' });
     const startedAt = performance.now();
     const value = await fn(...(msg.args ?? []));
     const elapsedMs = performance.now() - startedAt;
@@ -119,13 +140,27 @@ function resolveActiveBudgetMs(
   return budgetMs;
 }
 
+function assertPositiveFinite(name: string, value: number): void {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new RangeError(
+      `Latency budget ${name} must be a positive finite number, got ${value}.`,
+    );
+  }
+}
+
 function toModuleHref(moduleUrl: string | URL): string {
   if (moduleUrl instanceof URL) {
     return moduleUrl.href;
   }
-  return moduleUrl.startsWith('file://')
-    ? moduleUrl
-    : pathToFileURL(moduleUrl).href;
+  if (URL_SCHEME_RE.test(moduleUrl) && !WINDOWS_DRIVE_RE.test(moduleUrl)) {
+    return moduleUrl;
+  }
+  if (!isAbsolute(moduleUrl) && !WINDOWS_DRIVE_RE.test(moduleUrl)) {
+    throw new TypeError(
+      `moduleUrl must be a URL, an absolute path, or a scheme-prefixed URL string (got "${moduleUrl}").`,
+    );
+  }
+  return pathToFileURL(moduleUrl).href;
 }
 
 function reconstructWorkerError(reply: WorkerReply): Error {
@@ -174,14 +209,23 @@ export function expectWithinLatencyBudget(
  * timeout.
  *
  * Accepts a serializable module entrypoint rather than an arbitrary closure
- * because JavaScript closures cannot cross worker boundaries. Worker spawn and
- * module import happen before the call timer starts and are excluded from the
- * asserted duration. The worker is always terminated before this promise
- * settles so no background thread can leak.
+ * because JavaScript closures cannot cross worker boundaries. In worker mode,
+ * both `args` and the returned value cross a structured-clone boundary
+ * (prototypes, methods, and symbols are lost; non-cloneable values reject with
+ * `DataCloneError`).
+ *
+ * Worker spawn, module import, and dispatch IPC happen before the call timer
+ * starts and are excluded from the asserted duration. Termination is initiated
+ * on every exit path and awaited for up to a brief grace period (250 ms); if
+ * an uninterruptible native call keeps the worker from exiting within that
+ * grace period, the worker is `unref()`'d so this promise still settles in
+ * bounded time and cannot hold the event loop open (Node.js itself may still
+ * join an uninterruptible native worker thread during final process teardown).
  *
  * On the shared pool (`QWEN_SKIP_LATENCY_BUDGETS=1`) with neither
  * `poolMultiplier` nor `timeoutMs`, the call runs in-process without spawning
- * a worker and skips the latency assertion.
+ * a worker, skips the latency assertion, and returns the live value without
+ * structured cloning.
  */
 export async function runWithinLatencyBudget<
   T,
@@ -208,10 +252,12 @@ export async function runWithinLatencyBudget<
     return (await (fn as (...callArgs: unknown[]) => unknown)(...args)) as T;
   }
 
-  if (!Number.isFinite(deadlineMs) || deadlineMs <= 0) {
-    throw new RangeError(
-      `Latency budget deadline must be a positive finite number, got ${deadlineMs}.`,
-    );
+  if (activeBudgetMs !== undefined) {
+    assertPositiveFinite('budget', activeBudgetMs);
+  }
+  assertPositiveFinite('deadline', deadlineMs);
+  if (options?.startupTimeoutMs !== undefined) {
+    assertPositiveFinite('startupTimeoutMs', options.startupTimeoutMs);
   }
 
   const worker = new Worker(WORKER_SCRIPT, {
@@ -229,6 +275,7 @@ export async function runWithinLatencyBudget<
       result:
         | { ok: true; value: T; elapsedMs: number }
         | { ok: false; error: Error },
+      pendingError?: Error,
     ) => {
       if (settled) {
         return;
@@ -238,23 +285,50 @@ export async function runWithinLatencyBudget<
         clearTimeout(timer);
         timer = undefined;
       }
+      let graceTimer: ReturnType<typeof setTimeout> | undefined;
+      let done = false;
+      const settle = (
+        finalResult:
+          | { ok: true; value: T; elapsedMs: number }
+          | { ok: false; error: Error },
+      ) => {
+        if (done) {
+          return;
+        }
+        done = true;
+        if (graceTimer !== undefined) {
+          clearTimeout(graceTimer);
+          graceTimer = undefined;
+        }
+        resolve(finalResult);
+      };
+
+      graceTimer = setTimeout(() => {
+        worker.unref();
+        settle(pendingError ? { ok: false, error: pendingError } : result);
+      }, WORKER_TERMINATE_GRACE_MS);
+
       void worker.terminate().then(
-        () => resolve(result),
-        () => resolve(result),
+        () => settle(result),
+        () => settle(result),
       );
     };
 
-    const startupTimeoutMs = Math.max(
-      deadlineMs,
-      DEFAULT_WORKER_STARTUP_TIMEOUT_MS,
-    );
+    const startupTimeoutMs =
+      options?.startupTimeoutMs ??
+      Math.max(deadlineMs, DEFAULT_WORKER_STARTUP_TIMEOUT_MS);
     timer = setTimeout(() => {
-      finish({
-        ok: false,
-        error: new Error(
-          `Latency budget exceeded: "${exportName}" did not finish loading within ${startupTimeoutMs}ms (worker terminated).`,
+      finish(
+        {
+          ok: false,
+          error: new Error(
+            `Latency budget exceeded: "${exportName}" did not finish loading within ${startupTimeoutMs}ms (worker terminated).`,
+          ),
+        },
+        new Error(
+          `Latency budget exceeded: "${exportName}" did not finish loading within ${startupTimeoutMs}ms (worker termination pending; unref'd).`,
         ),
-      });
+      );
     }, startupTimeoutMs);
 
     worker.on('message', (reply: WorkerReply) => {
@@ -262,17 +336,6 @@ export async function runWithinLatencyBudget<
         if (settled) {
           return;
         }
-        if (timer !== undefined) {
-          clearTimeout(timer);
-        }
-        timer = setTimeout(() => {
-          finish({
-            ok: false,
-            error: new Error(
-              `Latency budget exceeded: "${exportName}" did not finish within ${deadlineMs}ms (worker terminated).`,
-            ),
-          });
-        }, deadlineMs);
         try {
           worker.postMessage({ type: 'run', args });
         } catch (err) {
@@ -281,6 +344,29 @@ export async function runWithinLatencyBudget<
             error: err instanceof Error ? err : new Error(String(err)),
           });
         }
+        return;
+      }
+
+      if (reply.type === 'started') {
+        if (settled) {
+          return;
+        }
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+        timer = setTimeout(() => {
+          finish(
+            {
+              ok: false,
+              error: new Error(
+                `Latency budget exceeded: "${exportName}" did not finish within ${deadlineMs}ms (worker terminated).`,
+              ),
+            },
+            new Error(
+              `Latency budget exceeded: "${exportName}" did not finish within ${deadlineMs}ms (worker termination pending; unref'd).`,
+            ),
+          );
+        }, deadlineMs);
         return;
       }
 
