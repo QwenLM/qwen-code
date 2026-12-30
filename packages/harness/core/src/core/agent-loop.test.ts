@@ -13,6 +13,8 @@ import {
 import { getConversationMetering } from '../usage/conversation-metering.js';
 import { TurnTiming } from '../model-request/turn-timing.js';
 import { createModelStreamResponse } from '../provider/modelStreamResponseFactory.js';
+import { createRetryingCustomInference } from '../provider/impl/customModelInference.js';
+import type { CustomClient } from '../client/customClient.js';
 import { ModelInferenceError } from '../provider/modelInferenceError.js';
 import {
   hasModelRequestObservationListeners,
@@ -430,6 +432,27 @@ async function drain(gen: AsyncGenerator<QueryEvent, Terminal>): Promise<{
     result = await gen.next();
   }
   return { events, terminal: result.value };
+}
+
+async function skipBackoff(
+  config: Config,
+  gen: AsyncGenerator<QueryEvent, Terminal>,
+) {
+  const session = config.getSessionState();
+  let retry: QueryEvent | undefined;
+  let step = await gen.next();
+  while (!step.done) {
+    const event = step.value;
+    if (event.type === 'system' && event.subtype === 'api_retry') {
+      expect(retry).toBeUndefined();
+      retry = event;
+      expect(session.skipRetryDelay()).toBe(true);
+    }
+    step = await gen.next();
+  }
+  expect(step.value.reason).toBe('end_turn');
+  expect(session.skipRetryDelay()).toBe(false);
+  return retry;
 }
 
 function isRuntimeAssistantEvent(event: QueryEvent): event is QueryEvent & {
@@ -1725,6 +1748,60 @@ describe('query', () => {
         >;
       return { manager, modelRouter, config };
     }
+
+    it('keeps auxiliary requests out of the foreground retry control', async () => {
+      const { config, manager } = setup();
+      setStreamEvents('done');
+      const input = { config, prompt: 'hello', promptId: 'auxiliary' };
+      await drain(queryT({ ...input, isSubagent: true, agentId: 'child' }));
+      await drain(queryT({ ...input, querySource: 'side_question' }));
+      expect(manager.inference).toHaveBeenCalledTimes(2);
+      for (const [request] of manager.inference.mock.calls) {
+        expect(request.control).not.toHaveProperty('retryDelay');
+      }
+    });
+
+    it('publishes and skips the full initial provider backoff within one request', async () => {
+      const { config, manager } = setup();
+      let attempts = 0;
+      manager.inference.mockImplementationOnce(async (request) =>
+        createRetryingCustomInference(
+          {
+            protocol: OPENAI_CHAT_COMPLETIONS,
+            async *stream() {
+              if (++attempts === 1) {
+                throw new ModelInferenceError('busy', {
+                  kind: 'rate_limited',
+                  phase: 'before_output',
+                  status: 429,
+                  retryAfterMs: 60_000,
+                });
+              }
+              yield* buildMessagesStreamEvents(
+                (async function* () {
+                  yield* makeTextStreamEvents(
+                    'done',
+                  ) as RawMessageStreamEvent[];
+                })(),
+              );
+            },
+          },
+          {} as CustomClient,
+          request,
+          () => ({ kind: 'unknown' }),
+        ),
+      );
+      const gen = queryT({ config, prompt: 'hello', promptId: 'retry' });
+      expect(await skipBackoff(config, gen)).toMatchObject({
+        attempt: 1,
+        max_retries: 4,
+        retry_delay_ms: 60_000,
+        error_status: 429,
+        error: 'rate_limit',
+      });
+      expect(attempts).toBe(2);
+      expect(manager.inference).toHaveBeenCalledOnce();
+    });
 
     it.each(['default', 'disabled', 'skill-switch'] as const)(
       'keeps Task tool guidance and declarations aligned in SDK requests for %s',
@@ -13083,6 +13160,36 @@ Break the remaining work into smaller pieces and continue until the original tas
         }
       },
     );
+
+    it('skips a continuation backoff without replaying the completed tool', async () => {
+      const config = createRequestConfig();
+      const session = config.getSessionState();
+      const bridge = bridgeWithEvidence('completed');
+      mockStreamTurns.push(
+        [
+          ...makeToolUseStreamEvents('retry_tool', 'Write', {
+            path: 'a',
+          }).slice(0, 4),
+          new ModelInferenceError('busy', {
+            kind: 'server',
+            phase: 'after_output',
+            retryAfterMs: 60_000,
+          }),
+        ],
+        makeTextStreamEvents('done'),
+      );
+      const gen = queryT({
+        ...options(bridge),
+        config,
+        sessionId: session.sessionId,
+      });
+      expect(await skipBackoff(config, gen)).toMatchObject({
+        attempt: 1,
+        max_retries: 2,
+        retry_delay_ms: 60_000,
+      });
+      expect(bridge.execute).toHaveBeenCalledOnce();
+    });
 
     it.each([
       { path: 'text', status: 503 },

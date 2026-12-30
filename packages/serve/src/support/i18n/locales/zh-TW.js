@@ -1182,6 +1182,9 @@ export default {
     '目前工作區沒有啟用的擴充功能。使用 --all 查看所有已安裝的版本。',
   'Removes unreferenced versioned extensions.':
     '清理未被任何工作區引用的版本化擴充功能。',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    '檢查本機擴充功能中的 Mod，並列出它在 Qwen Code 中能執行的部分。',
+  'The directory of the extension.': '擴充功能所在的目錄。',
   'Show what would be pruned without modifying disk or store state.':
     '僅預覽將被清理的內容，不修改磁碟或儲存狀態。',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':

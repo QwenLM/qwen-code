@@ -56,6 +56,9 @@ export function subSessionCreateParams(
     prompt: req.prompt,
     ...(req.planApprovalId ? { planApprovalId: req.planApprovalId } : {}),
     completion: req.completion,
+    ...(req.notifyOnCompletion
+      ? { notifyOnCompletion: req.notifyOnCompletion }
+      : {}),
     ...(req.isolation ? { isolation: req.isolation } : {}),
     ...(req.baseSessionId ? { baseSessionId: req.baseSessionId } : {}),
     ...(req.baseRef ? { baseRef: req.baseRef } : {}),

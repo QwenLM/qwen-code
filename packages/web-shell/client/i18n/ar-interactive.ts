@@ -5483,6 +5483,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channelEvents.emptyDescription':
     'تظهر الأحداث فور استطلاع القناة أو تلقيها رسالة أو نشرها ردًا.',
   'channelEvents.errorTitle': 'تعذر تحميل أحداث القنوات',
+  'channelEvents.channelsErrorTitle': 'تعذر تحميل قائمة القنوات',
   'channelEvents.unavailable':
     'تتطلب أحداث القنوات إدارة القنوات في مساحة العمل هذه.',
   'channelEvents.truncated': 'الأحداث الأقدم غير معروضة.',
