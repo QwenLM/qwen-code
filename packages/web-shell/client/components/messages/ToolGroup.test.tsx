@@ -124,13 +124,22 @@ it('shows measured time on a failed Shell without timestamps', () => {
   expect(card.textContent).toContain('5s');
 });
 
-it.each([0, 2000])(
-  'hides short Shell measurements (%i ms) over a longer span',
-  (durationMs) => {
+it.each([
+  [0, ''],
+  [2000, ''],
+  [2499, ''],
+  [2500, '3s'],
+  [5000, '5s'],
+] as const)(
+  'prefers the Shell measurement (%i ms) over the five-second span',
+  (durationMs, expected) => {
     const card = renderToolLine(
       makeTool({ startTime: 1000, endTime: 6000, durationMs }),
+      { forceExpanded: true },
     );
-    expect(card.textContent).not.toMatch(/\d+s/);
+    const shell = card.querySelector('[data-shell-command-card]');
+    expect(shell).not.toBeNull();
+    expect(shell!.textContent?.match(/\d+s/)?.[0] ?? '').toBe(expected);
   },
 );
 
