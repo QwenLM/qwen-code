@@ -17,6 +17,7 @@ import {
   prefix,
   root,
   setupHistoryTests,
+  second,
 } from './persisted-workspace-history-test-fixtures.js';
 
 setupHistoryTests();
@@ -120,7 +121,10 @@ it.each(['complete', 'missing', 'unrelated'])(
     });
     const records: object[] = [start, call];
     if (kind !== 'missing')
-      records.push(result('a', kind === 'complete' ? call.uuid : randomUUID()));
+      records.push({
+        ...result('a', call.uuid),
+        parentUuid: kind === 'complete' ? call.uuid : randomUUID(),
+      });
     const last = result('b', call.uuid);
     const end = reply(last.uuid);
     await check([...records, last, end, leaf(end.uuid)], kind === 'complete');
@@ -132,11 +136,17 @@ it.each([
   'summary',
   'prefix',
   'pending tool',
+  'continued after tool',
   'pending user',
   'missing tail',
 ])('checks the last real turn when compaction ends at a %s', async (kind) => {
   const start = prompt(null);
-  const end = reply(start.uuid, kind === 'pending tool' ? ['call'] : []);
+  const end = reply(start.uuid);
+  if (kind === 'pending tool' || kind === 'continued after tool') {
+    Object.assign(end.message, {
+      content: [...end.message.content, { type: 'tool_use', id: 'call' }],
+    });
+  }
   const boundary = {
     type: 'system',
     subtype: 'compact_boundary',
@@ -147,7 +157,11 @@ it.each([
   };
   const summary = { ...prompt(boundary.uuid), isCompactSummary: true };
   const records: object[] = [start, end, leaf(end.uuid), boundary];
-  if (kind === 'missing tail') {
+  if (kind === 'continued after tool') {
+    const next = prompt(summary.uuid);
+    const done = reply(next.uuid);
+    records.push(summary, next, done, leaf(done.uuid));
+  } else if (kind === 'missing tail') {
     const tailUuid = randomUUID();
     Object.assign(boundary, {
       compactMetadata: { preservedSegment: { tailUuid } },
@@ -161,7 +175,10 @@ it.each([
     };
     records.push(summary, extra, leaf(extra.uuid));
   } else records.push(summary, leaf(summary.uuid));
-  await check(records, ['boundary', 'summary', 'prefix'].includes(kind));
+  await check(
+    records,
+    ['boundary', 'summary', 'prefix', 'continued after tool'].includes(kind),
+  );
 });
 
 it.each([
@@ -172,6 +189,12 @@ it.each([
   'relative cwd',
   'outside',
   'foreign owner',
+  'foreign cwd',
+  'foreign state',
+  'foreign metadata',
+  'foreign turn',
+  'unattributed turn',
+  'interleaved relocation',
   'unrelated relocation',
 ])('validates the worktree state for %s', async (kind) => {
   const start = prompt(null);
@@ -188,26 +211,37 @@ it.each([
         : kind === 'relative cwd'
           ? path.relative(process.cwd(), target)
           : target,
-    sessionId: first,
+    sessionId: kind === 'foreign state' ? second : first,
     worktreeName: 'test',
   };
   const records: object[] = [start, end, leaf(end.uuid)];
   if (
     kind === 'exit' ||
     kind === 'pending exit' ||
+    kind === 'interleaved relocation' ||
     kind === 'unrelated relocation'
   )
     records.push({
       type: 'relocated',
       relocatedCwd: kind === 'unrelated relocation' ? root : target,
     });
+  if (kind === 'interleaved relocation')
+    records.push({ type: 'custom-title', customTitle: 'interrupted' });
   records.push({ type: 'worktree-state', worktreeSession: state });
-  if (kind === 'exit' || kind === 'pending exit')
+  if (kind === 'foreign turn' || kind === 'unattributed turn')
+    records.push({
+      ...reply(end.uuid),
+      sessionId: kind === 'foreign turn' ? second : undefined,
+    });
+  if (
+    ['exit', 'pending exit', 'foreign cwd', 'foreign metadata'].includes(kind)
+  )
     records.push({
       type: 'system',
       uuid: randomUUID(),
       parentUuid: end.uuid,
-      cwd: target,
+      cwd: kind === 'foreign cwd' ? root : target,
+      sessionId: kind === 'foreign metadata' ? second : first,
       level: 'info',
       content: 'Visit',
     });

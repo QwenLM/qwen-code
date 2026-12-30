@@ -9,14 +9,31 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { getConfigHomeDir } from '@qwen-code/core';
+import {
+  type Config,
+  getConfigHomeDir,
+  type HookRunner,
+} from '@qwen-code/core';
 import { createQwenFramework } from '../framework-factory.js';
-import { holdCliHistoryOwner } from './history-owner.js';
+import { holdCliHistoryOwner, withHistoryOwners } from './history-owner.js';
 
-vi.mock('@qwen-code/core', () => ({ getConfigHomeDir: vi.fn() }));
+vi.mock('@qwen-code/core', () => ({
+  getConfigHomeDir: vi.fn(),
+  HookRunner: class {},
+}));
 vi.mock('@qwen-code/cli/framework', () => ({
   CommandAppFramework: class {},
   HeadlessAppFramework: class {},
+  TuiAppFramework: class {},
+  SdkAppFramework: class {},
+  DaemonAppFramework: class {},
+  RemoteWorkerAppFramework: class {},
+}));
+vi.mock('../acp/qwen-acp-app-framework.js', () => ({
+  QwenAcpAppFramework: class {},
+}));
+vi.mock('./legacy-resume-plugin.js', () => ({
+  LegacyResumeAppPlugin: class {},
 }));
 
 function temporaryHome() {
@@ -26,7 +43,7 @@ function temporaryHome() {
   const listeners = new Set(process.listeners('exit'));
   onTestFinished(() => {
     for (const listener of process.listeners('exit')) {
-      if (!listeners.has(listener)) process.off('exit', listener);
+      if (!listeners.has(listener)) listener(0);
     }
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -75,20 +92,69 @@ it('publishes the plain workspace claim even if realpath fails', () => {
   expect(fs.existsSync(cwd)).toBe(false);
 });
 
-it('claims the configured home for a headless framework but skips commands', async () => {
-  const root = temporaryHome();
-  vi.mocked(getConfigHomeDir).mockReturnValue(root);
-  const start = (mode: 'command' | 'headless') =>
-    createQwenFramework(
+it.each([
+  'command',
+  'acp',
+  'daemon',
+  'sdk',
+  'remoteWorker',
+  'headless',
+  'tui',
+] as const)(
+  'only claims a resolved single-session workspace at %s startup',
+  async (mode) => {
+    const root = temporaryHome();
+    const workspaceRoot = path.join(root, 'project');
+    vi.mocked(getConfigHomeDir).mockReturnValue(root);
+    await createQwenFramework(
       new AbortController().signal,
       {} as Parameters<typeof createQwenFramework>[1],
       mode,
-      {} as Parameters<typeof createQwenFramework>[3],
+      { workspaceRoot, argv: {} } as Parameters<typeof createQwenFramework>[3],
     );
-  await start('command');
+    if (mode === 'headless' || mode === 'tui') expectOwner(root, workspaceRoot);
+    else expect(fs.readdirSync(root)).toEqual([]);
+  },
+);
+
+it('hands startup over to each persistent session until its own disposal', () => {
+  const root = temporaryHome();
+  const start = path.join(root, 'startup');
+  const project = path.join(root, 'project');
+  vi.mocked(getConfigHomeDir).mockReturnValue(root);
+  const runner = {} as HookRunner;
+  const input = withHistoryOwners(
+    {
+      argv: {},
+      createHookRunner: () => runner,
+    } as Parameters<typeof createQwenFramework>[3],
+    start,
+  );
+  const open = (projectRoot: string, persist = true) => {
+    const onDispose = vi.fn();
+    const config = {
+      getSessionPersistence: () => persist,
+      getBuiltinSessionContext: () => ({ projectRoot, onDispose }),
+    } as unknown as Config;
+    expect(input.createHookRunner!(config)).toBe(runner);
+    return onDispose;
+  };
+  const startup = expectOwner(root, start);
+  expect(open(project, false)).not.toHaveBeenCalled();
+  expect(fs.existsSync(startup)).toBe(true);
+  const first = open(project);
+  expect(fs.existsSync(startup)).toBe(false);
+  const claim = expectOwner(root, project);
+  const second = open(project);
+  const other = open(start);
+  expect(fs.readdirSync(root)).toHaveLength(3);
+  first.mock.calls[0][0]();
+  expect(fs.existsSync(claim)).toBe(false);
+  expectOwner(root, project);
+  second.mock.calls[0][0]();
+  expectOwner(root, start);
+  other.mock.calls[0][0]();
   expect(fs.readdirSync(root)).toEqual([]);
-  await start('headless');
-  expectOwner(root, process.cwd());
 });
 
 it('claims both workspace paths and releases only its own directories on exit', () => {

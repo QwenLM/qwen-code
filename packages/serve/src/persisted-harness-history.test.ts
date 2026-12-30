@@ -539,25 +539,28 @@ it('moves two different histories and their sidecar together and fences both gen
   expect(fs.existsSync(cwd)).toBe(false);
 });
 
-it.each(['user', 'tool_result'])(
+it.each(['user', 'tool_result', 'assistant'])(
   'requires a migrated %s tail on the completed main branch',
   async (type) => {
     const legacy = write(first);
     const file = harness(first);
     const uuid = randomUUID();
-    const tool = type === 'tool_result';
+    const assistant = type === 'assistant';
+    const tool = type !== 'user';
     append(legacy, {
       type,
       uuid,
       cwd,
       message: {
-        role: 'user',
-        parts: tool
-          ? [{ functionResponse: { id: 'call', name: 'Read' } }]
-          : [{ text: 'continue' }],
+        role: assistant ? 'model' : 'user',
+        parts: assistant
+          ? [{ functionCall: { id: 'call', name: 'Read' } }]
+          : tool
+            ? [{ functionResponse: { id: 'call', name: 'Read' } }]
+            : [{ text: 'continue' }],
       },
     });
-    const call = randomUUID();
+    const call = assistant ? uuid : randomUUID();
     if (tool)
       append(file, {
         type: 'assistant',
@@ -571,7 +574,7 @@ it.each(['user', 'tool_result'])(
       });
     const prompt = {
       type: 'user',
-      uuid,
+      uuid: assistant ? randomUUID() : uuid,
       cwd,
       parentUuid: tool ? call : null,
       message: {
@@ -585,7 +588,7 @@ it.each(['user', 'tool_result'])(
       type: 'assistant',
       uuid: randomUUID(),
       cwd,
-      parentUuid: uuid,
+      parentUuid: prompt.uuid,
       message: {
         role: 'assistant',
         stop_reason: 'end_turn',
@@ -601,6 +604,72 @@ it.each(['user', 'tool_result'])(
     expect([legacy, file].map((p) => fs.readFileSync(p))).toEqual(before);
   },
 );
+
+it.each([
+  'matched',
+  'wrong uuid',
+  'wrong call',
+  'extra call',
+  'unstamped',
+  'no later prompt',
+  'sidechain',
+])('checks a skipped legacy assistant tool call (%s)', async (kind) => {
+  const legacy = write(first);
+  const file = harness(first);
+  const uuid = randomUUID();
+  append(legacy, {
+    type: 'assistant',
+    uuid,
+    cwd,
+    isSidechain: kind === 'sidechain',
+    message: { role: 'model', parts: [{ functionCall: { name: 'Read' } }] },
+  });
+  const copy = kind === 'wrong uuid' ? randomUUID() : uuid;
+  const call = {
+    type: 'tool_use',
+    id: kind === 'wrong call' ? 'other' : 'legacy_call_' + uuid + '_0',
+  };
+  append(file, {
+    type: 'assistant',
+    uuid: copy,
+    cwd,
+    message: {
+      id: kind === 'unstamped' ? 'other' : 'msg_legacy_' + copy,
+      role: 'assistant',
+      stop_reason: 'tool_use',
+      content:
+        kind === 'extra call'
+          ? [call, { type: 'tool_use', id: 'extra' }]
+          : [call],
+    },
+  });
+  const next = randomUUID();
+  if (kind !== 'no later prompt')
+    append(file, {
+      type: 'user',
+      uuid: next,
+      cwd,
+      message: { role: 'user', content: 'continue' },
+    });
+  append(file, {
+    type: 'assistant',
+    uuid: randomUUID(),
+    cwd,
+    parentUuid: kind === 'no later prompt' ? null : next,
+    message: {
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'done' }],
+    },
+  });
+  const { body } = await move(first);
+  if (kind === 'matched') expect(body.archived).toEqual([first]);
+  else
+    expect(body).toMatchObject({
+      archived: [],
+      errors: [{ sessionId: first, error: 'Session may be in use' }],
+    });
+});
 
 it.each(['split', 'foreign', 'managed', 'pending legacy', 'pending Harness'])(
   'refuses a %s pair without moving either file',

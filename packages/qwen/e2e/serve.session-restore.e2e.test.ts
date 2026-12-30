@@ -14,6 +14,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { Readable, Writable } from 'node:stream';
+import { ClientSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { reply, startFakeModel, toolCall } from './helpers/fake-model.js';
 import {
@@ -95,6 +97,35 @@ async function startServe(sandbox: Sandbox) {
   return { url, child, output: () => output };
 }
 
+async function startAcp(sandbox: Sandbox) {
+  const cli = qwen('--acp');
+  const child = spawn(cli.command, cli.args, {
+    cwd: sandbox.project,
+    env: sandbox.env,
+    detached: true,
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  const exited = new Promise<void>((resolve) =>
+    child.once('close', () => resolve()),
+  );
+  onTestFinished(async () => {
+    killGroup(child.pid);
+    await exited;
+  });
+  const connection = new ClientSideConnection(
+    () => ({
+      sessionUpdate: async () => {},
+      requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+    }),
+    ndJsonStream(
+      Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
+      Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+    ),
+  );
+  await connection.initialize({ protocolVersion: 1, clientCapabilities: {} });
+  return { connection, child };
+}
+
 function findFilesBySuffix(dir: string, suffix: string): string[] {
   const matches: string[] = [];
   const walk = (current: string) => {
@@ -115,7 +146,7 @@ function findFilesBySuffix(dir: string, suffix: string): string[] {
 }
 
 describe('qwen serve missing-session load and archive-generation cleanup', () => {
-  it.each(['native', 'migrated', 'forked', 'user', 'tool_result'])(
+  it.each(['native', 'migrated', 'forked', 'user', 'tool_result', 'assistant'])(
     'reads and archives a %s Harness conversation after its checkout disappears',
     async (format) => {
       const sandbox = await newSandbox();
@@ -128,7 +159,11 @@ describe('qwen serve missing-session load and archive-generation cleanup', () =>
       let legacyId: string | undefined;
       if (format === 'migrated')
         legacyId = await sandbox.seedLegacySession('text');
-      if (format === 'user' || format === 'tool_result') {
+      if (
+        format === 'user' ||
+        format === 'tool_result' ||
+        format === 'assistant'
+      ) {
         legacyId = await sandbox.seedLegacySession('tool-call');
         const file = path.join(legacyChatsDir(sandbox), legacyId + '.jsonl');
         const lines = readFileSync(file, 'utf8').trim().split('\n');
@@ -214,6 +249,14 @@ describe('qwen serve missing-session load and archive-generation cleanup', () =>
           ? true
           : undefined,
       );
+      const acp =
+        format === 'native' || format === 'migrated'
+          ? await startAcp(format === 'native' ? sandbox : primary)
+          : undefined;
+      const live =
+        acp && format === 'migrated'
+          ? await acp.connection.newSession({ cwd, mcpServers: [] })
+          : undefined;
       renameSync(cwd, cwd + '-moved');
       const restarted = await startServe(primary);
       const base = restarted.url + '/workspaces/' + workspace;
@@ -238,6 +281,13 @@ describe('qwen serve missing-session load and archive-generation cleanup', () =>
             sessionIds: [id],
           })
         ).json();
+      if (acp && live) {
+        expect(await move('archive')).toMatchObject({
+          archived: [],
+          errors: [{ sessionId: id, error: 'Workspace history is busy' }],
+        });
+        await acp.connection.closeSession({ sessionId: live.sessionId });
+      }
       expect(await move('archive')).toMatchObject({
         archived: [id],
         errors: [],
@@ -269,6 +319,10 @@ describe('qwen serve missing-session load and archive-generation cleanup', () =>
         );
       } else {
         expect(files.map((file) => readFileSync(file))).toEqual(before);
+      }
+      if (acp) {
+        expect(acp.child.exitCode).toBeNull();
+        expect(acp.child.signalCode).toBeNull();
       }
       expect(existsSync(cwd)).toBe(false);
     },

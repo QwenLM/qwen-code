@@ -212,11 +212,14 @@ async function completedHarnessReply(
         node['prefix'] = true;
       else retained = undefined;
       const message = entry['message'] as {
+        id?: string;
         role?: string;
         stop_reason?: string;
         content?: unknown;
       };
       if (message?.role !== type) return false;
+      if (type === 'assistant' && message.id === 'msg_legacy_' + uuid)
+        node['migrated'] = true;
       if (type === 'user' && typeof message.content === 'string') continue;
       if (!Array.isArray(message.content)) return false;
       let text = false;
@@ -262,7 +265,7 @@ async function completedHarnessReply(
     )
       return false;
     if (!finishedBranch(branch)) return false;
-    return !shadow || (await checkLegacyReply(shadow, id, { branch }));
+    return !shadow || (await checkLegacyReply(shadow, id, { branch, entries }));
   } finally {
     await handle.close();
   }
@@ -281,7 +284,15 @@ export function hasCompletedReply(
 async function checkLegacyReply(
   file: string,
   id: string,
-  { service, branch }: { service?: SessionService; branch?: HarnessNode[] },
+  {
+    service,
+    branch,
+    entries,
+  }: {
+    service?: SessionService;
+    branch?: HarnessNode[];
+    entries?: HarnessNode[];
+  },
 ) {
   // Check the lease's original transcript once. A later title append can
   // push the last reply outside a fixed-size tail window.
@@ -324,6 +335,39 @@ async function checkLegacyReply(
     const message = rewound ? runtime?.apiHistory.at(-1) : last?.message;
     const parts = message?.parts;
     if (!Array.isArray(parts)) return false;
+    if (
+      branch &&
+      entries &&
+      last?.type === 'assistant' &&
+      parts.some((part) => part.functionCall)
+    ) {
+      if (last.isSidechain) return false;
+      const calls = parts.flatMap((part, i) =>
+        part.functionCall
+          ? [part.functionCall.id || `legacy_call_${last.uuid}_${i}`]
+          : [],
+      );
+      const call = entries.find(
+        (node) => node['type'] === 'assistant' && node['uuid'] === last.uuid,
+      );
+      if (
+        !call?.toolIds ||
+        call.toolIds.length !== calls.length ||
+        !call.toolIds.every((id, i) => id === calls[i])
+      )
+        return false;
+      if (branch.includes(call)) return true;
+      // Resume skips an interrupted tool call and continues from its parent.
+      // Only accept a converter-stamped copy followed by a new, finished turn.
+      const next = branch.findLast(
+        (node) => node['type'] === 'user' && !node['prefix'] && !node.toolIds,
+      );
+      return (
+        call['migrated'] === true &&
+        !!next &&
+        entries.indexOf(next) > entries.indexOf(call)
+      );
+    }
     if (runtime && (last?.type === 'tool_result' || message?.role === 'user')) {
       const completed = runtime.completedToolCallIds;
       return (

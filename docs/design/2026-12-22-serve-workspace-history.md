@@ -87,7 +87,7 @@ in both the daemon discovery directory and `<runtimeBaseDir>/daemon`.
 It ignores and cleans up an abandoned claim only for a confirmed absent or
 zombie PID on the same host and, on Linux, the same boot and PID namespace. Unknown claims block
 maintenance regardless of age. CLI and TUI commands stay unchanged. The CLI
-publishes the same owner claim at session framework creation as described in H4.
+publishes the same owner claim for recording sessions as described in H4.
 
 Also require a writer lease on the actual source with Core's local dead
 owner recovery and no takeover of a sealed lease. Use
@@ -138,9 +138,13 @@ the artifact cache.
 
 ## H4 · Harness archive and restore
 
-Apply H2 to the actual Harness source. The Qwen CLI host publishes a claim
-for the startup workspace and Harness config home when creating a session
-framework, through process exit. The CLI writes the existing owner marker
+Apply H2 to the actual Harness source. The TUI and headless CLI claim the
+resolved startup workspace until the recording session takes over.
+Multi-session hosts leave their launch directory free. Each persistent
+session claims its own project root in the Harness config home before its
+writer opens. Release that claim on disposal after the writer closes or
+at process exit. Switching TUI projects replaces the session, while a worktree
+visit keeps the original transcript home. The CLI writes the existing owner marker
 without loading Serve or legacy Core. Keep the plain path claim if resolving
 the physical path fails. Stop older writers without claims
 first. Keep legacy sidecars in the corresponding chats directory.
@@ -149,6 +153,9 @@ For a verified same-state pair, keep one lease keyed by session ID on
 the preferred Harness file. Check both files for managed execution.
 When migration leaves the legacy copy ending in a prompt or tool result,
 require its UUID and message kind on the completed active Harness branch.
+For a legacy assistant tool call, match its message UUID and all call IDs.
+If resume skipped that interrupted message, require the converter's message
+ID and a later prompt on the completed branch.
 An unmatched pending tail still blocks the move. Record the legacy file's identity,
 size, modification and change times before checking completion. Reject
 changes to either file or the set of sources before the move. Hand the
