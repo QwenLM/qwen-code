@@ -844,6 +844,8 @@ export const RU_PART3: Record<
     'Сведения о командах ещё недоступны. Промпт побочной задачи сохранён и будет проверен после загрузки.',
   'sideTask.promptFailed': 'Не удалось отправить вопрос побочной задачи',
   'sideTask.renameFailed': 'Не удалось задать имя побочной задачи',
+  'sideTask.quoteToMain': 'Цитировать в основном чате',
+  'sideTask.quoteSource': (v) => `Побочная задача: ${v?.['title']}`,
   'turnOutputs.preview': 'Превью',
   'turnOutputs.collapseFiles': 'Свернуть файлы',
   'turnOutputs.showMoreFiles': (v) =>

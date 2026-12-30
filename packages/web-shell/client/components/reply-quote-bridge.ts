@@ -20,6 +20,10 @@ export interface ReplyQuoteScrollHandle {
   ) => boolean;
 }
 
+export const SideTaskQuoteContext = createContext<
+  ((answer: string) => void) | undefined
+>(undefined);
+
 export interface ReplyQuoteBridgeValue {
   onQuoteReply?: (quote: ReplyQuote) => void;
   onLocateReplyQuote?: (quote: ReplyQuote) => void;

@@ -25,6 +25,9 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from '../../unavailableModels';
 import { ChatPane } from '../ChatPane';
+import { SideTaskQuoteContext } from '../reply-quote-bridge';
+import type { TableComposer } from '../table-selection/TableSelectionAction';
+import { formatReplyQuoteBodyAsBlockquote } from '../../utils/reply-quote';
 import { Button } from '../ui/button';
 import { Spinner } from '../ui/spinner';
 import { useSessionCatalogController } from '../../session-catalog/session-catalog-hooks';
@@ -33,6 +36,7 @@ interface SideTaskPanelProps {
   tabId: string;
   sessionId?: string;
   parentSessionId: string;
+  parentComposer?: TableComposer;
   workspaceCwd?: string;
   title: string;
   shouldNameFromFirstPrompt?: boolean;
@@ -92,6 +96,7 @@ export function SideTaskPanel({
   tabId,
   sessionId,
   parentSessionId,
+  parentComposer,
   workspaceCwd,
   title,
   shouldNameFromFirstPrompt,
@@ -135,6 +140,8 @@ export function SideTaskPanel({
       suppressOwnUserEcho
     >
       <SideTaskSession
+        sessionId={sessionId}
+        parentComposer={parentComposer}
         tabId={tabId}
         title={title}
         shouldNameFromFirstPrompt={shouldNameFromFirstPrompt}
@@ -243,6 +250,8 @@ function SideTaskCreation({
 }
 
 function SideTaskSession({
+  sessionId,
+  parentComposer,
   tabId,
   title,
   shouldNameFromFirstPrompt,
@@ -260,7 +269,7 @@ function SideTaskSession({
   onInitialPromptRefused,
 }: Omit<
   SideTaskPanelProps,
-  'sessionId' | 'parentSessionId' | 'createSession' | 'onCreated'
+  'parentSessionId' | 'createSession' | 'onCreated'
 >) {
   const { t } = useI18n();
   const connection = useConnection();
@@ -439,22 +448,59 @@ function SideTaskSession({
       </div>
     );
   }
+  const taskTitle = connection.displayName?.trim() || title;
+  const quoteToMain =
+    parentComposer?.enabled &&
+    connection.status === 'connected' &&
+    connection.sessionId === sessionId &&
+    connection.workspaceCwd === workspaceCwd &&
+    !connection.loadingTranscript &&
+    !connection.catchingUp
+      ? (answer: string) => {
+          const editor = parentComposer.editor.current;
+          if (
+            !parentComposer.isCurrent() ||
+            !editor?.insertText ||
+            editor.isShellMode()
+          )
+            return;
+          const source = t('sideTask.quoteSource', {
+            title: taskTitle.replace(/\s+/g, ' '),
+          });
+          const quote = formatReplyQuoteBodyAsBlockquote(
+            `${source}\n${answer}`,
+          );
+          editor.insertText(`${editor.getText() ? '\n\n' : ''}${quote}\n\n`, {
+            position: 'end',
+            suppressSessionSuggestion: true,
+          });
+          parentComposer.reveal?.(() => {
+            if (
+              parentComposer.isCurrent() &&
+              parentComposer.editor.current === editor
+            )
+              editor.focus();
+          });
+        }
+      : undefined;
   return (
-    <ChatPane
-      title={connection.displayName?.trim() || title}
-      workspaceCwd={workspaceCwd}
-      onError={onError}
-      onImageIngestionNotice={onImageIngestionNotice}
-      embedded
-      onFirstPromptAdmitted={
-        canNameFromFirstPrompt ? nameFromFirstPrompt : undefined
-      }
-      onRightPanelOpen={onRightPanelOpen}
-      onPaneArtifactsChange={onArtifactsChange}
-      sessionWorkflowEnabled={sessionWorkflowEnabled}
-      modelManagement={modelManagement}
-      unavailableModels={unavailableModels}
-      mountUnavailableModelTooltip={mountUnavailableModelTooltip}
-    />
+    <SideTaskQuoteContext.Provider value={quoteToMain}>
+      <ChatPane
+        title={taskTitle}
+        workspaceCwd={workspaceCwd}
+        onError={onError}
+        onImageIngestionNotice={onImageIngestionNotice}
+        embedded
+        onFirstPromptAdmitted={
+          canNameFromFirstPrompt ? nameFromFirstPrompt : undefined
+        }
+        onRightPanelOpen={onRightPanelOpen}
+        onPaneArtifactsChange={onArtifactsChange}
+        sessionWorkflowEnabled={sessionWorkflowEnabled}
+        modelManagement={modelManagement}
+        unavailableModels={unavailableModels}
+        mountUnavailableModelTooltip={mountUnavailableModelTooltip}
+      />
+    </SideTaskQuoteContext.Provider>
   );
 }

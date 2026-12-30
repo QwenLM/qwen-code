@@ -1,6 +1,7 @@
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -10,12 +11,14 @@ import {
 } from 'react';
 import {
   LightbulbIcon,
+  QuoteIcon,
   SplitIcon,
   ThumbsDownIcon,
   ThumbsUpIcon,
 } from 'lucide-react';
 import { Markdown } from './Markdown';
 import { SelectionCopyMenu } from './SelectionCopyMenu';
+import { SideTaskQuoteContext } from '../reply-quote-bridge';
 import type { ReplyQuote } from '../../utils/reply-quote';
 import { ThinkingBody, useThinkingBodyRewrite } from './ThinkingBody';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
@@ -122,6 +125,7 @@ export const AssistantMessage = memo(function AssistantMessage({
 }: AssistantMessageProps) {
   const { t } = useI18n();
   const renderMode = useTranscriptRenderMode();
+  const quoteToMain = useContext(SideTaskQuoteContext);
   const documentMode = renderMode === 'document';
   const { renderAssistantTurnFooter } = useWebShellCustomization();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -332,6 +336,26 @@ export const AssistantMessage = memo(function AssistantMessage({
                     {t('assistant.copyMarkdownSource')}
                   </TooltipContent>
                 </Tooltip>
+                {quoteToMain &&
+                  renderMode === 'interactive' &&
+                  !agentMessage &&
+                  !isBlankAgentText(displayContent) && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          className={styles.copyButton}
+                          aria-label={t('sideTask.quoteToMain')}
+                          onClick={() => quoteToMain(displayContent)}
+                        >
+                          <QuoteIcon />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="top" variant="black">
+                        {t('sideTask.quoteToMain')}
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
                 <ReadAloudButton
                   content={displayContent}
                   messageId={messageId}
