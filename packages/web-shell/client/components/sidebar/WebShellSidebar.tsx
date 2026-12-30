@@ -16,6 +16,7 @@ import {
   type WorkspaceFilter,
 } from './SessionSortMenu';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
+import { useSidebarReadingAnchor } from './useSidebarReadingAnchor';
 import { useSidebarSessionDrag } from './useSidebarSessionDrag';
 import {
   classifySessionBackgroundState,
@@ -2266,7 +2267,7 @@ export function WebShellSidebar({
       }
     | undefined
   >(undefined);
-  const sidebarBodyRef = useRef<HTMLDivElement>(null);
+  const sidebarBodyRef = useRef<HTMLDivElement | null>(null);
   const workspaceDragScrollTopRef = useRef<number | undefined>(undefined);
   useEffect(() => {
     window.clearTimeout(workspaceDragStartRef.current?.timer);
@@ -2579,6 +2580,37 @@ export function WebShellSidebar({
     : 'workspace';
   const activityDateMode = sessionGroupBy === 'activityDate';
   const [activityOpen, setActivityOpen] = useState(false);
+  const readingAnchor = useSidebarReadingAnchor(
+    searchOpen ||
+      workspaceDrag ||
+      activityOpen ||
+      liveView ||
+      archivedExpanded ||
+      sessionContent !== undefined ||
+      (homeHidden && !homePreviewOpen) ||
+      (!railLayout && collapsed)
+      ? null
+      : JSON.stringify([
+          sortHost,
+          primaryWorkspaceCwd,
+          currentRowIdentity,
+          activePage,
+          selectedSessionSource,
+          sessionSort,
+          sessionGroupBy,
+          workspaceFilter,
+          projectExpanded,
+          selectionMode,
+          mobileOpen,
+        ]),
+  );
+  const setSidebarBody = useCallback(
+    (body: HTMLDivElement | null) => {
+      sidebarBodyRef.current = body;
+      readingAnchor(body);
+    },
+    [readingAnchor],
+  );
   const activityOperationScope = `${focusedHostOrigin}:${JSON.stringify(liveStateWorkspaceCwds)}`;
   const activityOperations = useActivityOperations(activityOperationScope);
   const [activityPreferences, setActivityPreferences] = useState(
@@ -10459,7 +10491,7 @@ export function WebShellSidebar({
               </div>
             )}
           <div
-            ref={sidebarBodyRef}
+            ref={setSidebarBody}
             className={styles.body}
             data-web-shell-sidebar-body
             onScroll={(event) =>
