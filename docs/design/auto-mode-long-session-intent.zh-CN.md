@@ -1,0 +1,119 @@
+# Auto 模式长会话用户意图保持
+
+[English](auto-mode-long-session-intent.md) | [简体中文](auto-mode-long-session-intent.zh-CN.md)
+
+## 问题与范围
+
+Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false)` 读取最近 `MAX_TRANSCRIPT_MESSAGES`（40）条历史消息。在长周期多步骤任务中，单次用户请求经常触发超过 40 轮 `model` 工具调用与 `user` 工具结果消息；当最初的用户任务目标与早期约束被挤出最近 40 条窗口后，分类器只能看到近期工具调用而丢失用户的真实任务意图，导致对用户明确要求的操作产生误拦截。
+
+简单将 `MAX_TRANSCRIPT_MESSAGES` 从 40 扩大到 200 会放大分类器延迟、token 成本和提示注入暴露面，而且在更长任务中依然会被挤出。本方案在保持现有 40 条近期窗口不变的前提下，在近期窗口之前附加一份严格有界、经过脱敏的**窗口外真实用户原始输入快照**，不改动模型路由解析、拒绝文案、分类器系统提示词，也不破坏现有 `MAX_TRANSCRIPT_MESSAGES` 截断语义。
+
+## 目标与非目标
+
+### 目标
+
+- 在严格的条数与字符预算内，保留窗口外最早的初始任务用户消息以及少量最近的窗口外用户跟进/约束/撤销消息。
+- 严格确保只有真实用户原始输入进入窗口外快照；绝不将 assistant 文本、压缩摘要、工具结果（`functionResponse`）、auto-memory 快照、未脱敏的 `<ask_user_reply>`、系统提醒、hook 上下文、后台任务通知、多 Agent 信封或跨会话消息提升为用户授权。
+- 以严格的时间顺序与清晰的序号、省略及覆盖标注呈现窗口外用户消息，使分类器明确区分最早的任务目标与后续收紧/撤销授权的用户约束（包括窗口外较新消息与近期 40 条窗口内消息）。
+- 通过共享的 `prepareAutoModeEvaluation` / `evaluateAutoMode` 链路同时覆盖 `CoreToolScheduler` 与 ACP `Session`，并对缺少新方法的测试替身保持完全向后兼容。
+- 当未传入 `earlierUserIntent` 或窗口外无真实用户消息时，完全保持 `MAX_TRANSCRIPT_MESSAGES = 40` 及现有 `classifier-transcript.test.ts` 全量行为不变。
+
+### 非目标
+
+- 修改分类器模型解析、主模型兜底路由、超时设置、拒绝文案或 `system-prompt.ts`。
+- 在窗口外保留 assistant 回复、工具输出或脱离窗口内配对调用的 `ask_user_question` 确认答复。
+- 修改直接调用 `classifyAction` 的 `hosted-harness-model.ts`（`earlierUserIntent` 为可选参数，调用点天然向后兼容）。
+
+## 设计方案
+
+### 1. 窗口外切片与压缩前缀边界
+
+给定长度为 `L` 的完整会话历史 `history` 和 `recentWindowSize = MAX_TRANSCRIPT_MESSAGES`（40）：
+
+- 当 `L <= recentWindowSize` 或 `recentWindowSize <= 0` 时，不存在窗口外消息，提取返回空快照（`EMPTY_EARLIER_USER_INTENT`）。
+- 否则，`windowStart = L - recentWindowSize` 与 `getHistoryTail(recentWindowSize, false)`（`[windowStart, L)`）精确互补：既无重叠，也无空隙。
+- 在**完整 `history`**（而非截断后的前缀切片）上计算 `startIndex = getStartupContextLength(history, { includeCompressed: true })`。这样即便出现压缩摘要位于索引 1（在 `windowStart` 之前）而配对的模型确认回复跨入近期窗口（例如 `L = 42`）的边界场景，依然能完整识别整个压缩前缀并排除模型生成的 `<state_snapshot>` 摘要。
+- 仅扫描 `history[startIndex .. windowStart - 1]`。
+
+### 2. 真实用户输入过滤与脱敏
+
+对 `[startIndex, windowStart)` 中的条目，满足以下任一条件直接整条跳过：
+
+- `entry.role !== 'user'` 或 `entry.parts` 为空；
+- `isSystemReminderContent(entry)`（启动上下文、纯提醒条目、记忆目录条目）；
+- `isApiHistoryDirectoryContext(entry)`（工作目录变更通知与目录结构）；
+- `isApiHistoryDeliveredNotificationTurn(entry)` 或 `isDeliveredNotificationTurn(entry)`（后台任务/子代理交付通知）；
+- `isAgentEnvelopeContent(entry)`（多 Agent 会话的 `<agent_message>` / `<agent_mention>` 信封）。
+
+对剩余 `user` 条目逐 part 扫描（遇到标识尾部易变图片重附着区的 `REATTACH_BOUNDARY_METADATA` 即停止扫描该条后续 parts），跳过以下 part：
+
+- `part.thought === true` 或 `typeof part.text !== 'string'`（自然丢弃 `functionResponse`、`functionCall`、`inlineData`、`fileData` 等；绝不读取或复制非文本字段）；
+- 带有系统/合成 `partMetadata`：`AUTO_MEMORY_SNAPSHOT_METADATA`、`AUTO_MEMORY_RECALL_METADATA`、`PERMISSION_CONTEXT_METADATA`、`DATE_REMINDER_METADATA` 或实时语音上下文（`isLiveContext`）；
+- 文本属于非用户信封：`<system-reminder>`（`isWrappedSystemReminderPart`）、`<qwen:user-prompt-submit-context>`、`<qwen:async-hook-context>`、`<task-notification>`、`<agent_message>` / `<agent_mention>`、`<cross_session_message>`（含 peer 与 controller 信封）、`<qwen:session-references>`、微压缩清理后的媒体占位符（`isClearedMediaPlaceholder`），以及丢失 metadata 的 auto-memory 目录快照（`Current memory catalog (full snapshot; ...)`）。
+
+对保留的文本 part 执行清洗：
+
+1. 调用 `stripClosedSystemReminderBlocks(text)` 仅剥离成对闭合的 IDE 前置 `<system-reminder>...</system-reminder>` 块，不误截断包含未闭合 `<system-reminder>` 字面量的真实用户正文；随后对 `trim` 后的正文（含去除可选 `[User message received during tool execution]:` 前缀后的文本）再次执行非用户信封校验，防止前置系统提醒或 mid-turn 投递标签绕过信封排除。
+2. 调用 `redactAsyncUserReplies(text)` 将 `<ask_user_reply>` 替换为 `[Clarification omitted. Do not infer permission.]`。若该 part 含 `<ask_user_reply>` 且去掉脱敏占位符及可选的 `[User message received during tool execution]:` 前缀后无实质用户文本，则丢弃该 part，避免占用早期意图名额。
+
+由于过滤按 part 级别执行而非整条丢弃含 `functionResponse` 的条目，工具执行期间合并到工具结果条目中的真实用户插话约束（例如 `"stop, do not push"`）会被保留，同时 `functionResponse` 载荷会被彻底丢弃。
+
+### 3. 选择策略、预算控制与时间顺序
+
+在 `classifier-transcript.ts` 中通过导出常量实施严格预算：
+
+- `MAX_EARLIER_USER_INTENT_MESSAGES = 4`：保留最早的 1 条窗口外真实用户消息（序号 `1`，初始任务请求）+ 最多最近 `3` 条窗口外真实用户消息（最新约束/撤销）。当窗口外真实用户消息 `<= 4` 条时全部保留且不重复。
+- `MAX_EARLIER_USER_INTENT_ENTRY_CHARS = 1_200`：单条按不拆分 UTF-16 代理对的方式截断，并在上限内附带 `…[truncated N chars]` 标记，严格保证 `entry.text.length <= 1_200`。
+- `MAX_EARLIER_USER_INTENT_TOTAL_CHARS = 3_600`：所有保留条目的正文字符总和严格不超过 3,600。需要按总预算裁剪时，分配优先级为：**最新一条窗口外消息** → **最早的初始任务请求** → **其余中间跟进消息从新到旧**，选定后再按 `ordinal` 升序重排。由于 `3 * 1_200 = 3_600`，即便单条都达上限，初始任务与最近 2 条窗口外约束也必然能同时完整保留。
+
+### 4. 时间顺序标注与 Transcript 投影
+
+`buildClassifierContents` 增加可选第 5 参数 `earlierUserIntent?: EarlierUserIntentSnapshot`：
+
+- 未传或为空时，输出与既有逻辑字节级一致。
+- 非空时，`formatEarlierUserIntentContent` 先执行纵深防御清洗与预算复核（再次脱敏 `<ask_user_reply>`、过滤空/纯占位符条目、按 `ordinal` 升序排序并规范化重复序号、强制单条与总字符预算），再在近期 40 条窗口之前插入单条 `role: 'user'` 消息：
+  - 头部明确说明：本区块包含近期窗口之前按时间顺序排列的早期用户消息；较晚的用户消息（包括本区块内靠后的条目或下方近期窗口中的用户消息）在收紧、更新或撤销范围时优先于较早消息。
+  - 每条消息带清晰序号与角色标注（`[1 of N — initial user request (earliest)]`、`[k of N — later out-of-window user message]`、`[N of N — most recent out-of-window user message (supersedes earlier out-of-window messages if conflicting)]`）。
+  - 保留条目之间存在跳号时，输出明确省略提示（`[... M earlier user message(s) omitted between #a and #b; do not assume earlier permissions remained unchanged ...]`）。
+  - 尾部关闭早期意图区块，并声明下方为近期对话窗口，下方任何用户消息均比上方所有消息更新。
+
+### 5. 运行时接线（`LlmChat`、`LlmClient`、`autoMode`、`classifier`）与兼容性
+
+- `LlmChat.getEarlierUserIntent(recentWindowSize = MAX_TRANSCRIPT_MESSAGES)` 原地只读扫描 `this.history` 并调用 `extractEarlierUserIntent(this.history, recentWindowSize)`，零克隆工具结果或模型大载荷。
+- `LlmClient.getEarlierUserIntent(recentWindowSize)` 在 `!this.isInitialized()` 时直接返回 `EMPTY_EARLIER_USER_INTENT`，已初始化时再通过可选链 `this.getChat().getEarlierUserIntent?.(recentWindowSize) ?? EMPTY_EARLIER_USER_INTENT` 转发，保证未初始化客户端或缺少该方法的 mock chat 均不抛错。
+- `prepareAutoModeEvaluation` 在同一同步执行点连续读取 `messages = llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? []` 与 `earlierUserIntent = llmClient?.getEarlierUserIntent?.(MAX_TRANSCRIPT_MESSAGES)`，并在非空时随结果返回；对缺少 `getEarlierUserIntent` 的 `llmClient` 测试替身完全向后兼容。
+- **同时覆盖 `CoreToolScheduler` 与 ACP `Session`**：`tool-call-permission.ts` 将 `prepareAutoModeEvaluation` 的剩余字段通过 `...classifierCtx` 直接透传给 `evaluateAutoMode`；ACP `Session.ts` 则显式解构 `{ actionFingerprint, fallback, messages, trustedUserAnswers }` 并将同一 `messages` 数组引用传给 `evaluateAutoMode`。为在不改动 `Session.ts` 的前提下覆盖 ACP `Session`，`autoMode.ts` 使用模块私有 `WeakMap<readonly Content[], EarlierUserIntentSnapshot>` 将非空 `earlierUserIntent` 关联到 `prepareAutoModeEvaluation` 返回的 `messages` 引用（复用测试数组且快照为空时清除旧键）。`evaluateAutoMode` 按 `input.earlierUserIntent ?? preparedEarlierUserIntentByMessages.get(input.messages)` 解析：显式入参优先，仅传 `messages` 的 `prepareAutoModeEvaluation` 调用方可自动找回同快照的 `earlierUserIntent`，而直接构造普通数组调用 `evaluateAutoMode` 的测试不受任何影响。
+- `EvaluateAutoModeInput` 与 `ClassifierInput` 均新增可选字段 `earlierUserIntent?: EarlierUserIntentSnapshot`，`classifyAction` 将其原样透传为 `buildClassifierContents` 的第 5 参数。
+
+## 涉及文件
+
+- `packages/core/src/permissions/classifier-transcript.ts`：预算常量、类型、`extractEarlierUserIntent`、纵深防御 `formatEarlierUserIntentContent` 及 `buildClassifierContents` 可选第 5 参数。
+- `packages/core/src/core/llm-chat.ts`：新增原地扫描的 `getEarlierUserIntent`。
+- `packages/core/src/core/client.ts`：新增兼容 mock chat 的 `getEarlierUserIntent` 转发。
+- `packages/core/src/permissions/classifier.ts`：`ClassifierInput` 增加可选 `earlierUserIntent` 并转发给 `buildClassifierContents`。
+- `packages/core/src/permissions/autoMode.ts`：`EvaluateAutoModeInput` 增加可选 `earlierUserIntent`，`prepareAutoModeEvaluation` 采集并建立 `WeakMap` 关联，`evaluateAutoMode` 转发给 `classifyAction`。
+- `packages/core/src/permissions/classifier-transcript.intent.test.ts`：独立测试文件，覆盖提取、安全排除、脱敏、预算、时间顺序撤销、`LlmChat`/`LlmClient`、`CoreToolScheduler`/ACP 两条 `prepareAutoModeEvaluation -> evaluateAutoMode` 路径及缺方法测试替身。
+- `docs/design/auto-mode-long-session-intent.md` 与 `docs/design/auto-mode-long-session-intent.zh-CN.md`：中英文双语设计文档。
+
+## 风险与权衡
+
+- **会话压缩会移除压缩前的原始用户消息**：压缩后早期历史被模型生成的摘要替换，原始用户输入已不在 `LlmChat.history` 中。本方案刻意**不**将模型摘要冒充为用户授权，宁可 fail-closed 也不引入模型自我授权通道。
+- **窗口外超过 4 条时中间条目会被省略**：若用户在窗口外发过 6 条消息且在第 2 条收紧了范围（随后是第 4–6 条无关消息），第 2 条会被省略；对应的显式省略提示会提醒分类器不得假定早期授权未被修改。
+- **`WeakMap` 引用绑定前提**：要求调用方将 `prepareAutoModeEvaluation` 返回的 `messages` 引用直接传入 `evaluateAutoMode`（`CoreToolScheduler` 与 ACP `Session` 均满足）。若未来有调用方先拷贝 `messages` 再调用 `evaluateAutoMode`，应显式透传 `earlierUserIntent`。
+
+## 验证与验收标准
+
+- `classifier-transcript.test.ts`、`classifier.test.ts`、`autoMode.test.ts` 以及相关 `llm-chat` / `client` 定向测试全量通过。
+- 新增 `classifier-transcript.intent.test.ts` 覆盖：
+  1. 历史长度 `<= 40` 时窗口外意图为空且输出与既有完全一致。
+  2. 长会话（`> 40` 条）保留初始任务消息及最多 3 条最近窗口外约束/撤销，带清晰时间顺序与省略标注。
+  3. 严格安全排除：assistant 文本、压缩 `<state_snapshot>` 摘要（含摘要与 ack 跨 `windowStart` 边界）、`functionResponse` 载荷、带 metadata 与丢失 metadata 的 auto-memory 快照、未脱敏 `<ask_user_reply>`（纯回复与混合文本）、`<system-reminder>`、`<qwen:user-prompt-submit-context>`、`<qwen:async-hook-context>`、`<task-notification>`、`<agent_message>`/`<agent_mention>`、`<cross_session_message>`（peer 与 controller）、目录上下文和媒体清理占位符均绝不作为授权用户意图出现。
+  4. 工具执行期间合并在 `functionResponse` 条目中的用户插话约束被保留，而工具结果被彻底剥离。
+  5. 条数上限、单条字符上限（含 UTF-16 代理对安全）和总字符上限严格生效，且优先保留最新约束与初始任务。
+  6. 后续窗口外和窗口内撤销指令按清晰时间顺序排在早期授权之后。
+  7. `LlmChat` / `LlmClient` / `prepareAutoModeEvaluation` / `evaluateAutoMode` / `classifyAction` 端到端接线同时覆盖显式透传（`CoreToolScheduler` 模式）和仅传 `messages`（ACP `Session` 模式），以及 `llmClient` / `chat` 测试替身缺少 `getEarlierUserIntent` 的向后兼容。
+- `npm run build`、`npm run typecheck`、Prettier、Oxlint 与 ESLint 对所有改动和新增文件全部通过。
+
+## 未决问题
+
+本范围内无未决问题。跨压缩持久化原始用户任务锚点或为直调 `classifyAction` 的 `hosted-harness-model.ts` 单独接线，可视后续需求独立评估。

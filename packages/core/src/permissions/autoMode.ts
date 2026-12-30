@@ -52,7 +52,10 @@ import {
   sanitizeClassifierReason,
   type ClassifierResult,
 } from './classifier.js';
-import { MAX_TRANSCRIPT_MESSAGES } from './classifier-transcript.js';
+import {
+  MAX_TRANSCRIPT_MESSAGES,
+  type EarlierUserIntentSnapshot,
+} from './classifier-transcript.js';
 import {
   consumePendingManualRetry,
   isDenialFallbackReason,
@@ -918,6 +921,8 @@ export interface EvaluateAutoModeInput {
   messages: readonly Content[];
   /** Session-scoped host-confirmed answers aligned to the same history read. */
   trustedUserAnswers?: TrustedUserAnswerSnapshot;
+  /** Bounded, sanitized original user intent from before the recent history window. */
+  earlierUserIntent?: EarlierUserIntentSnapshot;
   config: Config;
   signal: AbortSignal;
   /**
@@ -946,6 +951,11 @@ export function recordAutoModeAllow(
   );
 }
 
+const preparedEarlierUserIntentByMessages = new WeakMap<
+  readonly Content[],
+  EarlierUserIntentSnapshot
+>();
+
 export function prepareAutoModeEvaluation(
   config: Config,
   toolName: string,
@@ -956,6 +966,7 @@ export function prepareAutoModeEvaluation(
   fallback: ReturnType<typeof shouldFallback>;
   messages: readonly Content[];
   trustedUserAnswers: TrustedUserAnswerSnapshot;
+  earlierUserIntent?: EarlierUserIntentSnapshot;
 } {
   const actionFingerprint = getAutoModeActionFingerprint(
     toolName,
@@ -967,12 +978,25 @@ export function prepareAutoModeEvaluation(
     actionFingerprint,
   );
   const llmClient = config.getLlmClient?.();
+  const messages =
+    llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [];
+  const earlierUserIntent = llmClient?.getEarlierUserIntent?.(
+    MAX_TRANSCRIPT_MESSAGES,
+  );
+  const hasEarlierUserIntent =
+    earlierUserIntent !== undefined && earlierUserIntent.entries.length > 0;
+  if (hasEarlierUserIntent) {
+    preparedEarlierUserIntentByMessages.set(messages, earlierUserIntent);
+  } else {
+    preparedEarlierUserIntentByMessages.delete(messages);
+  }
   return {
     actionFingerprint,
     denialState,
     fallback,
-    messages: llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [],
+    messages,
     trustedUserAnswers: llmClient?.getTrustedUserAnswers?.() ?? [],
+    ...(hasEarlierUserIntent ? { earlierUserIntent } : {}),
   };
 }
 
@@ -1123,6 +1147,9 @@ export async function evaluateAutoMode(
   }
 
   input.signal.throwIfAborted();
+  const earlierUserIntent =
+    input.earlierUserIntent ??
+    preparedEarlierUserIntentByMessages.get(input.messages);
   const classify = () =>
     classifyAction({
       review: input.review,
@@ -1130,6 +1157,7 @@ export async function evaluateAutoMode(
       toolParams: input.toolParams,
       messages: input.messages,
       trustedUserAnswers: input.trustedUserAnswers,
+      ...(earlierUserIntent ? { earlierUserIntent } : {}),
       config: input.config,
       signal: input.signal,
     });

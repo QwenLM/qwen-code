@@ -291,6 +291,11 @@ import {
   isApiHistoryDirectoryContext,
   markApiHistoryDeliveredNotificationTurn,
 } from '../utils/api-history-metadata.js';
+import {
+  extractEarlierUserIntent,
+  MAX_TRANSCRIPT_MESSAGES,
+  type EarlierUserIntentSnapshot,
+} from '../permissions/classifier-transcript.js';
 
 export { InvalidStreamError };
 // Published from this module before the validity helpers moved out of it.
@@ -6962,6 +6967,17 @@ export class LlmChat {
       ? extractCuratedHistory(this.curatedBaseHistory())
       : this.history;
     return cloneApiHistory(history.slice(-count));
+  }
+
+  /**
+   * Extract bounded, sanitized original user intent from history entries that
+   * fall strictly before the most recent `recentWindowSize` messages. Reads
+   * `this.history` in place without cloning tool results or model payloads.
+   */
+  getEarlierUserIntent(
+    recentWindowSize: number = MAX_TRANSCRIPT_MESSAGES,
+  ): EarlierUserIntentSnapshot {
+    return extractEarlierUserIntent(this.history, recentWindowSize);
   }
 
   /**

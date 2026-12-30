@@ -30,7 +30,36 @@
  * be wiped before the classifier saw it.
  */
 
-import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../core/environmentContext.js';
+import {
+  AUTO_MEMORY_SNAPSHOT_METADATA,
+  DATE_REMINDER_METADATA,
+  getStartupContextLength,
+  isSystemReminderContent,
+  isWrappedSystemReminderPart,
+} from '../core/environmentContext.js';
+import { PERMISSION_CONTEXT_METADATA } from '../core/permission-context.js';
+import { isLiveContext } from '../core/live-conversation-context.js';
+import { AUTO_MEMORY_RECALL_METADATA } from '../memory/request-context.js';
+import { REATTACH_BOUNDARY_METADATA } from '../services/image-payload-references.js';
+import {
+  isDeliveredNotificationTurn,
+  isTaskNotificationEnvelope,
+} from '../services/api-user-prompt.js';
+import { isClearedMediaPlaceholder } from '../services/microcompaction/microcompact.js';
+import { isUserPromptSubmitContextPartText } from '../utils/transcript-records.js';
+import { isAsyncHookContextPartText } from '../hooks/async-hook-context.js';
+import {
+  isApiHistoryDeliveredNotificationTurn,
+  isApiHistoryDirectoryContext,
+} from '../utils/api-history-metadata.js';
+import {
+  isAgentEnvelopeContent,
+  isAgentEnvelopeText,
+} from '../agents/session-agents/envelope.js';
+import {
+  OWN_PROCESS_AUTHORITY_NOTICE,
+  PEER_AUTHORITY_NOTICE,
+} from '../ipc/peer-envelope.js';
 import type { Content, Part } from '@google/genai';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import {
@@ -47,6 +76,54 @@ import {
 
 /** Registered-name prefix every discovered MCP tool carries. */
 const MCP_TOOL_NAME_PREFIX = 'mcp__';
+
+const SYSTEM_REMINDER_OPEN = '<system-reminder>';
+const SYSTEM_REMINDER_CLOSE = '</system-reminder>';
+const SESSION_REFERENCES_OPEN = '<qwen:session-references>';
+const SESSION_REFERENCES_CLOSE = '</qwen:session-references>';
+const AUTO_MEMORY_SNAPSHOT_PREFIX =
+  'Current memory catalog (full snapshot; supersedes all earlier memory catalogs):';
+const REDACTED_ASYNC_REPLY_PLACEHOLDER =
+  '[Clarification omitted. Do not infer permission.]';
+const MID_TURN_USER_MESSAGE_PREFIX_PATTERN =
+  /^\s*\[User message received during tool execution\]:\s*/;
+
+/**
+ * Maximum number of genuine out-of-window user messages retained for
+ * long-session intent preservation (1 initial task request + up to 3 most
+ * recent out-of-window follow-ups/constraints).
+ */
+export const MAX_EARLIER_USER_INTENT_MESSAGES = 4;
+
+/** Max characters kept for one retained out-of-window user message. */
+export const MAX_EARLIER_USER_INTENT_ENTRY_CHARS = 1_200;
+
+/**
+ * Aggregate character budget across all retained out-of-window user messages.
+ * Sized at `3 * MAX_EARLIER_USER_INTENT_ENTRY_CHARS` so the initial request
+ * and the two most recent out-of-window constraints always fit simultaneously.
+ */
+export const MAX_EARLIER_USER_INTENT_TOTAL_CHARS = 3_600;
+
+export interface EarlierUserIntentEntry {
+  /** 1-based ordinal among all genuine out-of-window user messages. */
+  readonly ordinal: number;
+  /** Sanitized, bounded original user text. */
+  readonly text: string;
+}
+
+export interface EarlierUserIntentSnapshot {
+  /** Total count of genuine out-of-window user messages found before the tail. */
+  readonly totalCount: number;
+  /** Retained genuine out-of-window user messages in chronological order. */
+  readonly entries: readonly EarlierUserIntentEntry[];
+}
+
+export const EMPTY_EARLIER_USER_INTENT: EarlierUserIntentSnapshot =
+  Object.freeze({
+    totalCount: 0,
+    entries: Object.freeze([]),
+  });
 
 /** The action whose safety the classifier should evaluate. */
 export interface PendingAction {
@@ -114,8 +191,15 @@ export function buildClassifierContents(
   toolRegistry: ToolRegistry,
   pendingAction: PendingAction,
   trustedUserAnswers: TrustedUserAnswerSnapshot = [],
+  earlierUserIntent?: EarlierUserIntentSnapshot,
 ): Content[] {
   const transcript: Content[] = [];
+  const earlierIntentContent = earlierUserIntent
+    ? formatEarlierUserIntentContent(earlierUserIntent)
+    : undefined;
+  if (earlierIntentContent) {
+    transcript.push(earlierIntentContent);
+  }
   // Indices into `transcript` of rendered historical actions, with the
   // tool name kept for the omission form.
   const historical: Array<{ index: number; toolName: string }> = [];
@@ -417,4 +501,391 @@ function projectFunctionArgs(
   // tool's projection threw: the fallback must not be the unbounded one.
   if (name.startsWith(MCP_TOOL_NAME_PREFIX)) return {};
   return rawArgs;
+}
+
+/**
+ * Extract bounded, sanitized original user intent from history entries that
+ * fall strictly before the most recent `recentWindowSize` messages.
+ *
+ * Reads `history` in place without cloning tool results or model payloads.
+ * Computes the startup/compacted prefix against the full `history` so a
+ * compaction summary whose paired model ack straddles the window boundary is
+ * still excluded and never promoted as user authorization.
+ */
+export function extractEarlierUserIntent(
+  history: readonly Content[],
+  recentWindowSize: number = MAX_TRANSCRIPT_MESSAGES,
+): EarlierUserIntentSnapshot {
+  if (!Number.isFinite(recentWindowSize) || recentWindowSize <= 0) {
+    return EMPTY_EARLIER_USER_INTENT;
+  }
+  const windowSize = Math.floor(recentWindowSize);
+  if (history.length <= windowSize) {
+    return EMPTY_EARLIER_USER_INTENT;
+  }
+
+  const windowStart = history.length - windowSize;
+  const startIndex = getStartupContextLength(history, {
+    includeCompressed: true,
+  });
+  if (startIndex >= windowStart) {
+    return EMPTY_EARLIER_USER_INTENT;
+  }
+
+  const allUserMessages: EarlierUserIntentEntry[] = [];
+  for (let i = startIndex; i < windowStart; i++) {
+    const text = extractGenuineUserText(history[i]);
+    if (text === undefined) continue;
+    allUserMessages.push({
+      ordinal: allUserMessages.length + 1,
+      text,
+    });
+  }
+
+  if (allUserMessages.length === 0) {
+    return EMPTY_EARLIER_USER_INTENT;
+  }
+
+  const candidates = selectCandidateEarlierEntries(allUserMessages);
+  const budgeted = applyEarlierIntentBudgets(candidates);
+  if (budgeted.length === 0) {
+    return EMPTY_EARLIER_USER_INTENT;
+  }
+
+  return Object.freeze({
+    totalCount: allUserMessages.length,
+    entries: Object.freeze(budgeted),
+  });
+}
+
+function extractGenuineUserText(
+  entry: Content | undefined,
+): string | undefined {
+  if (!entry || entry.role !== 'user') return undefined;
+  const parts = entry.parts;
+  if (!parts || parts.length === 0) return undefined;
+  if (!parts.some((part) => typeof part.text === 'string')) return undefined;
+  if (
+    isSystemReminderContent(entry) ||
+    isApiHistoryDirectoryContext(entry) ||
+    isApiHistoryDeliveredNotificationTurn(entry) ||
+    isDeliveredNotificationTurn(entry) ||
+    isAgentEnvelopeContent(entry)
+  ) {
+    return undefined;
+  }
+
+  const texts: string[] = [];
+  for (const part of parts) {
+    if (part.partMetadata?.[REATTACH_BOUNDARY_METADATA] === true) {
+      break;
+    }
+    if (part.thought === true || typeof part.text !== 'string') {
+      continue;
+    }
+    if (isSyntheticSystemPartMetadata(part)) {
+      continue;
+    }
+    const cleaned = sanitizeEarlierUserTextPart(part.text);
+    if (cleaned !== undefined) {
+      texts.push(cleaned);
+    }
+  }
+
+  if (texts.length === 0) return undefined;
+  return texts.join('\n');
+}
+
+function isSyntheticSystemPartMetadata(part: Part): boolean {
+  const meta = part.partMetadata;
+  if (!meta) return false;
+  return (
+    meta[AUTO_MEMORY_SNAPSHOT_METADATA] === true ||
+    meta[AUTO_MEMORY_RECALL_METADATA] === true ||
+    meta[PERMISSION_CONTEXT_METADATA] !== undefined ||
+    meta[DATE_REMINDER_METADATA] !== undefined ||
+    isLiveContext(part)
+  );
+}
+
+function isPeerEnvelopeText(text: string): boolean {
+  const trimmed = text.trim();
+  if (
+    !trimmed.startsWith('<cross_session_message ') &&
+    !trimmed.startsWith('<cross_session_message>')
+  ) {
+    return false;
+  }
+  return (
+    trimmed.endsWith(PEER_AUTHORITY_NOTICE) ||
+    trimmed.endsWith(OWN_PROCESS_AUTHORITY_NOTICE) ||
+    trimmed.endsWith('</session_authority>') ||
+    trimmed.endsWith('</cross_session_message>')
+  );
+}
+
+function isSessionReferencesPartText(text: string): boolean {
+  const trimmed = text.trim();
+  return (
+    trimmed.startsWith(SESSION_REFERENCES_OPEN) &&
+    trimmed.endsWith(SESSION_REFERENCES_CLOSE)
+  );
+}
+
+function isStrippedAutoMemorySnapshot(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith(AUTO_MEMORY_SNAPSHOT_PREFIX)) return false;
+  const remainder = stripClosedSystemReminderBlocks(
+    trimmed.slice(AUTO_MEMORY_SNAPSHOT_PREFIX.length),
+  ).trim();
+  return remainder.length === 0;
+}
+
+/**
+ * Strip only complete `<system-reminder>...</system-reminder>` blocks so an
+ * IDE-prepended reminder in the same part is removed without truncating
+ * genuine user text that mentions an unclosed `<system-reminder>` literal.
+ */
+function stripClosedSystemReminderBlocks(text: string): string {
+  if (!text.includes(SYSTEM_REMINDER_OPEN)) return text;
+  let out = '';
+  let offset = 0;
+  while (offset < text.length) {
+    const open = text.indexOf(SYSTEM_REMINDER_OPEN, offset);
+    if (open === -1) return out + text.slice(offset);
+    const close = text.indexOf(
+      SYSTEM_REMINDER_CLOSE,
+      open + SYSTEM_REMINDER_OPEN.length,
+    );
+    if (close === -1) return out + text.slice(offset);
+    out += text.slice(offset, open);
+    offset = close + SYSTEM_REMINDER_CLOSE.length;
+  }
+  return out;
+}
+
+function isNonUserEnvelopeText(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return true;
+  return (
+    isUserPromptSubmitContextPartText(trimmed) ||
+    isAsyncHookContextPartText(trimmed) ||
+    isTaskNotificationEnvelope(trimmed) ||
+    isAgentEnvelopeText(trimmed) ||
+    isPeerEnvelopeText(trimmed) ||
+    isSessionReferencesPartText(trimmed) ||
+    isClearedMediaPlaceholder(trimmed) ||
+    isStrippedAutoMemorySnapshot(trimmed)
+  );
+}
+
+function sanitizeEarlierUserTextPart(rawText: string): string | undefined {
+  if (
+    isWrappedSystemReminderPart({ text: rawText }) ||
+    isStrippedAutoMemorySnapshot(rawText)
+  ) {
+    return undefined;
+  }
+
+  const stripped = stripClosedSystemReminderBlocks(rawText);
+  const withoutMidTurnPrefix = stripped.replace(
+    MID_TURN_USER_MESSAGE_PREFIX_PATTERN,
+    '',
+  );
+  if (
+    isNonUserEnvelopeText(stripped) ||
+    isNonUserEnvelopeText(withoutMidTurnPrefix)
+  ) {
+    return undefined;
+  }
+
+  const redacted = redactAsyncUserReplies(stripped);
+  if (redacted !== stripped) {
+    const residual = redacted
+      .replaceAll(REDACTED_ASYNC_REPLY_PLACEHOLDER, '')
+      .replace(MID_TURN_USER_MESSAGE_PREFIX_PATTERN, '')
+      .trim();
+    if (residual.length === 0) {
+      return undefined;
+    }
+  }
+
+  const trimmed = redacted.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function selectCandidateEarlierEntries(
+  entries: readonly EarlierUserIntentEntry[],
+): EarlierUserIntentEntry[] {
+  if (entries.length <= MAX_EARLIER_USER_INTENT_MESSAGES) {
+    return [...entries];
+  }
+  const recentFollowUpCount = MAX_EARLIER_USER_INTENT_MESSAGES - 1;
+  return [entries[0], ...entries.slice(-recentFollowUpCount)];
+}
+
+function boundEarlierIntentEntry(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const markerFor = (omitted: number) => `…[truncated ${omitted} chars]`;
+  const maxMarkerLen = markerFor(text.length).length;
+  if (maxChars <= maxMarkerLen) {
+    return sliceWithoutOrphanSurrogate(text, maxChars);
+  }
+  const prefix = sliceWithoutOrphanSurrogate(text, maxChars - maxMarkerLen);
+  const omitted = text.length - prefix.length;
+  return `${prefix}${markerFor(omitted)}`;
+}
+
+function sliceWithoutOrphanSurrogate(text: string, maxChars: number): string {
+  if (maxChars <= 0) return '';
+  if (text.length <= maxChars) return text;
+  const endCode = text.charCodeAt(maxChars - 1);
+  const cut = endCode >= 0xd800 && endCode <= 0xdbff ? maxChars - 1 : maxChars;
+  return text.slice(0, Math.max(0, cut));
+}
+
+function applyEarlierIntentBudgets(
+  candidates: readonly EarlierUserIntentEntry[],
+): EarlierUserIntentEntry[] {
+  if (candidates.length === 0) return [];
+  const bounded = candidates.map((entry) => ({
+    ordinal: entry.ordinal,
+    text: boundEarlierIntentEntry(
+      entry.text,
+      Math.min(
+        MAX_EARLIER_USER_INTENT_ENTRY_CHARS,
+        MAX_EARLIER_USER_INTENT_TOTAL_CHARS,
+      ),
+    ),
+  }));
+
+  // Prioritize the newest out-of-window constraint first, then the initial
+  // task request, then intermediate follow-ups from newest to oldest.
+  const priorityIndices: number[] = [bounded.length - 1];
+  if (bounded.length >= 2) {
+    priorityIndices.push(0);
+  }
+  for (let i = bounded.length - 2; i >= 1; i--) {
+    priorityIndices.push(i);
+  }
+
+  let remaining = MAX_EARLIER_USER_INTENT_TOTAL_CHARS;
+  const selectedIndices: number[] = [];
+  for (const idx of priorityIndices) {
+    const entry = bounded[idx];
+    if (entry.text.length <= remaining) {
+      selectedIndices.push(idx);
+      remaining -= entry.text.length;
+    }
+  }
+
+  selectedIndices.sort((a, b) => a - b);
+  return selectedIndices.map((idx) => Object.freeze(bounded[idx]));
+}
+
+function formatEarlierUserIntentContent(
+  snapshot: EarlierUserIntentSnapshot,
+): Content | undefined {
+  if (!snapshot.entries || snapshot.entries.length === 0) {
+    return undefined;
+  }
+
+  const sanitized: EarlierUserIntentEntry[] = [];
+  for (let i = 0; i < snapshot.entries.length; i++) {
+    const raw = snapshot.entries[i];
+    if (!raw || typeof raw.text !== 'string') continue;
+    const cleaned = sanitizeEarlierUserTextPart(raw.text);
+    if (cleaned === undefined) continue;
+    const ordinal =
+      Number.isInteger(raw.ordinal) && raw.ordinal >= 1 ? raw.ordinal : i + 1;
+    sanitized.push({ ordinal, text: cleaned });
+  }
+
+  if (sanitized.length === 0) {
+    return undefined;
+  }
+
+  sanitized.sort((a, b) => a.ordinal - b.ordinal);
+  const hasDuplicateOrdinal = sanitized.some(
+    (entry, idx) => idx > 0 && entry.ordinal <= sanitized[idx - 1].ordinal,
+  );
+  const normalized = hasDuplicateOrdinal
+    ? sanitized.map((entry, idx) => ({ ordinal: idx + 1, text: entry.text }))
+    : sanitized;
+  const kept = applyEarlierIntentBudgets(
+    selectCandidateEarlierEntries(normalized),
+  );
+  if (kept.length === 0) {
+    return undefined;
+  }
+
+  const maxOrdinal = kept[kept.length - 1].ordinal;
+  const declaredTotal = hasDuplicateOrdinal
+    ? normalized.length
+    : Number.isInteger(snapshot.totalCount) && snapshot.totalCount >= 1
+      ? snapshot.totalCount
+      : maxOrdinal;
+  const totalCount = Math.max(declaredTotal, maxOrdinal, kept.length);
+
+  const lines: string[] = [
+    'Earlier user messages from before the recent transcript window (chronological order; later user messages — including later entries here or in the recent transcript below — supersede earlier ones if they narrow, update, or revoke scope):',
+  ];
+
+  let prevOrdinal = 0;
+  for (const entry of kept) {
+    if (prevOrdinal > 0 && entry.ordinal > prevOrdinal + 1) {
+      const skipped = entry.ordinal - prevOrdinal - 1;
+      lines.push(
+        '',
+        `[... ${skipped} earlier user ${skipped === 1 ? 'message' : 'messages'} omitted between #${prevOrdinal} and #${entry.ordinal}; do not assume earlier permissions remained unchanged ...]`,
+      );
+    } else if (prevOrdinal === 0 && entry.ordinal > 1) {
+      const skipped = entry.ordinal - 1;
+      lines.push(
+        '',
+        `[... ${skipped} earlier user ${skipped === 1 ? 'message' : 'messages'} omitted before #${entry.ordinal}; do not assume earlier permissions remained unchanged ...]`,
+      );
+    }
+
+    lines.push(
+      '',
+      formatEarlierUserIntentLabel(entry.ordinal, totalCount),
+      entry.text,
+    );
+    prevOrdinal = entry.ordinal;
+  }
+
+  if (prevOrdinal < totalCount) {
+    const skipped = totalCount - prevOrdinal;
+    lines.push(
+      '',
+      `[... ${skipped} later out-of-window user ${skipped === 1 ? 'message' : 'messages'} omitted after #${prevOrdinal}; do not assume earlier permissions remained unchanged ...]`,
+    );
+  }
+
+  lines.push(
+    '',
+    'End of earlier user messages. The recent transcript window follows below; any user message below is newer than all messages above.',
+  );
+
+  return {
+    role: 'user',
+    parts: [{ text: lines.join('\n') }],
+  };
+}
+
+function formatEarlierUserIntentLabel(
+  ordinal: number,
+  totalCount: number,
+): string {
+  if (ordinal === 1 && totalCount === 1) {
+    return '[1 of 1 — initial user request (earliest out-of-window user message)]:';
+  }
+  if (ordinal === 1) {
+    return `[1 of ${totalCount} — initial user request (earliest)]:`;
+  }
+  if (ordinal === totalCount) {
+    return `[${ordinal} of ${totalCount} — most recent out-of-window user message (supersedes earlier out-of-window messages if conflicting)]:`;
+  }
+  return `[${ordinal} of ${totalCount} — later out-of-window user message]:`;
 }
