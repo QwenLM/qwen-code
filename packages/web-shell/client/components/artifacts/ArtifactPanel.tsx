@@ -972,6 +972,7 @@ export function ArtifactPanel({
 }: ArtifactPanelProps) {
   const { t } = useI18n();
   const manager = useTerminalManager(terminalScope);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
   const workspace = useWorkspace();
   const filesOwner = resolveArtifactWorkspaceOwner(
     workspace.capabilities,
@@ -1538,6 +1539,7 @@ export function ArtifactPanel({
       activeTabId={activeTabId}
       onSelectTab={onSelectTab}
       onCloseTab={onCloseTab}
+      addButtonRef={addButtonRef}
       menuEntries={menuEntries}
       emptyActions={emptyActions}
       headerLeading={
@@ -2141,6 +2143,7 @@ export function ArtifactPanel({
           tabs={tabs}
           onSelect={onSelectTab}
           onClose={onCloseTab}
+          restoreFocus={() => addButtonRef.current?.focus()}
           dismiss={manager.dismiss}
         />
       )}

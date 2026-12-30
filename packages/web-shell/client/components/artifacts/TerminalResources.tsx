@@ -3,7 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   DaemonClient,
   DaemonSessionListPage,
@@ -129,15 +129,18 @@ export function TerminalResources({
   tabs,
   onSelect,
   onClose,
+  restoreFocus,
   dismiss,
 }: {
   scope: TerminalScope;
   tabs: readonly ArtifactPanelTab[];
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
+  restoreFocus?: () => void;
   dismiss: () => void;
 }) {
   const { t, language } = useI18n();
+  const dismissed = useRef(false);
   const m = terminalResources[language];
   const { cwd, sessionId, catalog } = scope;
   const client = catalog?.client;
@@ -200,10 +203,18 @@ export function TerminalResources({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) dismiss();
+        if (open) return;
+        dismissed.current = true;
+        dismiss();
       }}
     >
-      <DialogContent className="grid-cols-1 sm:max-w-lg">
+      <DialogContent
+        className="grid-cols-1 sm:max-w-lg"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          if (dismissed.current) restoreFocus?.();
+        }}
+      >
         <DialogTitle className="pe-8">{m.manage}</DialogTitle>
         <DialogDescription>{m.note}</DialogDescription>
         <div role="status" className="tabular-nums">

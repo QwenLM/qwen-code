@@ -85,6 +85,7 @@ export interface RightPanelShellProps {
   activeTabId: string | null;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  addButtonRef?: React.Ref<HTMLButtonElement>;
   menuEntries?: readonly RightPanelMenuEntry[];
   emptyActions?: readonly RightPanelEmptyAction[];
   headerLeading?: ReactNode;
@@ -135,6 +136,7 @@ export function RightPanelShell({
   activeTabId,
   onSelectTab,
   onCloseTab,
+  addButtonRef,
   menuEntries = [],
   emptyActions = [],
   headerLeading,
@@ -311,6 +313,7 @@ export function RightPanelShell({
                 <button
                   type="button"
                   className={`${styles.iconButton} ${styles.addButton}`}
+                  ref={addButtonRef}
                   aria-label={t('rightPanel.add')}
                   title={t('rightPanel.add')}
                 >
