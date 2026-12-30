@@ -25,13 +25,13 @@ Included:
 
 - New core module `packages/core/src/permissions/auto-denial-recovery.ts` defining the structured denial taxonomy, recovery builder, and message formatter.
 - Focused unit tests in `packages/core/src/permissions/auto-denial-recovery.test.ts`.
-- Scoped updates in `packages/core/src/permissions/autoMode.ts` limited to `AutoModeOutcome` (optional `denialRecovery`), `applyAutoModeDecision`, denial guidance constants, and `formatClassifierBlockMessage`. `prepareAutoModeEvaluation`, `evaluateAutoMode`, shell review, and protected-path checks are untouched.
+- Scoped updates in `packages/core/src/permissions/autoMode.ts` for the denial-recovery slice: `AutoModeOutcome` (optional `denialRecovery`), `applyAutoModeDecision`, denial guidance constants, and `formatClassifierBlockMessage`. The same stack slice also removes the earlier-intent `WeakMap` association from `prepareAutoModeEvaluation` and `evaluateAutoMode` in favor of explicit `earlierUserIntent` forwarding (see `auto-mode-long-session-intent.md`); shell review and protected-path checks are untouched by the denial-recovery change.
 - Public re-exports from `packages/core/src/permissions/index.ts`.
 - This bilingual design document pair.
 
 Excluded:
 
-- Changes to `prepareAutoModeEvaluation`, `denialTracking.ts` counters/limits, `destructive-commands.ts`, `permissionFlow.ts` L4 deny strings, `prompts.ts`, `coreToolScheduler.ts`, ACP `Session.ts`, hooks, UI, or telemetry schemas.
+- Changes to `denialTracking.ts` counters/limits, `destructive-commands.ts`, `permissionFlow.ts` L4 deny strings, `prompts.ts`, `coreToolScheduler.ts`, ACP `Session.ts`, hooks, UI, or telemetry schemas (the explicit earlier-intent forwarding update in this stack is documented in `auto-mode-long-session-intent.md`).
 - Inferring denial categories from free-form LLM classifier text.
 - Introducing automatic retries, bypasses, or extra classifier/model requests.
 

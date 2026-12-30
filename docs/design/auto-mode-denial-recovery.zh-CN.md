@@ -25,13 +25,13 @@
 
 - 新增核心模块 `packages/core/src/permissions/auto-denial-recovery.ts`，定义结构化拒绝分类、恢复策略构造与消息格式化函数。
 - 新增定向单元测试 `packages/core/src/permissions/auto-denial-recovery.test.ts`。
-- 严格限定修改 `packages/core/src/permissions/autoMode.ts` 中的 `AutoModeOutcome`（可选 `denialRecovery` 字段）、`applyAutoModeDecision`、拒绝指引常量与 `formatClassifierBlockMessage`；不触碰 `prepareAutoModeEvaluation`、`evaluateAutoMode`、shell 审查及受保护路径检查。
+- 拒绝恢复切片对 `packages/core/src/permissions/autoMode.ts` 的修改限定在 `AutoModeOutcome`（可选 `denialRecovery` 字段）、`applyAutoModeDecision`、拒绝指引常量与 `formatClassifierBlockMessage`。同一堆叠切片还移除了 `prepareAutoModeEvaluation` 与 `evaluateAutoMode` 中用于关联 earlier-intent 的 `WeakMap`，改为显式转发 `earlierUserIntent`（见 `auto-mode-long-session-intent.md`）；shell 审查及受保护路径检查不受拒绝恢复改动影响。
 - 在 `packages/core/src/permissions/index.ts` 中导出新增类型、常量与辅助函数。
 - 本组双语设计文档。
 
 不包含：
 
-- 修改 `prepareAutoModeEvaluation`、`denialTracking.ts` 计数器/阈值、`destructive-commands.ts`、`permissionFlow.ts` 的 L4 拒绝文案、`prompts.ts`、`coreToolScheduler.ts`、ACP `Session.ts`、hooks、UI 或遥测 schema。
+- 修改 `denialTracking.ts` 计数器/阈值、`destructive-commands.ts`、`permissionFlow.ts` 的 L4 拒绝文案、`prompts.ts`、`coreToolScheduler.ts`、ACP `Session.ts`、hooks、UI 或遥测 schema（本堆叠中显式转发 earlier-intent 的更新另见 `auto-mode-long-session-intent.md`）。
 - 通过关键字正则解析 LLM 分类器的自由文本理由来反推拒绝类别。
 - 引入自动重试、绕过放行或额外的分类器/模型请求。
 
