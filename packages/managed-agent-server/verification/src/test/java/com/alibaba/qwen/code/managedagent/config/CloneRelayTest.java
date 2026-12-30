@@ -48,10 +48,14 @@ class CloneRelayTest {
     void refusesSpecialRangesBeforeDialing() throws IOException {
         assertThat(CloneRelay.publicAddress(null)).isFalse();
         for (int[] prefix : new int[][]{{0, 0}, {10, 0}, {100, 64}, {100, 127}, {127, 0}, {169, 254},
-                {172, 31}, {192, 168}, {192, 0}, {198, 19}, {198, 51}, {203, 0}, {224, 0}, {255, 255}}) {
+                {172, 31}, {192, 168}, {192, 0}, {192, 88}, {198, 18}, {198, 19}, {198, 51}, {203, 0},
+                {224, 0}, {255, 255}}) {
             assertThat(CloneRelay.publicAddress(address(prefix[0], prefix[1]))).isFalse();
         }
-        assertThat(CloneRelay.publicAddress(address(140, 82))).isTrue();
+        for (int[] prefix : new int[][]{{100, 63}, {100, 128}, {140, 82}, {198, 17},
+                {198, 20}, {203, 1}, {223, 255}}) {
+            assertThat(CloneRelay.publicAddress(address(prefix[0], prefix[1]))).isTrue();
+        }
     }
 
     @Test
@@ -100,6 +104,22 @@ class CloneRelayTest {
         assertThat(pipe.clientHello()).isFalse();
         pipe.buffer.put(5, (byte) 1).put(3, (byte) 65);
         assertThat(pipe.clientHello()).isFalse();
+        pipe.buffer.clear().put(new byte[]{22, 3, 1, 64, 0, 1});
+        assertThat(pipe.clientHello()).isTrue();
+        pipe.buffer.clear().put(new byte[]{22, 3, 1, 0, 0, 1});
+        assertThat(pipe.clientHello()).isFalse();
+        pipe.buffer.clear().put(new byte[]{22, 3, 3, 0, 64, 1});
+        assertThat(pipe.clientHello()).isTrue();
+    }
+
+    @Test
+    void idleRefillNeverExceedsSixteenDials() throws IOException {
+        var relay = liveRelay();
+        advanceWithRenewals(relay, TimeUnit.MINUTES.toNanos(1));
+        for (int i = 0; i < 16; i++) {
+            assertThat(relay.dialAllowed()).isTrue();
+        }
+        assertThat(relay.dialAllowed()).isFalse();
     }
 
     @Test
@@ -223,12 +243,23 @@ class CloneRelayTest {
         var client = mock(SocketChannel.class);
         var other = new UnixDomainPrincipal(() -> "other", WORKER.group());
         when(client.getOption(ExtendedSocketOptions.SO_PEERCRED))
-                .thenReturn(other, WORKER, WORKER, WORKER);
+                .thenReturn(other, other, WORKER);
         assertThat(relay.canAdmit(client, 8)).isFalse();
+        assertThat(relay.canAdmit(client, 7)).isFalse();
         assertThat(relay.canAdmit(client, 8)).isFalse();
         assertThat(relay.canAdmit(client, 7)).isTrue();
         relay.revoke();
         assertThat(relay.canAdmit(client, 7)).isFalse();
+    }
+
+    @Test
+    void unavailablePeerCredentialsRefuseOnlyThatAdmission() throws IOException {
+        var relay = liveRelay();
+        var client = mock(SocketChannel.class);
+        when(client.getOption(ExtendedSocketOptions.SO_PEERCRED))
+                .thenThrow(new IOException()).thenReturn(WORKER);
+        assertThat(relay.canAdmit(client, 0)).isFalse();
+        assertThat(relay.canAdmit(client, 0)).isTrue();
     }
 
     @Test
