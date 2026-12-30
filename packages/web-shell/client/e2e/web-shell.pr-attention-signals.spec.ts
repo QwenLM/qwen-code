@@ -812,6 +812,21 @@ test('promotes active PRs in badge and keeps history collapsed in shared details
           },
         ],
       },
+      {
+        sessionId: 'active-pr-priority-neighbor',
+        displayName: 'Neighbor priority fixture',
+        workspaceCwd,
+        clientCount: 1,
+        hasActivePrompt: false,
+        updatedAt: new Date(Date.parse(nowIso) - 1_000).toISOString(),
+        prs: [
+          {
+            number: 105,
+            url: 'https://github.com/QwenLM/qwen-code/pull/105',
+            state: 'open',
+          },
+        ],
+      },
     ],
     capabilities: {
       features: [
@@ -900,6 +915,19 @@ test('promotes active PRs in badge and keeps history collapsed in shared details
   // Cross the hover dismissal delay while keyboard focus stays in the preview.
   await page.waitForTimeout(250);
   await expect(focusedLink).toBeFocused();
+  const neighborBadge = page
+    .locator('[class*="sessionRow"]')
+    .filter({ hasText: 'Neighbor priority fixture' })
+    .first()
+    .locator('[data-web-shell-pr-badge]')
+    .first();
+  await neighborBadge.hover();
+  await page.waitForTimeout(450);
+  await expect(
+    page.locator('[data-web-shell-session-details-content]'),
+  ).toHaveCount(1);
+  await expect(focusedLink).toBeFocused();
+  await page.mouse.move(10, 10);
   await expect(terminalToggle).toHaveJSProperty('tabIndex', 0);
   await terminalToggle.focus();
   await page.keyboard.press('Enter');
