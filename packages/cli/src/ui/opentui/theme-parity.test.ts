@@ -98,7 +98,7 @@ describe('palette parity (semantic tokens → opentui palette)', () => {
   it('maps Qwen Dark through its semantic tokens with the hljs default text', () => {
     const definition = getOpenTuiTheme('Qwen Dark');
     expect(definition).toBeDefined();
-    expect(definition!.palette.text).toBe('#ECECEF');
+    expect(definition!.palette.text).toBe('#ececef');
     expect(definition!.palette.secondary).toBe('#A0A0A6');
     expect(definition!.palette.dim).toBe('#71717A');
     expect(definition!.palette.accent).toBe('#8B7CF6');

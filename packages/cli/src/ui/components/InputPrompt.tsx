@@ -447,7 +447,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
   const prevFocusForVoiceRef = useRef(focus);
   useEffect(() => {
     if (prevFocusForVoiceRef.current && !focus) {
-      cancelVoiceRecording();
+      cancelVoiceRecording?.();
     }
     prevFocusForVoiceRef.current = focus;
   }, [focus, cancelVoiceRecording]);

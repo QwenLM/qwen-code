@@ -1148,7 +1148,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
   const prevFocusForVoiceRef = useRef(focus);
   useEffect(() => {
     if (prevFocusForVoiceRef.current && !focus) {
-      cancelVoiceRecording();
+      cancelVoiceRecording?.();
     }
     prevFocusForVoiceRef.current = focus;
   }, [focus, cancelVoiceRecording]);
