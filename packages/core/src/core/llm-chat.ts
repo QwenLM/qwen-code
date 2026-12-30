@@ -180,6 +180,7 @@ import {
   MAX_CONSECUTIVE_FAILURES,
   type CompactTrigger,
 } from '../services/chatCompressionService.js';
+import { microcompactionDelta } from './llm-chat-microcompaction.js';
 import { acquireSleepInhibitor } from '../services/sleepInhibitor.js';
 import {
   resolveCompactionTuning,
@@ -3500,8 +3501,6 @@ export class LlmChat {
 
   private adjustForMicrocompaction(before: Content[], after: Content[]): void {
     // A keyless UI read may have moved the request counts into retention.
-    // After an earlier cleanup the snapshot is gone, but only the adjusted
-    // route can remain until another usage report arrives.
     const retainedRoute =
       !this.lastPromptTokenCount && this.tokenCountsByRouteKey.size === 1
         ? this.tokenCountsByRouteKey.keys().next().value
@@ -3510,47 +3509,24 @@ export class LlmChat {
       this.countedPrompt?.routeKey ?? retainedRoute ?? this.tokenCountsRouteKey,
     );
     if (!this.lastPromptTokenCount) {
-      // Keep the full-history fallback when there is no API baseline.
       this.tokenCountsByRouteKey.clear();
       return;
     }
-    // Microcompaction preserves indices and reuses untouched entries.
-    // Include placeholders in the delta, but never the pending tool result.
-    const { authType, baseUrl } =
-      this.config.getContentGeneratorConfig?.() ?? {};
-    const { imageTokenEstimate } = resolveSlimmingConfig(
-      this.config.getChatCompression(),
-    );
-    const estimate = (entries: Content[]) =>
-      estimateContentTokens(
-        entries,
-        imageTokenEstimate,
-        undefined,
-        authType,
-        baseUrl,
-      );
-    const reduction =
-      estimate(before.filter((entry, i) => entry !== after[i])) -
-      estimate(after.filter((entry, i) => entry !== before[i]));
+    const reduction = microcompactionDelta(this.config, before, after);
     this.setCompactedPromptCount(
       Math.max(0, this.lastPromptTokenCount - reduction),
       reduction !== 0 || this.lastPromptTokenCountIsEstimated,
     );
   }
 
-  private setCompactedPromptCount(
-    adjustedTokenCount: number,
-    isEstimated = true,
-  ): void {
+  private setCompactedPromptCount(count: number, estimated = true): void {
     // Keep the previous output: the next send adds it separately.
-    this.lastPromptTokenCount = adjustedTokenCount;
-    this.lastPromptTokenCountIsEstimated = isEstimated;
+    this.lastPromptTokenCount = count;
+    this.lastPromptTokenCountIsEstimated = estimated;
     this.lastCachedContentTokenCount = 0;
-    // Compression rewrote the shared history every retained entry
-    // sizes, so ALL retained counts are stale — the other routes' entries
-    // describe the same pre-compression history (#9506).
+    // Other routes still describe the old history (#9506).
     this.tokenCountsByRouteKey.clear();
-    this.telemetryService?.setLastPromptTokenCount(adjustedTokenCount);
+    this.telemetryService?.setLastPromptTokenCount(count);
     this.telemetryService?.setLastCachedContentTokenCount(0);
   }
 

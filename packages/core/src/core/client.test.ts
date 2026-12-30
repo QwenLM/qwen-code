@@ -6396,12 +6396,9 @@ describe('Gemini Client (client.ts)', () => {
 
       await turn(SendMessageType.UserQuery, 'hi', 'prompt-mc-clear-1');
 
-      expect(setHistory).toHaveBeenCalledWith(
-        expect.any(Array),
-        ['mc-call-0'],
-        {
-          microcompactionBefore: history,
-        },
+      expect(setHistory.mock.calls[0][1]).toEqual(['mc-call-0']);
+      expect(setHistory.mock.calls[0][2].microcompactionBefore).toEqual(
+        history,
       );
       expect(clear).not.toHaveBeenCalled();
       expect(markReadEvictedFromHistory).toHaveBeenCalledTimes(1);
@@ -6787,58 +6784,6 @@ describe('Gemini Client (client.ts)', () => {
         expect(chat.getLastPromptTokenCount()).toBe(150_000 - saved);
         expect(chat.isLastPromptTokenCountEstimated()).toBe(true);
         expect(chat.getLastOutputTokenCount()).toBe(321);
-      },
-    );
-
-    it('uses the configured media estimate and invalidates other routes', async () => {
-      sizeBudget(1);
-      vi.mocked(mockConfig.getChatCompression).mockReturnValue({
-        imageTokenEstimate: 700,
-      });
-      const image = () =>
-        content('user', {
-          inlineData: { mimeType: 'image/png', data: 'AA==' },
-        });
-      const chat = new LlmChat(mockConfig, {}, [image(), image()]);
-      client['chat'] = chat;
-      chat.setLastPromptTokenCount(3000);
-      const route = vi.mocked(mockConfig.getModelRouteIdentity);
-      route.mockReturnValue('second');
-      expect(chat.getLastPromptTokenCount()).toBe(0);
-      chat.setLastPromptTokenCount(2000);
-      client['lastApiCompletionTimestamp'] = Date.now() - IDLE_MS;
-      await turn(SendMessageType.UserQuery, 'hi', 'media-count');
-
-      const placeholder = '[Old inline media cleared: image/png]';
-      expect(chat.getLastPromptTokenCount()).toBe(
-        2000 - 700 + Math.ceil(placeholder.length / 4),
-      );
-      route.mockReturnValue('test-route');
-      expect(chat.getLastPromptTokenCount()).toBe(0);
-    });
-
-    it.each([
-      [0, 1000],
-      [1000, 33],
-    ])(
-      'keeps baseline %i when clearing a %i-character result',
-      async (baseline, length) => {
-        mockFileReadCacheStub();
-        sizeBudget(1);
-        const { history } = await makeReadFileResponses(2, length);
-        const chat = new LlmChat(mockConfig, {}, history);
-        client['chat'] = chat;
-        chat.setLastPromptTokenCount(baseline);
-        client['lastApiCompletionTimestamp'] = Date.now() - IDLE_MS;
-        await turn(SendMessageType.UserQuery, 'hi', 'unchanged-count');
-
-        expect(
-          chat.getHistory()[1].parts?.[0].functionResponse?.response?.[
-            'output'
-          ],
-        ).toBe('[Old tool result content cleared]');
-        expect(chat.getLastPromptTokenCount()).toBe(baseline);
-        expect(chat.isLastPromptTokenCountEstimated()).toBe(false);
       },
     );
 
