@@ -359,6 +359,29 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
     },
   );
 
+  it.skipIf(process.platform === 'win32')(
+    'skips an archived PR endpoint that is a dangling symlink',
+    async () => {
+      const id = makeUuid(817);
+      const active = service.getPrSessionPathForArchiveState(id, 'active');
+      const archived = service.getPrSessionPathForArchiveState(id, 'archived');
+      const archivedDir = path.dirname(archived);
+      const transcript = path.join(path.dirname(active), `${id}.jsonl`);
+      writeMinimalTranscript(transcript, id, workspaceCwd);
+      await upsertSessionPr(active, binding);
+      await fs.symlink(
+        path.join(path.dirname(archivedDir), 'missing-archive-target'),
+        archivedDir,
+      );
+      expect(await service.removeSession(id)).toBe(true);
+      expect(fsSync.existsSync(transcript)).toBe(false);
+      expect(fsSync.existsSync(active)).toBe(false);
+      expect(fsSync.existsSync(`${active}.lock`)).toBe(false);
+      expect(fsSync.existsSync(`${archived}.lock`)).toBe(false);
+      expect((await fs.lstat(archivedDir)).isSymbolicLink()).toBe(true);
+    },
+  );
+
   it.skipIf(!arePermissionBitsEnforced()).each(['binding', 'lock'])(
     'preserves the transcript when a read-only PR path has a %s',
     async (kind) => {

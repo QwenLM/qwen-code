@@ -138,12 +138,38 @@ async function canCreateDirectory(dir: string): Promise<boolean> {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT') {
-        const parent = path.dirname(dir);
-        if (parent === dir) return false;
-        dir = parent;
-        continue;
+        try {
+          // access() follows symlinks; lstat() distinguishes a missing name
+          // from one that exists but cannot resolve (e.g. a dangling symlink).
+          await fs.promises.lstat(dir);
+          return false;
+        } catch (statError) {
+          const reason = (statError as NodeJS.ErrnoException).code;
+          if (reason === 'ENOENT') {
+            const parent = path.dirname(dir);
+            if (parent === dir) return false;
+            dir = parent;
+            continue;
+          }
+          if (
+            reason === 'ENOTDIR' ||
+            reason === 'EACCES' ||
+            reason === 'EROFS' ||
+            reason === 'ELOOP' ||
+            reason === 'ENAMETOOLONG'
+          ) {
+            return false;
+          }
+          throw statError;
+        }
       }
-      if (code === 'ENOTDIR' || code === 'EACCES' || code === 'EROFS') {
+      if (
+        code === 'ENOTDIR' ||
+        code === 'EACCES' ||
+        code === 'EROFS' ||
+        code === 'ELOOP' ||
+        code === 'ENAMETOOLONG'
+      ) {
         return false;
       }
       throw error;
@@ -158,7 +184,9 @@ async function canHostPr(file: string): Promise<boolean> {
     return (await fs.promises.stat(dir)).isDirectory();
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOTDIR') return false;
+    if (code === 'ENOTDIR' || code === 'ELOOP' || code === 'ENAMETOOLONG') {
+      return false;
+    }
     if (code === 'ENOENT') return canCreateDirectory(path.dirname(file));
     if (code !== 'EACCES' && code !== 'EROFS') throw error;
     // An empty, read-only directory cannot accept a writer. Never skip a live lock.
@@ -168,7 +196,14 @@ async function canHostPr(file: string): Promise<boolean> {
         return true;
       } catch (statError) {
         const reason = (statError as NodeJS.ErrnoException).code;
-        if (reason !== 'ENOENT' && reason !== 'ENOTDIR') throw statError;
+        if (
+          reason !== 'ENOENT' &&
+          reason !== 'ENOTDIR' &&
+          reason !== 'ELOOP' &&
+          reason !== 'ENAMETOOLONG'
+        ) {
+          throw statError;
+        }
       }
     }
     return false;
