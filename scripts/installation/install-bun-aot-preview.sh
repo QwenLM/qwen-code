@@ -500,6 +500,10 @@ extract_aot_release_candidates() {
                 }
             }
         }
+        function ends_in_escape(text) {
+            if (match(text, /\\+$/) == 0) return 0
+            return RLENGTH % 2
+        }
         BEGIN {
             depth = 0
             root_seen = 0
@@ -508,175 +512,177 @@ extract_aot_release_candidates() {
             err = 0
         }
         {
-            line = $0
-            n = length(line)
-            i = 1
-            while (i <= n) {
-                c = substr(line, i, 1)
-                if (c == " " || c == "\t" || c == "\r" || c == "\n") {
-                    i++
-                    continue
-                }
-                if (depth == 0 && root_seen) {
-                    err = 1
-                    exit 2
-                }
-                if (c == "\"") {
-                    if (!root_seen) {
-                        err = 1
-                        exit 2
-                    }
-                    need = 0
-                    if (depth == 2 && stack[1] == "[" && stack[2] == "{") {
-                        if (expect_key[2] == 1 || cur_key[2] == "tag_name") need = 1
-                    } else if (depth == 4 && in_assets && stack[3] == "[" && stack[4] == "{") {
-                        if (expect_key[4] == 1 || cur_key[4] == "name" || cur_key[4] == "state") need = 1
-                    }
-                    i++
-                    val = ""
-                    had_esc = 0
-                    closed = 0
-                    while (i <= n) {
-                        ch = substr(line, i, 1)
-                        if (ch == "\\") {
-                            had_esc = 1
-                            i += 2
-                            continue
-                        }
-                        if (ch == "\"") {
-                            closed = 1
-                            i++
-                            break
-                        }
-                        if (need) val = val ch
+            # Split on the quote delimiter so string values are stepped over whole
+            # instead of one character at a time: substr() re-measures its source
+            # string on every call, which makes a per-character scan of a
+            # multi-megabyte release feed quadratic on the awk shipped with macOS.
+            nseg = split($0, seg, "\"")
+            s = 1
+            while (s <= nseg) {
+                line = seg[s]
+                n = length(line)
+                i = 1
+                while (i <= n) {
+                    c = substr(line, i, 1)
+                    if (c == " " || c == "\t" || c == "\r" || c == "\n") {
                         i++
+                        continue
                     }
-                    if (!closed) {
+                    if (depth == 0 && root_seen) {
                         err = 1
                         exit 2
                     }
-                    if (depth > 0 && stack[depth] == "{") {
-                        if (expect_key[depth] == 1) {
-                            cur_key[depth] = (need && !had_esc) ? val : ""
-                        } else {
-                            if (depth == 2 && stack[1] == "[") {
-                                if (cur_key[2] == "tag_name") rel_tag = had_esc ? "" : val
-                                else if (cur_key[2] == "draft") rel_draft = ""
-                            } else if (depth == 4 && in_assets && stack[3] == "[") {
-                                if (cur_key[4] == "name") asset_name = had_esc ? "" : val
-                                else if (cur_key[4] == "state") {
-                                    has_asset_state = 1
-                                    asset_state = had_esc ? "" : val
-                                }
-                            }
-                            cur_key[depth] = ""
-                        }
-                    }
-                    continue
-                }
-                if (c == "{") {
-                    if (!root_seen) root_seen = 1
-                    clear_non_scalar_field()
-                    depth++
-                    stack[depth] = "{"
-                    expect_key[depth] = 1
-                    cur_key[depth] = ""
-                    if (depth == 2 && stack[1] == "[") {
-                        rel_tag = ""
-                        rel_draft = ""
-                        has_archive = 0
-                        has_sums = 0
-                    } else if (depth == 4 && in_assets && stack[3] == "[") {
-                        asset_name = ""
-                        asset_state = ""
-                        has_asset_state = 0
-                    }
-                    i++
-                    continue
-                }
-                if (c == "}") {
-                    if (depth <= 0 || stack[depth] != "{") {
-                        err = 1
-                        exit 2
-                    }
-                    if (depth == 4 && in_assets && stack[3] == "[") {
-                        if (!has_asset_state || asset_state == "uploaded") {
-                            if (asset_name == target_archive) has_archive = 1
-                            if (asset_name == "SHA256SUMS") has_sums = 1
-                        }
-                    } else if (depth == 2 && stack[1] == "[") {
-                        if (rel_draft != "true" && has_archive && has_sums && rel_tag != "") {
-                            print rel_tag
-                        }
-                    }
-                    depth--
-                    if (depth > 0 && stack[depth] == "{") cur_key[depth] = ""
-                    i++
-                    continue
-                }
-                if (c == "[") {
-                    if (!root_seen) {
-                        root_seen = 1
-                        root_is_array = 1
-                    }
-                    if (depth == 2 && stack[1] == "[" && stack[2] == "{" && expect_key[2] == 0 && cur_key[2] == "assets") {
-                        in_assets = 1
-                    } else {
+                    if (c == "{") {
+                        if (!root_seen) root_seen = 1
                         clear_non_scalar_field()
-                    }
-                    depth++
-                    stack[depth] = "["
-                    expect_key[depth] = 0
-                    cur_key[depth] = ""
-                    i++
-                    continue
-                }
-                if (c == "]") {
-                    if (depth <= 0 || stack[depth] != "[") {
-                        err = 1
-                        exit 2
-                    }
-                    if (depth == 3 && in_assets) in_assets = 0
-                    depth--
-                    if (depth > 0 && stack[depth] == "{") cur_key[depth] = ""
-                    i++
-                    continue
-                }
-                if (c == ":") {
-                    if (depth > 0 && stack[depth] == "{") expect_key[depth] = 0
-                    i++
-                    continue
-                }
-                if (c == ",") {
-                    if (depth > 0 && stack[depth] == "{") {
+                        depth++
+                        stack[depth] = "{"
                         expect_key[depth] = 1
                         cur_key[depth] = ""
+                        if (depth == 2 && stack[1] == "[") {
+                            rel_tag = ""
+                            rel_draft = ""
+                            has_archive = 0
+                            has_sums = 0
+                        } else if (depth == 4 && in_assets && stack[3] == "[") {
+                            asset_name = ""
+                            asset_state = ""
+                            has_asset_state = 0
+                        }
+                        i++
+                        continue
                     }
-                    i++
-                    continue
+                    if (c == "}") {
+                        if (depth <= 0 || stack[depth] != "{") {
+                            err = 1
+                            exit 2
+                        }
+                        if (depth == 4 && in_assets && stack[3] == "[") {
+                            if (!has_asset_state || asset_state == "uploaded") {
+                                if (asset_name == target_archive) has_archive = 1
+                                if (asset_name == "SHA256SUMS") has_sums = 1
+                            }
+                        } else if (depth == 2 && stack[1] == "[") {
+                            if (rel_draft != "true" && has_archive && has_sums && rel_tag != "") {
+                                print rel_tag
+                            }
+                        }
+                        depth--
+                        if (depth > 0 && stack[depth] == "{") cur_key[depth] = ""
+                        i++
+                        continue
+                    }
+                    if (c == "[") {
+                        if (!root_seen) {
+                            root_seen = 1
+                            root_is_array = 1
+                        }
+                        if (depth == 2 && stack[1] == "[" && stack[2] == "{" && expect_key[2] == 0 && cur_key[2] == "assets") {
+                            in_assets = 1
+                        } else {
+                            clear_non_scalar_field()
+                        }
+                        depth++
+                        stack[depth] = "["
+                        expect_key[depth] = 0
+                        cur_key[depth] = ""
+                        i++
+                        continue
+                    }
+                    if (c == "]") {
+                        if (depth <= 0 || stack[depth] != "[") {
+                            err = 1
+                            exit 2
+                        }
+                        if (depth == 3 && in_assets) in_assets = 0
+                        depth--
+                        if (depth > 0 && stack[depth] == "{") cur_key[depth] = ""
+                        i++
+                        continue
+                    }
+                    if (c == ":") {
+                        if (depth > 0 && stack[depth] == "{") expect_key[depth] = 0
+                        i++
+                        continue
+                    }
+                    if (c == ",") {
+                        if (depth > 0 && stack[depth] == "{") {
+                            expect_key[depth] = 1
+                            cur_key[depth] = ""
+                        }
+                        i++
+                        continue
+                    }
+                    if (!root_seen) {
+                        err = 1
+                        exit 2
+                    }
+                    tok = ""
+                    while (i <= n) {
+                        ch = substr(line, i, 1)
+                        if (ch == " " || ch == "\t" || ch == "\r" || ch == "\n" || ch == "," || ch == "}" || ch == "]" || ch == ":") break
+                        tok = tok ch
+                        i++
+                    }
+                    if (depth == 2 && stack[1] == "[" && stack[2] == "{" && expect_key[2] == 0) {
+                        if (cur_key[2] == "draft") rel_draft = tok
+                        else if (cur_key[2] == "tag_name") rel_tag = ""
+                    } else if (depth == 4 && in_assets && stack[3] == "[" && stack[4] == "{" && expect_key[4] == 0) {
+                        if (cur_key[4] == "name") asset_name = ""
+                        else if (cur_key[4] == "state") {
+                            has_asset_state = 1
+                            asset_state = tok
+                        }
+                    }
+                    if (depth > 0 && stack[depth] == "{") cur_key[depth] = ""
                 }
-                if (!root_seen) {
+                s++
+                if (s > nseg) break
+                if (depth == 0) {
                     err = 1
                     exit 2
                 }
-                tok = ""
-                while (i <= n) {
-                    ch = substr(line, i, 1)
-                    if (ch == " " || ch == "\t" || ch == "\r" || ch == "\n" || ch == "," || ch == "}" || ch == "]" || ch == ":") break
-                    tok = tok ch
-                    i++
+                e = s
+                while (e <= nseg && ends_in_escape(seg[e])) e++
+                if (e >= nseg) {
+                    err = 1
+                    exit 2
                 }
-                if (depth == 2 && stack[1] == "[" && stack[2] == "{" && expect_key[2] == 0) {
-                    if (cur_key[2] == "draft") rel_draft = tok
-                    else if (cur_key[2] == "tag_name") rel_tag = ""
-                } else if (depth == 4 && in_assets && stack[3] == "[" && stack[4] == "{" && expect_key[4] == 0) {
-                    if (cur_key[4] == "name") asset_name = ""
-                    else if (cur_key[4] == "state") {
-                        has_asset_state = 1
-                        asset_state = tok
+                need = 0
+                if (depth == 2 && stack[1] == "[" && stack[2] == "{") {
+                    if (expect_key[2] == 1 || cur_key[2] == "tag_name") need = 1
+                } else if (depth == 4 && in_assets && stack[3] == "[" && stack[4] == "{") {
+                    if (expect_key[4] == 1 || cur_key[4] == "name" || cur_key[4] == "state") need = 1
+                }
+                val = ""
+                had_esc = 0
+                if (need) {
+                    k = s
+                    while (k <= e) {
+                        if (index(seg[k], "\\") > 0) had_esc = 1
+                        val = val seg[k]
+                        if (k < e) val = val "\""
+                        k++
                     }
                 }
-                if (depth > 0 && stack[depth] == "{") cur_key[depth] = ""
+                if (depth > 0 && stack[depth] == "{") {
+                    if (expect_key[depth] == 1) {
+                        cur_key[depth] = (need && !had_esc) ? val : ""
+                    } else {
+                        if (depth == 2 && stack[1] == "[") {
+                            if (cur_key[2] == "tag_name") rel_tag = had_esc ? "" : val
+                            else if (cur_key[2] == "draft") rel_draft = ""
+                        } else if (depth == 4 && in_assets && stack[3] == "[") {
+                            if (cur_key[4] == "name") asset_name = had_esc ? "" : val
+                            else if (cur_key[4] == "state") {
+                                has_asset_state = 1
+                                asset_state = had_esc ? "" : val
+                            }
+                        }
+                        cur_key[depth] = ""
+                    }
+                }
+                s = e + 1
             }
         }
         END {
