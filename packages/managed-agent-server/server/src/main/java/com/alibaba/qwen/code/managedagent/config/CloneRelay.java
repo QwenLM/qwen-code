@@ -23,10 +23,15 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 final class CloneRelay {
+    private static final System.Logger LOG = System.getLogger(CloneRelay.class.getName());
+    private static final double DIAL_BURST = 16;
+    private static final double DIAL_PER_SECOND = 2;
     private final Binding binding;
     private final CloneEgressLease lease;
     private final UnixDomainPrincipal worker;
     private final Inet4Address github;
+    private double dialTokens = DIAL_BURST;
+    private long dialRefill = System.nanoTime();
 
     CloneRelay(Binding binding, ManagedAgentSettings settings, UnixDomainPrincipal worker, Inet4Address github) {
         this.binding = binding;
@@ -41,6 +46,21 @@ final class CloneRelay {
 
     void revoke() {
         lease.revoke();
+    }
+
+    private static void stopped(String reason) {
+        LOG.log(System.Logger.Level.WARNING, "clone relay stopped: {0}", reason);
+    }
+
+    private boolean dialAllowed() {
+        long now = System.nanoTime();
+        dialTokens = Math.min(DIAL_BURST, dialTokens + (now - dialRefill) * DIAL_PER_SECOND / 1_000_000_000d);
+        dialRefill = now;
+        if (dialTokens < 1) {
+            return false;
+        }
+        dialTokens -= 1;
+        return true;
     }
 
     private boolean live() {
@@ -83,23 +103,44 @@ final class CloneRelay {
     synchronized void run(ServerSocketChannel listener) throws IOException {
         List<Session> sessions = new ArrayList<>();
         try (listener; Selector selector = Selector.open()) {
-            if (!live() || !"Linux".equals(System.getProperty("os.name")) || worker == null
-                    || !publicAddress(github) || !"github.com".equals(new InetSocketAddress(github, 443).getHostString())
-                    || !protectedListener(listener)) {
+            if (!live()) {
+                stopped("authority");
+                return;
+            }
+            if (!"Linux".equals(System.getProperty("os.name"))) {
+                stopped("host");
+                return;
+            }
+            if (worker == null) {
+                stopped("peer");
+                return;
+            }
+            if (!publicAddress(github) || !"github.com".equals(new InetSocketAddress(github, 443).getHostString())) {
+                stopped("target");
+                return;
+            }
+            if (!protectedListener(listener)) {
+                stopped("listener");
                 return;
             }
             listener.configureBlocking(false);
             listener.register(selector, SelectionKey.OP_ACCEPT);
             long checked = System.nanoTime();
-            while (!Thread.currentThread().isInterrupted() && listener.isOpen() && live()) {
+            while (!Thread.currentThread().isInterrupted() && listener.isOpen()) {
+                if (!live()) {
+                    stopped("authority");
+                    return;
+                }
                 selector.select(50);
                 selector.selectedKeys().clear();
                 if (!live()) {
+                    stopped("authority");
                     return;
                 }
                 long now = System.nanoTime();
                 if (now - checked >= TimeUnit.MILLISECONDS.toNanos(50)) {
                     if (!protectedListener(listener)) {
+                        stopped("listener");
                         return;
                     }
                     checked = now;
@@ -108,6 +149,7 @@ final class CloneRelay {
                 if (client != null) {
                     try {
                         if (!protectedListener(listener)) {
+                            stopped("listener");
                             return;
                         }
                         if (sessions.size() < 8 && worker.equals(client.getOption(ExtendedSocketOptions.SO_PEERCRED))
@@ -136,6 +178,10 @@ final class CloneRelay {
                     iterator.remove();
                 }
             }
+            stopped(Thread.currentThread().isInterrupted() ? "interrupted" : "closed");
+        } catch (IOException failure) {
+            stopped("io");
+            throw failure;
         } finally {
             revoke();
             sessions.forEach(Session::close);
@@ -156,8 +202,8 @@ final class CloneRelay {
 
         boolean step(Selector selector) throws IOException {
             long now = System.nanoTime();
-            if (!live() || now - start >= TimeUnit.MINUTES.toNanos(10)
-                    || now - progress >= TimeUnit.SECONDS.toNanos(30)) {
+            if (!live() || now - start >= TimeUnit.MINUTES.toNanos(20)
+                    || now - progress >= TimeUnit.SECONDS.toNanos(120)) {
                 return false;
             }
             if (upstream == null) {
@@ -169,6 +215,10 @@ final class CloneRelay {
                 }
                 if (!request.clientHello() || !live()) {
                     return false;
+                }
+                if (!dialAllowed()) {
+                    client.keyFor(selector).interestOps(0);
+                    return true;
                 }
                 upstream = SocketChannel.open(StandardProtocolFamily.INET);
                 upstream.configureBlocking(false);
