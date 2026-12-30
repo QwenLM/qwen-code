@@ -6,7 +6,6 @@ import com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -58,9 +57,7 @@ public interface ExternalShellPublication {
      * Retires a channel whose execution never started, freeing its worker slot
      * and drained-stop state. A channel whose capture started is left intact.
      */
-    default CompletionStage<Void> discard(RuntimeLease lease,
+    CompletionStage<Void> discard(RuntimeLease lease,
             RuntimeBindingRecord binding, ToolExecutionRecord execution,
-            RuntimePublicationGrant grant) {
-        return CompletableFuture.completedFuture(null);
-    }
+            RuntimePublicationGrant grant);
 }

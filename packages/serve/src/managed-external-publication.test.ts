@@ -280,6 +280,9 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       }),
     ).toEqual({ protocolVersion: 2, discarded: true });
     expect(
+      (await fs.readdir(root)).filter((name) => name.startsWith('channel-')),
+    ).toHaveLength(0);
+    expect(
       await post('/internal/managed-runtime/v2/publication:stop-drained', {
         protocolVersion: 2,
         channel: 'all',
@@ -1434,6 +1437,73 @@ describe.skipIf(process.platform === 'win32')(
         state: 'undrained',
         channels: [id],
       });
+    });
+
+    it('leaves a started channel intact on broker discard', async () => {
+      const call = shellCall(0, 'printf started');
+      const id = await publication!.begin(call, Date.now() + 60_000, captureId);
+      const { sink } = await publication!.prepare(call);
+      sink.setStarted(1000);
+      await publication!['discardBrokerChannel'](call.capture.executionCallId);
+      expect(
+        (await fs.readdir(root)).filter((name) => name.startsWith('channel-')),
+      ).toHaveLength(1);
+      expect(await publication!.read(id, 'stdout', 0, -1)).toEqual({
+        state: 'pending',
+      });
+      expect(await publication!.stopDrained(executor)).toEqual({
+        state: 'undrained',
+        channels: [id],
+      });
+    });
+
+    it('leaves a finalized channel intact on broker discard', async () => {
+      const call = shellCall(0, 'printf finalized');
+      const id = await publication!.begin(call, Date.now() + 60_000, captureId);
+      const { sink, identity } = await publication!.prepare(call);
+      sink.setStarted(1000);
+      await sink.write('stdout', Buffer.from('finalized'));
+      await sink.finish('stdout', true);
+      await sink.finish('stderr', true);
+      sink.setProcessResult({
+        rawOutput: Buffer.from('finalized'),
+        output: 'finalized',
+        exitCode: 0,
+        signal: null,
+        error: null,
+        aborted: false,
+        pid: 1000,
+        executionMethod: 'child_process',
+      });
+      const envelope = await sink.finalize('success', []);
+      await publication!.finish(identity, envelope);
+      await publication!['discardBrokerChannel'](call.capture.executionCallId);
+      expect(
+        (await fs.readdir(root)).filter((name) => name.startsWith('channel-')),
+      ).toHaveLength(1);
+      expect(await publication!.read(id, 'stdout', 0, -1)).toMatchObject({
+        state: 'ready',
+      });
+      expect(await publication!.stopDrained(executor)).toEqual({
+        state: 'undrained',
+        channels: [id],
+      });
+    });
+
+    it('refuses discardWorkerRun on a finalized channel', async () => {
+      const call = shellCall(0, '');
+      await publication!.begin(call, Date.now() + 60_000, captureId);
+      const { sink, identity } = await publication!.prepare(call);
+      const envelope = await sink.finalize('success', []);
+      expect(envelope.executionStatus).toBe('not_started');
+      await publication!.finish(identity, envelope);
+      await publication!.discardWorkerRun(call.capture.executionCallId);
+      expect(
+        (await fs.readdir(root)).filter((name) => name.startsWith('channel-')),
+      ).toHaveLength(1);
+      expect(publication!.hasExecution(call.capture.executionCallId)).toBe(
+        true,
+      );
     });
 
     it('gates executor discardWorkerRun strictly on executionStatus === not_started', async () => {
