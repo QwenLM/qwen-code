@@ -56,7 +56,12 @@ import {
   getCachedStringWidth,
   sanitizeMultilineForDisplay,
   toCodePoints,
+  truncateToWidth,
 } from '../../utils/textUtils.js';
+import {
+  autoApprovalDisplay,
+  autoApprovalReviewDelayMs,
+} from '../../opentui/auto-approval-ui.js';
 import { TOOL_DISPLAY_BY_NAME } from '../../utils/tool-display-map.js';
 import { toggleKeyHint } from './ConversationMessages.js';
 
@@ -792,8 +797,35 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
   isFocused,
   isPending,
   executionStartTime,
+  autoApproval,
 }) => {
   const settings = useSettings();
+  const [autoApprovalNow, setAutoApprovalNow] = React.useState(() =>
+    Date.now(),
+  );
+  const autoApprovalResult = autoApproval?.result;
+  const autoApprovalStartedAt = autoApproval?.stages[0]?.startedAt;
+  React.useEffect(() => {
+    if (autoApprovalResult !== 'reviewing') return;
+    const startedAt = autoApprovalStartedAt ?? Date.now();
+    const delay = Math.max(
+      0,
+      autoApprovalReviewDelayMs - (Date.now() - startedAt),
+    );
+    const timer = setTimeout(() => setAutoApprovalNow(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [autoApprovalResult, autoApprovalStartedAt]);
+  const autoApprovalRow = autoApproval
+    ? autoApprovalDisplay(autoApproval, autoApprovalNow)
+    : undefined;
+  const autoApprovalColor =
+    autoApprovalRow?.tone === 'green'
+      ? theme.status.success
+      : autoApprovalRow?.tone === 'yellow'
+        ? theme.status.warning
+        : autoApprovalRow?.tone === 'red'
+          ? theme.status.error
+          : theme.text.secondary;
   const isThisShellFocused =
     (name === SHELL_COMMAND_NAME || name === SHELL_NAME) &&
     status === ToolCallStatus.Executing &&
@@ -1028,6 +1060,16 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
         <Box paddingLeft={STATUS_INDICATOR_WIDTH} width="100%">
           <Text color={theme.text.secondary} wrap="wrap">
             {inlineToolArgs}
+          </Text>
+        </Box>
+      )}
+      {autoApprovalRow && (
+        <Box paddingLeft={STATUS_INDICATOR_WIDTH} width="100%">
+          <Text color={autoApprovalColor} wrap="truncate-end">
+            {truncateToWidth(
+              `${autoApprovalRow.label}${autoApprovalRow.detail ? ` · ${autoApprovalRow.detail}` : ''}`,
+              Math.max(0, innerWidth),
+            )}
           </Text>
         </Box>
       )}

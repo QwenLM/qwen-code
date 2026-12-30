@@ -84,11 +84,16 @@ import { formatInlineToolArgsJson } from '../components/messages/ToolMessage.js'
 import {
   getCachedStringWidth,
   sanitizeTerminalText,
+  truncateToWidth,
 } from '../utils/textUtils.js';
 import { getCompressionStatusText } from '../utils/compression-text.js';
 import { ICON } from '../constants.js';
 import { formatClockTime, formatDuration } from '../utils/formatters.js';
 import { getArenaStatusLabel } from '../utils/displayUtils.js';
+import {
+  autoApprovalDisplay,
+  autoApprovalReviewDelayMs,
+} from './auto-approval-ui.js';
 import { ToolCallStatus, type ArenaAgentCardData } from '../types.js';
 import { isHistoryItemVisibleAfterRestore } from '../types.js';
 import { t } from '../../i18n/index.js';
@@ -1142,16 +1147,48 @@ function ToolCard({
   shellFocus?: 'available' | 'focused';
 }) {
   const [clickedOpen, setClickedOpen] = useState(false);
+  const [autoApprovalNow, setAutoApprovalNow] = useState(() => Date.now());
+  const autoApprovalResult = item.autoApproval?.result;
+  const autoApprovalStartedAt = item.autoApproval?.stages[0]?.startedAt;
+  useEffect(() => {
+    if (autoApprovalResult !== 'reviewing') return;
+    const startedAt = autoApprovalStartedAt ?? Date.now();
+    const delay = Math.max(
+      0,
+      autoApprovalReviewDelayMs - (Date.now() - startedAt),
+    );
+    const timer = setTimeout(() => setAutoApprovalNow(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [autoApprovalResult, autoApprovalStartedAt]);
+  const autoApproval = item.autoApproval
+    ? autoApprovalDisplay(item.autoApproval, autoApprovalNow)
+    : undefined;
   const status = toolStatusMeta(item);
   if (item.compactToolSummary !== undefined) {
     return (
-      <box flexDirection="row" height={1}>
-        <box width={STATUS_INDICATOR_WIDTH}>
-          <text fg={status.color}>{status.glyph}</text>
+      <box flexDirection="column" height={autoApproval ? 2 : 1}>
+        <box flexDirection="row" height={1}>
+          <box width={STATUS_INDICATOR_WIDTH}>
+            <text fg={status.color}>{status.glyph}</text>
+          </box>
+          <text fg={C.dim} flexGrow={1} wrapMode="none" {...selectionProps()}>
+            {item.compactToolSummary}
+          </text>
         </box>
-        <text fg={C.dim} flexGrow={1} wrapMode="none" {...selectionProps()}>
-          {item.compactToolSummary}
-        </text>
+        {autoApproval ? (
+          <box paddingLeft={STATUS_INDICATOR_WIDTH}>
+            <text
+              fg={C[autoApproval.tone]}
+              wrapMode="none"
+              {...selectionProps()}
+            >
+              {truncateToWidth(
+                `${autoApproval.label}${autoApproval.detail ? ` · ${autoApproval.detail}` : ''}`,
+                Math.max(0, width - STATUS_INDICATOR_WIDTH),
+              )}
+            </text>
+          </box>
+        ) : null}
       </box>
     );
   }
@@ -1266,6 +1303,16 @@ function ToolCard({
           </text>
         ) : null}
       </box>
+      {autoApproval ? (
+        <box paddingLeft={STATUS_INDICATOR_WIDTH}>
+          <text fg={C[autoApproval.tone]} wrapMode="none" {...selectionProps()}>
+            {truncateToWidth(
+              `${autoApproval.label}${autoApproval.detail ? ` · ${autoApproval.detail}` : ''}`,
+              Math.max(0, width - STATUS_INDICATOR_WIDTH),
+            )}
+          </text>
+        </box>
+      ) : null}
       {collapsed ? null : (
         <>
           {cap.hiddenRows > 0 && (

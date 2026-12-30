@@ -1,0 +1,163 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+// @vitest-environment jsdom
+
+import { describe, it, expect, vi } from 'vitest';
+import { render, act } from '@testing-library/react';
+
+vi.mock('@opentui/core', () => {
+  class Renderable {
+    id = '';
+    visible = true;
+    isDestroyed = false;
+    children: Renderable[] = [];
+    getChildren() {
+      return this.children;
+    }
+    findDescendantById(id: string): Renderable | undefined {
+      for (const child of this.children) {
+        if (child.id === id) return child;
+        const found = child.findDescendantById(id);
+        if (found) return found;
+      }
+      return undefined;
+    }
+  }
+  class TextBufferRenderable extends Renderable {
+    plainText = '';
+  }
+  class MarkdownRenderable extends Renderable {
+    content = '';
+  }
+  class EditBufferRenderable extends TextBufferRenderable {}
+  class TextareaRenderable extends EditBufferRenderable {}
+  class SelectRenderable extends Renderable {}
+  class TextTableRenderable extends Renderable {}
+  return {
+    SyntaxStyle: { fromStyles: () => ({}) },
+    MouseButton: { LEFT: 0 },
+    Renderable,
+    TextBufferRenderable,
+    MarkdownRenderable,
+    EditBufferRenderable,
+    TextareaRenderable,
+    SelectRenderable,
+    TextTableRenderable,
+  };
+});
+
+const mocks = vi.hoisted(() => {
+  async function buildJsxRuntime() {
+    const React = await import('react');
+    const jsx = (
+      type: unknown,
+      props: { children?: unknown; key?: React.Key } | null,
+      key?: React.Key,
+    ) => {
+      const config = key === undefined ? props : { ...props, key };
+      const children = (config?.children ?? null) as React.ReactNode;
+      if (type === 'box' || type === 'text' || type === 'span') {
+        const dom: Record<string, unknown> = key === undefined ? {} : { key };
+        const source = (config ?? {}) as Record<string, unknown>;
+        for (const name of ['fg', 'bg', 'borderColor', 'attributes']) {
+          if (source[name] !== undefined) dom[`data-${name}`] = source[name];
+        }
+        if (source['ref'] !== undefined) dom['ref'] = source['ref'];
+        return React.createElement(
+          type === 'box' ? 'div' : 'span',
+          dom,
+          children,
+        );
+      }
+      return React.createElement(
+        type as React.ElementType,
+        config as Record<string, unknown>,
+        children,
+      );
+    };
+    return { jsx, jsxs: jsx, jsxDEV: jsx, Fragment: React.Fragment };
+  }
+
+  const renderer = {
+    on: vi.fn(),
+    off: vi.fn(),
+    requestRender: vi.fn(),
+  };
+  return { buildJsxRuntime, renderer };
+});
+
+vi.mock('@opentui/react/jsx-runtime', () => mocks.buildJsxRuntime());
+vi.mock('@opentui/react/jsx-dev-runtime', () => mocks.buildJsxRuntime());
+vi.mock('@opentui/react', () => ({ useRenderer: () => mocks.renderer }));
+
+import { OpenTuiTranscriptView } from './transcript-view.js';
+import type { LiveToolItem } from './live-session-model.js';
+
+const toolItem = (overrides: Partial<LiveToolItem> = {}): LiveToolItem => ({
+  kind: 'tool',
+  id: 't1',
+  tool: 'run_shell_command',
+  title: 'run_shell_command',
+  output: '',
+  done: false,
+  ...overrides,
+});
+
+describe('OpenTuiTranscriptView autoApproval', () => {
+  it('shows delayed Auto review status and terminal metadata within a narrow width', () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const item = toolItem({
+      autoApproval: {
+        id: 'review-1',
+        source: 'classifier',
+        result: 'reviewing',
+        stages: [
+          {
+            stage: 'fast',
+            model: 'fast-model',
+            status: 'running',
+            startedAt: now,
+          },
+        ],
+      },
+    });
+    const view = render(
+      <OpenTuiTranscriptView items={[item]} availableWidth={40} />,
+    );
+    expect(view.container.textContent).not.toContain('Auto · reviewing');
+    act(() => vi.advanceTimersByTime(500));
+    expect(view.container.textContent).toContain('Auto · reviewing · fast');
+    view.rerender(
+      <OpenTuiTranscriptView
+        items={[
+          toolItem({
+            done: true,
+            autoApproval: {
+              ...item.autoApproval!,
+              result: 'approved',
+              durationMs: 750,
+              stages: [
+                {
+                  ...item.autoApproval!.stages[0],
+                  status: 'completed',
+                  durationMs: 300,
+                  inputTokens: 0,
+                },
+              ],
+            },
+          }),
+        ]}
+        availableWidth={40}
+      />,
+    );
+    expect(view.container.textContent).toContain('Auto · approved');
+    expect(view.container.textContent).toContain('0');
+    expect(view.container.textContent).not.toContain('tool parameters');
+    view.unmount();
+    vi.useRealTimers();
+  });
+});

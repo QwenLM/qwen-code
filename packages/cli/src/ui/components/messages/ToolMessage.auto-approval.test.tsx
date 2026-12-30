@@ -1,0 +1,114 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { act } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import { render } from 'ink-testing-library';
+import { ToolMessage } from './ToolMessage.js';
+import { StreamingState, ToolCallStatus } from '../../types.js';
+import { StreamingContext } from '../../contexts/StreamingContext.js';
+import { SettingsContext } from '../../contexts/SettingsContext.js';
+import type { LoadedSettings } from '../../../config/settings.js';
+
+const mockSettings = { merged: { ui: {} } } as unknown as LoadedSettings;
+
+function renderToolMessage(props: React.ComponentProps<typeof ToolMessage>) {
+  return render(
+    <SettingsContext.Provider value={mockSettings}>
+      <StreamingContext.Provider value={StreamingState.Idle}>
+        <ToolMessage {...props} />
+      </StreamingContext.Provider>
+    </SettingsContext.Provider>,
+  );
+}
+
+describe('ToolMessage autoApproval (Ink parity)', () => {
+  it('delays reviewing row by 500ms and displays terminal snapshot metadata', () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const baseProps: React.ComponentProps<typeof ToolMessage> = {
+        callId: 'call-1',
+        name: 'Shell',
+        description: 'npm test',
+        resultDisplay: undefined,
+        status: ToolCallStatus.Pending,
+        confirmationDetails: undefined,
+        contentWidth: 80,
+      };
+
+      const { lastFrame, rerender, unmount } = renderToolMessage({
+        ...baseProps,
+        autoApproval: {
+          id: 'review-1',
+          source: 'classifier',
+          result: 'reviewing',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'fast-model',
+              status: 'running',
+              startedAt: now,
+            },
+          ],
+        },
+      });
+
+      expect(lastFrame()).not.toContain('Auto · reviewing');
+      act(() => vi.advanceTimersByTime(500));
+      expect(lastFrame()).toContain('Auto · reviewing · fast');
+
+      rerender(
+        <SettingsContext.Provider value={mockSettings}>
+          <StreamingContext.Provider value={StreamingState.Idle}>
+            <ToolMessage
+              {...baseProps}
+              status={ToolCallStatus.Success}
+              autoApproval={{
+                id: 'review-1',
+                source: 'classifier',
+                result: 'approved',
+                durationMs: 420,
+                stages: [
+                  {
+                    stage: 'fast',
+                    model: 'fast-model',
+                    status: 'completed',
+                    startedAt: now,
+                    durationMs: 400,
+                    inputTokens: 12,
+                    outputTokens: 0,
+                  },
+                ],
+              }}
+            />
+          </StreamingContext.Provider>
+        </SettingsContext.Provider>,
+      );
+
+      expect(lastFrame()).toContain('Auto · approved');
+      expect(lastFrame()).toContain('input 12, output 0');
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('omits Auto row for legacy calls without autoApproval', () => {
+    const { lastFrame, unmount } = renderToolMessage({
+      callId: 'call-legacy',
+      name: 'Read',
+      description: 'README.md',
+      resultDisplay: undefined,
+      status: ToolCallStatus.Success,
+      confirmationDetails: undefined,
+      contentWidth: 80,
+    });
+
+    expect(lastFrame()).not.toContain('Auto ·');
+    unmount();
+  });
+});

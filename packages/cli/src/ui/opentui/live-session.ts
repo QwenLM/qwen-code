@@ -382,6 +382,15 @@ function atMentionCardEvents(
       tool: display.name,
       title: display.description,
     },
+    ...(display.autoApproval
+      ? [
+          {
+            type: 'auto-approval' as const,
+            id: display.callId,
+            snapshot: display.autoApproval,
+          },
+        ]
+      : []),
   ];
   const result = toolResultEvent(display.callId, display.resultDisplay);
   if (result) events.push(result);
@@ -1419,6 +1428,19 @@ async function* runLivePromptEvents(
     // callIds whose real invocation description already went out (one per
     // call, ink mapToDisplay parity).
     const descriptionSeen = new Set<string>();
+    const autoApprovalKeys = new Map<string, string>();
+    const emitAutoApproval = (call: InteractiveToolCall) => {
+      if (!('autoApproval' in call) || !call.autoApproval) return;
+      const callId = call.request.callId;
+      const key = JSON.stringify(call.autoApproval);
+      if (autoApprovalKeys.get(callId) === key) return;
+      autoApprovalKeys.set(callId, key);
+      live.push({
+        type: 'auto-approval',
+        id: callId,
+        snapshot: call.autoApproval,
+      });
+    };
     // Calls last seen in the scheduler's queued state, so a status only goes
     // out when it changes.
     const queuedSeen = new Set<string>();
@@ -1655,6 +1677,9 @@ async function* runLivePromptEvents(
           else queuedSeen.delete(callId);
           live.push({ type: 'tool-queued', id: callId, queued });
         }
+        for (const c of calls) {
+          if (descriptionSeen.has(c.request.callId)) emitAutoApproval(c);
+        }
       },
       onAllToolCallsComplete: async (calls) => {
         if (isBatchFinished?.()) {
@@ -1663,6 +1688,7 @@ async function* runLivePromptEvents(
         }
         schedulerCompleted = true;
         closeShellOwner();
+        for (const c of calls) emitAutoApproval(c);
         publishToolHistory(calls);
         emitPermissionTransitions(calls);
         completed = calls.filter(

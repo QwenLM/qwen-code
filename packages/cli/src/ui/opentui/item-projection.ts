@@ -1394,6 +1394,13 @@ export function projectHistoryToStreamEvents(
           }
           const args = formatToolArgs(tool.args);
           if (args) events.push({ type: 'tool-args', id: tool.callId, args });
+          if (tool.autoApproval) {
+            events.push({
+              type: 'auto-approval',
+              id: tool.callId,
+              snapshot: tool.autoApproval,
+            });
+          }
           const result = toolResultEvent(
             tool.callId,
             tool.resultDisplay,
