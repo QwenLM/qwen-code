@@ -84,7 +84,9 @@ describe('InboxModelSummary', () => {
     );
     expect(
       screen.getAllByRole('definition').map((el) => el.textContent),
-    ).toEqual(['Off', 'Not selected', 'Default', '0']);
+    ).toEqual(['Off', 'Not selected']);
+    expect(screen.queryByText('New session model')).toBeNull();
+    expect(screen.queryByText('Model pools')).toBeNull();
   });
 
   it.each([
@@ -154,7 +156,7 @@ describe('InboxModelSummary', () => {
     );
     expect(
       screen.getAllByRole('definition').map((el) => el.textContent),
-    ).toEqual(['Automatic within grants', 'Regular', 'Worker', '0']);
+    ).toEqual(['Automatic within grants', 'Regular', 'Worker']);
   });
 
   it('distinguishes forced off from saved off and identifies each missing model', () => {
@@ -179,7 +181,6 @@ describe('InboxModelSummary', () => {
       'Require confirmation · Paused: model unavailable',
       'lost · Unavailable',
       'removed · Unavailable',
-      '0',
     ]);
     rerender(summary('off'));
     expect(screen.getByText('Off')).toBeTruthy();
