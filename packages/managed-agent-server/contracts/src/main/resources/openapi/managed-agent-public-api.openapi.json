@@ -1732,7 +1732,7 @@
         "tags": ["WebShell"],
         "operationId": "queryWebShellSessionOptions",
         "x-qwen-implementation-status": "implemented",
-        "description": "Read effective approval policy options and the caller's allowedActorIds-filtered model catalog (when modelSelectionSupported is true) for an Agent in the authenticated tenant. Requires an actor. Does not create a Session or change an existing policy.",
+        "description": "Read effective approval policy options and the caller's allowedActorIds-filtered model catalog (when modelSelectionSupported is true) for an Agent in the authenticated tenant. Requires an actor. Supply workspaceId for the built-in Agent to select the target Workspace's creation modes. Without it, mixed deployments publish the common approval modes. Does not create a Session or change an existing policy.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1758,6 +1758,7 @@
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
           "413": { "$ref": "#/components/responses/PayloadTooLarge" }
         }
       }
@@ -21633,6 +21634,7 @@
         "additionalProperties": false,
         "required": ["agentId"],
         "properties": {
+          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
           "agentId": { "type": "string", "minLength": 1, "maxLength": 128 }
         }
       },

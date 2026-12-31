@@ -704,7 +704,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Read effective approval policy options and the caller's allowedActorIds-filtered model catalog (when modelSelectionSupported is true) for an Agent in the authenticated tenant. Requires an actor. Does not create a Session or change an existing policy. */
+        /** @description Read effective approval policy options and the caller's allowedActorIds-filtered model catalog (when modelSelectionSupported is true) for an Agent in the authenticated tenant. Requires an actor. Supply workspaceId for the built-in Agent to select the target Workspace's creation modes. Without it, mixed deployments publish the common approval modes. Does not create a Session or change an existing policy. */
         post: operations["queryWebShellSessionOptions"];
         delete?: never;
         options?: never;
@@ -5376,6 +5376,7 @@ export interface components {
             skillsSupported?: boolean;
         };
         WebShellSessionOptionsRequest: {
+            workspaceId?: string;
             agentId: string;
         };
         WebShellSessionPage: {
@@ -8134,6 +8135,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
         };
     };
