@@ -210,11 +210,25 @@ it('masks prose credentials, path tokens, bare key assignments and emails', () =
     ['Uncaught Error: password: hunter and user bob', 'hunter'],
     ['login failed (password: hunter and more)', 'hunter'],
     ['Error: token: opensesame by gateway', 'opensesame'],
+    ['password: swordfish for bob', 'swordfish'],
+    ['secret: hunter and more', 'hunter'],
+    ['  secret: hunter and more', 'hunter'],
     ['GET /share/SECRET_PATH_TOKEN failed', 'SECRET_PATH_TOKEN'],
     ['GET /reset/0123456789abcdef failed', '0123456789abcdef'],
     ['GET /share/secret_token failed', 'secret_token'],
     ['GET /share/AbCdEf1234 failed', 'AbCdEf1234'],
+    ['GET /share/AbCdEfGhIj failed', 'AbCdEfGhIj'],
+    ['GET /share/AbcdefGh failed', 'AbcdefGh'],
+    ['GET /share/mySecretToken failed', 'mySecretToken'],
+    ['GET /share/ABCD-EFGH-IJKL failed', 'ABCD-EFGH-IJKL'],
+    ['GET /share/user_password failed', 'user_password'],
+    ['GET /share/passwd_hash failed', 'passwd_hash'],
+    ['GET /share/SECRET_PATH_TOKEN.', 'SECRET_PATH_TOKEN'],
     ['key=abcd1234 rejected', 'abcd1234'],
+    ['key=expired rejected', 'expired'],
+    ['key=invalid rejected', 'invalid'],
+    ['key="my secret" rejected', 'my secret'],
+    ['api_key: value', 'value'],
     ['contact alice@example.test for access', 'alice@example.test'],
   ]) {
     const sanitized = record(message).message;
@@ -229,10 +243,13 @@ it('masks credential-shaped prose values and standalone Basic tokens', () => {
   for (const [message, secret] of [
     ['token: 918273 and more', '918273'],
     ['password: my-secret and more', 'my-secret'],
+    ['token=expired', 'expired'],
+    ['token=invalid', 'invalid'],
     ['Basic abcdef', 'abcdef'],
     ['Basic auth', 'auth'],
     ['Basic PRIVATE failed', 'PRIVATE'],
     ['Basic hunter and more', 'hunter'],
+    ['Bearer invalid and more', 'invalid'],
   ]) {
     const sanitized = record(message).message;
     expect(sanitized).toContain('[redacted]');
@@ -249,10 +266,18 @@ it('keeps benign diagnostic prose readable', () => {
     'Request #123 failed',
     'What? Nothing happened',
     'Invalid token: expired at 12:00',
+    'Invalid token: expired.',
     'invalid token: expected string',
     'the key: value and more',
+    'the key=value pair was invalid',
+    '(key=value)',
     'form password: must be at least 8 characters',
     'secret: sauce recipe missing',
+    'secret: butter recipe missing',
+    'GET /api/health_check failed',
+    'GET /api/user_profile blocked',
+    'at /node_modules/react-dom/index.js:1',
+    'at /src/WebPreviewPanel/index.tsx:12',
     'Load failed at step 3? retrying soon',
   ]) {
     expect(record(message).message).toBe(message);

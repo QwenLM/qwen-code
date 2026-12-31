@@ -55,7 +55,34 @@ const proseWords = new Set([
   'auth',
   'authentication',
   'sauce',
+  'butter',
 ]);
+
+const placeholderValues = new Set([
+  'value',
+  'text',
+  'string',
+  'number',
+  'boolean',
+  'null',
+  'undefined',
+  'true',
+  'false',
+]);
+
+function isPathToken(segment: string) {
+  const letters = segment.replace(/[^A-Za-z]/g, '');
+  const uppercase = letters.replace(/[^A-Z]/g, '').length;
+  return (
+    (/[0-9]/.test(segment) && letters.length > 0) ||
+    (letters.length >= 6 &&
+      uppercase >= 2 &&
+      uppercase / letters.length >= 0.25) ||
+    /(?:secret|token|session[_-]?id|api[_-]?key|credential|cookie|password|passwd|authorization)/i.test(
+      segment,
+    )
+  );
+}
 
 function sanitize(value: string, proxyOrigin: string) {
   return value
@@ -64,10 +91,20 @@ function sanitize(value: string, proxyOrigin: string) {
     .replace(/((?:https?:\/\/|\/)[^\s?#]*)[?#][^\s]*/gi, '$1[redacted]')
     .replace(/[?#][^\s]*=[^\s]*/g, '[redacted]')
     .replace(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g, '[redacted]')
-    .replace(/\/[A-Za-z0-9_-]{8,}(?=[/?#\s]|$)/g, (segment) =>
-      /[A-Z0-9_]/.test(segment.slice(1)) ? '/[redacted]' : segment,
+    .replace(/\/[A-Za-z0-9_-]{8,}(?=[.,;:!?)\]]*(?:[/?#\s]|$))/g, (segment) =>
+      isPathToken(segment.slice(1)) ? '/[redacted]' : segment,
     )
-    .replace(/\b(key)[ \t]*=[ \t]*[^\s,;}]+/gi, '$1=[redacted]')
+    .replace(
+      /\b(key)[ \t]*=[ \t]*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;}]+)/gi,
+      (match, key: string, raw: string) => {
+        if (/^["']/.test(raw)) return `${key}=[redacted]`;
+        const suffix = raw.match(/[.,;:!?)\]]+$/)?.[0] ?? '';
+        const candidate = raw.slice(0, raw.length - suffix.length);
+        return placeholderValues.has(candidate.toLowerCase())
+          ? match
+          : `${key}=[redacted]${suffix}`;
+      },
+    )
     .replace(
       /(["']?(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|session[_-]?id)["']?[ \t]*[:=][ \t]*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/gi,
       '$1[redacted]',
