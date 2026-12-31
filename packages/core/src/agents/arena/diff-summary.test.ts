@@ -148,6 +148,7 @@ rename to new.txt`);
 
   it.each([
     ['a/a b/c b/a b/c', 'a b/c'],
+    ['"a/x.txt" "b/y.txt"', 'y.txt'],
     ['i/src/file w/src/file', 'src/file'],
     ['a/file a/file', 'a/file'],
     ['two words two words', 'two words'],
@@ -194,6 +195,39 @@ rename to new.txt`);
     expect(summary.files).toEqual([
       { path: 'new.txt', additions: 1, deletions: 1 },
     ]);
+  });
+
+  it('recognizes multi-character Git prefixes', () => {
+    const summary = summarizeUnifiedDiff(`diff --git old/f.txt new/f.txt
+--- old/f.txt
++++ new/f.txt
+@@ -1 +1 @@
+-a
++b`);
+    expect(summary.files).toEqual([
+      { path: 'f.txt', additions: 1, deletions: 1 },
+    ]);
+  });
+
+  it('separates files in plain diffs even with header-like hunk lines', () => {
+    const summary = summarizeUnifiedDiff(`--- old1.txt
++++ new1.txt
+@@ -1 +1 @@
+--- removed comment
++++ added
+--- old2.txt
++++ new2.txt
+@@ -1 +1 @@
+-c
++d`);
+    expect(summary).toEqual({
+      files: [
+        { path: 'new1.txt', additions: 1, deletions: 1 },
+        { path: 'new2.txt', additions: 1, deletions: 1 },
+      ],
+      additions: 2,
+      deletions: 2,
+    });
   });
 
   it('counts changed lines that look like file headers', () => {

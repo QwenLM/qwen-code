@@ -27,7 +27,8 @@ export function summarizeUnifiedDiff(
   const files: ArenaFileChangeSummary[] = [];
   let header = '';
   let metadata: string[] = [];
-  let inHunk = false;
+  let oldRemaining = 0;
+  let newRemaining = 0;
   let additions = 0;
   let deletions = 0;
 
@@ -35,26 +36,38 @@ export function summarizeUnifiedDiff(
     const { oldPrefix, newPrefix, fallback } = parseDiffGitPath(header);
     const path =
       extractFilePath(metadata, oldPrefix, newPrefix) ??
-      (header ? fallback : extractFilePath(metadata, '', ''));
+      fallback ??
+      extractFilePath(metadata, '', '');
     if (path) files.push({ path, additions, deletions });
   };
 
   for (const line of diff.split('\n')) {
-    if (line.startsWith(DIFF_GIT_PREFIX)) {
+    const gitHeader = line.startsWith(DIFF_GIT_PREFIX);
+    // In plain diffs, a deleted line can also start with "--- ".
+    const inHunk = oldRemaining > 0 || newRemaining > 0;
+    if (gitHeader || (!header && !inHunk && line.startsWith('--- '))) {
       finishFile();
-      header = line.slice(DIFF_GIT_PREFIX.length);
-      metadata = [];
-      inHunk = false;
+      header = gitHeader ? line.slice(DIFF_GIT_PREFIX.length) : '';
+      metadata = gitHeader ? [] : [line];
+      oldRemaining = 0;
+      newRemaining = 0;
       additions = 0;
       deletions = 0;
     } else if (line.startsWith('@@ ')) {
-      inHunk = true;
+      const range = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      oldRemaining = Number(range?.[1] ?? 1);
+      newRemaining = Number(range?.[2] ?? 1);
     } else if (!inHunk) {
       metadata.push(line);
     } else if (line.startsWith('+')) {
       additions++;
+      newRemaining--;
     } else if (line.startsWith('-')) {
       deletions++;
+      oldRemaining--;
+    } else if (line.startsWith(' ')) {
+      oldRemaining--;
+      newRemaining--;
     }
   }
 
@@ -105,15 +118,17 @@ function parseDiffGitPath(header: string) {
     if (left === right) {
       return { oldPrefix: '', newPrefix: '', fallback: right };
     }
+    const oldStart = left.indexOf('/') + 1;
+    const newStart = right.indexOf('/') + 1;
     if (
-      left[1] === '/' &&
-      right[1] === '/' &&
-      left.slice(2) === right.slice(2)
+      oldStart &&
+      newStart &&
+      left.slice(oldStart) === right.slice(newStart)
     ) {
       return {
-        oldPrefix: left.slice(0, 2),
-        newPrefix: right.slice(0, 2),
-        fallback: right.slice(2),
+        oldPrefix: left.slice(0, oldStart),
+        newPrefix: right.slice(0, newStart),
+        fallback: right.slice(newStart),
       };
     }
   }
