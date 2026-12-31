@@ -796,6 +796,7 @@ function TodoToolBody({
 }
 
 interface ToolLineProps {
+  groupSummary?: React.RefObject<HTMLElement | null>;
   tool: ACPToolCall;
   sourceRecordIds?: readonly string[];
   approval?: PermissionRequest | null;
@@ -1660,6 +1661,7 @@ function renderWithSessionLinks(
 
 export const ToolLine = memo(function ToolLine({
   tool,
+  groupSummary,
   sourceRecordIds,
   approval,
   workspaceCwd,
@@ -2090,6 +2092,7 @@ export const ToolLine = memo(function ToolLine({
         transcriptRenderMode === 'interactive' && (
           <ToolRowActions
             tool={tool}
+            groupSummary={groupSummary}
             sourceRecordIds={sourceRecordIds}
             onTurnOutputOpen={onTurnOutputOpen}
           />
@@ -2949,6 +2952,7 @@ export const ToolGroup = memo(function ToolGroup({
                       <ToolLine
                         key={`tool:${tool.callId}`}
                         tool={tool}
+                        groupSummary={revealTargetRef}
                         sourceRecordIds={sourceRecordIds}
                         approval={pendingApproval}
                         workspaceCwd={workspaceCwd}

@@ -491,33 +491,47 @@ it('does not load missing fields or opt managed rows in', () => {
   expect(dialog()?.textContent).toContain('Output is unavailable');
 });
 
-it('returns focus to the summary when an MCP app replaces running details', async () => {
-  render([{ ...tool, status: 'in_progress', rawOutput: undefined }]);
-  act(() => details()!.click());
-  expect(dialog()!.contains(document.activeElement)).toBe(true);
-  render([
-    {
-      ...tool,
-      rawOutput: {
-        type: 'mcp_app',
-        serverName: 'demo',
-        resourceUri: 'ui://demo',
-        html: '',
-        fallbackText: 'demo',
-        toolResult: {},
-        toolArguments: {},
+it.each([false, true])(
+  'returns focus to the summary when an MCP app replaces running details (grouped: %s)',
+  async (grouped) => {
+    const others = grouped ? [{ ...tool, callId: 'other' }] : [];
+    render([
+      { ...tool, status: 'in_progress', rawOutput: undefined },
+      ...others,
+    ]);
+    if (grouped)
+      act(() =>
+        host.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click(),
+      );
+    act(() => details()!.click());
+    expect(dialog()!.contains(document.activeElement)).toBe(true);
+    render([
+      {
+        ...tool,
+        rawOutput: {
+          type: 'mcp_app',
+          serverName: 'demo',
+          resourceUri: 'ui://demo',
+          html: '',
+          fallbackText: 'demo',
+          toolResult: {},
+          toolArguments: {},
+        },
       },
-    },
-  ]);
-  expect(details()).toBeNull();
-  expect(dialog()).toBeNull();
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  expect(document.activeElement).toBe(
-    host.querySelector('button[aria-expanded]'),
-  );
-});
+      ...others,
+    ]);
+    expect(host.querySelectorAll('[aria-label="Tool details"]')).toHaveLength(
+      others.length,
+    );
+    expect(dialog()).toBeNull();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.activeElement).toBe(
+      host.querySelector('button[aria-expanded]'),
+    );
+  },
+);
 
 it.each([
   'agent',
