@@ -23,8 +23,7 @@ export const RU_PART6: Record<
   'tasks.kind.mcpEvents': 'События MCP',
   'tasks.kind.workflow': 'Рабочий процесс',
   'workflow.graph.waiting': 'Ожидание первого запуска агента…',
-  'workflow.graph.notRecorded':
-    'Для этого запуска граф выполнения не сохранён.',
+  'workflow.graph.notRecorded': 'Нет подробностей о запуске агентов.',
   'workflow.inline.loading':
     'Загрузка выполнения рабочего процесса в реальном времени…',
   'workflow.inline.unavailable':

@@ -251,6 +251,7 @@ const modelReply: FakeOpenAIHandler = ({ body }) => {
       ...(shellProfile ? ['agent'] : []),
       'ask_user_question',
       'edit',
+      'get_worker_info',
       'glob',
       'read_file',
       ...(shellProfile

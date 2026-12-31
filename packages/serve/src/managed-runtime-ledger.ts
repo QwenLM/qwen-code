@@ -601,6 +601,11 @@ export class ManagedRuntimeLedger {
     return this.writeFailed;
   }
 
+  /** Whether a successor of this worker can judge the recorded groups. */
+  get accountable(): boolean {
+    return this.worker.namespace !== undefined;
+  }
+
   private constructor(
     readonly workFile: string,
     private worker: ManagedRuntimeLedgerWorkerRecord,

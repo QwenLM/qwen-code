@@ -5,7 +5,7 @@
  */
 
 import type { AgentSideConnection } from '@agentclientprotocol/sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ChannelFactory } from '../channel/channel.js';
 import type { BridgeEvent } from '../eventBus.js';
 import { makeBridge, makeChannel, WS_A } from '../internal/testUtils.js';
@@ -31,10 +31,10 @@ async function collectSnapshot(
   return collected;
 }
 
-function makeCapturingBridge() {
+function makeCapturingBridge(options?: Parameters<typeof makeChannel>[0]) {
   let capturedConn: AgentSideConnection | undefined;
   const channelFactory: ChannelFactory = async () => {
-    const handle = makeChannel();
+    const handle = makeChannel(options);
     capturedConn = handle.agentConnection;
     return handle.channel;
   };
@@ -190,6 +190,108 @@ describe('retry status notifications', () => {
     ).toBeUndefined();
     const events = await collectSnapshot(bridge, session.sessionId);
     expect(events.some((event) => event.type === 'retry_status')).toBe(false);
+    await bridge.shutdown();
+  });
+
+  it('keeps active retryStatus when a queued prompt terminal is published', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started!: () => void;
+    const startedGate = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const { bridge, getConn } = makeCapturingBridge({
+      promptImpl: async (req) => {
+        if ((req.prompt[0] as { text?: string }).text === 'blocker') {
+          started();
+          await gate;
+        }
+        return { stopReason: 'end_turn' };
+      },
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const events: BridgeEvent[] = [];
+    const abort = new AbortController();
+    const done = (async () => {
+      try {
+        for await (const event of bridge.subscribeEvents(session.sessionId, {
+          signal: abort.signal,
+        })) {
+          events.push(event);
+        }
+      } catch {
+        // Subscription aborted after assertions.
+      }
+    })();
+    const running = bridge.sendPrompt(
+      session.sessionId,
+      {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'blocker' }],
+      },
+      undefined,
+      { promptId: 'running-retry' },
+    );
+    running.catch(() => {});
+    const queued = bridge.sendPrompt(
+      session.sessionId,
+      {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'queued retry' }],
+      },
+      undefined,
+      { promptId: 'queued-retry' },
+    );
+    queued.catch(() => {});
+    await vi.waitFor(() =>
+      expect(bridge.getPendingPrompts(session.sessionId)).toHaveLength(2),
+    );
+    await startedGate;
+    void getConn().extNotification(RETRY_NOTIFY, {
+      v: 1,
+      sessionId: session.sessionId,
+      active: true,
+      attempt: 2,
+      maxRetries: 5,
+      delayMs: 1_000,
+      retryAt: 1_900_000_000_000,
+      statusCode: 503,
+      errorMessage: 'upstream overloaded',
+    });
+    await vi.waitFor(() => {
+      expect(
+        bridge.getSessionSummary(session.sessionId).retryStatus,
+      ).toMatchObject({ attempt: 2 });
+    });
+    expect(
+      bridge.removePendingPrompt(session.sessionId, 'queued-retry'),
+    ).toEqual({ removed: true });
+    await vi.waitFor(() =>
+      expect(
+        events.some(
+          (event) =>
+            event.type === 'turn_complete' && event.promptId === 'queued-retry',
+        ),
+      ).toBe(true),
+    );
+    expect(
+      bridge.getSessionSummary(session.sessionId).retryStatus,
+    ).toMatchObject({ attempt: 2 });
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'retry_status' &&
+          (event.data as { active?: boolean }).active === false,
+      ),
+    ).toBe(false);
+
+    release();
+    await expect(running).resolves.toEqual({ stopReason: 'end_turn' });
+    await expect(queued).rejects.toBeDefined();
+    abort.abort();
+    await done;
     await bridge.shutdown();
   });
 });

@@ -385,6 +385,7 @@ export async function createWorkerGateway(
         node,
         streamRegistry.hasActiveStream(node.tenantId, node.nodeId),
       ),
+      workerService.getResources(node),
     ),
     fleet: node.status === 'ACTIVE' ? fleet.describe(node) : undefined,
   });
@@ -662,6 +663,7 @@ export async function createWorkerGateway(
         platform: asOptionalString(body['platform']),
         capabilities: asStringArray(body['capabilities']),
         allowedRoots: asStringArray(body['allowedRoots']),
+        resources: body['resources'],
       });
       const pollAbort = new AbortController();
       const onResClose = () => {
@@ -1090,6 +1092,11 @@ export async function createWorkerGateway(
     }
     if (pathname === '/reattach') {
       const response = await providerService.reattach(body);
+      writeJson(res, 200, response);
+      return;
+    }
+    if (pathname === '/workspace-git') {
+      const response = await providerService.workspaceGit(body);
       writeJson(res, 200, response);
       return;
     }

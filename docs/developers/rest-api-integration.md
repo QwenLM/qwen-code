@@ -116,6 +116,24 @@ rendering. See the
 [package README](https://github.com/QwenLM/qwen-code/blob/main/packages/web-shell/README.md)
 for those variants and the prop contract.
 
+To hide `/approval-mode` from suggestions in the main composer, split panes
+and side sessions, pass `hiddenSlashCommands={['approval-mode']}`. This also
+hides the entry in local `/help`. Use `allowedApprovalModes={[]}` separately
+to disable the picker. Neither option restricts access to the daemon API.
+
+By default, `hiddenSlashCommands` matches commands and skills by name. Hiding `diff`
+also removes a user or workspace skill named `diff` from skill suggestions
+and the `skills` list passed to `renderFooter`. To hide only built-ins and keep
+same-named skills and custom commands, set `hiddenSlashCommandScope="builtins"`
+as the VS Code companion does. This changes only suggestions and local help.
+Managed sessions use a separate command list.
+
+Manual submission still depends on the composer. For example, suppose the
+host hides `plan`, the session is idle, Plan mode is available, and the host
+does not intercept the command. Typing `/plan on` in the main composer sends
+the literal text as a prompt. A split pane or side session handles the same
+command locally and enables Plan mode for that session.
+
 ## Two things to know before designing
 
 **The daemon does not run inference in-process.** It spawns `qwen --acp` child
@@ -270,6 +288,19 @@ in the internal [session lifecycle notes](./daemon/08-session-lifecycle.md#conte
 | [`GET /stat`](./qwen-serve-protocol.md#get-stat) · [`GET /list`](./qwen-serve-protocol.md#get-list) · [`GET /glob`](./qwen-serve-protocol.md#get-glob)  | Path metadata, directory listing, glob                                                                                              |
 | [`GET /workspace/tools`](./qwen-serve-protocol.md#get-workspacetools)                                                                                   | Tools reported by the live ACP child; without one, the response has `acpChannelLive: false`, `tools: []`, and a `not_started` error |
 | [`GET /workspaces/:workspace/github/prs/:number/discussion-summary`](./qwen-serve-protocol.md#get-workspacesworkspacegithubprsnumberdiscussion-summary) | On-demand read-only PR verification report summary, unresolved review threads, and recent comments via the host `gh` CLI            |
+
+### Session reports
+
+| Route                                                                                      | Purpose                                                            |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| [`GET /session/:id/report`](./qwen-serve-protocol.md#get-sessionidreport)                  | Read the persisted analysis-report draft and its revision          |
+| [`PUT /session/:id/report`](./qwen-serve-protocol.md#put-sessionidreport)                  | Compare-and-swap save a v1 report snapshot                         |
+| [`DELETE /session/:id/report`](./qwen-serve-protocol.md#delete-sessionidreport)            | Delete or explicitly discard a draft while preserving its revision |
+| [`POST /session/:id/report/preview`](./qwen-serve-protocol.md#post-sessionidreportpreview) | Render the saved revision as self-contained HTML                   |
+
+The TypeScript client exposes these operations through `DaemonClient.sessionReport`.
+The route is `persisted-workspace` scoped and does not fall back to the primary
+workspace.
 
 ## Minimal flow
 

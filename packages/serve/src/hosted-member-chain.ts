@@ -9,6 +9,7 @@ import {
   isChildSessionRun,
   parseChildRun,
   type ChildSessionRun,
+  type SessionDelegationRun,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
 import { isTerminalRunState } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
 import {
@@ -359,6 +360,7 @@ export function isSentInstruction(committed: string, sent: string): boolean {
 export class HostedChildChains {
   private readonly byId = new Map<string, ChildSessionRun>();
   private readonly successors = new Map<string, ChildSessionRun[]>();
+  private readonly delegated = new Map<string, SessionDelegationRun>();
 
   constructor(records: ReadonlyArray<{ readonly record: unknown }>) {
     // Records come in their first commit's order, so a successor list
@@ -369,6 +371,8 @@ export class HostedChildChains {
   /** Add a run committed during the call that owns this index. */
   add(record: unknown): void {
     const run = parseChildRun(record);
+    if (run.kind === 'session_delegation')
+      this.delegated.set(run.childRunId, run);
     if (!isChildSessionRun(run)) return;
     this.byId.set(run.childRunId, run);
     if (run.predecessorChildRunId !== null) {
@@ -380,6 +384,11 @@ export class HostedChildChains {
 
   runs(): readonly ChildSessionRun[] {
     return [...this.byId.values()];
+  }
+
+  /** The delegations beside the runs; they belong to no chain. */
+  delegations(): readonly SessionDelegationRun[] {
+    return [...this.delegated.values()];
   }
 
   run(childRunId: string): ChildSessionRun | undefined {

@@ -5,7 +5,8 @@
  */
 
 import { timingSafeEqual } from 'node:crypto';
-import { access, readFile } from 'node:fs/promises';
+import { access, readFile, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
 import {
   RequestError,
   type CancelNotification,
@@ -31,19 +32,38 @@ import {
   type SetSessionModelRequest,
   type SetSessionModelResponse,
 } from '@agentclientprotocol/sdk';
-import type { ActiveWorkHoldCategory } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import {
+  CHANNEL_LIVENESS_VERSION,
+  type ActiveWorkHoldCategory,
+} from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import { LOAD_REPLAY_BULK_MODE } from '@qwen-code/acp-protocol/child/load-replay.js';
 import {
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   CHANNEL_LIVENESS_META_KEY,
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   INVOCATION_CONTEXT_META_KEY,
+  LOAD_REPLAY_HIDE_INHERITED_META_KEY,
+  LOAD_REPLAY_META_KEY,
+  LOAD_REPLAY_MODE_META_KEY,
+  LOAD_REPLAY_PAGE_SIZE_META_KEY,
   META_KEYS,
+  PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
+  PERSIST_REASONING_SELECTION_META_KEY,
   PRIVATE_PARENT_CAPABILITY_META_KEY,
+  REASONING_SELECTION_PERSISTED_KEY_META_KEY,
+  REASONING_SELECTION_PERSISTED_META_KEY,
+  REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
+  RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY,
   REQUESTED_SESSION_ID_META_KEY,
+  SEED_REASONING_DEFAULT_META_KEY,
+  SESSION_INITIAL_CWD_META_KEY,
+  SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   CHILD_NOTIFICATIONS,
   MID_TURN_SEND_NOW_METHOD,
+  PREPARE_SHUTDOWN_EXT_METHOD,
   PROMPT_CANCEL_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
@@ -59,19 +79,30 @@ import {
   type AcpServerParams,
 } from '@qwen-code/cli/acp';
 import {
+  clearSessionPromptCaches,
+  Config,
   CoreEvent,
   coreEvents,
   getInFlightDrainBatch,
   getSessionCommandQueue,
   getSessionTranscriptPath,
+  isActiveStatus,
   isAgentSessionsEnabled,
+  isBashTask,
   isInForkChild,
   isSafeSessionFileStem,
   mergeModelConfig,
   runSideQuestion,
+  runWithShellSession,
   sessionIdContext,
+  setCwd,
+  setOriginalCwd,
   spawnForkSubtask,
   subscribeCommandQueueChanges,
+  type BashUnifiedTask,
+  type InterTurnDrainScope,
+  type Model,
+  type ReasoningEffortLevel,
   type SendMcpMessageCallback,
 } from '@qwen-code/core';
 import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
@@ -82,10 +113,20 @@ import {
   type CollectActiveWorkOptions,
 } from './active-work-reporter.js';
 import {
-  CHANNEL_LIVENESS_VERSION,
-  TOOL_GUARD_REQUIRED_VALUE,
-} from './daemon-protocol.js';
-import type { DaemonMidTurnPlugin, MidTurnEvent } from './daemon-mid-turn.js';
+  asWireRecord,
+  notifyDaemon,
+  protocolHandlersFromEntries,
+  requestDaemon,
+  type ProtocolHandlerTable,
+} from './child-protocol.js';
+import { TOOL_GUARD_REQUIRED_VALUE } from './daemon-protocol.js';
+import {
+  DaemonMidTurnController,
+  type MidTurnEvent,
+} from './daemon-mid-turn.js';
+import { DaemonPlanApprovalController } from './daemon-plan-approval.js';
+import type { DaemonSessionAccessPlugin } from './daemon-session-access.js';
+import type { DaemonSkillHookTrustPlugin } from './daemon-skill-hook-trust.js';
 import {
   renderSessionReferenceBlock,
   type DaemonApprovalMode,
@@ -123,13 +164,38 @@ import {
   buildSessionModelsData,
   createQwenAcpModelAdapter,
   handleSessionContext,
+  hasSavedReasoningPreference,
   normalizeModeConfigOptions,
+  resolveModelForConfig,
+  resolveReasoningPersistScope,
 } from './ext/session-context.js';
 import { handleSessionContextUsage } from './ext/session-context-usage.js';
 import {
+  appendRecoveredShellNoticesToReplayPayload,
+  buildSessionLoadReplayPayload,
   createSessionDataHandlers,
+  isCommandXmlEnvelope,
+  LOAD_REPLAY_RESPONSE_OVERHEAD_BYTES,
+  loadSessionTranscriptRecords,
   SessionRuntimeStatsTracker,
+  UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
+  type LoadReplayPayload,
+  type SessionDataHost,
 } from './ext/session-data.js';
+import {
+  createMcpAttendanceController,
+  type McpAttendanceController,
+} from './ext/mcp-attendance.js';
+import {
+  collectInterruptedShells,
+  createRecoveredShellController,
+  markInterruptedShellReported,
+  removeInterruptedShellSidecar,
+  writeInterruptedShellSidecar,
+  type InterruptedShellNotice,
+  type RecoveredShellController,
+  type ShellInterruptionReason,
+} from './ext/recovered-shells.js';
 import { handleSessionFeedback } from './ext/session-feedback.js';
 import {
   createSessionGoalController,
@@ -141,6 +207,10 @@ import {
   createSessionMcpAppControl,
   type SessionMcpAppController,
 } from './ext/session-mcp-app.js';
+import {
+  createSessionParentController,
+  type SessionParentController,
+} from './ext/session-parent.js';
 import {
   createSessionRewindController,
   type SessionRewindController,
@@ -179,9 +249,14 @@ import {
   createWorkspaceMcpDiscoveryTracker,
   readMergedExcludedMcpServers,
 } from './ext/workspace-mcp-control.js';
-import { createVscodeDirectHandlers } from './ext/vscode-direct.js';
+import {
+  createVscodeDirectHandlers,
+  type VscodeDirectExtHandler,
+} from './ext/vscode-direct.js';
 import { createWorkspaceRefreshHandlers } from './ext/workspace-refresh-control.js';
+import { createWorkspaceReload } from './ext/workspace-reload.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
+import { mapSkillLevel } from './ext/workspace-skills-status.js';
 import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
 import { PermissionCancellationTracker } from './permission-cancellation.js';
 import { RetryStatusTracker } from './retry-status.js';
@@ -190,16 +265,16 @@ import {
   parseRequestedSessionId,
   sessionIdConflict,
 } from './session-id.js';
+import {
+  manualSkillActivation,
+  type SkillActivation,
+} from './skill-activation.js';
 import { TurnLifecycleController } from './turn-lifecycle.js';
 import type { UpdateMetaTracker } from './update-meta.js';
 
 type ThreadUserMessage = Parameters<
   AcpServerParams['manager']['submitMessage']
 >[2];
-
-type ExtHandler = (
-  params: Record<string, unknown>,
-) => Record<string, unknown> | Promise<Record<string, unknown>>;
 
 interface ActivePromptRecord extends ActivePromptHandle {
   readonly promptId: string | undefined;
@@ -215,8 +290,9 @@ export interface QwenAcpServerOptions {
   /** The secret a private parent must repeat in `initialize`. */
   readonly parentCapability: string | undefined;
   readonly toolGuardInstalled: boolean;
-  readonly midTurn?: DaemonMidTurnPlugin;
   readonly subSessions?: DaemonSubSessionsPlugin;
+  readonly sessionAccess?: DaemonSessionAccessPlugin;
+  readonly skillHookTrust?: DaemonSkillHookTrustPlugin;
   readonly updateMeta?: UpdateMetaTracker;
   readonly primaryDirectory?: string;
   readonly flagSettings?: Readonly<Record<string, unknown>>;
@@ -224,9 +300,14 @@ export interface QwenAcpServerOptions {
 
 export class QwenAcpServer extends AcpServer {
   private parentState: 'pending' | 'accepted' | 'rejected' = 'pending';
+  private clientSupportsRecoveredShellAck = false;
+  private shutdownPrepared = false;
   private readonly reportedModes = new WeakMap<object, string>();
   private readonly reportedModels = new Map<string, string>();
   private readonly reportedTitles = new Map<string, string>();
+  private readonly sessionReasoningOverrides = new Map<string, Set<string>>();
+  private readonly persistedReasoningSyncGen = new Map<string, number>();
+  private readonly hiddenInheritedSessions = new Set<string>();
   private readonly titleSources = new Map<
     string,
     { source: SessionTitleSource; token: symbol }
@@ -262,6 +343,10 @@ export class QwenAcpServer extends AcpServer {
   private readonly mcpDiscovery = createWorkspaceMcpDiscoveryTracker();
   private readonly runtimeMcp: RuntimeMcpController;
   private readonly sessionMcpApp: SessionMcpAppController;
+  private readonly sessionParent: SessionParentController;
+  private readonly mcpAttendance: McpAttendanceController;
+  private readonly recoveredShells: RecoveredShellController;
+  private readonly sessionDataHost: SessionDataHost;
   private readonly sessionBackgroundNotifications: SessionBackgroundNotificationController;
   private readonly sessionTasks: SessionTaskController;
   private readonly sessionRewind: SessionRewindController;
@@ -270,9 +355,16 @@ export class QwenAcpServer extends AcpServer {
   private readonly turnLifecycle: TurnLifecycleController;
   private readonly retryStatus: RetryStatusTracker;
   private readonly permissionCancellation: PermissionCancellationTracker;
+  private readonly planApproval: DaemonPlanApprovalController;
+  private readonly midTurn = new DaemonMidTurnController();
   private readonly isWorkspaceTrusted: (workspaceDir: string) => boolean;
+  private readonly workspaceReload: ReturnType<typeof createWorkspaceReload>;
   private readonly sessionContinueHost: SessionContinueHost;
-  private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
+  private readonly protocolHandlers: ProtocolHandlerTable;
+  private readonly directExtHandlers: ReadonlyMap<
+    string,
+    VscodeDirectExtHandler
+  >;
   private readonly onSessionTitleChanged: (payload: {
     sessionId: string;
     title: string;
@@ -306,9 +398,19 @@ export class QwenAcpServer extends AcpServer {
       CoreEvent.HookDiagnosticsChanged,
       this.onHookDiagnosticsChanged,
     );
-    const isTrustedParent = () =>
-      this.options.parentCapability !== undefined &&
-      this.parentState === 'accepted';
+    const isTrustedParent = () => this.isTrustedParent();
+    this.mcpAttendance = createMcpAttendanceController({
+      isTrustedParent,
+      isLive: (sessionId) => this.resolveLiveSessionId(sessionId) !== undefined,
+    });
+    this.recoveredShells = createRecoveredShellController({
+      isTrustedParent,
+      isLive: (sessionId) => this.resolveLiveSessionId(sessionId) !== undefined,
+      getProjectTempDir: (sessionId) =>
+        this.getLiveSessionProjectTempDir(sessionId),
+      getCanonicalSessionId: (sessionId) =>
+        this.getLiveSessionCanonicalId(sessionId),
+    });
     this.runtimeMcp = createRuntimeMcpControl({
       isLive: (sessionId) => this.manager.isLive(sessionId),
       getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
@@ -331,11 +433,12 @@ export class QwenAcpServer extends AcpServer {
       sendSdkMcpMessage:
         typeof params.connection.extMethod === 'function'
           ? async (sessionId, serverName, message) => {
-              const response = await params.connection.extMethod(
+              const response = await requestDaemon(
+                params.connection,
                 SERVE_CONTROL_EXT_METHODS.clientMcpMessage,
                 { sessionId, server: serverName, payload: message },
               );
-              return (response as { payload: unknown }).payload as Awaited<
+              return response.payload as Awaited<
                 ReturnType<SendMcpMessageCallback>
               >;
             }
@@ -436,14 +539,17 @@ export class QwenAcpServer extends AcpServer {
       },
       consumePendingBackgroundNotification: (sessionId, modelText) =>
         this.consumePendingBackgroundNotification(sessionId, modelText),
+      shouldAdmitMcpEventNotice: (sessionId) =>
+        this.mcpAttendance.tryDeliverMcpNotice(sessionId),
       extMethod:
         typeof params.connection.extMethod === 'function'
-          ? (method, payload) => params.connection.extMethod(method, payload)
+          ? (method, payload) =>
+              requestDaemon(params.connection, method, payload)
           : undefined,
       extNotification:
         typeof params.connection.extNotification === 'function'
           ? (method, payload) =>
-              params.connection.extNotification(method, payload)
+              notifyDaemon(params.connection, method, payload)
           : undefined,
       interruptTurn: async (sessionId) => {
         if (!this.manager.isLive(sessionId)) return;
@@ -484,7 +590,7 @@ export class QwenAcpServer extends AcpServer {
       extNotification:
         typeof params.connection.extNotification === 'function'
           ? (method, payload) =>
-              params.connection.extNotification(method, payload)
+              notifyDaemon(params.connection, method, payload)
           : undefined,
     });
     this.permissionCancellation = new PermissionCancellationTracker({
@@ -493,8 +599,38 @@ export class QwenAcpServer extends AcpServer {
       extNotification:
         typeof params.connection.extNotification === 'function'
           ? (method, payload) =>
-              params.connection.extNotification(method, payload)
+              notifyDaemon(params.connection, method, payload)
           : undefined,
+    });
+    this.planApproval = new DaemonPlanApprovalController({
+      isDaemonChild: () => this.isDaemonChild(),
+      getSessionConfig: (sessionId) => this.getLiveSessionConfig(sessionId),
+      canCreateSubSession: (sessionId) =>
+        this.options.subSessions?.isReady(sessionId) === true,
+      createPlanSubSession: (sessionId, planParams) => {
+        if (!this.options.subSessions) {
+          return Promise.reject(new Error('Sub-sessions are unavailable.'));
+        }
+        return this.options.subSessions.createSubSession(sessionId, planParams);
+      },
+      emitSessionUpdate: (notification) =>
+        this.connection.sessionUpdate(notification),
+      interruptTurn: async (sessionId) => {
+        if (!this.manager.isLive(sessionId)) return;
+        await this.manager.interrupt(
+          this.getCallContext(sessionId),
+          sessionId,
+          { cancelQueued: false },
+        );
+      },
+    });
+    options.sessionAccess?.connect(params.connection, {
+      isTrustedParent,
+      getSessionConfig: (sessionId) => this.getLiveSessionConfig(sessionId),
+    });
+    options.skillHookTrust?.connect({
+      isTrustedParent,
+      getSessionConfig: (sessionId) => this.getLiveSessionConfig(sessionId),
     });
     options.updateMeta?.setMessageReader(
       (sessionId) =>
@@ -505,8 +641,13 @@ export class QwenAcpServer extends AcpServer {
         this.turnLifecycle.getOutboundGate(sessionId),
       beforeOutbound: (sessionId) =>
         this.turnLifecycle.waitForOutboundGate(sessionId),
-      shouldSuppressUpdate: (sessionId, updateKind) =>
-        this.turnLifecycle.shouldSuppressOutboundUpdate(sessionId, updateKind),
+      shouldSuppressUpdate: (sessionId, updateKind, notification) =>
+        this.turnLifecycle.shouldSuppressOutboundUpdate(
+          sessionId,
+          updateKind,
+        ) ||
+        (notification !== undefined &&
+          this.planApproval.shouldSuppressUpdate(notification)),
       decorateUpdate: (notification) =>
         this.turnLifecycle.decorateOutboundUpdate(notification),
       observeUpdate: (notification) =>
@@ -515,6 +656,20 @@ export class QwenAcpServer extends AcpServer {
         this.permissionCancellation.prepareRequest(
           this.turnLifecycle.decorateOutboundPermission(request),
         ),
+      interceptPermission: async (request, send) => {
+        const planResult = await this.planApproval.interceptPermission(
+          request,
+          send,
+        );
+        if (planResult !== undefined) return planResult;
+        const accessResult =
+          await this.options.sessionAccess?.interceptPermission(request, send);
+        if (accessResult !== undefined) return accessResult;
+        const skillResult =
+          await this.options.skillHookTrust?.interceptPermission(request, send);
+        if (skillResult !== undefined) return skillResult;
+        return send(request);
+      },
     });
     if (this.isDaemonChild()) {
       options.updateMeta?.setDaemonModeVocabulary(true);
@@ -522,7 +677,7 @@ export class QwenAcpServer extends AcpServer {
         this.getLiveSessionConfig(sessionId),
       );
     }
-    options.midTurn?.connect(params.connection, {
+    this.midTurn.connect(params.connection, {
       isLive: (sessionId) => this.manager.isLive(sessionId),
       submit: async (sessionId, uuid, content) => {
         await this.manager.submitMessage(
@@ -542,7 +697,7 @@ export class QwenAcpServer extends AcpServer {
       // Not the manager's method, which is async: this must take effect before
       // the kernel looks for the next turn.
       recall: (sessionId, uuid) =>
-        void this.manager.requireSession(sessionId).cancelQueuedMessage(uuid),
+        void this.manager.get?.(sessionId)?.cancelQueuedMessage(uuid),
     });
     options.subSessions?.connect(params.connection, {
       isTrustedParent: () =>
@@ -595,6 +750,23 @@ export class QwenAcpServer extends AcpServer {
         getSessionWorkspaceCwd(sessionId)
       );
     };
+    this.sessionParent = createSessionParentController({
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      getTranscriptPath: (sessionId) => {
+        const config = this.getLiveSessionConfig(sessionId);
+        const livePath = config?.getActiveSessionTranscriptPath?.();
+        if (livePath) return livePath;
+        if (!config) return undefined;
+        const projectRoot =
+          config.getSessionArtifactProjectRoot?.() ??
+          config.getWorkingDir?.() ??
+          config.getTargetDir?.();
+        return projectRoot
+          ? getSessionTranscriptPath(projectRoot, sessionId)
+          : undefined;
+      },
+      getWorkspaceCwd: getSessionWorkspaceCwd,
+    });
     this.sessionBackgroundNotifications =
       createSessionBackgroundNotificationController({
         isLive: (sessionId) => this.manager.isLive(sessionId),
@@ -699,7 +871,13 @@ export class QwenAcpServer extends AcpServer {
         this.manager.setLanguageForAllSessions(language),
       flagSettings: this.options.flagSettings,
     });
+    this.workspaceReload = createWorkspaceReload(
+      this.manager,
+      getPrimaryDirectory(),
+      isWorkspaceTrusted,
+    );
     const workspaceDirectoryHandlers = createWorkspaceDirectoryHandlers({
+      applySettingsChange: this.workspaceReload.applySettingsChange,
       getPrimaryDirectory,
       isTrusted: isWorkspaceTrusted,
       getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
@@ -869,7 +1047,8 @@ export class QwenAcpServer extends AcpServer {
         };
       },
       emitGenerationEvent: async (sessionId, requestId, event) => {
-        await this.connection.extNotification(
+        await notifyDaemon(
+          this.connection,
           CHILD_NOTIFICATIONS.sessionGenerationEvent,
           { v: 1, sessionId, requestId, event },
         );
@@ -963,432 +1142,521 @@ export class QwenAcpServer extends AcpServer {
       getLatestTurnResult: (sessionId) =>
         this.turnLedger.find(normalizeSessionId(sessionId)),
     };
-    this.extHandlers = new Map<string, ExtHandler>([
-      [SERVE_STATUS_EXT_METHODS.channelPing, handleChannelPing],
-      [
-        SERVE_STATUS_EXT_METHODS.workspaceResource,
-        createWorkspaceResourceHandler(),
-      ],
-      [
-        SERVE_CONTROL_EXT_METHODS.sessionLanguage,
-        (request) => languageHandlers.sessionLanguage(request),
-      ],
-      [
-        SERVE_CONTROL_EXT_METHODS.userLanguage,
-        (request) => languageHandlers.userLanguage(request),
-      ],
-      [
-        SERVE_CONTROL_EXT_METHODS.workspaceChange,
-        (request) => workspaceDirectoryHandlers.workspaceChange(request),
-      ],
-      [
-        SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
-        (request) => workspaceDirectoryHandlers.workspaceDirectories(request),
-      ],
-      [
-        SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification,
-        (request) => this.sessionBackgroundNotifications.handle(request),
-      ],
-      [
-        SERVE_CONTROL_EXT_METHODS.sessionClose,
-        (request) =>
-          handleSessionClose(request, {
-            isLive: (sessionId) => this.manager.isLive(sessionId),
-            persist: (sessionId) =>
-              this.manager.requireSession(sessionId).persistSessionCheckpoint(),
-            close: (sessionId) => {
-              this.sessionMcpApp.cancelSession(sessionId);
-              return this.closeSession({ sessionId });
-            },
-            collectHolds: (sessionId, options) =>
-              this.evaluateSessionActiveWorkFor(sessionId, options).holds,
-          }),
-      ],
-      [
-        SERVE_CONTROL_EXT_METHODS.sessionApprovalMode,
-        (request) =>
-          handleSessionApprovalMode(request, {
-            isLive: (sessionId) => this.manager.isLive(sessionId),
-            config: (sessionId) =>
-              this.manager.requireSession(sessionId).requireConfig(),
-            setPlanMode: (sessionId, active) =>
-              this.manager.setPlanMode(
-                this.getCallContext(sessionId),
-                sessionId,
-                active,
-              ),
-          }),
-      ],
-      [
-        SERVE_CONTROL_EXT_METHODS.sessionTitle,
-        async (request) => {
-          const rawId =
-            typeof request['sessionId'] === 'string'
-              ? normalizeSessionId(request['sessionId'])
-              : undefined;
-          const token = Symbol();
-          try {
-            return await handleSessionTitle(request, {
-              isLive: (sessionId) => this.manager.isLive(sessionId),
-              getCurrentTitle: (sessionId) =>
-                this.manager
-                  .requireSession(sessionId)
-                  .requireConfig()
-                  .topicState.getTopic(),
-              markTitleSource: (sessionId, source) => {
-                this.titleSources.set(normalizeSessionId(sessionId), {
-                  source,
-                  token,
-                });
-              },
-              setTitle: (sessionId, title) =>
-                this.manager.setSessionTitle(
-                  this.getCallContext(sessionId),
+    this.sessionDataHost = {
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      hasActivePrompt: (sessionId) =>
+        (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) > 0,
+      isTurnRunning: (sessionId) =>
+        this.manager.get?.(sessionId)?.isTurnRunning?.() === true,
+      persistSessionCheckpoint: (sessionId) =>
+        this.manager.requireSession(sessionId).persistSessionCheckpoint(),
+      getLiveMessages: (sessionId) =>
+        this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
+      getSessionWorkspaceCwd: (sessionId) => {
+        const config = this.manager.get?.(sessionId)?.requireConfig?.();
+        return config?.getWorkingDir?.() ?? config?.getTargetDir?.();
+      },
+      getSessionProjectRoot: (sessionId) =>
+        this.manager
+          .get?.(sessionId)
+          ?.requireConfig?.()
+          ?.getSessionArtifactProjectRoot?.(),
+      getDefaultWorkspaceCwd: () => {
+        for (const id of this.manager.getActiveSessionIds?.() ?? []) {
+          const config = this.manager.get?.(id)?.requireConfig?.();
+          const dir =
+            config?.getSessionArtifactProjectRoot?.() ??
+            config?.getWorkingDir?.() ??
+            config?.getTargetDir?.();
+          if (dir) return dir;
+        }
+        return process.cwd();
+      },
+      getSessionTranscriptPath: (projectRoot, sessionId) =>
+        getSessionTranscriptPath(projectRoot, sessionId),
+      getLiveTranscriptPath: (sessionId) =>
+        this.manager
+          .get?.(sessionId)
+          ?.requireConfig?.()
+          ?.getActiveSessionTranscriptPath?.(),
+      getFileHistoryManager: (sessionId) =>
+        this.manager
+          .get?.(sessionId)
+          ?.requireConfig?.()
+          ?.getFileHistoryManager?.(),
+      getSessionRuntimeStats: (sessionId) =>
+        this.sessionStats.snapshot(sessionId),
+      shouldHideInheritedHistory: (sessionId) =>
+        this.hiddenInheritedSessions.has(normalizeSessionId(sessionId)),
+    };
+    const workspaceResourceHandler = createWorkspaceResourceHandler();
+    this.protocolHandlers = {
+      [SERVE_STATUS_EXT_METHODS.channelPing]: async (request) =>
+        handleChannelPing(request),
+      [PREPARE_SHUTDOWN_EXT_METHOD]: () => this.handlePrepareShutdown(),
+      ...protocolHandlersFromEntries(this.mcpAttendance.handlers()),
+      ...protocolHandlersFromEntries(this.recoveredShells.handlers()),
+      [SERVE_STATUS_EXT_METHODS.workspaceResource]: async () =>
+        workspaceResourceHandler(),
+      [SERVE_CONTROL_EXT_METHODS.sessionLanguage]: (request) =>
+        languageHandlers.sessionLanguage(request),
+      [SERVE_CONTROL_EXT_METHODS.userLanguage]: (request) =>
+        languageHandlers.userLanguage(request),
+      [SERVE_CONTROL_EXT_METHODS.workspaceReload]: (request) =>
+        this.workspaceReload.reload(request),
+      [SERVE_CONTROL_EXT_METHODS.workspaceChange]: (request) =>
+        workspaceDirectoryHandlers.workspaceChange(request),
+      [SERVE_CONTROL_EXT_METHODS.workspaceDirectories]: (request) =>
+        workspaceDirectoryHandlers.workspaceDirectories(request),
+      [SERVE_CONTROL_EXT_METHODS.sessionParent]: (request) =>
+        this.sessionParent.handle(request),
+      [SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification]: (request) =>
+        this.sessionBackgroundNotifications.handle(request),
+      [SERVE_CONTROL_EXT_METHODS.sessionClose]: (request) =>
+        handleSessionClose(request, {
+          isLive: (sessionId) => this.manager.isLive(sessionId),
+          persist: (sessionId) =>
+            this.manager.requireSession(sessionId).persistSessionCheckpoint(),
+          close: async (sessionId) => {
+            this.sessionMcpApp.cancelSession(sessionId);
+            const registry = this.getLiveTaskRegistry(
+              this.getLiveSession(sessionId),
+            );
+            const persisted = !this.shutdownPrepared
+              ? await this.persistInterruptedShellsForSession(
                   sessionId,
-                  title,
-                ),
-              persistTitle: async (sessionId, title) => {
-                const projectRoot = this.manager
+                  'session_close',
+                )
+              : {
+                  shells: [] as BashUnifiedTask[],
+                  writtenTaskIds: [] as string[],
+                  projectTempDir: undefined,
+                  canonicalId: '',
+                };
+            if (persisted.writtenTaskIds.length > 0) {
+              try {
+                await this.manager
                   .requireSession(sessionId)
-                  .requireConfig()
-                  .getSessionArtifactProjectRoot();
-                try {
-                  await this.manager.renameSession(
-                    projectRoot,
-                    sessionId,
-                    title,
-                  );
-                  return true;
-                } catch {
-                  return false;
-                }
-              },
-            });
-          } finally {
-            if (rawId && this.titleSources.get(rawId)?.token === token) {
-              this.titleSources.delete(rawId);
+                  .persistSessionCheckpoint();
+              } catch {
+                // Best-effort flush so launch toolUseId is on disk for anchoring.
+              }
             }
-          }
-        },
-      ],
-      [
-        SERVE_CONTROL_EXT_METHODS.sessionContinue,
-        (request) =>
-          handleSessionContinue(
-            request,
-            this.sessionContinueHost,
-          ) as unknown as Record<string, unknown>,
-      ],
-      [
-        SERVE_STATUS_EXT_METHODS.sessionContext,
-        (request) =>
-          handleSessionContext(request, {
+            try {
+              await this.closeSession({ sessionId });
+            } catch (error) {
+              if (persisted.projectTempDir) {
+                await Promise.allSettled(
+                  persisted.writtenTaskIds.map((taskId) =>
+                    removeInterruptedShellSidecar(
+                      persisted.projectTempDir!,
+                      persisted.canonicalId,
+                      taskId,
+                    ),
+                  ),
+                );
+              }
+              throw error;
+            }
+            await this.cleanupNaturallySettledShellSidecars(
+              persisted,
+              registry,
+            );
+          },
+          collectHolds: (sessionId, options) =>
+            this.evaluateSessionActiveWorkFor(sessionId, options).holds,
+        }),
+      [SERVE_CONTROL_EXT_METHODS.sessionApprovalMode]: (request) =>
+        handleSessionApprovalMode(request, {
+          isLive: (sessionId) => this.manager.isLive(sessionId),
+          config: (sessionId) =>
+            this.manager.requireSession(sessionId).requireConfig(),
+          setPlanMode: (sessionId, active) =>
+            this.manager.setPlanMode(
+              this.getCallContext(sessionId),
+              sessionId,
+              active,
+            ),
+        }),
+      [SERVE_CONTROL_EXT_METHODS.sessionTitle]: async (request) => {
+        const rawSessionId = asWireRecord(request)['sessionId'];
+        const rawId =
+          typeof rawSessionId === 'string'
+            ? normalizeSessionId(rawSessionId)
+            : undefined;
+        const token = Symbol();
+        try {
+          return await handleSessionTitle(request, {
             isLive: (sessionId) => this.manager.isLive(sessionId),
-            getConfig: (sessionId) =>
-              this.manager.requireSession(sessionId).requireConfig(),
-            getWorkspaceCwd: (sessionId) => {
-              const config = this.manager
-                .requireSession(sessionId)
-                .requireConfig();
-              return config.getWorkingDir?.() ?? config.getTargetDir();
-            },
-            canAcceptBackgroundNotifications: (sessionId) =>
-              this.sessionBackgroundNotifications.canAccept(sessionId),
-            getRecoveryStatus: (sessionId) =>
-              getSessionRecoveryStatus(sessionId, this.sessionContinueHost),
-          }),
-      ],
-      [
-        SERVE_STATUS_EXT_METHODS.sessionHooks,
-        (request) =>
-          handleSessionHooksStatus(request, {
-            isLive: (sessionId) => this.manager.isLive(sessionId),
-            getWorkspaceCwd: (sessionId) => {
-              const config = this.manager
-                .requireSession(sessionId)
-                .requireConfig();
-              return config.getWorkingDir?.() ?? config.getTargetDir();
-            },
-            getHookSystem: (sessionId) =>
+            getCurrentTitle: (sessionId) =>
               this.manager
                 .requireSession(sessionId)
                 .requireConfig()
-                .getHookSystem?.(),
-            isAllHooksDisabled: (sessionId) =>
-              this.manager
-                .requireSession(sessionId)
-                .requireConfig()
-                .isAllHooksDisabled?.() ?? false,
-          }) as unknown as Record<string, unknown>,
-      ],
-      [
-        SERVE_STATUS_EXT_METHODS.sessionContextUsage,
-        (request) =>
-          handleSessionContextUsage(request, {
-            isLive: (sessionId) => this.manager.isLive(sessionId),
-            getWorkspaceCwd: (sessionId) => {
-              const config = this.manager
-                .requireSession(sessionId)
-                .requireConfig();
-              return config.getWorkingDir?.() ?? config.getTargetDir();
-            },
-            getWorkspaceRoot: (sessionId) =>
-              this.manager
-                .requireSession(sessionId)
-                .requireConfig()
-                .getSessionArtifactProjectRoot(),
-            getModel: (sessionId) =>
-              this.manager.requireSession(sessionId).requireConfig().getModel(),
-            getContextWindowSize: (sessionId) =>
-              this.manager
-                .requireSession(sessionId)
-                .requireConfig()
-                .getEffectiveContextWindow(undefined),
-            collectReport: async (sessionId) => {
-              const session = this.manager.requireSession(sessionId);
-              const config = session.requireConfig();
-              const runner = session.peekQueryRunner();
-              return config.getContextUsageService().collect({
-                config,
-                getMessages: () => runner?.getMessages() ?? [],
-                getToolRegistry: () =>
-                  runner?.getToolRegistry() ?? config.getToolRegistry(),
-                ensureSystemPrompt: () =>
-                  runner
-                    ? runner.resolveMainModelSystemPrompt()
-                    : Promise.resolve(config.getSystemPrompt?.()),
-                signal: this.getCallContext(sessionId).signal,
+                .topicState.getTopic(),
+            markTitleSource: (sessionId, source) => {
+              this.titleSources.set(normalizeSessionId(sessionId), {
+                source,
+                token,
               });
             },
-            getSdkContextUsage: (sessionId) =>
-              this.manager.getContextUsage(
+            setTitle: (sessionId, title) =>
+              this.manager.setSessionTitle(
                 this.getCallContext(sessionId),
                 sessionId,
+                title,
               ),
-          }),
-      ],
-      [
-        SERVE_STATUS_EXT_METHODS.sessionSupportedCommands,
-        (request) =>
-          handleSessionSupportedCommands(request, {
-            isLive: (sessionId) => this.manager.isLive(sessionId),
-            getCachedCommands: (sessionId) =>
-              this.options.updateMeta?.getAvailableCommands(sessionId),
-            getSkills: (sessionId) =>
-              this.manager
+            persistTitle: async (sessionId, title) => {
+              const projectRoot = this.manager
                 .requireSession(sessionId)
                 .requireConfig()
-                .getSkillManager()
-                .getAllSkills()
-                .map((skill) => ({
-                  name: skill.name,
-                  description: skill.description,
-                })),
-          }),
-      ],
-      [
-        SERVE_STATUS_EXT_METHODS.sessionSavedWorkflow,
-        (request) => handleSessionSavedWorkflow(request, savedWorkflowHost),
-      ],
-      [
-        SERVE_STATUS_EXT_METHODS.sessionTeam,
-        (request) =>
-          handleSessionTeam(request, {
-            isLive: (sessionId) => this.manager.isLive(sessionId),
-            getConfigSessionId: (sessionId) =>
-              this.getLiveSessionConfig(sessionId)?.getSessionId?.(),
-            getTaskRegistry: (sessionId) =>
-              this.getLiveTaskRegistry(this.manager.get?.(sessionId)),
-            listTasks: async (sessionId) =>
-              (await this.getLiveSessionConfig(sessionId)
-                ?.getTaskStore?.()
-                ?.listTasks?.()) ?? [],
-            isLeadActive: (sessionId) => {
-              const key = normalizeSessionId(sessionId);
-              return (
-                (this.activePrompts.get(key)?.size ?? 0) > 0 ||
-                this.manager.get?.(sessionId)?.isTurnRunning?.() === true
-              );
+                .getSessionArtifactProjectRoot();
+              try {
+                await this.manager.renameSession(projectRoot, sessionId, title);
+                return true;
+              } catch {
+                return false;
+              }
             },
-          }),
-      ],
-      ...this.sessionTasks.handlers(),
-      [
-        SERVE_CONTROL_EXT_METHODS.sessionTurnStatus,
-        (request) =>
-          handleSessionTurnStatus(request, {
-            isLive: (sessionId) => this.manager.isLive(sessionId),
-            findTurnResult: (sessionId, promptId) =>
-              this.turnLedger.find(sessionId, promptId),
-          }),
-      ],
-      [
-        PROMPT_CANCEL_METHOD,
-        (request) =>
-          handleCancelPendingPrompt(request, {
-            isLive: (sessionId) => this.manager.isLive(sessionId),
-            getActivePrompts: (sessionId) => [
-              ...(this.activePrompts.get(sessionId) ?? []),
-            ],
-            cancel: (sessionId) => this.cancel({ sessionId }),
-          }),
-      ],
-      [SKIP_RETRY_DELAY_EXT_METHOD, (request) => this.skipRetryDelay(request)],
-      [MID_TURN_SEND_NOW_METHOD, (request) => this.sendMidTurnNow(request)],
-      ...createSessionDataHandlers({
-        isLive: (sessionId) => this.manager.isLive(sessionId),
-        hasActivePrompt: (sessionId) =>
-          (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) >
-          0,
-        isTurnRunning: (sessionId) =>
-          this.manager.get?.(sessionId)?.isTurnRunning?.() === true,
-        persistSessionCheckpoint: (sessionId) =>
-          this.manager.requireSession(sessionId).persistSessionCheckpoint(),
-        getLiveMessages: (sessionId) =>
-          this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
-        getSessionWorkspaceCwd: (sessionId) => {
-          const config = this.manager.get?.(sessionId)?.requireConfig?.();
-          return config?.getWorkingDir?.() ?? config?.getTargetDir?.();
-        },
-        getSessionProjectRoot: (sessionId) =>
-          this.manager
-            .get?.(sessionId)
-            ?.requireConfig?.()
-            ?.getSessionArtifactProjectRoot?.(),
-        getDefaultWorkspaceCwd: () => {
-          for (const id of this.manager.getActiveSessionIds?.() ?? []) {
-            const config = this.manager.get?.(id)?.requireConfig?.();
-            const dir =
-              config?.getSessionArtifactProjectRoot?.() ??
-              config?.getWorkingDir?.() ??
-              config?.getTargetDir?.();
-            if (dir) return dir;
+          });
+        } finally {
+          if (rawId && this.titleSources.get(rawId)?.token === token) {
+            this.titleSources.delete(rawId);
           }
-          return process.cwd();
-        },
-        getSessionTranscriptPath: (projectRoot, sessionId) =>
-          getSessionTranscriptPath(projectRoot, sessionId),
-        getLiveTranscriptPath: (sessionId) =>
-          this.manager
-            .get?.(sessionId)
-            ?.requireConfig?.()
-            ?.getActiveSessionTranscriptPath?.(),
-        getFileHistoryManager: (sessionId) =>
-          this.manager
-            .get?.(sessionId)
-            ?.requireConfig?.()
-            ?.getFileHistoryManager?.(),
-        getSessionRuntimeStats: (sessionId) =>
-          this.sessionStats.snapshot(sessionId),
-      }),
-      ...createWorkspaceStatusHandlers({
-        getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
-        getSessionConfig: (sessionId) =>
-          this.manager.get?.(sessionId)?.requireConfig?.(),
-        listDaemonMcpServers:
-          typeof this.manager.listMcpServers === 'function'
-            ? (options) => this.manager.listMcpServers(options)
-            : undefined,
-        getDaemonMcpServer:
-          typeof this.manager.getMcpServer === 'function'
-            ? (serverId) => this.manager.getMcpServer(serverId)
-            : undefined,
-        listDaemonMcpResources:
-          typeof this.manager.listMcpServerResources === 'function'
-            ? (serverId) => this.manager.listMcpServerResources(serverId)
-            : undefined,
-        getMcpDiscoveryOverride: (workspaceCwd) =>
-          this.mcpDiscovery.get(workspaceCwd),
-        getExcludedMcpServers: (workspaceCwd) =>
-          readMergedExcludedMcpServers(workspaceCwd) ?? [],
-      }),
-      ...createWorkspaceMcpControlHandlers({
-        getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
-        getSessionConfig: (sessionId) =>
-          this.manager.get?.(sessionId)?.requireConfig?.(),
-        reconnectMcp: (sessionId, serverName) =>
-          this.manager.reconnectMcp(
-            this.getCallContext(sessionId),
-            sessionId,
-            serverName,
-          ),
-        toggleMcp: (sessionId, serverName, enabled) =>
-          this.manager.toggleMcp(
-            this.getCallContext(sessionId),
-            sessionId,
-            serverName,
-            enabled,
-          ),
-        reloadMcp: (sessionId, options) =>
-          this.manager.reloadMcp(
-            this.getCallContext(sessionId),
-            sessionId,
-            options,
-          ),
-        reloadMcpForAllSessions:
-          typeof this.manager.reloadMcpForAllSessions === 'function'
-            ? (options) => this.manager.reloadMcpForAllSessions(options)
-            : undefined,
-        authenticateMcp:
-          typeof this.manager.authenticateMcp === 'function'
-            ? (sessionId, payload) =>
-                this.manager.authenticateMcp(
-                  this.getCallContext(sessionId),
-                  sessionId,
-                  payload,
-                )
-            : undefined,
-        clearMcpAuth:
-          typeof this.manager.clearMcpAuth === 'function'
-            ? (sessionId, payload) =>
-                this.manager.clearMcpAuth(
-                  this.getCallContext(sessionId),
-                  sessionId,
-                  payload,
-                )
-            : undefined,
-        loadProjectMcp:
-          typeof this.manager.loadProject === 'function'
-            ? (cwds) => this.manager.loadProject(cwds)
-            : undefined,
-        listDaemonMcpServers:
-          typeof this.manager.listMcpServers === 'function'
-            ? (options) => this.manager.listMcpServers(options)
-            : undefined,
-        reloadDaemonMcpServers:
-          typeof this.manager.reloadMcpServers === 'function'
-            ? (options) => this.manager.reloadMcpServers(options)
-            : undefined,
-        reconnectDaemonMcpServer:
-          typeof this.manager.reconnectMcpServer === 'function'
-            ? (serverId) => this.manager.reconnectMcpServer(serverId)
-            : undefined,
-        authDaemonMcpServer:
-          typeof this.manager.authMcpServer === 'function'
-            ? (request) => this.manager.authMcpServer(request)
-            : undefined,
-        emitSessionMcpChanged: (sessionId) =>
-          this.emitSessionMcpChanged(sessionId),
-        discovery: this.mcpDiscovery,
-      }),
-      [
-        SERVE_CONTROL_EXT_METHODS.sessionFeedback,
-        (request) =>
-          handleSessionFeedback(request, {
-            isLive: (sessionId) => this.manager.isLive(sessionId),
-            getSessionConfig: (sessionId) =>
-              this.manager.get?.(sessionId)?.requireConfig?.(),
-            getPrimaryDirectory,
-            isTrusted: isWorkspaceTrusted,
-            flagSettings: this.options.flagSettings,
-          }),
-      ],
-      ...this.runtimeMcp.handlers(),
-      ...this.sessionMcpApp.handlers(),
-      ...this.sessionRewind.handlers(),
-      ...this.sessionGoal.handlers(),
-      ...this.sessionSideActions.handlers(),
-      ...createVscodeDirectHandlers({
+        }
+      },
+      [SERVE_CONTROL_EXT_METHODS.sessionContinue]: async (request) =>
+        handleSessionContinue(request, this.sessionContinueHost),
+      [SERVE_STATUS_EXT_METHODS.sessionContext]: (request) =>
+        handleSessionContext(request, {
+          isLive: (sessionId) => this.manager.isLive(sessionId),
+          getConfig: (sessionId) =>
+            this.manager.requireSession(sessionId).requireConfig(),
+          getWorkspaceCwd: (sessionId) => {
+            const config = this.manager
+              .requireSession(sessionId)
+              .requireConfig();
+            return config.getWorkingDir?.() ?? config.getTargetDir();
+          },
+          canAcceptBackgroundNotifications: (sessionId) =>
+            this.sessionBackgroundNotifications.canAccept(sessionId),
+          getRecoveryStatus: (sessionId) =>
+            getSessionRecoveryStatus(sessionId, this.sessionContinueHost),
+        }),
+      [SERVE_STATUS_EXT_METHODS.sessionHooks]: async (request) =>
+        handleSessionHooksStatus(request, {
+          isLive: (sessionId) => this.manager.isLive(sessionId),
+          getWorkspaceCwd: (sessionId) => {
+            const config = this.manager
+              .requireSession(sessionId)
+              .requireConfig();
+            return config.getWorkingDir?.() ?? config.getTargetDir();
+          },
+          getHookSystem: (sessionId) =>
+            this.manager
+              .requireSession(sessionId)
+              .requireConfig()
+              .getHookSystem?.(),
+          isAllHooksDisabled: (sessionId) =>
+            this.manager
+              .requireSession(sessionId)
+              .requireConfig()
+              .isAllHooksDisabled?.() ?? false,
+        }),
+      [SERVE_STATUS_EXT_METHODS.sessionContextUsage]: (request) =>
+        handleSessionContextUsage(request, {
+          isLive: (sessionId) => this.manager.isLive(sessionId),
+          getWorkspaceCwd: (sessionId) => {
+            const config = this.manager
+              .requireSession(sessionId)
+              .requireConfig();
+            return config.getWorkingDir?.() ?? config.getTargetDir();
+          },
+          getWorkspaceRoot: (sessionId) =>
+            this.manager
+              .requireSession(sessionId)
+              .requireConfig()
+              .getSessionArtifactProjectRoot(),
+          getModel: (sessionId) =>
+            this.manager.requireSession(sessionId).requireConfig().getModel(),
+          getContextWindowSize: (sessionId) =>
+            this.manager
+              .requireSession(sessionId)
+              .requireConfig()
+              .getEffectiveContextWindow(undefined),
+          collectReport: async (sessionId) => {
+            const session = this.manager.requireSession(sessionId);
+            const config = session.requireConfig();
+            const runner = session.peekQueryRunner();
+            return config.getContextUsageService().collect({
+              config,
+              getMessages: () => runner?.getMessages() ?? [],
+              getToolRegistry: () =>
+                runner?.getToolRegistry() ?? config.getToolRegistry(),
+              ensureSystemPrompt: () =>
+                runner
+                  ? runner.resolveMainModelSystemPrompt()
+                  : Promise.resolve(config.getSystemPrompt?.()),
+              signal: this.getCallContext(sessionId).signal,
+            });
+          },
+          getSdkContextUsage: (sessionId) =>
+            this.manager.getContextUsage(
+              this.getCallContext(sessionId),
+              sessionId,
+            ),
+        }),
+      [SERVE_STATUS_EXT_METHODS.sessionSupportedCommands]: (request) =>
+        handleSessionSupportedCommands(request, {
+          isLive: (sessionId) => this.manager.isLive(sessionId),
+          getCachedCommands: (sessionId) =>
+            this.options.updateMeta?.getAvailableCommands(sessionId),
+          getSkills: (sessionId) =>
+            this.manager
+              .requireSession(sessionId)
+              .requireConfig()
+              .getSkillManager()
+              .getAllSkills()
+              .map((skill) => ({
+                name: skill.name,
+                description: skill.description,
+              })),
+        }),
+      [SERVE_STATUS_EXT_METHODS.sessionSavedWorkflow]: (request) =>
+        handleSessionSavedWorkflow(request, savedWorkflowHost),
+      [SERVE_STATUS_EXT_METHODS.sessionTeam]: (request) =>
+        handleSessionTeam(request, {
+          isLive: (sessionId) => this.manager.isLive(sessionId),
+          getConfigSessionId: (sessionId) =>
+            this.getLiveSessionConfig(sessionId)?.getSessionId?.(),
+          getTaskRegistry: (sessionId) =>
+            this.getLiveTaskRegistry(this.manager.get?.(sessionId)),
+          listTasks: async (sessionId) =>
+            (await this.getLiveSessionConfig(sessionId)
+              ?.getTaskStore?.()
+              ?.listTasks?.()) ?? [],
+          isLeadActive: (sessionId) => {
+            const key = normalizeSessionId(sessionId);
+            return (
+              (this.activePrompts.get(key)?.size ?? 0) > 0 ||
+              this.manager.get?.(sessionId)?.isTurnRunning?.() === true
+            );
+          },
+        }),
+      ...protocolHandlersFromEntries(this.sessionTasks.handlers()),
+      [SERVE_CONTROL_EXT_METHODS.sessionTurnStatus]: (request) =>
+        handleSessionTurnStatus(request, {
+          isLive: (sessionId) => this.manager.isLive(sessionId),
+          findTurnResult: (sessionId, promptId) =>
+            this.turnLedger.find(sessionId, promptId),
+        }),
+      [PROMPT_CANCEL_METHOD]: (request) =>
+        handleCancelPendingPrompt(request, {
+          isLive: (sessionId) => this.manager.isLive(sessionId),
+          getActivePrompts: (sessionId) => [
+            ...(this.activePrompts.get(sessionId) ?? []),
+          ],
+          cancel: (sessionId) => this.cancel({ sessionId }),
+        }),
+      [SKIP_RETRY_DELAY_EXT_METHOD]: (request) => this.skipRetryDelay(request),
+      [MID_TURN_SEND_NOW_METHOD]: (request) => this.sendMidTurnNow(request),
+      ...protocolHandlersFromEntries(
+        createSessionDataHandlers(this.sessionDataHost),
+      ),
+      ...protocolHandlersFromEntries(
+        createWorkspaceStatusHandlers({
+          getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+          getSessionConfig: (sessionId) =>
+            this.manager.get?.(sessionId)?.requireConfig?.(),
+          listDaemonMcpServers:
+            typeof this.manager.listMcpServers === 'function'
+              ? (options) => this.manager.listMcpServers(options)
+              : undefined,
+          getDaemonMcpServer:
+            typeof this.manager.getMcpServer === 'function'
+              ? (serverId) => this.manager.getMcpServer(serverId)
+              : undefined,
+          listDaemonMcpResources:
+            typeof this.manager.listMcpServerResources === 'function'
+              ? (serverId) => this.manager.listMcpServerResources(serverId)
+              : undefined,
+          getMcpDiscoveryOverride: (workspaceCwd) =>
+            this.mcpDiscovery.get(workspaceCwd),
+          getExcludedMcpServers: (workspaceCwd) =>
+            readMergedExcludedMcpServers(workspaceCwd) ?? [],
+        }),
+      ),
+      ...protocolHandlersFromEntries(
+        createWorkspaceMcpControlHandlers({
+          getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+          getSessionConfig: (sessionId) =>
+            this.manager.get?.(sessionId)?.requireConfig?.(),
+          reconnectMcp: (sessionId, serverName) =>
+            this.manager.reconnectMcp(
+              this.getCallContext(sessionId),
+              sessionId,
+              serverName,
+            ),
+          toggleMcp: (sessionId, serverName, enabled) =>
+            this.manager.toggleMcp(
+              this.getCallContext(sessionId),
+              sessionId,
+              serverName,
+              enabled,
+            ),
+          reloadMcp: (sessionId, options) =>
+            this.manager.reloadMcp(
+              this.getCallContext(sessionId),
+              sessionId,
+              options,
+            ),
+          reloadMcpForAllSessions:
+            typeof this.manager.reloadMcpForAllSessions === 'function'
+              ? (options) => this.manager.reloadMcpForAllSessions(options)
+              : undefined,
+          authenticateMcp:
+            typeof this.manager.authenticateMcp === 'function'
+              ? (sessionId, payload) =>
+                  this.manager.authenticateMcp(
+                    this.getCallContext(sessionId),
+                    sessionId,
+                    payload,
+                  )
+              : undefined,
+          clearMcpAuth:
+            typeof this.manager.clearMcpAuth === 'function'
+              ? (sessionId, payload) =>
+                  this.manager.clearMcpAuth(
+                    this.getCallContext(sessionId),
+                    sessionId,
+                    payload,
+                  )
+              : undefined,
+          loadProjectMcp:
+            typeof this.manager.loadProject === 'function'
+              ? (cwds) => this.manager.loadProject(cwds)
+              : undefined,
+          listDaemonMcpServers:
+            typeof this.manager.listMcpServers === 'function'
+              ? (options) => this.manager.listMcpServers(options)
+              : undefined,
+          reloadDaemonMcpServers:
+            typeof this.manager.reloadMcpServers === 'function'
+              ? (options) => this.manager.reloadMcpServers(options)
+              : undefined,
+          reconnectDaemonMcpServer:
+            typeof this.manager.reconnectMcpServer === 'function'
+              ? (serverId) => this.manager.reconnectMcpServer(serverId)
+              : undefined,
+          authDaemonMcpServer:
+            typeof this.manager.authMcpServer === 'function'
+              ? (request) => this.manager.authMcpServer(request)
+              : undefined,
+          emitSessionMcpChanged: (sessionId) =>
+            this.emitSessionMcpChanged(sessionId),
+          discovery: this.mcpDiscovery,
+        }),
+      ),
+      [SERVE_CONTROL_EXT_METHODS.sessionFeedback]: (request) =>
+        handleSessionFeedback(request, {
+          isLive: (sessionId) => this.manager.isLive(sessionId),
+          getSessionConfig: (sessionId) =>
+            this.manager.get?.(sessionId)?.requireConfig?.(),
+          getPrimaryDirectory,
+          isTrusted: isWorkspaceTrusted,
+          flagSettings: this.options.flagSettings,
+        }),
+      ...protocolHandlersFromEntries(this.runtimeMcp.handlers()),
+      ...protocolHandlersFromEntries(this.sessionMcpApp.handlers()),
+      ...protocolHandlersFromEntries(this.sessionRewind.handlers()),
+      ...protocolHandlersFromEntries(this.sessionGoal.handlers()),
+      ...protocolHandlersFromEntries(this.sessionSideActions.handlers()),
+      ...protocolHandlersFromEntries(
+        createWorkspaceRefreshHandlers({
+          getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+          isLive: (sessionId) => this.manager.isLive(sessionId),
+          getSessionConfig: (sessionId) =>
+            this.manager.get?.(sessionId)?.requireConfig?.(),
+          reloadSkills: (sessionId) =>
+            this.manager.reloadSkills(
+              this.getCallContext(sessionId),
+              sessionId,
+            ),
+          reloadPlugins: (sessionId) =>
+            this.manager.reloadPlugins(
+              this.getCallContext(sessionId),
+              sessionId,
+            ),
+          refreshAvailableCommands: (sessionId) =>
+            this.sendSessionAvailableCommands(sessionId),
+          hookDecisionOverrides: this.hookDecisionOverrides,
+          cancelActiveTurn: async (sessionId) => {
+            const active = this.activePrompts.get(
+              normalizeSessionId(sessionId),
+            );
+            if (!active || active.size === 0) return;
+            const targeted = [...active];
+            const cancelledAt = Date.now();
+            for (const prompt of targeted) {
+              prompt.markCancelled(cancelledAt);
+            }
+            await this.cancel({ sessionId });
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              await Promise.race([
+                Promise.allSettled(targeted.map((prompt) => prompt.settled)),
+                new Promise<void>((resolve) => {
+                  timer = setTimeout(resolve, 5_000);
+                  timer.unref?.();
+                }),
+              ]);
+            } finally {
+              if (timer !== undefined) clearTimeout(timer);
+            }
+          },
+          stopBackgroundTasks: async (sessionId) => {
+            try {
+              const session = this.manager.get?.(sessionId);
+              const tasks = session?.taskRegistry?.all?.() ?? [];
+              const activeTasks = tasks.filter(
+                (task) =>
+                  task.status === 'running' || task.status === 'pending',
+              );
+              if (activeTasks.length === 0) return;
+              const ctx = this.getCallContext(sessionId);
+              await Promise.allSettled(
+                activeTasks.map((task) =>
+                  this.manager.stopTask(ctx, sessionId, task.id),
+                ),
+              );
+            } catch {
+              // Best-effort: an uninitialized taskRegistry or closing session
+              // must not block model-provider reload on subscription sign-out.
+            }
+          },
+          emitModelUpdate: (sessionId, payload) => {
+            const sessionKey = normalizeSessionId(sessionId);
+            if (payload.currentModelId) {
+              this.reportedModels.set(sessionKey, payload.currentModelId);
+            }
+            if (this.options.parentCapability === undefined) return;
+            void notifyDaemon(
+              this.connection,
+              CHILD_NOTIFICATIONS.modelUpdate,
+              {
+                v: 1,
+                sessionId,
+                currentModelId: payload.currentModelId,
+                ...(payload.subscriptionSignedOut
+                  ? { subscriptionSignedOut: true }
+                  : {}),
+              },
+            ).catch(() => {});
+          },
+        }),
+      ),
+    };
+    this.directExtHandlers = new Map<string, VscodeDirectExtHandler>(
+      createVscodeDirectHandlers({
         isLive: (sessionId) => this.manager.isLive(sessionId),
         getPrimaryDirectory,
         getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
@@ -1423,78 +1691,7 @@ export class QwenAcpServer extends AcpServer {
         },
         rewindSession: (request) => this.sessionRewind.rewind(request),
       }),
-      ...createWorkspaceRefreshHandlers({
-        getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
-        isLive: (sessionId) => this.manager.isLive(sessionId),
-        getSessionConfig: (sessionId) =>
-          this.manager.get?.(sessionId)?.requireConfig?.(),
-        reloadSkills: (sessionId) =>
-          this.manager.reloadSkills(this.getCallContext(sessionId), sessionId),
-        reloadPlugins: (sessionId) =>
-          this.manager.reloadPlugins(this.getCallContext(sessionId), sessionId),
-        refreshAvailableCommands: (sessionId) =>
-          this.sendSessionAvailableCommands(sessionId),
-        hookDecisionOverrides: this.hookDecisionOverrides,
-        cancelActiveTurn: async (sessionId) => {
-          const active = this.activePrompts.get(normalizeSessionId(sessionId));
-          if (!active || active.size === 0) return;
-          const targeted = [...active];
-          const cancelledAt = Date.now();
-          for (const prompt of targeted) {
-            prompt.markCancelled(cancelledAt);
-          }
-          await this.cancel({ sessionId });
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          try {
-            await Promise.race([
-              Promise.allSettled(targeted.map((prompt) => prompt.settled)),
-              new Promise<void>((resolve) => {
-                timer = setTimeout(resolve, 5_000);
-                timer.unref?.();
-              }),
-            ]);
-          } finally {
-            if (timer !== undefined) clearTimeout(timer);
-          }
-        },
-        stopBackgroundTasks: async (sessionId) => {
-          try {
-            const session = this.manager.get?.(sessionId);
-            const tasks = session?.taskRegistry?.all?.() ?? [];
-            const activeTasks = tasks.filter(
-              (task) => task.status === 'running' || task.status === 'pending',
-            );
-            if (activeTasks.length === 0) return;
-            const ctx = this.getCallContext(sessionId);
-            await Promise.allSettled(
-              activeTasks.map((task) =>
-                this.manager.stopTask(ctx, sessionId, task.id),
-              ),
-            );
-          } catch {
-            // Best-effort: an uninitialized taskRegistry or closing session
-            // must not block model-provider reload on subscription sign-out.
-          }
-        },
-        emitModelUpdate: (sessionId, payload) => {
-          const sessionKey = normalizeSessionId(sessionId);
-          if (payload.currentModelId) {
-            this.reportedModels.set(sessionKey, payload.currentModelId);
-          }
-          if (this.options.parentCapability === undefined) return;
-          void this.connection
-            .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
-              v: 1,
-              sessionId,
-              currentModelId: payload.currentModelId,
-              ...(payload.subscriptionSignedOut
-                ? { subscriptionSignedOut: true }
-                : {}),
-            })
-            .catch(() => {});
-        },
-      }),
-    ]);
+    );
   }
 
   override async initialize(
@@ -1502,7 +1699,23 @@ export class QwenAcpServer extends AcpServer {
   ): Promise<InitializeResponse> {
     this.verifyParent(args._meta?.[PRIVATE_PARENT_CAPABILITY_META_KEY]);
     const response = await super.initialize(args);
+    try {
+      this.workspaceReload.initialize();
+    } catch {
+      // A broken settings file must remain repairable after ACP startup.
+    }
+    const trustedParent = this.isTrustedParent();
+    const clientCapabilitiesMeta = args.clientCapabilities?._meta as
+      | Record<string, unknown>
+      | undefined;
+    this.clientSupportsRecoveredShellAck =
+      trustedParent &&
+      clientCapabilitiesMeta?.[RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY] ===
+        true;
     const meta: Record<string, unknown> = {};
+    if (trustedParent) {
+      meta[PREPARE_SHUTDOWN_EXT_METHOD] = 1;
+    }
     const liveness = args._meta?.[CHANNEL_LIVENESS_META_KEY] as
       | { v?: unknown }
       | null
@@ -1531,10 +1744,31 @@ export class QwenAcpServer extends AcpServer {
   override async newSession(
     params: NewSessionRequest,
   ): Promise<NewSessionResponse> {
+    this.assertNotShuttingDown();
+    const initialCwd = await this.resolveInitialCwd(params);
+    const canonicalWorkspace =
+      initialCwd !== undefined
+        ? await realpath(params.cwd).catch(() => path.resolve(params.cwd))
+        : undefined;
     const sessionId = requestedSessionId(params);
     if (sessionId === undefined) {
       const response = await super.newSession(params);
-      return this.normalizeSessionStateResponse(response.sessionId, response);
+      if (initialCwd !== undefined) {
+        await this.applyInitialCwdToLiveSession(
+          response.sessionId,
+          params.cwd,
+          initialCwd,
+        );
+      }
+      const appliedInitialCwd = await this.confirmAppliedInitialCwd(
+        response.sessionId,
+        initialCwd,
+        initialCwd !== undefined && initialCwd === canonicalWorkspace,
+      );
+      return withInitialCwdMeta(
+        this.normalizeSessionStateResponse(response.sessionId, response),
+        appliedInitialCwd,
+      );
     }
     if (
       this.startingSessionIds.has(sessionId) ||
@@ -1544,11 +1778,31 @@ export class QwenAcpServer extends AcpServer {
     }
     this.startingSessionIds.add(sessionId);
     try {
-      if (await exists(getSessionTranscriptPath(params.cwd, sessionId))) {
+      if (
+        (await exists(getSessionTranscriptPath(params.cwd, sessionId))) ||
+        (initialCwd !== undefined &&
+          initialCwd !== params.cwd &&
+          (await exists(getSessionTranscriptPath(initialCwd, sessionId))))
+      ) {
         throw sessionIdConflict(sessionId, 'already exists');
       }
       const response = await super.newSession(params);
-      return this.normalizeSessionStateResponse(response.sessionId, response);
+      if (initialCwd !== undefined) {
+        await this.applyInitialCwdToLiveSession(
+          response.sessionId,
+          params.cwd,
+          initialCwd,
+        );
+      }
+      const appliedInitialCwd = await this.confirmAppliedInitialCwd(
+        response.sessionId,
+        initialCwd,
+        initialCwd !== undefined && initialCwd === canonicalWorkspace,
+      );
+      return withInitialCwdMeta(
+        this.normalizeSessionStateResponse(response.sessionId, response),
+        appliedInitialCwd,
+      );
     } finally {
       this.startingSessionIds.delete(sessionId);
     }
@@ -1557,28 +1811,206 @@ export class QwenAcpServer extends AcpServer {
   override async loadSession(
     params: LoadSessionRequest,
   ): Promise<LoadSessionResponse> {
+    this.assertNotShuttingDown();
+    const initialCwd = await this.resolveInitialCwd(params);
+    const effectiveCwd = await this.resolveRestoreEffectiveCwd(
+      params.cwd,
+      params.sessionId,
+      initialCwd,
+    );
+    const effectiveParams =
+      effectiveCwd !== params.cwd ? { ...params, cwd: effectiveCwd } : params;
+    let normalized: LoadSessionResponse;
     try {
-      const response = await super.loadSession(params);
-      return this.normalizeSessionStateResponse(params.sessionId, response);
+      const bulkReplay =
+        this.isDaemonChild() &&
+        params._meta?.[LOAD_REPLAY_MODE_META_KEY] === LOAD_REPLAY_BULK_MODE;
+      if (bulkReplay) {
+        const wasLiveBefore =
+          this.resolveLiveSessionId(params.sessionId) !== undefined;
+        const response = await super.resumeSession(effectiveParams);
+        try {
+          const canonicalEffective =
+            initialCwd !== undefined
+              ? await realpath(effectiveCwd).catch(() =>
+                  path.resolve(effectiveCwd),
+                )
+              : undefined;
+          if (initialCwd !== undefined && canonicalEffective !== initialCwd) {
+            await this.applyInitialCwdToLiveSession(
+              params.sessionId,
+              effectiveCwd,
+              initialCwd,
+            );
+          }
+          const appliedInitialCwd = await this.confirmAppliedInitialCwd(
+            params.sessionId,
+            initialCwd,
+            initialCwd !== undefined && canonicalEffective === initialCwd,
+          );
+          const bulkNormalized = withInitialCwdMeta(
+            this.normalizeSessionStateResponse(params.sessionId, response),
+            appliedInitialCwd,
+          );
+          const rawPageSize = params._meta?.[LOAD_REPLAY_PAGE_SIZE_META_KEY];
+          const pageSize =
+            typeof rawPageSize === 'number' &&
+            Number.isSafeInteger(rawPageSize) &&
+            rawPageSize >= 1
+              ? rawPageSize
+              : undefined;
+          const hideInheritedHistory =
+            params._meta?.[LOAD_REPLAY_HIDE_INHERITED_META_KEY] === true;
+          const baseResponseBytes = Buffer.byteLength(
+            JSON.stringify(bulkNormalized),
+            'utf8',
+          );
+          const maxBytes =
+            this.sessionDataHost.maxLoadUpdatesBytes !== undefined
+              ? this.sessionDataHost.maxLoadUpdatesBytes
+              : Math.max(
+                  0,
+                  UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES -
+                    baseResponseBytes -
+                    LOAD_REPLAY_RESPONSE_OVERHEAD_BYTES,
+                );
+          const replayPayload = await buildSessionLoadReplayPayload(
+            {
+              sessionId: params.sessionId,
+              cwd: effectiveCwd,
+              ...(pageSize !== undefined ? { pageSize } : {}),
+              ...(hideInheritedHistory ? { hideInheritedHistory: true } : {}),
+              maxBytes,
+            },
+            this.sessionDataHost,
+          );
+          const sessionKey = normalizeSessionId(
+            this.getLiveSessionCanonicalId(params.sessionId),
+          );
+          if (hideInheritedHistory) {
+            this.hiddenInheritedSessions.add(sessionKey);
+          } else {
+            this.hiddenInheritedSessions.delete(sessionKey);
+          }
+          let finalReplayPayload = replayPayload;
+          try {
+            finalReplayPayload = await this.attachRecoveredShellsToBulkReplay(
+              params.sessionId,
+              effectiveCwd,
+              replayPayload,
+              maxBytes,
+            );
+          } catch {
+            // Best-effort recovered-shell delivery; never fail bulk restore.
+          }
+          return {
+            ...bulkNormalized,
+            _meta: {
+              ...bulkNormalized._meta,
+              [LOAD_REPLAY_META_KEY]: finalReplayPayload,
+            },
+          };
+        } catch (replayError) {
+          if (!wasLiveBefore) {
+            await this.closeSession({ sessionId: params.sessionId }).catch(
+              () => {},
+            );
+            this.cleanupSession(params.sessionId);
+            this.options.updateMeta?.clearSession(params.sessionId);
+          }
+          throw replayError;
+        }
+      }
+      const response = await super.loadSession(effectiveParams);
+      const canonicalEffective =
+        initialCwd !== undefined
+          ? await realpath(effectiveCwd).catch(() => path.resolve(effectiveCwd))
+          : undefined;
+      if (initialCwd !== undefined && canonicalEffective !== initialCwd) {
+        await this.applyInitialCwdToLiveSession(
+          params.sessionId,
+          effectiveCwd,
+          initialCwd,
+        );
+      }
+      const appliedInitialCwd = await this.confirmAppliedInitialCwd(
+        params.sessionId,
+        initialCwd,
+        initialCwd !== undefined && canonicalEffective === initialCwd,
+      );
+      const sessionKey = normalizeSessionId(
+        this.getLiveSessionCanonicalId(params.sessionId),
+      );
+      if (params._meta?.[LOAD_REPLAY_HIDE_INHERITED_META_KEY] === true) {
+        this.hiddenInheritedSessions.add(sessionKey);
+      } else {
+        this.hiddenInheritedSessions.delete(sessionKey);
+      }
+      normalized = withInitialCwdMeta(
+        this.normalizeSessionStateResponse(params.sessionId, response),
+        appliedInitialCwd,
+      );
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
     }
+    try {
+      await this.deliverRecoveredShellsLive(params.sessionId, effectiveCwd);
+    } catch {
+      // Best-effort notice delivery; never fail an already-opened restore.
+    }
+    return normalized;
   }
 
   override async resumeSession(
     params: ResumeSessionRequest,
   ): Promise<ResumeSessionResponse> {
+    this.assertNotShuttingDown();
+    const initialCwd = await this.resolveInitialCwd(params);
+    const effectiveCwd = await this.resolveRestoreEffectiveCwd(
+      params.cwd,
+      params.sessionId,
+      initialCwd,
+    );
+    const effectiveParams =
+      effectiveCwd !== params.cwd ? { ...params, cwd: effectiveCwd } : params;
+    let normalized: ResumeSessionResponse;
     try {
-      const response = await super.resumeSession(params);
-      return this.normalizeSessionStateResponse(params.sessionId, response);
+      const response = await super.resumeSession(effectiveParams);
+      const canonicalEffective =
+        initialCwd !== undefined
+          ? await realpath(effectiveCwd).catch(() => path.resolve(effectiveCwd))
+          : undefined;
+      if (initialCwd !== undefined && canonicalEffective !== initialCwd) {
+        await this.applyInitialCwdToLiveSession(
+          params.sessionId,
+          effectiveCwd,
+          initialCwd,
+        );
+      }
+      const appliedInitialCwd = await this.confirmAppliedInitialCwd(
+        params.sessionId,
+        initialCwd,
+        initialCwd !== undefined && canonicalEffective === initialCwd,
+      );
+      normalized = withInitialCwdMeta(
+        this.normalizeSessionStateResponse(params.sessionId, response),
+        appliedInitialCwd,
+      );
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
     }
+    try {
+      await this.deliverRecoveredShellsLive(params.sessionId, effectiveCwd);
+    } catch {
+      // Best-effort notice delivery; never fail an already-opened restore.
+    }
+    return normalized;
   }
 
   override async unstable_forkSession(
     params: ForkSessionRequest,
   ): Promise<ForkSessionResponse> {
+    this.assertNotShuttingDown();
     try {
       const response = await super.unstable_forkSession(params);
       return this.normalizeSessionStateResponse(response.sessionId, response);
@@ -1590,17 +2022,90 @@ export class QwenAcpServer extends AcpServer {
   override async unstable_setSessionModel(
     params: SetSessionModelRequest,
   ): Promise<SetSessionModelResponse> {
-    const response = await super.unstable_setSessionModel(params);
+    const normalizedId = normalizeSessionId(params.sessionId);
+    const previousModel =
+      this.getLiveSessionConfig(params.sessionId)?.getModel?.()?.trim() ||
+      this.reportedModels.get(normalizedId);
+    const persistDefault =
+      params._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false;
+    let response: SetSessionModelResponse;
+    if (!persistDefault && this.isDaemonChild()) {
+      const config = this.getLiveSessionConfig(params.sessionId);
+      if (config) {
+        await this.ensureAuthenticated();
+        const state = this.getSessionState(params.sessionId);
+        if (state) state.active = true;
+        const models = await buildSessionModelsData(config);
+        const validModel = models.availableModels.find(
+          (model) => model.modelId === params.modelId,
+        );
+        if (!validModel) {
+          throw RequestError.invalidParams(
+            { modelId: params.modelId },
+            `Invalid or unavailable model: ${params.modelId}`,
+          );
+        }
+        const liveSessionId = this.manager.isLive(params.sessionId)
+          ? params.sessionId
+          : normalizedId;
+        if (params.modelId !== models.currentModelId) {
+          await this.manager.setModel(
+            this.getCallContext(liveSessionId),
+            liveSessionId,
+            {
+              model: params.modelId,
+              persisted: false,
+            },
+          );
+          const refreshedModes = buildSessionModesData(config);
+          const refreshedModels = await buildSessionModelsData(config);
+          const refreshedConfigOptions = buildSessionConfigOptions(
+            refreshedModels,
+            refreshedModes,
+          );
+          if (state) {
+            state.modes = refreshedModes;
+            state.models = refreshedModels;
+            state.configOptions = refreshedConfigOptions;
+          }
+          this.options.updateMeta?.rememberAdvertisedConfig(
+            params.sessionId,
+            refreshedConfigOptions,
+          );
+          await this.connection.sessionUpdate({
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: refreshedConfigOptions,
+            },
+          });
+        }
+        response = {};
+      } else {
+        response = await super.unstable_setSessionModel(params);
+      }
+    } else {
+      response = await super.unstable_setSessionModel(params);
+    }
     const currentModel =
-      this.getLiveSessionConfig(params.sessionId)?.getModel?.() ||
+      this.getLiveSessionConfig(params.sessionId)?.getModel?.()?.trim() ||
       params.modelId;
     if (currentModel) {
-      this.reportedModels.set(
-        normalizeSessionId(params.sessionId),
-        currentModel,
-      );
+      this.reportedModels.set(normalizedId, currentModel);
     }
-    return response;
+    if (!currentModel) return response;
+    return {
+      ...response,
+      _meta: {
+        ...response._meta,
+        [META_KEYS.modelSwitch]: {
+          modelId: currentModel,
+          ...(previousModel && previousModel !== currentModel
+            ? { previousModelId: previousModel }
+            : {}),
+        },
+      },
+    };
   }
 
   override async setSessionMode(
@@ -1610,17 +2115,21 @@ export class QwenAcpServer extends AcpServer {
       return super.setSessionMode(params);
     }
     const config = this.getLiveSessionConfig(params.sessionId);
+    const pendingExitMode = config?.isPlanMode()
+      ? this.planApproval.consumePendingExitMode(params.sessionId)
+      : undefined;
+    const effectiveModeId = pendingExitMode ?? params.modeId;
     if (!config) {
-      return super.setSessionMode(params);
+      return super.setSessionMode({ ...params, modeId: effectiveModeId });
     }
-    const isPlanTransition = params.modeId === 'plan' || config.isPlanMode();
+    const isPlanTransition = effectiveModeId === 'plan' || config.isPlanMode();
     if (!isPlanTransition) {
       const modeId =
-        params.modeId === 'auto-edit' ? 'acceptEdits' : params.modeId;
+        effectiveModeId === 'auto-edit' ? 'acceptEdits' : effectiveModeId;
       return super.setSessionMode({ ...params, modeId });
     }
-    if (!isDaemonApprovalMode(params.modeId)) {
-      return super.setSessionMode(params);
+    if (!isDaemonApprovalMode(effectiveModeId)) {
+      return super.setSessionMode({ ...params, modeId: effectiveModeId });
     }
     await this.ensureAuthenticated();
     const state = this.getSessionState(params.sessionId) as
@@ -1632,7 +2141,7 @@ export class QwenAcpServer extends AcpServer {
       ? params.sessionId
       : normalizedId;
     await handleSessionApprovalMode(
-      { sessionId, mode: params.modeId },
+      { sessionId, mode: effectiveModeId },
       {
         isLive: (id) => this.manager.isLive(id),
         config: (id) => this.manager.requireSession(id).requireConfig(),
@@ -1675,9 +2184,32 @@ export class QwenAcpServer extends AcpServer {
         });
         const modes = buildSessionModesData(config);
         const models = await buildSessionModelsData(config);
-        return {
-          configOptions: buildSessionConfigOptions(models, modes),
-        };
+        const configOptions = buildSessionConfigOptions(models, modes);
+        this.options.updateMeta?.rememberAdvertisedConfig(
+          params.sessionId,
+          configOptions,
+        );
+        return { configOptions };
+      }
+    }
+    if (
+      params.configId === 'reasoning_effort' &&
+      typeof params.value === 'string'
+    ) {
+      const config = this.getLiveSessionConfig(params.sessionId);
+      const hasReasoningStore =
+        typeof config?.getModelProviderManager?.()?.setModelConfig ===
+        'function';
+      const meta =
+        params._meta && typeof params._meta === 'object'
+          ? (params._meta as Record<string, unknown>)
+          : undefined;
+      const requestsPersistence =
+        meta?.[PERSIST_MODEL_REASONING_PREFERENCE_META_KEY] === true ||
+        meta?.[PERSIST_REASONING_SELECTION_META_KEY] === true ||
+        meta?.[SEED_REASONING_DEFAULT_META_KEY] === true;
+      if (config && (hasReasoningStore || requestsPersistence)) {
+        return this.setDaemonReasoningEffort(params, config);
       }
     }
     const response = await super.setSessionConfigOption(params);
@@ -1687,12 +2219,39 @@ export class QwenAcpServer extends AcpServer {
       response.configOptions,
       buildSessionModesData(config),
     );
+    const finalOptions = configOptions ?? response.configOptions;
+    if (params.configId === 'model') {
+      const currentModel =
+        config.getModel?.()?.trim() ||
+        finalOptions.find(
+          (option) => option.type === 'select' && option.id === 'model',
+        )?.currentValue;
+      if (typeof currentModel === 'string' && currentModel.length > 0) {
+        this.reportedModels.set(
+          normalizeSessionId(params.sessionId),
+          currentModel,
+        );
+      }
+    }
+    this.options.updateMeta?.rememberAdvertisedConfig(
+      params.sessionId,
+      finalOptions,
+    );
     return configOptions !== undefined
       ? { ...response, configOptions }
       : response;
   }
 
   override async prompt(params: PromptRequest): Promise<PromptResponse> {
+    if (this.workspaceReload.applyingChange) {
+      throw new RequestError(
+        -32000,
+        'A workspace change is being applied. Retry the prompt.',
+        {
+          errorKind: 'workspace_change_in_progress',
+        },
+      );
+    }
     const sessionId = normalizeSessionId(params.sessionId);
     const isContinue = params._meta?.[META_KEYS.continueLastTurn] === true;
     const liveContinueSessionId = isContinue
@@ -1739,9 +2298,13 @@ export class QwenAcpServer extends AcpServer {
     };
     const active = this.activePromptsFor(sessionId);
     active.add(record);
-    if (promptId) {
-      this.turnLifecycle.recordForegroundPrompt(sessionId, promptId);
+    if (params.prompt.length > 0) {
+      this.mcpAttendance.recordPromptAttendance(
+        sessionId,
+        params._meta as Record<string, unknown> | null | undefined,
+      );
     }
+    this.turnLifecycle.recordForegroundPrompt(sessionId, promptId);
     this.activeWorkReporter?.notifyChanged();
     const renameToken = isExplicitRenamePrompt(record.promptText)
       ? Symbol()
@@ -1777,8 +2340,24 @@ export class QwenAcpServer extends AcpServer {
           );
         }
       }
-      const response = await super.prompt(forwardedParams);
+      const rawResponse = await super.prompt(forwardedParams);
+      const response =
+        this.planApproval.consumeSubSessionCompletedTurn(sessionId) &&
+        rawResponse.stopReason === 'cancelled'
+          ? { ...rawResponse, stopReason: 'end_turn' as const }
+          : rawResponse;
       const effectivePromptId = promptId ?? response.userMessageId ?? undefined;
+      const isRetry = params._meta?.[META_KEYS.retry] === true;
+      const skillActivation =
+        !isContinue && !isRetry
+          ? this.detectManualSkillActivation(
+              sessionId,
+              effectivePromptId,
+              record.promptText,
+              response.stopReason,
+              record.resultText,
+            )
+          : undefined;
       if (effectivePromptId) {
         this.turnLifecycle.recordCompletedPrompt(sessionId, effectivePromptId);
         const promptSlice = truncateTurnText(record.promptText);
@@ -1810,6 +2389,16 @@ export class QwenAcpServer extends AcpServer {
             : {}),
         });
       }
+      if (skillActivation) {
+        return {
+          ...response,
+          _meta: {
+            ...response._meta,
+            skillActivation,
+            ...(effectivePromptId ? { promptId: effectivePromptId } : {}),
+          },
+        };
+      }
       return response;
     } catch (error) {
       if (promptId) {
@@ -1824,9 +2413,11 @@ export class QwenAcpServer extends AcpServer {
           state: 'error',
           error: {
             message: error instanceof Error ? error.message : String(error),
-            ...(typeof code === 'string' || typeof code === 'number'
+            ...(typeof code === 'string' && code.length > 0
               ? { code }
-              : {}),
+              : typeof code === 'number' && Number.isFinite(code)
+                ? { code: String(code) }
+                : {}),
           },
           startedAt: record.startedAt,
           ...(record.cancelledAt !== undefined
@@ -1852,6 +2443,7 @@ export class QwenAcpServer extends AcpServer {
       throw error;
     } finally {
       this.retryStatus.clear(sessionId);
+      this.planApproval.clearTurnState(sessionId);
       if (promptId) {
         this.pendingSessionReferenceBlocks.delete(
           sessionReferenceBlockKey(sessionId, promptId),
@@ -1880,6 +2472,7 @@ export class QwenAcpServer extends AcpServer {
       await super.cancel(params);
     } finally {
       this.retryStatus.clear(params.sessionId);
+      this.planApproval.clearTurnState(params.sessionId);
       this.turnLifecycle.onCancel(params.sessionId);
     }
   }
@@ -1888,9 +2481,19 @@ export class QwenAcpServer extends AcpServer {
     method: string,
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const handler = this.extHandlers.get(method);
-    if (!handler) throw RequestError.methodNotFound(method);
-    return handler(params);
+    if (Object.hasOwn(this.protocolHandlers, method)) {
+      const handler = this.protocolHandlers[
+        method as keyof ProtocolHandlerTable
+      ] as
+        | ((
+            params: Record<string, unknown>,
+          ) => Promise<Record<string, unknown>>)
+        | undefined;
+      if (handler) return handler(params);
+    }
+    const directHandler = this.directExtHandlers.get(method);
+    if (directHandler) return directHandler(params);
+    throw RequestError.methodNotFound(method);
   }
 
   protected override createModelAdapter(): AcpModelAdapter {
@@ -1934,6 +2537,327 @@ export class QwenAcpServer extends AcpServer {
     return this.options.parentCapability !== undefined;
   }
 
+  private isTrustedParent(): boolean {
+    return (
+      this.options.parentCapability !== undefined &&
+      this.parentState === 'accepted'
+    );
+  }
+
+  private assertNotShuttingDown(): void {
+    if (this.shutdownPrepared) {
+      throw new RequestError(-32000, 'ACP channel is shutting down');
+    }
+  }
+
+  private getLiveSessionProjectTempDir(sessionId: string): string | undefined {
+    return this.getLiveSessionConfig(sessionId)?.storage?.getProjectTempDir?.();
+  }
+
+  private getLiveSessionCanonicalId(sessionId: string): string {
+    const configSessionId =
+      this.getLiveSessionConfig(sessionId)?.getSessionId?.();
+    return normalizeSessionId(configSessionId ?? sessionId);
+  }
+
+  private listActiveBackgroundShells(sessionId: string): BashUnifiedTask[] {
+    const session = this.getLiveSession(sessionId);
+    const registry = this.getLiveTaskRegistry(session);
+    if (!registry) return [];
+    const canonicalId = this.getLiveSessionCanonicalId(sessionId);
+    const tasks: BashUnifiedTask[] = [];
+    for (const task of registry.all()) {
+      if (
+        !isBashTask(task) ||
+        task.kind === 'monitor' ||
+        !task.isBackgrounded ||
+        !isActiveStatus(task.status)
+      ) {
+        continue;
+      }
+      if (
+        task.sessionId !== undefined &&
+        normalizeSessionId(task.sessionId) !== canonicalId
+      ) {
+        continue;
+      }
+      tasks.push(task);
+    }
+    return tasks;
+  }
+
+  private resolveRootOwnerCallId(
+    task: BashUnifiedTask,
+    registry: ReturnType<QwenAcpServer['getLiveTaskRegistry']>,
+  ): string | undefined {
+    if (!task.ownerAgentId || !registry) return undefined;
+    let currentAgentId: string | undefined = task.ownerAgentId;
+    const visited = new Set<string>();
+    let rootToolUseId: string | undefined;
+    while (currentAgentId && !visited.has(currentAgentId)) {
+      visited.add(currentAgentId);
+      const owner = registry.get(`a-${currentAgentId}`);
+      if (!owner) break;
+      if (owner.toolUseId) {
+        rootToolUseId = owner.toolUseId;
+      }
+      currentAgentId = owner.ownerAgentId;
+    }
+    return rootToolUseId;
+  }
+
+  private async persistInterruptedShellsForSession(
+    sessionId: string,
+    reason: ShellInterruptionReason,
+  ): Promise<{
+    readonly shells: BashUnifiedTask[];
+    readonly writtenTaskIds: string[];
+    readonly projectTempDir: string | undefined;
+    readonly canonicalId: string;
+  }> {
+    const activeShells = this.listActiveBackgroundShells(sessionId);
+    const canonicalId = this.getLiveSessionCanonicalId(sessionId);
+    if (activeShells.length === 0) {
+      return {
+        shells: [],
+        writtenTaskIds: [],
+        projectTempDir: undefined,
+        canonicalId,
+      };
+    }
+    const registry = this.getLiveTaskRegistry(this.getLiveSession(sessionId));
+    const config = this.getLiveSessionConfig(sessionId);
+    const projectTempDir = config?.storage?.getProjectTempDir?.();
+    const cwd =
+      config?.getWorkingDir?.() ??
+      config?.getTargetDir?.() ??
+      this.options.primaryDirectory ??
+      process.cwd();
+    const writtenTaskIds: string[] = [];
+    if (projectTempDir) {
+      const endTime = Date.now();
+      const results = await Promise.allSettled(
+        activeShells.map(async (task) => ({
+          taskId: task.id,
+          written: await writeInterruptedShellSidecar({
+            projectTempDir,
+            sessionId: canonicalId,
+            task,
+            cwd,
+            interruptedBy: reason,
+            endTime,
+            ownerCallId: this.resolveRootOwnerCallId(task, registry),
+          }),
+        })),
+      );
+      for (const result of results) {
+        if (result.status === 'fulfilled' && result.value.written) {
+          writtenTaskIds.push(result.value.taskId);
+        }
+      }
+    }
+    return {
+      shells: activeShells,
+      writtenTaskIds,
+      projectTempDir,
+      canonicalId,
+    };
+  }
+
+  private async handlePrepareShutdown(): Promise<Record<string, never>> {
+    if (!this.isTrustedParent()) {
+      throw RequestError.invalidParams(
+        undefined,
+        'This operation requires a trusted private ACP parent',
+      );
+    }
+    this.shutdownPrepared = true;
+    const sessionIds = this.manager.getActiveSessionIds?.() ?? [];
+    await Promise.allSettled(
+      sessionIds.map(async (sessionId) => {
+        const persisted = await this.persistInterruptedShellsForSession(
+          sessionId,
+          'daemon_shutdown',
+        );
+        if (persisted.shells.length === 0) return;
+        try {
+          await this.manager
+            .requireSession(sessionId)
+            .persistSessionCheckpoint();
+        } catch {
+          // Best-effort transcript flush before terminating shells.
+        }
+        const session = this.getLiveSession(sessionId);
+        const registry = this.getLiveTaskRegistry(session);
+        let ctx: ReturnType<QwenAcpServer['getCallContext']>;
+        try {
+          ctx = this.getCallContext(sessionId);
+        } catch {
+          return;
+        }
+        await Promise.allSettled(
+          persisted.shells.map((task) => {
+            const publicIdMatches =
+              task.publicId !== undefined &&
+              registry?.getByPublicId(task.publicId)?.id === task.id;
+            const targetId = publicIdMatches ? task.publicId! : task.id;
+            return this.manager.stopTask(ctx, sessionId, targetId);
+          }),
+        );
+        await this.cleanupNaturallySettledShellSidecars(persisted, registry);
+      }),
+    );
+    return {};
+  }
+
+  private async cleanupNaturallySettledShellSidecars(
+    persisted: {
+      readonly writtenTaskIds: readonly string[];
+      readonly projectTempDir: string | undefined;
+      readonly canonicalId: string;
+    },
+    registry: ReturnType<QwenAcpServer['getLiveTaskRegistry']>,
+  ): Promise<void> {
+    if (
+      !persisted.projectTempDir ||
+      !registry ||
+      persisted.writtenTaskIds.length === 0
+    ) {
+      return;
+    }
+    await Promise.allSettled(
+      persisted.writtenTaskIds.map(async (taskId) => {
+        const updated = registry.get(taskId);
+        if (
+          updated &&
+          (updated.status === 'completed' || updated.status === 'failed')
+        ) {
+          await removeInterruptedShellSidecar(
+            persisted.projectTempDir!,
+            persisted.canonicalId,
+            taskId,
+          );
+        }
+      }),
+    );
+  }
+
+  private async attachRecoveredShellsToBulkReplay(
+    sessionId: string,
+    cwd: string | undefined,
+    replayPayload: LoadReplayPayload,
+    maxBytes: number,
+  ): Promise<LoadReplayPayload> {
+    const projectTempDir = this.getLiveSessionProjectTempDir(sessionId);
+    if (!projectTempDir) return replayPayload;
+    const canonicalId = this.getLiveSessionCanonicalId(sessionId);
+    const notices = await collectInterruptedShells({
+      projectTempDir,
+      sessionId: canonicalId,
+      loadActiveTranscriptRecords: async () => {
+        try {
+          return await loadSessionTranscriptRecords(
+            sessionId,
+            cwd,
+            this.sessionDataHost,
+          );
+        } catch {
+          return undefined;
+        }
+      },
+    });
+    if (notices.length === 0) return replayPayload;
+    const { payload, includedNotices, overflowNotices } =
+      appendRecoveredShellNoticesToReplayPayload(replayPayload, notices, {
+        maxBytes,
+      });
+    for (const notice of includedNotices) {
+      await this.markOrDeferRecoveredShell(
+        sessionId,
+        projectTempDir,
+        canonicalId,
+        notice.taskId,
+      );
+    }
+    if (overflowNotices.length > 0) {
+      await this.publishLiveRecoveredShellNotices(
+        sessionId,
+        projectTempDir,
+        canonicalId,
+        overflowNotices,
+      );
+    }
+    return payload;
+  }
+
+  private async deliverRecoveredShellsLive(
+    sessionId: string,
+    cwd: string | undefined,
+  ): Promise<void> {
+    const projectTempDir = this.getLiveSessionProjectTempDir(sessionId);
+    if (!projectTempDir) return;
+    const canonicalId = this.getLiveSessionCanonicalId(sessionId);
+    const notices = await collectInterruptedShells({
+      projectTempDir,
+      sessionId: canonicalId,
+      loadActiveTranscriptRecords: async () => {
+        try {
+          return await loadSessionTranscriptRecords(
+            sessionId,
+            cwd,
+            this.sessionDataHost,
+          );
+        } catch {
+          return undefined;
+        }
+      },
+    });
+    if (notices.length === 0) return;
+    await this.publishLiveRecoveredShellNotices(
+      sessionId,
+      projectTempDir,
+      canonicalId,
+      notices,
+    );
+  }
+
+  private async publishLiveRecoveredShellNotices(
+    sessionId: string,
+    projectTempDir: string,
+    canonicalId: string,
+    notices: readonly InterruptedShellNotice[],
+  ): Promise<void> {
+    for (const notice of notices) {
+      try {
+        await this.connection.sessionUpdate({
+          sessionId,
+          update: notice.update,
+        });
+        await this.markOrDeferRecoveredShell(
+          sessionId,
+          projectTempDir,
+          canonicalId,
+          notice.taskId,
+        );
+      } catch {
+        // Leave unreported so a subsequent restore can deliver it again.
+      }
+    }
+  }
+
+  private async markOrDeferRecoveredShell(
+    sessionId: string,
+    projectTempDir: string,
+    canonicalId: string,
+    taskId: string,
+  ): Promise<void> {
+    if (this.clientSupportsRecoveredShellAck) {
+      this.recoveredShells.deferReported(sessionId, taskId);
+      return;
+    }
+    await markInterruptedShellReported(projectTempDir, canonicalId, taskId);
+  }
+
   private normalizeSessionStateResponse<
     T extends {
       modes?: SessionModeState | null;
@@ -1951,6 +2875,10 @@ export class QwenAcpServer extends AcpServer {
     // Standalone ACP clients use Harness's native mode vocabulary (including
     // `dontAsk`); only daemon children translate to the daemon's five modes.
     if (!this.isDaemonChild()) {
+      this.options.updateMeta?.rememberAdvertisedConfig(
+        sessionId,
+        response.configOptions,
+      );
       return response;
     }
 
@@ -1960,11 +2888,21 @@ export class QwenAcpServer extends AcpServer {
         response.configOptions?.find(
           (option) => option.type === 'select' && option.id === 'mode',
         )?.currentValue;
-      if (typeof rawModeId !== 'string') return response;
+      if (typeof rawModeId !== 'string') {
+        this.options.updateMeta?.rememberAdvertisedConfig(
+          sessionId,
+          response.configOptions,
+        );
+        return response;
+      }
       const modes = buildSessionModesDataFromId(rawModeId);
       const configOptions = normalizeModeConfigOptions(
         response.configOptions,
         modes,
+      );
+      this.options.updateMeta?.rememberAdvertisedConfig(
+        sessionId,
+        configOptions ?? response.configOptions,
       );
       return {
         ...response,
@@ -1981,6 +2919,10 @@ export class QwenAcpServer extends AcpServer {
       response.configOptions,
       modes,
     );
+    this.options.updateMeta?.rememberAdvertisedConfig(
+      sessionId,
+      configOptions ?? response.configOptions,
+    );
     return {
       ...response,
       modes,
@@ -1988,10 +2930,353 @@ export class QwenAcpServer extends AcpServer {
     };
   }
 
-  private async skipRetryDelay(
-    request: Record<string, unknown>,
-  ): Promise<{ skipped: boolean }> {
-    const { sessionId } = request;
+  private async setDaemonReasoningEffort(
+    params: SetSessionConfigOptionRequest,
+    config: NonNullable<ReturnType<QwenAcpServer['getLiveSessionConfig']>>,
+  ): Promise<SetSessionConfigOptionResponse> {
+    await this.ensureAuthenticated();
+    const state = this.getSessionState(params.sessionId);
+    if (state) state.active = true;
+
+    const value = String(params.value).trim();
+    const providerManager = config.getModelProviderManager?.();
+    const model = await resolveModelForConfig(config);
+    const reasoning = model?.capabilities?.reasoning;
+    const supportedEfforts = reasoning?.supportedEfforts ?? [];
+    if (
+      !providerManager ||
+      !model ||
+      !reasoning?.supported ||
+      !Array.isArray(supportedEfforts) ||
+      supportedEfforts.length === 0
+    ) {
+      throw RequestError.invalidParams(
+        { configId: params.configId, value: params.value },
+        `Reasoning effort is not supported for model: ${config.getModel?.() ?? 'unknown'}`,
+      );
+    }
+
+    const isDefaultSelection = value === 'default';
+    if (
+      !isDefaultSelection &&
+      !supportedEfforts.includes(value as ReasoningEffortLevel)
+    ) {
+      throw RequestError.invalidParams(
+        { configId: params.configId, value: params.value },
+        `Invalid reasoning effort: ${value}`,
+      );
+    }
+
+    const meta =
+      params._meta && typeof params._meta === 'object'
+        ? (params._meta as Record<string, unknown>)
+        : undefined;
+    const persistExplicit =
+      meta?.[PERSIST_REASONING_SELECTION_META_KEY] === true;
+    const persistModelPref =
+      meta?.[PERSIST_MODEL_REASONING_PREFERENCE_META_KEY] === true;
+    const seedDefault = meta?.[SEED_REASONING_DEFAULT_META_KEY] === true;
+
+    const persistScope = resolveReasoningPersistScope(config, model);
+    const canPersistToScope =
+      persistScope === 'user' ||
+      this.isSessionWorkspaceTrusted(params.sessionId);
+    if (
+      persistExplicit &&
+      (!canPersistToScope ||
+        typeof providerManager.setModelConfig !== 'function')
+    ) {
+      throw RequestError.invalidParams(
+        { configId: params.configId, value: params.value },
+        'Could not persist reasoning effort preference',
+      );
+    }
+    const shouldSeed =
+      seedDefault &&
+      !isDefaultSelection &&
+      value !== 'none' &&
+      !hasSavedReasoningPreference(config, model);
+    const requestPersist =
+      canPersistToScope && (persistExplicit || persistModelPref || shouldSeed);
+
+    const nextEffort: ReasoningEffortLevel | undefined = isDefaultSelection
+      ? undefined
+      : (value as ReasoningEffortLevel);
+    const reasoningPatch = isDefaultSelection
+      ? { reasoning: { effort: undefined, thinking: undefined } }
+      : { reasoning: { effort: nextEffort } };
+    const previousReasoning =
+      providerManager.getModelConfig?.(model)?.reasoning;
+
+    let persisted = false;
+    if (typeof providerManager.setModelConfig === 'function') {
+      const saved = providerManager.setModelConfig(
+        model,
+        reasoningPatch,
+        requestPersist,
+      );
+      persisted = requestPersist && saved !== false;
+    } else {
+      const liveSessionId = this.manager.isLive(params.sessionId)
+        ? params.sessionId
+        : normalizeSessionId(params.sessionId);
+      await this.manager.setModel(
+        this.getCallContext(liveSessionId),
+        liveSessionId,
+        {
+          model: model.key,
+          reasoningEffort: nextEffort ?? null,
+        },
+      );
+    }
+
+    if (persistExplicit && !persisted) {
+      // Roll back the in-memory mutation when the explicitly requested disk
+      // write failed so runtime state matches the rejected RPC response.
+      if (typeof providerManager.setModelConfig === 'function') {
+        providerManager.setModelConfig(
+          model,
+          {
+            reasoning: {
+              effort: previousReasoning?.effort,
+              thinking: previousReasoning?.thinking,
+            },
+          },
+          false,
+        );
+      }
+      throw RequestError.invalidParams(
+        { configId: params.configId, value: params.value },
+        'Could not persist reasoning effort preference',
+      );
+    }
+
+    this.getLiveSession(params.sessionId)
+      ?.peekQueryRunner?.()
+      ?.refreshRuntimeContext?.({ resetModelRouting: true });
+
+    const sessionKey = normalizeSessionId(params.sessionId);
+    if (persisted) {
+      this.sessionReasoningOverrides.get(sessionKey)?.delete(model.key);
+      const nextGen = (this.persistedReasoningSyncGen.get(model.key) ?? 0) + 1;
+      this.persistedReasoningSyncGen.set(model.key, nextGen);
+      void this.syncPersistedReasoningToSiblingSessions(
+        sessionKey,
+        model,
+        nextEffort,
+        nextGen,
+      );
+    } else {
+      let overrides = this.sessionReasoningOverrides.get(sessionKey);
+      if (!overrides) {
+        overrides = new Set();
+        this.sessionReasoningOverrides.set(sessionKey, overrides);
+      }
+      overrides.add(model.key);
+    }
+
+    const modes = buildSessionModesData(config);
+    const models = await buildSessionModelsData(config);
+    const configOptions = buildSessionConfigOptions(models, modes);
+    if (state) {
+      state.modes = modes;
+      state.models = models;
+      state.configOptions = configOptions;
+    }
+    this.options.updateMeta?.rememberAdvertisedConfig(
+      params.sessionId,
+      configOptions,
+    );
+
+    if (!persisted) {
+      return { configOptions };
+    }
+    return {
+      configOptions,
+      _meta: {
+        [REASONING_SELECTION_PERSISTED_META_KEY]: true,
+        [REASONING_SELECTION_PERSISTED_SCOPE_META_KEY]: persistScope,
+        [REASONING_SELECTION_PERSISTED_KEY_META_KEY]: 'model.preferences',
+      },
+    };
+  }
+
+  private async syncPersistedReasoningToSiblingSessions(
+    sourceSessionKey: string,
+    model: Model,
+    effort: ReasoningEffortLevel | undefined,
+    syncGen: number,
+  ): Promise<void> {
+    for (const siblingId of this.manager.getActiveSessionIds?.() ?? []) {
+      const siblingKey = normalizeSessionId(siblingId);
+      if (siblingKey === sourceSessionKey) continue;
+      if (this.sessionReasoningOverrides.get(siblingKey)?.has(model.key)) {
+        continue;
+      }
+      const siblingConfig = this.getLiveSessionConfig(siblingId);
+      const siblingProviderManager = siblingConfig?.getModelProviderManager?.();
+      if (
+        !siblingConfig ||
+        !siblingProviderManager ||
+        typeof siblingProviderManager.setModelConfig !== 'function'
+      ) {
+        continue;
+      }
+      try {
+        const siblingModel = await resolveModelForConfig(
+          siblingConfig,
+          model.key,
+        );
+        if (!siblingModel || siblingModel.key !== model.key) continue;
+        // Re-check after awaiting model resolution: sibling may have gained a
+        // session-local override, closed/reopened, or been superseded by a newer save.
+        if (this.persistedReasoningSyncGen.get(model.key) !== syncGen) {
+          return;
+        }
+        if (this.sessionReasoningOverrides.get(siblingKey)?.has(model.key)) {
+          continue;
+        }
+        if (this.getLiveSessionConfig(siblingId) !== siblingConfig) {
+          continue;
+        }
+        siblingProviderManager.setModelConfig(
+          siblingModel,
+          effort === undefined
+            ? { reasoning: { effort: undefined, thinking: undefined } }
+            : { reasoning: { effort } },
+          false,
+        );
+        this.getLiveSession(siblingId)
+          ?.peekQueryRunner?.()
+          ?.refreshRuntimeContext?.({ resetModelRouting: true });
+        const siblingModes = buildSessionModesData(siblingConfig);
+        const siblingModels = await buildSessionModelsData(siblingConfig);
+        if (
+          this.persistedReasoningSyncGen.get(model.key) !== syncGen ||
+          this.sessionReasoningOverrides.get(siblingKey)?.has(model.key) ||
+          this.getLiveSessionConfig(siblingId) !== siblingConfig
+        ) {
+          continue;
+        }
+        const siblingConfigOptions = buildSessionConfigOptions(
+          siblingModels,
+          siblingModes,
+        );
+        const siblingState = this.getSessionState(siblingId);
+        if (siblingState) {
+          siblingState.modes = siblingModes;
+          siblingState.models = siblingModels;
+          siblingState.configOptions = siblingConfigOptions;
+        }
+        // Advance advertised config snapshot before broadcasting so sibling
+        // updates refresh the picker without fabricating a user effort divider.
+        this.options.updateMeta?.rememberAdvertisedConfig(
+          siblingId,
+          siblingConfigOptions,
+        );
+        await this.connection.sessionUpdate({
+          sessionId: siblingId,
+          update: {
+            sessionUpdate: 'config_option_update',
+            configOptions: siblingConfigOptions,
+          },
+        });
+      } catch {
+        // Best-effort sync to sibling live sessions.
+      }
+    }
+  }
+
+  private detectManualSkillActivation(
+    sessionId: string,
+    promptId: string | undefined,
+    promptText: string | undefined,
+    stopReason: PromptResponse['stopReason'],
+    resultText: string,
+  ): SkillActivation | undefined {
+    const trimmedPrompt = promptText?.trimStart();
+    if (!trimmedPrompt || !trimmedPrompt.startsWith('/')) {
+      return undefined;
+    }
+    const config = this.getLiveSessionConfig(sessionId);
+    const skillManager = config?.getSkillManager?.();
+    const messages =
+      this.getLiveSession(sessionId)?.peekQueryRunner?.()?.getMessages() ?? [];
+
+    let matchedSkillName: string | undefined;
+    let promptCommandName: string | undefined;
+    let sawPostPromptMetaUser = false;
+    let promptIndex = -1;
+    if (promptId) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const entry = messages[i] as unknown as
+          | Record<string, unknown>
+          | undefined;
+        if (entry?.['type'] === 'user' && entry['uuid'] === promptId) {
+          promptIndex = i;
+          promptCommandName = extractCommandNameFromUserEntry(entry);
+          break;
+        }
+      }
+    }
+    if (promptIndex >= 0) {
+      for (let i = promptIndex + 1; i < messages.length; i++) {
+        const entry = messages[i] as unknown as
+          | Record<string, unknown>
+          | undefined;
+        if (entry?.['type'] === 'attachment') continue;
+        if (!entry || entry['type'] !== 'user' || entry['isMeta'] !== true) {
+          break;
+        }
+        sawPostPromptMetaUser = true;
+        const invoked = entry['invokedSkill'] as { name?: unknown } | undefined;
+        if (typeof invoked?.name === 'string' && invoked.name.trim()) {
+          matchedSkillName = invoked.name.trim();
+          break;
+        }
+      }
+    }
+
+    if (matchedSkillName) {
+      const skill = skillManager?.getSkill?.(matchedSkillName);
+      return manualSkillActivation(skill ? mapSkillLevel(skill) : undefined);
+    }
+
+    if (!skillManager) {
+      return undefined;
+    }
+
+    const candidateName =
+      promptCommandName ??
+      extractSlashSkillCandidate(trimmedPrompt, (name) =>
+        Boolean(skillManager.getSkill?.(name)),
+      );
+    if (!candidateName) {
+      return undefined;
+    }
+    const skill = skillManager.getSkill?.(candidateName);
+    if (!skill) {
+      return undefined;
+    }
+
+    // Repeated inline skills omit `invokedSkill` on the dedup-elided meta user
+    // entry, while forked skills execute via local_command_result without a
+    // meta skill body.
+    if (
+      sawPostPromptMetaUser ||
+      (skill.context === 'fork' &&
+        stopReason === 'end_turn' &&
+        !resultText.startsWith('Unknown command:'))
+    ) {
+      return manualSkillActivation(mapSkillLevel(skill));
+    }
+    return undefined;
+  }
+
+  private async skipRetryDelay(rawRequest: {
+    sessionId: string;
+  }): Promise<{ skipped: boolean }> {
+    const { sessionId } = asWireRecord(rawRequest);
     if (typeof sessionId !== 'string' || sessionId.length === 0) {
       throw RequestError.invalidParams(
         undefined,
@@ -2015,10 +3300,10 @@ export class QwenAcpServer extends AcpServer {
    * Ends the turn. The daemon asks for this only while it holds a message, and
    * prompts with what it holds as soon as the turn is over.
    */
-  private async sendMidTurnNow(
-    request: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const { sessionId } = request;
+  private async sendMidTurnNow(rawRequest: {
+    sessionId: string;
+  }): Promise<Record<string, never>> {
+    const { sessionId } = asWireRecord(rawRequest);
     if (typeof sessionId !== 'string' || sessionId.length === 0) {
       throw RequestError.invalidParams(
         undefined,
@@ -2028,9 +3313,20 @@ export class QwenAcpServer extends AcpServer {
     const normalizedId = normalizeSessionId(sessionId);
     // Not just an interrupt, which would show the aborted turn as an error.
     if (this.manager.isLive(normalizedId)) {
-      await this.cancel({ sessionId: normalizedId });
+      this.midTurn.beginSendNow(normalizedId);
+      try {
+        await this.cancel({ sessionId: normalizedId });
+      } finally {
+        this.midTurn.endSendNow(normalizedId);
+      }
     }
     return {};
+  }
+
+  protected override async beforeInterTurnDrain(
+    scope: InterTurnDrainScope,
+  ): Promise<void> {
+    await this.midTurn.beforeInterTurnDrain(scope);
   }
 
   /** Puts held mid-turn messages ahead of the prompt and appends session references. */
@@ -2064,7 +3360,7 @@ export class QwenAcpServer extends AcpServer {
       first?.type === 'text' && first.text.trimStart().startsWith('/');
     const held = isSlashCommand
       ? []
-      : (this.options.midTurn?.takeHeld(params.sessionId, message.uuid!) ?? []);
+      : this.midTurn.takeHeld(params.sessionId, message.uuid!);
     if (held.length === 0 && refBlock === undefined) return message;
     const { content } = message.message;
     const baseBlocks =
@@ -2102,7 +3398,7 @@ export class QwenAcpServer extends AcpServer {
     },
   ): void {
     const sessionKey = normalizeSessionId(sessionId);
-    this.options.midTurn?.onThreadEvent(sessionId, event);
+    this.midTurn.onThreadEvent(sessionId, event);
     this.options.updateMeta?.onThreadEvent(sessionId, event);
     this.turnLifecycle.onThreadEvent(sessionId, event);
     this.retryStatus.onThreadEvent(sessionId, event);
@@ -2113,12 +3409,10 @@ export class QwenAcpServer extends AcpServer {
         this.options.parentCapability !== undefined &&
         this.manager.isLive(sessionId)
       ) {
-        void this.connection
-          .extNotification(CHILD_NOTIFICATIONS.goalChanged, {
-            v: 1,
-            sessionId,
-          })
-          .catch(() => {});
+        void notifyDaemon(this.connection, CHILD_NOTIFICATIONS.goalChanged, {
+          v: 1,
+          sessionId,
+        }).catch(() => {});
       }
       return;
     }
@@ -2155,13 +3449,11 @@ export class QwenAcpServer extends AcpServer {
     if (event.kind === 'messageReplay') {
       const inbound = event.message as { isSynthetic?: boolean } | undefined;
       if (inbound?.isSynthetic !== true) {
-        void this.connection
-          .extNotification(CHILD_NOTIFICATIONS.lastUserPrompt, {
-            v: 1,
-            sessionId,
-            timestamp: new Date().toISOString(),
-          })
-          .catch(() => {});
+        void notifyDaemon(this.connection, CHILD_NOTIFICATIONS.lastUserPrompt, {
+          v: 1,
+          sessionId,
+          timestamp: new Date().toISOString(),
+        }).catch(() => {});
       }
       return;
     }
@@ -2174,13 +3466,11 @@ export class QwenAcpServer extends AcpServer {
       const previous = this.reportedModels.get(sessionKey);
       this.reportedModels.set(sessionKey, currentModel);
       if (previous !== undefined && previous !== currentModel) {
-        void this.connection
-          .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
-            v: 1,
-            sessionId,
-            currentModelId: currentModel,
-          })
-          .catch(() => {});
+        void notifyDaemon(this.connection, CHILD_NOTIFICATIONS.modelUpdate, {
+          v: 1,
+          sessionId,
+          currentModelId: currentModel,
+        }).catch(() => {});
       }
       return;
     }
@@ -2205,16 +3495,14 @@ export class QwenAcpServer extends AcpServer {
     const key = `${mode}:${planExecutionMode}`;
     if (this.reportedModes.get(config) === key) return;
     this.reportedModes.set(config, key);
-    void this.connection
-      .extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
-        v: 1,
-        sessionId,
-        currentModeId: mode,
-        ...(planExecutionMode ? { planExecutionMode } : {}),
-      })
-      .catch(() => {
-        // Advisory: the connection is gone, and the daemon with it.
-      });
+    void notifyDaemon(this.connection, CHILD_NOTIFICATIONS.modeUpdate, {
+      v: 1,
+      sessionId,
+      currentModeId: mode,
+      ...(planExecutionMode ? { planExecutionMode } : {}),
+    }).catch(() => {
+      // Advisory: the connection is gone, and the daemon with it.
+    });
   }
 
   private attachSessionMcpListener(sessionId: string): void {
@@ -2268,19 +3556,22 @@ export class QwenAcpServer extends AcpServer {
     ) {
       return;
     }
-    void this.connection
-      .extNotification(CHILD_NOTIFICATIONS.mcpChanged, { sessionId })
-      .catch(() => {
-        // Advisory: the connection is gone, and the daemon with it.
-      });
+    void notifyDaemon(this.connection, CHILD_NOTIFICATIONS.mcpChanged, {
+      sessionId,
+    }).catch(() => {
+      // Advisory: the connection is gone, and the daemon with it.
+    });
   }
 
   private getSessionState(sessionId: string):
     | {
-        readonly active?: boolean;
+        active?: boolean;
         readonly disposed?: boolean;
         readonly eventChain?: Promise<void>;
         readonly updateChain?: Promise<void>;
+        modes?: SessionModeState;
+        models?: SessionModelState;
+        configOptions?: SessionConfigOption[];
         readonly host: { sendAvailableCommands(): Promise<void> };
       }
     | undefined {
@@ -2289,10 +3580,13 @@ export class QwenAcpServer extends AcpServer {
         sessions?: Map<
           string,
           {
-            readonly active?: boolean;
+            active?: boolean;
             readonly disposed?: boolean;
             readonly eventChain?: Promise<void>;
             readonly updateChain?: Promise<void>;
+            modes?: SessionModeState;
+            models?: SessionModelState;
+            configOptions?: SessionConfigOption[];
             readonly host: { sendAvailableCommands(): Promise<void> };
           }
         >;
@@ -2330,14 +3624,12 @@ export class QwenAcpServer extends AcpServer {
       .catch(() => {});
 
     if (this.options.parentCapability === undefined) return;
-    void this.connection
-      .extNotification(CHILD_NOTIFICATIONS.titleUpdate, {
-        v: 1,
-        sessionId,
-        title,
-        titleSource,
-      })
-      .catch(() => {});
+    void notifyDaemon(this.connection, CHILD_NOTIFICATIONS.titleUpdate, {
+      v: 1,
+      sessionId,
+      title,
+      titleSource,
+    }).catch(() => {});
   }
 
   private captureResultDelta(sessionKey: string, event: MidTurnEvent): void {
@@ -2533,6 +3825,8 @@ export class QwenAcpServer extends AcpServer {
     this.reportedModels.delete(key);
     this.reportedTitles.delete(key);
     this.titleSources.delete(key);
+    this.sessionReasoningOverrides.delete(key);
+    this.hiddenInheritedSessions.delete(key);
     this.activePrompts.delete(key);
     this.executingPromptIds.delete(key);
     this.pendingBackgroundNotifications.delete(key);
@@ -2542,7 +3836,14 @@ export class QwenAcpServer extends AcpServer {
     this.permissionCancellation.cancelSession(sessionId);
     this.sessionStats.clearSession(key);
     this.sessionBackgroundNotifications.cleanupSession(key);
+    this.sessionParent.clearSession(key);
+    this.mcpAttendance.cleanupSession(key);
+    this.recoveredShells.cleanupSession(key);
     this.options.subSessions?.clearSession(key);
+    this.options.sessionAccess?.clearSession(key);
+    this.options.skillHookTrust?.clearSession(key);
+    this.planApproval.clearSession(key);
+    this.midTurn.clearSession(key);
     this.sessionTasks.cleanupSession(key);
     this.runtimeMcp.cleanupSession(key);
     this.sessionMcpApp.cancelSession(key);
@@ -2580,6 +3881,8 @@ export class QwenAcpServer extends AcpServer {
       this.onHookDiagnosticsChanged,
     );
     this.turnLifecycle.dispose();
+    this.mcpAttendance.dispose();
+    this.recoveredShells.dispose();
     this.retryStatus.dispose();
     this.permissionCancellation.cancelAll();
     this.pendingBackgroundNotifications.clear();
@@ -2609,7 +3912,7 @@ export class QwenAcpServer extends AcpServer {
       this.attachSessionTaskRegistryListener(sessionId);
     }
     this.activeWorkReporter = new ActiveWorkReporter(
-      (method, params) => this.connection.extNotification(method, params),
+      (method, params) => notifyDaemon(this.connection, method, params),
       () =>
         (this.manager.getActiveSessionIds?.() ?? []).map((sessionId) => ({
           sessionId,
@@ -2714,6 +4017,221 @@ export class QwenAcpServer extends AcpServer {
     entry.unsubscribe();
   }
 
+  private async resolveInitialCwd(params: {
+    cwd: string;
+    _meta?: Record<string, unknown> | null;
+  }): Promise<string | undefined> {
+    if (
+      this.options.parentCapability === undefined ||
+      this.parentState !== 'accepted'
+    ) {
+      return undefined;
+    }
+    const meta = params._meta;
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+      return undefined;
+    }
+    const raw = meta[SESSION_INITIAL_CWD_META_KEY];
+    if (raw === undefined) {
+      return undefined;
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw RequestError.invalidParams(
+        undefined,
+        `\`_meta["${SESSION_INITIAL_CWD_META_KEY}"]\` must be an object`,
+      );
+    }
+    const record = raw as Record<string, unknown>;
+    const rawPath = record['path'];
+    if (
+      typeof rawPath !== 'string' ||
+      rawPath.trim().length === 0 ||
+      rawPath.includes('\0')
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        `\`_meta["${SESSION_INITIAL_CWD_META_KEY}"].path\` must be a non-empty path`,
+      );
+    }
+    const rawAllowedRoots = record['allowedRoots'];
+    let allowedRoots: string[] | undefined;
+    if (rawAllowedRoots !== undefined) {
+      if (
+        !Array.isArray(rawAllowedRoots) ||
+        rawAllowedRoots.length === 0 ||
+        !rawAllowedRoots.every(
+          (root): root is string =>
+            typeof root === 'string' &&
+            root.trim().length > 0 &&
+            !root.includes('\0'),
+        )
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          `\`_meta["${SESSION_INITIAL_CWD_META_KEY}"].allowedRoots\` must be a non-empty array of paths`,
+        );
+      }
+      allowedRoots = rawAllowedRoots;
+    }
+
+    const canonicalWorkspace = await realpath(params.cwd).catch(() =>
+      path.resolve(params.cwd),
+    );
+    const targetPath = path.resolve(params.cwd, rawPath);
+    let stats;
+    try {
+      stats = await stat(targetPath);
+    } catch {
+      throw new RequestError(
+        -32002,
+        truncateUtf8(
+          `Directory not found: ${targetPath}`,
+          MAX_JSON_RPC_ERROR_MESSAGE_BYTES,
+        ),
+        { errorKind: 'directory_not_found', path: targetPath },
+      );
+    }
+    if (!stats.isDirectory()) {
+      throw new RequestError(
+        -32002,
+        truncateUtf8(
+          `Not a directory: ${targetPath}`,
+          MAX_JSON_RPC_ERROR_MESSAGE_BYTES,
+        ),
+        { errorKind: 'directory_not_found', path: targetPath },
+      );
+    }
+    let canonicalPath: string;
+    try {
+      canonicalPath = await realpath(targetPath);
+    } catch {
+      throw new RequestError(
+        -32002,
+        truncateUtf8(
+          `Directory not found: ${targetPath}`,
+          MAX_JSON_RPC_ERROR_MESSAGE_BYTES,
+        ),
+        { errorKind: 'directory_not_found', path: targetPath },
+      );
+    }
+
+    if (allowedRoots !== undefined) {
+      const canonicalRoots = await Promise.all(
+        allowedRoots.map((root) =>
+          realpath(root).catch(() => path.resolve(root)),
+        ),
+      );
+      if (!canonicalRoots.some((root) => isWithinRoot(canonicalPath, root))) {
+        throw new RequestError(
+          -32004,
+          truncateUtf8(
+            `Path outside allowed roots: ${canonicalPath}`,
+            MAX_JSON_RPC_ERROR_MESSAGE_BYTES,
+          ),
+          { errorKind: 'containment_violation', path: canonicalPath },
+        );
+      }
+    }
+
+    if (
+      canonicalPath !== canonicalWorkspace &&
+      !this.isWorkspaceTrusted(canonicalPath)
+    ) {
+      throw new RequestError(
+        -32001,
+        truncateUtf8(
+          `Directory not trusted: ${canonicalPath}`,
+          MAX_JSON_RPC_ERROR_MESSAGE_BYTES,
+        ),
+        { errorKind: 'directory_not_trusted', path: canonicalPath },
+      );
+    }
+
+    return canonicalPath;
+  }
+
+  private async resolveRestoreEffectiveCwd(
+    workspaceCwd: string,
+    sessionId: string,
+    initialCwd: string | undefined,
+  ): Promise<string> {
+    if (initialCwd === undefined) return workspaceCwd;
+    const canonicalWorkspace = await realpath(workspaceCwd).catch(() =>
+      path.resolve(workspaceCwd),
+    );
+    if (initialCwd === canonicalWorkspace) return workspaceCwd;
+    // Sessions anchor transcript storage to workspaceCwd; only fall back to
+    // initialCwd when a legacy transcript lives exclusively in that bucket.
+    const inWorkspace = await exists(
+      getSessionTranscriptPath(workspaceCwd, sessionId),
+    ).catch(() => false);
+    if (inWorkspace) return workspaceCwd;
+    const inInitial = await exists(
+      getSessionTranscriptPath(initialCwd, sessionId),
+    ).catch(() => false);
+    return inInitial ? initialCwd : workspaceCwd;
+  }
+
+  private async applyInitialCwdToLiveSession(
+    sessionId: string,
+    storageBaseCwd: string,
+    initialCwd: string,
+  ): Promise<void> {
+    const config = this.getLiveSessionConfig(sessionId);
+    if (!config) return;
+    const canonicalBase = await realpath(storageBaseCwd).catch(() =>
+      path.resolve(storageBaseCwd),
+    );
+    if (initialCwd === canonicalBase) return;
+    // Move the live session's working/target directory while keeping
+    // config.storage and the transcript writer anchored to the workspace root.
+    const storageRoot = config.storage?.getProjectRoot?.() ?? canonicalBase;
+    const existingDirs =
+      config.getWorkspaceContext?.()?.getDirectories?.() ?? [];
+    const retainedDirs = existingDirs
+      .slice(1)
+      .filter((dir) => dir !== initialCwd);
+    config.setTargetDir?.(initialCwd);
+    config.setWorkingDir?.(initialCwd);
+    if (config instanceof Config) {
+      runWithShellSession(config, () => {
+        setCwd(initialCwd);
+        setOriginalCwd(initialCwd);
+      });
+    }
+    config
+      .getWorkspaceContext?.()
+      ?.setDirectories?.([initialCwd, ...retainedDirs]);
+    config.refreshRuntimeWorkspaceServices?.();
+    config.getFileHistoryManager?.()?.rebaseCwd?.(initialCwd);
+    if (config instanceof Config) {
+      clearSessionPromptCaches(config);
+    }
+    if (typeof config.getSessionArtifactProjectRoot === 'function') {
+      Object.defineProperty(config, 'getSessionArtifactProjectRoot', {
+        configurable: true,
+        value: () => storageRoot,
+      });
+    }
+  }
+
+  private async confirmAppliedInitialCwd(
+    sessionId: string,
+    initialCwd: string | undefined,
+    openedInInitialCwd: boolean,
+  ): Promise<string | undefined> {
+    if (initialCwd === undefined) return undefined;
+    const config = this.getLiveSessionConfig(sessionId);
+    const liveDir = config?.getWorkingDir?.() ?? config?.getTargetDir?.();
+    if (!liveDir) {
+      return openedInInitialCwd ? initialCwd : undefined;
+    }
+    const canonicalLive = await realpath(liveDir).catch(() =>
+      path.resolve(liveDir),
+    );
+    return canonicalLive === initialCwd ? initialCwd : undefined;
+  }
+
   private verifyParent(supplied: unknown): void {
     if (this.parentState === 'pending') {
       this.parentState = matchesCapability(
@@ -2730,6 +4248,21 @@ export class QwenAcpServer extends AcpServer {
       );
     }
   }
+}
+
+function withInitialCwdMeta<
+  T extends { _meta?: Record<string, unknown> | null },
+>(response: T, initialCwd: string | undefined): T {
+  if (initialCwd === undefined) return response;
+  return {
+    ...response,
+    _meta: {
+      ...(response._meta && typeof response._meta === 'object'
+        ? response._meta
+        : {}),
+      [SESSION_INITIAL_CWD_META_KEY]: initialCwd,
+    },
+  };
 }
 
 function readInvocationContext(
@@ -2895,4 +4428,64 @@ function truncateUtf8(value: string, maxBytes: number): string {
     used += chBytes;
   }
   return `${result}${TRUNCATION_SUFFIX}`;
+}
+
+const SLASH_COMMAND_NAME_TAG_RE =
+  /<command-name>\s*\/?([^<\r\n]+?)\s*<\/command-name>/;
+
+function extractCommandNameFromUserEntry(
+  entry: Record<string, unknown>,
+): string | undefined {
+  const message = entry['message'] as { content?: unknown } | undefined;
+  const content = message?.content;
+  const texts: string[] = [];
+  if (typeof content === 'string') {
+    texts.push(content);
+  } else if (Array.isArray(content)) {
+    for (const block of content) {
+      if (
+        block &&
+        typeof block === 'object' &&
+        (block as { type?: unknown }).type === 'text' &&
+        typeof (block as { text?: unknown }).text === 'string'
+      ) {
+        texts.push((block as { text: string }).text);
+      }
+    }
+  }
+  for (const text of texts) {
+    if (!isCommandXmlEnvelope(text)) continue;
+    const match = SLASH_COMMAND_NAME_TAG_RE.exec(text);
+    const name = match?.[1]?.trim();
+    if (name) return name;
+  }
+  return undefined;
+}
+
+function extractSlashSkillCandidate(
+  text: string,
+  isRegisteredSkill: (name: string) => boolean,
+): string | undefined {
+  const trimmed = text.trimStart();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('/*') ||
+    trimmed.startsWith('//')
+  ) {
+    return undefined;
+  }
+  const qualified =
+    trimmed.includes(':') &&
+    /^\/([^\s/:][^/:\r\n]*(?:\/[^/:\r\n]+)*:[^\s/]+)(?=\s|$)/u.exec(
+      trimmed,
+    )?.[1];
+  if (qualified) {
+    const first = qualified.split(/\s+/, 1)[0] ?? '';
+    return first.includes('/') ||
+      (qualified.includes(' ') && isRegisteredSkill(qualified))
+      ? qualified
+      : first;
+  }
+  const first = trimmed.slice(1).split(/\s+/, 1)[0] ?? '';
+  return first && !first.includes('/') ? first : undefined;
 }

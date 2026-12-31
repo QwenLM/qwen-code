@@ -18,6 +18,8 @@ Manual creation uses `QWEN_RUNTIME_DIR`, then an absolute or `~`-anchored global
 
 These Bash examples use POSIX paths. Substitute your own values. Use canonical absolute paths without symlinks or `..`. Create private parent directories first. Keep the key, schedule and STS credentials in **separate** regular files outside workspaces, data roots, logs and repositories. Use the operating account as owner, mode `0600`, one link and at most 64 KiB per file. Never put secrets in command arguments, logs or Git.
 
+For OSS and scheduled backups, check the paths to the recovery key, STS credentials and schedule file. Every directory from each file's parent to the filesystem root must belong to the operating account or root. Group or other write access requires the sticky bit. When initializing an OSS repository, `init --generate-key` checks the key path before creating the file or contacting OSS.
+
 `init --generate-key` creates a new private **32-byte binary key** on POSIX without overwriting an existing file. To use an existing 32-byte binary key, omit `--generate-key`; do not supply a password, hex or Base64 text. Omit `--repository-id` at initialization to generate a random ID, or choose a unique 32-character lowercase hexadecimal ID as shown. Use the returned `repositoryId` in all later commands.
 
 **Before creating snapshots**, save the location, region if applicable and ID, and secure an offline copy of the key away from the machine and repository. Keep a generated key even if initialization fails. A new key cannot recover old snapshots. Keep the entire `qwen-code/<repositoryId>/` tree including `repository.json`, not just snapshot manifests.
@@ -123,9 +125,13 @@ Each residue arm is either an object of counts or a string. `publicationResidue`
 
 Counts are hints that may reflect an operation still running and never mean safe deletion; an orphan count is a floor, so empty, mixed or link-bearing residue directories are not reported. Compare counts to zero rather than with `>`, because `orphanCandidates` becomes the string `"unknown"` when the snapshot listing stopped early and `"unknown" > 0` is false.
 
-## Schedule ordinary directory backups
+<a id="schedule-ordinary-directory-backups"></a>
 
-Scheduling is off by default. On a trusted single-user POSIX host, save `/srv/private/schedule.json` privately. Match the initialized directory example. Only directory targets are supported, not OSS or Managed database exports. Set `includeSessions` to `true` only for destinations approved for conversations.
+## Schedule ordinary backups
+
+Scheduling is off by default. The example backs up to a [directory](#directory) daily and to [OSS](#alibaba-cloud-oss-via-cli) hourly. For a single destination, remove the unused entry from `targets`. Each target must point to an initialized repository. Use that repository's location, `repositoryId` and `keyFile`.
+
+On a trusted single-user POSIX host, save the schedule as a private file at `/srv/private/schedule.json`. Set `includeSessions` to `true` only for destinations approved for conversations. Managed database exports require a manual backup.
 
 ```json
 {
@@ -139,10 +145,27 @@ Scheduling is off by default. On a trusted single-user POSIX host, save `/srv/pr
       "keyFile": "/srv/private/disk.key",
       "intervalMinutes": 1440,
       "includeSessions": false
+    },
+    {
+      "id": "cloud",
+      "name": "Hourly OSS",
+      "type": "oss",
+      "bucket": "example-backup",
+      "region": "cn-hangzhou",
+      "prefix": "archive",
+      "credentialsFile": "/srv/private/sts.json",
+      "repositoryId": "fedcba9876543210fedcba9876543210",
+      "keyFile": "/srv/private/oss.key",
+      "intervalMinutes": 60,
+      "includeSessions": false
     }
   ]
 }
 ```
+
+- For `oss://example-backup/archive`, use just `archive` as `prefix`. Use 1–906 ASCII bytes, with nonempty `/`-separated segments matching `[a-zA-Z0-9_-][a-zA-Z0-9_.-]*`. The daemon reads the schedule only at startup. An invalid prefix, inline credentials or an `endpoint` field prevents the whole schedule from starting. Only the default public HTTPS endpoint is supported, without redirects.
+- Renew STS credentials externally before expiry. Replace the private JSON file at `credentialsFile` with the same permissions. Each OSS run rereads it without a restart. Keep the original recovery key for each repository; do not rotate it with STS.
+- Once running, targets retry independently at their next interval. If STS expires, `Backup target cloud: Backup failed` does not stop `disk`. Check credential validity, prefix permissions and `GetBucketVersioning` access. The bucket must never have had versioning enabled.
 
 Start a local unsandboxed [daemon](./qwen-serve.md) from a separate workspace, with the default profile and a loopback bind. Pass the [configuration flag](./qwen-serve-config.md) explicitly on launch:
 
@@ -152,10 +175,12 @@ qwen serve --hostname 127.0.0.1 --backup-config /srv/private/schedule.json
 
 Scheduling requires `--profile default` (default) and is rejected with `--join`, `--local-control`, `--managed-only`, `--managed-web-config`, `--agent-host-server`, `--experimental-managed-runtime-worker`, `--experimental-managed-runtime-url`, or a non-loopback `--hostname`. It has no environment-variable fallback. The flag is **not preserved across any restart**: `qwen daemon restart` resets it to default, and update-triggered self-restarts deliberately strip `--backup-config` from the new process's arguments (`stripBackupConfigArgs`). After every restart or update, relaunch `qwen serve` with `--backup-config` and verify new timestamps with `qwen backup list`; scheduling stops silently when the flag is absent.
 
-Use a unique `id` (1–64 ASCII letters, digits, `_` or `-`), a nonblank `name` (1–80 letters, numbers, spaces, `_` or `-`) and an integer `intervalMinutes` from 1 to 35791. The first run waits a full interval after readiness. The same target skips ticks while busy. Take a manual snapshot now if needed and confirm new timestamps with `list` after the interval.
+Use a unique `id` (1–64 ASCII letters, digits, `_` or `-`), a nonblank `name` (1–80 letters, numbers, spaces, `_` or `-`) and an integer `intervalMinutes` from 1 to 35791. Each target's first backup starts one full interval after the daemon is ready. If a backup is still running, the daemon skips that target's next scheduled run. Take a manual snapshot if you need one immediately.
+
+After each target's first run, set `target` and `opts` for that repository as shown above, using the `repositoryId` returned by `init`. Run `qwen backup list --from "$target" "${opts[@]}"` and check for a new snapshot timestamp.
 
 ### Respond to warnings
 
-- Invalid private `--backup-config` files or global `context.fileName` values with unsupported names can prevent daemon startup (`Invalid or inaccessible private --backup-config file` or `Unsupported context.fileName for --backup-config`). `Invalid or duplicate backup schedules disabled` means check IDs, names and intervals. For `Backup failed`, check mounts, space, permissions, key, ID and source stability. For `Backup cancelled` or `Backup shutdown timeout`, verify the last published snapshot rather than assuming success.
+- Invalid private `--backup-config` files or global `context.fileName` values with unsupported names can prevent daemon startup (`Invalid or inaccessible private --backup-config file` followed by a fixed category such as `Unsafe private directory` or `Invalid configuration format` or `Unsupported context.fileName for --backup-config`). `Invalid or duplicate backup schedules disabled` means check IDs, names and intervals. For `Backup failed`, check mounts, space, permissions, key, ID and source stability. For `Backup cancelled` or `Backup shutdown timeout`, verify the last published snapshot rather than assuming success.
 - `Backup target disk: Possible backup source loss` blocks publication. Compared with the latest ordinary snapshot, a non-session source disappeared, previously present sessions vanished while requested, file count fell by **more than 50%** or bytes by **more than 70%**. Totals exclude sessions and are also checked with sessions when both snapshots contain them.
 - Pause scheduling and check mounts, roots, environment and unintended deletions before retrying. Manual `create` does **not** apply this check and can change the baseline. Preserve good snapshots. Failed runs may leave encrypted blocks without a published manifest; monitor capacity and never infer success from object presence. `publicationResidue.orphanCandidates` counts the `objects/<snapshotId>` directories whose snapshot ID never appeared in a listing and that hold only single-link blocks — a subset of what an interrupted run can leave, and a floor rather than proof of reclaimable space — see [verify a repository without restoring](#verify-a-repository-without-restoring).

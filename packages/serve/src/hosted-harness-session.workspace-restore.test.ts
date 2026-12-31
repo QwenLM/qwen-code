@@ -282,7 +282,7 @@ describe('Hosted Harness no-tool session', () => {
     vi.spyOn(
       HostedWorkspaceBroker.prototype,
       'listStagedDeliveries',
-    ).mockResolvedValue([]);
+    ).mockResolvedValue({ entries: [], givenUp: [] });
     const server = await app(true);
     const loaded = await headers(
       supertest(server).post(`/session/${SESSION_ID}/load`),

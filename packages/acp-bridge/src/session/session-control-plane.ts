@@ -20,6 +20,7 @@ import {
   shouldUpgradePendingInitialTitle,
   type PendingInitialTitle,
 } from './session-initial-title.js';
+import { materializeShellCwd } from './session-shell-materialization.js';
 import {
   clearLiveSessionPromptTime,
   prefetchRestorePromptTime,
@@ -187,6 +188,10 @@ import {
   takePromptReconciliationResult,
 } from './session-detached-retention.js';
 import { createSessionAttachFastPath } from './session-attach-fast-path.js';
+import {
+  createResetPendingMethods,
+  ResetPendingBarrier,
+} from './reset-pending-barrier.js';
 import { createJournalGrowthPolicy } from '../replay/journalGrowthPolicy.js';
 import { summarizeReplay } from '../replay/replay-summary.js';
 import {
@@ -200,7 +205,6 @@ import {
   SERVE_STATUS_EXT_METHODS,
   SKIP_RETRY_DELAY_EXT_METHOD,
   STATUS_SCHEMA_VERSION,
-  type BridgeModRowAnswer,
   type ServeSessionContextStatus,
   type ServeWorkspaceMcpResourcesStatus,
   type ServeWorkspaceMcpStatus,
@@ -226,6 +230,7 @@ import type {
 } from '@qwen-code/acp-protocol/child/families/history.js';
 import type {
   DaemonToChildRequests,
+  ParamsOf,
   ResultOf,
 } from '@qwen-code/acp-protocol/child/contract.js';
 import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
@@ -235,6 +240,7 @@ import type {
   UserLanguageResult,
 } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type { SkillsRefreshParams } from '@qwen-code/acp-protocol/child/families/skills.js';
+import type * as ui from '@qwen-code/acp-protocol/child/families/ui.js';
 import type {
   SessionTurnStatusResult,
   TurnResultRecordPayload,
@@ -242,7 +248,6 @@ import type {
 import {
   createSessionStatusReadCoordinator,
   isWorkspaceContextInvalidatingMethod,
-  type UntypedMethodName,
 } from './session-status-read-cache.js';
 import {
   countActiveSessionSlots,
@@ -278,6 +283,7 @@ import {
   PromptDeadlineExceededError,
   BridgeChannelQuarantinedError,
   McpAuthenticationInProgressError,
+  SessionCwdChangedError,
   SessionResetPendingError,
   SessionLimitExceededError,
   WorkspaceDrainingError,
@@ -400,8 +406,6 @@ import {
   type BridgeSessionTurnIndexPageRequest,
   type BridgeGenerationStreamEvent,
   type BridgeWorkspaceGenerationStreamEvent,
-  type WorkspaceStatusParams,
-  type WorkspaceStatusResult,
   type BridgePromptContentBlock,
   type BridgePromptRequest,
 } from '../bridgeTypes.js';
@@ -960,6 +964,7 @@ interface SessionEntry extends AdvertisedSessionState {
    * workflow actions and goal control. A quarantine drain waits for them.
    */
   sideRequestCount: number;
+  checkoutSideRequestCount: number;
   branchSourceCapacityHoldCount: number;
   /**
    * Optional prompt terminal ledger sink (injected via BridgeOptions).
@@ -1743,6 +1748,7 @@ function broadcastTurnComplete(
         ...(meta?.[META_KEYS.promptBlocked] === true
           ? { promptBlocked: true }
           : {}),
+        ...(mutateTurnState ? {} : { queuedOnly: true }),
       },
       ...(originatorClientId ? { originatorClientId } : {}),
     });
@@ -2039,6 +2045,7 @@ function broadcastTurnError(
         ...(toolCallCount !== undefined ? { toolCallCount } : {}),
         ...(toolCallLimit !== undefined ? { toolCallLimit } : {}),
         ...(promptId ? { promptId } : {}),
+        ...(mutateTurnState ? {} : { queuedOnly: true }),
       },
       ...(originatorClientId ? { originatorClientId } : {}),
     });
@@ -2276,7 +2283,8 @@ function publishPromptTerminal(
     return;
   }
   pendingEntry.terminalPublished = true;
-  clearSessionRetryStatus(entry);
+  const mutateTurnState = pendingEntry.state === 'running';
+  if (mutateTurnState) clearSessionRetryStatus(entry);
   appendPromptLedgerBestEffort(
     entry,
     promptLedgerTerminalRecord(pendingEntry, terminal, awaitingUserInput),
@@ -2290,7 +2298,6 @@ function publishPromptTerminal(
   // `activePromptId` is already cleared when a genuine active terminal
   // lands here. Queued terminals publish their event alone and must
   // neither set nor clear session-scoped turn state.
-  const mutateTurnState = pendingEntry.state === 'running';
   if (mutateTurnState) {
     // Written before the terminal is published so a client that observed the
     // terminal and then starts a live-state request cannot read a stale
@@ -3419,7 +3426,7 @@ export function createSessionControlPlane(
     ),
     getEntries: () => byId.values(),
     getActiveSlots: activeSessionSlots,
-    isResetPending: (sessionId) => resetPendingSessions.has(sessionId),
+    isResetPending: (sessionId) => resetPendingBarrier.isPending(sessionId),
     isShuttingDown: () => shuttingDown,
     isClosingOrAuthorizingClose,
     isOwnerCondemned: (entry) => {
@@ -4168,7 +4175,7 @@ export function createSessionControlPlane(
         !entry ||
         entry.channel !== ci.channel ||
         isClosingOrAuthorizingClose(entry) ||
-        resetPendingSessions.has(sessionId) ||
+        resetPendingBarrier.isPending(sessionId) ||
         ci.pendingRestoreIds.has(sessionId) ||
         !entryIsSettled(entry)
       ) {
@@ -4204,14 +4211,16 @@ export function createSessionControlPlane(
    * the child, the way a prompt is admitted, and count it until it answers so
    * idle cleanup and quarantine drains do not close the Session under it.
    */
-  function beginSideRequest(entry: SessionEntry): () => void {
+  function beginSideRequest(entry: SessionEntry, checkout = true): () => void {
     assertSessionAdmitsSideRequest(entry);
     entry.sideRequestCount += 1;
+    if (checkout) entry.checkoutSideRequestCount += 1;
     let ended = false;
     return () => {
       if (ended) return;
       ended = true;
       entry.sideRequestCount = Math.max(0, entry.sideRequestCount - 1);
+      if (checkout) entry.checkoutSideRequestCount -= 1;
       statusCache.invalidateContextAndStats(entry.events);
       drainQuarantinedChannelFor(entry);
       void maybeCloseIdleSession(entry, 'side_request_settled');
@@ -4795,6 +4804,9 @@ export function createSessionControlPlane(
       clientCount: entry.clientIds.size,
       hasActivePrompt: hasInFlightPromptActivity(entry),
       pendingPromptCount: entry.pendingPromptCount,
+      ...(entry.checkoutSideRequestCount > 0
+        ? { hasActiveSideRequest: true }
+        : {}),
       activeWorkState: entryActiveWorkState(entry),
       hasRunningBackgroundTasks: entry.hasRunningBackgroundTasks,
       ...(entry.backgroundTurn ? { backgroundTurn: entry.backgroundTurn } : {}),
@@ -4982,7 +4994,7 @@ export function createSessionControlPlane(
   // it on every outcome up to the marker flip; past the flip the release
   // belongs to a completed severance, so a post-commit failure leaves the
   // entry fenced for the retry that finishes the transfer.
-  const resetPendingSessions = new Set<string>();
+  const resetPendingBarrier = new ResetPendingBarrier();
 
   /**
    * Barrier check for the writers other than `sendPrompt`: a rewind restores
@@ -4996,7 +5008,7 @@ export function createSessionControlPlane(
    */
   function assertSessionResetNotPending(sessionId: string): void {
     assertRuntimeNotStopping();
-    if (resetPendingSessions.has(sessionId)) {
+    if (resetPendingBarrier.isPending(sessionId)) {
       throw new SessionResetPendingError(sessionId);
     }
   }
@@ -5305,7 +5317,7 @@ export function createSessionControlPlane(
           !entry ||
           entry.channel !== channel ||
           entry.closing ||
-          resetPendingSessions.has(sessionId) ||
+          resetPendingBarrier.isPending(sessionId) ||
           entry.backgroundStartsSuspended ||
           entry.goalTurnActive
         )
@@ -5321,7 +5333,7 @@ export function createSessionControlPlane(
         if (
           byId.get(sessionId) !== entry ||
           entry.closing ||
-          resetPendingSessions.has(sessionId) ||
+          resetPendingBarrier.isPending(sessionId) ||
           entry.backgroundAdmissionEpoch !== epoch ||
           entry.backgroundTurn ||
           entry.goalTurnActive ||
@@ -7107,16 +7119,16 @@ export function createSessionControlPlane(
       try {
         const result = await withTimeout(
           raceLongLived(
-            info.connection.extMethod(method, {
+            requestChild(info.connection, method, {
               serverName,
               cwd: boundWorkspace,
-            }),
+            } as ParamsOf<DaemonToChildRequests, M>),
             getChannelClosedReject(info),
           ),
           initTimeoutMs,
           method,
         );
-        cache.set(serverName, result as ResultOf<DaemonToChildRequests, M>);
+        cache.set(serverName, result);
       } catch (error) {
         await harness.retireChannelOnTimeout(
           info.harness,
@@ -7187,12 +7199,12 @@ export function createSessionControlPlane(
     return current;
   };
 
-  const requestWorkspaceStatus = async <M extends string, T>(
+  const requestWorkspaceStatus = async <M extends keyof DaemonToChildRequests>(
     method: M,
-    idle: () => WorkspaceStatusResult<M, T>,
-    params?: WorkspaceStatusParams<M>,
+    idle: () => ResultOf<DaemonToChildRequests, M>,
+    params?: Omit<ParamsOf<DaemonToChildRequests, M>, 'cwd'>,
     managedServerNames?: ReadonlySet<string>,
-  ): Promise<WorkspaceStatusResult<M, T>> => {
+  ): Promise<ResultOf<DaemonToChildRequests, M>> => {
     const info = liveChannelInfo();
     if (!info) {
       if (
@@ -7202,18 +7214,18 @@ export function createSessionControlPlane(
         return {
           ...workspaceMcpStatusCache,
           source: 'cache',
-        } as unknown as WorkspaceStatusResult<M, T>;
+        } as ResultOf<DaemonToChildRequests, M>;
       }
       return idle();
     }
     const requestRuntimeEpoch = info.harness.runtimeEpoch;
     return await withWorkspaceStatusRead(info, async () => {
-      let response = await withTimeout(
+      let response: unknown = await withTimeout(
         raceLongLived(
-          info.connection.extMethod(method, {
+          requestChild(info.connection, method, {
             ...params,
             cwd: boundWorkspace,
-          }),
+          } as ParamsOf<DaemonToChildRequests, M>),
           getChannelClosedReject(info),
         ),
         initTimeoutMs,
@@ -7235,9 +7247,9 @@ export function createSessionControlPlane(
         };
       }
       if (method === SERVE_STATUS_EXT_METHODS.workspaceMcp) {
-        const rawStatus = response as unknown as ServeWorkspaceMcpStatus;
+        const rawStatus = response as ServeWorkspaceMcpStatus;
         if (!Array.isArray(rawStatus.servers)) {
-          return response as unknown as WorkspaceStatusResult<M, T>;
+          return response as ResultOf<DaemonToChildRequests, M>;
         }
         const rawServers = rawStatus.servers;
         const effectiveManagedServerNames = new Set([
@@ -7249,7 +7261,7 @@ export function createSessionControlPlane(
             effectiveManagedServerNames,
             workspaceMcpStatusCache,
             rawStatus,
-          ) as unknown as typeof response;
+          );
         }
         const status = response as {
           discoveryState?: unknown;
@@ -7288,10 +7300,9 @@ export function createSessionControlPlane(
           rawServers,
           initTimeoutMs,
         );
-        workspaceMcpStatusCache =
-          response as unknown as ServeWorkspaceMcpStatus;
+        workspaceMcpStatusCache = response as ServeWorkspaceMcpStatus;
       }
-      return response as unknown as WorkspaceStatusResult<M, T>;
+      return response as ResultOf<DaemonToChildRequests, M>;
     });
   };
 
@@ -7409,30 +7420,24 @@ export function createSessionControlPlane(
     resolveSessionSourcesEntry,
   } = statusCache;
 
-  const requestGeneratedUiState = async <T>(
+  type UiState = ui.GeneratedUiStateRequests;
+  const requestGeneratedUiState = async <M extends keyof UiState>(
     sessionId: string,
-    method: UntypedMethodName,
-    params: Record<string, unknown>,
+    method: M,
+    params: Omit<ParamsOf<UiState, M>, 'sessionId'>,
     clientId: string,
-  ): Promise<T> => {
+  ): Promise<Exclude<ResultOf<UiState, M>, ui.GeneratedUiStateFailure>> => {
     const entry = byId.get(sessionId);
     if (!entry) throw new SessionNotFoundError(sessionId);
     if (!resolveTrustedClientId(entry, clientId))
       throw new Error('A session-bound client id is required');
     if (entry.closing) throw new SessionNotFoundError(sessionId);
     assertSessionResetNotPending(sessionId);
-    const result = await requestSessionStatus<
-      T & {
-        stateError?: { code: GeneratedUiStateError['code']; message: string };
-      }
-    >(sessionId, method, params);
-    if (result.stateError) {
-      throw new GeneratedUiStateError(
-        result.stateError.code,
-        result.stateError.message,
-      );
-    }
-    return result;
+    const result = await requestSessionStatus(sessionId, method, params);
+    const { stateError } = result as Partial<ui.GeneratedUiStateFailure>;
+    if (stateError)
+      throw new GeneratedUiStateError(stateError.code, stateError.message);
+    return result as Exclude<typeof result, ui.GeneratedUiStateFailure>;
   };
 
   const notifyAgentSessionClose = async (
@@ -7935,6 +7940,7 @@ export function createSessionControlPlane(
       cancelGeneration: 0,
       pendingAgentNotificationCount: 0,
       sideRequestCount: 0,
+      checkoutSideRequestCount: 0,
       branchSourceCapacityHoldCount: 0,
       ...(opts.promptLedger ? { promptLedger: opts.promptLedger } : {}),
       pendingPromptList: [],
@@ -10792,7 +10798,7 @@ export function createSessionControlPlane(
       [...byId.values()].some(
         (e) =>
           isClosingOrAuthorizingClose(e) ||
-          resetPendingSessions.has(e.sessionId),
+          resetPendingBarrier.isPending(e.sessionId),
       )
     )
       blockedReasons.push('session_closing');
@@ -11285,7 +11291,7 @@ export function createSessionControlPlane(
   > = {
     getLiveEntry: (id) => byId.get(id),
     channelInfoForEntry,
-    beginSideRequest,
+    beginSideRequest: (entry) => beginSideRequest(entry, false),
     resolveTrustedClientId,
     getTransportClosedReject,
     getChannelClosedReject,
@@ -12245,7 +12251,7 @@ export function createSessionControlPlane(
       // write to a checkout whose ownership just moved. Synchronous throw so
       // the prompt route rejects before returning 202 (same admission
       // contract as PromptQueueFullError).
-      if (resetPendingSessions.has(sessionId)) {
+      if (resetPendingBarrier.isPending(sessionId)) {
         throw new SessionResetPendingError(sessionId);
       }
       assertChannelAdmitsPrompts(entry);
@@ -13618,9 +13624,10 @@ export function createSessionControlPlane(
         !isSideTask &&
         (entry.pendingPromptCount > 0 ||
           entry.promptActive ||
-          !!entry.backgroundTurn)
+          !!entry.backgroundTurn ||
+          entry.checkoutSideRequestCount > 0)
       ) {
-        throw new BranchWhilePromptActiveError(sessionId);
+        throw BranchWhilePromptActiveError.forState(sessionId, entry);
       }
       const branchResult = (
         concurrentSideTask ? Promise.resolve() : entry.promptQueue
@@ -13637,8 +13644,13 @@ export function createSessionControlPlane(
                 'The session is closing',
               );
             }
-            if ((entry.promptActive || entry.backgroundTurn) && !isSideTask) {
-              throw new BranchWhilePromptActiveError(sessionId);
+            if (
+              (entry.promptActive ||
+                entry.backgroundTurn ||
+                entry.checkoutSideRequestCount > 0) &&
+              !isSideTask
+            ) {
+              throw BranchWhilePromptActiveError.forState(sessionId, entry);
             }
             assertFreshSessionsAvailable(ci.harness.executionEngine);
             return ci;
@@ -14308,20 +14320,14 @@ export function createSessionControlPlane(
       }
     },
 
-    setSessionResetPending(sessionId) {
-      // The barrier is id-keyed and survives entry replacement; arming a
-      // session with no live entry still counts (a dormant session is
-      // quiescent, but a restore racing the transfer must not re-admit it —
-      // the reset route holds the worktree-keyed restore lock for that).
-      resetPendingSessions.add(sessionId);
-      return byId.has(sessionId);
-    },
-
-    clearSessionResetPending(sessionId) {
-      resetPendingSessions.delete(sessionId);
-      const entry = byId.get(sessionId);
-      if (entry) drainQuarantinedChannelFor(entry);
-    },
+    ...createResetPendingMethods(
+      resetPendingBarrier,
+      (sessionId) => byId.has(sessionId),
+      (sessionId) => {
+        const entry = byId.get(sessionId);
+        if (entry) drainQuarantinedChannelFor(entry);
+      },
+    ),
 
     async severSessionClients(sessionId) {
       // Detach every registered client. The last detach runs the natural
@@ -15210,14 +15216,16 @@ export function createSessionControlPlane(
       return requestWorkspaceStatus(method, idle, params);
     },
 
-    async invokeWorkspaceCommand<T>(
-      method: string,
-      params?: Record<string, unknown>,
+    async invokeWorkspaceCommand<M extends keyof DaemonToChildRequests>(
+      method: M,
+      request: ParamsOf<DaemonToChildRequests, M>,
       invokeOpts?: { timeoutMs?: number },
     ) {
+      type Result = ResultOf<DaemonToChildRequests, M>;
+      const params = request as Record<string, unknown>;
       if (
         method === SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh &&
-        params?.['sessionIds'] !== undefined
+        params['sessionIds'] !== undefined
       ) {
         const rawSessionIds = params['sessionIds'];
         if (
@@ -15274,10 +15282,11 @@ export function createSessionControlPlane(
               harness.withWorkspaceControl(info.harness, async () =>
                 withTimeout(
                   raceLongLived(
-                    requestChild(info.connection, method, {
-                      ...(params as SkillsRefreshParams),
-                      sessionIds,
-                    }),
+                    requestChild(
+                      info.connection,
+                      SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
+                      { ...(params as SkillsRefreshParams), sessionIds },
+                    ),
                     getChannelClosedReject(info),
                   ),
                   invokeOpts?.timeoutMs ?? initTimeoutMs,
@@ -15298,7 +15307,7 @@ export function createSessionControlPlane(
           result.configsRefreshed += counts.configsRefreshed ?? 0;
           result.configsFailed += counts.configsFailed ?? 0;
         });
-        return result as T;
+        return result as Result;
       }
       if (
         method === SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh &&
@@ -15310,8 +15319,8 @@ export function createSessionControlPlane(
           sessionsFailed: 0,
           configsRefreshed: 0,
           configsFailed: 0,
-          reason: params?.['reason'] ?? 'all',
-        } as T;
+          reason: params['reason'] ?? 'all',
+        } as Result;
       }
       // Workspace directory management must work before the first session
       // exists: the Settings panel edits it for a freshly opened workspace.
@@ -15320,16 +15329,16 @@ export function createSessionControlPlane(
         method === SERVE_CONTROL_EXT_METHODS.workspaceDirectories ||
         method === SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan;
       const invoke = async (info: ChannelInfo) => {
-        const run = async (): Promise<T> => {
+        const run = async (): Promise<Result> => {
           const timeout = invokeOpts?.timeoutMs ?? initTimeoutMs;
           const pending = raceLongLived(
-            info.connection.extMethod(method, params ?? {}),
+            requestChild(info.connection, method, request),
             getChannelClosedReject(info),
           );
           const response = await withTimeout(
             method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-              params?.['generatedUiOnly'] !== true &&
-              params?.['modelPreferencesOnly'] !== true
+              params['generatedUiOnly'] !== true &&
+              params['modelPreferencesOnly'] !== true
               ? trackApprovalModeReload(info, pending)
               : pending,
             timeout,
@@ -15337,7 +15346,7 @@ export function createSessionControlPlane(
           );
           if (
             method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart &&
-            typeof params?.['serverName'] === 'string'
+            typeof params['serverName'] === 'string'
           ) {
             invalidateWorkspaceMcpDetailCache(params['serverName']);
             await requestWorkspaceStatus(
@@ -15351,7 +15360,7 @@ export function createSessionControlPlane(
               new Set([params['serverName']]),
             );
           }
-          return response as T;
+          return response as Result;
         };
         return isWorkspaceContextInvalidatingMethod(method)
           ? statusCache.withChannelContextMutation(info, run)
@@ -15368,7 +15377,7 @@ export function createSessionControlPlane(
             primary,
             primaryResult,
             method,
-            params,
+            request,
             invokeOpts?.timeoutMs ?? initTimeoutMs,
           );
         return isShardFanoutMethod(method)
@@ -15379,7 +15388,7 @@ export function createSessionControlPlane(
         return await withEnsuredWorkspaceControl(async (primary) => {
           const primaryResult = await invoke(primary);
           if (shardingEnabled) {
-            return (await fanOutToSiblings(primary, primaryResult)) as T;
+            return (await fanOutToSiblings(primary, primaryResult)) as Result;
           }
           return primaryResult;
         });
@@ -15395,7 +15404,7 @@ export function createSessionControlPlane(
           : undefined;
       const retireOnWorkspaceControlTimeout = !(
         method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-        params?.['modelPreferencesOnly'] === true
+        params['modelPreferencesOnly'] === true
       );
       if (!change || (!info && change.persistedByControl)) {
         if (!info) {
@@ -15408,13 +15417,13 @@ export function createSessionControlPlane(
           retireOnWorkspaceControlTimeout,
         );
         if (shardingEnabled) {
-          return (await fanOutToSiblings(info, primaryResult)) as T;
+          return (await fanOutToSiblings(info, primaryResult)) as Result;
         }
         return primaryResult;
       }
       // Other engines still need a change already on disk when workspace
       // control failed or is not live.
-      let result: T | undefined;
+      let result: Result | undefined;
       let controlError: unknown;
       if (info) {
         try {
@@ -15448,7 +15457,7 @@ export function createSessionControlPlane(
       if (skillsRefreshFailed) {
         throw new Error('User Skill settings did not reach every session');
       }
-      return result as T;
+      return result as Result;
     },
 
     async isWorkspaceMemoryRememberAvailable(): Promise<boolean> {
@@ -16380,7 +16389,7 @@ export function createSessionControlPlane(
         }
       };
       const work = modelSwitch.queueModelChange(entry, normalized, apply, {
-        beginSideRequest,
+        beginSideRequest: (sideEntry) => beginSideRequest(sideEntry, false),
         transportClosed,
         readContext: () =>
           requestSessionStatus(
@@ -16595,7 +16604,7 @@ export function createSessionControlPlane(
     },
 
     async setSessionLiveConversationActive(sessionId, active) {
-      await requestSessionStatus<Record<string, unknown>>(
+      await requestSessionStatus(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionLiveConversation,
         { active },
@@ -16603,7 +16612,7 @@ export function createSessionControlPlane(
     },
 
     async appendSessionLiveTranscript(sessionId, entries, model) {
-      await requestSessionStatus<Record<string, unknown>>(
+      await requestSessionStatus(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionLiveTranscript,
         { entries, model },
@@ -16656,11 +16665,12 @@ export function createSessionControlPlane(
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
       assertAttachableSessionEntry(sessionId, entry);
-      const endSideRequest = beginSideRequest(entry);
+      const endSideRequest = beginSideRequest(entry, false);
       try {
-        return (await raceLongLived(
+        return await raceLongLived(
           withTimeout(
-            entry.connection.extMethod(
+            requestChild(
+              entry.connection,
               SERVE_CONTROL_EXT_METHODS.sessionModRow,
               { sessionId, component: row.component, props: row.props },
             ),
@@ -16668,7 +16678,7 @@ export function createSessionControlPlane(
             SERVE_CONTROL_EXT_METHODS.sessionModRow,
           ),
           getTransportClosedReject(entry),
-        )) as BridgeModRowAnswer;
+        );
       } finally {
         endSideRequest();
       }
@@ -16678,7 +16688,7 @@ export function createSessionControlPlane(
       sessions: byId,
       resolveTrustedClientId,
       assertSessionResetNotPending,
-      beginSideRequest,
+      beginSideRequest: (entry) => beginSideRequest(entry, false),
       requestSessionStatus: (...args) => requestSessionStatus(...args),
     }),
 
@@ -17647,150 +17657,166 @@ export function createSessionControlPlane(
       if (signal?.aborted) {
         return { exitCode: null, output: '', aborted: true, timedOut: false };
       }
-
-      // Race the cwd queue against the caller's abort signal so a shell
-      // command cannot park forever on a changeSessionCwd extMethod that
-      // never settles (agent crash / deadlock / partitioned ACP channel).
-      let abortResolve: (() => void) | undefined;
-      const onAbort = () => abortResolve?.();
+      const endSideRequest = beginSideRequest(entry);
       try {
-        await Promise.race([
-          entry.cwdChangeQueue,
-          new Promise<void>((resolve) => {
-            abortResolve = resolve;
-            if (signal?.aborted) return resolve();
-            signal?.addEventListener('abort', onAbort, { once: true });
-          }),
-        ]);
-      } finally {
-        signal?.removeEventListener('abort', onAbort);
-      }
-      if (signal?.aborted) {
-        return { exitCode: null, output: '', aborted: true, timedOut: false };
-      }
-      assertSessionAdmitsSideRequest(entry);
-      const cwd = entry.effectiveCwd;
-      const executionId = context.shellExecutionId?.trim() || randomUUID();
-
-      entry.events.publish({
-        type: 'user_shell_command',
-        data: { sessionId, command, cwd, executionId },
-        ...(originatorClientId ? { originatorClientId } : {}),
-      });
-
-      const outputChunks: string[] = [];
-      const abort = new AbortController();
-      let shellTimedOut = false;
-      const onSignalAbort = () => abort.abort();
-      signal?.addEventListener('abort', onSignalAbort, { once: true });
-
-      try {
-        const handle = await harness.executeShell(
-          command,
-          cwd,
-          (event: ShellOutputEvent) => {
-            if (event.type === 'data') {
-              const chunk =
-                typeof event.chunk === 'string'
-                  ? event.chunk
-                  : event.chunk
-                      .map((line: Array<{ text: string }>) =>
-                        line.map((t) => t.text).join(''),
-                      )
-                      .join('\n');
-              outputChunks.push(chunk);
-              entry.events.publish({
-                type: 'session_update',
-                data: {
-                  sessionId,
-                  update: {
-                    sessionUpdate: 'shell_output',
-                    output: chunk,
-                    _meta: {
-                      serverTimestamp: Date.now(),
-                      source: 'user-shell',
-                      executionId,
-                    },
-                  },
-                },
-                ...(originatorClientId ? { originatorClientId } : {}),
-              });
-            }
-          },
-          abort.signal,
-        );
-
-        const timeoutId = setTimeout(() => {
-          shellTimedOut = true;
-          abort.abort();
-        }, SHELL_COMMAND_TIMEOUT_MS);
-        timeoutId.unref();
-
-        const result = await handle.result;
-        clearTimeout(timeoutId);
-
-        const exitCode = result.exitCode;
-        const aborted = result.aborted;
-        const output = outputChunks.join('') || result.output;
+        // Race the cwd queue against the caller's abort signal so a shell
+        // command cannot park forever on a changeSessionCwd extMethod that
+        // never settles (agent crash / deadlock / partitioned ACP channel).
+        let abortResolve: (() => void) | undefined;
+        const onAbort = () => abortResolve?.();
+        try {
+          await Promise.race([
+            entry.cwdChangeQueue,
+            new Promise<void>((resolve) => {
+              abortResolve = resolve;
+              if (signal?.aborted) return resolve();
+              signal?.addEventListener('abort', onAbort, { once: true });
+            }),
+          ]);
+        } finally {
+          signal?.removeEventListener('abort', onAbort);
+        }
+        if (signal?.aborted) {
+          return { exitCode: null, output: '', aborted: true, timedOut: false };
+        }
+        assertSessionAdmitsSideRequest(entry);
+        assertSessionResetNotPending(sessionId);
+        if (byId.get(sessionId) !== entry)
+          throw new SessionNotFoundError(sessionId);
+        const cwd = entry.effectiveCwd;
+        if (!(await materializeShellCwd(cwd, signal)) || signal?.aborted) {
+          return { exitCode: null, output: '', aborted: true, timedOut: false };
+        }
+        assertSessionAdmitsSideRequest(entry);
+        assertSessionResetNotPending(sessionId);
+        if (byId.get(sessionId) !== entry)
+          throw new SessionNotFoundError(sessionId);
+        if (entry.effectiveCwd !== cwd)
+          throw new SessionCwdChangedError(sessionId);
+        const executionId = context.shellExecutionId?.trim() || randomUUID();
 
         entry.events.publish({
-          type: 'user_shell_result',
-          data: {
-            sessionId,
-            exitCode,
-            signal: result.signal,
-            aborted,
-            timedOut: shellTimedOut,
-            executionId,
-            _meta: { serverTimestamp: Date.now() },
-          },
+          type: 'user_shell_command',
+          data: { sessionId, command, cwd, executionId },
           ...(originatorClientId ? { originatorClientId } : {}),
         });
 
-        const historyOutput =
-          output.length > MAX_SHELL_OUTPUT_FOR_HISTORY
-            ? output.substring(0, MAX_SHELL_OUTPUT_FOR_HISTORY) +
-              '\n... (truncated)'
-            : output;
+        const outputChunks: string[] = [];
+        const abort = new AbortController();
+        let shellTimedOut = false;
+        const onSignalAbort = () => abort.abort();
+        signal?.addEventListener('abort', onSignalAbort, { once: true });
 
         try {
-          await withTimeout(
-            raceLongLived(
-              requestChild(
-                entry.connection,
-                SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
-                { sessionId, command, output: historyOutput, exitCode },
-              ),
-              getTransportClosedReject(entry),
-            ),
-            initTimeoutMs,
-            'sessionShellHistory',
+          const handle = await harness.executeShell(
+            command,
+            cwd,
+            (event: ShellOutputEvent) => {
+              if (event.type === 'data') {
+                const chunk =
+                  typeof event.chunk === 'string'
+                    ? event.chunk
+                    : event.chunk
+                        .map((line: Array<{ text: string }>) =>
+                          line.map((t) => t.text).join(''),
+                        )
+                        .join('\n');
+                outputChunks.push(chunk);
+                entry.events.publish({
+                  type: 'session_update',
+                  data: {
+                    sessionId,
+                    update: {
+                      sessionUpdate: 'shell_output',
+                      output: chunk,
+                      _meta: {
+                        serverTimestamp: Date.now(),
+                        source: 'user-shell',
+                        executionId,
+                      },
+                    },
+                  },
+                  ...(originatorClientId ? { originatorClientId } : {}),
+                });
+              }
+            },
+            abort.signal,
           );
-        } catch (err) {
-          writeServeDebugLine(
-            `shell history injection failed for session ${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
 
-        return { exitCode, output, aborted, timedOut: shellTimedOut };
-      } catch (err) {
-        entry.events.publish({
-          type: 'user_shell_result',
-          data: {
-            sessionId,
-            exitCode: null,
-            signal: null,
-            aborted: false,
-            timedOut: shellTimedOut,
-            error: err instanceof Error ? err.message : String(err),
-            executionId,
-            _meta: { serverTimestamp: Date.now() },
-          },
-          ...(originatorClientId ? { originatorClientId } : {}),
-        });
-        throw err;
+          const timeoutId = setTimeout(() => {
+            shellTimedOut = true;
+            abort.abort();
+          }, SHELL_COMMAND_TIMEOUT_MS);
+          timeoutId.unref();
+
+          const result = await handle.result;
+          clearTimeout(timeoutId);
+
+          const exitCode = result.exitCode;
+          const aborted = result.aborted;
+          const output = outputChunks.join('') || result.output;
+
+          entry.events.publish({
+            type: 'user_shell_result',
+            data: {
+              sessionId,
+              exitCode,
+              signal: result.signal,
+              aborted,
+              timedOut: shellTimedOut,
+              executionId,
+              _meta: { serverTimestamp: Date.now() },
+            },
+            ...(originatorClientId ? { originatorClientId } : {}),
+          });
+
+          const historyOutput =
+            output.length > MAX_SHELL_OUTPUT_FOR_HISTORY
+              ? output.substring(0, MAX_SHELL_OUTPUT_FOR_HISTORY) +
+                '\n... (truncated)'
+              : output;
+
+          try {
+            await withTimeout(
+              raceLongLived(
+                requestChild(
+                  entry.connection,
+                  SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
+                  { sessionId, command, output: historyOutput, exitCode },
+                ),
+                getTransportClosedReject(entry),
+              ),
+              initTimeoutMs,
+              'sessionShellHistory',
+            );
+          } catch (err) {
+            writeServeDebugLine(
+              `shell history injection failed for session ${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+
+          return { exitCode, output, aborted, timedOut: shellTimedOut };
+        } catch (err) {
+          entry.events.publish({
+            type: 'user_shell_result',
+            data: {
+              sessionId,
+              exitCode: null,
+              signal: null,
+              aborted: false,
+              timedOut: shellTimedOut,
+              error: err instanceof Error ? err.message : String(err),
+              executionId,
+              _meta: { serverTimestamp: Date.now() },
+            },
+            ...(originatorClientId ? { originatorClientId } : {}),
+          });
+          throw err;
+        } finally {
+          signal?.removeEventListener('abort', onSignalAbort);
+        }
       } finally {
-        signal?.removeEventListener('abort', onSignalAbort);
+        endSideRequest();
       }
     },
 
