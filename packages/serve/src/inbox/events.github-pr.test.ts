@@ -62,7 +62,7 @@ describe('GitHub PR task contracts', () => {
 
   it('preserves the canonical repository and task key through snapshot restores', () => {
     const repository =
-      'https://www.www.github.com/QwenLM/qwen-code.git.git.git/';
+      'https://www.www.github.com/QwenLM/qwen-code.git.git.git//';
     const inbox = new InboxEvents({
       highWater: 1,
       history: [],

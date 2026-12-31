@@ -4479,27 +4479,25 @@ describe('Settings Loading and Merging', () => {
   );
 
   it('warns about noncanonical repository map keys in operator settings files', () => {
-    const invalidMap = { 'owner/repo': 'ws' };
     const validMap = { 'github.com/owner/repo': 'ws' };
     (mockFsExistsSync as Mock).mockReturnValue(true);
-    (fs.readFileSync as Mock).mockImplementation(
-      (file: fs.PathOrFileDescriptor) =>
-        JSON.stringify({
-          serve: {
-            eventInbox: {
-              githubPrTasks: {
-                repositories:
-                  file === getSystemSettingsPath() ? validMap : invalidMap,
-              },
+    (fs.readFileSync as Mock).mockReturnValue(
+      JSON.stringify({
+        serve: {
+          eventInbox: {
+            githubPrTasks: {
+              repositories: { ...validMap, 'owner/repo': 'ws' },
             },
           },
-        }),
+        },
+      }),
     );
     const settings = loadSettings(MOCK_WORKSPACE_DIR);
     const mapWarnings = getSettingsWarnings(settings).filter((warning) =>
       warning.includes('serve.eventInbox.githubPrTasks.repositories'),
     );
     expect(mapWarnings).toEqual([
+      expect.stringContaining(getSystemSettingsPath()),
       expect.stringContaining(getSystemDefaultsPath()),
       expect.stringContaining(USER_SETTINGS_PATH),
     ]);
