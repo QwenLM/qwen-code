@@ -366,9 +366,10 @@ export function lockedWorkspaceTabs(
   if (!lockedWorkspaceCwd) return tabs;
   return tabs.filter(
     (tab) =>
-      tab.kind !== 'session' ||
-      tab.repliedHere ||
-      tab.workspaceCwd === lockedWorkspaceCwd,
+      (tab.kind !== 'session' ||
+        tab.repliedHere ||
+        tab.workspaceCwd === lockedWorkspaceCwd) &&
+      (tab.kind !== 'sub_sessions' || tab.workspaceCwd === lockedWorkspaceCwd),
   );
 }
 

@@ -418,6 +418,7 @@ function render(
 
 function rerender(
   props: {
+    pollingPaused?: boolean;
     onOpenSplit?: (ids: string[]) => void;
     onCurrentSessionRemoved?: (session: {
       sessionId: string;
@@ -4272,7 +4273,7 @@ describe('SessionOverviewPanel polling', () => {
       workspaceCwd: '/w',
       sessionLiveStatePollIntervalMs: 10_000,
     };
-    render();
+    rerender();
     expect(workspaceLiveStateOptions.maxBatchWorkspaces).toBeUndefined();
   });
 
@@ -4843,9 +4844,9 @@ describe('SessionOverviewPanel polling', () => {
     }
   });
 
-  it('re-queries other workspaces on each list poll (multi-workspace)', async () => {
+  it('pauses and resumes other workspace and standalone list polls with the overview', async () => {
     connectionState.capabilities = {
-      features: [],
+      features: ['standalone_sessions_v1'],
       workspaceCwd: '/w',
       workspaces: [
         { id: 'w0', cwd: '/w', primary: true, trusted: true },
@@ -4861,6 +4862,9 @@ describe('SessionOverviewPanel polling', () => {
         await vi.advanceTimersByTimeAsync(10); // settle the initial fan-out
       });
       workspaceClient.listWorkspaceSessionsPage.mockClear();
+      workspaceClient.listWorkspaceSessionsPage.mockRejectedValueOnce(
+        new Error('temporary list failure'),
+      );
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3100); // one list-poll tick
       });
@@ -4868,6 +4872,31 @@ describe('SessionOverviewPanel polling', () => {
         '/wsB',
         expect.objectContaining({ archiveState: 'active' }),
       );
+      expect(standaloneListPage).toHaveBeenCalled();
+      rerender({ pollingPaused: true });
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      standaloneListPage.mockClear();
+      sessionsReload.mockClear();
+      statusReload.mockClear();
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('online'));
+        await vi.advanceTimersByTimeAsync(31_000); // includes the error retry
+      });
+      expect(workspaceClient.listWorkspaceSessionsPage).not.toHaveBeenCalled();
+      expect(standaloneListPage).not.toHaveBeenCalled();
+      expect(sessionsReload).not.toHaveBeenCalled();
+      expect(statusReload).not.toHaveBeenCalled();
+      rerender({ pollingPaused: false });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(workspaceClient.listWorkspaceSessionsPage).toHaveBeenCalled();
+      expect(standaloneListPage).toHaveBeenCalled();
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+      });
+      expect(statusReload).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }
