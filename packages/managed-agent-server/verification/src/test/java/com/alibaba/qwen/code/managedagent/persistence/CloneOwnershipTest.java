@@ -9,6 +9,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
@@ -70,12 +71,39 @@ class CloneOwnershipTest {
         assertThat(jdbc.queryForObject("SELECT generation FROM ma_clone_gate", Long.class)).isEqualTo(6L);
         assertThat(jdbc.queryForList("SELECT generation FROM ma_clone_claim ORDER BY generation", Long.class))
                 .containsExactly(5L, 6L);
+        var previous = new CloneColdDrain.Claim(6, "B", DIGEST);
+        var drain = new CloneColdDrain(jdbc, manager);
+        assertThat(drain.acquire(new CloneColdDrain.Clearance(previous,
+                new CloneColdDrain.Claim(8, "C", DIGEST), "t", "a", Map.of()))).isFalse();
+        jdbc.update("UPDATE ma_clone_gate SET approved_digest=NULL");
+        var race = new CyclicBarrier(2);
+        boolean raceOne, raceTwo;
+        try (var pool = Executors.newFixedThreadPool(2, Thread.ofPlatform().name("clone-drain-", 0).factory())) {
+            var one = pool.submit(() -> compete(source, previous, race, 8));
+            var two = pool.submit(() -> compete(source, previous, race, 9));
+            raceOne = one.get(10, TimeUnit.SECONDS);
+            raceTwo = two.get(10, TimeUnit.SECONDS);
+        }
+        assertThat(raceOne).isNotEqualTo(raceTwo);
+        long winner = raceOne ? 8L : 9L;
+        assertThat(jdbc.queryForObject("SELECT generation FROM ma_clone_gate", Long.class)).isEqualTo(winner);
+        assertThat(jdbc.queryForObject("SELECT approved_digest FROM ma_clone_gate", String.class)).isNull();
+        assertThat(jdbc.queryForList("SELECT generation FROM ma_clone_claim ORDER BY generation", Long.class))
+                .containsExactly(5L, 6L, winner);
         jdbc.update("UPDATE ma_clone_gate SET generation=5");
         approve(jdbc, 5, 7, "C");
         assertThat(restart.consume(7, "C", DIGEST)).isFalse();
         jdbc.update("DELETE FROM ma_clone_gate");
         ManagedSchema.initialize(source);
         assertThatThrownBy(() -> restart.consume(7, "C", DIGEST)).isInstanceOf(EmptyResultDataAccessException.class);
+    }
+
+    private static boolean compete(DataSource source, CloneColdDrain.Claim previous, CyclicBarrier race, long generation)
+            throws Exception {
+        var drain = new CloneColdDrain(new ManagedSchemaJdbcTemplate(source), new DataSourceTransactionManager(source));
+        var next = new CloneColdDrain.Claim(generation, "instance-" + generation, DIGEST);
+        race.await(5, TimeUnit.SECONDS);
+        return drain.acquire(new CloneColdDrain.Clearance(previous, next, "t", "a", Map.of()));
     }
 
     private static void approve(ManagedSchemaJdbcTemplate jdbc, long previous, long generation, String instance) {

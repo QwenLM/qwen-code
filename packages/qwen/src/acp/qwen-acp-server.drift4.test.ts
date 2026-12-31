@@ -804,33 +804,16 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
       server.resumeSession({ sessionId: SID, cwd: temp, mcpServers: [] }),
     ).resolves.toBeDefined();
 
-    // Bulk loadSession must also resolve with partial replay metadata and still deliver notices.
-    const bulkResult = await server.loadSession({
-      sessionId: SID,
-      cwd: temp,
-      mcpServers: [],
-      _meta: { [LOAD_REPLAY_MODE_META_KEY]: LOAD_REPLAY_BULK_MODE },
-    });
-    const replay = bulkResult._meta?.[LOAD_REPLAY_META_KEY] as {
-      v: number;
-      partial?: boolean;
-      replayError?: string;
-      updates: Array<Record<string, unknown>>;
-    };
-    expect(replay.v).toBe(LOAD_REPLAY_VERSION);
-    expect(replay.partial).toBe(true);
-    expect(typeof replay.replayError).toBe('string');
-    expect(replay.updates).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          _meta: expect.objectContaining({
-            backgroundTask: expect.objectContaining({
-              taskId: 'b-unreadable',
-            }),
-          }),
-        }),
-      ]),
-    );
+    // Bulk loadSession rejects on an unreadable transcript so the caller knows
+    // the replay snapshot failed rather than silently treating it as empty.
+    await expect(
+      server.loadSession({
+        sessionId: SID,
+        cwd: temp,
+        mcpServers: [],
+        _meta: { [LOAD_REPLAY_MODE_META_KEY]: LOAD_REPLAY_BULK_MODE },
+      }),
+    ).rejects.toThrow();
   });
 
   it('skips transcript loading on non-bulk restore when no sidecar directory exists', async () => {
