@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { promisify, stripVTControlCharacters } from 'node:util';
 import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import {
   isPathWithinRoots,
@@ -33,12 +33,14 @@ async function runSystemctl(args: string[], timeout: number) {
     });
     return stdout.trim();
   } catch (cause) {
-    const failure = (cause as NodeJS.ErrnoException & { killed?: boolean })
-      .killed
-      ? 'timed out'
-      : 'failed';
+    const { killed, stderr } = cause as { killed?: boolean; stderr?: string };
+    const failure = killed ? 'timed out' : 'failed';
+    const detail =
+      typeof stderr === 'string'
+        ? stripVTControlCharacters(stderr).trim().slice(0, 1024)
+        : '';
     throw new Error(
-      `systemctl --user ${args[0]} ${failure}. Check "systemctl --user status ${unit}" in the service owner's login session and verify the user bus is available.`,
+      `systemctl --user ${args[0]} ${failure}. ${detail ? detail + '\n' : ''}Check "systemctl --user status ${unit}" in the service owner's login session and verify the user bus is available.`,
       { cause },
     );
   }
@@ -546,7 +548,7 @@ async function inspectUnit(
       config = JSON.parse(await readOwned(managerPath, 'inspect'));
     } catch {
       throw new Error(
-        'Cannot read the installed runner manager configuration. Check it before adding worker roots.',
+        `Cannot read the installed runner manager configuration at ${managerPath} referenced by ${file}. Check its permissions and JSON before adding worker roots.`,
       );
     }
     assertRunnerPaths(absolute, managerPath, config, addedRoots);

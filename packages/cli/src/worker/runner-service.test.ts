@@ -49,6 +49,7 @@ const args = [
 describe.runIf(process.platform === 'linux')('runner service', () => {
   let root: string;
   let file: string;
+  let manager: string;
   let failures: string[];
   let properties: Record<string, string>;
   let activeState: string;
@@ -57,6 +58,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'runner-service-'));
     isolateRunnerUnits([root]);
     file = path.join(root, 'systemd', 'user', unit);
+    manager = path.join(root, 'manager.json');
     vi.stubEnv('XDG_CONFIG_HOME', root);
     vi.stubEnv('GH_TOKEN', 'secret-value');
     timeouts.clear();
@@ -254,6 +256,19 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     },
   );
 
+  it('shows the systemctl failure detail without echoing stdout', async () => {
+    await manageRunnerService('enable', args);
+    run.mockRejectedValueOnce(
+      Object.assign(new Error('child process failed'), {
+        stderr: '\x1b[31mControl process exited. See journalctl.\x1b[0m\n',
+        stdout: 'unrelated unit metadata',
+      }),
+    );
+    await expect(manageRunnerService('status')).rejects.toThrow(
+      /^systemctl --user show failed\. Control process exited\. See journalctl\.\nCheck .*user bus is available\.$/,
+    );
+  });
+
   it('allows drain and removal after an earlier run failed', async () => {
     await manageRunnerService('enable', args);
     activeState = 'failed';
@@ -333,19 +348,17 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
   it.each(['missing', 'malformed'])(
     'refuses new worker roots when the installed manager configuration is %s',
     async (condition) => {
-      const manager = path.join(root, 'manager.json');
       await manageRunnerService('enable', [...args.slice(0, -1), manager]);
       if (condition === 'malformed') await fs.writeFile(manager, '{');
-      await expect(
-        checkRunnerPairing(args[6], [path.join(root, 'workspace')]),
-      ).rejects.toThrow(
-        /Cannot read the installed runner manager configuration/,
+      const pairing = condition === 'missing' ? '/tmp/other.json' : args[6];
+      const workspace = path.join(root, 'workspace');
+      await expect(checkRunnerPairing(pairing, [workspace])).rejects.toThrow(
+        `Cannot read the installed runner manager configuration at ${manager} referenced by ${file}.`,
       );
     },
   );
 
   it('reports invalid installed paths separately from a root conflict', async () => {
-    const manager = path.join(root, 'manager.json');
     await manageRunnerService('enable', [...args.slice(0, -1), manager]);
     await fs.writeFile(
       manager,
@@ -601,7 +614,6 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await fs.writeFile(shim, '#!/bin/sh\nexec node /opt/cli.js "$@"\n', {
       mode: 0o755,
     });
-    const manager = path.join(root, 'manager.json');
     await fs.writeFile(
       manager,
       JSON.stringify({ stateDir: root, logDir: root }),
@@ -614,7 +626,6 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
   });
 
   it('keeps the installed CLI and runner modules outside new roots', async () => {
-    const manager = path.join(root, 'manager.json');
     await fs.writeFile(
       manager,
       JSON.stringify({ stateDir: root, logDir: root }),
@@ -710,7 +721,6 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
       const shared = path.join(root, 'shared');
       vi.stubEnv('XDG_CONFIG_DIRS', shared);
       const dir = path.join(shared, 'systemd', 'user');
-      const manager = path.join(root, 'manager.json');
       properties = { LoadState: 'loaded', FragmentPath: path.join(dir, unit) };
       await fs.mkdir(dir, { recursive: true });
       await fs.writeFile(
