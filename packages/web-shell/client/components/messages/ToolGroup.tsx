@@ -2760,7 +2760,8 @@ export const ToolGroup = memo(function ToolGroup({
           !documentMode && (
             <ToolRowActions
               tool={tools[0]}
-              groupSummary={singleTool ? undefined : revealTargetRef}
+              groupSummary={revealTargetRef}
+              grouped={!singleTool}
               sourceRecordIds={sourceRecordIds}
               onTurnOutputOpen={onTurnOutputOpen}
             />

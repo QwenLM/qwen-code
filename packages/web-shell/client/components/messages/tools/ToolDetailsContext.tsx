@@ -19,6 +19,7 @@ import styles from './ToolChrome.module.css';
 export interface ToolDetailsActionProps {
   tool: ACPToolCall;
   groupSummary?: RefObject<HTMLElement | null>;
+  grouped?: boolean;
   target: { callId: string; records?: readonly string[] };
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
 }
@@ -54,6 +55,7 @@ export function ToolRowActions({
   tool,
   sourceRecordIds,
   groupSummary,
+  grouped,
   onTurnOutputOpen,
 }: Omit<ToolDetailsActionProps, 'target'> & {
   sourceRecordIds?: readonly string[];
@@ -66,7 +68,7 @@ export function ToolRowActions({
   };
   return (
     <>
-      {!groupSummary && (
+      {!grouped && (
         <TrajectoryLink target={target} className={styles.trajectoryLink} />
       )}
       {scope && !loader && (
@@ -74,6 +76,7 @@ export function ToolRowActions({
           key={JSON.stringify([scope.owner, tool.callId, tool.toolName])}
           tool={tool}
           groupSummary={groupSummary}
+          grouped={grouped}
           target={target}
           onTurnOutputOpen={onTurnOutputOpen}
         />

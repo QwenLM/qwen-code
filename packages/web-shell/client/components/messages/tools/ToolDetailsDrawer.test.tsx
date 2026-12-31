@@ -491,7 +491,10 @@ it('does not load missing fields or opt managed rows in', () => {
   expect(dialog()?.textContent).toContain('Output is unavailable');
 });
 
-it('keeps the dedicated MCP app interaction', () => {
+it('returns focus to the summary when an MCP app replaces running details', async () => {
+  render([{ ...tool, status: 'in_progress', rawOutput: undefined }]);
+  act(() => details()!.click());
+  expect(dialog()!.contains(document.activeElement)).toBe(true);
   render([
     {
       ...tool,
@@ -507,6 +510,13 @@ it('keeps the dedicated MCP app interaction', () => {
     },
   ]);
   expect(details()).toBeNull();
+  expect(dialog()).toBeNull();
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(document.activeElement).toBe(
+    host.querySelector('button[aria-expanded]'),
+  );
 });
 
 it.each([

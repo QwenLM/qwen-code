@@ -99,7 +99,7 @@ function ToolDetailsAction(props: ToolDetailsActionProps) {
     return null;
   return (
     <>
-      {!props.groupSummary && (
+      {!props.grouped && (
         <button
           type="button"
           aria-haspopup="dialog"
