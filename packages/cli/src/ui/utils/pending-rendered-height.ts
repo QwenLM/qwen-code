@@ -36,6 +36,11 @@ export const TABLE_ROW_RE = /^\s*\|(.+)\|\s*$/;
 /** A markdown table separator: `| --- | :--: |` etc. */
 export const TABLE_SEPARATOR_RE =
   /^(?=.*\|)\s*\|?\s*(:?-+:?)\s*(\|\s*(:?-+:?)\s*)*\|?\s*$/;
+
+/** True when a line is table body content accepted by {@link parseTableRow}. */
+export function isTableBodyLine(line: string): boolean {
+  return TABLE_ROW_RE.test(line) || TABLE_SEPARATOR_RE.test(line);
+}
 /** A code fence: group 1 is the marker run, group 2 is info/trailing text. */
 export const CODE_FENCE_RE = /^ *(`{3,}|~{3,}) *([^`]*)$/;
 
@@ -119,7 +124,7 @@ export function splitMarkdownTableRow(row: string): string[] {
 export function parseTableRow(line: string): string[] | undefined {
   const row = TABLE_ROW_RE.exec(line);
   if (row) return splitMarkdownTableRow(row[1]!);
-  if (!TABLE_SEPARATOR_RE.test(line)) return undefined;
+  if (!isTableBodyLine(line)) return undefined;
   let content = line.trim();
   if (content.startsWith('|')) content = content.slice(1);
   if (content.endsWith('|')) content = content.slice(0, -1);
@@ -219,12 +224,7 @@ export function fitPendingSlice(
     }
     if (isTableStart(allLines, i)) {
       let j = i + 2;
-      while (
-        j < allLines.length &&
-        (TABLE_ROW_RE.test(allLines[j]!) ||
-          TABLE_SEPARATOR_RE.test(allLines[j]!))
-      )
-        j++;
+      while (j < allLines.length && isTableBodyLine(allLines[j]!)) j++;
       const dataRows = j - (i + 2);
       // TableRenderer renders EITHER the horizontal format (each row as tall as
       // its tallest wrapped cell, + chrome) OR the vertical key-value format

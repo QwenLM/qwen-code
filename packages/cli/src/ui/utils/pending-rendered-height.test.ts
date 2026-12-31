@@ -8,6 +8,7 @@ import { describe, it, expect } from 'vitest';
 import {
   TABLE_CHROME_ROWS,
   estimateWrappedRows,
+  isTableBodyLine,
   isTableStart,
   fitPendingSlice,
   parseTableRow,
@@ -81,6 +82,22 @@ describe('parseTableRow', () => {
       expect(parseTableRow(line)).toBeUndefined();
     },
   );
+});
+
+describe('isTableBodyLine', () => {
+  it.each([
+    '| a | b |',
+    '| --- | --- |',
+    '| --- | ---',
+    '--- | --- |',
+    '--- | ---',
+  ])('accepts table body line %j', (line) => {
+    expect(isTableBodyLine(line)).toBe(true);
+  });
+
+  it.each(['plain text', '---', ''])('rejects non-table line %j', (line) => {
+    expect(isTableBodyLine(line)).toBe(false);
+  });
 });
 
 describe('estimateWrappedRows', () => {
