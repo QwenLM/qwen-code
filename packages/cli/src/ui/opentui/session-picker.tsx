@@ -218,6 +218,15 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
 
   const isLoadingMoreRef = useRef(false);
   const pickerHoverGuard = useWheelHoverGuard();
+  const [lockedScrollOffset, setLockedScrollOffset] = useState<number | null>(
+    null,
+  );
+  const lockedScrollOffsetRef = useRef<number | null>(null);
+  lockedScrollOffsetRef.current = lockedScrollOffset;
+  const setLockedScrollOffsetSync = useCallback((value: number | null) => {
+    lockedScrollOffsetRef.current = value;
+    setLockedScrollOffset(value);
+  }, []);
 
   const filteredSessions = useMemo(
     () =>
@@ -232,12 +241,20 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
 
   const scrollOffset = useMemo(() => {
     if (filteredSessions.length <= maxVisibleItems) return 0;
+    const maxOffset = filteredSessions.length - maxVisibleItems;
+    if (lockedScrollOffset !== null) {
+      return Math.min(maxOffset, Math.max(0, lockedScrollOffset));
+    }
     const halfVisible = Math.floor(maxVisibleItems / 2);
-    return Math.min(
-      filteredSessions.length - maxVisibleItems,
-      Math.max(0, selectedIndex - halfVisible),
-    );
-  }, [filteredSessions.length, maxVisibleItems, selectedIndex]);
+    return Math.min(maxOffset, Math.max(0, selectedIndex - halfVisible));
+  }, [
+    filteredSessions.length,
+    lockedScrollOffset,
+    maxVisibleItems,
+    selectedIndex,
+  ]);
+  const scrollOffsetRef = useRef(scrollOffset);
+  scrollOffsetRef.current = scrollOffset;
 
   const visibleSessions = useMemo(
     () => filteredSessions.slice(scrollOffset, scrollOffset + maxVisibleItems),
@@ -300,7 +317,13 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
 
   useEffect(() => {
     setSelectedIndex(0);
-  }, [filterByBranch, searchQuery, setSelectedIndex]);
+    setLockedScrollOffsetSync(null);
+  }, [
+    filterByBranch,
+    searchQuery,
+    setLockedScrollOffsetSync,
+    setSelectedIndex,
+  ]);
 
   useEffect(() => {
     if (
@@ -360,15 +383,82 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
     };
   }, [previewSessionId, sessionService]);
 
+  const hoverIndex = useCallback(
+    (index: number) => {
+      if (index < 0 || index >= filteredSessions.length) return;
+      setLockedScrollOffsetSync(scrollOffsetRef.current);
+      setViewMode('list');
+      setSelectedIndex(index);
+    },
+    [
+      filteredSessions.length,
+      setLockedScrollOffsetSync,
+      setSelectedIndex,
+      setViewMode,
+    ],
+  );
+
+  const scrollByWheel = useCallback(
+    (delta: -1 | 1) => {
+      const length = filteredSessions.length;
+      if (length === 0) return;
+      const maxOffset = Math.max(0, length - maxVisibleItems);
+      const nextOffset = Math.min(
+        maxOffset,
+        Math.max(0, scrollOffsetRef.current + delta),
+      );
+      setLockedScrollOffsetSync(nextOffset);
+      const stepped = Math.min(
+        length - 1,
+        Math.max(0, selectedIndexRef.current + delta),
+      );
+      const maxVisibleIndex = Math.min(
+        length - 1,
+        nextOffset + maxVisibleItems - 1,
+      );
+      const clampedSelection = Math.min(
+        maxVisibleIndex,
+        Math.max(nextOffset, stepped),
+      );
+      setSelectedIndex(clampedSelection);
+      if (delta === 1 && nextOffset + maxVisibleItems >= length) {
+        void loadMoreSessions();
+      }
+    },
+    [
+      filteredSessions.length,
+      loadMoreSessions,
+      maxVisibleItems,
+      selectedIndexRef,
+      setLockedScrollOffsetSync,
+      setSelectedIndex,
+    ],
+  );
+
   const moveSelection = useCallback(
     (delta: -1 | 1) => {
       const length = filteredSessions.length;
       if (length === 0) return;
-      setSelectedIndex(
-        Math.min(length - 1, Math.max(0, selectedIndexRef.current + delta)),
+      const next = Math.min(
+        length - 1,
+        Math.max(0, selectedIndexRef.current + delta),
       );
+      if (lockedScrollOffsetRef.current !== null) {
+        if (next < scrollOffsetRef.current) {
+          setLockedScrollOffsetSync(next);
+        } else if (next >= scrollOffsetRef.current + maxVisibleItems) {
+          setLockedScrollOffsetSync(next - maxVisibleItems + 1);
+        }
+      }
+      setSelectedIndex(next);
     },
-    [filteredSessions.length, selectedIndexRef, setSelectedIndex],
+    [
+      filteredSessions.length,
+      maxVisibleItems,
+      selectedIndexRef,
+      setLockedScrollOffsetSync,
+      setSelectedIndex,
+    ],
   );
 
   useKeyboard((raw) => {
@@ -702,8 +792,8 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
           if (direction !== 'up' && direction !== 'down') return;
           e.stopPropagation?.();
           pickerHoverGuard.recordWheel(e);
-          if (direction === 'up') moveSelection(-1);
-          else moveSelection(1);
+          if (direction === 'up') scrollByWheel(-1);
+          else scrollByWheel(1);
         }}
       >
         {!sessionService || isLoading ? (
@@ -745,8 +835,7 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
                 }
                 onHover={(e) => {
                   if (pickerHoverGuard.shouldIgnoreHover(e)) return;
-                  setViewMode('list');
-                  setSelectedIndex(actualIndex);
+                  hoverIndex(actualIndex);
                 }}
                 onClick={() => {
                   if (enableMultiSelect && isDisabled) return;
