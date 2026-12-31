@@ -1901,7 +1901,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Read one authorized Workspace by its logical ID; absent or unreadable Workspaces return 404. Removed Workspaces return 404 unless includeRemoved is true for their owning actor. No Runtime is started. */
+        /** @description Read one authorized Workspace by its logical ID; absent or unreadable Workspaces return 404. Removed Workspaces return 404 unless includeRemoved is true for an actor with read access. No Runtime is started. */
         post: operations["webShellGetWorkspace"];
         delete?: never;
         options?: never;
@@ -6086,7 +6086,7 @@ export interface components {
         WebShellWorkspaceGetRequest: {
             workspaceId: string;
             /**
-             * @description Return an owned removed Workspace registration instead of 404.
+             * @description Return a removed Workspace registration readable by this actor instead of 404.
              * @default false
              */
             includeRemoved?: boolean;
