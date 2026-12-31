@@ -734,6 +734,7 @@ export const RU_PART3: Record<
   'terminal.tabs.close': 'Завершить и закрыть',
   'terminal.tabs.confirm':
     'Завершить и закрыть эти терминалы? Выполнение команд может прерваться. Чтобы сохранить их, сверните панель.',
+  'terminal.tabs.duplicateTitle': 'Терминал с таким названием уже существует.',
   'terminal.open': 'Открыть терминал',
   'terminal.notice.exited': (v) =>
     `Процесс завершился с кодом ${v?.exitCode ?? '?'}`,

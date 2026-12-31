@@ -4,48 +4,72 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
 import { randomUUID } from '../../utils/random-uuid.js';
 import type { ArtifactPanelTab } from './ArtifactPanel';
+
+export interface TerminalTabTarget {
+  workspaceCwd?: string;
+  sessionId?: string;
+}
 
 export function useTerminalTabs({
   t,
   tabsRef,
   activeIdRef,
   workspaceCwd,
+  sessionId,
   setTabs,
   setActiveId,
   selectTab,
   setOpen,
 }: {
-  t: (key: 'terminal.title' | 'terminal.tabs.confirm') => string;
+  t: (
+    key:
+      | 'terminal.title'
+      | 'terminal.tabs.confirm'
+      | 'terminal.tabs.duplicateTitle',
+  ) => string;
   tabsRef: { current: ArtifactPanelTab[] };
   activeIdRef: { current: string | null };
   workspaceCwd?: string;
+  sessionId?: string;
   setTabs: Dispatch<SetStateAction<ArtifactPanelTab[]>>;
   setActiveId: (id: string) => void;
   selectTab: (id: string) => void;
   setOpen: (open: boolean) => void;
 }) {
-  const createTerminalTab = useCallback(() => {
-    const id = `terminal:${randomUUID()}`;
-    const selectedAt = Date.now();
-    setTabs((tabs) => [
-      ...tabs,
-      {
-        id,
-        kind: 'terminal',
-        title: nextTerminalTitle(tabs, t('terminal.title')),
-        workspaceCwd,
-        initialized: true,
-        selectedAt,
-      },
-    ]);
-    setActiveId(id);
-    setOpen(true);
-  }, [workspaceCwd, t, setTabs, setActiveId, setOpen]);
+  const pendingReuseRef = useRef<{
+    id: string;
+    workspaceCwd?: string;
+    sessionId?: string;
+  } | null>(null);
+  const createTerminalTab = useCallback(
+    (target?: TerminalTabTarget) => {
+      const tabWorkspaceCwd = target?.workspaceCwd ?? workspaceCwd;
+      const tabSessionId = target?.sessionId ?? sessionId;
+      const id = `terminal:${randomUUID()}`;
+      const selectedAt = Date.now();
+      setTabs((tabs) => [
+        ...tabs,
+        {
+          id,
+          kind: 'terminal',
+          title: nextTerminalTitle(tabs, t('terminal.title')),
+          workspaceCwd: tabWorkspaceCwd,
+          sessionId: tabSessionId,
+          initialized: true,
+          selectedAt,
+        },
+      ]);
+      setActiveId(id);
+      setOpen(true);
+      pendingReuseRef.current = null;
+    },
+    [workspaceCwd, sessionId, t, setTabs, setActiveId, setOpen],
+  );
   const setTerminalUnavailable = useCallback(
-    (id: string, unavailable: boolean) => {
+    (id: string, unavailable: boolean, replayedExit?: boolean) => {
       setTabs((tabs) => {
         const target = tabs.find((tab) => tab.id === id);
         if (target?.kind !== 'terminal' || !!target.unavailable === unavailable)
@@ -54,36 +78,77 @@ export function useTerminalTabs({
           tab === target ? { ...target, unavailable } : tab,
         );
       });
+      const pending = pendingReuseRef.current;
+      if (
+        !unavailable ||
+        !replayedExit ||
+        !pending ||
+        pending.id !== id ||
+        activeIdRef.current !== id
+      )
+        return;
+      pendingReuseRef.current = null;
+      const tabs = tabsRef.current.map((tab) =>
+        tab.kind === 'terminal' && tab.id === id
+          ? { ...tab, unavailable: true }
+          : tab,
+      );
+      const next = recentTerminal(
+        tabs,
+        activeIdRef.current,
+        pending.workspaceCwd,
+        pending.sessionId,
+      );
+      if (next) {
+        selectTab(next.id);
+        setOpen(true);
+        return;
+      }
+      createTerminalTab({
+        workspaceCwd: pending.workspaceCwd,
+        sessionId: pending.sessionId,
+      });
     },
-    [setTabs],
+    [activeIdRef, createTerminalTab, selectTab, setOpen, setTabs, tabsRef],
   );
   const renameTerminalTab = useCallback(
     (id: string, title: string) => {
-      setTabs((tabs) =>
-        tabs.map((tab) =>
-          tab.kind === 'terminal' && tab.id === id ? { ...tab, title } : tab,
-        ),
-      );
+      const result = renameTerminalTitle(tabsRef.current, id, title);
+      if (result.refused) return false;
+      setTabs((tabs) => renameTerminalTitle(tabs, id, title).tabs);
+      return true;
     },
-    [setTabs],
+    [setTabs, tabsRef],
   );
-  const openTerminalTab = useCallback(() => {
-    const tab = recentTerminal(
-      tabsRef.current,
-      activeIdRef.current,
+  const openTerminalTab = useCallback(
+    (target?: TerminalTabTarget) => {
+      const tabWorkspaceCwd = target?.workspaceCwd ?? workspaceCwd;
+      const tabSessionId = target?.sessionId ?? sessionId;
+      const tab = recentTerminal(
+        tabsRef.current,
+        activeIdRef.current,
+        tabWorkspaceCwd,
+        tabSessionId,
+      );
+      if (!tab) return createTerminalTab(target);
+      pendingReuseRef.current = {
+        id: tab.id,
+        workspaceCwd: tabWorkspaceCwd,
+        sessionId: tabSessionId,
+      };
+      selectTab(tab.id);
+      setOpen(true);
+    },
+    [
+      createTerminalTab,
       workspaceCwd,
-    );
-    if (!tab) return createTerminalTab();
-    selectTab(tab.id);
-    setOpen(true);
-  }, [
-    createTerminalTab,
-    workspaceCwd,
-    selectTab,
-    tabsRef,
-    activeIdRef,
-    setOpen,
-  ]);
+      sessionId,
+      selectTab,
+      tabsRef,
+      activeIdRef,
+      setOpen,
+    ],
+  );
   const canCloseTabs = useCallback(
     (ids: ReadonlySet<string>) =>
       confirmTerminalClose(tabsRef.current, ids, t('terminal.tabs.confirm')),
@@ -120,11 +185,19 @@ export function recentTerminal(
   tabs: readonly ArtifactPanelTab[],
   activeId: string | null,
   cwd: string | undefined,
+  sessionId?: string,
 ): TerminalTab | undefined {
   let recent: TerminalTab | undefined;
   for (const tab of tabs) {
     if (tab.kind !== 'terminal' || tab.workspaceCwd !== cwd || tab.unavailable)
       continue;
+    if (
+      sessionId !== undefined &&
+      tab.sessionId !== undefined &&
+      tab.sessionId !== sessionId
+    ) {
+      continue;
+    }
     if (tab.id === activeId) return tab;
     if ((tab.selectedAt ?? 0) >= (recent?.selectedAt ?? 0)) recent = tab;
   }
@@ -143,13 +216,41 @@ export function nextTerminalTitle(
   return title;
 }
 
+export function renameTerminalTitle(
+  tabs: readonly ArtifactPanelTab[],
+  id: string,
+  title: string,
+): { tabs: ArtifactPanelTab[]; refused: boolean } {
+  const target = tabs.find(
+    (tab): tab is TerminalTab => tab.kind === 'terminal' && tab.id === id,
+  );
+  if (!target) return { tabs: [...tabs], refused: true };
+  if (
+    tabs.some(
+      (tab) => tab.kind === 'terminal' && tab.id !== id && tab.title === title,
+    )
+  ) {
+    return { tabs: [...tabs], refused: true };
+  }
+  return {
+    tabs: tabs.map((tab) => (tab === target ? { ...target, title } : tab)),
+    refused: false,
+  };
+}
+
 export function confirmTerminalClose(
   tabs: readonly ArtifactPanelTab[],
   ids: ReadonlySet<string>,
   warning: string,
 ) {
   const titles = tabs
-    .filter((tab) => tab.kind === 'terminal' && ids.has(tab.id))
+    .filter(
+      (tab) =>
+        tab.kind === 'terminal' &&
+        ids.has(tab.id) &&
+        !tab.unavailable &&
+        tab.initialized !== false,
+    )
     .map((tab) => tab.title);
   return !titles.length || window.confirm(`${warning}\n\n${titles.join('\n')}`);
 }

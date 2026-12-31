@@ -31,7 +31,11 @@ interface TerminalPanelProps {
   active?: boolean;
   enabled?: boolean;
   unavailable?: boolean;
-  onUnavailable?: (id: string, unavailable: boolean) => void;
+  onUnavailable?: (
+    id: string,
+    unavailable: boolean,
+    replayedExit?: boolean,
+  ) => void;
 }
 
 const releaseCallbacks = new Map<string, () => void>();
@@ -181,9 +185,12 @@ export function TerminalPanel({
     let releaseRequested = false;
     let releaseFallbackStarted = false;
 
-    const markUnavailable = () => {
+    let replayedSnapshot = false;
+    let sentInput = false;
+    const markUnavailable = (replayedExit = false) => {
       surface.markEnded();
-      unavailableRef.current?.(terminalId, true);
+      if (replayedExit) unavailableRef.current?.(terminalId, true, true);
+      else unavailableRef.current?.(terminalId, true);
     };
     const surface = new TerminalSurface({
       runtime,
@@ -192,13 +199,18 @@ export function TerminalPanel({
       translate: () => tRef.current,
       getSocket: () => wsRef.current,
       sendInput: (data) => {
+        sentInput = true;
         const ws = wsRef.current;
         if (ws?.readyState === WebSocket.OPEN) {
           ws.send(new TextEncoder().encode(data));
         }
       },
       isActive: () => activeRef.current,
-      onExit: markUnavailable,
+      onSnapshot: (replay) => {
+        replayedSnapshot = replay;
+        sentInput = false;
+      },
+      onExit: () => markUnavailable(replayedSnapshot && !sentInput),
       onProtocolMismatch: () => {
         markUnavailable();
         // The mismatch branch already released this PTY; keep release()

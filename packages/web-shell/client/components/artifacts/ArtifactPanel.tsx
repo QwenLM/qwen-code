@@ -447,6 +447,7 @@ export type ArtifactPanelTab =
       kind: 'terminal';
       title: string;
       workspaceCwd?: string;
+      sessionId?: string;
       initialized?: boolean;
       selectedAt?: number;
       unavailable?: boolean;
@@ -600,8 +601,12 @@ interface ArtifactPanelProps {
   /** Open an interactive terminal tab in this panel (shown as an empty-state action). */
   onOpenTerminal?: () => void;
   onCreateTerminal?: () => void;
-  onRenameTerminal?: (id: string, title: string) => void;
-  onTerminalUnavailable?: (id: string, unavailable: boolean) => void;
+  onRenameTerminal?: (id: string, title: string) => boolean | void;
+  onTerminalUnavailable?: (
+    id: string,
+    unavailable: boolean,
+    replayedExit?: boolean,
+  ) => void;
   /** Open this session's trajectory tab (shown as an empty-state action). */
   onOpenTrajectory?: () => void;
   /**
@@ -1518,6 +1523,7 @@ export function ArtifactPanel({
       onSelectTab={onSelectTab}
       onCloseTab={onCloseTab}
       menuEntries={menuEntries}
+      menuTriggerRef={rename.menuTriggerRef}
       emptyActions={emptyActions}
       headerLeading={
         explainTask && onExplainTask ? (

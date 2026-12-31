@@ -330,6 +330,7 @@ import {
 import { useAppWorkspaceLiveState } from './session-catalog/use-app-workspace-live-state';
 import { isAbsolutePath } from './components/sidebar/WorkspaceSection';
 import { useLiveVoiceSetup } from './live/useLiveVoiceSetup';
+import { useViewShortcuts } from './hooks/use-view-shortcuts';
 import type {
   Admission,
   PendingApproval,
@@ -613,6 +614,7 @@ import {
   releaseWebTerminal,
 } from './components/terminal/TerminalPanel';
 import { useTerminalTabs } from './components/artifacts/terminal-tabs';
+import { useTerminalShortcutState } from './components/artifacts/terminal-shortcut-state';
 import { Drawer, DrawerContent, DrawerTitle } from './components/ui/drawer';
 import type {
   TurnOutputFileChange,
@@ -2295,7 +2297,7 @@ type PersistedArtifactPanelTab =
     >
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'terminal' }>,
-      'id' | 'kind' | 'title' | 'workspaceCwd' | 'selectedAt'
+      'id' | 'kind' | 'title' | 'workspaceCwd' | 'selectedAt' | 'sessionId'
     >
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'trajectory' }>,
@@ -2646,6 +2648,7 @@ function parsePersistedArtifactPanelTab(
         ...common,
         kind: 'terminal',
         workspaceCwd: tab['workspaceCwd'],
+        sessionId: tab['sessionId'],
         selectedAt:
           typeof tab['selectedAt'] === 'number' ? tab['selectedAt'] : undefined,
       } as PersistedArtifactPanelTab;
@@ -2839,6 +2842,7 @@ function serializeArtifactPanelTabs(
             title,
             selectedAt: tab.selectedAt,
             workspaceCwd: tab.workspaceCwd,
+            sessionId: tab.sessionId,
           },
         ];
       case 'trajectory':
@@ -4593,6 +4597,8 @@ export function App({
         : cwds,
     );
   }, []);
+  const { activeSplitPaneRef, reportActiveSplitPane, deferredTerminalExitRef } =
+    useTerminalShortcutState();
   const [overviewLiveStateWorkspaceCwds, setOverviewLiveStateWorkspaceCwds] =
     useState<readonly string[]>([]);
   const reportOverviewLiveStateWorkspaceCwds = useCallback(
@@ -8199,12 +8205,12 @@ export function App({
     setTerminalUnavailable,
     openTerminalTab,
     canCloseTabs,
-    restoreTerminalTab,
   } = useTerminalTabs({
     t,
     tabsRef: artifactPanelTabsRef,
     activeIdRef: activeArtifactPanelTabIdRef,
     workspaceCwd: panelWorkspaceCwd,
+    sessionId: connection.sessionId,
     setTabs: setArtifactPanelTabs,
     setActiveId: setActiveArtifactPanelTabId,
     selectTab: selectArtifactPanelTab,
@@ -8257,6 +8263,7 @@ export function App({
             }
           }
           artifactPanelStateBySessionRef.current.delete(evictedKey);
+          deferredTerminalExitRef.current.delete(evictedKey);
         }
       }
     }
@@ -8457,6 +8464,7 @@ export function App({
       artifactPanelPersistedStatesRef.current[nextSessionId] ?? undefined;
     if (!persisted && savedRuntimeTabs.length === 0) {
       artifactPanelDeferredPersistedTabsRef.current.delete(nextSessionId);
+      deferredTerminalExitRef.current.delete(nextSessionId);
       for (const tab of savedState?.tabs ?? []) {
         if (tab.kind === 'terminal') {
           releaseDetachedWebTerminal(
@@ -8495,6 +8503,13 @@ export function App({
     } else {
       artifactPanelDeferredPersistedTabsRef.current.delete(nextSessionId);
     }
+    const deferredExits = deferredTerminalExitRef.current;
+    deferredExits.sync(
+      nextSessionId,
+      deferredPersistedTabs,
+      savedState?.tabs,
+      persisted?.tabs,
+    );
     const restoredOpen = savedState?.open ?? persisted?.open ?? false;
     setArtifactPanelRestoring(restoredOpen);
     setSuppressArtifactDockOpenAnimation(restoredOpen);
@@ -8780,7 +8795,11 @@ export function App({
                   return tab.sessionId ? tab : undefined;
                 case 'terminal':
                   return webTerminalAvailable
-                    ? restoreTerminalTab(tab, savedState?.tabs)
+                    ? deferredExits.restore(
+                        nextSessionId,
+                        tab,
+                        savedState?.tabs,
+                      )
                     : undefined;
                 case 'trajectory': {
                   if (!tab.sessionId) return undefined;
@@ -8868,6 +8887,7 @@ export function App({
       ];
       if (cancelled) return;
       artifactPanelStateBySessionRef.current.delete(nextSessionId);
+      deferredExits.forgetRestored(nextSessionId, mergedRestoredTabs);
       artifactPanelRestoredSessionKeyRef.current = nextSessionId;
       setArtifactPanelRestoring(false);
       const desiredActiveTabId = dedupedRestored.activeTabId;
@@ -8970,7 +8990,7 @@ export function App({
     panelStateKey,
     supportsTasks,
     resetEmptyArtifactPanel,
-    restoreTerminalTab,
+    deferredTerminalExitRef,
     restoreScheduledTaskFromLiveSource,
     rightPanelItems,
     sessionAgentTraceSupported,
@@ -25789,94 +25809,29 @@ export function App({
   const splitViewHotkeyAvailable =
     canOpenSplitView && sidebarFooterItems.includes('splitView');
 
-  useEffect(() => {
-    // View navigation hotkeys (#13175): Cmd/Ctrl+Shift+O presses the Session
-    // Overview button, Cmd/Ctrl+\ the Split View button. Match the physical
-    // key (e.code) rather than the produced character so the chords work on
-    // non-QWERTY layouts; ISO keyboards report the key that types "\" as
-    // IntlBackslash. Capture phase, so the chords also work while the
-    // composer has focus.
-    const onViewShortcut = (e: KeyboardEvent) => {
-      if (e.repeat || e.isComposing) return;
-      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-      let open: (() => void) | undefined;
-      if (e.code === 'Backquote' && !e.shiftKey && !e.metaKey) {
-        if (
-          e.defaultPrevented ||
-          !webTerminalAvailable ||
-          managedModeRef.current ||
-          modalDialogOpen ||
-          activePanelRef.current !== null ||
-          !['chat', 'split'].includes(mainViewRef.current) ||
-          pendingApproval ||
-          artifactPanelRestoring
-        )
-          return;
-        const active = artifactPanelTabsRef.current.find(
-          (tab) => tab.id === activeArtifactPanelTabIdRef.current,
-        );
-        open =
-          artifactPanelOpenRef.current && active?.kind === 'terminal'
-            ? closeArtifactPanel
-            : openTerminalTab;
-      } else if (e.shiftKey && e.code === 'KeyO') {
-        if (sessionsOverviewHotkeyAvailable) {
-          open = openSessionsOverviewFromSidebar;
-        }
-      } else if (
-        !e.shiftKey &&
-        (e.code === 'Backslash' || e.code === 'IntlBackslash')
-      ) {
-        if (splitViewHotkeyAvailable) {
-          open =
-            mainViewRef.current === 'split' && activePanelRef.current === null
-              ? handleSplitExit
-              : openSplitViewFromSidebar;
-        }
-      }
-      if (!open) return;
-      // Covering surfaces keep the keyboard; fullscreen allows Backquote.
-      if (
-        modalDialogOpen ||
-        (artifactPanelFullscreen && e.code !== 'Backquote')
-      )
-        return;
-      if (isWebTerminalTarget(e)) return;
-      // Other editable targets — Session Overview search, session rename,
-      // settings inputs, the Live shortcut recorder — must not have the view
-      // yanked away while the user is typing, matching the codebase's
-      // isEditableTarget convention. The composer stays exempt: the chords
-      // produce no text there (issue #13175). Shadow-DOM portal hosts
-      // retarget the event to the host element, so resolve the real target.
-      const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
-      if (
-        isEditableTarget(target) &&
-        !target?.closest('[data-web-shell-composer-editor]')
-      ) {
-        return;
-      }
-      if (hasOpenModalSurface(portalRoot, e.code === 'Backquote')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      open();
-    };
-    window.addEventListener('keydown', onViewShortcut, true);
-    return () => window.removeEventListener('keydown', onViewShortcut, true);
-  }, [
+  useViewShortcuts({
+    webTerminalAvailable,
+    managedModeRef,
+    modalDialogOpen,
+    activePanelRef,
+    mainViewRef,
+    pendingApproval,
+    panelStateKey,
+    artifactPanelRestoredSessionKeyRef,
+    artifactPanelOpenRef,
+    artifactPanelTabsRef,
+    activeArtifactPanelTabIdRef,
+    activeSplitPaneRef,
     artifactPanelFullscreen,
-    artifactPanelRestoring,
     closeArtifactPanel,
     openTerminalTab,
-    pendingApproval,
-    webTerminalAvailable,
     handleSplitExit,
-    modalDialogOpen,
     openSessionsOverviewFromSidebar,
     openSplitViewFromSidebar,
     portalRoot,
     sessionsOverviewHotkeyAvailable,
     splitViewHotkeyAvailable,
-  ]);
+  });
 
   const resetEscapeState = useCallback(() => {
     escArmedActionRef.current = null;
@@ -31277,6 +31232,7 @@ export function App({
                             : reportSplitPaneWorkspaces
                         }
                         onPendingPanesChange={handleSplitPendingPanesChange}
+                        onActivePaneChange={reportActiveSplitPane}
                         includeOtherWorkspaces={!lockedWorkspaceCwd}
                         workspaceCwd={lockedWorkspaceCwd}
                         onExit={handleSplitExit}

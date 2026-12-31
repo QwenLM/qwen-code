@@ -2868,6 +2868,7 @@ export const ZH: Messages = {
         'terminal.tabs.close': '终止并关闭',
         'terminal.tabs.confirm':
           '终止并关闭以下终端？正在运行的命令可能中断。如需保留，请改为收起面板。',
+        'terminal.tabs.duplicateTitle': '已存在同名终端。',
       } satisfies Messages)),
   'terminal.open': '打开终端',
   'terminal.notice.exited': (v) => `进程已退出，退出码 ${v?.exitCode ?? '?'}`,

@@ -2647,6 +2647,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'terminal.tabs.close': '終止並關閉',
   'terminal.tabs.confirm':
     '終止並關閉以下終端？執行中的命令可能中斷。如需保留，請改為收合面板。',
+  'terminal.tabs.duplicateTitle': '已存在同名終端。',
   'terminal.open': '開啟終端',
   'terminal.notice.exited': (v) => `程序已退出，退出碼 ${v?.exitCode ?? '?'}`,
   'terminal.notice.error': (v) => `錯誤：${v?.message ?? ''}`,

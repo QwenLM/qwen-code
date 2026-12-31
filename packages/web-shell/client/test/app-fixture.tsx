@@ -1435,6 +1435,19 @@ const {
       latestArtifactPanelProps: null as React.ComponentProps<
         typeof ArtifactPanel
       > | null,
+      terminalPanelProps: new Map<
+        string,
+        {
+          terminalId: string;
+          cwd?: string;
+          unavailable?: boolean;
+          onUnavailable?: (
+            id: string,
+            unavailable: boolean,
+            replayedExit?: boolean,
+          ) => void;
+        }
+      >(),
       latestSplitViewProps: null as {
         onRightPanelOpen?: (request: unknown) => void;
         registerContextUsageControls?: RegisterContextUsageControls;
@@ -1445,6 +1458,9 @@ const {
         ) => void;
         onPendingPanesChange?: (ids: string[]) => void;
         onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
+        onActivePaneChange?: (
+          pane: { sessionId: string; workspaceCwd?: string } | undefined,
+        ) => void;
         onOpenGoals?: () => void;
         onOpenSessionInChat?: (
           sessionId: string,
@@ -3662,6 +3678,14 @@ vi.doMock('../components/SplitView', async () => {
       voiceWorkspaces?: readonly unknown[];
     }) => {
       testState.latestSplitViewProps = props;
+      const { onActivePaneChange, sessionIds } = props;
+      React.useEffect(() => {
+        onActivePaneChange?.({
+          sessionId: sessionIds?.[0] ?? mockConnection.sessionId ?? 'session-1',
+          workspaceCwd: mockConnection.workspaceCwd,
+        });
+        return () => onActivePaneChange?.(undefined);
+      }, [onActivePaneChange, sessionIds]);
       const artifact = {
         id: 'pane-artifact',
         kind: 'report',
@@ -4265,13 +4289,26 @@ vi.doMock('../components/terminal/TerminalPanel', async () => {
   return {
     releaseDetachedWebTerminal: mockReleaseDetachedWebTerminal,
     releaseWebTerminal: mockReleaseWebTerminal,
-    TerminalPanel: (props: { terminalId: string; enabled?: boolean }) =>
-      React.createElement('div', {
+    TerminalPanel: (props: {
+      terminalId: string;
+      cwd?: string;
+      enabled?: boolean;
+      unavailable?: boolean;
+      onUnavailable?: (
+        id: string,
+        unavailable: boolean,
+        replayedExit?: boolean,
+      ) => void;
+    }) => {
+      testState.terminalPanelProps.set(props.terminalId, props);
+      return React.createElement('div', {
         'data-testid': 'terminal-panel',
         'data-web-terminal': '',
         'data-terminal-id': props.terminalId,
         'data-enabled': String(props.enabled !== false),
-      }),
+        'data-unavailable': String(Boolean(props.unavailable)),
+      });
+    },
   };
 });
 vi.doMock('../components/QueuedPromptDisplay', async (importOriginal) => {
@@ -5103,6 +5140,7 @@ beforeEach(() => {
   testState.latestWorkflowRunsProps = null;
   testState.latestSplitViewProps = null;
   testState.latestArtifactPanelProps = null;
+  testState.terminalPanelProps.clear();
   testState.artifactPanelExtra = null;
   testState.captureArtifactPanelOnly = false;
   rawEnqueuePrompt.mockClear();

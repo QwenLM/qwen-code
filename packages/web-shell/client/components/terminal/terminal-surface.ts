@@ -43,7 +43,7 @@ export interface TerminalSurfaceOptions {
    */
   allowRestoreAfterClose?: boolean;
   /** Called when a snapshot control frame is delivered. */
-  onSnapshot?(): void;
+  onSnapshot?(replay: boolean): void;
   onExit?(): void;
   /** Called when binary output arrives without a snapshot boundary. */
   onProtocolMismatch?(): void;
@@ -310,7 +310,7 @@ export class TerminalSurface {
           replay: ctrl.replay,
           handlesPrimaryDa: ctrl.handlesPrimaryDa,
         };
-        this.opts.onSnapshot?.();
+        this.opts.onSnapshot?.(ctrl.replay);
         return true;
       } else if (ctrl.type === 'exit') {
         this.markEnded();

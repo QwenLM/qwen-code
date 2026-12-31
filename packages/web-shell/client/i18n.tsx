@@ -2965,6 +2965,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'terminal.tabs.close': 'Terminate and close',
         'terminal.tabs.confirm':
           'Terminate and close these terminals? Running commands may stop. Hide the panel instead to keep them running.',
+        'terminal.tabs.duplicateTitle':
+          'A terminal with this title already exists.',
       } satisfies Messages)),
   'terminal.open': 'Open a terminal',
   'terminal.notice.exited': (v) =>

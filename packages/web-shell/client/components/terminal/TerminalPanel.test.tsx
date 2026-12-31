@@ -538,9 +538,26 @@ describe('TerminalPanel', () => {
     );
     ws.message(new ArrayBuffer(0));
     ws.message('\x00{"type":"exit","exitCode":0}');
-    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(
+      'terminal:one',
+      true,
+      true,
+    );
     terminalInstances[1]!.write.mock.calls[0]![1]!();
     expect(onUnavailable).toHaveBeenCalledOnce();
+  });
+
+  it('does not flag a live exit after user input as a replayed exit', async () => {
+    const ws = await render();
+    ws.open();
+    ws.message(
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+    );
+    ws.message(new ArrayBuffer(0));
+    terminalInstances[1]!.write.mock.calls[0]![1]!();
+    act(() => terminalInstances[1]!.onData.mock.calls[0]![0]('exit\r'));
+    ws.message('\x00{"type":"exit","exitCode":0}');
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
   });
 
   it('reports a non-retryable failure on close and ignores late restore', async () => {
@@ -682,6 +699,7 @@ describe('TerminalPanel', () => {
     );
     expect(ws.close).toHaveBeenCalledWith(4002, 'Terminal protocol mismatch');
     act(() => ws.closeWith(4002));
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
     // The localized restart notice is a named deliverable; without pinning it
     // the mock's `?? key` fallback would silently render the raw key instead.
     expect(terminal.writeln).toHaveBeenCalledWith(
