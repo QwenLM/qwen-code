@@ -2644,18 +2644,18 @@ export function WebShellSidebar({
   }, [workspace.client, lockedWorkspaceCwd, activityEnabled]);
   const toggleActivity = useCallback(() => {
     if (!activityEnabled) return;
-    if (
-      !activityOpen &&
-      !homePreviewOpen &&
-      homeHidden &&
-      onOpenHome?.() === false
-    )
-      return;
-    if (!activityOpen) {
-      setSearchOpen(false);
+    const toggle = () => {
+      if (!activityOpen) setSearchOpen(false);
+      setActivityOpen((value) => !value);
+      if (!homePreviewOpen && collapsed) onCollapsedChange(false);
+    };
+    if (!activityOpen && !homePreviewOpen && homeHidden) {
+      runNavigationWithGuard(() => {
+        if (onOpenHome?.() !== false) toggle();
+      });
+    } else {
+      toggle();
     }
-    setActivityOpen((value) => !value);
-    if (!homePreviewOpen && collapsed) onCollapsedChange(false);
   }, [
     activityEnabled,
     activityOpen,
@@ -4461,9 +4461,7 @@ export function WebShellSidebar({
         setSessionBusy(sessionId, true, workspaceCwd);
         void (async () => {
           try {
-            // Preserve the two-argument call shape when no count is known:
-            // embedders (and their tests) pin the exact argument list, and an
-            // explicit undefined third argument is a different call.
+            // Keep the two-argument call shape when no count is known.
             if (historyMode) {
               await onLoadSession(
                 sessionId,

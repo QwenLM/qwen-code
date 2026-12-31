@@ -57,6 +57,16 @@ export function useGuardedCallback<Args extends unknown[], T>(
   );
 }
 
+export function runGuardedAction<T>(proceed: () => T): T | false {
+  let ran = false;
+  let result!: T;
+  runNavigationWithGuard(() => {
+    ran = true;
+    result = proceed();
+  });
+  return ran ? result : false;
+}
+
 export function useGuardedCallbackAsync<Args extends unknown[]>(
   callback: (approval: NavigationApproval, ...args: Args) => Promise<void>,
   deps: DependencyList,
@@ -100,7 +110,7 @@ export function useNavigateToPlugins(
       let opened = false;
       runNavigationWithGuard(() => {
         ran = true;
-        if (!openPanel('plugins')) return;
+        if (openPanel('plugins') === false) return;
         opened = true;
         setPluginInitialTab(tab);
         if (workspaceCwd !== undefined) {
@@ -161,7 +171,7 @@ export function useWorkspaceManagementNavigation({
       }
       if (target === 'channels') {
         runNavigationWithGuard(() => {
-          if (!openPanel('channels')) return;
+          if (openPanel('channels') === false) return;
           channelNav.setChannelsWorkspaceCwd(workspaceCwd);
           channelNav.setChannelsNavigationRequest((n) => (n ?? 0) + 1);
           closeMobileDrawer();
@@ -170,7 +180,7 @@ export function useWorkspaceManagementNavigation({
       }
       if (target === 'settings') {
         runNavigationWithGuard(() => {
-          if (!openPanel('settings')) return;
+          if (openPanel('settings') === false) return;
           setSettingsWorkspaceCwd(workspaceCwd);
           closeMobileDrawer();
         });

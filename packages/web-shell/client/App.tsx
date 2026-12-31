@@ -12989,37 +12989,38 @@ export function App({
     [closeUsageTabs, externalSplitControlled],
   );
   const addSessionToSplitView = useCallback(
-    (sessionId: string) => {
-      if (!isLargeScreen || !projectFeaturesAvailable) return false;
-      if (externalSplitControlled && !onSplitSessionIdsChangeRef.current)
-        return false;
-      const pending = pendingSplitOpenRef.current;
-      // Only merge an opening request that navigation has not superseded.
-      const previous =
-        pending?.generation === splitClassificationGenerationRef.current
-          ? pending.sessionIds
-          : mainView === 'split'
-            ? splitSessionIds
-            : undefined;
-      if (
-        previous &&
-        (previous.includes(sessionId) || previous.length >= MAX_SPLIT_PANES)
-      ) {
-        return false;
-      }
-      if (mainView === 'split' && previous) {
-        if (!canLeaveRef.current()) return false;
-        if (!handleSplitPanesChange([...previous, sessionId])) return false;
+    (sessionId: string) =>
+      navGuards.runGuardedAction(() => {
+        if (!isLargeScreen || !projectFeaturesAvailable) return false;
+        if (externalSplitControlled && !onSplitSessionIdsChangeRef.current)
+          return false;
+        const pending = pendingSplitOpenRef.current;
+        // Only merge an opening request that navigation has not superseded.
+        const previous =
+          pending?.generation === splitClassificationGenerationRef.current
+            ? pending.sessionIds
+            : mainView === 'split'
+              ? splitSessionIds
+              : undefined;
+        if (
+          previous &&
+          (previous.includes(sessionId) || previous.length >= MAX_SPLIT_PANES)
+        ) {
+          return false;
+        }
+        if (mainView === 'split' && previous) {
+          if (!canLeaveRef.current()) return false;
+          if (!handleSplitPanesChange([...previous, sessionId])) return false;
+          closeMobileDrawer();
+          return true;
+        }
+        const requested = Array.from(
+          new Set([...(previous ?? splitSeedIds()), sessionId]),
+        );
+        if (!requestSplitWithIds(requested)) return false;
         closeMobileDrawer();
         return true;
-      }
-      const requested = Array.from(
-        new Set([...(previous ?? splitSeedIds()), sessionId]),
-      );
-      if (!requestSplitWithIds(requested)) return false;
-      closeMobileDrawer();
-      return true;
-    },
+      }),
     [
       closeMobileDrawer,
       externalSplitControlled,
@@ -20355,11 +20356,15 @@ export function App({
         sessionActions.refreshModels(undefined, { reloadProviders: false }),
       navigateToMessage,
       openSplitView: () => {
-        if (requestOpenSplitView()) closeMobileDrawer();
+        navGuards.runNavigationWithGuard(() => {
+          if (requestOpenSplitView()) closeMobileDrawer();
+        });
       },
       openSessionOverview: () => {
         if (!projectFeaturesAvailable) return;
-        if (openPanel('sessions')) closeMobileDrawer();
+        navGuards.runNavigationWithGuard(() => {
+          if (openPanel('sessions')) closeMobileDrawer();
+        });
       },
       openSessionDrawer,
       createNewSession: () => createNewSession({ kind: 'global' }),
@@ -25924,6 +25929,11 @@ export function App({
     closeMobileDrawer();
     return true;
   }, [closeMobileDrawer, openSplitView]);
+  const openWorkspacesOverview = navGuards.useGuardedCallback(() => {
+    if (!openPanel('workspaces')) return false;
+    closeMobileDrawer();
+    return true;
+  }, [closeMobileDrawer, openPanel]);
   // The sidebar buttons' own availability gates, passed to WebShellSidebar
   // below and shared with the view hotkeys; the rail table reads the same
   // predicate, so button and chord cannot drift apart.
@@ -25999,7 +26009,7 @@ export function App({
       if (hasOpenModalSurface(portalRoot)) return;
       e.preventDefault();
       e.stopPropagation();
-      open();
+      navGuards.runNavigationWithGuard(open);
     };
     window.addEventListener('keydown', onViewShortcut, true);
     return () => window.removeEventListener('keydown', onViewShortcut, true);
@@ -29982,8 +29992,7 @@ export function App({
                   activePage={sidebarPage}
                   onOpenHome={() => {
                     if (!canLeaveRef.current()) return false;
-                    let ran = false;
-                    navGuards.runNavigationWithGuard(() => {
+                    return navGuards.runGuardedAction(() => {
                       // No handleSidebarCollapsedChange here in the general
                       // case: the rail's openNavigation already restores the
                       // column when it is actually collapsed, and writing from
@@ -30003,9 +30012,8 @@ export function App({
                           exitFoldBand: true,
                         });
                       }
-                      ran = true;
+                      return true;
                     });
-                    if (!ran) return false;
                   }}
                   onCollapsedChange={handleSidebarCollapsedChange}
                   onOpenSettings={() => {
@@ -30071,15 +30079,13 @@ export function App({
                     managedAgentProvider
                       ? () => {
                           if (!canLeaveRef.current()) return false;
-                          let ran = false;
-                          navGuards.runNavigationWithGuard(() => {
+                          return navGuards.runGuardedAction(() => {
                             closeMobileDrawer();
                             closePanel();
                             setManagedHome(true);
                             returnToChat();
-                            ran = true;
+                            return true;
                           });
-                          if (!ran) return false;
                         }
                       : undefined
                   }
@@ -30388,11 +30394,7 @@ export function App({
                   lockedWorkspace={sidebarOptions.lockedWorkspace}
                   workspaceOverview={sidebarOptions.workspaceOverview}
                   onOpenWorkspaceManagement={openWorkspaceManagement}
-                  onOpenWorkspacesOverview={() => {
-                    if (!openPanel('workspaces')) return false;
-                    closeMobileDrawer();
-                    return true;
-                  }}
+                  onOpenWorkspacesOverview={openWorkspacesOverview}
                   onNewWorktreeSession={handleNewWorktreeSession}
                   branding={sidebarOptions.branding}
                   primaryNav={sidebarPrimaryNav}
