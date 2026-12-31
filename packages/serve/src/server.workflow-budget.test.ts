@@ -30,6 +30,8 @@ const invalid = [
   { action: 'run-saved-with-budget' },
   { action: 'run-saved-with-budget', budget: null },
   { action: 'run-saved-with-budget', budget: {} },
+  { action: 'run-saved-with-budget', budget: [1] },
+  { action: 'run-saved-with-budget', budget: 'invalid' },
 ];
 const valid = { action: 'run-saved-with-budget', budget, args: null };
 

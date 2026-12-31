@@ -1753,6 +1753,7 @@ export class DaemonSessionClient {
       | 'rerun'
       | 'delete-history'
       | 'run-saved'
+      | 'run-saved-with-budget'
       | 'run-script',
     input?: DaemonWorkflowActionInput,
   ): Promise<{

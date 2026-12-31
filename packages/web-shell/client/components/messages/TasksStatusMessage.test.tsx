@@ -766,7 +766,11 @@ describe('TasksStatusMessage workflow details', () => {
 
     await act(async () => pause!.click());
 
-    expect(controlWorkflowTaskMock).toHaveBeenCalledWith('workflow-1', 'pause');
+    expect(controlWorkflowTaskMock).toHaveBeenCalledWith(
+      'workflow-1',
+      'pause',
+      'session-1',
+    );
     // A second action must still be accepted. `busy` is released only by
     // the session-guarded finally; stuck true, every handler returns early
     // on `if (busy) return` and every control renders disabled until
@@ -902,6 +906,7 @@ describe('TasksStatusMessage workflow details', () => {
     expect(controlWorkflowTaskMock).toHaveBeenLastCalledWith(
       'workflow-b',
       'pause',
+      'session-b',
     );
   });
 
@@ -934,8 +939,14 @@ describe('TasksStatusMessage workflow details', () => {
         expect(dialog.textContent).toContain('all later calls');
         expect(dialog.textContent).toContain('unknown');
       }
-      if (status !== 'paused')
+      if (status !== 'paused') {
+        expect(dialog.textContent).toContain(
+          'one-time limits and default model',
+        );
         expect(dialog.textContent).toContain('external requests may repeat');
+      } else {
+        expect(dialog.textContent).not.toContain('one-time limits');
+      }
       await act(async () =>
         dialog
           .querySelector<HTMLButtonElement>(
@@ -1427,6 +1438,7 @@ describe('TasksStatusMessage workflow details', () => {
     expect(controlWorkflowTaskMock).toHaveBeenCalledWith(
       'wf-abcd',
       'delete-history',
+      'session-1',
     );
     expect(getWorkflowTasksMock).not.toHaveBeenCalled();
     expect(container.textContent).toContain(
@@ -1469,6 +1481,7 @@ describe('TasksStatusMessage workflow details', () => {
     expect(controlWorkflowTaskMock).toHaveBeenCalledWith(
       'wf-abcd',
       'delete-history',
+      'session-1',
     );
     expect(getWorkflowTasksMock).toHaveBeenCalledOnce();
     expect(getTasksMock).not.toHaveBeenCalled();

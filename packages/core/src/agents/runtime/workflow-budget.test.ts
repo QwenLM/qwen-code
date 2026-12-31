@@ -237,6 +237,20 @@ describe('WorkflowBudgetImpl.fromConfig', () => {
     return { sessionId, turns, config, charge, beginTurn };
   }
 
+  it.each([
+    [envCap('30'), 42, 30, 'env'],
+    [envCap('50'), 42, 42, 'run'],
+    [{}, HARD_MAX_TOKENS_CEILING + 1, HARD_MAX_TOKENS_CEILING, 'run'],
+  ] as const)(
+    'reports the effective per-run cap and source %#',
+    (env, requested, total, source) => {
+      const b = WorkflowBudgetImpl.fromConfig(session().config, env, requested);
+      expect(b.total).toBe(total);
+      expect(b.runCap()).toBe(total);
+      expect(b.source).toBe(source);
+    },
+  );
+
   it('keeps per-run and turn accounting separate under a stricter host cap', () => {
     const { config, beginTurn, charge } = session();
     beginTurn(1000);

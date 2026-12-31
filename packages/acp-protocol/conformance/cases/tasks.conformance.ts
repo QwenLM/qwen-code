@@ -395,6 +395,26 @@ conformance.daemonToChildRequest(
       pendingApprovalCount: 0,
       tokensSpent: 0,
     });
+    const limited = await started(
+      control('run-saved-with-budget', name, {
+        args: false,
+        budget: { maxOutputTokens: 42 },
+      }),
+    );
+    expect(limited).toMatchObject({
+      workflowName: name,
+      recentLogs: ['false'],
+      tokenBudgetTotal: 42,
+    });
+    for (const [action, input] of [
+      ['run-saved', { budget: { maxAgents: 1 } }],
+      ['run-saved-with-budget', {}],
+    ] as const) {
+      await expect(control(action, name, input)).rejects.toMatchObject({
+        ...INVALID_PARAMS,
+        data: { errorKind: 'workflow_invalid_params' },
+      });
+    }
     const sourceRef = { id: 'flow-1', revision: '7' };
     const script = await started(
       control('run-script', randomUUID(), {
@@ -434,7 +454,7 @@ conformance.daemonToChildRequest(
       changed: true,
     });
     expect((await runs()).map(({ id }) => id).sort()).toEqual(
-      [script.id, again.id].sort(),
+      [limited.id, script.id, again.id].sort(),
     );
 
     await expect(control('unknown', saved.id)).rejects.toMatchObject(

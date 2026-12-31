@@ -703,10 +703,11 @@ export function TasksStatusMessage({
       const sessionId = expectedSessionIdRef.current;
       setBusy(true);
       try {
-        const result =
-          action === 'pause'
-            ? await actions.controlWorkflowTask(task.id, action)
-            : await actions.controlWorkflowTask(task.id, action, sessionId);
+        const result = await actions.controlWorkflowTask(
+          task.id,
+          action,
+          sessionId,
+        );
         if (expectedSessionIdRef.current !== sessionId) return;
         if (!result.changed) {
           setActionError(t('workflow.action.unavailable'));
@@ -747,6 +748,7 @@ export function TasksStatusMessage({
         const result = await actions.controlWorkflowTask(
           runId,
           'delete-history',
+          sessionId,
         );
         if (expectedSessionIdRef.current !== sessionId) return;
         if (!result.changed) {

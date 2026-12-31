@@ -119,7 +119,7 @@ export interface WorkflowBudgetOptions {
   source?: WorkflowBudgetSource;
   /**
    * Output tokens the session has been charged since the turn started. Given
-   * when a turn is known; `spent()` reads it unless the source is `'env'`.
+   * when a turn is known; `spent()` reads it unless the source is `'env'` or `'run'`.
    */
   turnSpent?: () => number;
   /** The directive text that set a `'directive'` total, for display. */
@@ -230,13 +230,11 @@ export class WorkflowBudgetImpl implements WorkflowBudget {
               turn.outputTokensAtTurnStart,
           )
       : undefined;
+    const envCap = resolveMaxTokensPerWorkflow(env);
     const runLimit =
       requested === undefined
         ? undefined
-        : Math.min(
-            requested,
-            resolveMaxTokensPerWorkflow(env) ?? HARD_MAX_TOKENS_CEILING,
-          );
+        : Math.min(requested, envCap ?? HARD_MAX_TOKENS_CEILING);
     if (turn && turn.budget !== null) {
       return new WorkflowBudgetImpl(turn.budget, {
         source: 'directive',
@@ -245,13 +243,10 @@ export class WorkflowBudgetImpl implements WorkflowBudget {
         directiveText: turn.directiveText,
       });
     }
-    if (runLimit !== undefined)
+    if (runLimit !== undefined && runLimit !== envCap) {
       return new WorkflowBudgetImpl(runLimit, { source: 'run' });
-    const envCap = resolveMaxTokensPerWorkflow(env);
-    if (envCap !== null) {
-      return new WorkflowBudgetImpl(envCap, { source: 'env' });
     }
-    return new WorkflowBudgetImpl(null, { turnSpent });
+    return new WorkflowBudgetImpl(envCap, { turnSpent });
   }
 }
 

@@ -7,6 +7,7 @@ import { useState } from 'react';
 import type { DaemonWorkflowActionInput } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { Input } from '../ui/input';
+import { workflowPreviewMessages } from './workflow-preview-messages';
 
 export type RunBudget = NonNullable<DaemonWorkflowActionInput['budget']>;
 const keys = ['maxAgents', 'concurrency', 'maxOutputTokens'] as const;
@@ -19,10 +20,7 @@ export function WorkflowRunBudget({
   onChange: (budget: RunBudget | undefined | null) => void;
 }) {
   const { language } = useI18n();
-  const zh = language.startsWith('zh');
-  const labels = zh
-    ? ['代理总数', '并发数', '输出 token']
-    : ['Max agents', 'Concurrency', 'Output tokens'];
+  const copy = workflowPreviewMessages(language);
   const [draft, setDraft] = useState({
     maxAgents: '',
     concurrency: '',
@@ -47,15 +45,11 @@ export function WorkflowRunBudget({
   }
   return (
     <fieldset className="min-w-0 space-y-2">
-      <legend className="font-medium">
-        {zh
-          ? '仅本次运行 · 资源上限与模型'
-          : 'This run only · Limits and model'}
-      </legend>
+      <legend className="font-medium">{copy.limits}</legend>
       <div className="grid grid-cols-3 gap-2">
-        {keys.map((key, i) => (
+        {keys.map((key) => (
           <label key={key} className="grid min-w-0 gap-1 text-xs">
-            {labels[i]}
+            {copy[key]}
             <Input
               inputMode="numeric"
               value={draft[key]}
@@ -67,28 +61,20 @@ export function WorkflowRunBudget({
       </div>
       {keys.some((key) => invalid(draft[key])) && (
         <p role="alert" className="text-destructive">
-          {zh
-            ? '请填写正安全整数或留空。'
-            : 'Enter positive safe integers or leave blank.'}
+          {copy.invalidLimit}
         </p>
       )}
-      <p className="text-xs text-muted-foreground">
-        {zh
-          ? '留空沿用宿主限制，只能收紧。已报告输出达限后停止新派发，在途代理仍可超支。'
-          : 'Blank keeps host limits. Only stricter limits apply. Reported output at the limit blocks new dispatches; in-flight agents can overshoot.'}
-      </p>
+      <p className="text-xs text-muted-foreground">{copy.limitNotice}</p>
       {models.length > 0 && (
         <>
           <label className="grid min-w-0 gap-1">
-            {zh ? '默认代理模型' : 'Default agent model'}
+            {copy.defaultModel}
             <select
               className="h-9 w-full min-w-0 rounded-md border bg-background px-2"
               value={draft.defaultModel}
               onChange={(e) => update('defaultModel', e.target.value)}
             >
-              <option value="">
-                {zh ? '沿用原设置' : 'Keep existing settings'}
-              </option>
+              <option value="">{copy.keepModel}</option>
               {models.map((m) => (
                 <option key={m} value={m}>
                   {m}
@@ -96,11 +82,7 @@ export function WorkflowRunBudget({
               ))}
             </select>
           </label>
-          <p className="text-xs text-muted-foreground">
-            {zh
-              ? '仅用于未指定模型或代理类型的调用，不保证降低费用。'
-              : 'Only for calls without a model or agent type. Savings are not guaranteed.'}
-          </p>
+          <p className="text-xs text-muted-foreground">{copy.modelNotice}</p>
         </>
       )}
     </fieldset>

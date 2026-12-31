@@ -32,14 +32,17 @@ function connection(sessionId: string): DaemonConnectionState {
   };
 }
 
-it('does not send a recovery confirmed for a different session', async () => {
-  const session = createMockSession('session-b');
-  const { actions } = createActionsHarness({ session });
-  await expect(
-    actions.controlWorkflowTask('wf-1', 'retry', 'session-a'),
-  ).resolves.toEqual({ changed: false });
-  expect(session.controlWorkflowTask).not.toHaveBeenCalled();
-});
+it.each(['pause', 'resume', 'retry', 'rerun', 'delete-history'] as const)(
+  'does not send %s for a different session',
+  async (action) => {
+    const session = createMockSession('session-b');
+    const { actions } = createActionsHarness({ session });
+    await expect(
+      actions.controlWorkflowTask('wf-1', action, 'session-a'),
+    ).resolves.toEqual({ changed: false });
+    expect(session.controlWorkflowTask).not.toHaveBeenCalled();
+  },
+);
 
 it.each([false, null])(
   'never downgrades a budget through an older host SDK with args %j',

@@ -5225,7 +5225,8 @@ export class DaemonClient {
    * Control a workflow run, or start a new one. `taskId` is the run id for the
    * control actions, the definition name for `run-saved`, and the caller's own
    * start key for `run-script` — two concurrent starts under one key start one
-   * run. `input` is read by the two start actions only.
+   * run. Only start actions read `input`. A saved start with a budget uses
+   * `run-saved-with-budget` on the wire.
    */
   async sessionWorkflowTaskAction(
     sessionId: string,

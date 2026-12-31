@@ -2135,6 +2135,30 @@ await agent('scan package.json')
     );
   });
 
+  it('shows both the turn target and the saved run limit', async () => {
+    const turns = new TurnBudget();
+    turns.beginTurn({
+      promptId: 'turn',
+      sessionId: 'budgeted-start',
+      budget: 500_000,
+      directiveText: '+500k',
+      outputTokensAtTurnStart: 0,
+    });
+    const { config, registry } = configWithRegistry({
+      getSessionId: () => 'budgeted-start',
+      getTurnBudget: () => turns,
+    });
+    registry.setCompletionCallback(vi.fn());
+    const result = await new WorkflowTool(config, { dispatch: unused })
+      .buildSessionOwnedBackground({ script: 'return 1' }, 'saved', {
+        maxOutputTokens: 42,
+      })
+      .execute(live());
+    await registry.getHandle(result.workflowRunId!)?.completion;
+    expect(result.returnDisplay).toContain('output-token target is 500000');
+    expect(result.returnDisplay).toContain('this run reports 42 output tokens');
+  });
+
   it('attributes a saved start cap to the run, not the environment', async () => {
     const { config, registry } = configWithRegistry();
     registry.setCompletionCallback(vi.fn());

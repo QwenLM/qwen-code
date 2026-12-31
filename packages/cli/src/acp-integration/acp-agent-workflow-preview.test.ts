@@ -76,9 +76,28 @@ it.each(['oversize', 'scan error'])(
   },
 );
 
+it.each(['Date.now()', 'Math.random()'])(
+  'blocks %s at preview before the runtime refuses it',
+  async (expression) => {
+    const workflow = await readWorkflow(meta + 'return ' + expression);
+    expect(workflow).toMatchObject({ preview: { error: 'determinism' } });
+  },
+);
+
+it('keeps loops advisory when clock and random calls are only text', async () => {
+  const workflow = await readWorkflow(
+    meta + "for (const x of [1, 2]) await agent('Date.now()') // Math.random()",
+  );
+  expect(workflow).toMatchObject({ preview: { fanOut: true } });
+  expect(workflow).not.toHaveProperty('preview.error');
+});
+
 it('reports invalid metadata without attempting a shape scan', async () => {
   const scan = vi.spyOn(shape, 'scanWorkflowScriptShape');
   const workflow = await readWorkflow('export const meta = {name: "audit"}');
-  expect(workflow).toMatchObject({ meta: null, metaError: expect.any(String) });
+  expect(workflow).toMatchObject({
+    meta: null,
+    metaError: 'Invalid workflow metadata.',
+  });
   expect(scan).not.toHaveBeenCalled();
 });

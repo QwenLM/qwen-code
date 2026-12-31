@@ -30,7 +30,9 @@ export function buildSavedWorkflowPreview(
         resolveWorkflowSizeGuidelineSetting(undefined),
     );
     const shape = scanWorkflowScriptShape(body);
-    const error = workflowPreflightError(script);
+    const error =
+      workflowPreflightError(script) ??
+      (shape.determinismViolations.length > 0 ? 'determinism' : undefined);
     return {
       ...(error ? { error } : {}),
       ...(shape.rows.some((row) => row.kind !== 'step')

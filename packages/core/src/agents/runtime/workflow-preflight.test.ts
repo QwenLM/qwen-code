@@ -12,6 +12,8 @@ describe('saved workflow static preflight', () => {
     ["return import('PRIVATE')", 'syntax'],
     ['agent()', 'agent'],
     ['return await agent(42)', 'agent'],
+    ['agent([])', 'agent'],
+    ['agent({})', 'agent'],
     [
       "export const meta = { name: 'test', description: 'test' };\nawait agent('')",
       'agent',
@@ -20,6 +22,8 @@ describe('saved workflow static preflight', () => {
     ['return parallel([42])', 'parallel'],
     ['await pipeline(null)', 'pipeline'],
     ['pipeline([], false)', 'pipeline'],
+    ['pipeline([], {})', 'pipeline'],
+    ['parallel([,])', 'parallel'],
   ])('classifies %s without returning source', (source, code) => {
     expect(workflowPreflightError(source)).toBe(code);
   });
