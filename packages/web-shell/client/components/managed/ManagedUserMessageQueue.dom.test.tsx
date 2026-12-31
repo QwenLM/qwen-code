@@ -251,4 +251,33 @@ describe('ManagedUserMessageQueue', () => {
     act(() => button(active.container, 'managed.queue.edit').click());
     expect(sendNowBtn.disabled).toBe(true);
   });
+
+  it('uses compact inline secondary/ghost actions and marks the root for ComposerStatusStack docking', async () => {
+    const { container, command } = render({ ...snapshot, paused: true });
+    const root = container.querySelector<HTMLElement>(
+      'section[data-web-shell-queued-prompts]',
+    );
+    expect(root).not.toBeNull();
+    expect(root?.getAttribute('aria-label')).toBe('managed.queue.title');
+
+    const resumeBtn = button(container, 'managed.queue.resume');
+    expect(resumeBtn.dataset.variant).toBe('secondary');
+    expect(resumeBtn.dataset.size).toBe('xs');
+    // Resume lives inline inside the header row alongside the paused title,
+    // never as a direct stretched flex-col child of the section.
+    expect(resumeBtn.parentElement?.parentElement?.textContent).toContain(
+      'managed.queue.paused',
+    );
+    expect(resumeBtn.parentElement).not.toBe(root);
+
+    const editBtn = button(container, 'managed.queue.edit');
+    const withdrawBtn = button(container, 'managed.queue.withdraw');
+    expect(editBtn.dataset.variant).toBe('ghost');
+    expect(editBtn.dataset.size).toBe('xs');
+    expect(withdrawBtn.dataset.variant).toBe('ghost');
+    expect(withdrawBtn.dataset.size).toBe('xs');
+
+    await act(async () => resumeBtn.click());
+    expect(command).toHaveBeenCalledWith({ action: 'resume' });
+  });
 });
