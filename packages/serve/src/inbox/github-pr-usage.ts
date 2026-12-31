@@ -16,6 +16,13 @@ interface GitHubPrUsage {
   totalTokens: number | null;
 }
 
+interface ParsedUsage {
+  input: number | null;
+  output: number | null;
+  cached: number | null;
+  total: number | null;
+}
+
 function count(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
     ? value
@@ -26,7 +33,7 @@ function add(a: number | null, b: number | null) {
   return a === null || b === null ? null : count(a + b);
 }
 
-function parseUsage(text: string) {
+function parseUsage(text: string): ParsedUsage | undefined {
   try {
     const usage = JSON.parse(text)?.usage;
     if (!usage || typeof usage !== 'object') return;
@@ -34,17 +41,29 @@ function parseUsage(text: string) {
     const output = count(usage.completion_tokens);
     const total = count(usage.total_tokens) ?? add(input, output);
     if (input === null && output === null && total === null) return;
-    return {
-      input,
-      output,
-      cached:
-        count(usage.prompt_tokens_details?.cached_tokens) ??
-        count(usage.cached_tokens),
-      total,
-    };
+    const cachedRaw =
+      count(usage.prompt_tokens_details?.cached_tokens) ??
+      count(usage.cached_tokens);
+    const cached =
+      cachedRaw === null || input === null ? null : Math.min(cachedRaw, input);
+    return { input, output, cached, total };
   } catch {
     return undefined;
   }
+}
+
+function mergeUsage(
+  previous: ParsedUsage | undefined,
+  next: ParsedUsage | undefined,
+): ParsedUsage | undefined {
+  if (!next) return previous;
+  if (!previous) return next;
+  return {
+    input: next.input ?? previous.input,
+    output: next.output ?? previous.output,
+    cached: next.cached ?? previous.cached,
+    total: next.total ?? previous.total,
+  };
 }
 
 // Bound inspection per JSON response or OpenAI SSE data line, not per stream.
@@ -66,9 +85,19 @@ export function createPrBudget(options: {
     cachedTokens: 0,
     totalTokens: 0,
   };
+  const seen = { input: false, output: false, cached: false };
+  const accumulate = (
+    field: 'input' | 'output' | 'cached',
+    current: number | null,
+    value: number | null,
+  ) => {
+    if (value === null) return seen[field] ? current : null;
+    seen[field] = true;
+    return add(current ?? 0, value);
+  };
   const started = performance.now();
   let state: 'idle' | 'busy' | 'failed' = 'idle';
-  return (stream: boolean) => {
+  return (streamInitial: boolean) => {
     if (state !== 'idle') return;
     if (
       !(usage.requests < options.maxRequests) ||
@@ -86,8 +115,9 @@ export function createPrBudget(options: {
     }
     state = 'busy';
     usage.requests++;
-    let last: ReturnType<typeof parseUsage>;
-    const decoder = new TextDecoder();
+    let last: ParsedUsage | undefined;
+    let stream = streamInitial;
+    let decoder = new TextDecoder();
     let pending = '';
     let overflow = false;
     function consume(part: string, end: boolean) {
@@ -96,42 +126,68 @@ export function createPrBudget(options: {
       if (!end) return;
       if (overflow) {
         if (!stream) last = undefined;
-      } else if (!stream) last = parseUsage(pending);
-      else if (pending.startsWith('data:')) {
-        last = parseUsage(pending.slice(5)) ?? last;
+      } else if (!stream) {
+        last = parseUsage(pending);
+      } else if (pending.startsWith('data:')) {
+        last = mergeUsage(last, parseUsage(pending.slice(5)));
       }
       pending = '';
       overflow = false;
     }
-    const meter = new Transform({
-      transform(chunk: Buffer, _encoding, callback) {
-        const text = decoder.decode(chunk, { stream: true });
-        let start = 0;
-        if (stream) {
-          for (const match of text.matchAll(/[\r\n]/g)) {
-            consume(text.slice(start, match.index), true);
-            start = match.index + 1;
+    function createMeter() {
+      return new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          const text = decoder.decode(chunk, { stream: true });
+          let start = 0;
+          if (stream) {
+            for (const match of text.matchAll(/[\r\n]/g)) {
+              consume(text.slice(start, match.index), true);
+              start = match.index + 1;
+            }
           }
-        }
-        consume(text.slice(start), false);
-        callback(null, chunk);
-      },
-      flush(callback) {
-        consume(decoder.decode(), true);
-        callback();
-      },
-    });
+          consume(text.slice(start), false);
+          callback(null, chunk);
+        },
+        flush(callback) {
+          consume(decoder.decode(), true);
+          callback();
+        },
+      });
+    }
+    let meter = createMeter();
     let settled = false;
     const record = (refused: boolean) => {
       if (settled) return;
       settled = true;
       if (!refused) {
-        if (!meter.writableFinished) last = undefined;
-        if (last?.total == null) usage.unknownRequests++;
-        usage.inputTokens = add(usage.inputTokens, last?.input ?? null);
-        usage.outputTokens = add(usage.outputTokens, last?.output ?? null);
-        usage.cachedTokens = add(usage.cachedTokens, last?.cached ?? null);
-        usage.totalTokens = add(usage.totalTokens, last?.total ?? null);
+        if (!meter.writableFinished && !overflow && pending.length > 0) {
+          last = undefined;
+        }
+        if (!last) {
+          usage.unknownRequests++;
+          usage.inputTokens = null;
+          usage.outputTokens = null;
+          usage.cachedTokens = null;
+          usage.totalTokens = null;
+        } else {
+          if (last.total === null) usage.unknownRequests++;
+          usage.inputTokens = accumulate(
+            'input',
+            usage.inputTokens,
+            last.input,
+          );
+          usage.outputTokens = accumulate(
+            'output',
+            usage.outputTokens,
+            last.output,
+          );
+          usage.cachedTokens = accumulate(
+            'cached',
+            usage.cachedTokens,
+            last.cached,
+          );
+          usage.totalTokens = add(usage.totalTokens, last.total);
+        }
       }
       const request = refused
         ? {
@@ -174,7 +230,18 @@ export function createPrBudget(options: {
       state = 'idle';
     };
     return {
-      meter,
+      get meter() {
+        return meter;
+      },
+      setStream(next: boolean) {
+        if (next === stream) return;
+        stream = next;
+        decoder = new TextDecoder();
+        pending = '';
+        overflow = false;
+        last = undefined;
+        meter = createMeter();
+      },
       finish() {
         record(false);
       },

@@ -14,12 +14,35 @@ import { join } from 'node:path';
 import { it, expect, vi } from 'vitest';
 import { listenPrFlash } from './github-pr-flash.js';
 
+async function makeTempDir() {
+  if (process.platform !== 'win32') {
+    try {
+      return await mkdtemp(join('/tmp', 'prm-'));
+    } catch {
+      // fall through to the platform temp directory
+    }
+  }
+  return mkdtemp(join(tmpdir(), 'prm-'));
+}
+
+const sse = (
+  body: ConstructorParameters<typeof Response>[0],
+  init: ResponseInit = {},
+) =>
+  new Response(body, {
+    ...init,
+    headers: {
+      'content-type': 'text/event-stream',
+      ...(init.headers as Record<string, string> | undefined),
+    },
+  });
+
 async function fixture(
   maxRequests = 3,
   maxTokens = 20,
   requestTimeoutMs?: number,
 ) {
-  const dir = await mkdtemp(join(tmpdir(), 'pr-model-'));
+  const dir = await makeTempDir();
   const usageFile = join(dir, 'usage.jsonl');
   const socketPath = join(dir, 'model.sock');
   const onBudgetDenied = vi.fn();
@@ -98,7 +121,7 @@ it.skipIf(process.platform === 'win32')(
     const text = `data: {"usage":{"total_tokens":1}}\r\n\r\ndata: ${usage}\n\ndata: [DONE]\n\n`;
     f.upstream
       .mockResolvedValueOnce(
-        new Response(
+        sse(
           new ReadableStream({
             start(controller) {
               for (const byte of Buffer.from(text))
@@ -160,7 +183,7 @@ it.skipIf(process.platform === 'win32')(
     const f = await fixture();
     onTestFinished(f.close);
     const body = `data: ${'x'.repeat(1024 * 1024)}\n\ndata: {"usage":{"prompt_tokens":2,"completion_tokens":3}}`;
-    f.upstream.mockResolvedValueOnce(new Response(body));
+    f.upstream.mockResolvedValueOnce(sse(body));
     expect(await f.send(true)).toEqual({ status: 200, body });
     expect(f.snapshots[0]).toMatchObject({
       totalTokens: 5,
@@ -175,7 +198,7 @@ it.skipIf(process.platform === 'win32')(
     const f = await fixture();
     onTestFinished(f.close);
     const body = `data: {"usage":{"total_tokens":10}}\n\ndata: ${'x'.repeat(1024 * 1024)}\n\ndata: [DONE]\n\n`;
-    f.upstream.mockResolvedValueOnce(new Response(body));
+    f.upstream.mockResolvedValueOnce(sse(body));
     expect(await f.send(true)).toEqual({ status: 200, body });
     expect(f.snapshots[0]).toMatchObject({
       totalTokens: 10,
@@ -197,7 +220,7 @@ it.skipIf(process.platform === 'win32')(
     const body =
       'data: {"usage":{"prompt_tokens":2,"completion_tokens":3}}\n\n' +
       'data: {"usage":{}}\n\n';
-    f.upstream.mockResolvedValueOnce(new Response(body));
+    f.upstream.mockResolvedValueOnce(sse(body));
     expect(await f.send(true)).toEqual({ status: 200, body });
     expect(f.snapshots[0]).toMatchObject({
       totalTokens: 5,
@@ -255,9 +278,9 @@ it.skipIf(process.platform === 'win32')(
     expect(await f.send()).toEqual({ status: 200, body: nested });
     expect(f.records[1].request.cachedTokens).toBe(2);
     expect(await f.send()).toMatchObject({ status: 200 });
-    expect(f.records[2].request.cachedTokens).toBe(3);
+    expect(f.records[2].request.cachedTokens).toBe(1);
     expect(f.snapshots[2]).toMatchObject({
-      cachedTokens: 7,
+      cachedTokens: 5,
       totalTokens: 12,
     });
   },
@@ -336,7 +359,7 @@ it.skipIf(process.platform === 'win32')(
     const f = await fixture();
     onTestFinished(f.close);
     const body = 'data: {"usage":{"total_tokens":5}}\n\n';
-    f.upstream.mockResolvedValueOnce(new Response(body));
+    f.upstream.mockResolvedValueOnce(sse(body));
     expect(
       await f.send(true, {
         stream_options: { include_usage: false, continuous_usage_stats: true },
@@ -355,15 +378,19 @@ it.skipIf(process.platform === 'win32')(
   async ({ onTestFinished }) => {
     const f = await fixture(3, 20, 100);
     onTestFinished(f.close);
-    f.upstream.mockResolvedValueOnce(
-      new Response(
-        new ReadableStream({
-          start(controller) {
-            controller.enqueue(new Uint8Array(1024 * 1024));
-          },
-        }),
-      ),
-    );
+    let signal: AbortSignal | null | undefined;
+    f.upstream.mockImplementationOnce((_url, init) => {
+      signal = init?.signal;
+      return Promise.resolve(
+        sse(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array(1024 * 1024));
+            },
+          }),
+        ),
+      );
+    });
     const stalled = request(
       {
         socketPath: f.socketPath,
@@ -384,6 +411,7 @@ it.skipIf(process.platform === 'win32')(
       () => expect(f.records[0]?.usage.unknownRequests).toBe(1),
       { timeout: 3000 },
     );
+    expect(signal?.aborted).toBe(true);
     expect(await f.send()).toEqual({ status: 429, body: '' });
     expect(f.onBudgetDenied).toHaveBeenCalledOnce();
     expect(f.onBudgetDenied).toHaveBeenCalledWith('usage_unknown');
@@ -393,7 +421,7 @@ it.skipIf(process.platform === 'win32')(
 it.skipIf(process.platform === 'win32')(
   'recovers a stale socket but rejects a live listener',
   async ({ onTestFinished }) => {
-    const dir = await mkdtemp(join(tmpdir(), 'pr-model-'));
+    const dir = await makeTempDir();
     const cleanup: { stop?: () => Promise<void> } = {};
     const upstream = vi
       .spyOn(globalThis, 'fetch')
@@ -579,7 +607,7 @@ it.skipIf(process.platform === 'win32')(
 it.skipIf(process.platform === 'win32')(
   'locks the model at the socket across requests without forwarding alternate routing',
   async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'pr-model-'));
+    const dir = await makeTempDir();
     const upstream = vi
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async () => new Response('{}'));
@@ -612,7 +640,20 @@ it.skipIf(process.platform === 'win32')(
       expect(await send('{"model":"example-flash","models":["other"]}')).toBe(
         403,
       );
+      expect(await send('{"model":"example-flash","fallback":"other"}')).toBe(
+        403,
+      );
+      expect(await send('{"model":"example-flash","provider":"other"}')).toBe(
+        403,
+      );
       expect(upstream).toHaveBeenCalledOnce();
+      expect(String(upstream.mock.calls[0]?.[0])).toBe(
+        'https://example.invalid/v1/chat/completions',
+      );
+      expect(upstream.mock.calls[0]?.[1]?.headers).toEqual({
+        authorization: 'Bearer fixture',
+        'content-type': 'application/json',
+      });
       expect(upstream.mock.calls[0]?.[1]?.body).toBe(
         '{"model":"example-flash"}',
       );
