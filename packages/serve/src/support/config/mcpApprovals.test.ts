@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
 import { hashMcpServerConfig } from '@qwen-code/qwen-code-core/mcp/configHash.js';
+import { atomicWriteFile } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   loadMcpApprovals,
   getPendingGatedMcpServers,
@@ -21,6 +22,7 @@ import {
 import { loadProjectMcpServers } from './mcpJson.js';
 
 vi.mock('node:os', { spy: true });
+vi.mock('@qwen-code/qwen-code-core/utils/atomicFileWrite.js', { spy: true });
 
 describe('mcpApprovals (hash-bound approval store)', () => {
   let dir: string;
@@ -197,15 +199,32 @@ describe('mcpApprovals (hash-bound approval store)', () => {
     expect(approvals.getState(projectRoot, 'slack', server)).toBe('pending');
   });
 
-  it('recovers when the approvals file contains malformed JSON', () => {
+  it('refuses to save when the approvals file contains malformed JSON', async () => {
     const filePath = path.join(dir, MCP_APPROVALS_FILENAME);
-    fs.writeFileSync(filePath, '{bad json');
+    const content = '{bad json';
+    fs.writeFileSync(filePath, content);
 
     const approvals = loadMcpApprovals();
 
     expect(approvals.errors).toHaveLength(1);
     expect(approvals.errors[0]?.path).toBe(filePath);
     expect(approvals.getState(projectRoot, 'slack', server)).toBe('pending');
+    await expect(
+      approvals.setState(projectRoot, 'slack', server, 'rejected'),
+    ).resolves.toBe(false);
+    expect(fs.readFileSync(filePath, 'utf-8')).toBe(content);
+  });
+
+  it('reports a failed write to a readable approvals file', async () => {
+    const filePath = path.join(dir, MCP_APPROVALS_FILENAME);
+    fs.writeFileSync(filePath, '{}');
+    const approvals = loadMcpApprovals();
+    vi.mocked(atomicWriteFile).mockRejectedValueOnce(new Error('Write failed'));
+
+    await expect(
+      approvals.setState(projectRoot, 'slack', server, 'rejected'),
+    ).resolves.toBe(false);
+    expect(fs.readFileSync(filePath, 'utf-8')).toBe('{}');
   });
 
   describe('hash binding (the issue #4615 requirement)', () => {

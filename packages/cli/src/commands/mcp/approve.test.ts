@@ -147,6 +147,23 @@ describe('qwen mcp approve / reject', () => {
     );
   });
 
+  it('reports a failed rejection when the approvals file contains malformed JSON', async () => {
+    writeMcpJson({ slack: { command: 'node' } });
+    fs.writeFileSync(path.join(dir, MCP_APPROVALS_FILENAME), '{bad json');
+
+    const exitCode = process.exitCode;
+    try {
+      await run(rejectCommand, { name: 'slack', all: false });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = exitCode;
+    }
+    expect(output()).not.toContain('Rejected MCP server');
+    expect(mockWriteStderrLine).toHaveBeenCalledWith(
+      expect.stringContaining('could not be loaded'),
+    );
+  });
+
   it('approves all with --all', async () => {
     writeMcpJson({ a: { command: 'a' }, b: { command: 'b' } });
     await run(approveCommand, { name: undefined, all: true });

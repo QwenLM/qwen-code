@@ -183,7 +183,7 @@ export class LoadedMcpApprovals {
 
   /**
    * Persist an approve/reject decision bound to the current config hash.
-   * Returns false when the project record is invalid and needs recovery.
+   * Returns false if saving the decision fails.
    */
   async setState(
     projectRoot: string,
@@ -211,7 +211,12 @@ export class LoadedMcpApprovals {
       });
       try {
         const latest = readMcpApprovals(filePath);
-        if (latest.errors.length > 0) return;
+        if (latest.errors.length > 0) {
+          writeStderrLine(
+            `Cannot save the MCP decision because the approvals file at ${filePath} could not be loaded.`,
+          );
+          return false;
+        }
 
         const root = normalizeProjectRoot(projectRoot);
         const existing = latest.file.config[root];
@@ -247,6 +252,7 @@ export class LoadedMcpApprovals {
     } catch (error) {
       writeStderrLine('Error saving MCP approvals file.');
       writeStderrLine(getErrorMessage(error));
+      return false;
     }
   }
 }
