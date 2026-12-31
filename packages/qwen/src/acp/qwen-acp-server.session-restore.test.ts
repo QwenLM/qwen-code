@@ -213,9 +213,9 @@ describe('restoring a session that 0.x recorded', () => {
   function setup({ daemonChild = true } = {}) {
     const { server, live, manager } = setupQwenAcpServer({
       parentCapability: daemonChild ? 'secret' : undefined,
-      readModelLookup: () => ({
+      readModelLookup: (modelCwd) => ({
         providers: {
-          openai: {
+          [modelCwd === root ? 'root-openai' : 'openai']: {
             protocol: 'openai',
             baseUrl: 'http://a/v1',
             model: 'm',
@@ -272,6 +272,49 @@ describe('restoring a session that 0.x recorded', () => {
       expect(t.state).toEqual({ permission: 'acceptEdits', plan: false });
       expect(fs.readFileSync(t.convertedPath, 'utf8')).toContain(
         '"model":"openai/m"',
+      );
+    },
+  );
+
+  it.each([SESSION_ID, 42])(
+    'uses the recorded worktree root to resolve the model with sidecar session ID %s',
+    async (sidecarSessionId) => {
+      record({ mode: 'default' });
+      const originalCwd = path.dirname(cwd);
+      fs.writeFileSync(
+        path.join(dirs.legacyChatsDir, `${SESSION_ID}.worktree.json`),
+        JSON.stringify({
+          originalCwd,
+          worktreePath: path.join(originalCwd, '.worktrees', 'feature'),
+          slug: 'feature',
+          sessionId: sidecarSessionId,
+        }),
+      );
+      const t = setup();
+      vi.spyOn(AcpServer.prototype, 'loadSession').mockImplementation(
+        t.kernelRestore,
+      );
+
+      await t.server.loadSession(t.params);
+      const entries = fs
+        .readFileSync(t.convertedPath, 'utf8')
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line) as unknown);
+      expect(entries).toContainEqual(
+        expect.objectContaining({
+          type: 'runtime-config',
+          model: 'root-openai/m',
+        }),
+      );
+      expect(entries).toContainEqual(
+        expect.objectContaining({
+          type: 'worktree-state',
+          worktreeSession: expect.objectContaining({
+            originalCwd,
+            sessionId: SESSION_ID,
+          }),
+        }),
       );
     },
   );

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { timingSafeEqual } from 'node:crypto';
 import { access, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -317,6 +318,7 @@ export class QwenAcpServer extends AcpServer {
   private shutdownPrepared = false;
   private readonly reportedModes = new WeakMap<object, string>();
   private readonly reportedModels = new Map<string, string>();
+  private readonly restoreLegacyModel: AsyncLocalStorage<boolean>;
   private readonly reportedTitles = new Map<string, string>();
   private readonly sessionReasoningOverrides = new Map<string, Set<string>>();
   private readonly persistedReasoningSyncGen = new Map<string, number>();
@@ -402,7 +404,24 @@ export class QwenAcpServer extends AcpServer {
     params: AcpServerParams,
     private readonly options: QwenAcpServerOptions,
   ) {
-    super(params);
+    const restoreLegacyModel = new AsyncLocalStorage<boolean>();
+    const { argv } = params;
+    // The kernel still reads QWEN_MODEL as a startup default. During a legacy
+    // restore, do not also present it as an explicit --model to the kernel.
+    super(
+      argv.environmentOptionNames?.includes('model')
+        ? {
+            ...params,
+            argv: {
+              ...argv,
+              get model() {
+                return restoreLegacyModel.getStore() ? undefined : argv.model;
+              },
+            },
+          }
+        : params,
+    );
+    this.restoreLegacyModel = restoreLegacyModel;
     this.onSessionTitleChanged = ({ sessionId, title }) => {
       if (!this.manager.isLive(sessionId)) return;
       this.emitTitleUpdate(sessionId, title);
@@ -1839,14 +1858,18 @@ export class QwenAcpServer extends AcpServer {
       effectiveCwd !== params.cwd ? { ...params, cwd: effectiveCwd } : params;
     let normalized: LoadSessionResponse;
     try {
-      const approvalMode = this.convertLegacySession(effectiveParams);
+      const { approvalMode, useRecordedModel } =
+        this.convertLegacySession(effectiveParams);
       const bulkReplay =
         this.isDaemonChild() &&
         params._meta?.[LOAD_REPLAY_MODE_META_KEY] === LOAD_REPLAY_BULK_MODE;
       if (bulkReplay) {
         const wasLiveBefore =
           this.resolveLiveSessionId(params.sessionId) !== undefined;
-        const response = await super.resumeSession(effectiveParams);
+        const response = await this.restoreLegacyModel.run(
+          useRecordedModel,
+          () => super.resumeSession(effectiveParams),
+        );
         try {
           const canonicalEffective =
             initialCwd !== undefined
@@ -1956,7 +1979,9 @@ export class QwenAcpServer extends AcpServer {
           throw replayError;
         }
       }
-      const response = await super.loadSession(effectiveParams);
+      const response = await this.restoreLegacyModel.run(useRecordedModel, () =>
+        super.loadSession(effectiveParams),
+      );
       const canonicalEffective =
         initialCwd !== undefined
           ? await realpath(effectiveCwd).catch(() => path.resolve(effectiveCwd))
@@ -2011,8 +2036,11 @@ export class QwenAcpServer extends AcpServer {
       effectiveCwd !== params.cwd ? { ...params, cwd: effectiveCwd } : params;
     let normalized: ResumeSessionResponse;
     try {
-      const approvalMode = this.convertLegacySession(effectiveParams);
-      const response = await super.resumeSession(effectiveParams);
+      const { approvalMode, useRecordedModel } =
+        this.convertLegacySession(effectiveParams);
+      const response = await this.restoreLegacyModel.run(useRecordedModel, () =>
+        super.resumeSession(effectiveParams),
+      );
       const canonicalEffective =
         initialCwd !== undefined
           ? await realpath(effectiveCwd).catch(() => path.resolve(effectiveCwd))
@@ -2050,8 +2078,10 @@ export class QwenAcpServer extends AcpServer {
   ): Promise<ForkSessionResponse> {
     this.assertNotShuttingDown();
     try {
-      this.convertLegacySession(params);
-      const response = await super.unstable_forkSession(params);
+      const { useRecordedModel } = this.convertLegacySession(params);
+      const response = await this.restoreLegacyModel.run(useRecordedModel, () =>
+        super.unstable_forkSession(params),
+      );
       return this.normalizeSessionStateResponse(response.sessionId, response);
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
@@ -2095,12 +2125,12 @@ export class QwenAcpServer extends AcpServer {
   }: {
     sessionId: string;
     cwd: string;
-  }): LegacyApprovalMode | undefined {
+  }) {
     const { status, approvalMode } = materializeLegacySessionById(sessionId, {
       cwd,
       requireSharedTranscriptRoot: this.isDaemonChild(),
-      resolveModelId: (model) => {
-        const lookup = this.options.readModelLookup?.(cwd);
+      resolveModelId: (model, projectCwd) => {
+        const lookup = this.options.readModelLookup?.(projectCwd);
         return lookup && findRecordedModel(lookup, model);
       },
       assertTrustedWorkspace: (workspaceCwd) => {
@@ -2125,7 +2155,10 @@ export class QwenAcpServer extends AcpServer {
         'Continuing this 0.x session in qwen serve requires the runtime and CLI configuration directories to be the same.',
       );
     }
-    return approvalMode;
+    return {
+      approvalMode,
+      useRecordedModel: status === 'migrated' || status === 'already-imported',
+    };
   }
 
   /**

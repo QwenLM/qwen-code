@@ -331,12 +331,16 @@ describe('qwen serve with a session that 0.x recorded', () => {
 
   it.each([
     { setup: 'an Alibaba built-in', expected: 'alibaba' },
+    { setup: 'an unrelated QWEN_MODEL', expected: 'alibaba' },
     { setup: 'a configured URL with a trailing slash', expected: 'gateway' },
     { setup: 'an unavailable project override', expected: 'gateway' },
   ])(
     'continues at the recorded endpoint with $setup',
     async ({ setup, expected }) => {
       const sandbox = await newSandbox();
+      if (setup === 'an unrelated QWEN_MODEL') {
+        sandbox.env['QWEN_MODEL'] = 'other/other-model';
+      }
       const [recorded, other] = await Promise.all([
         startFakeModel([reply('recorded answer')]),
         startFakeModel([reply('other answer')]),

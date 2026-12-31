@@ -187,7 +187,7 @@ function extractSlashCommandOutputText(
 function buildValidWorktreeSession(
   worktree: LegacyWorktreeSidecar,
   sessionId: string,
-): Record<string, unknown> | null {
+): (Record<string, unknown> & { originalCwd: string }) | null {
   const name =
     typeof worktree.worktreeName === 'string' && worktree.worktreeName
       ? worktree.worktreeName
@@ -200,11 +200,14 @@ function buildValidWorktreeSession(
   ) {
     return null;
   }
-  const result: Record<string, unknown> = {
+  const result: Record<string, unknown> & { originalCwd: string } = {
     originalCwd: worktree.originalCwd,
     worktreePath: worktree.worktreePath,
     worktreeName: name,
-    sessionId: worktree.sessionId || sessionId,
+    sessionId:
+      typeof worktree.sessionId === 'string' && worktree.sessionId
+        ? worktree.sessionId
+        : sessionId,
   };
   if (isSafeAbsolutePath(worktree.preEnterOriginalCwd)) {
     result['preEnterOriginalCwd'] = worktree.preEnterOriginalCwd;
@@ -258,15 +261,18 @@ function buildEntryBase(
 }
 
 /** The kernel's model key, or an empty string to keep the configured model. */
-export type ResolveLegacyModelId = (model: {
-  readonly modelId: string;
-  readonly authType?: string;
-  readonly baseUrl?: string;
-  readonly inferredProtocol?: string;
-}) => string | undefined;
+export type ResolveLegacyModelId = (
+  model: {
+    readonly modelId: string;
+    readonly authType?: string;
+    readonly baseUrl?: string;
+    readonly inferredProtocol?: string;
+  },
+  projectCwd: string,
+) => string | undefined;
 
 /**
- * Pure converter: transforms a parsed Legacy session into an ordered list of
+ * Transforms a parsed Legacy session into an ordered list of
  * Harness JSONL entries that pass `entry-codec.ts`'s `decodeTranscriptLine()`.
  */
 export function convertLegacySession(
@@ -275,10 +281,20 @@ export function convertLegacySession(
     readonly fallbackCwd: string;
     readonly fallbackTimestampIso?: string;
     readonly resolveModelId?: ResolveLegacyModelId;
+    readonly assertTrustedWorkspace?: (cwd: string) => void;
   },
 ): HarnessTranscriptEntry[] {
   const sessionCwd = parsed.cwd || options.fallbackCwd;
   const fallbackIso = options.fallbackTimestampIso ?? new Date().toISOString();
+  const worktree = parsed.worktree
+    ? buildValidWorktreeSession(parsed.worktree, parsed.sessionId)
+    : null;
+  // The kernel uses the original root to configure a resumed worktree session.
+  const projectCwd = worktree?.originalCwd ?? options.fallbackCwd;
+  options.assertTrustedWorkspace?.(options.fallbackCwd);
+  if (projectCwd !== options.fallbackCwd) {
+    options.assertTrustedWorkspace?.(projectCwd);
+  }
 
   const entries: HarnessTranscriptEntry[] = [];
   let lastEmittedUuid: string | null = null;
@@ -817,7 +833,9 @@ export function convertLegacySession(
   if (parsed.model) {
     const { modelId, contextWindow, timestampMs, ...route } = parsed.model;
     const lookup = options.resolveModelId;
-    const resolved = modelId ? lookup?.({ modelId, ...route }) : undefined;
+    const resolved = modelId
+      ? lookup?.({ modelId, ...route }, projectCwd)
+      : undefined;
     // An empty model keeps the kernel's default. An absent model falls back
     // to the last reply, whose 0.x id could name a different kernel provider.
     const model =
@@ -840,18 +858,12 @@ export function convertLegacySession(
     });
   }
 
-  if (parsed.worktree) {
-    const validWorktree = buildValidWorktreeSession(
-      parsed.worktree,
-      parsed.sessionId,
-    );
-    if (validWorktree) {
-      entries.push({
-        type: 'worktree-state',
-        sessionId: parsed.sessionId,
-        worktreeSession: validWorktree,
-      });
-    }
+  if (worktree) {
+    entries.push({
+      type: 'worktree-state',
+      sessionId: parsed.sessionId,
+      worktreeSession: worktree,
+    });
   }
 
   if (parsed.endedAtRewind) {
@@ -1014,28 +1026,14 @@ export function materializeLegacySession(options: {
     return { status: 'skipped-managed', entryCount: 0 };
   }
 
-  options.assertTrustedWorkspace?.(options.fallbackCwd);
   const entries = convertLegacySession(parsed, {
     fallbackCwd: options.fallbackCwd,
     fallbackTimestampIso: srcStat.mtime.toISOString(),
     resolveModelId: options.resolveModelId,
+    assertTrustedWorkspace: options.assertTrustedWorkspace,
   });
   if (entries.length === 0) {
     return { status: 'skipped-empty', entryCount: 0 };
-  }
-
-  // ACP can load provider settings from the recorded worktree's original root.
-  if (options.assertTrustedWorkspace && parsed.worktree) {
-    const worktree = entries.findLast(
-      (entry) => entry.type === 'worktree-state',
-    );
-    const originalCwd = worktree?.worktreeSession?.['originalCwd'];
-    if (
-      typeof originalCwd === 'string' &&
-      originalCwd !== options.fallbackCwd
-    ) {
-      options.assertTrustedWorkspace(originalCwd);
-    }
   }
 
   writeEntriesAtomically(entries, options.dstPath, srcStat);

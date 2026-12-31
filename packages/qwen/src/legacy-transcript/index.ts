@@ -352,15 +352,19 @@ function findLegacySessionForProject(
   );
   const srcPath = path.join(dirs.legacyChatsDir, `${sessionId}.jsonl`);
   const dstPath = path.join(dirs.harnessProjectDir, `${sessionId}.jsonl`);
-  if (!fs.existsSync(srcPath)) return undefined;
-  // `foo-bar` and `foo_bar` share a directory. Another name means a worktree
-  // or a moved project, which 0.x keeps here on purpose.
-  const probe = probeFirstRecordCwd(srcPath);
-  if (
-    probe.kind === 'cwd' &&
-    sanitizeLegacyCwd(probe.cwd) === sanitizeLegacyCwd(cwd) &&
-    !belongsToCurrentProject(probe.cwd, cwd)
-  ) {
+  const importRecordPath = `${dstPath}.legacy-imported`;
+  if (fs.existsSync(srcPath)) {
+    // `foo-bar` and `foo_bar` share a directory. Another name means a worktree
+    // or a moved project, which 0.x keeps here on purpose.
+    const probe = probeFirstRecordCwd(srcPath);
+    if (
+      probe.kind === 'cwd' &&
+      sanitizeLegacyCwd(probe.cwd) === sanitizeLegacyCwd(cwd) &&
+      !belongsToCurrentProject(probe.cwd, cwd)
+    ) {
+      return undefined;
+    }
+  } else if (!fs.existsSync(importRecordPath) || !fs.existsSync(dstPath)) {
     return undefined;
   }
   return {
@@ -369,7 +373,7 @@ function findLegacySessionForProject(
     dstPath,
     legacyRuntimeDir,
     harnessConfigHomeDir,
-    importRecordPath: `${dstPath}.legacy-imported`,
+    importRecordPath,
   };
 }
 
@@ -408,7 +412,12 @@ export function materializeLegacySessionById(
     readonly assertTrustedWorkspace?: (cwd: string) => void;
   },
 ): {
-  readonly status: 'migrated' | 'none' | 'managed' | 'separate-storage';
+  readonly status:
+    | 'migrated'
+    | 'already-imported'
+    | 'none'
+    | 'managed'
+    | 'separate-storage';
   readonly approvalMode?: LegacyApprovalMode;
 } {
   const session = findLegacySessionForProject(sessionId, options);
@@ -447,6 +456,7 @@ export function materializeLegacySessionById(
   if (result.status === 'migrated' || result.status === 'skipped-exists') {
     writeLegacyImportRecord(importRecordPath);
   }
+  if (result.status === 'skipped-exists') return { status: 'already-imported' };
   return result.status === 'migrated'
     ? { status: 'migrated', approvalMode: result.approvalMode }
     : { status: 'none' };

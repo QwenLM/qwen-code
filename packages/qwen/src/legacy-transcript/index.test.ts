@@ -554,8 +554,10 @@ describe('prepareLegacyTranscripts & on-demand catalog', () => {
       expect(converted).toContain('"model":"openai/set-model"');
       expect(fs.readFileSync(srcPath, 'utf8')).toBe(before);
 
-      expect(convert()).toEqual({ status: 'none' });
+      expect(convert()).toEqual({ status: 'already-imported' });
       expect(fs.readFileSync(dstPath, 'utf8')).toBe(converted);
+      fs.unlinkSync(srcPath);
+      expect(convert()).toEqual({ status: 'already-imported' });
     });
 
     it.each([
