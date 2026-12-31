@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MonitorIcon, SmartphoneIcon, ChevronDownIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { viewportLabels } from '../../i18n/web-preview-viewport';
@@ -33,23 +33,31 @@ export function useWebPreviewViewport(
 ) {
   const ref = useRef<HTMLDivElement>(null);
   const [bounds, setBounds] = useState({ width: 0, height: 0 });
-  useLayoutEffect(() => {
-    const node = ref.current;
-    if (!active || !node) return;
-    const measure = () =>
-      setBounds({ width: node.clientWidth, height: node.clientHeight });
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [active]);
   const fixed: FixedViewport | undefined =
     viewport === 'desktop'
       ? undefined
       : viewport === 'mobile'
         ? { width: 390, height: 844, zoom: 'fit' }
         : viewport;
+  const needsBounds = !fixed || fixed.zoom === 'fit';
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!active || !node || !needsBounds) return;
+    const measure = () => {
+      const width = node.clientWidth;
+      const height = node.clientHeight;
+      setBounds((prev) =>
+        prev.width === width && prev.height === height
+          ? prev
+          : { width, height },
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [active, needsBounds]);
   const { width, height } = fixed ?? bounds;
   const scale = !fixed
     ? 1
@@ -84,6 +92,12 @@ export function WebPreviewViewport({
   const { language, t } = useI18n();
   const text = viewportLabels[language];
   const zoom = fixed?.zoom ?? 'fit';
+  const [draftWidth, setDraftWidth] = useState(
+    fixed?.width === undefined ? '' : String(fixed.width),
+  );
+  useEffect(() => {
+    setDraftWidth(fixed?.width === undefined ? '' : String(fixed.width));
+  }, [fixed?.width]);
   return (
     <>
       {(['desktop', 'mobile'] as const).map((mode) => {
@@ -106,13 +120,21 @@ export function WebPreviewViewport({
           </Button>
         );
       })}
-      <Popover>
+      <Popover
+        onOpenChange={(open) => {
+          if (open) {
+            setDraftWidth(
+              fixed?.width === undefined ? '' : String(fixed.width),
+            );
+          }
+        }}
+      >
         <PopoverTrigger asChild>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            aria-label={text.viewport}
+            aria-label={label ? `${text.viewport}: ${label}` : text.viewport}
             aria-description={label}
             title={text.viewport}
           >
@@ -128,17 +150,21 @@ export function WebPreviewViewport({
           className="max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-auto"
         >
           <div className="grid grid-cols-3 gap-1">
-            {presets.map(([width, height]) => (
-              <Button
-                key={width}
-                size="sm"
-                variant="outline"
-                aria-pressed={fixed?.width === width && fixed.height === height}
-                onClick={() => onChange({ width, height, zoom })}
-              >
-                {width} px
-              </Button>
-            ))}
+            {presets.map(([width, height]) => {
+              const selected =
+                fixed?.width === width && fixed.height === height;
+              return (
+                <Button
+                  key={width}
+                  size="sm"
+                  variant={selected ? 'secondary' : 'outline'}
+                  aria-pressed={selected}
+                  onClick={() => onChange({ width, height, zoom })}
+                >
+                  {width} px
+                </Button>
+              );
+            })}
           </div>
           <form
             className="flex items-end gap-2"
@@ -153,36 +179,39 @@ export function WebPreviewViewport({
             <label className="min-w-0 flex-1">
               {text.width}
               <Input
-                key={fixed?.width}
                 name="width"
                 type="number"
                 required
                 min={MIN_DIMENSION}
                 max={MAX_DIMENSION}
                 placeholder={`${MIN_DIMENSION}–${MAX_DIMENSION}`}
-                defaultValue={fixed?.width}
+                value={draftWidth}
+                onChange={(event) => setDraftWidth(event.target.value)}
               />
             </label>
             <Button type="submit" size="sm">
               {text.apply}
             </Button>
           </form>
-          <fieldset disabled={!fixed} className="flex flex-wrap gap-1">
-            <legend>{text.zoom}</legend>
-            {(['fit', 50, 75, 100] as const).map((value) => (
-              <Button
-                key={value}
-                size="sm"
-                variant={zoom === value ? 'secondary' : 'outline'}
-                aria-pressed={zoom === value}
-                onClick={() => fixed && onChange({ ...fixed, zoom: value })}
-              >
-                {value === 'fit' ? text.fit : `${value}%`}
-              </Button>
-            ))}
+          <div className="flex flex-wrap gap-1">
+            <fieldset disabled={!fixed} className="flex flex-wrap gap-1">
+              <legend>{text.zoom}</legend>
+              {(['fit', 50, 75, 100] as const).map((value) => (
+                <Button
+                  key={value}
+                  size="sm"
+                  variant={fixed && zoom === value ? 'secondary' : 'outline'}
+                  aria-pressed={!!fixed && zoom === value}
+                  onClick={() => fixed && onChange({ ...fixed, zoom: value })}
+                >
+                  {value === 'fit' ? text.fit : `${value}%`}
+                </Button>
+              ))}
+            </fieldset>
             <Button
               variant="ghost"
               size="sm"
+              disabled={!fixed}
               onClick={() =>
                 fixed &&
                 onChange({ width: fixed.height, height: fixed.width, zoom })
@@ -190,7 +219,7 @@ export function WebPreviewViewport({
             >
               {text.rotate}
             </Button>
-          </fieldset>
+          </div>
         </PopoverContent>
       </Popover>
     </>

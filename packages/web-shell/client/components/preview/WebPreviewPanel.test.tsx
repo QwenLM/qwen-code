@@ -672,6 +672,46 @@ describe('WebPreviewPanel', () => {
     expect(onInsertContext).not.toHaveBeenCalled();
   });
 
+  it('lets an open viewport popover dismiss before cancelling inspection on Escape', async () => {
+    const { onInsertContext } = await openBridge('Inspect');
+    const trigger = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) =>
+      button.getAttribute('aria-label')?.startsWith('Viewport'),
+    )!;
+    await act(async () => {
+      trigger.click();
+    });
+    const popover = document.querySelector<HTMLElement>(
+      '[data-slot="popover-content"]',
+    );
+    expect(popover).not.toBeNull();
+    const input = popover!.querySelector<HTMLInputElement>(
+      'input[name="width"]',
+    )!;
+    expect(input).not.toBeNull();
+
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(document.querySelector('[data-slot="popover-content"]')).toBeNull();
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
+    expect(onInsertContext).not.toHaveBeenCalled();
+  });
+
   it('drops bridge messages whose payload does not match the declared shape', async () => {
     const { onInsertContext, contentWindow } = await openBridge('Inspect');
 

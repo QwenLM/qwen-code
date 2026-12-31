@@ -287,7 +287,15 @@ export function WebPreviewPanel({
   useEffect(() => {
     if (!inspecting) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        (event.target instanceof Element &&
+          event.target.closest('[data-slot="popover-content"]')) ||
+        document.querySelector('[data-slot="popover-content"]')
+      ) {
+        return;
+      }
       event.preventDefault();
       setInspecting(false);
     };
