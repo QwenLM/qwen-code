@@ -118,6 +118,103 @@ describe('agent launch approval', () => {
     expect(badge()?.textContent).toContain('Approved');
   });
 
+  it.each([
+    ['in_progress', false],
+    ['pending', true],
+  ] as const)(
+    'moves the delayed %s review from the group summary to the expanded row (compact %s)',
+    (status, compactSummary) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1000);
+      const view = render(
+        <ToolGroup
+          compactSummary={compactSummary}
+          tools={[
+            { ...tool, toolName: 'read_file' },
+            {
+              callId: 'shell',
+              toolName: 'run_shell_command',
+              status,
+              args: { command: 'echo private-argument' },
+              autoApproval: snapshot({
+                id: 'shell-review',
+                result: 'reviewing',
+                stages: [
+                  {
+                    stage: 'fast',
+                    model: 'fast-model',
+                    status: 'running',
+                    startedAt: 1000,
+                  },
+                ],
+              }),
+            },
+          ]}
+        />,
+      );
+      const summary = view.querySelector<HTMLButtonElement>(
+        'button[aria-expanded="false"]',
+      )!;
+      act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS - 1));
+      expect(
+        summary.querySelector('[data-testid="auto-approval-status"]'),
+      ).toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      expect(summary.textContent).toContain('Reviewing · Fast');
+      expect(summary.textContent).toContain('Shell');
+      expect(summary.textContent).not.toContain('Running');
+      expect(summary.textContent).not.toContain('private-argument');
+      act(() => summary.click());
+      expect(summary.textContent).not.toContain('Reviewing');
+      expect(summary.textContent).not.toContain('Running');
+      expect(
+        view.querySelector('[data-transcript-tool-call-id="shell"]')
+          ?.textContent,
+      ).toContain('Reviewing · Fast');
+    },
+  );
+
+  it('keeps a reviewing parallel subagent badge visible after expanding a compact group', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const view = render(
+      <ToolGroup
+        compactSummary
+        thoughts={[{ id: 'thought-1', content: 'thinking' }]}
+        tools={[
+          {
+            ...tool,
+            callId: 'agent-reviewing',
+            status: 'in_progress',
+            autoApproval: snapshot({
+              id: 'parallel-review',
+              result: 'reviewing',
+              stages: [
+                {
+                  stage: 'fast',
+                  model: 'fast-model',
+                  status: 'running',
+                  startedAt: 1000,
+                },
+              ],
+            }),
+          },
+          { ...tool, callId: 'agent-done', autoApproval: undefined },
+        ]}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
+    const badge = () =>
+      view.querySelector('[data-testid="auto-approval-status"]');
+    expect(badge()?.textContent).toContain('Reviewing · Fast');
+    act(() =>
+      view
+        .querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!
+        .click(),
+    );
+    expect(badge()?.textContent).toContain('Reviewing · Fast');
+  });
+
   it('keeps the launch review reachable from a disabled group summary', () => {
     const view = render(
       <ToolGroup

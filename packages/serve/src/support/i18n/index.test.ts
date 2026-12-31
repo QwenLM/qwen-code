@@ -277,6 +277,7 @@ describe('supported language resolution', () => {
         'fast',
         'main',
         'input',
+        'output',
         'total',
         'result',
         'reason',

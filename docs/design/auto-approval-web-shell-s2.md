@@ -36,6 +36,7 @@ This slice covers the Web Shell client projection, tool-card progress/detail ren
 
 - Add a small client-only Auto approval view used by `ToolLine`.
 - The inline summary remains absent for the first 500 ms of `reviewing`; after that it stays mounted while the snapshot changes, avoiding a reviewing-to-terminal layout flicker. It names the current stage without exposing prompts, arguments, reasoning, or raw errors.
+- When exactly one tool in a collapsed group is under review, show its delayed badge in the summary. Expanding the group moves the badge to that tool. A parallel agent awaiting manual launch approval keeps its read-only badge on the disabled row.
 - Expanded tool details include one Auto approval section with the mapped result, all observed stages, stage status, model when non-empty, and optional duration/token values. The component reads only `autoApproval` and does not use `tool.status` to select an approval result.
 - Unknown/missing optional token values are omitted; explicit zero is rendered as zero. `cancelled` is a terminal mapped result, not a failed execution fallback.
 - The existing tool-specific detail renderers remain intact; the Auto section is additive and is also available for shell/read/edit/workflow cards.

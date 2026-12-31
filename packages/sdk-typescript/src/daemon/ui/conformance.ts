@@ -380,6 +380,35 @@ export const DAEMON_UI_CONFORMANCE_FIXTURES: readonly DaemonUiConformanceFixture
       expectedAbsent: ['ghost_tool', 'undefined'],
     },
     {
+      name: 'auto-approval-name-only',
+      description:
+        'Metadata-only _meta.autoApproval frames never create cards or surface as tool phases.',
+      envelopes: [
+        {
+          id: 1,
+          v: 1,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'approval-orphan',
+              _meta: {
+                toolName: 'Bash',
+                autoApproval: {
+                  id: '2f000000-0000-4000-8000-000000000009',
+                  source: 'classifier',
+                  result: 'approved',
+                  stages: [],
+                },
+              },
+            },
+          },
+        },
+      ],
+      expectedContains: [],
+      expectedAbsent: ['approval-orphan', 'Bash', 'approved', 'classifier'],
+    },
+    {
       name: 'file-edit-diff',
       description:
         'File edit tool produces file_diff preview surfaceable as unified diff.',

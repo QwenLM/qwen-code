@@ -68,7 +68,9 @@ Ink 的 `useReactToolScheduler` 将可选快照传给 `IndividualToolCallDisplay
 
 OpenTUI `transcript-view` 与 Ink `ToolMessage` 按相同规则逐调用展示：从首个阶段的 `startedAt` 起计 500 ms，而非从分组创建时起计。即使 props 不变，到期也要重新判断。终态立即显示。`approved` 用绿色，`reviewing` 和 `fallback` 用黄色，`blocked` 和 `cancelled` 用红色。
 
-Ink `CompactToolGroupDisplay` 对单个调用保留单卡行；多个调用则逐项判断是否达到展示阈值，再用一行汇总可见结果的计数。含阻止或取消结果时保留错误色。子组件可在父组件不重渲染时自行显示审批行，因此 Ink 在计时器触发前就预留高度。紧凑组只要包含快照就预留一行；对未折叠的调用，`ToolGroupMessage` 为每个终态快照或已有阶段的进行中审查预留一行。
+Ink `CompactToolGroupDisplay` 对单个调用保留单卡行。多个调用则逐项判断是否达到展示阈值，再用一行汇总可见结果的计数。含阻止或取消结果时保留错误色。子组件可在父组件不重渲染时自行显示审批行，因此 Ink 在计时器触发前就预留高度。紧凑组只要包含快照就预留一行。对于展开的调用，`ToolGroupMessage` 通常为每个终态快照或已有阶段的进行中审查预留一行。
+
+在较矮的终端中，先为工具标题、参数行以及 `MaxSizedBox` 显示截断结果所需的两行预留空间。逐条显示审批状态会超出高度时，将展开调用的审批状态合并为一行摘要。如果连一行摘要也放不下，则优先保留工具输出。按 Ctrl+O 仍可逐条查看审批详情。
 
 Auto 详情在可用时作为工具标题下、工具输出前的一行紧凑状态文本。它复用现有卡片缩进和宽度预算，在窄终端安全截断。现有工具 glyph、描述、args 设置、结果正文和确认箭头保持不变。没有 `autoApproval` 的调用不显示 Auto 行。
 

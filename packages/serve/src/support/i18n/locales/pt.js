@@ -33,6 +33,7 @@ export default {
   fast: 'rápido',
   main: 'principal',
   input: 'entrada',
+  output: 'saída',
   total: 'total',
   result: 'resultado',
   reason: 'motivo',

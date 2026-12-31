@@ -84,6 +84,7 @@ The aggregate includes no per-review raw snapshot list and no error or prompt co
 - `packages/core/src/telemetry/auto-approval-stats.test.ts` — focused aggregation tests.
 - `packages/core/src/core/coreToolScheduler.ts` — supplies the active session ID, falling back to config.
 - `packages/core/src/permissions/auto-approval.ts` — `AutoApprovalReviews` captures ownership at review creation and passes it to `onSnapshot(request, snapshot, sessionId)`.
+- `packages/core/src/permissions/auto-approval.test.ts` — pins that every frame of a review is attributed to the session captured at review start.
 - `packages/core/src/core/coreToolScheduler.test.ts` — scheduler recording across a session switch.
 - `packages/cli/src/acp-integration/session/Session.ts` — ACP captures its own session ID when creating a review.
 - `packages/cli/src/acp-integration/__tests__/acp-agent-mocks.ts` and `packages/cli/src/acp-integration/session/session-todo.test.ts` — ACP telemetry mock and recording test.
@@ -96,7 +97,7 @@ The aggregate includes no per-review raw snapshot list and no error or prompt co
 
 ## Validation plan
 
-- After `npm run build && npm run typecheck` at the root, run `npx vitest run src/telemetry/auto-approval-stats.test.ts src/telemetry/uiTelemetry.test.ts` from `packages/core`. Verify that repeated frames count once in `getAutoApprovalStatsForSession(sessionId)` and resets clear the expected session.
+- After `npm run build && npm run typecheck` at the root, run `npx vitest run src/telemetry/auto-approval-stats.test.ts src/telemetry/uiTelemetry.test.ts src/core/coreToolScheduler.test.ts src/permissions/auto-approval.test.ts` from `packages/core`. Verify that repeated frames count once in `getAutoApprovalStatsForSession(sessionId)` and resets clear the expected session.
 - From `packages/cli`, run `npx vitest run src/acp-integration/session/session-todo.test.ts`. Check that ACP records the Auto review with the owning session and call IDs without sending a tool approval update.
 - Inspect the full diff twice after implementation, including the scheduler and ACP recording callbacks.
 

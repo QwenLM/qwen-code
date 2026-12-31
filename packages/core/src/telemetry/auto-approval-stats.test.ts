@@ -275,6 +275,11 @@ describe('AutoApprovalStatsStore', () => {
       { result: 'constructor' },
       { stages: [{ ...original.stages[0], status: 'constructor' }] },
       { stages: [{ ...original.stages[0], stage: 'constructor' }] },
+      { stages: [{ ...original.stages[0], startedAt: -1 }] },
+      { stages: [{ ...original.stages[0], durationMs: -1 }] },
+      { stages: [{ ...original.stages[0], inputTokens: -1 }] },
+      { stages: [{ ...original.stages[0], outputTokens: -1 }] },
+      { stages: [{ ...original.stages[0], totalTokens: 1.5 }] },
     ]) {
       expect(
         store.record('call-2', {

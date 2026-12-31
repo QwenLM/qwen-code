@@ -68,7 +68,9 @@ Introduce pure CLI UI helpers that map a snapshot to a safe display model:
 
 OpenTUI `transcript-view` and Ink `ToolMessage` use the same per-call rule: measure 500 ms from the first stage's `startedAt`, not group creation. Recheck at the deadline even without a props update. Terminal results appear immediately. Use green for `approved`, yellow for `reviewing` and `fallback`, and red for `blocked` and `cancelled`.
 
-Ink `CompactToolGroupDisplay` preserves the individual row for one call. For multiple calls, apply the gate independently before counting visible results in a single summary row. Preserve error tone for blocked or cancelled calls. Ink reserves height before the timer fires because the child can reveal its row without a parent render. Reserve one line per compact group with any snapshot; `ToolGroupMessage` reserves one per ungrouped terminal snapshot or review with stages.
+Ink `CompactToolGroupDisplay` preserves the individual row for one call. For multiple calls, apply the gate independently before counting visible results in a single summary row. Preserve error tone for blocked or cancelled calls. Ink reserves height before the timer fires because the child can reveal its row without a parent render. Reserve one line per compact group with any snapshot. For expanded calls, `ToolGroupMessage` normally reserves one line per terminal snapshot or review with stages.
+
+In a short terminal, reserve the tool headers, argument rows and the two rows that `MaxSizedBox` needs for truncated output. If individual approval rows would overflow, use one summary for the expanded calls. If even that row cannot fit, keep the tool output intact. Ctrl+O still shows each approval in full detail.
 
 The Auto detail is an additional compact status row beneath the tool header and before tool output when it is available. It shares the existing card indentation and width budget, truncating safely on narrow terminals. Existing tool glyphs, descriptions, args setting, result body, and confirmation arrow remain unchanged. The Auto row is not shown for calls without `autoApproval`.
 
