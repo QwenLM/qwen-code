@@ -32415,7 +32415,9 @@ export function App({
                           oneShotShellMode: true,
                           onImageIngestionNotice: pushToast,
                           preparePastedImage:
-                            canInjectMidTurnMedia && !sessionWriteBlocked
+                            canInjectMidTurnMedia &&
+                            !sessionWriteBlocked &&
+                            !connection.retainedWorktree
                               ? preparePastedImage
                               : undefined,
                           onImagePreview: openImagePanel,

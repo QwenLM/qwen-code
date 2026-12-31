@@ -10,7 +10,13 @@ import {
   installMockDaemon,
 } from './utils/mockDaemon';
 
-for (const outcome of ['success', 'conflict', 'manual-conflict', 'switch']) {
+for (const outcome of [
+  'success',
+  'paste-image',
+  'conflict',
+  'manual-conflict',
+  'switch',
+]) {
   test(`first retained worktree send: ${outcome}`, async ({
     page,
     baseURL,
@@ -57,24 +63,32 @@ for (const outcome of ['success', 'conflict', 'manual-conflict', 'switch']) {
         });
       },
     );
-    const uploads: string[] = [];
+    const image = outcome === 'paste-image';
+    const succeeds = outcome === 'success' || image;
+    const name = image ? 'image.png' : 'draft.txt';
+    const mimeType = image ? 'image/png' : 'text/plain';
+    const bytes = image
+      ? Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+          'base64',
+        )
+      : Buffer.from('note');
+    const uploads: Buffer[] = [];
     await page.route(
       (url) => url.pathname.endsWith(`/session/${sessionId}/attachments`),
       async (route) => {
         const request = route.request();
         if (request.method() !== 'POST') return route.fallback();
         expect(request.headers()['x-qwen-client-id']).toBe('restored-client');
-        expect(new URL(request.url()).searchParams.get('name')).toBe(
-          'draft.txt',
-        );
-        uploads.push(request.postDataBuffer()!.toString());
+        expect(new URL(request.url()).searchParams.get('name')).toBe(name);
+        uploads.push(request.postDataBuffer()!);
         await route.fulfill({
           status: 201,
           json: {
-            type: 'resource',
-            attachmentId: 'draft.txt',
-            mimeType: 'text/plain',
-            size: 4,
+            type: image ? 'image' : 'resource',
+            attachmentId: name,
+            mimeType,
+            size: bytes.length,
           },
         });
       },
@@ -141,27 +155,35 @@ for (const outcome of ['success', 'conflict', 'manual-conflict', 'switch']) {
     await editor.click();
     await page.keyboard.insertText('retained message');
     if (outcome !== 'switch') {
-      await editor.evaluate((node) => {
-        const clipboardData = new DataTransfer();
-        clipboardData.items.add(
-          new File(['note'], 'draft.txt', { type: 'text/plain' }),
-        );
-        node.dispatchEvent(
-          new ClipboardEvent('paste', {
-            bubbles: true,
-            cancelable: true,
-            clipboardData,
-          }),
-        );
-      });
+      await editor.evaluate(
+        (node, file) => {
+          const clipboardData = new DataTransfer();
+          clipboardData.items.add(
+            new File([new Uint8Array(file.bytes)], file.name, {
+              type: file.mimeType,
+            }),
+          );
+          node.dispatchEvent(
+            new ClipboardEvent('paste', {
+              bubbles: true,
+              cancelable: true,
+              clipboardData,
+            }),
+          );
+        },
+        { name, mimeType, bytes: [...bytes] },
+      );
       await expect(
-        page.getByText('draft.txt', { exact: false }).first(),
+        image
+          ? page.locator('[data-web-shell-composer-images] img')
+          : page.getByText('draft.txt', { exact: false }).first(),
       ).toBeVisible();
     }
     const send = page.getByRole('button', {
       name: 'Send message',
       exact: true,
     });
+    await expect(send).toBeEnabled();
     if (outcome === 'manual-conflict') {
       await banner.getByRole('button').click();
     } else {
@@ -169,6 +191,7 @@ for (const outcome of ['success', 'conflict', 'manual-conflict', 'switch']) {
       await editor.press('Enter');
     }
     await expect.poll(() => restores, { timeout: 5000 }).toBe(1);
+    expect(uploads).toHaveLength(0);
     expect(daemon.promptRequests()).toHaveLength(0);
     await expect(editor).toContainText('retained message');
     if (outcome === 'switch') {
@@ -176,7 +199,7 @@ for (const outcome of ['success', 'conflict', 'manual-conflict', 'switch']) {
       await expect(page).toHaveURL(/previous-session/);
     }
     release();
-    if (outcome === 'success') {
+    if (succeeds) {
       await expect.poll(() => daemon.promptRequests().length).toBe(1);
       expect(daemon.promptRequests()[0]).toMatchObject({
         path: `/session/${sessionId}/prompt`,
@@ -187,7 +210,7 @@ for (const outcome of ['success', 'conflict', 'manual-conflict', 'switch']) {
       );
       expect(daemon.promptRequests()[0].body).toMatchObject({
         prompt: expect.arrayContaining([
-          expect.objectContaining({ attachmentId: 'draft.txt' }),
+          expect.objectContaining({ attachmentId: name, mimeType }),
         ]),
       });
       await expect(editor).not.toContainText('retained message');
@@ -214,7 +237,7 @@ for (const outcome of ['success', 'conflict', 'manual-conflict', 'switch']) {
       }
       expect(daemon.promptRequests()).toHaveLength(0);
     }
-    expect(uploads).toEqual(outcome === 'success' ? ['note'] : []);
+    expect(uploads).toEqual(succeeds ? [bytes] : []);
     expect(restores).toBe(1);
     expect(loads).toBe(1);
   });

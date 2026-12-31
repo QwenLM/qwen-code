@@ -66,6 +66,7 @@ function isTerminalHistoryError(error: unknown): boolean {
 }
 
 function blockIdentityKeys(block: DaemonTranscriptBlock): string[] {
+  if (block.segmentId) return [`segment:${block.kind}:${block.segmentId}`];
   const keys: string[] = [];
   if (
     block.kind === 'tool' &&

@@ -141,11 +141,36 @@ function messagePage(text: string, nextCursor?: string) {
   });
 }
 
-it('preserves existing message ids when older pages are prepended', async () => {
+function taskPage(id: string, nextCursor?: string) {
+  const data = {
+    sessionUpdate: 'agent_message_chunk',
+    content: {
+      type: 'text',
+      text: 'Background shell "npm test" completed.',
+    },
+    _meta: {
+      source: 'background_task_completed',
+      backgroundTask: { taskId: id, kind: 'shell', status: 'completed' },
+      qwenTranscript: { segmentId: `${id}:0`, sourceRecordIds: [id] },
+    },
+  };
+  return Response.json({
+    v: 1,
+    sessionId: 's',
+    hasMore: !!nextCursor,
+    nextCursor,
+    events: [{ v: 1, type: 'session_update', data }],
+  });
+}
+
+it.each([
+  ['user messages', messagePage],
+  ['identical notifications from different tasks', taskPage],
+] as const)('preserves row IDs on prepend for %s', async (_, page) => {
   fetch.mockReset();
   fetch
-    .mockResolvedValueOnce(messagePage('newer', 'older'))
-    .mockResolvedValueOnce(messagePage('older'));
+    .mockResolvedValueOnce(page('newer', 'older'))
+    .mockResolvedValueOnce(page('older'));
   await act(async () =>
     root.render(
       <I18nProvider language="en">
