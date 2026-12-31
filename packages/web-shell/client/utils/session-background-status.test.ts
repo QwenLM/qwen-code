@@ -150,6 +150,12 @@ describe('session-background-status', () => {
     expect(
       resolveLastChatTimestamp({ lastUserPromptAt: 'not-a-timestamp' }),
     ).toBeUndefined();
+    expect(
+      resolveLastChatTimestamp({
+        lastUserPromptAt: 'not-a-timestamp',
+        recencyAt: 'also-not-a-timestamp',
+      }),
+    ).toBeUndefined();
     expect(resolveLastChatTimestamp({})).toBeUndefined();
   });
 });
