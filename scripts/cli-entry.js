@@ -49,6 +49,7 @@ const VALUE_OPTION_ARGS = new Set(
 let engineError;
 let explicitEngine;
 const strippedArgs = [];
+const operands = [];
 for (let i = 0; i < cliArgs.length; i++) {
   const arg = cliArgs[i];
   if (arg === '--') {
@@ -57,8 +58,17 @@ for (let i = 0; i < cliArgs.length; i++) {
   }
   if (arg !== '--engine' && !arg.startsWith('--engine=')) {
     strippedArgs.push(arg);
+    if (!arg.startsWith('-') && operands.length < 3) operands.push(arg);
+    // Log commands use -f for --follow, while the root uses it for --input-format.
+    const isFollow =
+      arg === '-f' &&
+      ((operands[0] === 'daemon' && ['logs', 'audit'].includes(operands[1])) ||
+        (operands[0] === 'worker' &&
+          operands[1] === 'service' &&
+          operands[2] === 'logs'));
     if (
       VALUE_OPTION_ARGS.has(arg) &&
+      !isFollow &&
       i + 1 < cliArgs.length &&
       cliArgs[i + 1] !== '--'
     ) {

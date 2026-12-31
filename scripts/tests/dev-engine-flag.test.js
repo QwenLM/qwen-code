@@ -152,6 +152,10 @@ describe('--engine flag in scripts/dev.js and scripts/daemon-dev.js', () => {
         engine: 'legacy',
         args: ['--prompt', '--engine=example'],
       });
+      expect(parseDevEngineArgs(['-f', '--engine=example'], 'next')).toEqual({
+        engine: 'next',
+        args: ['-f', '--engine=example'],
+      });
       expect(parseDevEngineArgs(['-p', '--engine=next'])).toEqual({
         engine: 'next',
         args: ['-p'],
@@ -166,6 +170,22 @@ describe('--engine flag in scripts/dev.js and scripts/daemon-dev.js', () => {
       expect(parseDevEngineArgs(['--debug', '--engine=next'])).toEqual({
         engine: 'next',
         args: ['--debug'],
+      });
+    });
+
+    it.each([
+      'daemon logs -f',
+      'daemon logs --follow',
+      'daemon audit -f',
+      'worker service logs -f',
+    ])('reads --engine after %s', async (command) => {
+      const { parseDevEngineArgs } = await import('../dev.js');
+      const args = command.split(' ');
+      expect(
+        parseDevEngineArgs([...args, '--engine', 'legacy'], 'next'),
+      ).toEqual({
+        engine: 'legacy',
+        args,
       });
     });
 

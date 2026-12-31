@@ -57,6 +57,7 @@ export function parseDevEngineArgs(
   envEngine = process.env.QWEN_ENGINE,
 ) {
   const args = [];
+  const operands = [];
   let engine;
   for (let i = 0; i < rawArgs.length; i++) {
     const arg = rawArgs[i];
@@ -66,8 +67,18 @@ export function parseDevEngineArgs(
     }
     if (arg !== '--engine' && !arg.startsWith('--engine=')) {
       args.push(arg);
+      if (!arg.startsWith('-') && operands.length < 3) operands.push(arg);
+      // Log commands use -f for --follow, while the root uses it for --input-format.
+      const isFollow =
+        arg === '-f' &&
+        ((operands[0] === 'daemon' &&
+          ['logs', 'audit'].includes(operands[1])) ||
+          (operands[0] === 'worker' &&
+            operands[1] === 'service' &&
+            operands[2] === 'logs'));
       if (
         VALUE_OPTION_ARGS.has(arg) &&
+        !isFollow &&
         i + 1 < rawArgs.length &&
         rawArgs[i + 1] !== '--'
       ) {

@@ -808,9 +808,23 @@ describe('scripts/cli-entry.js production entry', () => {
         argv: ['review', 'check'],
         envEngine: 'legacy',
       },
+      ...[
+        'daemon logs -f',
+        'daemon logs --follow',
+        'daemon audit -f',
+        'worker service logs -f',
+      ].map((label) => {
+        const forwarded = label.split(' ');
+        return {
+          label,
+          argv: [...forwarded, '--engine=legacy'],
+          envEngine: 'next',
+          forwarded,
+        };
+      }),
     ])(
       'routes to cli.js via $label, strips --engine, and stamps QWEN_ENGINE=legacy',
-      async ({ argv, envEngine }) => {
+      async ({ argv, envEngine, forwarded = ['review', 'check'] }) => {
         existsSyncMock.mockImplementation(
           (p) =>
             normalizePath(p).endsWith('/dist/qwen-next.js') ||
@@ -824,7 +838,7 @@ describe('scripts/cli-entry.js production entry', () => {
         expect(process.env.QWEN_ENGINE).toBe('legacy');
         const [, spawnArgs, spawnOpts] = spawnSyncMock.mock.calls.at(-1);
         expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/cli\.js$/);
-        expect(spawnArgs.slice(2)).toEqual(['review', 'check']);
+        expect(spawnArgs.slice(2)).toEqual(forwarded);
         expect(spawnOpts.env.QWEN_ENGINE).toBe('legacy');
         expect(spawnOpts.env.QWEN_CLI_ENTRY).toBe(spawnArgs[1]);
       },
@@ -961,6 +975,7 @@ describe('scripts/cli-entry.js production entry', () => {
 
     it.each([
       { label: '--prompt', argv: ['--prompt', '--engine=bogus'] },
+      { label: 'root -f', argv: ['-f', '--engine=bogus'] },
       {
         label: '--system-prompt',
         argv: ['--system-prompt', '--engine', 'legacy'],
