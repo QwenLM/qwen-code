@@ -2,7 +2,7 @@
 
 [English](2026-12-28-managed-model-thinking-off.md) | [简体中文](2026-12-28-managed-model-thinking-off.zh-CN.md)
 
-状态：提案。Issue：[#22945](https://github.com/QwenLM/qwen-code/issues/22945) 第二部分。本设计扩展了[会话级思考强度](2026-12-22-managed-session-reasoning-effort.zh-CN.md)。
+状态：进行中。Harness 侧（第 4 至 7 节）已实现，服务端侧尚未实现。Issue：[#22945](https://github.com/QwenLM/qwen-code/issues/22945) 第二部分。本设计扩展了[会话级思考强度](2026-12-22-managed-session-reasoning-effort.zh-CN.md)。
 
 ## 问题与现状
 
@@ -94,7 +94,7 @@ Managed Agent 会话可以选择目录模型及其思考强度档位（`low` 到
 
 ### 4. Harness 协议
 
-- `modelSelection` 增加可选的 `reasoning` 对象，`reasoningEffort` 接受 `"none"`。
+- `modelSelection` 增加可选的 `reasoning` 对象，`reasoningEffort` 接受 `"none"`。公开子会话使用另一个模型时，两者描述的都是启动它的那个 Turn 的模型，与目前的强度一致。
 - Harness 通告 `model-reasoning/1`。凡是所选模型带声明的会话、Turn 和压缩，服务端都要求 Harness 具备该能力；Harness 不具备时，服务端不向客户端展示这类条目。因此旧 Harness 不会收到它会拒绝的字段。
 
 ### 5. Harness 执行
@@ -125,7 +125,7 @@ Managed Agent 会话可以选择目录模型及其思考强度档位（`low` 到
 
 对于坚持要求思考的网关，core 有一个兜底逻辑：不带思考的请求收到 `400`、且错误说明 `enable_thinking` 必须为 true 时，core 会去掉“关闭”字段重发，报告成功，之后发给该模型的请求也不再带这个字段。作为默认行为这很有用，但它违背了显式选择的 `"none"`。
 
-这需要对 `packages/core` 做一处小改动：Turn 的配置可以把“关闭”标记为必须，此时 core 直接返回网关的 `400`，不再重试。只有第 5 节的步骤会设置该标记，因此 `qwen serve` 和 CLI 保留原有的兜底逻辑。
+这需要对 `packages/core` 做一处小改动：Turn 的配置可以把“关闭”标记为必须，此时 core 直接返回网关的 `400`，不再重试。只有第 5 节的步骤会设置该标记，因此 `qwen serve` 和 CLI 保留原有的兜底逻辑。同一 Turn 中的其他模型（例如回退模型）不继承该标记，同样保留兜底逻辑。提供同一模型 ID 的另一个端点也是如此，并且保留它自己设置中的声明。
 
 ### 7. 子会话
 
@@ -134,7 +134,10 @@ Managed Agent 会话可以选择目录模型及其思考强度档位（`low` 到
 - 服务端把启动它的 Turn 的强度和声明复制给子会话。公开子会话只有一个 Turn，因此复制的内容不需要再与更新后的目录核对。
 - 如果 agent 定义指定了另一个模型，Harness 先把这两项应用到父会话的模型上并核对摘要，再由此推导 agent 的模型，与父会话捕获路由时的顺序相同。
 
-强度目前就有这个问题：父 Turn 显式选择了档位时，其子会话会以 `model_unavailable` 失败。这是一个独立的缺陷，由 [#23158](https://github.com/QwenLM/qwen-code/pull/23158) 单独修复：服务端复制强度，Harness 采用上述顺序；本设计再把声明也纳入这两处。
+强度已经是这样处理的：[#23158](https://github.com/QwenLM/qwen-code/pull/23158) 让服务端复制强度、Harness 采用上述顺序，[#23193](https://github.com/QwenLM/qwen-code/pull/23193) 让 agent 自己的模型使用该强度，或它支持的最接近的强度。本设计把两者扩展到声明和 `"none"`：
+
+- 声明只描述父会话的模型。agent 的模型如果在 Harness 设置中有声明，仍使用自己的声明。
+- `"none"` 同样关闭 agent 模型的思考，即使该模型自己的设置开启了思考。必须思考的模型保留自己的设置。
 
 ## 设计决策与理由
 
@@ -150,25 +153,27 @@ Managed Agent 会话可以选择目录模型及其思考强度档位（`low` 到
 - **声明是宿主对自身网关的陈述。** Managed Agent 能检查声明的字段是否发出，但不能检查网关是否遵守。宿主应对每个条目的开启和关闭各实测一次。
 - **迁移会阻塞写入。** MySQL 8.4 通过复制整张表来添加 `CHECK` 约束，期间 `ma_session` 和 `ma_turn` 不能写入。V10 有同样的代价。对同一张表的所有改动放在一条 `ALTER TABLE` 中，使其只复制一次；发布说明提醒大型部署的运维人员安排维护窗口。
 - **服务端可能接受 Harness 会拒绝的 `"none"`。** 只有 Harness 知道某个模型必须思考时会出现这种情况。此时 Turn 以 `reasoning_effort_unsupported` 失败，不发送任何请求。宿主为该条目加上 `canDisable: false` 即可解决。
-- **同一 Turn 中的其他模型。** 上述保证只针对所选模型。回退模型，或 agent 定义指定的另一个模型，会继承“关闭”状态，但如何发送仍像今天一样由 core 根据 Harness 设置决定。
+- **同一 Turn 中的其他模型。** 上述保证只针对所选模型。回退模型，或 agent 定义指定的另一个模型，会得到“关闭”状态，但如何发送仍像今天一样由 core 根据 Harness 设置决定；对部分模型和协议，core 什么都不发。
+- **agent 要指定另一个模型，父会话的模型必须写在 Harness 设置中。** 如果 Turn 自己的模型只存在于宿主目录，Harness 无法为它查找第二个模型。这一限制早于本设计，与声明无关。
 - **发布声明会影响已有会话。** 从下一个 Turn 开始，省略强度表示使用声明的默认值，即使 Harness 设置关闭了思考。
 - **上线顺序。** 先升级所有 Harness，再升级服务端，最后发布声明。
 - **类大小限制。** `AgentSessionCommands` 和 `AgentSessionPolicies` 不允许变大。新逻辑放在目录存储类或一个新的小类中。
 
 ## 验证计划与验收标准
 
-已有一个原型：在内存中打上第 5 节的第一和第三个动作，用构建好的 Harness 的 Turn 入口访问本地网关。无论模型不在 Harness 设置中，还是设置里关闭了思考，表中带声明的各行，以及没有声明时的拒绝，行为都与描述一致。本文引用的其他结果来自对 core 和 Harness Turn 入口的单独运行。Java 侧、压缩、重启和真实网关都还没有覆盖。
+已有一个原型：在内存中打上第 5 节的第一和第三个动作，用构建好的 Harness 的 Turn 入口访问本地网关。无论模型不在 Harness 设置中，还是设置里通过顶层 `reasoning` 值关闭了思考，表中带声明的各行，以及没有声明时的拒绝，行为都与描述一致。原型没有覆盖残留的请求字段，这些字段由第二个动作删除。本文引用的其他结果来自对 core 和 Harness Turn 入口的单独运行。Java 侧、压缩、重启和真实网关都还没有覆盖。
 
 满足以下条件即为完成：
 
 1. **请求。** 对全部六种 profile、必须思考的模型和未声明的模型，无论 Harness 设置中是否有对应条目，也无论设置中残留第 5 节列出的哪个字段，抓取到的请求都与第 1 节和第 5 节的表一致。
 2. **拒绝。** 对带声明但走 OpenAI Responses、Anthropic 或 Gemini 路由的模型，对 `thinkingMandatory`，以及对 core 认为必须思考的模型，Turn 以 `reasoning_effort_unsupported` 失败，网关收不到任何请求。
 3. **不重试。** 网关以要求思考的 `400` 回应 `"none"` 时，Turn 在一次请求后失败。没有显式选择 `"none"` 时，兜底逻辑与今天一致。
-4. **API。** 创建、修改、回读、幂等重试、冲突，以及第 2 节的每一种拒绝，都在 H2 和 MySQL 上对内置 agent 和已发布定义进行覆盖。
+4. **API。** 创建、修改、回读、幂等重试、冲突，以及第 2 节的每一种拒绝，都在 H2 和 MySQL 上对内置 agent 和已发布定义进行覆盖。对这两者，显式 `model_config` 中的 `"none"` 仍被拒绝。
 5. **目录。** 每一种错误声明都在发布时被拒绝。移除声明后，已保存的 `"none"` 返回 `409 model_unavailable`，已准入的 Turn 不变。
-6. **子会话。** 父 Turn 选择 `"none"`、选择档位和省略强度时，子会话都能运行，包括继承模型和 agent 定义指定另一个模型两种情况。
+6. **子会话。** 父 Turn 选择 `"none"`、选择档位和省略强度时，子会话都能运行，包括继承模型和 agent 定义指定另一个模型两种情况。继承模型且选择 `"none"` 的子会话，抓取到的请求带有该 profile 的“关闭”字段；网关要求思考时，子会话在一次请求后失败。
 7. **兼容性。** 旧 Harness 不会收到声明或 `"none"`。不含新字段的请求和摘要与今天逐字节一致。
 8. **真实进程。** 使用真实的服务端和 Harness 时，`"none"` 在 Harness 重启后以及上下文压缩中保持有效，之后改为某个档位会重新开启思考。
+9. **迁移。** 每张表恰好执行一条 `ALTER TABLE`，在 MySQL 8.4 上检查；发布说明写明维护窗口。
 
 ## 未决问题
 

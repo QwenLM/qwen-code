@@ -111,7 +111,8 @@ async function observeCds(rootPid, cache, readyAt) {
         ) {
           services.push({
             pid,
-            archive: path.resolve(jar, '../../application.jsa'),
+            // A path inside the Linux sandbox, whatever the host is.
+            archive: path.posix.resolve(jar, '../../application.jsa'),
           });
         }
       }
