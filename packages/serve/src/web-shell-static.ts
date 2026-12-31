@@ -552,10 +552,12 @@ interface ManagedIndexCache {
 
 async function buildManagedIndexCache(
   sourceHtml: string,
+  team: boolean,
 ): Promise<ManagedIndexCache> {
   const injected = sourceHtml.replace(
     /<\/head>/iu,
-    '<meta name="qwen-managed-app" content="true"></head>',
+    (team ? '<meta name="qwen-local-team" content="true">' : '') +
+      '<meta name="qwen-managed-app" content="true"></head>',
   );
   const identity = Buffer.from(injected, 'utf8');
   const etagBase = createHash('sha256')
@@ -590,7 +592,7 @@ function createSendIndex(
   webShellDir: string,
   frameAncestors: readonly string[] = [],
   desktopRelayEnabled = false,
-  managedApp = false,
+  managedApp: boolean | 'team' = false,
 ): (req: Request, res: Response) => void {
   const indexPath = path.join(webShellDir, 'index.html');
   let managedCache: ManagedIndexCache | undefined;
@@ -637,7 +639,7 @@ function createSendIndex(
           const entry =
             managedCache && managedCache.sourceHtml === html
               ? managedCache
-              : await buildManagedIndexCache(html);
+              : await buildManagedIndexCache(html, managedApp === 'team');
           managedCache = entry;
           if (res.headersSent || res.writableEnded) return;
 
@@ -788,7 +790,7 @@ export function mountWebShellAssets(
   webShellDir: string,
   frameAncestors: readonly string[] = [],
   desktopRelayEnabled = false,
-  managedApp = false,
+  managedApp: boolean | 'team' = false,
 ): void {
   const sendIndex = createSendIndex(
     webShellDir,
@@ -980,7 +982,7 @@ export function mountWebShellSpaFallback(
   webShellDir: string,
   frameAncestors: readonly string[] = [],
   desktopRelayEnabled = false,
-  managedApp = false,
+  managedApp: boolean | 'team' = false,
 ): void {
   const sendIndex = createSendIndex(
     webShellDir,

@@ -43,8 +43,8 @@ export interface UseCompletionReturn {
   /** Dismisses the completion dropdown and prevents re-open until query changes. */
   dismissCompletion: () => void;
   resetCompletionState: () => void;
-  navigateUp: () => void;
-  navigateDown: () => void;
+  navigateUp: (wrap?: boolean) => void;
+  navigateDown: (wrap?: boolean) => void;
   /** Active category tab for the `@` completion UI ('all' shows everything). */
   activeCategory: SuggestionCategory | 'all';
   /** Tabs available for the current suggestion set (always includes 'all'). */
@@ -190,64 +190,80 @@ export function useCompletion(
     }
   }, [options.query]);
 
-  const navigateUp = useCallback(() => {
-    if (suggestions.length === 0) return;
+  const navigateUp = useCallback(
+    (wrap = true) => {
+      if (suggestions.length === 0) return;
 
-    setActiveSuggestionIndex((prevActiveIndex) => {
-      // Calculate new active index, handling wrap-around
-      const newActiveIndex =
-        prevActiveIndex <= 0 ? suggestions.length - 1 : prevActiveIndex - 1;
+      setActiveSuggestionIndex((prevActiveIndex) => {
+        // Calculate new active index, optionally clamping at the top instead of wrapping.
+        const newActiveIndex =
+          prevActiveIndex <= 0
+            ? wrap
+              ? suggestions.length - 1
+              : 0
+            : prevActiveIndex - 1;
 
-      // Adjust scroll position based on the new active index
-      setVisibleStartIndex((prevVisibleStart) => {
-        // Case 1: Wrapped around to the last item
-        if (
-          newActiveIndex === suggestions.length - 1 &&
-          suggestions.length > MAX_SUGGESTIONS_TO_SHOW
-        ) {
-          return Math.max(0, suggestions.length - MAX_SUGGESTIONS_TO_SHOW);
-        }
-        // Case 2: Scrolled above the current visible window
-        if (newActiveIndex < prevVisibleStart) {
-          return newActiveIndex;
-        }
-        // Otherwise, keep the current scroll position
-        return prevVisibleStart;
+        // Adjust scroll position based on the new active index
+        setVisibleStartIndex((prevVisibleStart) => {
+          // Case 1: Wrapped around to the last item
+          if (
+            wrap &&
+            newActiveIndex === suggestions.length - 1 &&
+            suggestions.length > MAX_SUGGESTIONS_TO_SHOW
+          ) {
+            return Math.max(0, suggestions.length - MAX_SUGGESTIONS_TO_SHOW);
+          }
+          // Case 2: Scrolled above the current visible window
+          if (newActiveIndex < prevVisibleStart) {
+            return newActiveIndex;
+          }
+          // Otherwise, keep the current scroll position
+          return prevVisibleStart;
+        });
+
+        return newActiveIndex;
       });
+    },
+    [suggestions.length],
+  );
 
-      return newActiveIndex;
-    });
-  }, [suggestions.length]);
+  const navigateDown = useCallback(
+    (wrap = true) => {
+      if (suggestions.length === 0) return;
 
-  const navigateDown = useCallback(() => {
-    if (suggestions.length === 0) return;
+      setActiveSuggestionIndex((prevActiveIndex) => {
+        // Calculate new active index, optionally clamping at the bottom instead of wrapping.
+        const newActiveIndex =
+          prevActiveIndex >= suggestions.length - 1
+            ? wrap
+              ? 0
+              : suggestions.length - 1
+            : prevActiveIndex + 1;
 
-    setActiveSuggestionIndex((prevActiveIndex) => {
-      // Calculate new active index, handling wrap-around
-      const newActiveIndex =
-        prevActiveIndex >= suggestions.length - 1 ? 0 : prevActiveIndex + 1;
+        // Adjust scroll position based on the new active index
+        setVisibleStartIndex((prevVisibleStart) => {
+          // Case 1: Wrapped around to the first item
+          if (
+            wrap &&
+            newActiveIndex === 0 &&
+            suggestions.length > MAX_SUGGESTIONS_TO_SHOW
+          ) {
+            return 0;
+          }
+          // Case 2: Scrolled below the current visible window
+          const visibleEndIndex = prevVisibleStart + MAX_SUGGESTIONS_TO_SHOW;
+          if (newActiveIndex >= visibleEndIndex) {
+            return newActiveIndex - MAX_SUGGESTIONS_TO_SHOW + 1;
+          }
+          // Otherwise, keep the current scroll position
+          return prevVisibleStart;
+        });
 
-      // Adjust scroll position based on the new active index
-      setVisibleStartIndex((prevVisibleStart) => {
-        // Case 1: Wrapped around to the first item
-        if (
-          newActiveIndex === 0 &&
-          suggestions.length > MAX_SUGGESTIONS_TO_SHOW
-        ) {
-          return 0;
-        }
-        // Case 2: Scrolled below the current visible window
-        const visibleEndIndex = prevVisibleStart + MAX_SUGGESTIONS_TO_SHOW;
-        if (newActiveIndex >= visibleEndIndex) {
-          return newActiveIndex - MAX_SUGGESTIONS_TO_SHOW + 1;
-        }
-        // Otherwise, keep the current scroll position
-        return prevVisibleStart;
+        return newActiveIndex;
       });
-
-      return newActiveIndex;
-    });
-  }, [suggestions.length]);
+    },
+    [suggestions.length],
+  );
 
   return {
     suggestions,

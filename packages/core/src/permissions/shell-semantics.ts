@@ -2421,6 +2421,7 @@ function extractOperationsFromTokens(
   cwd: string,
   depth: number,
   cwdUnknown: boolean,
+  workingDirectories?: Set<string | undefined>,
 ): { ops: ShellOperation[]; unwrapped: boolean; opsCwdUnknown: boolean } {
   let idx = 0;
   while (idx < rawTokens.length && isEnvAssignmentToken(rawTokens[idx]!)) {
@@ -2447,6 +2448,7 @@ function extractOperationsFromTokens(
     const applyWrapperChdir = (dir: string | undefined): void => {
       if (!dir || isDynamicShellPath(dir)) {
         nextCwdUnknown = true;
+        workingDirectories?.add(undefined);
         return;
       }
       nextCwd = resolvePath(dir, nextCwd);
@@ -2494,6 +2496,7 @@ function extractOperationsFromTokens(
               nextCwd,
               depth + 1,
               nextCwdUnknown,
+              workingDirectories,
             );
           }
         }
@@ -2553,6 +2556,7 @@ function extractOperationsFromTokens(
         nextCwd,
         depth,
         nextCwdUnknown,
+        workingDirectories,
       );
     }
     return { ops: [], unwrapped: false, opsCwdUnknown: nextCwdUnknown };
@@ -2563,7 +2567,13 @@ function extractOperationsFromTokens(
   if (interpreterScript !== null) {
     if (depth < MAX_SHELL_UNWRAP_DEPTH) {
       return {
-        ops: walkCompoundCommand(interpreterScript, cwd, depth + 1, cwdUnknown),
+        ops: walkCompoundCommand(
+          interpreterScript,
+          cwd,
+          depth + 1,
+          cwdUnknown,
+          workingDirectories,
+        ),
         unwrapped: true,
         opsCwdUnknown: cwdUnknown,
       };
@@ -2574,6 +2584,8 @@ function extractOperationsFromTokens(
     return { ops: [], unwrapped: false, opsCwdUnknown: cwdUnknown };
   }
 
+  // Pathless searches use this directory without naming a file operand.
+  workingDirectories?.add(cwd);
   return {
     ops: extractShellArgumentOperations(cmdName, args, cwd),
     unwrapped: false,
@@ -2599,6 +2611,7 @@ function extractShellOperationsWithDepth(
   cwd: string,
   depth: number,
   cwdUnknown: boolean,
+  workingDirectories?: Set<string | undefined>,
 ): ShellOperation[] {
   if (!simpleCommand.trim()) return [];
 
@@ -2620,6 +2633,7 @@ function extractShellOperationsWithDepth(
     cwd,
     depth,
     cwdUnknown,
+    workingDirectories,
   );
   const redirectOps = toRedirectOperations({
     readFiles: redirectReads,
@@ -2707,6 +2721,7 @@ type CdResolution =
       kind: 'static';
       cwd: string;
       cwdUnknown: boolean;
+      physical: boolean;
       redirects: RedirectResult;
     };
 
@@ -2739,12 +2754,14 @@ function resolveCdTargetCwd(
   // Skip POSIX `cd` flags (-L, -P, --, -e, -@) without consuming the special
   // `cd -` (previous directory) which is non-static and should bail out.
   let targetIndex = 1;
+  let physical = false;
   while (
     targetIndex < words.length &&
     words[targetIndex]!.startsWith('-') &&
     words[targetIndex] !== '-' &&
     words[targetIndex] !== '--'
   ) {
+    physical ||= words[targetIndex]!.includes('P');
     targetIndex++;
   }
   if (words[targetIndex] === '--') {
@@ -2774,6 +2791,7 @@ function resolveCdTargetCwd(
     kind: 'static',
     cwd: resolvePath(target, cwd, targetBare),
     cwdUnknown: targetIsDecoded || (cwdUnknown && !isShellAbsolutePath(target)),
+    physical,
     redirects,
   };
 }
@@ -2832,8 +2850,9 @@ function toRedirectOperations({
 export function extractShellOperationsAcrossCommand(
   command: string,
   cwd: string,
+  workingDirectories?: Set<string | undefined>,
 ): ShellOperation[] {
-  return walkCompoundCommand(command, cwd, 0, false);
+  return walkCompoundCommand(command, cwd, 0, false, workingDirectories);
 }
 
 function extractFindExecOps(args: string[], cwd: string): ShellOperation[] {
@@ -2955,6 +2974,7 @@ function walkCompoundCommand(
   cwd: string,
   depth: number,
   initialCwdUnknown: boolean,
+  workingDirectories?: Set<string | undefined>,
 ): ShellOperation[] {
   const subCommands = splitCompoundCommandSegments(stripHeredocBodies(command));
 
@@ -2982,8 +3002,12 @@ function walkCompoundCommand(
         if (cdTarget.kind === 'static') {
           effectiveCwd = cdTarget.cwd;
           cwdUnknown = cdTarget.cwdUnknown;
+          // With -P, symlinks resolve before .., so the lexical cwd used
+          // for permission rules cannot establish Auto's search root.
+          if (cdTarget.physical) workingDirectories?.add(undefined);
         } else {
           cwdUnknown = true;
+          workingDirectories?.add(undefined);
         }
       }
       continue;
@@ -3000,6 +3024,7 @@ function walkCompoundCommand(
             effectiveCwd,
             depth + 1,
             cwdUnknown,
+            workingDirectories,
           ),
         );
         continue;
@@ -3007,7 +3032,13 @@ function walkCompoundCommand(
     }
 
     ops.push(
-      ...extractShellOperationsWithDepth(sub, effectiveCwd, depth, cwdUnknown),
+      ...extractShellOperationsWithDepth(
+        sub,
+        effectiveCwd,
+        depth,
+        cwdUnknown,
+        workingDirectories,
+      ),
     );
   }
 

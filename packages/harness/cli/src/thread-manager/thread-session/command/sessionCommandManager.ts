@@ -349,7 +349,7 @@ export class SessionCommandManager {
   async runExclusive(msg: InboundUserMessage): Promise<void> {
     if (this.idleOperation) {
       await this.idleOperation;
-      if (this.deps.isTerminated()) return;
+      if (this.deps.isTerminated() || this.turnRunning) return;
     }
     const active = this.runTurnGuarded(msg).then(() => {});
     this.activeCommand = active;
@@ -359,19 +359,30 @@ export class SessionCommandManager {
     this.pump();
   }
 
-  /** Allow an idle file rewind to finish before dispatching another turn. */
-  async runWhenIdle<T>(operation: () => Promise<T>): Promise<T | undefined> {
+  /** Reserve the dispatch slot before waiting for the interrupted command. */
+  async runWhenIdle<T>(
+    operation: () => Promise<T>,
+    interrupt = false,
+  ): Promise<T | undefined> {
+    if (this.deps.isTerminated() || this.idleOperation) return undefined;
+    const active = this.activeCommand;
     if (
-      this.deps.isTerminated() ||
-      this.turnRunning ||
-      this.activeCommand ||
-      this.idleOperation ||
-      this.queue.queuedUuids().length > 0 ||
-      this.queue.hasDispatchableCommand()
+      !interrupt &&
+      (this.turnRunning ||
+        active ||
+        this.queue.queuedUuids().length > 0 ||
+        this.queue.hasDispatchableCommand())
     ) {
       return undefined;
     }
-    const result = Promise.resolve().then(operation);
+    const result = Promise.resolve().then(async () => {
+      if (interrupt && active) {
+        this.interruptTurn();
+        await active;
+      }
+      if (this.deps.isTerminated() || this.turnRunning) return undefined;
+      return operation();
+    });
     this.idleOperation = result.then(
       () => {},
       () => {},

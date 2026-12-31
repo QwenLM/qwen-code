@@ -6,7 +6,7 @@
 
 import { formatExecutionSandbox } from '../utils/execution-sandbox-display.js';
 import type React from 'react';
-import { type RefObject, useRef } from 'react';
+import { type RefObject, useContext, useRef } from 'react';
 import { type DOMElement, Box, Text, useBoxMetrics } from 'ink';
 import { theme } from '../semantic-colors.js';
 import { ContextUsageDisplay } from './ContextUsageDisplay.js';
@@ -22,6 +22,9 @@ import { MAX_STATUS_LINES } from '../hooks/useStatusLine.js';
 import { useStatusLine } from '../hooks/use-ink-status-line.js';
 import { useConfigInitMessage } from '../hooks/useConfigInitMessage.js';
 import { useUIState } from '../contexts/UIStateContext.js';
+import { UIActionsContext } from '../contexts/UIActionsContext.js';
+import { useMouseTarget } from '../hooks/use-mouse-target.js';
+import { MouseTarget } from './shared/MouseTarget.js';
 import { useConfig } from '../contexts/ConfigContext.js';
 import { useVirtualViewport } from '../contexts/VirtualViewportContext.js';
 import { useSettings } from '../contexts/SettingsContext.js';
@@ -59,6 +62,7 @@ interface FooterProps {
 
 export const Footer: React.FC<FooterProps> = ({ containerRef }) => {
   const uiState = useUIState();
+  const uiActions = useContext(UIActionsContext);
   const approvalModeInInput =
     useVirtualViewport(uiState.useTerminalBuffer) && uiState.isInputActive;
   const config = useConfig();
@@ -68,6 +72,7 @@ export const Footer: React.FC<FooterProps> = ({ containerRef }) => {
   const { columns: terminalWidth } = useTerminalSize();
   const isNarrow = isNarrowWidth(terminalWidth);
   const statusLineRef = useRef<DOMElement>(null);
+  const approvalModeRef = useRef<DOMElement>(null);
   const { width: statusLineWidth, hasMeasured: hasMeasuredStatusLine } =
     useBoxMetrics(statusLineRef);
   const { pasteProgress } = useKeypressContext();
@@ -118,6 +123,30 @@ export const Footer: React.FC<FooterProps> = ({ containerRef }) => {
   // `configInitMessage` is placed ahead of `showAutoAcceptIndicator` so users
   // launched with YOLO / auto-accept-edits still see the ~1s startup progress;
   // the approval-mode indicator takes over as soon as init finishes.
+  const isApprovalModeStandalone =
+    !uiState.ctrlCPressedOnce &&
+    !uiState.ctrlDPressedOnce &&
+    !uiState.showEscapePrompt &&
+    !pasteProgress.active &&
+    !uiState.rewindEscPending &&
+    !(vimEnabled && (vimMode === 'INSERT' || vimMode === 'NORMAL')) &&
+    !uiState.shellModeActive &&
+    !configInitMessage &&
+    uiState.startupIdeConnectionStatus.state !== 'connecting' &&
+    uiState.startupIdeConnectionStatus.state !== 'failed' &&
+    uiState.streamingState !== StreamingState.Responding &&
+    showAutoAcceptIndicator !== undefined &&
+    !approvalModeInInput;
+
+  const { hovered: approvalModeHovered } = useMouseTarget({
+    ref: approvalModeRef,
+    isActive:
+      isApprovalModeStandalone &&
+      !uiState.dialogsVisible &&
+      Boolean(uiActions?.cycleApprovalMode),
+    onClick: () => uiActions?.cycleApprovalMode?.(),
+  });
+
   const leftBottomContent = uiState.ctrlCPressedOnce ? (
     <Text color={theme.status.warning}>{t('Press Ctrl+C again to exit.')}</Text>
   ) : uiState.ctrlDPressedOnce ? (
@@ -151,17 +180,22 @@ export const Footer: React.FC<FooterProps> = ({ containerRef }) => {
       })}
     </Text>
   ) : uiState.streamingState === StreamingState.Responding ? (
-    <Text color={theme.text.secondary}>
-      {t('Enter to steer · Ctrl+Q to queue')}
-      {showAutoAcceptIndicator !== undefined && !approvalModeInInput && (
-        <>
-          {' · '}
-          <AutoAcceptIndicator approvalMode={showAutoAcceptIndicator} />
-        </>
-      )}
-    </Text>
+    suppressHint && approvalModeInInput ? null : (
+      <Text color={theme.text.secondary}>
+        {t('Enter to steer · Ctrl+Q to queue')}
+        {showAutoAcceptIndicator !== undefined && !approvalModeInInput && (
+          <>
+            {' · '}
+            <AutoAcceptIndicator approvalMode={showAutoAcceptIndicator} />
+          </>
+        )}
+      </Text>
+    )
   ) : showAutoAcceptIndicator !== undefined && !approvalModeInInput ? (
-    <AutoAcceptIndicator approvalMode={showAutoAcceptIndicator} />
+    <AutoAcceptIndicator
+      approvalMode={showAutoAcceptIndicator}
+      hovered={approvalModeHovered}
+    />
   ) : suppressHint ? null : (
     <Text color={theme.text.secondary}>{t('? for shortcuts')}</Text>
   );
@@ -193,13 +227,21 @@ export const Footer: React.FC<FooterProps> = ({ containerRef }) => {
     rightItems.push({
       key: 'context',
       node: (
-        <Text color={theme.text.accent}>
-          <ContextUsageDisplay
-            promptTokenCount={promptTokenCount}
-            terminalWidth={terminalWidth}
-            contextWindowSize={contextWindowSize}
-          />
-        </Text>
+        <MouseTarget
+          isActive={
+            Boolean(uiActions?.handleFinalSubmit) && !uiState.dialogsVisible
+          }
+          onClick={() => uiActions?.handleFinalSubmit('/context')}
+        >
+          {({ hovered }) => (
+            <ContextUsageDisplay
+              promptTokenCount={promptTokenCount}
+              terminalWidth={terminalWidth}
+              contextWindowSize={contextWindowSize}
+              hovered={hovered}
+            />
+          )}
+        </MouseTarget>
       ),
     });
   }
@@ -260,7 +302,7 @@ export const Footer: React.FC<FooterProps> = ({ containerRef }) => {
                       : undefined
                 }
                 dimColor={respectUserColors ? false : !useThemeColors}
-                wrap="wrap"
+                wrap={statusLineLines.length === 1 ? 'truncate-end' : 'wrap'}
               >
                 {statusLineLines.join('\n')}
               </Text>
@@ -314,7 +356,9 @@ export const Footer: React.FC<FooterProps> = ({ containerRef }) => {
         <Box flexDirection="row" flexShrink={1}>
           {/* Every child of this shrinkable row must keep wrap="truncate", or
               the footer grows mid-turn once the row overflows (#8667/#8666). */}
-          <Text wrap="truncate">{leftBottomContent}</Text>
+          <Box ref={approvalModeRef} flexShrink={1}>
+            <Text wrap="truncate">{leftBottomContent}</Text>
+          </Box>
           <BackgroundTasksPill />
           <MCPHealthPill />
           {uiState.messageQueue.length > 0 && (

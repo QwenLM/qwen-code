@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as path from 'node:path';
 import {
   subscriptionQuotaFromError,
   type SubscriptionQuotaDisplay,
@@ -163,6 +164,7 @@ import {
 } from '../memory/tree.js';
 import { isManagedMemoryPath } from '../memory/paths.js';
 import { isProjectSkillPath } from '../skills/skill-paths.js';
+import { resolveProjectSkillsAnchorRoot } from '../skills/skill-manager.js';
 import {
   ToolNames,
   canonicalToolName,
@@ -1032,6 +1034,7 @@ export class LlmClient {
       for (const event of restoreRuntime.uiTelemetryEvents) {
         uiTelemetryService.addReplayedEvent(event, sessionId);
       }
+      await this.config.restoreSessionImages?.(restoreRuntime.apiHistory);
       this.seedRecentCompletedToolNamesFromHistory(restoreRuntime.apiHistory);
       await this.startChat(
         restoreRuntime.apiHistory,
@@ -1062,6 +1065,7 @@ export class LlmClient {
         resumedSessionData.conversation,
       );
       const resumedHistory = restored.apiHistory;
+      await this.config.restoreSessionImages?.(resumedHistory);
       this.seedRecentCompletedToolNamesFromHistory(resumedHistory);
       await this.startChat(
         resumedHistory,
@@ -3628,7 +3632,7 @@ export class LlmClient {
       messageType === SendMessageType.UserQuery ||
       messageType === SendMessageType.ToolResult
     ) {
-      const projectRoot = this.config.getProjectRoot();
+      const projectRoot = resolveProjectSkillsAnchorRoot(this.config);
       const sessionId = this.config.getSessionId();
       const mgr = this.config.getMemoryManager();
       const autoSkillEnabled = this.config.getAutoSkillEnabled();
@@ -3814,11 +3818,14 @@ export class LlmClient {
 
     if (args && SKILL_WRITE_TOOL_NAMES.has(toolName)) {
       const filePath = args['file_path'] ?? args['path'] ?? args['target_file'];
-      if (
-        typeof filePath === 'string' &&
-        isProjectSkillPath(filePath, this.config.getProjectRoot())
-      ) {
-        this.skillsModifiedInSession = true;
+      if (typeof filePath === 'string') {
+        const anchorRoot = resolveProjectSkillsAnchorRoot(this.config);
+        const resolvedPath = path.isAbsolute(filePath)
+          ? filePath
+          : path.resolve(this.config.getProjectRoot(), filePath);
+        if (isProjectSkillPath(resolvedPath, anchorRoot)) {
+          this.skillsModifiedInSession = true;
+        }
       }
     }
     this.toolCallCount += 1;

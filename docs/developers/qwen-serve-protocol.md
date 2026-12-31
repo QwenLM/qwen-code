@@ -251,7 +251,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'mcp_workspace_pool', 'mcp_pool_restart',
  'require_auth', 'allow_origin', 'auth_device_flow',
  'permission_mediation', 'prompt_absolute_deadline', 'writer_idle_timeout',
- 'non_blocking_prompt', 'session_language', 'user_language_sync', 'session_message_deletion', 'session_rewind',
+ 'non_blocking_prompt', 'caller_prompt_id', 'session_language', 'user_language_sync', 'session_message_deletion', 'session_rewind',
  'workspace_hooks', 'session_hooks', 'workspace_extensions',
  'session_branch', 'rate_limit', 'workspace_reload', 'workspace_model_reload', 'channel_delivery',
  'scheduled_task_multi_delivery',
@@ -991,6 +991,8 @@ cache; while `installing` or `restarting`, or with a fresh cached status they
 cannot act on, they return that status without consulting it. The response
 contains `state` (`available`, `up-to-date`, `installing`, `ready`,
 `restarting`, `unavailable`, or `error`), `canInstall`, optional
+`canAdoptRuntime` (true only when an explicit Managed runtime needs operator
+consent before preparation and `canInstall` is false), optional
 `currentVersion` and `latestVersion`, and optional `instructions` and
 `message`. `currentVersion` identifies the running daemon, including after an
 update is prepared. Unsupported installation methods can report `available` with
@@ -1008,16 +1010,21 @@ loopback deployment without a token. Paired browsers and Local Control connectio
 report `unavailable`, because their credentials or listener would not survive
 restart; their update mutations return `403 update_connection_unsupported`.
 
-Both POST routes require the strict mutation gate's daemon operator authority
-and accept no parameters. The server chooses the release, destination, and
-launcher; clients cannot supply a version or command.
+Both POST routes require the strict mutation gate's daemon operator authority.
+The server chooses the release, destination, and launcher; clients cannot supply
+a version or command.
 
 - `POST /daemon/update/prepare` starts a background download and returns `202`
-  with `state: "installing"`. It does not change the active installation. Poll GET
-  until the state is `ready`; repeated preparations share the same operation and
-  a prepared update returns `200`. With no automatic update available it returns
-  `409 update_unavailable`.
-- `POST /daemon/update/restart` requires a prepared update, otherwise it returns
+  with `state: "installing"`. It accepts an empty JSON body/`{}` or, only while
+  the status reports `canAdoptRuntime: true`, exactly
+  `{ "adoptRuntime": true }` to authorize adopting an explicit Managed runtime
+  into the versioned cache; other fields or malformed JSON return `400`. It does
+  not change the active installation. Poll GET until the state is `ready`;
+  repeated preparations share the same operation and a prepared update returns
+  `200`. With no automatic update available it returns
+  `409 update_unavailable` (including an unneeded or unauthorized adoption flag).
+- `POST /daemon/update/restart` accepts no parameters, requires a prepared update,
+  otherwise it returns
   `409 update_not_ready`. It responds with `202` and `state: "restarting"` before
   activating the update, gracefully closing the daemon, and replacing the process
   with the updated launcher. Repeated clicks share one restart. After responding,
@@ -1037,13 +1044,16 @@ launcher; clients cannot supply a version or command.
   captured when the update was requested. Because staging runs after the `202`
   and can take minutes, the client measures its restart deadline from continuous
   unreachability, not from the click: a daemon that keeps answering is still
-  working. A generous absolute cap (20 minutes) backstops a daemon
+  working. A generous absolute cap (60 minutes) backstops a daemon
   that stays reachable but never leaves `restarting`. It sits above the whole
   staging chain, not above a single timeout constant: a standalone archive
   download tries OSS and then GitHub sequentially with a five-minute budget
-  _each_, and the checksum and signature fetches add up to two more minutes, so
-  one restage can spend about twelve minutes downloading and verifying before
-  activation; the managed npm child is capped at ten. Every give-up path keeps a
+  _each_, the checksum and signature fetches add up to two more minutes, and a
+  composite Managed runtime stage can wait up to ten minutes for its cache lock
+  plus another two five-minute mirror budgets (the managed npm child can try
+  install twice with a ten-minute budget each), so one restart can spend about
+  forty minutes preparing before activation plus orderly shutdown. Every
+  give-up path keeps a
   retryable entry on screen, because a wedged daemon keeps reporting
   `restarting`, which the control does not otherwise display. Once the restart is
   acknowledged, `restarting` is sticky until the
@@ -1083,7 +1093,7 @@ and interrupts its active sessions.
 
 Process-global, primary listener only, regular daemon (not hosted harness). Uses the daemon authentication policy and primary runtime credential (`401` for missing/invalid authentication when required, `403 inbox_connection_unsupported` for unsupported connections). No parameters. Raw REST only, no capability tag.
 
-`200 { events: InboxEvent[] }` returns at most 1000 current events, newest observation first, with `Cache-Control: no-store`. Each event has opaque string `id` and `version`, string `kind` and bounded redacted `summary`, Unix millisecond `occurredAt`, and, for session events, `workspaceId` and `sessionId`. Kinds: `permission_requested`, `question_asked`, `turn_errored`, `sub_session_failed`, `turn_completed`, `sub_session_completed`, `pr_attention`, `pr_ready_to_merge`, `pr_merged_cleanup`, `daemon_issue`.
+`200 { events: InboxEvent[] }` returns at most 1000 current events, newest observation first, with `Cache-Control: no-store`. Each event has opaque string `id` and `version`, string `kind` and bounded redacted `summary`, Unix millisecond `occurredAt`, and, for session events, `workspaceId` and `sessionId`. Kinds: `permission_requested`, `question_asked`, `turn_errored`, `sub_session_failed`, `turn_completed`, `sub_session_completed`, `pr_attention`, `pr_ready_to_merge`, `pr_merged_cleanup`, `daemon_issue`, `pr_push`, `pr_closed`, `pr_reopened`. GitHub PR task events carry `workspaceId` but no `sessionId`, plus `payload` (`deliveryId`, canonical `repository` as `host/owner/repo`, `prNumber`, `headSha`, `workspaceId`, `action`) and stable `taskKey` (`repository#prNumber:action`). They are not Inbox Agent triage candidates.
 
 The list and Inbox Agent analysis may also return `eventNumber`, a positive safe integer for one `(id, version)` pair. The daemon publishes it after saving the snapshot. A retry can add the number to an unchanged event without resetting the conversation. Replacements receive new numbers. Use the number for display and lookup only.
 
@@ -4105,6 +4115,22 @@ non-primary workspace. Invalid formats return `400 invalid_export_format`;
 missing active sessions return `404`; archived, transitioning, or conflicting
 storage returns `409`. The TypeScript SDK method is `exportSession()`.
 
+### `GET /session/:id/report`
+
+Read the persisted analysis-report draft for a session from its owning runtime storage. Scope: `persisted-workspace`. Responses use `Cache-Control: no-store`. `200` returns `{ revision, document }`, where `document` is a versioned v1 report snapshot or `null` after deletion. A recoverable v1 draft that needs replacement returns `422` with `{ code: "report_replacement_required", revision }`; drafts this daemon cannot read return `500` without exposing content. Conflicting active/archived transcripts return `409 session_conflict`. The TypeScript SDK method is `DaemonClient.sessionReport.get(id)`.
+
+### `PUT /session/:id/report`
+
+Save a report draft with compare-and-swap. Scope: `persisted-workspace`. The JSON body is `{ expectedRevision, document }`; `expectedRevision` must match the stored revision, and `document` is a v1 report snapshot. A successful save returns `200 { revision, document }` with the new revision and `Cache-Control: no-store`. Stale revisions return `409 report_revision_conflict` with the current revision. A held draft lock can return retryable `409 report_busy`. A runtime that denies writes returns `403`. Invalid payloads return `400`, capacity violations return `413`, and an unreadable saved draft returns `500`. The TypeScript SDK method is `DaemonClient.sessionReport.put(id, request)`.
+
+### `DELETE /session/:id/report`
+
+Delete a report draft with compare-and-swap. Scope: `persisted-workspace`. Send exactly one of `{ expectedRevision }` or `{ discard: true }`. The first clears a readable draft at the matching revision and returns `200 { revision, document: null }`. The second clears a recoverable unreadable draft and writes a new deletion revision without exposing the corrupt body. Supplying `discard: true` for a readable saved draft returns `409`. Future schema versions, drafts above the read limit and unreadable storage that cannot be safely replaced return `500` for either request. Treat revisions as equality tokens. The server starts a new numeric sequence when the old counter is unavailable or has reached the safe integer limit. The TypeScript SDK methods are `DaemonClient.sessionReport.delete(id, expectedRevision)` and `DaemonClient.sessionReport.discard(id)`.
+
+### `POST /session/:id/report/preview`
+
+Render the saved report revision as the final self-contained HTML document. Scope: `persisted-workspace`. Send `{ expectedRevision }`; a matching `200` returns `{ revision, html }` with `Cache-Control: no-store`. A stale revision returns `409`, missing or deleted drafts return `404`, a recoverable legacy draft returns `422 report_replacement_required`, and rendered HTML above the output limit returns `413`. Preview does not mutate the draft or create a live session. The TypeScript SDK method is `DaemonClient.sessionReport.preview(id, expectedRevision)`.
+
 ### `GET /workspaces/:workspace/session/:id/transcript`
 
 Return the same `DaemonSessionTranscriptPage` projection as the singular route from the selected registered workspace's active persisted JSONL. Pre-flight `workspace_persisted_transcript`; this capability is independent of `multi_workspace_sessions` and works for a trusted single-workspace primary selected by id or cwd.
@@ -4789,6 +4815,8 @@ The sender rejects moves with an unfinished Goal (`409 session_goal_unsupported`
 
 The sender rejects moves with PR bindings (`409 session_pr_bindings_unsupported`). Remove the bindings before moving the session. The sender checks again before source cleanup when retrying after a receipt.
 
+The sender rejects moves with any saved report state, including a deletion revision. The receiver checks for report state at the destination before upload and again during import. A conflict returns `409 session_artifact_snapshot`. Use a different destination for a linked transfer. For direct import, select a fresh session ID if the bundle supports regeneration. Otherwise the operator must inspect and resolve the saved report state in the destination runtime store before retrying with the original ID.
+
 A pin, group or color belongs to the source workspace. Clear those assignments before moving the session (`409 session_organization_unsupported`). Moving a session never edits the shared workspace organization store.
 
 The sender checks for pending restart recovery before upload and before removing the source. Resolve or dismiss the interrupted work before retrying a move rejected with `409 session_recovery_pending`. A move requires a complete, readable prompt ledger when one exists. A malformed ledger or one larger than 16 MiB stops the move without deleting the ledger.
@@ -4980,7 +5008,41 @@ rules still apply.
 Any result arrives asynchronously as `followup_suggestion` on the session SSE
 stream. Match its `daemonPromptId` to the `promptId` from the 202 receipt.
 
-`idempotencyKey` is an optional non-empty string of at most 200 characters
+Clients that assign an ID before dispatch must check for `caller_prompt_id`
+in `GET /capabilities` first. Older daemons may silently ignore `promptId`.
+Omit it to keep server-generated IDs. Otherwise choose a fresh lowercase
+UUID v4 per logical turn and keep it across retries in the same session.
+The supplied ID doubles as the idempotency key. Omit `idempotencyKey` or
+set it to the same value. An invalid ID returns `400 invalid_prompt_id`
+and conflicting keys return `400 invalid_idempotency_key`.
+
+```json
+{
+  "promptId": "b6d907a6-f0ab-44e0-8f45-86ddfa28ba68",
+  "prompt": [{ "type": "text", "text": "Summarize the report" }]
+}
+```
+
+The `202` response echoes the supplied ID. While the receipt is cached,
+an identical retry returns the original cursor and `deduplicated: true`.
+Changing the serialized prompt, switching between explicit ID and key-only
+requests on the same key, or replaying an explicit ID across event epochs
+returns `409 prompt_id_conflict`. Keep all other options unchanged.
+A replay does not publish a second terminal event. Use the original cursor
+or query `GET /session/:id/turns/:promptId` to reconcile. In the TypeScript
+session client use `DaemonSessionClient.submitPrompt()` for explicit IDs.
+`DaemonSessionClient.prompt()` rejects them before dispatch because its
+shared live subscription cannot replay an earlier terminal event.
+
+On a receipt miss, a turn visible to the runtime status lookup returns
+`409 prompt_id_conflict`. Visibility depends on the runtime. The CLI checks
+the live queue, a 64-entry terminal overlay and up to 10 backward pages
+of up to 500 records each on the active branch. This read can be expensive.
+Older, interrupted or removed turns can be invisible. A lookup miss does
+not establish non-execution. Keep durable admission state where required
+and do not automatically resubmit uncertain work after a restart.
+
+For requests without `promptId`, `idempotencyKey` is an optional non-empty string of at most 200 characters
 (invalid values return `400 invalid_idempotency_key`). It identifies the
 caller's EVENT, not the HTTP request: the first admission remembers the key
 per session, and a repeat POST with the same key returns the original
@@ -5087,6 +5149,8 @@ active generation and artifacts, then submit a nonblocking prompt.
 Verify `extensionGeneration` in the HTTP 202 response. A matching retry
 returns the original receipt and replay cursor. Reusing a key for a different
 generation or prompt returns HTTP 409 `turn_extension_receipt_conflict`.
+With an explicit `promptId`, a prompt mismatch takes precedence and returns
+`409 prompt_id_conflict` even when extensions are pinned.
 If the generation cannot be acquired, HTTP 409
 `turn_extension_generation_unavailable` includes the session ID and
 `definitivelyNotStarted: true`. Refresh the catalog before resubmitting.

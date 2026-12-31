@@ -11,9 +11,16 @@ import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import java.nio.file.Path;
 
 final class CloneAuthorization implements CloneEgress, CloneCapacity, AutoCloseable {
+    interface CoordinatedManager extends AuthenticatedManager {
+        void lost();
+    }
+
     private final Inventory inventory;
     private final CloneEgressLease lease;
     private final LinuxExt4CloneCapacity capacity;
+    private boolean started;
+    private boolean revoked;
+    private CoordinatedManager coordination;
     private AutoCloseable ownership;
     private AutoCloseable subscription;
 
@@ -24,17 +31,66 @@ final class CloneAuthorization implements CloneEgress, CloneCapacity, AutoClosea
     }
 
     boolean start(RestartFence fence, AuthenticatedManager manager) {
+        synchronized (this) {
+            if (started || revoked) {
+                return false;
+            }
+            started = true;
+            if (manager instanceof CoordinatedManager coordinated) {
+                coordination = coordinated;
+            }
+        }
+        AutoCloseable owned = null;
+        AutoCloseable subscribed = null;
         boolean ready = false;
         try {
-            ownership = fence.acquireAfterReconciliation(inventory, lease::revoke);
-            if (ownership != null) {
-                subscription = manager.subscribe(inventory.binding(), lease::renew, lease::revoke);
-                ready = subscription != null && live();
+            owned = fence.acquireAfterReconciliation(inventory, this::revoke);
+            synchronized (this) {
+                if (owned == null || revoked) {
+                    return false;
+                }
             }
-            return ready;
+            subscribed = manager.subscribe(inventory.binding(), proof -> {
+                lease.renew(proof);
+                live();
+            }, this::revoke);
+            if (subscribed == null || !live()) {
+                return false;
+            }
+            synchronized (this) {
+                if (revoked) {
+                    return false;
+                }
+                ownership = owned;
+                subscription = subscribed;
+                ready = true;
+                return true;
+            }
         } finally {
             if (!ready) {
-                close();
+                revoke();
+                release(subscribed);
+                release(owned);
+            }
+        }
+    }
+
+    private void revoke() {
+        CoordinatedManager notify;
+        synchronized (this) {
+            if (revoked) {
+                return;
+            }
+            revoked = true;
+            lease.revoke();
+            notify = coordination;
+        }
+        if (notify != null) {
+            try {
+                notify.lost();
+            } catch (RuntimeException | AssertionError | LinkageError unavailable) {
+                System.getLogger(CloneAuthorization.class.getName()).log(System.Logger.Level.WARNING,
+                        "Clone loss propagation unconfirmed");
             }
         }
     }
@@ -51,7 +107,11 @@ final class CloneAuthorization implements CloneEgress, CloneCapacity, AutoClosea
 
     @Override
     public boolean githubOnly(String tenant, String actor, String version, Path socket, String identity) {
-        return lease.githubOnly(tenant, actor, version, socket, identity);
+        if (lease.githubOnly(tenant, actor, version, socket, identity)) {
+            return true;
+        }
+        revoke();
+        return false;
     }
 
     @Override
@@ -62,18 +122,22 @@ final class CloneAuthorization implements CloneEgress, CloneCapacity, AutoClosea
             return allowed;
         } finally {
             if (!allowed) {
-                lease.revoke();
+                revoke();
             }
         }
     }
 
     @Override
-    public synchronized void close() {
-        lease.revoke();
-        AutoCloseable subscribed = subscription;
-        AutoCloseable owned = ownership;
-        subscription = null;
-        ownership = null;
+    public void close() {
+        revoke();
+        AutoCloseable subscribed;
+        AutoCloseable owned;
+        synchronized (this) {
+            subscribed = subscription;
+            owned = ownership;
+            subscription = null;
+            ownership = null;
+        }
         release(subscribed);
         release(owned);
     }

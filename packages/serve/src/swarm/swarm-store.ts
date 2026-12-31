@@ -17,6 +17,7 @@ import {
   type SwarmBoardMessage,
   type SwarmBoardMessageType,
   type SwarmDirectMessageRecord,
+  type SwarmDreamConsolidationResult,
   type SwarmMemberRecord,
   type SwarmMetadata,
   type SwarmPlanDocument,
@@ -230,6 +231,7 @@ export class SwarmStore {
   private readonly planPath: string;
   private cachedHead: number | null = null;
   private readonly usagePath: string;
+  private readonly dreamPath: string;
   private writeChain: Promise<void> = Promise.resolve();
 
   constructor(
@@ -244,6 +246,7 @@ export class SwarmStore {
     this.dmPath = path.join(dir, 'dm.jsonl');
     this.planPath = path.join(dir, 'plan.json');
     this.usagePath = path.join(dir, 'usage.json');
+    this.dreamPath = path.join(dir, 'dream.json');
   }
 
   get dir(): string {
@@ -890,16 +893,27 @@ export class SwarmStore {
     });
   }
 
+  async readDreamResult(): Promise<SwarmDreamConsolidationResult | null> {
+    return readJsonOrNull<SwarmDreamConsolidationResult>(this.dreamPath);
+  }
+
+  async writeDreamResult(result: SwarmDreamConsolidationResult): Promise<void> {
+    await this.runSerialized(async () => {
+      await atomicWriteJson(this.dreamPath, result);
+    });
+  }
+
   async buildSnapshot(
     options: SwarmReadSnapshotOptions = {},
     liveSessions?: Pick<ReadonlyMap<string, string>, 'has'>,
   ): Promise<SwarmSnapshotResponse> {
-    const [meta, members, allPosts, plan, usage] = await Promise.all([
+    const [meta, members, allPosts, plan, usage, dream] = await Promise.all([
       this.readMeta(),
       this.readRoster(),
       this.readBoard(),
       options.includePlan === false ? Promise.resolve(null) : this.readPlan(),
       this.readUsage(),
+      this.readDreamResult(),
     ]);
     if (!meta) {
       return {
@@ -924,7 +938,8 @@ export class SwarmStore {
     const rosterKey = computeRosterKey(members);
     const stateDigest = computeMemberStateDigest(members);
     const state = options.state ?? 'live';
-    const etag = `${meta.swarmId}:${state}:${head}:${revision}:${rosterKey}:${stateDigest}:${meta.updatedAt}:${usage.updatedAt}`;
+    const dreamTag = dream ? `:${dream.status}:${dream.completedAt}` : '';
+    const etag = `${meta.swarmId}:${state}:${head}:${revision}:${rosterKey}:${stateDigest}:${meta.updatedAt}:${usage.updatedAt}${dreamTag}`;
 
     if (
       options.etag &&
@@ -974,6 +989,7 @@ export class SwarmStore {
       members,
       plan: options.includePlan === false ? null : plan,
       usage,
+      ...(dream ? { dream } : {}),
       head,
       posts,
       incremental,

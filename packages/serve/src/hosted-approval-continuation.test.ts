@@ -523,14 +523,16 @@ it.each(
       ),
     )
     .concat(
-      ['allow', 'deny'].map((decision) => ({
-        decision,
-        promptId: randomUUID(),
-        round: 1,
-        planMode: false,
-        profile: 'hosted-workspace-shell/1',
-        publicTool: 'skill',
-      })),
+      ['allow', 'deny'].flatMap((decision) =>
+        ['skill', 'create_sub_session'].map((publicTool) => ({
+          decision,
+          promptId: randomUUID(),
+          round: 1,
+          planMode: false,
+          profile: 'hosted-workspace-shell/1',
+          publicTool,
+        })),
+      ),
     )
     .concat(
       ['allow', 'deny', 'cancelled', 'expired'].flatMap((decision) =>
@@ -747,6 +749,7 @@ it.each(
                   depth: 0,
                   publicChildren: true,
                   queueConsumption: () => {},
+                  delegate: vi.fn(),
                 },
               }
             : {}),
@@ -765,14 +768,20 @@ it.each(
                   prompt: 'review the file',
                   run_in_background: true,
                 }
-              : publicTool === 'run_shell_command'
-                ? { command: 'printf once' }
-                : publicTool === 'web_fetch'
-                  ? { url: 'https://example.com/docs', prompt: 'Summarize' }
-                  : {
-                      file_path: 'original.txt',
-                      content: 'one original batch',
-                    },
+              : publicTool === 'create_sub_session'
+                ? {
+                    workspace: 'workspace-b',
+                    prompt: 'review the file',
+                    completion: 'sent',
+                  }
+                : publicTool === 'run_shell_command'
+                  ? { command: 'printf once' }
+                  : publicTool === 'web_fetch'
+                    ? { url: 'https://example.com/docs', prompt: 'Summarize' }
+                    : {
+                        file_path: 'original.txt',
+                        content: 'one original batch',
+                      },
         isClientInitiated: false,
         prompt_id: promptId,
       };
@@ -935,6 +944,52 @@ it.each(
             expect(JSON.stringify(result)).toContain('ran once');
             expect(commandExecute).toHaveBeenCalledTimes(1);
           }
+        }
+        if (publicTool === 'create_sub_session' && decision === 'allow') {
+          const delegate = vi.fn().mockResolvedValue({
+            state: 'dispatched',
+            targetSessionId: 'target-session',
+            targetTurnId: 'target-turn',
+          });
+          const resumed = new HostedWorkspaceToolTurn(
+            { baseUrl: 'http://127.0.0.1:1', token: 'fixture-no-traffic' },
+            replacement,
+            harness,
+            promptId,
+            vi.fn().mockResolvedValue('unused'),
+            () => true,
+            publication,
+            undefined,
+            {
+              settings: { mode: 'default', timeoutMs: 60_000 },
+              waiters: new HostedApprovalWaiters(),
+            },
+            {
+              profile,
+              childAgents: {
+                funnel: new HostedChildAgentSession(
+                  {
+                    authority: replacement.authority,
+                    resources: replacement.resources,
+                  },
+                  sessionKey,
+                ),
+                depth: 0,
+                publicChildren: true,
+                queueConsumption: () => {},
+                delegate,
+              },
+            },
+          );
+          const result = await resumed.resumeSavedNativeBatch(
+            saved!,
+            1,
+            new AbortController().signal,
+          );
+          expect(JSON.stringify(result)).toContain('target-session');
+          expect(delegate).toHaveBeenCalledExactlyOnceWith(
+            `${promptId}:${call.callId}`,
+          );
         }
         if (publicShell && publicTool === 'run_shell_command') {
           expect(saved!.plan.calls[0].publicationId).toMatch(

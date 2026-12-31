@@ -37,6 +37,52 @@ export interface SwarmActivateBudgetInput {
   maxCostUsd?: number;
 }
 
+export interface SwarmKvCacheWarmingConfig {
+  enabled?: boolean;
+  intervalMs?: number;
+  minContextTokens?: number;
+}
+
+export interface SwarmKvCacheWarmingStatus {
+  enabled: boolean;
+  intervalMs: number;
+  minContextTokens: number;
+  warmingActive: boolean;
+  warmCount: number;
+  skippedBelowThresholdCount: number;
+  consecutiveFailures: number;
+  lastWarmedAt?: number;
+  lastContextTokens?: number;
+}
+
+export interface SwarmDreamConsolidationConfig {
+  enabled?: boolean;
+  maxEntries?: number;
+}
+
+export type SwarmDreamConsolidationStatus =
+  | 'merged'
+  | 'noop'
+  | 'skipped'
+  | 'conflict'
+  | 'failed';
+
+export interface SwarmDreamConsolidationResult {
+  schemaVersion: 1;
+  swarmId: string;
+  status: SwarmDreamConsolidationStatus;
+  reason?: string;
+  entryCount: number;
+  writtenFiles: string[];
+  skippedDuplicateCount: number;
+  rejectedInvalidCount: number;
+  rejectedSecretCount: number;
+  mergedCommitSha?: string;
+  error?: string;
+  startedAt: number;
+  completedAt: number;
+}
+
 export interface SwarmMetadata {
   swarmId: string;
   sessionId: string;
@@ -67,6 +113,8 @@ export interface SwarmMemberRecord {
   worktreePath?: string;
   worktreeBranch?: string;
   sessionId?: string;
+  forkedFrom?: string;
+  resetCount?: number;
   state: SwarmMemberState;
   canReceiveDirectMessage?: boolean;
   activity?: string;
@@ -94,6 +142,8 @@ export interface SwarmMemberStatusEntry {
   worktreePath?: string;
   worktreeBranch?: string;
   sessionId?: string;
+  forkedFrom?: string;
+  resetCount?: number;
   awaitingApproval?: boolean;
   activity?: string;
   postsCount: number;
@@ -219,6 +269,7 @@ export interface SwarmLiveOrPersistedSnapshot {
   members: SwarmMemberRecord[];
   plan: SwarmPlanDocument | null;
   usage?: SwarmUsageLedger;
+  dream?: SwarmDreamConsolidationResult | null;
   head: number;
   posts: SwarmBoardMessage[];
   incremental: boolean;
@@ -239,6 +290,12 @@ export interface SwarmAddParams {
   workspace?: SwarmWorkspaceMode;
   role?: Exclude<SwarmMemberRole, 'coordinator'>;
   resume?: boolean;
+  fork?: string;
+}
+
+export interface SwarmForkResetParams {
+  name: string;
+  summary: string;
 }
 
 export interface SwarmPostMessageParams {
@@ -311,6 +368,8 @@ export interface SwarmActivateParams {
   swarmId?: string;
   budget?: SwarmActivateBudgetInput;
   budgetTokens?: number | null;
+  kvCacheWarming?: SwarmKvCacheWarmingConfig;
+  dreamConsolidation?: SwarmDreamConsolidationConfig;
 }
 
 export interface SwarmWorkflowItem {

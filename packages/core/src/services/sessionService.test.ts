@@ -55,6 +55,7 @@ import {
   stableSessionArtifactId,
 } from './session-artifact-persistence.js';
 import { SessionOrganizationService } from './session-organization-service.js';
+import * as reportStorage from './session-report-storage.js';
 import { SessionTranscriptChangedError } from './session-writer-lease.js';
 import { CompressionStatus } from '../core/turn.js';
 import type { ChatRecord } from './chatRecordingService.js';
@@ -1960,7 +1961,15 @@ describe('SessionService', () => {
     });
   });
 
+  const mockReportDraftLock = () => {
+    vi.spyOn(reportStorage, 'lockDraftForCleanup').mockResolvedValue({
+      assertHeld: vi.fn(),
+      release: vi.fn().mockResolvedValue(undefined),
+    });
+  };
+
   describe('removeSession', () => {
+    beforeEach(mockReportDraftLock);
     const lifecycleParent = { device: 7, inode: 9, inodeVerifiable: true };
     const dirStats = (ino = 9) =>
       ({ dev: 7, ino, isDirectory: () => true }) as fs.Stats;
@@ -3168,6 +3177,7 @@ describe('SessionService', () => {
   });
 
   describe('removeSessions', () => {
+    beforeEach(mockReportDraftLock);
     it('should remove multiple sessions and report each outcome', async () => {
       const removeOrganizationsSpy = vi
         .spyOn(SessionOrganizationService.prototype, 'removeSessions')

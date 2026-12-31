@@ -509,6 +509,35 @@ describe('setUpdateHandler', () => {
     updateEventEmitter.removeAllListeners();
   });
 
+  it('keeps update-received in the top notice slot without appending to history after 60s', () => {
+    vi.useFakeTimers();
+    try {
+      const isIdleRef = { current: true };
+      const { cleanup } = setUpdateHandler(addItem, setUpdateInfo, isIdleRef);
+      const info = {
+        message: 'Qwen Code update available! 0.34.0 → 0.35.0',
+        update: {
+          latest: '0.35.0',
+          current: '0.34.0',
+          type: 'minor' as const,
+          name: '@qwen-code/qwen-code',
+        },
+      };
+
+      updateEventEmitter.emit('update-received', info);
+      expect(setUpdateInfo).toHaveBeenCalledTimes(1);
+      expect(setUpdateInfo).toHaveBeenCalledWith(info);
+
+      vi.advanceTimersByTime(120_000);
+      expect(setUpdateInfo).toHaveBeenCalledTimes(1);
+      expect(addItem).not.toHaveBeenCalled();
+
+      cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('should call addItem immediately when idle', () => {
     const isIdleRef = { current: true };
     const { cleanup } = setUpdateHandler(addItem, setUpdateInfo, isIdleRef);

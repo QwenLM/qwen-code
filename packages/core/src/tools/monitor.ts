@@ -38,19 +38,17 @@ import type {
 import type { PermissionDecision } from '../permissions/types.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { getErrorMessage } from '../utils/errors.js';
-import {
-  resolveSessionExecutionPolicy,
-  wrapCommandWithExecutionPolicy,
-} from '../services/shell-execution-policy.js';
 import { ToolErrorType } from '../utils/tool-error-type.js';
 import {
   buildOutsideWorkspaceWarning,
   buildShellExecWarnings,
   getCommandRoot,
   getShellConfiguration,
+  hasNonPlainMonitorWrapper,
   hasUnsafeMonitorBackgroundOperator,
   normalizeMonitorCommand as normalizeMonitorShellCommand,
   splitCommands,
+  unwrapPlainShell,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isSubpaths } from '../utils/paths.js';
@@ -60,9 +58,18 @@ import {
 } from '../services/monitorRegistry.js';
 import { MAX_CONCURRENT_MONITORS } from '../services/monitorRegistry.js';
 import {
-  extractCommandRules,
+  getShellReadContextChange,
   isShellCommandReadOnlyASTInDirectory,
+  shellOutputPartsAfterDirectoryChanges,
 } from '../utils/shellAstParser.js';
+import {
+  extractShellRules,
+  hasReadOnlyShellPart,
+  isUnpromptedShellRead,
+  needsRuleForEveryPart,
+  unmatchedShellParts,
+} from '../permissions/shell-read-scope.js';
+import { canReadWithoutApproval } from './file-read-permission.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 import { getShellContextEnvVars } from '../services/shellContextEnv.js';
 import { getShellPagerEnv } from '../utils/shell-pager-env.js';
@@ -142,8 +149,9 @@ class MonitorToolInvocation extends BaseToolInvocation<
     // Like read_file outside the workspace: ask rather than reject at build
     // time, so an approval (or YOLO) can let it run.
     if (this.isDirectoryOutsideWorkspace()) return 'ask';
-    const normalized = normalizeMonitorShellCommand(this.params.command);
-    const command = normalized.safetyCommand;
+    const command = unwrapPlainShell(
+      normalizeMonitorShellCommand(this.params.command).spawnCommand,
+    );
     const cwd =
       this.params.directory || this.config.getTargetDir?.() || process.cwd();
 
@@ -160,9 +168,10 @@ class MonitorToolInvocation extends BaseToolInvocation<
     // Bash(...) — see comment in getConfirmationDetails); only the
     // substitution-deny half is removed.
     try {
-      const isReadOnly = await isShellCommandReadOnlyASTInDirectory(
+      const isReadOnly = await isUnpromptedShellRead(
         command,
         cwd,
+        canReadWithoutApproval(this.config),
       );
       if (isReadOnly) {
         return 'allow';
@@ -181,20 +190,53 @@ class MonitorToolInvocation extends BaseToolInvocation<
     const cwd =
       this.params.directory || this.config.getTargetDir?.() || process.cwd();
     const subCommands = splitCommands(normalized.safetyCommand);
+    const canRead = canReadWithoutApproval(this.config);
+    const pm = this.config.getPermissionManager?.();
+    const shellSandbox = this.config.getShellExecutionSandbox?.();
+    const nonPlainWrapper = hasNonPlainMonitorWrapper(normalized);
+    const listsEveryPart =
+      nonPlainWrapper ||
+      (shellSandbox
+        ? await needsRuleForEveryPart(normalized.safetyCommand, cwd, canRead)
+        : (await getShellReadContextChange(normalized.safetyCommand)) ===
+          'directory');
+    const independentOutputs =
+      listsEveryPart &&
+      !nonPlainWrapper &&
+      !shellSandbox &&
+      getShellConfiguration().shell === 'bash'
+        ? await shellOutputPartsAfterDirectoryChanges(
+            normalized.safetyCommand,
+            subCommands,
+          )
+        : undefined;
     const confirmableSubCommands: string[] = [];
 
-    for (const sub of subCommands) {
-      // Only filter out read-only commands via AST analysis.
-      // We intentionally do NOT consult pm.isCommandAllowed() here because
-      // that evaluates under 'run_shell_command' context, which would let
-      // existing Bash(...) allow rules shrink the monitor confirmation scope.
-      // Monitor is a long-running background process with a different risk
-      // profile than one-shot shell execution and should maintain its own
-      // permission boundary.
-      let isReadOnly = false;
+    for (const [index, sub] of subCommands.entries()) {
+      // Check existing approvals in Monitor's permission context.
+      const context = { toolName: ToolNames.MONITOR, command: sub, cwd };
+      let isAllowed = false;
       try {
-        if (!this.config.getShellExecutionSandbox?.())
-          isReadOnly = await isShellCommandReadOnlyASTInDirectory(sub, cwd);
+        if (listsEveryPart && !shellSandbox) {
+          // A relative read after cd or a read in a non-plain wrapper still
+          // needs a matching rule. Independent output uses its normal check.
+          isAllowed =
+            pm && independentOutputs?.has(index)
+              ? (await pm.evaluate(context)) === 'allow'
+              : (await pm?.hasMatchingAllowRule(context)) === true;
+        } else if (!listsEveryPart && !shellSandbox) {
+          isAllowed = await isUnpromptedShellRead(sub, cwd, canRead);
+          // Re-normalizing a nested wrapper can match a rule for different text.
+          if (
+            !isAllowed &&
+            subCommands.length > 1 &&
+            pm &&
+            (normalizeMonitorShellCommand(sub).safetyCommand === sub ||
+              (await isShellCommandReadOnlyASTInDirectory(sub, cwd)))
+          ) {
+            isAllowed = (await pm.evaluate(context)) === 'allow';
+          }
+        }
       } catch (e) {
         // Conservative fallback: if AST analysis fails, keep the sub-command
         // in the confirmation scope instead of accidentally dropping it.
@@ -204,7 +246,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
         );
       }
 
-      if (isReadOnly) {
+      if (isAllowed) {
         continue;
       }
 
@@ -221,20 +263,31 @@ class MonitorToolInvocation extends BaseToolInvocation<
       ),
     ];
 
-    let permissionRules: string[] = [];
+    const isReadOnlyCommand =
+      (!!shellSandbox && listsEveryPart && !nonPlainWrapper) ||
+      (!shellSandbox &&
+        (await isShellCommandReadOnlyASTInDirectory(
+          normalized.safetyCommand,
+          cwd,
+        )));
+    let allRules: string[];
     try {
-      const allRules: string[] = [];
-      for (const sub of effectiveSubCommands) {
-        const rules = await extractCommandRules(sub);
-        allRules.push(...rules);
-      }
-      permissionRules = [...new Set(allRules)].map(
-        (rule) => `Monitor(${rule})`,
-      );
+      allRules = await extractShellRules(effectiveSubCommands);
     } catch (e) {
       debugLogger.warn('Failed to extract monitor command rules:', e);
-      permissionRules = [`Monitor(${normalized.safetyCommand})`];
+      allRules =
+        listsEveryPart && !nonPlainWrapper ? [] : [normalized.safetyCommand];
     }
+    const unmatched = unmatchedShellParts(effectiveSubCommands, allRules);
+    const hideAlwaysAllow =
+      unmatched.length > 0 &&
+      (isReadOnlyCommand ||
+        (!shellSandbox &&
+          confirmableSubCommands.length > 0 &&
+          (await hasReadOnlyShellPart(unmatched, cwd))));
+    const permissionRules = hideAlwaysAllow
+      ? []
+      : [...new Set(allRules)].map((rule) => `Monitor(${rule})`);
 
     // Flag command substitution ($(), backticks, <(), >()) so the user
     // sees a visible warning in the confirmation dialog. Mirrors the
@@ -261,6 +314,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
         rootCommands.join(', ') ||
         (getCommandRoot(normalized.safetyCommand) ?? normalized.spawnCommand),
       permissionRules,
+      ...(hideAlwaysAllow ? { hideAlwaysAllow: true } : {}),
       onConfirm: async (
         _outcome: ToolConfirmationOutcome,
         _payload?: ToolConfirmationPayload,
@@ -352,37 +406,22 @@ class MonitorToolInvocation extends BaseToolInvocation<
     const sandboxed = Boolean(this.config.getShellExecutionSandbox?.());
     let child: ChildProcess | undefined;
     try {
-      if (!sandboxed) {
-        const shellConfig = this.config.getShellExecutionConfig();
-        const monitorEnv = {
-          ...sanitizeChildEnv(process.env),
-          QWEN_CODE: '1',
-          TERM: 'dumb', // no color codes for streaming
-          ...getShellPagerEnv(shellConfig.pager, {
-            includeGitPager: false,
-            platform: os.platform(),
-          }),
-          ...getShellContextEnvVars(),
-        };
-        const wrapped = wrapCommandWithExecutionPolicy(
-          {
-            executable,
-            args: [...argsPrefix, command],
-            cwd,
-            env: monitorEnv,
-          },
-          resolveSessionExecutionPolicy(
-            shellConfig.executionPolicy,
-            shellConfig.sessionRoot ?? this.config.getTargetDir(),
-          ),
-        );
-        child = spawn(wrapped.executable, wrapped.args, {
+      if (!sandboxed)
+        child = spawn(executable, [...argsPrefix, command], {
           cwd,
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: true,
-          env: wrapped.env,
+          env: {
+            ...sanitizeChildEnv(process.env),
+            QWEN_CODE: '1',
+            TERM: 'dumb', // no color codes for streaming
+            ...getShellPagerEnv(this.config.getShellExecutionConfig().pager, {
+              includeGitPager: false,
+              platform: os.platform(),
+            }),
+            ...getShellContextEnvVars(),
+          },
         });
-      }
     } catch (err) {
       const message = `Monitor failed to start: ${getErrorMessage(err)}`;
       return {

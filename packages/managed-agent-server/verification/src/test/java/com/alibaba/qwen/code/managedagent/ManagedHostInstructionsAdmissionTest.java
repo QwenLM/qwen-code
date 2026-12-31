@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcDisabledSkillsStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcHostInstructionsStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcShellEnvironmentStore;
@@ -112,10 +113,10 @@ class ManagedHostInstructionsAdmissionTest {
     @Test
     void aSessionWithoutAWorkspaceTakesATextToo() {
         var created = in(() -> host.service().createSession(tenant, "actor", "create", "qwen-code", null, null, null,
-                INPUT, null, null, null, text("Alpha")));
+                INPUT, null, null, null, text("Alpha"), null));
         assertThat(frozen(created)).isEqualTo("Alpha");
         assertThat(in(() -> host.service().createSession(tenant, "actor", "create", "qwen-code", null, null, null,
-                INPUT, null, null, null, text("Alpha"))).turnId()).isEqualTo(created.turnId());
+                INPUT, null, null, null, text("Alpha"), null)).turnId()).isEqualTo(created.turnId());
         assertCode(() -> host.api().get(tenant, "stranger", created.sessionId()), "session_not_found");
         assertThat(replace(created.sessionId(), "switch", 1, "Beta").revision()).isEqualTo(2);
         settle(created);
@@ -256,22 +257,22 @@ class ManagedHostInstructionsAdmissionTest {
         settle(created);
         JsonNode launched = json.valueToTree(ref(submit(parent, "override", "Gamma")));
         CommandAdmission child = in(() -> host.service().createChildSession(tenant, parent, "run-1", "audit", "review",
-                false, null, null, launched));
+                false, null, null, launched, null));
         assertThat(frozen(child)).isEqualTo("Gamma");
         assertThat(host.api().get(tenant, "actor", child.sessionId())).isEqualTo(new SessionInstructions(1, "Gamma"));
         assertThat(copies(child.sessionId())).isEqualTo(1);
         replace(parent, "switch", 1, "Beta");
         assertThat(frozen(child)).isEqualTo("Gamma");
         assertThat(in(() -> host.service().createChildSession(tenant, parent, "run-1", "audit", "review", false, null,
-                null, launched)).sessionId()).isEqualTo(child.sessionId());
+                null, launched, null)).sessionId()).isEqualTo(child.sessionId());
         assertCode(() -> replace(child.sessionId(), "child", 1, "Beta"), "unsupported_feature");
         assertThat(frozen(in(() -> host.service().createWorkflowChildSession(tenant, parent, "run-2", "workflow/audit",
-                1, "a".repeat(64), "return 1;", null, null, launched)))).isEqualTo("Gamma");
+                1, "a".repeat(64), "return 1;", null, null, launched, null)))).isEqualTo("Gamma");
         assertThat(frozen(in(() -> host.service().createChildSession(tenant, parent, "run-3", "audit", "review",
                 false)))).isNull();
         host = host(false);
         CommandAdmission disabled = in(() -> host.service().createChildSession(tenant, parent, "run-4", "audit",
-                "review", false, null, null, launched));
+                "review", false, null, null, launched, null));
         assertThat(frozen(disabled)).isNull();
         assertThat(host.store().requireSession(tenant, disabled.sessionId()).hostInstructions()).isFalse();
     }
@@ -287,7 +288,7 @@ class ManagedHostInstructionsAdmissionTest {
     private CommandAdmission createWith(String key, JsonNode additional) {
         return in(() -> host.service().createWorkspaceSession(tenant, "actor", key, "qwen-code", null, null, null, INPUT,
                 new WorkspaceSelection("ws", "."), null, null, null, null, null, null, null, null, null, null, null,
-                null, null, additional));
+                null, null, additional, null));
     }
 
     protected final CommandAdmission submit(String session, String key, String additional) {
@@ -295,7 +296,7 @@ class ManagedHostInstructionsAdmissionTest {
     }
 
     private CommandAdmission submitWith(String session, String key, JsonNode additional) {
-        return in(() -> host.service().submitTurn(tenant, "actor", key, session, INPUT, null, additional));
+        return in(() -> host.service().submitTurn(tenant, "actor", key, session, INPUT, null, additional, null));
     }
 
     protected final SessionInstructions replace(String session, String key, long revision, String additional) {
@@ -303,7 +304,7 @@ class ManagedHostInstructionsAdmissionTest {
     }
 
     private TurnSettings wake(String session, String inputId, Runnable authorize) {
-        return in(() -> host.settings().bindWake(tenant, session, inputId, authorize));
+        return in(() -> host.settings().bindWake(tenant, session, inputId, false, authorize));
     }
 
     private ToolResultResourceRef ref(CommandAdmission admission) {
@@ -313,7 +314,7 @@ class ManagedHostInstructionsAdmissionTest {
 
     /** The text that the Harness gets for the Turn, or null. */
     protected final String frozen(CommandAdmission admission) {
-        return text(admission.sessionId(), new TurnSettings(null, ref(admission)));
+        return text(admission.sessionId(), new TurnSettings(null, ref(admission), null, null, null));
     }
 
     private String text(String session, TurnSettings settings) {
@@ -353,7 +354,8 @@ class ManagedHostInstructionsAdmissionTest {
                 registry, new SdkHarnessRules());
         var environments = new JdbcShellEnvironmentStore(jdbc, json, Clock.systemUTC(), registry, properties);
         var instructions = new JdbcHostInstructionsStore(jdbc, json, Clock.systemUTC(), registry, properties);
-        return new Fixture(store, environments, new JdbcTurnSettingsStore(environments, instructions), service,
+        return new Fixture(store, environments, new JdbcTurnSettingsStore(environments, instructions,
+                new JdbcDisabledSkillsStore(jdbc, json, Clock.systemUTC(), registry, properties), null), service,
                 new SessionHostInstructionsService(service, instructions, harness, new RequestDigests()));
     }
 

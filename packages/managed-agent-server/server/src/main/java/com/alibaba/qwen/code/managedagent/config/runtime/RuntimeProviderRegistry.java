@@ -4,6 +4,8 @@ import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeSupport;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderFactory;
@@ -92,5 +94,12 @@ public final class RuntimeProviderRegistry {
             return support;
         }
         throw new IllegalStateException("Installed SSH Runtime provider does not support shared connections");
+    }
+
+    public ExternalRuntimeSupport external() {
+        if (require(RuntimeProviderKinds.EXTERNAL_WORKSPACE) instanceof ExternalRuntimeSupport support) {
+            return support;
+        }
+        throw new IllegalStateException("Installed External Runtime provider does not support shared clients");
     }
 }
