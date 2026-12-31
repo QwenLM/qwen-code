@@ -120,24 +120,53 @@ class ExternalWorkspaceShellNegotiationTest {
     }
 
     @Test
-    void externalShellStillRefusesYoloApprovalMode() {
+    void externalShellYoloAdmissionDependsOnExternalShellApprovalSelectionCapability() {
         var workspaces = mock(JdbcManagedWorkspaceRegistry.class);
         when(workspaces.externalShellAllowed(BINDING)).thenReturn(true);
         when(workspaces.externalFilesAllowed(BINDING)).thenReturn(true);
 
         var pin = new AgentSessionPolicies.AgentPin(
                 "1", null, "default", WorkspaceToolProfiles.SHELL, false, false, List.of());
-        var command = SessionCreationCommand.builder()
+        var unsupportedCommand = SessionCreationCommand.builder()
                 .agentId("qwen-code")
                 .requestedApprovalMode("yolo")
                 .approvalSelectionSupported(true)
+                .externalShellApprovalSelectionSupported(false)
                 .input(List.of())
                 .build();
 
-        assertThatThrownBy(() -> ExternalWorkspaceSessionPolicies.creationPin(true, workspaces, BINDING, pin, command))
+        assertThatThrownBy(() -> ExternalWorkspaceSessionPolicies.creationPin(
+                true, workspaces, BINDING, pin, unsupportedCommand))
                 .isInstanceOf(ManagedAgentException.class)
                 .satisfies(error -> assertThat(((ManagedAgentException) error).getCode())
                         .isEqualTo("unsupported_approval_mode"));
+
+        var supportedCommand = SessionCreationCommand.builder()
+                .agentId("qwen-code")
+                .requestedApprovalMode("yolo")
+                .approvalSelectionSupported(true)
+                .externalShellApprovalSelectionSupported(true)
+                .input(List.of())
+                .build();
+        var resolved = ExternalWorkspaceSessionPolicies.creationPin(
+                true, workspaces, BINDING, pin, supportedCommand);
+        assertThat(resolved.toolProfile()).isEqualTo(WorkspaceToolProfiles.EXTERNAL_SHELL);
+        assertThat(resolved.approvalMode()).isEqualTo("yolo");
+
+        // An explicit external-Shell profile request from a built-in session is owner choice,
+        // not a published definition pin, so yolo stays admitted when the capability is present.
+        var explicitProfileCommand = SessionCreationCommand.builder()
+                .agentId("qwen-code")
+                .requestedToolProfile(WorkspaceToolProfiles.EXTERNAL_SHELL)
+                .requestedApprovalMode("yolo")
+                .approvalSelectionSupported(true)
+                .externalShellApprovalSelectionSupported(true)
+                .input(List.of())
+                .build();
+        var explicitProfile = ExternalWorkspaceSessionPolicies.creationPin(
+                true, workspaces, BINDING, pin, explicitProfileCommand);
+        assertThat(explicitProfile.toolProfile()).isEqualTo(WorkspaceToolProfiles.EXTERNAL_SHELL);
+        assertThat(explicitProfile.approvalMode()).isEqualTo("yolo");
     }
 
     @Test

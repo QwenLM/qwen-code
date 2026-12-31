@@ -89,7 +89,7 @@ class ManagedOpsStatusControllerTest {
         @SuppressWarnings("unchecked")
         ObjectProvider<DataSource> dsProvider = mock(ObjectProvider.class);
         ManagedOpsStatusController controller = new ManagedOpsStatusController(
-                props, snapProvider, placementProvider, dsProvider);
+                props, snapProvider, placementProvider, dsProvider, null);
 
         assertThatThrownBy(() -> controller.status("Bearer "))
                 .isInstanceOf(ManagedAgentException.class)
@@ -148,6 +148,7 @@ class ManagedOpsStatusControllerTest {
         mvc.perform(get(OPS_PATH).header("Authorization", "Bearer ops-secret-token"))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().doesNotExist("X-Qwen-Personal-Files-Drain"))
                 .andExpect(jsonPath("$.capturedAt").isString())
                 .andExpect(jsonPath("$.sessions.active").value(2))
                 .andExpect(jsonPath("$.sessions.harnessPlaced").value(1))
@@ -186,9 +187,12 @@ class ManagedOpsStatusControllerTest {
         ObjectProvider<DataSource> dsProvider = mock(ObjectProvider.class);
         when(dsProvider.getIfAvailable()).thenReturn(druid);
 
+        var local = mock(ManagedLocalResourcesController.class);
+        when(local.supportsPersonalFilesDrain()).thenReturn(true);
         ManagedOpsStatusController controller = new ManagedOpsStatusController(
-                props, snapProvider, placementProvider, dsProvider);
+                props, snapProvider, placementProvider, dsProvider, local);
         var response = controller.status("Bearer ops-secret-token");
+        assertThat(response.getHeaders().getFirst("X-Qwen-Personal-Files-Drain")).isEqualTo("1");
         assertThat(response.getStatusCode().value()).isEqualTo(200);
         ManagedOpsStatusController.StatusResponse body = response.getBody();
         assertThat(body).isNotNull();
@@ -223,7 +227,7 @@ class ManagedOpsStatusControllerTest {
         ObjectProvider<DataSource> dsProvider = mock(ObjectProvider.class);
 
         ManagedOpsStatusController controller = new ManagedOpsStatusController(
-                props, snapProvider, placementProvider, dsProvider);
+                props, snapProvider, placementProvider, dsProvider, null);
         var body = controller.status("Bearer ops-secret-token").getBody();
         assertThat(body).isNotNull();
         assertThat(body.workloadUnavailable()).isTrue();
