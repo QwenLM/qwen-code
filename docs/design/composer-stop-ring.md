@@ -4,7 +4,7 @@
 
 ## Scope and design
 
-The static square identifies Stop but gives no motion feedback during quiet turns. In `ChatEditor.module.css`, draw a non-interactive 2px gradient ring inside the button around the stationary square. Rotate only the ring every 1.8s. Target the icon because loading shares the button style. Keep cancellation, session state, and other actions unchanged.
+The static square identifies Stop but gives no motion feedback during quiet turns. In `ChatEditor.module.css`, draw a non-interactive 1.5px ring inside the button around the stationary square. Fade from transparent to `currentColor` over 55% of the circumference. Rotate only the ring every 2.2s. Target the icon because loading shares the button style. Keep cancellation, session state, and other actions unchanged.
 
 ## Acceptance
 

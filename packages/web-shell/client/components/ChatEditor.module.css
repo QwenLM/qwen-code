@@ -3328,22 +3328,18 @@
   inset: 2px;
   border-radius: 50%;
   pointer-events: none;
-  background: conic-gradient(
-    transparent 30%,
-    var(--status-running-fg, var(--agent-blue-500)),
-    currentColor
-  );
+  background: conic-gradient(transparent 45%, currentColor);
   -webkit-mask: radial-gradient(
     farthest-side,
-    transparent calc(100% - 2.5px),
-    #000 calc(100% - 1.5px)
+    transparent calc(100% - 2px),
+    #000 calc(100% - 1px)
   );
   mask: radial-gradient(
     farthest-side,
-    transparent calc(100% - 2.5px),
-    #000 calc(100% - 1.5px)
+    transparent calc(100% - 2px),
+    #000 calc(100% - 1px)
   );
-  animation: sendBtnLoadingSpin 1.8s linear infinite;
+  animation: sendBtnLoadingSpin 2.2s linear infinite;
 }
 
 .sendBtnArmed .stopIcon::after {
