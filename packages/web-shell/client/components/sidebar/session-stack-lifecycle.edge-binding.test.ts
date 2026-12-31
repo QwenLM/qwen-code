@@ -2181,4 +2181,37 @@ describe('explicit PR dependency', () => {
       expect(lifecycle?.upstreamPr).toBeUndefined();
     }
   });
+
+  it('keeps declarations ambiguous for non-transitive duplicate upstream snapshots', () => {
+    const make = (headSha: string) =>
+      pr(11, {
+        source: 'create',
+        headRefName: 'feat/up',
+        baseRefName: 'main',
+        activity: { observedAt: OBSERVED_AT, headSha },
+      });
+    const a = make('abcdef1');
+    const b = make('abcdef12');
+    const c = make('abcdef13');
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'main',
+          dependsOnPrs: [{ number: 11, url: a.url }],
+        }),
+      ],
+    });
+    for (const prs of [
+      [a, b, c],
+      [c, b, a],
+    ]) {
+      const upstream = session('up', { prs });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('unknown');
+      expect(lifecycle?.upstreamPr).toBeUndefined();
+      expect(lifecycle?.blockedReasons).toEqual([]);
+    }
+  });
 });

@@ -15,7 +15,6 @@ import {
   isDelivery,
   prBindingIdentity,
   prRepoKey,
-  sameStackPrSnapshot,
 } from './session-stack';
 
 /**
@@ -411,24 +410,34 @@ function explicitPrDependency(
   const declaringTargetPr =
     [...validDeclaring].reverse().find(isActivePr) ??
     validDeclaring[validDeclaring.length - 1]!;
-  const matches: Array<{ upstream: StackSession; matchedPr: StackPrInfo }> = [];
-  const seen = new Map<string, StackPrInfo>();
+  const ownerGroups = new Map<
+    string,
+    { upstream: StackSession; prs: StackPrInfo[] }
+  >();
   for (const upstream of candidates) {
     for (const pr of deliveryPrs(upstream)) {
       const identity = prBindingIdentity(pr);
       if (identity?.url !== refUrl) continue;
       const key = `${upstream.sessionId}\u0000${identity.url}`;
-      const existing = seen.get(key);
-      if (existing) {
-        if (sameStackPrSnapshot(existing, pr)) continue;
-        matches.push({ upstream, matchedPr: pr });
-        continue;
-      }
-      seen.set(key, pr);
-      matches.push({ upstream, matchedPr: pr });
+      const group = ownerGroups.get(key) ?? { upstream, prs: [] };
+      group.prs.push(pr);
+      ownerGroups.set(key, group);
     }
   }
-  if (matches.length === 0) return null;
+  const groups = [...ownerGroups.values()];
+  if (groups.length === 0) return null;
+  if (groups.some((group) => hasConflictingStackSnapshots(group.prs))) {
+    return {
+      upstream: lowestId(groups.map((group) => group.upstream)),
+      targetPr: pickDeliveryPr(target),
+      dependencyOnly: true,
+      dependencyAmbiguous: true,
+    };
+  }
+  const matches = groups.map((group) => ({
+    upstream: group.upstream,
+    matchedPr: group.prs[0]!,
+  }));
   if (matches.length === 1) {
     const matchedPr = matches[0]!.matchedPr;
     const targetPr =

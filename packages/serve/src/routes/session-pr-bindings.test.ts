@@ -333,6 +333,28 @@ describe('GET /workspaces/:workspace/pr-links', () => {
     expect(watchMocks.collectActivePrWatches).not.toHaveBeenCalled();
   });
 
+  it('marks bindingsPartial when an unreadable sidecar leaves the binding scan incomplete', async () => {
+    const cwd = await makeWorkspace();
+    await seedTranscript(cwd, SESSION_A);
+    await seedBinding(cwd, SESSION_A, [12]);
+    await seedTranscript(cwd, SESSION_B);
+    await corruptSidecar(cwd, SESSION_B);
+    captureStderr();
+    const { app } = appHarness({ entries: [makeEntry(makeRuntime(cwd))] });
+    const res = await request(app)
+      .get(`/workspaces/${encodeURIComponent(cwd)}/pr-links`)
+      .expect(200);
+    expect(res.body.partial).toBe(true);
+    expect(res.body.bindingsPartial).toBe(true);
+    expect(res.body.links).toEqual([
+      expect.objectContaining({
+        sessionId: SESSION_A,
+        kind: 'binding',
+        url: 'https://github.com/acme/widgets/pull/12',
+      }),
+    ]);
+  });
+
   it('withholds a scan when its generation closes', async () => {
     const cwd = await makeWorkspace();
     const entry = makeEntry(makeRuntime(cwd));

@@ -327,9 +327,11 @@ export function sameStackPrSnapshot(
   first: DaemonSessionPrInfo,
   second: DaemonSessionPrInfo,
 ): boolean {
+  if (!first || !second) return false;
   const firstUrl = prBindingIdentity(first)?.url ?? first.url;
   const secondUrl = prBindingIdentity(second)?.url ?? second.url;
   if (
+    first.number !== second.number ||
     firstUrl !== secondUrl ||
     first.source !== second.source ||
     !sameDeclarationSnapshot(first, second) ||
@@ -347,10 +349,20 @@ export function sameStackPrSnapshot(
   if (!firstActivity || !secondActivity) return false;
   const firstSha = normalizedSnapshotSha(firstActivity.headSha);
   const secondSha = normalizedSnapshotSha(secondActivity.headSha);
+  const firstRawSha =
+    typeof firstActivity.headSha === 'string'
+      ? firstActivity.headSha.trim().toLowerCase()
+      : '';
+  const secondRawSha =
+    typeof secondActivity.headSha === 'string'
+      ? secondActivity.headSha.trim().toLowerCase()
+      : '';
   const sameHead =
     firstSha && secondSha
       ? firstSha.startsWith(secondSha) || secondSha.startsWith(firstSha)
-      : firstSha === secondSha;
+      : firstSha === undefined && secondSha === undefined
+        ? firstRawSha === secondRawSha
+        : false;
   return (
     sameHead &&
     firstActivity.checks === secondActivity.checks &&

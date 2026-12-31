@@ -75,6 +75,7 @@ function historyOf(link: Link): StackConflictActivity[] {
 function mergePartialLinks(
   previous: readonly Link[],
   incoming: readonly RawLink[],
+  preserveBindings = true,
 ): Link[] {
   const merged = new Map<string, Link>();
   for (const link of incoming) {
@@ -86,6 +87,7 @@ function mergePartialLinks(
     });
   }
   for (const link of previous) {
+    if (!preserveBindings && link.kind !== 'verify') continue;
     const key = rawLinkKey(link);
     const fresh = merged.get(key);
     if (!fresh) {
@@ -146,7 +148,14 @@ function buildSnapshot(
     ...snapshot,
     links:
       linksArePartial(snapshot) && previous
-        ? mergePartialLinks(previous.links, snapshot.links)
+        ? mergePartialLinks(
+            previous.links,
+            snapshot.links,
+            !(
+              snapshot.linksPartial === true &&
+              snapshot.bindingsPartial === false
+            ),
+          )
         : links,
     cwd,
   };
