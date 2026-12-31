@@ -31,6 +31,7 @@ let connectionState: {
 
 let failForCwd: string | null = null;
 let targetCwd: string;
+let failingLiveCwd: string | undefined;
 
 function removedSession(cwd: string): DaemonSessionSummary {
   return {
@@ -51,7 +52,7 @@ function removedSession(cwd: string): DaemonSessionSummary {
   };
 }
 
-async function listForCwd(cwd: string) {
+const listForCwd = vi.fn(async (cwd: string) => {
   if (failForCwd === cwd) {
     failForCwd = null;
     throw new Error(
@@ -59,6 +60,10 @@ async function listForCwd(cwd: string) {
     );
   }
   return { sessions: cwd === targetCwd ? [removedSession(cwd)] : [] };
+});
+
+function targetListRequests() {
+  return listForCwd.mock.calls.filter(([cwd]) => cwd === targetCwd).length;
 }
 
 const workspaceActions = {
@@ -72,6 +77,14 @@ const workspaceActions = {
 };
 
 const clientMethods = {
+  getWorkspaceSessionLiveState: vi.fn(async (cwd: string) => {
+    if (cwd === failingLiveCwd) throw new Error('live-state unavailable');
+    return {
+      v: 1,
+      catalogVersion: { generation: 'test', revision: 1 },
+      sessions: [],
+    };
+  }),
   listWorkspaceSessionsPage: vi.fn(async (cwd: string) => listForCwd(cwd)),
   workspaceByCwd: vi.fn((cwd: string) => ({
     listWorkspaceSessionsPage: vi.fn(async () => listForCwd(cwd)),
@@ -111,10 +124,6 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     capabilities: connectionState.capabilities,
     workspaceCwd: connectionState.workspaceCwd,
   }),
-}));
-
-vi.mock('../session-catalog/workspace-session-live-state', () => ({
-  useWorkspaceSessionLiveState: () => new Map(),
 }));
 
 vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => ({
@@ -192,6 +201,8 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    onOpenSession.mockReset();
+    failingLiveCwd = undefined;
     window.localStorage.clear();
     workspaceClient = { ...clientMethods };
     failForCwd = null;
@@ -201,6 +212,7 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
       capabilities: {
         features: [
           'session_worktree_restore_v1',
+          'workspace_session_live_state',
           'workspace_qualified_rest_core',
         ],
         workspaceCwd: primary,
@@ -263,7 +275,10 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
       const refresh = Array.from(container!.querySelectorAll('button')).find(
         (button) => button.textContent?.includes('Refresh'),
       )!;
+      const beforeRetry = targetListRequests();
       await act(async () => refresh.click());
+      expect(targetListRequests()).toBe(beforeRetry + 1);
+      expect(workspaceActions.restoreWorktreeSession).toHaveBeenCalledOnce();
       expect(container!.querySelector('[role="alert"]')).toBeNull();
     },
   );
@@ -289,7 +304,9 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
     );
     const retry = alert.querySelector('button')!;
     expect(retry).not.toBeNull();
+    const beforeRetry = targetListRequests();
     await act(async () => retry.click());
+    expect(targetListRequests()).toBe(beforeRetry + 1);
     expect(container!.querySelector('[role="alert"]')).toBeNull();
     expect(workspaceActions.restoreWorktreeSession).toHaveBeenCalledOnce();
     expect(restored.detach).toHaveBeenCalledOnce();
@@ -305,6 +322,39 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
     );
     expect(nextAlert.querySelector('button')).toBeNull();
   });
+
+  it.each([
+    [secondary, primary],
+    [secondary, '/work/third'],
+    [primary, secondary],
+  ])(
+    'opens %s without waiting for live-state in %s',
+    async (target, failing) => {
+      connectionState.capabilities!.workspaces!.push({
+        id: 'w-t',
+        cwd: '/work/third',
+        primary: false,
+        trusted: true,
+      });
+      targetCwd = target;
+      await renderPanel();
+      const restored = restoredClient(target);
+      workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+      onOpenSession.mockImplementationOnce((...args) =>
+        args[4].onRestoreAccepted(),
+      );
+      const beforeRestore = targetListRequests();
+      workspaceClient.getWorkspaceSessionLiveState.mockClear();
+      failingLiveCwd = failing;
+      await act(async () => restoreButton().click());
+      expect(workspaceClient.getWorkspaceSessionLiveState).toHaveBeenCalledWith(
+        failing,
+      );
+      expect(targetListRequests()).toBe(beforeRestore + 1);
+      expect(onOpenSession).toHaveBeenCalledOnce();
+      expect(restored.detach).not.toHaveBeenCalled();
+    },
+  );
 
   it('still opens a restored secondary session if only the primary refresh fails', async () => {
     targetCwd = secondary;

@@ -58,8 +58,11 @@ export interface OtherWorkspaceSessionsResult {
   /** Workspaces with an error still needing a catalog notice. */
   erroredCwds: string[];
   stale: boolean;
-  /** Only a failure in the requested workspace rejects the combined refresh. */
-  reload: (failOnErrorCwd?: string) => Promise<void>;
+  /** During restore, only the target workspace determines completion and failure. */
+  reload: (options?: {
+    interactive?: boolean;
+    restoreCwd?: string;
+  }) => Promise<void>;
 }
 
 const EMPTY: DaemonSessionSummary[] = [];
@@ -203,10 +206,11 @@ export function useOtherWorkspaceSessions(
     const errored: string[] = [];
     snapshots.forEach((snapshot, index) => {
       const cwd = queries[index]?.workspaceCwd;
+      if (!cwd) return;
+      const liveError = liveStateErrors.get(cwd);
       if (
-        cwd &&
-        ((snapshot.error && snapshot.error !== reportedError) ||
-          liveStateErrors.has(cwd))
+        (snapshot.error && snapshot.error !== reportedError) ||
+        (liveError && liveError !== reportedError)
       ) {
         errored.push(cwd);
       }
@@ -224,14 +228,14 @@ export function useOtherWorkspaceSessions(
       ),
     [enabled, snapshots],
   );
-  const reload = useCallback(
-    async (failOnErrorCwd?: string) => {
+  const reload = useCallback<OtherWorkspaceSessionsResult['reload']>(
+    async ({ interactive, restoreCwd } = {}) => {
       await Promise.all(
         queries.map((query) => {
-          const request = store.refresh(query);
-          return query.workspaceCwd === failOnErrorCwd
-            ? request
-            : request.catch(() => undefined);
+          const request = store.refresh(query, { interactive });
+          if (query.workspaceCwd === restoreCwd) return request;
+          const settled = request.catch(() => undefined);
+          return restoreCwd ? undefined : settled;
         }),
       );
     },

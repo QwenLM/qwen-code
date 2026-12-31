@@ -1259,19 +1259,21 @@ function SessionOverviewPanelInner({
   }, []);
 
   const reloadData = useCallback(
-    (restoreCwd?: string) => {
-      const settle = <T,>(request: Promise<T>) =>
-        request.catch(() => undefined);
-      return Promise.all([
-        restoreCwd && restoreCwd === scopedWorkspaceCwd
-          ? reload({ failOnError: true })
-          : settle(reload()),
-        restoreCwd && restoreCwd !== scopedWorkspaceCwd
-          ? reloadOther(restoreCwd)
-          : settle(reloadOther()),
-        needsFullStatusReport ? settle(statusReload()) : Promise.resolve(),
-        settle(reloadStandalone()),
+    (options?: { interactive?: boolean; restoreCwd?: string }) => {
+      const { interactive, restoreCwd } = options ?? {};
+      const restoringScoped =
+        restoreCwd !== undefined && restoreCwd === scopedWorkspaceCwd;
+      const scoped = reload({ interactive, failOnError: restoringScoped });
+      const other = reloadOther(options);
+      const all = Promise.allSettled([
+        scoped,
+        other,
+        needsFullStatusReport ? statusReload() : undefined,
+        reloadStandalone(),
       ]);
+      // An unrelated live-state poll can stay pending until its next successful sync.
+      if (restoreCwd) return restoringScoped ? scoped : other;
+      return all;
     },
     [
       needsFullStatusReport,
@@ -1282,19 +1284,26 @@ function SessionOverviewPanelInner({
       statusReload,
     ],
   );
-  const refresh = useCallback(() => {
-    if (refreshing) return false;
-    setActionError(null);
-    setRefreshing(true);
-    setOverviewRefreshVersion((version) => version + 1);
-    void Promise.all([
-      reloadData(),
-      managedEnabled ? reloadManaged() : Promise.resolve(),
-    ]).finally(() => setRefreshing(false));
-    return true;
-  }, [managedEnabled, refreshing, reloadData, reloadManaged]);
+  const startRefresh = useCallback(
+    (interactive: boolean) => {
+      if (refreshing) return false;
+      setActionError(null);
+      setRefreshing(true);
+      setOverviewRefreshVersion((version) => version + 1);
+      void Promise.all([
+        reloadData({ interactive }),
+        managedEnabled ? reloadManaged() : Promise.resolve(),
+      ]).finally(() => setRefreshing(false));
+      return true;
+    },
+    [managedEnabled, refreshing, reloadData, reloadManaged],
+  );
 
-  useOverviewResumeRefresh({ enabled: available, onResume: refresh });
+  const refresh = useCallback(() => startRefresh(true), [startRefresh]);
+  useOverviewResumeRefresh({
+    enabled: available,
+    onResume: () => startRefresh(false),
+  });
 
   // Route each batch through its owning client: workspace-qualified routes
   // per secondary workspace, the standalone client routes for no-workspace
@@ -1514,7 +1523,10 @@ function SessionOverviewPanelInner({
           restoredSession = restored;
           if (!mountedRef.current) return;
           try {
-            await reloadData(card.workspaceCwd);
+            await reloadData({
+              restoreCwd: card.workspaceCwd,
+              interactive: true,
+            });
           } catch (error) {
             refreshError = error instanceof Error ? error : null;
             throw error;
