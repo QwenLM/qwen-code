@@ -973,7 +973,9 @@ describe('WebShellSidebar overload strip', () => {
       const more = container.querySelector(
         '[data-web-shell-rail-more-trigger]',
       )!;
-      expect(more.querySelector('.lucide-ellipsis')).not.toBeNull();
+      expect(
+        more.querySelector('[data-testid="qwen-brand-mark"]'),
+      ).not.toBeNull();
       expect(
         more
           .querySelector('[data-web-shell-status-ring]')

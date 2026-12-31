@@ -460,6 +460,13 @@ export class ManagedShellPublisherRegistry
     return this.sessions.size > 0 || this.executions.size > 0;
   }
 
+  /** Whether a background capture needs no publisher of its Session. */
+  get ownsBackgroundCaptures(): boolean {
+    return (
+      this.observation.enabled && this.observation.workspaceId !== undefined
+    );
+  }
+
   hasSession(sessionId: string): boolean {
     return this.sessions.has(sessionId);
   }
@@ -768,11 +775,7 @@ export class ManagedShellPublisherRegistry
   }> {
     const background =
       (request.capture as { background?: boolean }).background === true;
-    if (
-      background &&
-      this.observation.enabled &&
-      this.observation.workspaceId !== undefined
-    ) {
+    if (background && this.ownsBackgroundCaptures) {
       return this.prepareWorkerOwned(request);
     }
     const descriptor = this.sessions.get(request.reference.sessionId);

@@ -25,7 +25,8 @@ import {
   usePersonalWorkerCatalog,
 } from './compute-nodes/PersonalWorkerCatalogProvider';
 import {
-  formatPersonalWorkerBadgeText,
+  formatPersonalWorkerBadgeParts,
+  type PersonalWorkerBadgeStatus,
   formatPersonalWorkerTooltip,
 } from './compute-nodes/personal-worker-workspace-meta';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
@@ -89,6 +90,7 @@ export interface ManagedSidebarWorkspaceOption {
   readonly label: string;
   readonly count?: number;
   readonly executionLabel?: string;
+  readonly executionStatus?: PersonalWorkerBadgeStatus;
   readonly remoteWorker?: boolean;
   readonly title?: string;
 }
@@ -672,11 +674,16 @@ export function useManagedSidebarBridge({
       const label = ws.displayName || ws.workspaceId;
       const workerMeta = personalWorkerCatalog.getWorkspaceMeta(ws.workspaceId);
       if (workerMeta) {
+        const { host, status } = formatPersonalWorkerBadgeParts(
+          workerMeta,
+          workerCopy,
+        );
         return {
           workspaceId: ws.workspaceId,
           label,
           remoteWorker: true,
-          executionLabel: formatPersonalWorkerBadgeText(workerMeta, workerCopy),
+          executionLabel: host,
+          executionStatus: status,
           title: formatPersonalWorkerTooltip(
             label,
             workerMeta,

@@ -10198,7 +10198,9 @@ export function WebShellSidebar({
                 : undefined
             }
             railFooterSlot={
-              homeHidden ? resolveSidebarSlot(slots?.railFooter) : undefined
+              homeHidden || compactRail
+                ? resolveSidebarSlot(slots?.railFooter)
+                : undefined
             }
             collapsedHeadroom={
               showRailResourceTrigger && (

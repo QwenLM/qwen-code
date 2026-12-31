@@ -257,6 +257,7 @@ export function SessionSortMenu({
         : undefined;
     const label = source ? `${name} · ${source}` : name;
     const executionLabel = local ? undefined : row.executionLabel;
+    const executionStatus = local ? undefined : row.executionStatus;
     return {
       value: local
         ? `workspace:${row.cwd}`
@@ -264,7 +265,9 @@ export function SessionSortMenu({
       label,
       // The pill renders inside the option, so the explicit name has to carry
       // the same execution hint or assistive tech loses it.
-      ariaLabel: executionLabel ? `${label} · ${executionLabel}` : label,
+      ariaLabel: executionLabel
+        ? `${label} · ${executionLabel}${executionStatus?.suffix ?? ''}`
+        : label,
       title: local ? label : (row.title ?? label),
       execution: local
         ? undefined
@@ -290,8 +293,9 @@ export function SessionSortMenu({
           )}
           {!local && row.executionLabel && (
             <WorkspaceExecutionPill
-              className="max-w-full"
+              className="max-w-full sm:max-w-full"
               remote={Boolean(row.remoteWorker)}
+              status={executionStatus}
             >
               {row.executionLabel}
             </WorkspaceExecutionPill>

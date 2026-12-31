@@ -27,6 +27,8 @@ import {
   type SwarmBoardMessage,
   type SwarmDirectMessageParams,
   type SwarmDirectMessageRecord,
+  type SwarmDreamConsolidationConfig,
+  type SwarmDreamConsolidationResult,
   type SwarmForkResetParams,
   type SwarmInspectWorkerDiffParams,
   type SwarmKvCacheWarmingConfig,
@@ -61,6 +63,13 @@ import {
   type ApplyWorkerPatchResult,
   type InspectWorkerDiffResult,
 } from './swarm-diff.js';
+import {
+  consolidateSwarmToTeamMemory,
+  normalizeSwarmDreamConfig,
+  type SwarmDreamDistiller,
+  type SwarmDreamStopPolicy,
+} from './swarm-dream.js';
+import { readSwarmDreamStopPolicy } from './swarm-settings.js';
 import {
   buildMidTurnBoardSteerText,
   buildMidTurnDirectSteerText,
@@ -133,6 +142,7 @@ interface ActiveSwarmSession {
   readonly inFlightWorkflowTokens: Map<string, number>;
   readonly kvWarming: SwarmKvWarmingController;
   kvWarmingSyncEpoch: number;
+  readonly dreamConsolidation?: SwarmDreamConsolidationConfig;
   readonly resettingMembers: Set<string>;
   readonly retiringSessionIds: Set<string>;
   persistedTeamOutputTokens: number;
@@ -164,6 +174,9 @@ export interface SwarmOrchestratorOptions {
   readonly worktreeOps?: SwarmWorktreeOperations;
   readonly workflowDispatchFactory?: SwarmWorkflowDispatchFactory;
   readonly kvCacheWarming?: SwarmKvCacheWarmingConfig;
+  readonly dreamConsolidation?: SwarmDreamConsolidationConfig;
+  readonly dreamDistiller?: SwarmDreamDistiller;
+  readonly resolveDreamPolicy?: () => SwarmDreamStopPolicy | undefined;
 }
 
 export const SWARM_WORKER_STATIC_PREFIX = [
@@ -589,6 +602,16 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
   private readonly worktreeOps: SwarmWorktreeOperations;
   private readonly workflowDispatchFactory?: SwarmWorkflowDispatchFactory;
   private readonly defaultKvCacheWarming?: SwarmKvCacheWarmingConfig;
+  private readonly defaultDreamConsolidation?: SwarmDreamConsolidationConfig;
+  private readonly dreamDistiller?: SwarmDreamDistiller;
+  private readonly resolveDreamPolicy?: () => SwarmDreamStopPolicy | undefined;
+  private readonly dreamAborts = new Set<AbortController>();
+  private readonly dreamRunsBySwarmId = new Map<
+    string,
+    Promise<SwarmDreamConsolidationResult>
+  >();
+  private dreamQueue: Promise<void> = Promise.resolve();
+  private disposed = false;
 
   constructor(
     private readonly runtime: WorkspaceRuntime,
@@ -600,6 +623,9 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     this.worktreeOps = options.worktreeOps ?? defaultWorktreeOps;
     this.workflowDispatchFactory = options.workflowDispatchFactory;
     this.defaultKvCacheWarming = options.kvCacheWarming;
+    this.defaultDreamConsolidation = options.dreamConsolidation;
+    this.dreamDistiller = options.dreamDistiller;
+    this.resolveDreamPolicy = options.resolveDreamPolicy;
     this.mcpServer = new SwarmMcpServer(this);
   }
 
@@ -1934,6 +1960,11 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       params.kvCacheWarming ?? this.defaultKvCacheWarming,
       { allowSubSecondInterval: true },
     );
+    const dreamConsolidation =
+      params.dreamConsolidation ?? this.defaultDreamConsolidation;
+    if (dreamConsolidation) {
+      normalizeSwarmDreamConfig(dreamConsolidation);
+    }
 
     const kvWarming = new SwarmKvWarmingController({
       config: kvWarmingConfig,
@@ -1986,6 +2017,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       inFlightWorkflowTokens: new Map(),
       kvWarming,
       kvWarmingSyncEpoch: 0,
+      ...(dreamConsolidation ? { dreamConsolidation } : {}),
       resettingMembers: new Set(),
       retiringSessionIds: new Set(),
       persistedTeamOutputTokens: initialUsage.totalOutputTokens,
@@ -2028,7 +2060,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     ) {
       // An unwatched coordinator is never reclaimed: undo the activation.
       if (this.getActiveSwarmForSession(coordinatorSessionId) === active) {
-        await this.stopSwarm(coordinatorSessionId);
+        await this.stopSwarm(coordinatorSessionId, { skipDream: true });
       }
       throw new Error('Could not subscribe to the coordinator session.');
     }
@@ -2064,7 +2096,10 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     return snapshot;
   }
 
-  async stopSwarm(coordinatorSessionId: string): Promise<{ stopped: boolean }> {
+  async stopSwarm(
+    coordinatorSessionId: string,
+    options?: { skipDream?: boolean; dreamPolicy?: SwarmDreamStopPolicy },
+  ): Promise<{ stopped: boolean }> {
     const active = this.getActiveSwarmForSession(coordinatorSessionId);
     if (!active || active.disposed) return { stopped: false };
 
@@ -2127,7 +2162,108 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       this.swarmIdByCoordinatorSession.delete(coordinatorSessionId);
     }
     this.emitUpdated(active, await active.store.getHead(), 'stopped');
+    if (!options?.skipDream && !this.disposed) {
+      this.maybeSchedulePostSwarmDream(active, options?.dreamPolicy);
+    }
     return { stopped: true };
+  }
+
+  private maybeSchedulePostSwarmDream(
+    active: ActiveSwarmSession,
+    explicitPolicy?: SwarmDreamStopPolicy,
+  ): void {
+    const policy = explicitPolicy ?? this.resolveDreamPolicy?.();
+    if (!policy || !policy.swarmEnabled || !policy.teamMemoryEnabled) {
+      return;
+    }
+    let effective;
+    try {
+      effective = normalizeSwarmDreamConfig({
+        ...policy.dreamConfig,
+        ...active.dreamConsolidation,
+      });
+    } catch {
+      return;
+    }
+    if (!effective.enabled) {
+      return;
+    }
+    this.schedulePostSwarmDream(active, effective.maxEntries);
+  }
+
+  private schedulePostSwarmDream(
+    active: ActiveSwarmSession,
+    maxEntries: number,
+  ): void {
+    const abort = new AbortController();
+    this.dreamAborts.add(abort);
+
+    const run = async (): Promise<SwarmDreamConsolidationResult> => {
+      try {
+        const [meta, posts, plan] = await Promise.all([
+          active.store.readMeta(),
+          active.store.readBoard(),
+          active.store.readPlan(),
+        ]);
+        if (!meta) {
+          const now = Date.now();
+          return {
+            schemaVersion: 1,
+            swarmId: active.swarmId,
+            status: 'skipped',
+            reason: 'missing_metadata',
+            entryCount: 0,
+            writtenFiles: [],
+            skippedDuplicateCount: 0,
+            rejectedInvalidCount: 0,
+            rejectedSecretCount: 0,
+            startedAt: now,
+            completedAt: now,
+          };
+        }
+        const result = await consolidateSwarmToTeamMemory({
+          workspaceCwd: this.runtime.workspaceCwd,
+          artifacts: {
+            swarmId: active.swarmId,
+            meta,
+            posts,
+            plan,
+          },
+          maxEntries,
+          runtime: this.runtime,
+          distiller: this.dreamDistiller,
+          signal: abort.signal,
+        });
+        await active.store.writeDreamResult(result).catch(() => {});
+        if (!this.disposed) {
+          const head = await active.store.getHead().catch(() => 0);
+          this.emitUpdated(active, head, `dream_${result.status}`);
+        }
+        return result;
+      } finally {
+        this.dreamAborts.delete(abort);
+      }
+    };
+
+    const queued = this.dreamQueue.then(run, run);
+    this.dreamQueue = queued.then(
+      () => undefined,
+      () => undefined,
+    );
+    if (this.dreamRunsBySwarmId.size >= 64) {
+      const oldestKey = this.dreamRunsBySwarmId.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.dreamRunsBySwarmId.delete(oldestKey);
+      }
+    }
+    this.dreamRunsBySwarmId.set(active.swarmId, queued);
+  }
+
+  waitForDreamConsolidation(
+    swarmId: string,
+  ): Promise<SwarmDreamConsolidationResult | undefined> {
+    const pending = this.dreamRunsBySwarmId.get(swarmId);
+    return pending ? pending : Promise.resolve(undefined);
   }
 
   async getSnapshot(
@@ -4354,10 +4490,19 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
   }
 
   async dispose(): Promise<void> {
+    this.disposed = true;
+    for (const abort of this.dreamAborts) {
+      abort.abort();
+    }
     const coordinatorIds = [...this.swarmIdByCoordinatorSession.keys()];
     for (const id of coordinatorIds) {
-      await this.stopSwarm(id).catch(() => {});
+      await this.stopSwarm(id, { skipDream: true }).catch(() => {});
     }
+    if (this.dreamRunsBySwarmId.size > 0) {
+      await Promise.allSettled([...this.dreamRunsBySwarmId.values()]);
+      this.dreamRunsBySwarmId.clear();
+    }
+    this.dreamAborts.clear();
     this.listeners.clear();
   }
 }
@@ -4372,7 +4517,9 @@ export function getSwarmOrchestrator(
 ): SwarmOrchestrator {
   let orchestrator = orchestratorsByRuntime.get(runtime);
   if (!orchestrator) {
-    orchestrator = new SwarmOrchestrator(runtime);
+    orchestrator = new SwarmOrchestrator(runtime, {
+      resolveDreamPolicy: () => readSwarmDreamStopPolicy(runtime),
+    });
     orchestratorsByRuntime.set(runtime, orchestrator);
     runtime.generationGuard?.onClose?.(() => {
       void orchestrator!.dispose();
