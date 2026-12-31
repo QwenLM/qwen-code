@@ -13,7 +13,7 @@ import { sessionAttachmentsRoots } from '@qwen-code/serve/session-attachments-ro
 export function historyAttachmentRoots(config: Config) {
   const base = config.storage.getRuntimeBaseDir();
   const { root, fallback } = sessionAttachmentsRoots(
-    config.getTargetDir(),
+    config.storage.getProjectRoot(),
     base,
   );
   return {

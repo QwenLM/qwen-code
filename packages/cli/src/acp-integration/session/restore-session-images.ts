@@ -36,11 +36,12 @@ function unavailable(index: number): Part {
 export async function restoreSessionImages(
   config: Config,
   history: Content[],
+  transportSessionId: string,
 ): Promise<void> {
   const groups = takePendingSessionImages(history);
   if (!groups.length) return;
   const { primary, legacy } = historyAttachmentRoots(config);
-  const sessionId = config.getSessionId();
+  const sessionIds = [transportSessionId, config.getSessionId()];
   const { imagePayloadThreshold, maxRecentImages } = resolveCompactionTuning(
     config.getChatCompression(),
   );
@@ -81,7 +82,7 @@ export async function restoreSessionImages(
       reads--;
       const file = await readHistoryAttachmentWithPath(
         primary,
-        [sessionId],
+        sessionIds,
         ref.attachmentId,
         legacy,
         ref.size,

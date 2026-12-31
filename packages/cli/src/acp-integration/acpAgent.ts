@@ -18307,6 +18307,10 @@ class QwenAgent implements Agent {
       settings.user.path,
     );
     sandboxGuards.assertSandboxSessionConfigPreserved(this.config, config);
+    // /clear rotates the recording ID while the ACP transport keeps its ID.
+    const transportSessionId = normalizeSessionIdForLookup(
+      config.getSessionId(),
+    );
     if (
       this.isTrustedManagedParent() &&
       process.env[QWEN_CODE_SERVE_ENV] === '1' &&
@@ -18325,15 +18329,12 @@ class QwenAgent implements Agent {
           const { restoreSessionImages } = await import(
             './session/restore-session-images.js'
           );
-          await restoreSessionImages(config, history);
+          await restoreSessionImages(config, history, transportSessionId);
         };
       }
     }
     workflowAncestorTrustSession.config = config;
-    // /clear rotates the recording ID while the ACP transport keeps its ID.
-    workflowAncestorTrustSession.sessionId = normalizeSessionIdForLookup(
-      config.getSessionId(),
-    );
+    workflowAncestorTrustSession.sessionId = transportSessionId;
     if (sessionSource) {
       config.setSessionSource(sessionSource.sourceType, sessionSource.sourceId);
     }

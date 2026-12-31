@@ -29,7 +29,7 @@ const pngA =
 const pngB =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4wcIOAAJrANSsf/3TAAAAAElFTkSuQmCC';
 const context = 'User attachment stored on the daemon host.';
-const sessionId = 'original';
+const sessionId = '550e8400-e29b-41d4-a716-446655440000';
 let dir: string;
 let config: Config;
 let first: SessionAttachmentReference;
@@ -50,7 +50,7 @@ beforeEach(async () => {
   config = {
     getSessionId: () => sessionId,
     getTargetDir: () => dir,
-    storage: { getRuntimeBaseDir: () => dir },
+    storage: { getRuntimeBaseDir: () => dir, getProjectRoot: () => dir },
     getChatCompression: () => undefined,
   } as unknown as Config;
   first = await upload('a.png', pngA);
@@ -69,7 +69,7 @@ function record(uuid: string) {
     timestamp: '2026-12-30T00:00:00Z',
     cwd: dir,
     version: 'test',
-    sessionId,
+    sessionId: config.getSessionId(),
   };
 }
 
@@ -88,7 +88,7 @@ function prompt(
 
 async function restore(...messages: ChatRecord[]) {
   const { apiHistory } = buildSessionHistoryFromConversation({ messages });
-  await restoreSessionImages(config, apiHistory);
+  await restoreSessionImages(config, apiHistory, sessionId);
   return apiHistory;
 }
 
@@ -105,7 +105,7 @@ it('restores images and host paths once, in upload order within each turn', asyn
     prompt('compare', second, first),
     prompt('repeat', first),
   );
-  await restoreSessionImages(config, history);
+  await restoreSessionImages(config, history, sessionId);
   expect(history.map(images)).toEqual([[pngB, pngA], [pngA]]);
   expect(texts(history[0])).toEqual([
     expect.stringContaining('b.png'),
@@ -113,6 +113,27 @@ it('restores images and host paths once, in upload order within each turn', asyn
     'compare',
   ]);
   expect(texts(history[1])[0]).toContain(context);
+});
+
+it('keeps reading the bound workspace after session/cd', async () => {
+  vi.spyOn(config, 'getTargetDir').mockReturnValue(join(dir, 'worktree'));
+  const [content] = await restore(prompt('compare', first));
+  expect(images(content)).toEqual([pngA]);
+});
+
+it('prefers the transport store after /clear rotates the recording ID', async () => {
+  const rotated = '550e8400-e29b-41d4-a716-446655440001';
+  vi.spyOn(config, 'getSessionId').mockReturnValue(rotated);
+  await upload('a.png', pngB, rotated);
+  const fallback = await upload('fallback.png', pngB, rotated);
+  const [content] = await restore(prompt('compare', first, fallback));
+  expect(images(content)).toEqual([pngA, pngB]);
+});
+
+it('finds uploads under the normalized ID of an uppercase transcript', async () => {
+  vi.spyOn(config, 'getSessionId').mockReturnValue(sessionId.toUpperCase());
+  const [content] = await restore(prompt('compare', first));
+  expect(images(content)).toEqual([pngA]);
 });
 
 it('keeps both neighbors when an attachment is gone', async () => {
@@ -145,7 +166,7 @@ it.skipIf(process.platform === 'win32')(
     const { root } = historyAttachmentRoots(config).primary;
     await symlink(
       join(root, 'session-other', 'private.png'),
-      join(root, 'session-original', 'link.png'),
+      join(root, `session-${sessionId}`, 'link.png'),
     );
     const [content] = await restore(
       prompt('check', { ...first, attachmentId: 'link.png' }),
