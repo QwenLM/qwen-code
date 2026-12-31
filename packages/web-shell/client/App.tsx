@@ -1764,7 +1764,7 @@ export interface WebShellProps extends ThemePresetOptions {
    * `true`/omitted still requires the capability to be satisfied.
    */
   fileUploadEnabled?: boolean;
-  /** Preferred file-drop destination. Omitted: ask only when both are available.
+  /** Preferred file-drop destination. Defaults to attach. Managed asks when both are available.
    * If the preference is unavailable, use the sole available destination.
    */
   fileDropAction?: 'upload' | 'attach';
