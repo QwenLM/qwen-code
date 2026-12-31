@@ -179,6 +179,56 @@ function createDetailedBackgroundScenario() {
   });
 }
 
+test('compact background row separates the PR and its signals only when space permits', async ({
+  page,
+}, testInfo) => {
+  const scenario = createDetailedBackgroundScenario();
+  scenario.sessions = [scenario.sessions[0]!];
+  const session = scenario.sessions[0]!;
+  session.displayName = LONG_SESSION_TITLE;
+  session.prs = [
+    {
+      number: 23377,
+      url: 'https://github.com/QwenLM/qwen-code/pull/23377',
+      state: 'open',
+      activity: {
+        observedAt: new Date().toISOString(),
+        checks: 'failing',
+        failingChecks: ['CI'],
+        reviewDecision: 'changes_requested',
+      },
+    },
+  ];
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+  const tag = sidebar.locator('[data-web-shell-session-background-tag]');
+  const badge = sidebar.locator('[data-web-shell-pr-badge]');
+  const signals = badge.locator('[data-web-shell-pr-attention]');
+  await expect(signals).toBeVisible();
+  for (const width of [360, 260]) {
+    await sidebar.evaluate((el, px) => {
+      el.style.setProperty('--web-shell-sidebar-width', `${px}px`);
+    }, width);
+    await expect(sidebar).toHaveCSS('width', `${width}px`);
+    const tagBox = (await tag.boundingBox())!;
+    const badgeBox = (await badge.boundingBox())!;
+    expect(badgeBox.x - tagBox.x - tagBox.width).toBeCloseTo(
+      width === 360 ? 6 : 4,
+    );
+    await expect(signals).toHaveCSS(
+      'padding-inline-start',
+      width === 360 ? '5px' : '3px',
+    );
+  }
+});
+
 async function expectDetailedBackgroundRowLayout(
   page: import('@playwright/test').Page,
   minHeight: number,

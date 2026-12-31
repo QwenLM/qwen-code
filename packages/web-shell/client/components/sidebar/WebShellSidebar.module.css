@@ -4727,6 +4727,18 @@ button.livePendingSession:hover {
   );
 }
 
+.sessionRow > .sessionBackgroundTag + [data-web-shell-pr-badge] {
+  --pr-spacing: clamp(0px, var(--expanded-sidebar-width) - 320px, 2px);
+  margin-inline-start: calc(2px + var(--pr-spacing));
+}
+
+.sessionRow
+  > .sessionBackgroundTag
+  + [data-web-shell-pr-badge]
+  [data-web-shell-pr-attention] {
+  padding-inline-start: calc(3px + var(--pr-spacing));
+}
+
 .sessionBackgroundTagConcurrent {
   color: var(--muted-foreground);
   background: var(--sidebar-accent);
