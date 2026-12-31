@@ -390,7 +390,8 @@
   flex: 1;
 }
 
-.chatSummaryIcon:has([data-slot='spinner']) {
+.chatSummaryIcon:has([data-slot='spinner']),
+.chatSummaryIcon:has(+ .liveCommands) {
   align-self: flex-start;
   margin-top: calc(
     var(--web-shell-text-sm, calc(13px * var(--web-shell-font-scale, 1))) *

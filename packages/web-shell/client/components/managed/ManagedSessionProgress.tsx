@@ -1,20 +1,42 @@
-import type { ManagedAgentSessionSummary } from './managed-agent-provider';
+import type {
+  ManagedAgentSessionEvent,
+  ManagedAgentSessionSummary,
+} from './managed-agent-provider';
 import { isManagedSessionRunning } from './managed-agent-provider';
 import { useSharedNow } from '../../hooks/useSharedNow';
 import { useI18n } from '../../i18n';
 import { Spinner } from '../ui/spinner';
 import styles from '../StreamingStatus.module.css';
+import { useManagedSessionProgressWaitText } from './managed-session-progress-messages';
+
+function waitingForWorkspace(
+  summary: ManagedAgentSessionSummary,
+  events: readonly ManagedAgentSessionEvent[],
+) {
+  if (!summary.activeTurnId || summary.phase === 'cancelling') return false;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const { sessionId, turnId, type } = events[i];
+    if (sessionId !== summary.sessionId || turnId !== summary.activeTurnId)
+      continue;
+    if (type === 'artifact_changed' || type === 'context_changed') continue;
+    return type === 'workspace_wait';
+  }
+  return false;
+}
 
 export function ManagedSessionProgress({
+  events,
   summary,
   submitting,
   loading,
 }: {
+  events: readonly ManagedAgentSessionEvent[];
   summary?: ManagedAgentSessionSummary;
   submitting: boolean;
   loading: boolean;
 }) {
   const { t } = useI18n();
+  const waitText = useManagedSessionProgressWaitText();
   const active = summary && isManagedSessionRunning(summary.phase);
   const now = useSharedNow(Boolean(active));
   if (!submitting && !loading && !active) return null;
@@ -27,7 +49,9 @@ export function ManagedSessionProgress({
           ? t('managed.sending')
           : loading
             ? t('managed.loading')
-            : t(`managed.phase.${summary!.phase}`)}
+            : waitingForWorkspace(summary!, events)
+              ? waitText
+              : t(`managed.phase.${summary!.phase}`)}
       </span>
       {active && !submitting && !loading && (
         <span className={styles.meta}>

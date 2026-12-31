@@ -1242,6 +1242,8 @@ export interface BridgeSessionSummary {
    * synchronously at admission, before promptActive — covers the
    * attachment-resolution window hasActivePrompt alone misses. */
   pendingPromptCount?: number;
+  /** True while a daemon-owned side request, including a running shell command, is active. */
+  hasActiveSideRequest?: boolean;
   /** Per-session active-work observation. `idle` is emitted only from a
    * fresh snapshot that covers every negotiated hold category. */
   activeWorkState?: 'active' | 'idle' | 'unknown' | 'unsupported';
@@ -2102,21 +2104,6 @@ export interface WorkspaceEventBridge extends WorkspaceEventPublisher {
   knownClientIds(): ReadonlySet<string>;
 }
 
-/** The protocol types a method once its family has moved there. */
-export type WorkspaceCommandArgs<M extends string> =
-  M extends keyof DaemonToChildRequests
-    ? [
-        params: ParamsOf<DaemonToChildRequests, M>,
-        opts?: { timeoutMs?: number },
-      ]
-    : [params?: Record<string, unknown>, opts?: { timeoutMs?: number }];
-
-/** `unknown` until the protocol types the method; the caller narrows it. */
-export type WorkspaceCommandResult<M extends string> =
-  M extends keyof DaemonToChildRequests
-    ? ResultOf<DaemonToChildRequests, M>
-    : unknown;
-
 /**
  * Delegation approval guard. `allowIdleEviction` guards accept `observed` to
  * validate the first context read exactly once (a second `observed` call
@@ -2128,20 +2115,6 @@ export type SessionApprovalModeGuard = (observed?: {
   mode: ApprovalMode;
   planExecutionMode?: ApprovalMode;
 }) => void;
-
-/** The bridge adds the workspace's directory. */
-export type WorkspaceStatusParams<M extends string> =
-  M extends keyof DaemonToChildRequests
-    ? Omit<ParamsOf<DaemonToChildRequests, M>, 'cwd'>
-    : Record<string, unknown>;
-
-/** What the caller's `idle` returns until the protocol types the method. */
-export type WorkspaceStatusResult<
-  M extends string,
-  T,
-> = M extends keyof DaemonToChildRequests
-  ? ResultOf<DaemonToChildRequests, M>
-  : T;
 
 export interface AcpSessionBridge extends WorkspaceEventBridge {
   retireSessionIfIdle?(
@@ -2325,9 +2298,24 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * Disarm the worktree-reset admission barrier. Idempotent; the reset route
    * calls it on every transfer outcome up to the marker flip. Past the flip
    * only a completed severance clears it, so a post-commit failure leaves the
-   * barrier armed for the retry that finishes the transfer.
+   * barrier armed for the retry that finishes the transfer. Only releases the
+   * legacy sticky arm; owned barriers are released through their token.
    */
   clearSessionResetPending?(sessionId: string): void;
+
+  /**
+   * Arm an owned reset-pending barrier and return its idempotent release.
+   * Unlike the sticky legacy arm, releasing one owner never clears another
+   * route's barrier or a reset barrier intentionally left armed after a
+   * committed transfer. Optional so lightweight fakes may omit it.
+   */
+  acquireSessionResetPending?(sessionId: string): () => void;
+
+  /**
+   * Whether any reset-pending barrier (legacy or owned) is currently armed
+   * for the session id. Optional so lightweight fakes may omit it.
+   */
+  isSessionResetPending?(sessionId: string): boolean;
 
   /**
    * Detach every client registered on a live session. The last detach runs
@@ -2775,14 +2763,14 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   /**
    * Generic workspace-status query delegated through the live ACP channel.
-   * Returns `idle()` when no child is running. Used by DaemonWorkspaceService
-   * to forward status methods without coupling to their concrete shapes.
+   * Returns `idle()` when no child is running. The bridge adds the
+   * workspace's directory to `params`.
    */
-  queryWorkspaceStatus<M extends string, T>(
+  queryWorkspaceStatus<M extends keyof DaemonToChildRequests>(
     method: M,
-    idle: () => WorkspaceStatusResult<M, T>,
-    params?: WorkspaceStatusParams<M>,
-  ): Promise<WorkspaceStatusResult<M, T>>;
+    idle: () => ResultOf<DaemonToChildRequests, M>,
+    params?: Omit<ParamsOf<DaemonToChildRequests, M>, 'cwd'>,
+  ): Promise<ResultOf<DaemonToChildRequests, M>>;
 
   /**
    * Generic workspace command invocation delegated through the live ACP
@@ -2790,10 +2778,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * idle fallback). Used by DaemonWorkspaceService for mutations that
    * require an active channel (e.g. MCP restart).
    */
-  invokeWorkspaceCommand<M extends string>(
+  invokeWorkspaceCommand<M extends keyof DaemonToChildRequests>(
     method: M,
-    ...args: WorkspaceCommandArgs<M>
-  ): Promise<WorkspaceCommandResult<M>>;
+    params: ParamsOf<DaemonToChildRequests, M>,
+    opts?: { timeoutMs?: number },
+  ): Promise<ResultOf<DaemonToChildRequests, M>>;
 
   /**
    * Run a hidden workspace-level managed-memory remember task. This

@@ -198,6 +198,11 @@ class ManagedGitHubPrPreviewCacheTest {
         var previewOff = config.managedGitHubPrPreview(credentials, provider, false, true, true);
         assertThat(previewOff.available()).isFalse();
         assertThat(previewOff.previewCacheAvailable()).isFalse();
+        assertThatThrownBy(() -> previewOff.read("t", "a", negotiatedSummary("ws", "tab", "prefer"), false))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(400);
+                    assertThat(e.getCode()).isEqualTo("invalid_request");
+                });
         verify(executor, never()).list(any(), any(), any(), any(), any(Boolean.class), any(Integer.class), any(), any());
         verify(executor, never()).revokeLists(any(), any(), any());
     }

@@ -3460,6 +3460,10 @@
           "hasActivePrompt": {
             "type": "boolean"
           },
+          "hasActiveSideRequest": {
+            "type": "boolean",
+            "description": "A shell or other side request is currently running in the session. Absent when none is active; never false."
+          },
           "pendingPromptCount": {
             "type": "integer",
             "minimum": 0,
@@ -4074,6 +4078,10 @@
         "properties": {
           "slug": {
             "type": "string"
+          },
+          "lazy": {
+            "type": "boolean",
+            "description": "Internal hint: defer materialization of an eligible default Web Shell worktree. Accepted only as the object's sole property; ignored by daemons without lazy-worktree support."
           }
         },
         "additionalProperties": false
@@ -5005,6 +5013,10 @@
           "hasActivePrompt": {
             "type": "boolean"
           },
+          "hasActiveSideRequest": {
+            "type": "boolean",
+            "description": "A shell or other side request is currently running in the session. Absent when none is active; never false."
+          },
           "activeWorkState": {
             "type": "string",
             "enum": ["active", "idle", "unknown", "unsupported"]
@@ -5177,6 +5189,13 @@
             "type": "integer",
             "minimum": 0,
             "description": "The verified workspace extension generation to reserve. Requires pinExtensions."
+          },
+          "promptId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "x-qwen-capability": "caller_prompt_id",
+            "description": "Fresh lowercase UUID v4 per logical turn. Check caller_prompt_id before sending. Omit idempotencyKey or set it to the same value. Receipt replay and historical conflict detection are bounded."
           },
           "idempotencyKey": {
             "type": "string",
