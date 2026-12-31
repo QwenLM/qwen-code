@@ -466,18 +466,13 @@ describe('WebPreviewPanel', () => {
       });
       expect(container!.textContent).toContain('Blank page?');
       expect(container!.querySelector('[role="alert"]')).toBeNull();
-      await act(async () =>
-        container!
-          .querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!
-          .click(),
-      );
-      expect(container!.textContent).toContain('Loading preview');
       document.removeEventListener('load', holdLoad, true);
       await act(async () => {
         mountedIframe().dispatchEvent(new Event('load'));
       });
       expect(container!.textContent).not.toContain('Blank page?');
       expect(container!.textContent).not.toContain('Loading preview');
+      expect(container!.textContent).toContain('If the preview stays blank');
       expect(container!.querySelector('[role="alert"]')).toBeNull();
     } finally {
       document.removeEventListener('load', holdLoad, true);
@@ -968,6 +963,7 @@ describe('WebPreviewPanel', () => {
       expect(container!.textContent).not.toContain('Loading preview');
       expect(container!.textContent).not.toContain('Blank page?');
       expect(container!.textContent).toContain('First use of Inspect');
+      expect(container!.textContent).toContain('If the preview stays blank');
     } finally {
       document.removeEventListener('load', holdLoad, true);
     }

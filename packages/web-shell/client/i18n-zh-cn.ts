@@ -2865,7 +2865,8 @@ export const ZH: Messages = {
         'webPreview.copyFailed': '无法复制地址',
         'webPreview.previousRoute': '重新加载上一个预览地址',
         'webPreview.nextRoute': '重新加载下一个预览地址',
-        'webPreview.entryAddress': '初始地址 · 无法跟踪页面内跳转。',
+        'webPreview.entryAddress':
+          '初始地址 · 无法跟踪页面内跳转。若预览持续空白，页面可能禁止嵌入，请从外部打开。',
         'webPreview.currentAddress': '当前地址 · 前进或后退会重新加载预览。',
         'webPreview.services.heading': '打开当前会话中的预览',
         'webPreview.services.monitor': '任务输出',
