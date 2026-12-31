@@ -128,7 +128,8 @@ public interface SessionPolicyStore {
     public default WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
             String sessionId, String key, String digest, String mode, long expectedRevision,
             boolean supported, boolean agentDefinitionSupported) {
-        throw new UnsupportedOperationException("Approval selection is unavailable");
+        return changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision,
+                supported, agentDefinitionSupported, null, false, false, null, false, false, false);
     }
 
     public default WebShellApprovalSelection findTurnApprovalSelection(String tenantId, String sessionId,
@@ -141,7 +142,7 @@ public interface SessionPolicyStore {
             throw new UnsupportedOperationException("Plan mode is unavailable");
         }
         return changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision,
-                supported, agentDefinitionSupported);
+                supported, agentDefinitionSupported, planMode, planModeSupported, false, null, false, false, false);
     }
 
     public default WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
@@ -159,11 +160,7 @@ public interface SessionPolicyStore {
             boolean supported, boolean agentDefinitionSupported, Boolean planMode, boolean planModeSupported,
             boolean liveSupported, Map<String, List<String>> permissionRules, boolean rulesSupported,
             boolean autoSupported, boolean externalShellFullApprovalSupported) {
-        if (permissionRules != null || "auto".equals(mode)) {
-            throw new UnsupportedOperationException("Extended approval policy is unavailable");
-        }
-        return changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision,
-                supported, agentDefinitionSupported, planMode, planModeSupported, liveSupported);
+        throw new UnsupportedOperationException("Approval mode change is unavailable");
     }
 
     public default WebShellModelSelection findTurnModelSelection(String tenantId, String sessionId,
@@ -191,6 +188,7 @@ public interface SessionPolicyStore {
             boolean supported, boolean agentDefinitionSupported, Boolean planMode, boolean planModeSupported,
             boolean liveSupported) {
         return changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision,
-                supported, agentDefinitionSupported, planMode, planModeSupported);
+                supported, agentDefinitionSupported, planMode, planModeSupported, liveSupported,
+                null, false, false, false);
     }
 }

@@ -174,15 +174,6 @@ public final class WorkspaceToolProfiles {
      * external foreground Shell falls back to asking modes ({@code default},
      * {@code auto-edit}) for older Harness generations.
      */
-    public static List<String> selectableApprovalModes(String profile, boolean autoSupported) {
-        return selectableApprovalModes(profile, autoSupported, false);
-    }
-
-    /**
-     * The approval modes an eligible existing Workspace Session may switch to,
-     * gated by Harness {@code auto-approval/1} and, for external foreground
-     * Shell, {@code external-shell-approval-selection/1}.
-     */
     public static List<String> selectableApprovalModes(String profile, boolean autoSupported,
             boolean externalShellFullApprovalSupported) {
         if (isExternalShell(profile) && !externalShellFullApprovalSupported) {
@@ -204,11 +195,6 @@ public final class WorkspaceToolProfiles {
      * the available modes, while a change back to a withdrawn mode is still
      * refused with the mutation-eligible list.
      */
-    public static List<String> sessionApprovalModes(String profile, boolean supported,
-            boolean autoSupported, String currentMode) {
-        return sessionApprovalModes(profile, supported, autoSupported, false, currentMode);
-    }
-
     public static List<String> sessionApprovalModes(String profile, boolean supported,
             boolean autoSupported, boolean externalShellFullApprovalSupported, String currentMode) {
         if (!supported) {

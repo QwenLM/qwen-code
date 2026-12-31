@@ -528,6 +528,10 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (externalFilesConfiguration && !externalExecutionConfiguration) {
             boolean modelSelection = (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
                     && !catalog.isEmpty() && harness.supportsModelSelection();
+            // Once external Shell is available, a built-in creation resolves to
+            // EXTERNAL_SHELL and publishes that profile's modes; a files-only
+            // binding still admits `yolo`, so this global list is the stricter
+            // of the two until the caller supplies a Workspace.
             List<String> available = "qwen-code".equals(agentId) && workspaces.externalShellAvailable()
                     ? WorkspaceToolProfiles.creationApprovalModes(
                             WorkspaceToolProfiles.EXTERNAL_SHELL, false, options.approvalMode(),
@@ -2550,7 +2554,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         approvalExecutable = approvalExecutable && (approvalSelection == null
                 || (!"auto".equals(approvalSelection.mode()) || harness.supportsAutoApproval())
                 && (approvalSelection.permissionRules() == null || harness.supportsPermissionRules()));
-        Boolean foregroundShell = foregroundShell(session, worktree);
+        String effectiveApprovalMode = approvalSelection == null ? session.approvalMode() : approvalSelection.mode();
+        Boolean foregroundShell = foregroundShell(session, worktree, effectiveApprovalMode);
         boolean shellAllowed = maySubmit && Boolean.TRUE.equals(foregroundShell);
         boolean localTerminalOn = webTerminalEnabled.getAsBoolean();
         boolean extTerminalOn = externalWebTerminalEnabled.getAsBoolean();
@@ -2611,7 +2616,11 @@ public class ManagedAgentService implements UserMessagePolicy {
                         visible && lifecycleOwner && supportsDelete(session, retention, local),
                         false, foregroundShell,
                         visible && session.modelConfigDigest() == null && modelSelectionSupported && mayChangeContext,
-                        visible && approvalSupported && mayChangeContext && !Boolean.FALSE.equals(foregroundShell),
+                        visible && approvalSupported && mayChangeContext
+                                && (!Boolean.FALSE.equals(foregroundShell)
+                                        // A withdrawn external-Shell mode must stay switchable
+                                        // so the owner can recover the Session.
+                                        || WorkspaceToolProfiles.isExternalShell(session.toolProfile())),
                         // Unbound Turns skip the Workspace admission conjuncts
                         // (requireSubmitterFacts only enforces them when bound),
                         // so an ACTIVE unbound Session advertises attachments
@@ -2676,18 +2685,25 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private Boolean foregroundShell(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {
+        return foregroundShell(session, worktree, session.approvalMode());
+    }
+
+    private Boolean foregroundShell(SessionRecord session, SessionWorktreeStore.Descriptor worktree,
+            String effectiveApprovalMode) {
         // The external Shell lane answers on its own negotiation and its own
         // registered-storage eligibility, never on the local Shell switch:
         // an operator that enabled local Shell must not thereby advertise it
-        // here, and vice versa.
+        // here, and vice versa. It is judged on the effective approval mode so
+        // a live override that the connected Harness can no longer run stops
+        // advertising Shell instead of failing the next Turn.
         if (session.workspace() != null && WorkspaceToolProfiles.isExternalShell(session.toolProfile())) {
             return session.deletedAt() == null && ready(worktree)
                     && externalContextShapeAllowed(session)
                     && harness.supportsSavedLifecycle(session.toolProfile())
                     && WorkspaceToolProfiles.admitsExternalApprovalMode(
-                            session.toolProfile(), session.approvalMode())
+                            session.toolProfile(), effectiveApprovalMode)
                     && (!WorkspaceToolProfiles.requiresExternalShellApprovalSelection(
-                            session.toolProfile(), session.approvalMode())
+                            session.toolProfile(), effectiveApprovalMode)
                             || harness.supportsExternalShellApprovalSelection());
         }
         if (session.workspace() == null || !WorkspaceToolProfiles.hasForegroundShell(session.toolProfile())) {

@@ -1432,11 +1432,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 .disabledSkills(frozen.disabledSkills());
         var policy = sessions.findTurnApprovalSelection(tenantId, sessionId, promptId);
         // Revision zero uses the immutable definition on every Harness generation.
-        String effectiveMode = policy != null && policy.revision() > 0 ? policy.mode() : session.approvalMode();
-        if (WorkspaceToolProfiles.requiresExternalShellApprovalSelection(session.toolProfile(), effectiveMode)
-                && !supportsExternalShellApprovalSelection()) {
-            throw new IllegalStateException("Hosted external Shell approval selection is unavailable");
-        }
         if (policy != null && policy.revision() > 0) {
             requireExtendedApprovalSupport(session, policy);
             if (supportsApprovalSelection(session)) {

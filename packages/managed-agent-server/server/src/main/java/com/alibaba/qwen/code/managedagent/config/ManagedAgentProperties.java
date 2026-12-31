@@ -489,8 +489,10 @@ public class ManagedAgentProperties
                     + " and default or auto-edit approval mode");
         }
         // External foreground Shell (#15512 slice C) is its own switch on top
-        // of external files: it never enables the local Shell surface, and it
-        // cannot run under yolo because every command must reach approval.
+        // of external files: it never enables the local Shell surface. The
+        // deployment default must stay asking; a Session owner may select
+        // classifier auto or Full Access afterwards only when the Harness
+        // advertises external-shell-approval-selection/1.
         if (harness.isExternalWorkspaceShellEnabled()
                 && (!isExternalWorkspaceFilesConfigured()
                         || !toolPublication.isEnabled()

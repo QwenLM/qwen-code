@@ -599,41 +599,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
-    public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId, String sessionId, String key, String digest, String mode, long expectedRevision, boolean supported, boolean agentDefinitionSupported) {
-        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, null, false, false, null, false, false);
-    }
-
-    @Override
-    @Transactional
-    public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
-            String sessionId, String key, String digest, String mode, long expectedRevision,
-            boolean supported, boolean agentDefinitionSupported, Boolean requestedPlanMode, boolean planModeSupported) {
-        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, requestedPlanMode, planModeSupported, false, null, false, false);
-    }
-
-    @Override
-    @Transactional
-    public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
-            String sessionId, String key, String digest, String mode, long expectedRevision,
-            boolean supported, boolean agentDefinitionSupported, Boolean requestedPlanMode, boolean planModeSupported,
-            boolean liveSupported) {
-        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, requestedPlanMode, planModeSupported, liveSupported, null, false, false);
-    }
-
-    @Override
-    @Transactional
-    public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
-            String sessionId, String key, String digest, String mode, long expectedRevision,
-            boolean supported, boolean agentDefinitionSupported, Boolean requestedPlanMode, boolean planModeSupported,
-            boolean liveSupported, Map<String, List<String>> requestedRules, boolean rulesSupported,
-            boolean autoSupported) {
-        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision,
-                supported, agentDefinitionSupported, requestedPlanMode, planModeSupported, liveSupported,
-                requestedRules, rulesSupported, autoSupported, false);
-    }
-
-    @Override
-    @Transactional
     public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
             String sessionId, String key, String digest, String mode, long expectedRevision,
             boolean supported, boolean agentDefinitionSupported, Boolean requestedPlanMode, boolean planModeSupported,

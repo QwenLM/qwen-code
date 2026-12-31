@@ -152,6 +152,21 @@ class ExternalWorkspaceShellNegotiationTest {
                 true, workspaces, BINDING, pin, supportedCommand);
         assertThat(resolved.toolProfile()).isEqualTo(WorkspaceToolProfiles.EXTERNAL_SHELL);
         assertThat(resolved.approvalMode()).isEqualTo("yolo");
+
+        // An explicit external-Shell profile request from a built-in session is owner choice,
+        // not a published definition pin, so yolo stays admitted when the capability is present.
+        var explicitProfileCommand = SessionCreationCommand.builder()
+                .agentId("qwen-code")
+                .requestedToolProfile(WorkspaceToolProfiles.EXTERNAL_SHELL)
+                .requestedApprovalMode("yolo")
+                .approvalSelectionSupported(true)
+                .externalShellApprovalSelectionSupported(true)
+                .input(List.of())
+                .build();
+        var explicitProfile = ExternalWorkspaceSessionPolicies.creationPin(
+                true, workspaces, BINDING, pin, explicitProfileCommand);
+        assertThat(explicitProfile.toolProfile()).isEqualTo(WorkspaceToolProfiles.EXTERNAL_SHELL);
+        assertThat(explicitProfile.approvalMode()).isEqualTo("yolo");
     }
 
     @Test

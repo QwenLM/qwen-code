@@ -1254,7 +1254,7 @@ class ManagedApprovalChangeTest {
     }
 
     @Test
-    void externalShellReadbackAndMutationAgreeOnAskingModesOnly() {
+    void externalShellReadbackAndMutationMatchLocalShellWhenFeaturePresent() {
         var extRegistry = spy(new JdbcManagedWorkspaceRegistry(jdbc));
         org.mockito.Mockito.doReturn(true).when(extRegistry).isExternal(any());
         org.mockito.Mockito.doReturn(true).when(extRegistry).externalShellAvailable();
@@ -1325,6 +1325,9 @@ class ManagedApprovalChangeTest {
         when(harness.supportsExternalShellApprovalSelection()).thenReturn(false);
         assertThat(extService.queryWebShellSessionApproval(tenant, "actor", extSession).availableApprovalModes())
                 .containsExactly("default", "auto", "auto-edit");
+        assertUnsupportedMode(() -> transaction().execute(status -> extService.changeWebShellSessionApproval(
+                tenant, "actor", extSession, "ext-shell-withdrawn-yolo", "yolo", 2)),
+                List.of("default", "auto-edit"));
         when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
         var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "hello"));
         var turn = transaction().execute(status -> extStore.insertTurnCommand(tenant, "SUBMIT_TURN", "ext-shell-turn",

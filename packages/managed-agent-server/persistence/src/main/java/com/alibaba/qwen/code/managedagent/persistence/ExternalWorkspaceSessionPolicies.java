@@ -95,10 +95,13 @@ final class ExternalWorkspaceSessionPolicies {
             }
             // The deployment's configured default reaches this path too, so the
             // profile's published modes also apply when the caller omits a selection.
+            // A published Shell definition must start from an asking policy (#13271);
+            // only the Session owner may later select classifier auto or Full Access.
+            boolean pinned = resolvedPin.digest() != null;
             if (!WorkspaceToolProfiles.admitsExternalApprovalMode(profile, resolvedPin.approvalMode())
                     || (WorkspaceToolProfiles.requiresExternalShellApprovalSelection(
                             profile, resolvedPin.approvalMode())
-                            && !command.externalShellApprovalSelectionSupported())) {
+                            && (pinned || !command.externalShellApprovalSelectionSupported()))) {
                 throw AgentSessionPolicies.workspaceExecutionUnavailable();
             }
             if (builtIn) {

@@ -44,7 +44,8 @@ class ExternalShellApprovalConnectorTest {
     @CsvSource({
             "yolo, yolo, 0",
             "default, yolo, 1",
-            "default, auto, 1"
+            "default, auto, 1",
+            "yolo, default, 1"
     })
     void externalShellNonAskingModesFailClosedWhenHarnessWithdrawsFeature(
             String initialMode, String selectedMode, long revision) throws Exception {

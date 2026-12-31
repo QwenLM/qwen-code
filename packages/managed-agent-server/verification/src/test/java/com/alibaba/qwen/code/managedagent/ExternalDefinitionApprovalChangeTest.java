@@ -245,6 +245,15 @@ class ExternalDefinitionApprovalChangeTest {
         var toAuto = change(filesSession, "actor", "files-auto", "auto", 1L);
         assertThat(toAuto.approvalMode()).isEqualTo("auto");
         assertThat(toAuto.approvalRevision()).isEqualTo(2L);
+
+        // A pinned definition compiled with yolo on external Shell is refused at creation
+        // regardless of the capability: published Shell definitions must start asking (#13271),
+        // and only the Session owner may select Full Access afterwards.
+        var yoloDef = define(WorkspaceToolProfiles.EXTERNAL_SHELL, "yolo", "Pinned yolo agent");
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(false);
+        assertCode(() -> createPinnedSession(yoloDef, "create-pinned-yolo"), "workspace_unavailable");
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
+        assertCode(() -> createPinnedSession(yoloDef, "create-pinned-yolo-capable"), "workspace_unavailable");
     }
 
     @ParameterizedTest

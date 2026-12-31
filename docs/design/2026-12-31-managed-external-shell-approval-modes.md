@@ -18,7 +18,7 @@ As a result, every foreground Shell command on an external workspace required ma
 ## Non-Goals
 
 - Do not relax the deployment default approval mode (`qwen.managed-agent.harness.approval-mode` / `--managed-approval-mode`) beyond `default` and `auto-edit`.
-- Do not change compiled `AgentDefinition` validation (`AgentDefinitionCompiler`) for Shell profiles or enable `planMode` on external profiles.
+- Do not change compiled `AgentDefinition` validation (`AgentDefinitionCompiler`) for Shell profiles or enable `planMode` on external profiles. A published Shell definition must keep an asking initial policy (#13271): `hosted-workspace-external-shell/1` definitions compiled with `yolo`/`auto` stay refused at Session creation, and only the Session owner may select those modes afterwards.
 - Do not add `auto` to `session-options/query` initial creation options (which would break older Web Shell clients that validate `isManagedInitialApprovalMode`).
 
 ## Design

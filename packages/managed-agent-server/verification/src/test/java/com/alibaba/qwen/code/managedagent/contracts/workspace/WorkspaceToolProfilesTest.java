@@ -79,16 +79,16 @@ class WorkspaceToolProfilesTest {
                 WorkspaceToolProfiles.EXTERNAL_SHELL, true, false, false, "auto"))
                 .containsExactly("default", "auto", "auto-edit");
         assertThat(WorkspaceToolProfiles.sessionApprovalModes(
-                WorkspaceToolProfiles.SHELL, true, false, "default"))
+                WorkspaceToolProfiles.SHELL, true, false, false, "default"))
                 .containsExactly("default", "auto-edit", "yolo");
         assertThat(WorkspaceToolProfiles.sessionApprovalModes(
-                WorkspaceToolProfiles.SHELL, true, true, "default"))
+                WorkspaceToolProfiles.SHELL, true, true, false, "default"))
                 .containsExactly("default", "auto", "auto-edit", "yolo");
         assertThat(WorkspaceToolProfiles.sessionApprovalModes(
-                WorkspaceToolProfiles.SHELL, true, false, "auto"))
+                WorkspaceToolProfiles.SHELL, true, false, false, "auto"))
                 .containsExactly("default", "auto", "auto-edit", "yolo");
         assertThat(WorkspaceToolProfiles.sessionApprovalModes(
-                WorkspaceToolProfiles.MCP, false, true, "auto-edit"))
+                WorkspaceToolProfiles.MCP, false, true, false, "auto-edit"))
                 .containsExactly("auto-edit");
         assertThat(WorkspaceToolProfiles.admitsExternalApprovalMode(WorkspaceToolProfiles.EXTERNAL_SHELL, "default"))
                 .isTrue();

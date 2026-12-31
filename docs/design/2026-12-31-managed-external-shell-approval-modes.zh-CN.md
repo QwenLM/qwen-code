@@ -18,7 +18,7 @@
 ## 非目标
 
 - 不放宽部署级默认审批模式（`qwen.managed-agent.harness.approval-mode` / `--managed-approval-mode`），仍仅允许 `default` 与 `auto-edit`。
-- 不改变已保存 `AgentDefinition` 的 Shell 编译校验（`AgentDefinitionCompiler`），也不在外部 profile 上开启 `planMode`。
+- 不改变已保存 `AgentDefinition` 的 Shell 编译校验（`AgentDefinitionCompiler`），也不在外部 profile 上开启 `planMode`。已发布的 Shell 定义必须保持询问式初始策略（#13271）：编译为 `yolo`/`auto` 的 `hosted-workspace-external-shell/1` 定义在创建会话时仍被拒绝，只有会话所有者可在之后选用这些模式。
 - 不向 `session-options/query` 的创建态初始选项列表添加 `auto`（避免破坏按 `isManagedInitialApprovalMode` 校验的旧版 Web Shell 客户端）。
 
 ## 设计方案
