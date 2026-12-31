@@ -6,6 +6,7 @@
 
 import type { Locator, Page, TestInfo } from '@playwright/test';
 import { expect, test } from './utils/test';
+import { openSidebarSettings } from './utils/sidebar';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -227,6 +228,60 @@ test('retries a temporary settings failure only on request @smoke', async ({
   expect(attempts).toBe(2);
   expect(inbox.patchCount()).toBe(1);
 });
+
+for (const target of ['General', 'Model']) {
+  test(`Manage models opens ${target} via ${target === 'General' ? 'cancel then sidebar' : 'confirmation'} @smoke`, async ({
+    page,
+  }, testInfo) => {
+    await setupInbox(page, testInfo, { width: 1360, height: 900 });
+    await page.route('**/workspace/settings', (route) =>
+      route.fulfill({
+        json: {
+          settings: [
+            {
+              key: 'general.enableAutoUpdate',
+              type: 'boolean',
+              label: 'Enable Auto Update',
+              category: 'General',
+              requiresRestart: false,
+              default: true,
+              values: { effective: true },
+            },
+          ],
+        },
+      }),
+    );
+    await page.route('**/daemon/inbox/agent/settings', (route) =>
+      route.fulfill({
+        json: {
+          revision: 1,
+          settings: baseSettings,
+          workspaceIds: ['project'],
+          modelServiceIds: [],
+        },
+      }),
+    );
+    await openModelSettings(page);
+    const simulate = page.getByRole('radio', { name: 'Simulate only' });
+    await simulate.click();
+    const manage = page.getByRole('button', { name: 'Manage models' });
+    if (target === 'General') {
+      page.once('dialog', (dialog) => dialog.dismiss());
+      await manage.click();
+      await expect(simulate).toBeChecked();
+      page.once('dialog', (dialog) => dialog.accept());
+      await openSidebarSettings(page);
+    } else {
+      page.once('dialog', (dialog) => dialog.accept());
+      await manage.click();
+    }
+    await expect(
+      page
+        .getByRole('navigation', { name: 'Settings' })
+        .locator('button[aria-current="page"]'),
+    ).toContainText(target);
+  });
+}
 
 async function chooseModel(page: Page, label: string, option: string) {
   await page.getByRole('button', { name: label, exact: true }).click();

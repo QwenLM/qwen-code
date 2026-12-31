@@ -12150,7 +12150,8 @@ export function App({
       panel: BuiltinActivePanel,
       settingsOptions?: WebShellSettingsRouteOptions,
     ) => {
-      if (panel !== activePanelRef.current && !canLeaveRef.current()) return;
+      if (panel !== activePanelRef.current && !canLeaveRef.current())
+        return false;
       pendingCustomPanelRef.current = null;
       splitClassificationGenerationRef.current += 1;
       const currentNavigation = navigationRef.current;
@@ -12168,6 +12169,7 @@ export function App({
           pendingCustomPanelRef,
         );
       }
+      return true;
     },
     [showChat],
   );
@@ -12197,8 +12199,7 @@ export function App({
       ...hostCustomization,
       modelPicker: {
         onManageModels: ({ workspaceCwd }) => {
-          setSettingsWorkspaceCwd(workspaceCwd);
-          handleOpenModelSettings();
+          if (handleOpenModelSettings()) setSettingsWorkspaceCwd(workspaceCwd);
         },
         ...hostCustomization.modelPicker,
       },
