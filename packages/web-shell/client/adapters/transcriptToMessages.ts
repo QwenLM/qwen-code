@@ -1983,7 +1983,12 @@ function mergeToolCall(
     target.title = source.title;
     target.titleIsMachine = source.titleIsMachine;
   }
-  target.toolName = source.toolName ?? target.toolName;
+  if (
+    source.toolName &&
+    (source.toolName !== 'unknown' || target.toolName === 'unknown')
+  ) {
+    target.toolName = source.toolName;
+  }
   target.generatedUiToolCallId =
     source.generatedUiToolCallId ?? target.generatedUiToolCallId;
   target.kind = source.kind ?? target.kind;
@@ -2082,8 +2087,11 @@ export function daemonToolBlockToToolCall(
     block.status === 'canceled';
   const forceBackgroundPending =
     isBackgroundAgent && (!safeToolProjection || !isComplete);
-  const toolName =
+  let toolName =
     resolveToolCallName(block.toolName, block.rawInput) || 'unknown';
+  if (!isSkillToolName(toolName) && isDeferredSkillBlock(block)) {
+    toolName = 'skill';
+  }
   const answerTimestamp =
     block.status === 'completed' && isAskUserQuestionToolName(toolName)
       ? (block.completedAt ??
@@ -2127,7 +2135,26 @@ export function daemonToolBlockToToolCall(
   };
 }
 
-function skillPreviewArgs({ preview, rawInput }: DaemonToolTranscriptBlock) {
+function isDeferredSkillBlock(block: DaemonToolTranscriptBlock): boolean {
+  if (block.toolName !== 'tool_call') return false;
+  const rawInput = getRecord(block.rawInput);
+  if (
+    typeof rawInput?.['name'] === 'string' &&
+    isSkillToolName(rawInput['name'])
+  ) {
+    return true;
+  }
+  if (block.preview?.kind !== 'key_value') return false;
+  return block.preview.rows.some(
+    (row) =>
+      row.label === 'name' &&
+      typeof row.value === 'string' &&
+      isSkillToolName(row.value),
+  );
+}
+
+function skillPreviewArgs(block: DaemonToolTranscriptBlock) {
+  const { preview, rawInput } = block;
   if (preview?.kind !== 'key_value') return undefined;
   const input = getRecord(rawInput);
   if (
@@ -2138,7 +2165,16 @@ function skillPreviewArgs({ preview, rawInput }: DaemonToolTranscriptBlock) {
   )
     return PROJECTED_SKILL_QUERY;
   const skill = preview.rows.find((row) => row.label === 'skill')?.value;
-  return skill ? { skill } : undefined;
+  if (skill) return { skill };
+  const deferredName = preview.rows.find((row) => row.label === 'name')?.value;
+  if (typeof deferredName !== 'string' || !isSkillToolName(deferredName)) {
+    return undefined;
+  }
+  const inner = getRecord(input?.['arguments']);
+  const deferredSkill = inner?.['skill'];
+  return typeof deferredSkill === 'string'
+    ? { skill: deferredSkill }
+    : undefined;
 }
 
 function getToolArgs(

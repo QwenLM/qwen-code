@@ -80,6 +80,9 @@ it.each([
   'text\nbody',
   'review: /home/example',
   'No skills matched the query "abc".',
+  'Passphrase is revy-lacuna',
+  'Recovery codes 1234 5678 9012 3456',
+  'Auth: Basic abcdefgh',
 ])('omits suspect output %#', (rawOutput) => {
   expect(
     getToolResultSummary({ ...call, rawOutput, args: { query: 'abc' } }),
@@ -94,6 +97,7 @@ it.each([
   'Basic usage of the tool',
   'digest algorithm notes',
   'Use sk- as the prefix',
+  'task-based_workflow',
   'Ｒｅｖｉｅｗ changes',
   `Read the user's notes; review changes.`,
 ])('keeps ordinary punctuation: %s', (rawOutput) => {
@@ -198,7 +202,42 @@ it.each(['args', 'query'])(
   },
 );
 
-it('matches core identifiers and bounds display rather than rejecting long names', () => {
+it('screens punctuation-folded echoes', () => {
+  expect(
+    getToolResultSummary({
+      ...call,
+      args: { args: 'pr-23143' },
+      rawOutput: 'Reviewing pr 23143 for security',
+    }),
+  ).toBe('');
+  expect(
+    getToolResultSummary({
+      ...call,
+      args: { args: 'private query' },
+      rawOutput: "matched('private query')",
+    }),
+  ).toBe('');
+});
+
+it('screens provider tokens glued to underscores or words', () => {
+  for (const value of [
+    'ns_ghp_' + 'A'.repeat(20),
+    'prefixsk-proj-' + 'A'.repeat(20),
+  ]) {
+    expect(getToolDescription({ ...call, args: { skill: value } })).toBe('');
+    expect(getToolResultSummary({ ...call, rawOutput: value })).toBe('');
+  }
+  for (const value of [
+    'task-based_workflow',
+    'ghp_helper',
+    'npm_install_packages',
+    'npm_short',
+  ]) {
+    expect(getToolDescription({ ...call, args: { skill: value } })).toBe(value);
+  }
+});
+
+it('matches safe MCP command names and core identifiers', () => {
   const name = (skill: unknown) =>
     getToolDescription({ ...call, args: { skill } });
   for (const value of [
@@ -207,11 +246,23 @@ it('matches core identifiers and bounds display rather than rejecting long names
     'ghp_helper',
     'npm_install_packages',
     'npm_short',
+    'Summarize Document',
+    'git/commit',
+    'Summarize+Document',
     'a'.repeat(128),
   ])
     expect(name(value)).toBe(value);
   expect(name('a'.repeat(129))).toBe('a'.repeat(128) + '...');
-  for (const value of [undefined, 42, '../private', 'sk-test', 'ｓｋ-test'])
+  for (const value of [
+    undefined,
+    42,
+    '../private',
+    '/private/path',
+    'a\nb',
+    'bad"name',
+    'sk-test',
+    'ｓｋ-test',
+  ])
     expect(name(value)).toBe('');
 });
 

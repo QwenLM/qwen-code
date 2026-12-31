@@ -591,6 +591,100 @@ describe('WebShellTranscript DOM integration', () => {
     },
   );
 
+  it('drops deferred tool_call Skill instructions in document mode without rawInput', () => {
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        documentExpanded
+        blocks={[
+          block({
+            id: 'skill-export',
+            kind: 'tool',
+            toolCallId: 'call',
+            toolName: 'tool_call',
+            title: 'Tool',
+            status: 'completed',
+            preview: {
+              kind: 'key_value',
+              rows: [{ label: 'name', value: 'skill' }],
+            },
+            resultPreview: {
+              kind: 'text',
+              text: 'PRIVATE_SKILL_INSTRUCTIONS',
+            },
+          }),
+        ]}
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(/PRIVATE_SKILL_INSTRUCTIONS/);
+    expect(container.textContent).toContain('Skill');
+  });
+
+  it('restores a deferred inner Skill identifier when rawInput is present', () => {
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        documentExpanded
+        blocks={[
+          block({
+            id: 'skill-deferred',
+            kind: 'tool',
+            toolCallId: 'call',
+            toolName: 'tool_call',
+            title: 'Tool',
+            status: 'completed',
+            rawInput: {
+              name: 'skill',
+              arguments: { skill: 'review', args: 'PRIVATE_ARGUMENT' },
+            },
+            preview: {
+              kind: 'key_value',
+              rows: [{ label: 'name', value: 'skill' }],
+            },
+            resultPreview: { kind: 'text', text: 'PRIVATE_SKILL_BODY' },
+          }),
+        ]}
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(
+      /PRIVATE_ARGUMENT|PRIVATE_SKILL_BODY/,
+    );
+    expect(container.textContent).toContain('review');
+    expect(container.querySelector('pre')?.textContent).toBe('review');
+  });
+
+  it('keeps deferred Skill instructions cleared when a later nameless block merges', () => {
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        documentExpanded
+        blocks={[
+          block({
+            id: 'skill-first',
+            kind: 'tool',
+            toolCallId: 'call',
+            toolName: 'skill',
+            title: 'Skill',
+            status: 'completed',
+            preview: {
+              kind: 'key_value',
+              rows: [{ label: 'skill', value: 'review' }],
+            },
+            resultPreview: { kind: 'text', text: 'PRIVATE_SKILL_BODY' },
+          }),
+          block({
+            id: 'nameless-last',
+            kind: 'tool',
+            toolCallId: 'call',
+            status: 'completed',
+          }),
+        ]}
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(/PRIVATE_SKILL_BODY/);
+    expect(container.textContent).toContain('review');
+  });
+
   it('drops output merged into a document call before or after it is named Skill', () => {
     const call = {
       kind: 'tool',
