@@ -1465,6 +1465,8 @@ button.livePendingSession:hover {
 }
 
 .sessionRow {
+  /* A portaled switcher can be narrower than the expanded sidebar. */
+  --pr-spacing: clamp(0px, var(--expanded-sidebar-width, 320px) - 320px, 2px);
   position: relative;
   flex: 0 0 auto;
   display: flex;
@@ -2447,10 +2449,6 @@ button.livePendingSession:hover {
     --session-running-color,
     var(--status-running-fg, var(--agent-blue-500))
   );
-}
-
-.sessionStatusDotRunning svg {
-  animation: sidebarSpin 1.15s linear infinite;
 }
 
 /* Backoff waits stay static so concurrent retrying rows do not compete with
@@ -4729,15 +4727,8 @@ button.livePendingSession:hover {
   );
 }
 
-.sessionRow > .sessionBackgroundTag + [data-web-shell-pr-badge] {
-  --pr-spacing: clamp(0px, var(--expanded-sidebar-width) - 320px, 2px);
-  margin-inline-start: calc(2px + var(--pr-spacing));
-}
-
-/* The compact badge keeps its 6px base inline-start margin in RTL, where its
-   physical margin-left applies to the opposite side. */
-.sessionRow > .sessionBackgroundTag + [data-web-shell-pr-badge]:dir(rtl) {
-  margin-inline-start: calc(6px + var(--pr-spacing));
+.sessionRow > .sessionBackgroundTag:has(+ [data-web-shell-pr-badge]) {
+  margin-inline-end: var(--pr-spacing);
 }
 
 .sessionRow

@@ -7,7 +7,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class RuntimeExternalWorkspaceDrainMySqlIT {
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"expired", "empty", "successor"})
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"expired", "empty", "successor", "receipt"})
     void interruptedIdleRelease(String fault) {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             RuntimeExternalWorkspaceDrainTest.verifyExternalRelease(database.source(), false, false, true, fault);

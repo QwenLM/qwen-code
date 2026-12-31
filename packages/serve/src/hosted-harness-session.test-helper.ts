@@ -27,7 +27,7 @@ import {
 import { resetManagedRuntimeDispatchGatesForTest } from '@qwen-code/qwen-code-core/managed-runtime/managed-runtime-dispatch-gate.js';
 import type { ManagedQueuedUserMessage } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
-import type { ManagedTurnSettings } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
+import type { ManagedWakeTurnSettings } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { SessionWriterLease } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import type {
@@ -222,7 +222,10 @@ const state = vi.hoisted(() => ({
   authorizeOrdinary: vi.fn(async (_kind?: 'legacy-close') => undefined),
   delegationsDispatch: vi.fn(),
   /** What the Store answers for a Turn the Harness started, by input. */
-  turnSettings: new Map<string, ManagedTurnSettings>(),
+  turnSettings: new Map<string, ManagedWakeTurnSettings>(),
+  turnSettingsReads: [] as string[],
+  /** Each read takes the next one and fails with it. */
+  turnSettingsFaults: [] as Error[],
   approvalSelections: new Map<
     string,
     { mode: 'default' | 'auto-edit' | 'yolo'; revision: number }
@@ -465,8 +468,12 @@ vi.mock(
           state.approvalQueries.push(options.sessionKey.sessionId);
           return state.approvalSelections.get(options.sessionKey.sessionId);
         },
-        turnSettings: async (inputId: string) =>
-          state.turnSettings.get(inputId) ?? {},
+        turnSettings: async (inputId: string) => {
+          state.turnSettingsReads.push(inputId);
+          const fault = state.turnSettingsFaults.shift();
+          if (fault) throw fault;
+          return state.turnSettings.get(inputId) ?? {};
+        },
         skillGrants: async () => {
           state.skillGrantQueries.push(options.sessionKey.sessionId);
           return state.skillGrantAuthorizations.get(
@@ -691,6 +698,8 @@ beforeEach(({ task }) => {
     'resolveCapabilities',
   ).mockResolvedValue();
   state.turnSettings.clear();
+  state.turnSettingsReads = [];
+  state.turnSettingsFaults = [];
   state.approvalSelections.clear();
   state.actionParkIdleMs = undefined;
   state.approvalQueries.length = 0;
