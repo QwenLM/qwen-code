@@ -2,7 +2,7 @@
 
 [English](2026-12-23-one-shot-headless-runs.md) | [简体中文](2026-12-23-one-shot-headless-runs.zh-CN.md)
 
-Status: proposal. Nothing here is implemented.
+Status: items 1 to 8 and 11 of the [delivery](#delivery) are implemented; 9, 10 and 12 are not. "Today" means the behavior before the item that changes it.
 
 ## Problem
 
@@ -29,14 +29,14 @@ This is a permission default, not a sandbox.
 
 ## Which mode a run starts in
 
-A run without a terminal session that names no approval mode starts in Ask Permissions instead of Auto. Auto is used only when it was chosen, with `--approval-mode auto` or with `tools.approvalMode` in a settings file.
+A one-shot run that names no approval mode starts in Ask Permissions instead of Auto. Auto is used only when it was chosen, with `--approval-mode auto` or with `tools.approvalMode` in a settings file.
 
 This applies to:
 
 - runs with text input, whether the prompt comes from `-p`, a positional argument or a pipe;
-- stream-JSON input, which the SDKs use. A call that needs approval then goes to the host. The TypeScript and Python SDKs decline it at once when the program registered no approval callback; a host that never answers costs 60 seconds per call unless it set another limit, as today. The TypeScript SDK already documents Ask Permissions as its default, but passes no mode, so its programs start in Auto today.
+- sessions of the TypeScript and Python SDKs, which ask for it when they connect. A call that needs approval then goes to the host. These SDKs decline it at once when the program registered no approval callback; a host that never answers costs 60 seconds per call unless it set another limit, as today. The TypeScript SDK already documents Ask Permissions as its default, but passes no mode, so its programs start in Auto today.
 
-Interactive sessions keep Auto as their default, and ACP does not change. `--bare`, safe mode and untrusted folders already start in Ask Permissions.
+Other programs that use stream-JSON input, such as the Java SDK and older SDK versions, keep Auto. Interactive sessions keep it as their default too, and ACP does not change. `--bare`, safe mode and untrusted folders already start in Ask Permissions.
 
 What changes for a one-shot run without a mode and without rules:
 
@@ -70,7 +70,7 @@ Together this means that a cloned repository can start programs, choose YOLO and
 
 ## Which calls run
 
-In Ask Permissions, Auto-Edit and Plan, Shell and Monitor join the list of tools that need an allow rule in unattended runs (`permissionsAllowOnly`), as file edits already do in Ask Permissions and Plan, instead of being denied as a whole. In Auto the list is empty. Only the file tools on that list also apply to the writes inside a command, as today; Shell and Monitor must be left out there, or every command would be declined.
+Shell and Monitor are no longer denied as a whole. Each command is decided like a call of any other tool: one that would ask is declined, because nobody can answer. The list of tools that need an allow rule in unattended runs (`permissionsAllowOnly`) keeps only the file tools, in Ask Permissions and Plan, and still applies to the writes inside a command. In Auto the list becomes empty.
 
 | Mode                                       | Unprompted read          | Matches an allow rule      | Any other command                  |
 | ------------------------------------------ | ------------------------ | -------------------------- | ---------------------------------- |
@@ -282,7 +282,7 @@ Each item is one pull request.
 8. Start one-shot runs in Ask Permissions and show Shell in them.
 9. In one-shot runs in Auto, allow file edits, send outside reads and writes to the classifier, judge every call on its own, and ask the `PermissionRequest` hook.
 10. Show Monitor, also in YOLO, and wait for it.
-11. Start stream-JSON input in Ask Permissions.
+11. Start sessions of the TypeScript and Python SDKs in Ask Permissions.
 12. Start the repository's MCP servers and run its hooks in unattended runs.
 
 What must come first:
@@ -301,7 +301,7 @@ The release notes must mention all items except 1: 3, 4, 7, 8 and 11 can break e
 
 ## Acceptance criteria
 
-- `qwen -p` without a mode reports Ask Permissions, and `web_fetch` is declined. With `--approval-mode auto`, or `tools.approvalMode` set to `auto`, it reports Auto. Stream-JSON input without a mode reports Ask Permissions as well, and an SDK program without an approval callback has its `web_fetch` declined at once. An interactive session without a mode still starts in Auto, and ACP starts as before.
+- `qwen -p` without a mode reports Ask Permissions, and `web_fetch` is declined. With `--approval-mode auto`, or `tools.approvalMode` set to `auto`, it reports Auto. A TypeScript or Python SDK program without a mode reports Ask Permissions as well, and without an approval callback its `web_fetch` is declined at once. An interactive session without a mode still starts in Auto, and ACP starts as before.
 - `tools.approvalMode` in the repository's settings decides the mode of `qwen -p`, also over the user's settings. `tools.approvalMode` in the system settings overrides it, and so does `--approval-mode`.
 - In a trusted folder, `qwen -p` starts a server from the repository's `.mcp.json` or `.qwen/settings.json` that nobody approved. Its tools are declined in Ask Permissions without a rule. A rejected server does not start, also after its entry changed. In an untrusted folder none starts, and an interactive session still asks first, also about a rejected server that changed. The repository's hooks follow the same pattern, with one difference: in a folder that the user trusted explicitly, an interactive session runs hooks that nobody decided about without asking, as today. With folder trust switched off it asks.
 - In a trusted folder, with the tool execution sandbox off, `qwen -p` without rules runs `pwd`, `git status` and `cat README.md` in every mode. It declines `node -p 42` and `cat ../secret.txt` in every mode except Auto and YOLO, and the model can go on afterwards.
