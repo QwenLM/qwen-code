@@ -129,11 +129,13 @@ describe('PersonalWorkerWorkspaceBadge load', () => {
     expect(badgeCss).not.toMatch(/\.inlineStatusHost\s*\{[^}]*flex-grow:\s*0/);
     expect(badgeCss).toMatch(/\.inlineStatusBadge\s*\{\s*min-width:\s*0;/);
     expect(badgeCss).not.toMatch(/min-width:\s*min-content/);
-    expect(badgeCss).toMatch(/\.headerHost\s*\{[^}]*flex-shrink:\s*3;/);
+    expect(badgeCss).toMatch(/\.headerHost\s*\{[^}]*flex-shrink:\s*2;/);
     expect(badgeCss).toMatch(
       /\.headerStatusText,\s*\.headerStatusTextNonBusy\s*\{[^}]*flex-shrink:\s*1;/,
     );
-    expect(badgeCss).toMatch(/\.headerBadgeBusy\s*\{[^}]*flex-basis:\s*18rem;/);
+    expect(badgeCss).toMatch(
+      /@container\s*\(max-width:\s*40rem\)\s*\{\s*\.headerBadge\s*\{[^}]*flex-basis:\s*16rem;/,
+    );
     expect(badgeCss).not.toMatch(
       /\.headerBadgeBusy\s*\{[^}]*flex-shrink:\s*(?:0|0\.15);/,
     );

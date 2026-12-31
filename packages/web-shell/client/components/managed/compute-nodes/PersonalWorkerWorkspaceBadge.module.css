@@ -9,8 +9,8 @@
 
 .headerHost {
   min-width: 0;
-  /* Yield space before the status suffix without starving host down to zero on long suffixes. */
-  flex-shrink: 3;
+  /* Yield space before the status suffix while sharing tight room so host never collapses to zero. */
+  flex-shrink: 2;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -35,12 +35,12 @@
 @container (max-width: 40rem) {
   .headerBadge {
     gap: 2px;
+    /* Fixed flex-basis keeps phase/host shrink shares independent of label lengths; badge still shrinks inside .location. */
+    flex-basis: 16rem;
     padding-inline: 4px;
   }
 
   .headerBadgeBusy {
-    /* Fixed flex-basis keeps shrink shares independent of host length while badge can still shrink inside .location. */
-    flex-basis: 18rem;
     font-size: var(--web-shell-text-2xs);
   }
 
