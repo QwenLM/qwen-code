@@ -314,6 +314,51 @@ describe('GET /session/:id/stats and GET /session/:id/tasks conditional ETag HTT
     }
   });
 
+  it('returns a fresh snapshot when only the video output changes', async () => {
+    const tasks = makeTasks({
+      tasks: [],
+      videoTasks: [
+        {
+          sessionId: 'sess-1',
+          taskId: 'vid_1',
+          toolCallId: 'call',
+          createdAt: 1000,
+          operation: 'frames',
+          phase: 'downloading',
+          active: true,
+          canRetry: false,
+          outputs: [
+            { role: 'video', state: 'pending' },
+            { role: 'lastFrame', state: 'pending' },
+          ],
+        },
+      ],
+    });
+    const app = mountApp(
+      async () => makeStats(),
+      async () => tasks,
+    );
+    const host = '127.0.0.1:4170';
+    const read = () =>
+      supertest(app).get('/session/sess-1/tasks').set('Host', host);
+    try {
+      const first = await read().expect(200);
+      expect(first.body.videoTasks).toEqual(tasks.videoTasks);
+      await read().set('If-None-Match', first.headers['etag']).expect(304);
+      tasks.videoTasks![0]!.outputs[0] = {
+        role: 'video',
+        state: 'registered',
+        workspacePath: 'generated-videos/vid_1.mp4',
+      };
+      const updated = await read()
+        .set('If-None-Match', first.headers['etag'])
+        .expect(200);
+      expect(updated.body.videoTasks).toEqual(tasks.videoTasks);
+    } finally {
+      await getServeAppLifecycle(app).close();
+    }
+  });
+
   it('returns 200 -> 304 -> 200 for /session/:id/tasks across wall-clock ticks and state transitions', async () => {
     let tasks = makeTasks({ now: 1_700_000_005_000 });
     let outgoing: OutgoingSubSessionTask[] = [

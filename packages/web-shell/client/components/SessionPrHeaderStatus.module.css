@@ -88,15 +88,13 @@
   cursor: pointer;
 }
 
-.compactAction[data-web-shell-session-pr-summary]:has(
-    [data-autofix-pr-badge-state]
-  ) {
+.compactAction[data-web-shell-session-pr-summary][data-has-autofix-badge='true'] {
   width: auto;
   gap: 4px;
   padding-inline: 2px;
 }
 
-.compactAction:has([data-autofix-pr-badge-state]) svg {
+.compactAction[data-has-autofix-badge='true'] svg {
   width: 14px;
   height: 14px;
 }
@@ -107,7 +105,7 @@
   display: none;
 }
 
-.compactAction:has([data-autofix-pr-badge-state]) .attentionDot {
+.compactAction[data-has-autofix-badge='true'] .attentionDot {
   inset-inline-start: 10px;
   inset-inline-end: auto;
   top: 0;
@@ -119,7 +117,7 @@
     min-height: 44px;
   }
 
-  .compactAction:has([data-autofix-pr-badge-state]) .attentionDot {
+  .compactAction[data-has-autofix-badge='true'] .attentionDot {
     top: 5px;
   }
 }

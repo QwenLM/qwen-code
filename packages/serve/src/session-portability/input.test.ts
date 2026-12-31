@@ -69,6 +69,8 @@ describe('portable session archive', () => {
     });
     expect((await readBundle(file, 'x.zip')).history).toBe(history.toString());
     expect(await readdir(dir)).toEqual(['incoming.zip']);
+    await expect(readBundle(file, 'x.zip', dir)).rejects.toThrow();
+    expect(await readdir(dir)).toEqual(['incoming.zip']);
   });
   it.each([
     'duplicate',

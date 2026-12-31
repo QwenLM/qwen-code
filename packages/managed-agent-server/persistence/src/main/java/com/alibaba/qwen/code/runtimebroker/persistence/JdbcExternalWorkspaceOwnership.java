@@ -204,11 +204,10 @@ public final class JdbcExternalWorkspaceOwnership {
                 || !Objects.equals(current.getProvisionSeed(), original.getProvisionSeed())
                 || !Objects.equals(current.getResourceHandle(), original.getResourceHandle())
                 || !current.hasSameLease(original.getLease())
-                || current.getAttestationGeneration() != original.getAttestationGeneration()
                 || current.getState() != original.getState() || current.isDrainRequested() != original.isDrainRequested()
-                || !Objects.equals(current.getOperationOwner(), original.getOperationOwner())
-                || current.getOperationGeneration() != original.getOperationGeneration()
-                || current.getOperationOwner() != null && !current.hasLiveOperationAt(JdbcRepositorySupport.databaseNowPrecise(connection))
+                // Only a drain acts under the claim. Before one, another Broker may take the claim and attest
+                // the same Worker again between the caller's read and this lock (#22358).
+                || current.isDrainRequested() && !sameLiveClaim(connection, current, original)
                 || acquiring && (current.getState() != RuntimeBindingRecord.State.READY || current.isDrainRequested())
                 || !acquiring && current.getState() != RuntimeBindingRecord.State.READY
                         && current.getState() != RuntimeBindingRecord.State.DRAINING
@@ -217,6 +216,15 @@ public final class JdbcExternalWorkspaceOwnership {
             throw unavailable();
         }
         return current;
+    }
+
+    private static boolean sameLiveClaim(Connection connection, RuntimeBindingRecord current,
+            RuntimeBindingRecord original) throws SQLException {
+        return current.getAttestationGeneration() == original.getAttestationGeneration()
+                && Objects.equals(current.getOperationOwner(), original.getOperationOwner())
+                && current.getOperationGeneration() == original.getOperationGeneration()
+                && (current.getOperationOwner() == null
+                        || current.hasLiveOperationAt(JdbcRepositorySupport.databaseNowPrecise(connection)));
     }
 
     public static ContextBinding savedContext(Connection connection,
@@ -546,6 +554,16 @@ public final class JdbcExternalWorkspaceOwnership {
 
     public static void releaseMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
+        if (session.getState() == RuntimeSessionRecord.State.RELEASING
+                && !owner.empty() && !binding.getBindingId().equals(owner.bindingId())
+                && !member(connection, binding, session, owner.registration().ownerKey(), false)) {
+            var saved = JdbcRuntimeSessionRepository.selectSession(connection, binding.getRequest().getScope(),
+                    session.getRuntimeSessionId(), true);
+            if (saved != null && saved.sameIdentity(session) && saved.getState() == RuntimeSessionRecord.State.RELEASING) {
+                // A denied acquisition has no member to release. The other binding keeps its owner.
+                return;
+            }
+        }
         held(connection, owner, binding, session, false);
         try (var statement = connection.prepareStatement("UPDATE ma_runtime_session SET execution_storage_id = NULL,"
                 + " is_rewind_pending = FALSE WHERE execution_storage_id = ? AND binding_id = ?"

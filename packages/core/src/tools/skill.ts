@@ -4,7 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
+import {
+  reviewSkillHooks,
+  type SkillHookPin,
+  describeSkillHooks,
+} from '../hooks/skill-hook-trust.js';
+import {
+  BaseDeclarativeTool,
+  BaseToolInvocation,
+  Kind,
+  ToolConfirmationOutcome,
+} from './tools.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import type { ToolResult, ToolResultDisplay } from './tools.js';
 import type { Content } from '@google/genai';
@@ -13,18 +23,18 @@ import type {
   ModelInvocableCommandExecutorResult,
 } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
+import { ApprovalMode } from '../config/approval-mode.js';
+import { Storage } from '../config/storage.js';
+import { isSubpath, realpathNearestExisting } from '../utils/paths.js';
 import type { SkillManager } from '../skills/skill-manager.js';
 import { skillRestrictionNames, type SkillConfig } from '../skills/types.js';
-import {
-  getSkillSource,
-  getTurnSkillSnapshot,
-  type TurnSkillSnapshot,
-} from '../skills/turn-skill-snapshot.js';
 import {
   logSkillLaunch,
   recordSkillInvocation,
   SkillLaunchEvent,
 } from '../telemetry/index.js';
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'path';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { escapeJsonTagCharacters } from '../utils/formatters.js';
@@ -43,19 +53,43 @@ export interface SkillParams {
 // Re-export for backward compatibility
 export { buildSkillLlmContent } from './skill-utils.js';
 import {
+  activeSkillEffects,
+  canApplySkillSideEffects,
   buildSkillLlmContent,
   applySkillSideEffects,
+  isTextOnlySkill,
   AutofixPrActivationError,
   ReviewWorkflowActivationError,
   collectAvailableSkillEntries,
   clearCollectedSkillEntriesCache,
   MAX_SKILL_QUERY_RESULTS,
+  SKILL_RESTORE_EFFECTS_METADATA,
   skillModelInvocationBlock,
+  buildMcpDependencyWarning,
   renderAvailableSkillsBlock,
   searchSkillEntries,
   type AvailableSkillEntry,
+  type SkillEffects,
 } from './skill-utils.js';
 import { isBundledAutofixPr } from './autofix-pr-grants.js';
+import {
+  canUseAutoReads,
+  canUsePlanDefaultGrant,
+  canUsePlanFullAccess,
+} from '../core/plan-execution-policy.js';
+import { resolveInteractionMode } from '../core/prompts.js';
+
+function skillRestoreEffectsDigest(skill: SkillConfig): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        skill.level,
+        skill.allowedTools ?? [],
+        skill.hooks ?? {},
+      ]),
+    )
+    .digest('hex');
+}
 
 /**
  * Static description for the Skill tool. The live list of available skills is
@@ -102,9 +136,7 @@ const SKILL_RESTORE_BLOCK_REASONS = {
 
 /**
  * What the model is told when it names the bundled /autofix-pr skill while
- * this session holds no watch here. Both validation paths — the pinned-turn
- * snapshot and the live listing — answer through `autofixPrInactiveHint`, so
- * the way in is named the same way whichever path a turn takes. Where the
+ * this session holds no watch here. Where the
  * skill cannot run at all (a shell sandbox, or cron off) `BundledSkillLoader`
  * does not register `/autofix-pr` either, so name that blocker instead of
  * pointing at an unregistered command.
@@ -138,10 +170,7 @@ function autofixPrInactiveHint(config: Config): string {
  * of a visible skill that owns `pdf`, and a hidden `Deploy` must not swallow
  * `deploy`.
  *
- * The live discovery cache is consulted because the collected spellings miss
- * two states that must still answer "not found": a pinned turn snapshot admits
- * only enabled skills, so a hidden skill the user also disabled never reaches
- * it, and `refreshSkills` empties the set when a discovery refresh fails. The
+ * The live discovery cache preserves hidden names when a refresh fails. The
  * collected set remains the fallback for a skill that left the cache after the
  * last refresh, and carries the authored alias too — the cache can no longer
  * supply it in that state. Matching only — never display.
@@ -215,10 +244,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
   private hiddenSkillNames: Set<string> = new Set();
   private hiddenSkillSpellings: Set<string> = new Set();
   private loadedSkillNames: Set<string> = new Set();
-  private loadedTurnSkills = new WeakMap<
-    TurnSkillSnapshot,
-    Map<string, symbol>
-  >();
   private loadedSkillContents = new Map<string, string>();
   private loadedSkillContentByName = new Map<
     string,
@@ -311,7 +336,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       const collected = await collectAvailableSkillEntries(
         this.skillManager,
         this.config,
-        { liveOnly: true },
       );
       const discoveredByName = new Map(
         (this.skillManager.getCachedSkills() ?? []).map((skill) => [
@@ -404,36 +428,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       return 'Parameter "args" must be a string when provided.';
     }
 
-    const snapshot = getTurnSkillSnapshot();
-    if (snapshot) {
-      const skill = this.findTurnSkill(snapshot, params.skill);
-      if (skill && !skill.disableModelInvocation) {
-        if (!this.config.isSkillEnabled(getSkillSource(skill))) {
-          if (
-            this.getModelInvocableCommands().some(
-              (command) => command.name === params.skill,
-            )
-          )
-            return null;
-          return `Skill "${params.skill}" is disabled. Re-enable it via /skills or remove it from skills.disabled.`;
-        }
-        if (!this.skillManager.isSkillActive(skill)) {
-          return isBundledAutofixPr(skill)
-            ? autofixPrInactiveHint(this.config)
-            : `Skill "${params.skill}" is gated by path-based activation (paths: frontmatter) and is not yet available. Access a file matching its paths patterns first to activate it.`;
-        }
-        return null;
-      }
-      if (
-        this.getModelInvocableCommands().some(
-          (command) => command.name === params.skill,
-        )
-      ) {
-        return null;
-      }
-      return `Skill "${params.skill}" not found.`;
-    }
-
     const knownSkill = this.skillManager
       .getCachedSkills()
       ?.find((skill) => skill.name === params.skill);
@@ -456,7 +450,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
           this.config,
           this.skillManager,
           knownSkill!,
-          true,
         ) === undefined
       ) {
         return null;
@@ -554,23 +547,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     } else {
       commands = this.modelInvocableCommands;
     }
-    const snapshot = getTurnSkillSnapshot();
-    if (snapshot) {
-      const bundled = this.skillManager.getCachedSkills('bundled') ?? [];
-      const shadowed = new Set(
-        [
-          ...snapshot.skills,
-          ...bundled.filter((skill) => skill.level === 'bundled'),
-        ]
-          .filter(
-            (skill) =>
-              !skill.disableModelInvocation &&
-              this.config.isSkillEnabled(getSkillSource(skill)),
-          )
-          .map((skill) => skill.name),
-      );
-      return commands.filter((command) => !shadowed.has(command.name));
-    }
     const knownSkills = this.skillManager.getCachedSkills() ?? [];
     const shadowedNames = new Set<string>([
       ...knownSkills
@@ -590,23 +566,10 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     return commands.filter((cmd) => !shadowedNames.has(cmd.name));
   }
 
-  private findTurnSkill(snapshot: TurnSkillSnapshot, name: string) {
-    return (
-      snapshot.skills.find((skill) => skill.name === name) ??
-      this.skillManager
-        .getCachedSkills('bundled')
-        ?.find((skill) => skill.level === 'bundled' && skill.name === name)
-    );
-  }
-
   protected createInvocation(params: SkillParams) {
     if (params.query !== undefined) {
       return new SkillQueryInvocation(this.config, this.skillManager, params);
     }
-    const snapshot = getTurnSkillSnapshot();
-    const turnSkill = snapshot && this.findTurnSkill(snapshot, params.skill!);
-    const pinned =
-      snapshot && turnSkill?.level !== 'bundled' ? snapshot : undefined;
     return new SkillToolInvocation(
       this.config,
       this.skillManager,
@@ -628,29 +591,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
           else this.loadedSkillContents.set(content, previousName);
         };
         const signal = getCurrentToolCallSource()?.signal;
-        // A staged path is meaningful only to this turn. Keep its exact
-        // output for history accounting, but never deduplicate a live call
-        // against a directory that will disappear when this turn settles.
-        if (pinned) {
-          let loaded = this.loadedTurnSkills.get(pinned);
-          if (!loaded) {
-            loaded = new Map();
-            this.loadedTurnSkills.set(pinned, loaded);
-          }
-          const turnLoads = loaded;
-          const token = Symbol();
-          turnLoads.set(name, token);
-          signal?.addEventListener(
-            'abort',
-            () => {
-              if (turnLoads.get(name) !== token) return;
-              turnLoads.delete(name);
-              undoTrackedContent();
-            },
-            { once: true },
-          );
-          return;
-        }
         this.loadedSkillNames.add(name);
         if (content !== undefined) {
           const load = {
@@ -672,27 +612,8 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         }
       },
       this.config.getModelInvocableCommandsExecutor(),
-      (name: string) => {
-        if (pinned)
-          return this.loadedTurnSkills.get(pinned)?.has(name) ?? false;
-        if (snapshot && turnSkill) {
-          return (
-            this.loadedSkillContentByName.get(name)?.content ===
-            buildSkillLlmContent(
-              path.dirname(turnSkill.filePath),
-              turnSkill.body,
-              turnSkill,
-              this.config,
-            )
-          );
-        }
-        return this.loadedSkillNames.has(name);
-      },
-      (name: string) =>
-        snapshot
-          ? turnSkill?.disableModelInvocation === true
-          : this.hiddenSkillNames.has(name),
-      pinned ? () => turnSkill ?? null : undefined,
+      (name: string) => this.loadedSkillNames.has(name),
+      (name: string) => this.hiddenSkillNames.has(name),
     );
   }
 
@@ -763,12 +684,16 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       }
     }
 
-    const restored = new Map<string, SkillConfig>();
+    const restored = new Map<
+      string,
+      { skill: SkillConfig; pin?: SkillHookPin }
+    >();
     const unmatched = new Map<string, SkillConfig>();
     const restoreSkill = (
       requestedName: unknown,
       output: unknown,
       rearm: boolean,
+      approvedEffects?: unknown,
     ): void => {
       if (typeof requestedName !== 'string' || typeof output !== 'string') {
         return;
@@ -793,10 +718,31 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         }
         skill.output = expectedOutput;
       }
+      // Legacy records lack a script digest. In Auto, only restore the instructions.
+      const hasHooks = !!Object.keys(skill.config.hooks ?? {}).length;
+      const pin =
+        rearm && hasHooks && typeof approvedEffects === 'string'
+          ? reviewSkillHooks(this.config, skill.config)?.pin
+          : undefined;
+      const needsPin =
+        hasHooks && canUseAutoReads(this.config, ToolNames.SKILL);
+      const matchingEffects =
+        rearm &&
+        typeof approvedEffects === 'string' &&
+        (approvedEffects === pin?.digest ||
+          (!needsPin &&
+            approvedEffects === skillRestoreEffectsDigest(skill.config)));
+      const effects = { skill: skill.config, pin };
       if (
         output !== expectedOutput &&
         !output.startsWith(`${expectedOutput}\n`)
       ) {
+        // A repeat invocation can approve effects using the short
+        // "already loaded" result while the matching body remains in history.
+        if (matchingEffects && this.loadedSkillNames.has(skill.name)) {
+          restored.set(skill.name, effects);
+          return;
+        }
         // Refusals, truncated or persisted bodies and bodies of an edited
         // SKILL.md all land here. None can be checked against the file on
         // disk, so none may grant what its current frontmatter declares.
@@ -809,7 +755,12 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         content: expectedOutput,
         restrictionNames: skillRestrictionNames(skill.config),
       });
-      if (rearm) restored.set(skill.name, skill.config);
+      if (
+        rearm &&
+        ((!needsPin && approvedEffects === undefined) || matchingEffects)
+      ) {
+        restored.set(skill.name, effects);
+      }
     };
 
     const pendingSkillCalls = new Map<string, string>();
@@ -883,14 +834,19 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         const requestedName = pendingSkillCalls.get(response.id);
         pendingSkillCalls.delete(response.id);
         if (requestedName === undefined) continue;
-        restoreSkill(requestedName, output, true);
+        restoreSkill(
+          requestedName,
+          output,
+          true,
+          part.partMetadata?.[SKILL_RESTORE_EFFECTS_METADATA],
+        );
       }
     }
 
     // Awaited so every grant and hook is in force before the resumed session
     // takes its first turn.
-    for (const skill of restored.values()) {
-      await this.restoreSkillSideEffects(skill);
+    for (const { skill, pin } of restored.values()) {
+      await this.restoreSkillSideEffects(skill, pin);
     }
     for (const [name, skill] of unmatched) {
       if (!this.loadedSkillNames.has(name)) {
@@ -907,7 +863,10 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
    * in process memory, so without this a resumed session keeps the skill's
    * instructions in context while its `PreToolUse` gate is gone (#11180).
    */
-  private async restoreSkillSideEffects(skill: SkillConfig): Promise<void> {
+  private async restoreSkillSideEffects(
+    skill: SkillConfig,
+    pin?: SkillHookPin,
+  ): Promise<void> {
     // Skip a skill the model could not invoke now. Hooks go with the grant: a
     // `PreToolUse` hook can answer `permissionDecision: 'allow'`, so re-arming
     // one can widen permissions as easily as narrow them.
@@ -921,7 +880,9 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       return;
     }
     try {
-      await applySkillSideEffects(this.config, skill);
+      if (pin && (!pin.unchanged() || this.config.getDisableAllHooks?.()))
+        return;
+      await applySkillSideEffects(this.config, skill, pin);
     } catch (error) {
       if (error instanceof ReviewWorkflowActivationError) {
         debugLogger.warn(
@@ -948,7 +909,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
    * whose body was evicted never stays stuck behind the dedup guard.
    */
   clearLoadedSkills(): void {
-    this.loadedTurnSkills = new WeakMap();
     this.loadedSkillNames.clear();
     this.loadedSkillContents.clear();
     this.loadedSkillContentByName.clear();
@@ -1032,7 +992,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
               (s) =>
                 s.name === name &&
                 !s.disableModelInvocation &&
-                !(this.config.isSkillEnabled?.(getSkillSource(s)) ?? true),
+                !(this.config.isSkillEnabled?.(s) ?? true),
             ))
         ) {
           disabled.push(name);
@@ -1128,6 +1088,10 @@ function formatDroppedSkillNames(dropped: readonly string[]): string {
     : shown.join(', ');
 }
 
+function skillFailure(message: string): ToolResult {
+  return { isError: true, llmContent: message, returnDisplay: message };
+}
+
 class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
   // Populated by scheduler via setPromptId; empty = direct/non-scheduled
   // call, filter `prompt_id != ''` downstream. See design doc §4.1.1.
@@ -1135,6 +1099,16 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
   // createInvocation only builds this invocation for a non-query call, where
   // validateToolParams has already guaranteed a non-empty skill name.
   private readonly skillName: string;
+  /** What the confirmation said that the skill does besides adding text. */
+  private confirmedEffects?: SkillEffects;
+  private checkedSkill?: SkillConfig;
+  private hookReview?: ReturnType<typeof reviewSkillHooks>;
+  private askForHooks = false;
+  private hooksConfirmed = false;
+
+  override requiresUserInteraction(): boolean {
+    return this.askForHooks;
+  }
 
   constructor(
     private readonly config: Config,
@@ -1153,7 +1127,6 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       | null = null,
     private readonly isSkillLoaded: (name: string) => boolean = () => false,
     private readonly isSkillHidden: (name: string) => boolean = () => false,
-    private readonly getPinnedSkill?: () => SkillConfig | null,
   ) {
     super(params);
     this.skillName = params.skill!;
@@ -1169,16 +1142,138 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       : `Use skill: "${this.skillName}" with args: "${formatArgsForDescription(this.params.args)}"`;
   }
 
-  /**
-   * Skills load user-defined code that runs with the agent's tool
-   * access — they're a privileged sink. In AUTO mode the classifier
-   * needs to inspect the skill name and any inline args before the
-   * skill loads, but the scheduler short-circuits at L4 when
-   * `finalPermission === 'allow'`. The L3 default must be `'ask'` so
-   * the classifier projection added in this PR can be reached.
-   */
+  private canLoadInAuto(skill: SkillConfig): boolean {
+    if (
+      !canUseAutoReads(this.config, ToolNames.SKILL) ||
+      this.params.args ||
+      skill.model
+    )
+      return false;
+    if (skill.level === 'bundled')
+      return skill.name !== 'review' && !isBundledAutofixPr(skill);
+    if (skill.level === 'project' || !this.config.isTrustedFolder())
+      return false;
+    const roots =
+      skill.level === 'user'
+        ? this.config.storage.getUserSkillsDirs()
+        : [Storage.getUserExtensionsDir()];
+    const file = realpathNearestExisting(skill.filePath);
+    return roots.some((root) =>
+      isSubpath(
+        path.join(
+          realpathNearestExisting(path.dirname(root)),
+          path.basename(root),
+        ),
+        file,
+      ),
+    );
+  }
+
+  isReadOnlyForPlan(): boolean {
+    return this.checkedSkill !== undefined && !this.askForHooks;
+  }
+
   override async getDefaultPermission(): Promise<PermissionDecision> {
-    return 'ask';
+    this.checkedSkill = undefined;
+    this.hookReview = undefined;
+    this.askForHooks = false;
+    this.hooksConfirmed = false;
+    this.confirmedEffects = undefined;
+    const headless = resolveInteractionMode(this.config) === 'headless';
+    if (
+      !headless &&
+      !canUseAutoReads(this.config, ToolNames.SKILL) &&
+      !canUsePlanFullAccess(this.config, ToolNames.SKILL)
+    )
+      return 'ask';
+    const skill = await this.loadSkill().catch(() => null);
+    if (
+      !skill ||
+      skillModelInvocationBlock(this.config, this.skillManager, skill)
+    )
+      return 'ask';
+    const special =
+      skill.level === 'bundled' &&
+      (skill.name === 'review' || isBundledAutofixPr(skill));
+    if (
+      Object.keys(skill.hooks ?? {}).length &&
+      !special &&
+      canUseAutoReads(this.config, ToolNames.SKILL)
+    ) {
+      const snapshot = structuredClone(skill);
+      if (
+        this.config.getDisableAllHooks?.() ||
+        !this.config.getHookSystem() ||
+        this.config.isWorkspaceAgentSession() ||
+        !canApplySkillSideEffects(snapshot, this.config)
+      ) {
+        // Loading text while hooks are disabled must never arm a later registration.
+        if (skill.allowedTools?.length) return 'ask';
+        delete snapshot.hooks;
+        this.checkedSkill = snapshot;
+        return this.canLoadInAuto(snapshot) ? 'allow' : 'ask';
+      }
+      this.checkedSkill = snapshot;
+      this.hookReview = reviewSkillHooks(this.config, snapshot);
+      this.askForHooks =
+        !!snapshot.allowedTools?.length || !this.hookReview?.trusted();
+      return this.askForHooks || this.params.args || skill.model
+        ? 'ask'
+        : 'allow';
+    }
+    if (!isTextOnlySkill(skill)) return 'ask';
+    const direct =
+      headless ||
+      canUsePlanFullAccess(this.config, ToolNames.SKILL) ||
+      this.canLoadInAuto(skill);
+    const review =
+      canUsePlanDefaultGrant(this.config, ToolNames.SKILL, ApprovalMode.AUTO) &&
+      !special;
+    if (direct || review) this.checkedSkill = structuredClone(skill);
+    return direct ? 'allow' : 'ask';
+  }
+
+  override async getConfirmationDetails(signal: AbortSignal) {
+    const details = await super.getConfirmationDetails(signal);
+    const skill =
+      this.checkedSkill ?? (await this.loadSkill().catch(() => null));
+    this.confirmedEffects = activeSkillEffects(skill, this.config);
+    const { hooks, allowedTools } = this.confirmedEffects;
+    if (this.askForHooks && details.type === 'info' && skill) {
+      details.permissionRules = [];
+      details.canTrustSkillHooks =
+        !!this.hookReview &&
+        !skill.allowedTools?.length &&
+        this.config.isTrustedFolder();
+      details.renderPromptAsPlainText = true;
+      details.prompt += '\n' + describeSkillHooks(skill);
+      details.onConfirm = async (outcome) => {
+        const project =
+          outcome === ToolConfirmationOutcome.ProceedAlwaysProject;
+        const save =
+          project || outcome === ToolConfirmationOutcome.ProceedAlwaysUser;
+        if (save && details.canTrustSkillHooks)
+          await this.hookReview?.remember(project);
+        this.hooksConfirmed =
+          save || outcome === ToolConfirmationOutcome.ProceedOnce;
+      };
+    }
+    if (details.type === 'info' && (hooks || allowedTools)) {
+      const effects = [
+        ...(hooks ? ['runs hooks'] : []),
+        ...(allowedTools
+          ? [`allows ${allowedTools.join(', ')} for this session`]
+          : []),
+      ];
+      details.autoEditAsks = true;
+      details.renderPromptAsPlainText = true;
+      details.prompt += `\n\nThis skill ${effects.join(' and ')}.`;
+    }
+    return details;
+  }
+
+  private async loadSkill(): Promise<SkillConfig | null> {
+    return this.skillManager.loadSkillForRuntime(this.skillName);
   }
 
   /**
@@ -1194,7 +1289,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
    * restart, and a trust granted again restores them.
    */
   private async applySideEffects(skill: SkillConfig): Promise<void> {
-    await applySkillSideEffects(this.config, skill);
+    await applySkillSideEffects(this.config, skill, this.hookReview?.pin);
   }
 
   private async recordAutoSkillUsageBestEffort(
@@ -1225,10 +1320,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           this.params.args ?? '',
         );
         if (content && typeof content === 'object' && 'error' in content) {
-          return {
-            llmContent: content.error,
-            returnDisplay: content.error,
-          };
+          return skillFailure(content.error);
         }
         if (typeof content === 'string') {
           // Delegated to a same-named non-skill command (file command
@@ -1256,7 +1348,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       });
     }
     const msg = `Skill "${this.skillName}" is disabled. Re-enable it via /skills or remove it from skills.disabled.`;
-    return { llmContent: msg, returnDisplay: msg };
+    return skillFailure(msg);
   }
 
   async execute(
@@ -1264,7 +1356,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     _updateOutput?: (output: ToolResultDisplay) => void,
   ): Promise<ToolResult> {
     const nestedSignal = getCurrentToolCallSource() ? signal : undefined;
-    if (this.isSkillHidden(this.skillName)) {
+    if (!this.checkedSkill && this.isSkillHidden(this.skillName)) {
       let hiddenCommandFallbackAttempted = false;
       if (this.commandExecutor) {
         hiddenCommandFallbackAttempted = true;
@@ -1274,10 +1366,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
             this.params.args ?? '',
           );
           if (content && typeof content === 'object' && 'error' in content) {
-            return {
-              llmContent: content.error,
-              returnDisplay: content.error,
-            };
+            return skillFailure(content.error);
           }
           if (typeof content === 'string') {
             return {
@@ -1304,7 +1393,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         });
       }
       const msg = `Skill "${this.skillName}" not found.`;
-      return { llmContent: msg, returnDisplay: msg };
+      return skillFailure(msg);
     }
 
     // Disabled-skill guard. Mirrors validateToolParams's commandExists →
@@ -1318,7 +1407,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     const disabled = this.config
       .getDisabledSkillNames()
       .has(this.skillName.toLowerCase());
-    if (disabled) {
+    if (!this.checkedSkill && disabled) {
       return this.executeDisabledSkill();
     }
 
@@ -1326,12 +1415,39 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
 
     try {
       // Load the skill with runtime config (includes additional files)
-      const skill = this.getPinnedSkill
-        ? this.getPinnedSkill()
-        : await this.skillManager.loadSkillForRuntime(this.skillName);
+      const skill = this.checkedSkill ?? (await this.loadSkill());
       nestedSignal?.throwIfAborted();
-      if (skill && !this.config.isSkillEnabled(getSkillSource(skill))) {
+      if (skill && !this.checkedSkill && !this.config.isSkillEnabled(skill)) {
         return this.executeDisabledSkill();
+      }
+
+      if (
+        (this.askForHooks && !this.hooksConfirmed) ||
+        ((this.askForHooks || this.hookReview) &&
+          (!skill ||
+            (this.hookReview && !this.hookReview.pin.unchanged()) ||
+            (!this.askForHooks && !this.hookReview?.trusted()) ||
+            !canUseAutoReads(this.config, ToolNames.SKILL) ||
+            !canApplySkillSideEffects(skill, this.config) ||
+            skillModelInvocationBlock(this.config, this.skillManager, skill) ||
+            this.config.getDisableAllHooks?.() ||
+            this.config.isWorkspaceAgentSession())) ||
+        (this.confirmedEffects &&
+          !isDeepStrictEqual(
+            this.confirmedEffects,
+            activeSkillEffects(skill, this.config),
+          ))
+      ) {
+        logSkillLaunch(
+          this.config,
+          new SkillLaunchEvent(this.skillName, false, this.promptId),
+        );
+        recordSkillInvocation(this.config, {
+          skillName: this.skillName,
+          success: false,
+        });
+        const msg = `Skill "${this.skillName}" was not loaded: its hooks or allowedTools now apply differently than when this call was checked. Call it again to use the current version.`;
+        return skillFailure(msg);
       }
 
       if (!skill) {
@@ -1351,10 +1467,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
               this.config,
               new SkillLaunchEvent(this.skillName, false, this.promptId),
             );
-            return {
-              llmContent: commandResult.error,
-              returnDisplay: commandResult.error,
-            };
+            return skillFailure(commandResult.error);
           }
           if (typeof commandResult === 'string') {
             logSkillLaunch(
@@ -1400,10 +1513,9 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
             ? `\nErrors:\n${errorMessages.join('\n')}`
             : '';
 
-        return {
-          llmContent: `Skill "${this.skillName}" not found.${errorDetail}`,
-          returnDisplay: `Skill "${this.skillName}" not found.${errorDetail}`,
-        };
+        return skillFailure(
+          `Skill "${this.skillName}" not found.${errorDetail}`,
+        );
       }
 
       // Log successful skill launch
@@ -1437,6 +1549,14 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       }
       nestedSignal?.throwIfAborted();
 
+      // MCP dependency check (#17317): a skill can declare the MCP servers
+      // it needs; surface missing/unusable ones in the activation output
+      // (before the first tool call fails with an opaque "tool not found")
+      // with how to fix each. Presence check only — installing servers
+      // stays a user action. Shared with the user-invoked paths (#17323 F3).
+      const mcpWarning = buildMcpDependencyWarning(this.config, skill);
+      const warnings = activationWarning + mcpWarning;
+
       // Prevent re-invoking an already-loaded skill from appending
       // duplicate instructions to context. The first invocation
       // returns the full skill body; subsequent invocations return a
@@ -1445,12 +1565,18 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       // onSkillLoaded, which adds the name to the loaded set.
       if (this.isSkillLoaded(this.skillName)) {
         this.onSkillLoaded(this.skillName);
-        if (!this.getPinnedSkill)
-          void this.recordAutoSkillUsageBestEffort(skill);
+        void this.recordAutoSkillUsageBestEffort(skill);
         const msg = `Skill "${this.skillName}" is already loaded in context.${activationWarning}`;
         return {
-          llmContent: msg,
+          // The dependency warning stays model-facing here, as on the first
+          // activation.
+          llmContent: mcpWarning ? `${msg}\n${mcpWarning.trim()}` : msg,
           returnDisplay: msg,
+          skillRestoreEffects: this.checkedSkill
+            ? (this.hookReview?.pin.digest ?? false)
+            : isTextOnlySkill(skill)
+              ? false
+              : skillRestoreEffectsDigest(skill),
         };
       }
 
@@ -1463,16 +1589,23 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       );
       this.onSkillLoaded(this.skillName, llmContent, skill);
 
-      if (!this.getPinnedSkill) void this.recordAutoSkillUsageBestEffort(skill);
+      void this.recordAutoSkillUsageBestEffort(skill);
       recordSkillInvocation(this.config, {
         skillName: this.skillName,
         success: true,
       });
 
       return {
-        llmContent: [{ text: llmContent }],
+        llmContent: [
+          {
+            text: warnings ? `${llmContent}\n${warnings.trim()}` : llmContent,
+          },
+        ],
         returnDisplay: skill.description,
         modelOverride: skill.model,
+        ...(this.checkedSkill && {
+          skillRestoreEffects: this.hookReview?.pin.digest ?? (false as const),
+        }),
       };
     } catch (error) {
       nestedSignal?.throwIfAborted();
@@ -1492,10 +1625,9 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         });
       }
 
-      return {
-        llmContent: `Failed to load skill "${this.skillName}": ${errorMessage}`,
-        returnDisplay: `Failed to load skill "${this.skillName}": ${errorMessage}`,
-      };
+      return skillFailure(
+        `Failed to load skill "${this.skillName}": ${errorMessage}`,
+      );
     }
   }
 }

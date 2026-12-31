@@ -29,6 +29,7 @@ import type {
   WorkspaceRuntime,
 } from './workspace-registry.js';
 import { resolveRuntimeWorktreeRootSetting } from './server/worktree-root.js';
+import type { PersistedWorkspaceHistory } from './persisted-workspace-history.js';
 
 export function runWithWorkspaceRuntimeStorage<T>(
   runtime: Pick<WorkspaceRuntime, 'sessionRuntimeBaseDir'>,
@@ -41,7 +42,7 @@ export function runWithWorkspaceRuntimeStorage<T>(
 }
 
 export function createWorkspaceRuntimeSessionService(
-  runtime: WorkspaceRuntime,
+  runtime: WorkspaceRuntime | PersistedWorkspaceHistory,
   options: Omit<
     SessionServiceOptions,
     'runtimeBaseDir' | 'allowPersistedIndexCache'
@@ -49,12 +50,12 @@ export function createWorkspaceRuntimeSessionService(
 ): SessionService {
   const worktreeRoot =
     options.worktreeRoot ??
-    (runtime.env !== undefined
+    ('env' in runtime && runtime.env !== undefined
       ? resolveRuntimeWorktreeRootSetting(runtime)
       : undefined);
   return new SessionService(runtime.workspaceCwd, {
     ...options,
-    allowPersistedIndexCache: runtime.trusted,
+    allowPersistedIndexCache: !('assertCurrent' in runtime) && runtime.trusted,
     ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
   });

@@ -53,6 +53,7 @@ import {
 } from '../support/runtime/live-session-source.js';
 import { normalizeSessionIdForLookup } from '../support/config/session-id.js';
 import { getErrorMessage } from '../support/utils/get-error-message.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export { LIVE_SESSION_SOURCE_PREFIX } from '../support/runtime/live-session-source.js';
 
@@ -326,7 +327,7 @@ function updateSource(update: Record<string, unknown>): string | undefined {
 function isDiscreteMessageUpdate(update: Record<string, unknown>): boolean {
   const meta = update['_meta'];
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
-  return (meta as Record<string, unknown>)['qwenDiscreteMessage'] === true;
+  return (meta as Record<string, unknown>)[META_KEYS.discreteMessage] === true;
 }
 
 function updateBackgroundTaskId(
@@ -453,7 +454,7 @@ function toolPermissionEvent(
         typeof meta === 'object' &&
         meta !== null &&
         !Array.isArray(meta) &&
-        (meta as Record<string, unknown>)['qwenInteractionKind'] ===
+        (meta as Record<string, unknown>)[META_KEYS.interactionKind] ===
           'user_question'
       ) {
         return undefined;
@@ -1913,7 +1914,7 @@ export class LiveSessionCoordinator {
               locator.sessionId,
               {
                 sessionId: locator.sessionId,
-                _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+                _meta: { [META_KEYS.followupSuggestionCount]: 0 },
                 prompt: [{ type: 'text', text: prompt }],
               },
               signal,

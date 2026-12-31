@@ -59,9 +59,7 @@ test('keeps workspace tools available before and after the first prompt @smoke',
   await expect(actions.getByRole('button')).toHaveCount(4);
   await expect(actions.getByRole('button', { name: /Files/ })).toBeVisible();
   await expect(actions.getByRole('button', { name: /Terminal/ })).toBeVisible();
-  await expect(
-    actions.getByRole('button', { name: /Change overview/ }),
-  ).toBeVisible();
+  await expect(actions.getByRole('button', { name: /Changes/ })).toBeVisible();
   await expect(
     actions.getByTestId('right-panel-open-web-preview'),
   ).toBeVisible();

@@ -36,7 +36,10 @@ import {
   type ManagedSessionEvent,
   type ManagedSessionKey,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
-import { pendingSessionInputs } from './hosted-wake-intake.js';
+import {
+  pendingInputContentRef,
+  pendingSessionInputs,
+} from './hosted-wake-intake.js';
 import { wakeHasPriorAttempt } from './hosted-monitor-wake.js';
 
 // The self-paced arm of /loop for Managed Sessions: a wakeup is a Session
@@ -323,10 +326,11 @@ export class HostedLoopSession {
       const unfired = this.unfiredPending(projected, events);
       if (unfired === undefined) return [];
       let prompt = '';
-      if (unfired.contentRef !== undefined) {
+      const contentRef = pendingInputContentRef(this.store.authority, unfired);
+      if (contentRef !== undefined) {
         try {
           const ref = assertManagedSessionDurableRef(
-            unfired.contentRef,
+            contentRef,
             'loop wakeup input',
           );
           const bytes = await this.store.resources.read(ref);

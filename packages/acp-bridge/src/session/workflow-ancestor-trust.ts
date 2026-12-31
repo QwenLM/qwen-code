@@ -5,24 +5,22 @@
  */
 
 import * as path from 'node:path';
+import {
+  WORKFLOW_ANCESTOR_TRUST_MAX_ANCESTORS,
+  WORKFLOW_ANCESTOR_TRUST_MAX_PATH_BYTES,
+  WORKFLOW_ANCESTOR_TRUST_MAX_PATH_CHARS,
+  type WorkflowAncestorTrustRequest,
+  type WorkflowAncestorTrustResponse,
+} from '@qwen-code/acp-protocol/child/families/tasks.js';
 
-export const WORKFLOW_ANCESTOR_TRUST_METHOD =
-  'qwen/control/workflow/ancestor-trust';
-export const WORKFLOW_ANCESTOR_TRUST_MAX_ANCESTORS = 256;
-export const WORKFLOW_ANCESTOR_TRUST_MAX_PATH_CHARS = 32_768;
-export const WORKFLOW_ANCESTOR_TRUST_MAX_PATH_BYTES = 1024 * 1024;
-
-export interface WorkflowAncestorTrustRequest {
-  readonly v: 1;
-  readonly sessionId: string;
-  readonly canonicalTargetDir: string;
-  readonly ancestorDirs: readonly string[];
-}
-
-export interface WorkflowAncestorTrustResponse {
-  readonly v: 1;
-  readonly trusted: readonly boolean[];
-}
+export { WORKFLOW_ANCESTOR_TRUST_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
+export {
+  WORKFLOW_ANCESTOR_TRUST_MAX_ANCESTORS,
+  WORKFLOW_ANCESTOR_TRUST_MAX_PATH_BYTES,
+  WORKFLOW_ANCESTOR_TRUST_MAX_PATH_CHARS,
+  type WorkflowAncestorTrustRequest,
+  type WorkflowAncestorTrustResponse,
+};
 
 export interface WorkflowAncestorTrustContext {
   readonly sessionId: string;

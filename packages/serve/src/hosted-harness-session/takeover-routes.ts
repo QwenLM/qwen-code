@@ -66,16 +66,24 @@ import {
   isExcludedHostedRecord,
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
+import {
+  HostedLoopDetectedError,
+  type HostedLoopStop,
+} from '../hosted-turn-tool-call-cap.js';
+import { readHostedHostInstructions } from '../hosted-turn-settings.js';
 import type { HostedWorkspaceBrokerOptions } from '../hosted-workspace-broker.js';
 import {
-  HOSTED_AGENT_CALL_NOT_ADMITTED_TEXT,
-  HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
   hostedRuntimeSessionId,
   HostedToolRecoveryRequiredError,
   HostedWorkspaceToolTurn,
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
+import {
+  HOSTED_AGENT_CALL_NOT_ADMITTED_TEXT,
+  HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
+} from '../hosted-child-call-answers.js';
 import { extensionAgentsOf } from './configuration-routes.js';
+import { planHostedChannelReply } from './channel-replies.js';
 import { childAgentsOf, stopPublicChildSource } from './interaction-routes.js';
 import { noteSessionActivity } from './lifecycle-routes.js';
 import {
@@ -84,6 +92,7 @@ import {
   type HostedRuntimeOwnership,
   liftRecoveryBlock,
   releaseIsSatisfied,
+  sessionReloadStableOwnerIds,
 } from './runtime-ownership.js';
 import {
   describeManagedError,
@@ -100,7 +109,12 @@ import {
   type HostedSession,
 } from './session-state.js';
 import { answerRecoveredTurnCommittedCalls } from './turn-cancellation.js';
-import { ensureMemberPlanMode, hostedApprovalForTurn } from './turn.js';
+import {
+  ensureMemberPlanMode,
+  hostedApprovalForTurn,
+  hostedTurnSettings,
+  waitAtStepBoundary,
+} from './turn.js';
 import {
   hasAcceptedInput,
   persistRecoveryUnobserved,
@@ -370,6 +384,7 @@ export function registerHostedTakeoverRoutes({
           let interactionStatus: 'ok' | 'error' | 'cancelled' = 'ok';
           let toolTurn: HostedWorkspaceToolTurn | undefined;
           let failureReason = 'error';
+          let loopStop: HostedLoopStop | undefined;
           const turnResultRecord = (
             state: 'cancelled' | 'error' | 'completed',
           ) =>
@@ -385,6 +400,7 @@ export function registerHostedTakeoverRoutes({
                       ? failureReason
                       : state,
                 endedAt: Date.now(),
+                ...(state === 'error' && loopStop ? { loopStop } : {}),
               },
             });
           try {
@@ -473,13 +489,15 @@ export function registerHostedTakeoverRoutes({
               });
             const wakeIngest = () =>
               session.eventIngests?.get(promptId)?.wake();
+            const buffer =
+              session.stores?.supportsEphemeralTextDeltas?.() === true
+                ? ensureHostedPromptDeltaBuffer(session, promptId)
+                : undefined;
             const deltas = new HostedTextDeltaStream(
               session.managed,
               promptId,
               wakeIngest,
-              session.stores?.supportsEphemeralTextDeltas?.() === true
-                ? ensureHostedPromptDeltaBuffer(session, promptId)
-                : undefined,
+              buffer,
               wakeIngest,
             );
             const commit = async (
@@ -505,6 +523,8 @@ export function registerHostedTakeoverRoutes({
               return message.uuid;
             };
             const workspaceContext = { read: () => session.workspaceContext };
+            const turnSettings = await hostedTurnSettings(session, promptId);
+            const skills = session.skills?.without(turnSettings.disabledSkills);
             toolTurn = new HostedWorkspaceToolTurn(
               brokerOptions,
               session.managed,
@@ -526,12 +546,26 @@ export function registerHostedTakeoverRoutes({
                 );
               })(),
               {
+                onWorkspaceWait: (call) =>
+                  buffer?.workspaceWait(
+                    call,
+                    () => session.managed.authority.committedSequence,
+                    wakeIngest,
+                  ),
+                onWorkspaceWaitResolved: (call) =>
+                  buffer?.workspaceWaitResolved(
+                    call,
+                    () => session.managed.authority.committedSequence,
+                    wakeIngest,
+                  ),
                 memory: session.memory,
                 memoryOnly: !session.toolProfile,
                 mcp: session.mcp,
                 clientFiles: session.clientFiles,
-                skills: session.skills,
-                skillGrants: await refreshHostedSkillGrants(session),
+                skills,
+                skillGrants: await refreshHostedSkillGrants(session, skills),
+                restorePackages: async () =>
+                  session.extensions?.restoreRuntime(),
                 extensionConfig: session.extensionBundle
                   ? {
                       revision: session.extensionBundle.configRevision,
@@ -549,6 +583,7 @@ export function registerHostedTakeoverRoutes({
                   : undefined,
                 profile: session.toolProfile,
                 foregroundOnly: session.foregroundOnly,
+                askUserQuestionEnabled: session.askUserQuestionEnabled,
                 deliverables: session.stores?.deliverables,
                 deliverableTracking: (() => {
                   session.deliverableTracking?.untrackedWorkspacePaths.clear();
@@ -567,6 +602,9 @@ export function registerHostedTakeoverRoutes({
                 commands: session.commands,
                 memberPlanMode: await ensureMemberPlanMode(session),
                 publicPlanMode: approvalSelection?.planMode === true,
+                shellEnvironment: turnSettings.shellEnvironment,
+                hostInstructionsRef: turnSettings.hostInstructionsRef,
+                disabledSkills: turnSettings.disabledSkills,
               },
             );
             if (session.skills)
@@ -634,7 +672,7 @@ export function registerHostedTakeoverRoutes({
                   gapText: HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
                   children: session.childAgents,
                   messages: session.messages,
-                  skills: session.skills,
+                  skills,
                   hooks: session.hooks,
                   signal: abort.signal,
                   consume: (childRunId) =>
@@ -729,7 +767,7 @@ export function registerHostedTakeoverRoutes({
                 sessionId,
                 cwd: session.cwd,
                 promptId,
-                skills: session.skills,
+                skills,
                 hooks: session.hooks,
                 children: session.childAgents,
                 teams: session.teams,
@@ -863,6 +901,11 @@ export function registerHostedTakeoverRoutes({
                           await commit('assistant', parts, model);
                         },
                       },
+                      registerSendNow: (trigger) => {
+                        if (session.active?.promptId === promptId) {
+                          session.active.sendQueuedUserMessagesNow = trigger;
+                        }
+                      },
                     }
                   : {}),
                 signal: abort.signal,
@@ -880,10 +923,19 @@ export function registerHostedTakeoverRoutes({
                   session.managed.resources,
                 ),
                 userInstructions: session.userInstructions,
-                skills: session.skills,
+                hostInstructions: await readHostedHostInstructions(
+                  session,
+                  turnSettings.hostInstructionsRef,
+                ),
+                skills,
                 toolTurn,
+                stepBoundary: () =>
+                  waitAtStepBoundary(session, promptId, abort.signal),
                 resumeFromToolResults: resumeParts,
                 initialRound: consumedHostedModelRounds(projected, promptId),
+                committedMessageSequence: (id) =>
+                  session.managed.authority.committedEvent(`message:${id}`)
+                    ?.sequence,
                 ...(session.extensionAgentMaxTurns !== undefined
                   ? { maxRounds: session.extensionAgentMaxTurns }
                   : {}),
@@ -919,6 +971,13 @@ export function registerHostedTakeoverRoutes({
                 failureReason = 'model_round_limit';
               if (state === 'error' && cause instanceof HostedModelApiError)
                 failureReason = cause.code;
+              if (
+                state === 'error' &&
+                cause instanceof HostedLoopDetectedError
+              ) {
+                failureReason = cause.code;
+                loopStop = cause.detail;
+              }
               if (state === 'error') {
                 const storeFailure = namedStoreFailure(cause);
                 if (storeFailure !== undefined) failureReason = storeFailure;
@@ -1108,6 +1167,7 @@ export function registerHostedTakeoverRoutes({
             // the prompt route's turn does (#13800).
             if (!session.blocked) releaseRecoveredRuntime(session);
             else await toolTurn?.releaseForRecoveryBlock();
+            await planHostedChannelReply(session, promptId);
             session.active = undefined;
             noteSessionActivity(session);
             void toolTurn?.close().catch((cause: unknown) => {
@@ -1131,10 +1191,11 @@ export function registerHostedTakeoverRoutes({
     if (session.mcpClosing) return error(res, 409, 'hosted_session_closing');
     if (session.mcpBusy || session.mcpRecovering)
       return error(res, 409, 'hosted_mcp_operation_active');
-    if (session.hooks) return error(res, 409, 'hosted_hook_recovery_required');
     const request = recoveryRequest(req);
     if (!request) return error(res, 400, 'invalid_managed_runtime_recovery');
     const { promptId, checkpointId, activationId } = request;
+    if (session.hooks && session.recoveryCancelPromptId !== promptId)
+      return error(res, 409, 'hosted_hook_recovery_required');
     if (session.blocked && session.recoveryCancelPromptId !== promptId) {
       // A retry-inviting refusal: keep an adopted lease owed with the
       // still-READY identity — the next takeover re-acquires it
@@ -1362,6 +1423,7 @@ export function registerHostedTakeoverRoutes({
               promptId,
               cwd: session.cwd,
               runs: outstanding,
+              children: session.childAgents,
             });
           }
           // Outstanding or not: the round's never-reached calls pair off
@@ -1492,7 +1554,11 @@ export function registerHostedTakeoverRoutes({
         const handedBack =
           releaseBroker === undefined ||
           (session.mcp &&
-            releaseBroker.runtimeSessionId !== hostedRuntimeSessionId(promptId))
+            releaseBroker.runtimeSessionId !==
+              hostedRuntimeSessionId(promptId)) ||
+          sessionReloadStableOwnerIds(session).has(
+            releaseBroker.runtimeSessionId,
+          )
             ? false
             : await releaseBroker.release().then(
                 () => true,

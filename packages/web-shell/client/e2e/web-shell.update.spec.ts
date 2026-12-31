@@ -14,12 +14,9 @@ async function expectUpdateInMore(page: Page) {
     .poll(async () => (await update.boundingBox())?.width ?? 0)
     .toBeGreaterThan(48);
   const settings = { name: '设置', exact: true };
-  await expect(
-    page
-      .locator('[data-web-shell-navigation-rail]')
-      .getByRole('button', settings),
-  ).toBeVisible();
-  await expect(more.getByRole('button', settings)).toHaveCount(0);
+  const rail = page.locator('[data-web-shell-navigation-rail]');
+  await expect(rail.getByRole('button', settings)).toHaveCount(0);
+  await expect(more.getByRole('button', settings)).toBeVisible();
 }
 
 test('downloads silently, shows an update action in More and restarts in place @smoke', async ({
@@ -90,7 +87,7 @@ test('downloads silently, shows an update action in More and restarts in place @
   expect(restarts).toBe(1);
 });
 
-test('keeps the update action in More across sidebar widths @smoke', async ({
+test('keeps the update action in More across sidebar widths', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -145,7 +142,7 @@ test('keeps the update action in More across sidebar widths @smoke', async ({
   await page.screenshot({ path: testInfo.outputPath('update-sidebar.png') });
 });
 
-test('older daemons do not expose update controls @smoke', async ({
+test('older daemons do not expose update controls', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -164,7 +161,7 @@ test('older daemons do not expose update controls @smoke', async ({
   expect(requests).toBe(0);
 });
 
-test('returns to the original task after a restart-time session 404 @smoke', async ({
+test('returns to the original task after a restart-time session 404', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -244,7 +241,7 @@ test('returns to the original task after a restart-time session 404 @smoke', asy
   expect(restarts).toBe(1);
 });
 
-test('shows manual update instructions when one-click is unavailable @smoke', async ({
+test('shows manual update instructions when one-click is unavailable', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();

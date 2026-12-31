@@ -13,6 +13,7 @@ import {
   turnCompleteEvent,
   userTextEvent,
 } from './utils/mockDaemon';
+import { openSidebarSettings } from './utils/sidebar';
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/workspace/models', async (route) => {
@@ -323,4 +324,465 @@ test('attachment sources load and refresh without opening the environment panel'
     path: info.outputPath('turn-attachment-sources.png'),
     animations: 'disabled',
   });
+});
+
+interface DeferredGate<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+}
+
+function createDeferred<T>(): DeferredGate<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+async function setupRemoteSessionSources(page: Page, info: TestInfo) {
+  const remoteAOrigin = 'http://remote-a.test';
+  const remoteBOrigin = 'http://remote-b.test';
+  const sources: SessionSource[] = [
+    {
+      id: '1'.repeat(64),
+      kind: 'session',
+      title: 'Linked Session A',
+      locator: {
+        type: 'session',
+        scope: 'remote',
+        daemonLink: 'devbox-a',
+        sessionId: 'remote-session-a',
+        workspaceId: 'ws-remote-a',
+        workspaceGeneration: 'gen-remote-a',
+      },
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: '2'.repeat(64),
+      kind: 'session',
+      title: 'Linked Session B',
+      locator: {
+        type: 'session',
+        scope: 'remote',
+        daemonLink: 'devbox-b',
+        sessionId: 'remote-session-b',
+        workspaceId: 'ws-remote-b',
+        workspaceGeneration: 'gen-remote-b',
+      },
+      createdAt: '2026-12-01T00:00:01Z',
+      updatedAt: '2026-12-01T00:00:01Z',
+    },
+  ];
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      userTextEvent('Inspect linked remote sessions', { id: 1 }),
+      assistantTextEvent('Parent session ready.', { id: 2 }),
+      turnCompleteEvent('parent', { id: 3 }),
+    ],
+  });
+  scenario.capabilities.features.push(
+    'session_sources',
+    'session_source_sessions',
+  );
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(info.project.use.baseURL),
+  });
+  await page.addInitScript(
+    ([a, b]) => {
+      window.localStorage.setItem(
+        'qwen-remote-connections',
+        JSON.stringify([a, b]),
+      );
+    },
+    [remoteAOrigin, remoteBOrigin],
+  );
+  await page.route('**/session/*/sources*', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ revision: 1, sources }),
+    }),
+  );
+
+  let nextGateA: {
+    entered: DeferredGate<void>;
+    gate: DeferredGate<Array<Record<string, unknown>>>;
+    fulfilled: DeferredGate<void>;
+  } | null = null;
+  const remoteALoads: string[] = [];
+  const corsHeaders = { 'access-control-allow-origin': '*' };
+
+  await page.route(`${remoteAOrigin}/**`, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.method() === 'OPTIONS') {
+      await route.fulfill({
+        status: 204,
+        headers: {
+          ...corsHeaders,
+          'access-control-allow-methods': 'GET,POST,OPTIONS',
+          'access-control-allow-headers': '*',
+        },
+      });
+      return;
+    }
+    if (url.pathname === '/capabilities') {
+      const armed = nextGateA;
+      if (armed) {
+        nextGateA = null;
+        armed.entered.resolve();
+        const workspaces = await armed.gate.promise;
+        await route.fulfill({
+          status: 200,
+          headers: corsHeaders,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            v: 1,
+            daemonId: 'remote-a',
+            features: [],
+            workspaces,
+          }),
+        });
+        armed.fulfilled.resolve();
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        headers: corsHeaders,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          v: 1,
+          daemonId: 'remote-a',
+          features: [],
+          workspaces: [
+            {
+              id: 'ws-remote-a',
+              cwd: '/srv/remote-a',
+              workspaceGeneration: 'gen-remote-a',
+              trusted: true,
+              primary: true,
+            },
+          ],
+        }),
+      });
+      return;
+    }
+    if (url.pathname === '/session/remote-session-a/load') {
+      remoteALoads.push(url.pathname);
+      await route.fulfill({
+        status: 200,
+        headers: corsHeaders,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          v: 1,
+          sessionId: 'remote-session-a',
+          workspaceCwd: '/srv/remote-a',
+        }),
+      });
+      return;
+    }
+    if (url.pathname === '/session/remote-session-a/events') {
+      const replayEvents = [
+        assistantTextEvent('Transcript from Remote A', { id: 1 }),
+        turnCompleteEvent('remote-a', { id: 2 }),
+        replayCompleteEvent({
+          sessionId: 'remote-session-a',
+          replayedCount: 2,
+        }),
+      ];
+      await route.fulfill({
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+        },
+        body: replayEvents
+          .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+          .join(''),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      headers: corsHeaders,
+      contentType: 'application/json',
+      body: '{}',
+    });
+  });
+
+  await page.route(`${remoteBOrigin}/**`, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.method() === 'OPTIONS') {
+      await route.fulfill({
+        status: 204,
+        headers: {
+          ...corsHeaders,
+          'access-control-allow-methods': 'GET,POST,OPTIONS',
+          'access-control-allow-headers': '*',
+        },
+      });
+      return;
+    }
+    if (url.pathname === '/capabilities') {
+      await route.fulfill({
+        status: 200,
+        headers: corsHeaders,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          v: 1,
+          daemonId: 'remote-b',
+          features: [],
+          workspaces: [
+            {
+              id: 'ws-remote-b',
+              cwd: '/srv/remote-b',
+              workspaceGeneration: 'gen-remote-b',
+              trusted: true,
+              primary: true,
+            },
+          ],
+        }),
+      });
+      return;
+    }
+    if (url.pathname === '/session/remote-session-b/load') {
+      await route.fulfill({
+        status: 200,
+        headers: corsHeaders,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          v: 1,
+          sessionId: 'remote-session-b',
+          workspaceCwd: '/srv/remote-b',
+        }),
+      });
+      return;
+    }
+    if (url.pathname === '/session/remote-session-b/events') {
+      const replayEvents = [
+        assistantTextEvent('Transcript from Remote B', { id: 1 }),
+        turnCompleteEvent('remote-b', { id: 2 }),
+        replayCompleteEvent({
+          sessionId: 'remote-session-b',
+          replayedCount: 2,
+        }),
+      ];
+      await route.fulfill({
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+        },
+        body: replayEvents
+          .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+          .join(''),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      headers: corsHeaders,
+      contentType: 'application/json',
+      body: '{}',
+    });
+  });
+
+  await page.goto(
+    `/session/${scenario.sessionId}?theme=dark&lang=en&fanout=${encodeURIComponent(remoteAOrigin)}&fanout=${encodeURIComponent(remoteBOrigin)}`,
+  );
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: scenario.sessionId,
+      replayedCount: scenario.events.length,
+    }),
+  );
+  await expect(page.getByText('Parent session ready.')).toBeVisible();
+  await page.locator('[data-web-shell-environment-toggle]').click();
+  const sourcesSection = page.getByTestId('sources-section');
+  await expect(sourcesSection).toBeVisible();
+
+  const waitForFrames = () =>
+    page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+
+  const ensureSourcesVisible = async () => {
+    if (!(await sourcesSection.isVisible())) {
+      await page.locator('[data-web-shell-environment-toggle]').click();
+    }
+    await expect(sourcesSection).toBeVisible();
+  };
+
+  return {
+    sourcesSection,
+    ensureSourcesVisible,
+    remoteALoads,
+    armGateA() {
+      const entered = createDeferred<void>();
+      const gate = createDeferred<Array<Record<string, unknown>>>();
+      const fulfilled = createDeferred<void>();
+      nextGateA = { entered, gate, fulfilled };
+      return {
+        waitEntered: () => entered.promise,
+        release: async (workspaces: Array<Record<string, unknown>>) => {
+          gate.resolve(workspaces);
+          await fulfilled.promise;
+        },
+      };
+    },
+    waitForFrames,
+  };
+}
+
+test('delayed remote session lookup from Sources does not override a newer selection', async ({
+  page,
+}, info) => {
+  const {
+    sourcesSection,
+    ensureSourcesVisible,
+    remoteALoads,
+    armGateA,
+    waitForFrames,
+  } = await setupRemoteSessionSources(page, info);
+  const unavailableToast = page
+    .locator('[data-web-shell-toast]')
+    .filter({ hasText: /devbox-a/ });
+
+  // Late match for A after B loads must not take over the active side-panel tab.
+  const matchGate = armGateA();
+  await sourcesSection
+    .getByRole('button', { name: 'Open session Linked Session A' })
+    .click();
+  await matchGate.waitEntered();
+  await sourcesSection
+    .getByRole('button', { name: 'Open session Linked Session B' })
+    .click();
+  await expect(page.getByText('Transcript from Remote B')).toBeVisible();
+
+  await matchGate.release([
+    {
+      id: 'ws-remote-a',
+      cwd: '/srv/remote-a',
+      workspaceGeneration: 'gen-remote-a',
+      trusted: true,
+      primary: true,
+    },
+  ]);
+  await waitForFrames();
+
+  await expect(
+    page.getByRole('tablist', { name: 'Right panel' }).getByRole('tab'),
+  ).toHaveCount(1);
+  await expect(page.getByText('Transcript from Remote B')).toBeVisible();
+  await expect(page.getByText('Transcript from Remote A')).toHaveCount(0);
+  expect(remoteALoads).toEqual([]);
+  await expect(unavailableToast).toHaveCount(0);
+
+  // Late miss for A after B is selected must not show an outdated notice.
+  await ensureSourcesVisible();
+  const missGate = armGateA();
+  await sourcesSection
+    .getByRole('button', { name: 'Open session Linked Session A' })
+    .click();
+  await missGate.waitEntered();
+  await sourcesSection
+    .getByRole('button', { name: 'Open session Linked Session B' })
+    .click();
+  await expect(page.getByText('Transcript from Remote B')).toBeVisible();
+
+  await missGate.release([]);
+  await waitForFrames();
+
+  await expect(
+    page.getByRole('tablist', { name: 'Right panel' }).getByRole('tab'),
+  ).toHaveCount(1);
+  await expect(page.getByText('Transcript from Remote B')).toBeVisible();
+  await expect(unavailableToast).toHaveCount(0);
+});
+
+test('switching to Settings mid-lookup suppresses stale remote session outcomes and preserves fresh clicks on return', async ({
+  page,
+}, info) => {
+  // Expanding Home during Back can cross the dock breakpoint and close Sources.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const {
+    sourcesSection,
+    ensureSourcesVisible,
+    remoteALoads,
+    armGateA,
+    waitForFrames,
+  } = await setupRemoteSessionSources(page, info);
+  const unavailableToast = page
+    .locator('[data-web-shell-toast]')
+    .filter({ hasText: /devbox-a/ });
+
+  // Late match after switching to Settings must not open the side panel.
+  const matchGate = armGateA();
+  await sourcesSection
+    .getByRole('button', { name: 'Open session Linked Session A' })
+    .click();
+  await matchGate.waitEntered();
+  await openSidebarSettings(page);
+  await expect(
+    page.getByRole('navigation', { name: 'Settings' }),
+  ).toBeVisible();
+
+  await matchGate.release([
+    {
+      id: 'ws-remote-a',
+      cwd: '/srv/remote-a',
+      workspaceGeneration: 'gen-remote-a',
+      trusted: true,
+      primary: true,
+    },
+  ]);
+  await waitForFrames();
+
+  await expect(page.getByText('Transcript from Remote A')).toHaveCount(0);
+  expect(remoteALoads).toEqual([]);
+  await expect(unavailableToast).toHaveCount(0);
+
+  // Return to parent, start another lookup that misses, switch to Settings before it finishes.
+  await page.getByRole('button', { name: /^back$/i }).click();
+  await expect(page.getByText('Parent session ready.')).toBeVisible();
+  await ensureSourcesVisible();
+
+  const missGate = armGateA();
+  await sourcesSection
+    .getByRole('button', { name: 'Open session Linked Session A' })
+    .click();
+  await missGate.waitEntered();
+  await openSidebarSettings(page);
+  await expect(
+    page.getByRole('navigation', { name: 'Settings' }),
+  ).toBeVisible();
+
+  await missGate.release([]);
+  await waitForFrames();
+  await expect(unavailableToast).toHaveCount(0);
+
+  // Returning to the parent session: a fresh miss shows the notice and a fresh match opens A.
+  await page.getByRole('button', { name: /^back$/i }).click();
+  await expect(page.getByText('Parent session ready.')).toBeVisible();
+  await ensureSourcesVisible();
+  const freshMissGate = armGateA();
+  await sourcesSection
+    .getByRole('button', { name: 'Open session Linked Session A' })
+    .click();
+  await freshMissGate.waitEntered();
+  await freshMissGate.release([]);
+  await expect(unavailableToast).toHaveCount(1);
+
+  await sourcesSection
+    .getByRole('button', { name: 'Open session Linked Session A' })
+    .click();
+  await expect(page.getByText('Transcript from Remote A')).toBeVisible();
 });

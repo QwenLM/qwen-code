@@ -1109,6 +1109,58 @@ describe('createServeApp', () => {
       });
     });
 
+    it('serves both source views at the same revision and only accepts external session registrations', async () => {
+      const bridge = fakeBridge();
+      const source = {
+        kind: 'session',
+        id: 'one',
+        title: 'Review',
+        locator: {
+          type: 'session',
+          scope: 'external',
+          targetKey: 'review',
+          sessionId: 'child',
+        },
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      } as const;
+      const ordinary = {
+        ...source,
+        id: 'two',
+        kind: 'link',
+        locator: { type: 'url', url: 'https://example.org/' },
+      } as const;
+      const result = { revision: 7, sources: [source, ordinary] };
+      vi.spyOn(bridge, 'getSessionSources').mockResolvedValue(result);
+      const upsert = vi.spyOn(bridge, 'upsertSessionSource');
+      const app = createServeApp(tokenOpts, undefined, { bridge });
+      const path = '/session/session-A/sources';
+      const list = (query = '') => auth(request(app).get(path + query));
+      const post = (scope: string) =>
+        auth(request(app).post(path))
+          .set('X-Qwen-Client-Id', 'client-1')
+          .send({ title: source.title, locator: { ...source.locator, scope } });
+      expect((await list('?includeSessions=true')).body).toEqual(result);
+      expect((await list()).body).toEqual({ revision: 7, sources: [ordinary] });
+      expect((await post('external')).status).toBe(200);
+      expect((await post('local')).status).toBe(400);
+      expect((await post('remote')).status).toBe(400);
+      vi.stubEnv('QWEN_DISABLE_SESSION_SOURCE_SESSIONS', '1');
+      try {
+        expect((await list('?includeSessions=true')).body).toEqual({
+          revision: 7,
+          sources: [ordinary],
+        });
+        expect((await post('external')).status).toBe(400);
+        expect(
+          (await auth(request(app).get('/capabilities'))).body.features,
+        ).not.toContain('session_source_sessions');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(upsert).toHaveBeenCalledOnce();
+    });
+
     it('session sources mutations require a bound client before forwarding', async () => {
       const bridge = fakeBridge();
       const upsert = vi.spyOn(bridge, 'upsertSessionSource');

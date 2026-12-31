@@ -1181,6 +1181,14 @@ describe('Managed MCP Runtime', () => {
     await executor.close();
   });
 
+  it('does not reuse a connection generation after a restart', async () => {
+    const before = (await settled(runtime(), configure())).catalog!;
+    const after = (await settled(runtime(), configure())).catalog!;
+    expect(after.connectionGeneration).toBeGreaterThan(
+      before.connectionGeneration,
+    );
+  });
+
   it.each([1, 2])(
     'pins in-flight work during replacement by server revision %i and accepts late success after cancel',
     async (serverRevision) => {

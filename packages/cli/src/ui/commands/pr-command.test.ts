@@ -11,6 +11,7 @@ import { createMockCommandContext } from '../../test-utils/mockCommandContext.js
 const mocks = vi.hoisted(() => ({
   readSessionPrsDetailed: vi.fn(),
   removeSessionPr: vi.fn(),
+  setSessionPrDependency: vi.fn(),
   upsertSessionPrs: vi.fn(),
   isValidSessionPrUrl: vi.fn(),
   fetchPullRequestByReference: vi.fn(),
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@qwen-code/qwen-code-core/services/session-pr-service.js', () => ({
   readSessionPrsDetailed: mocks.readSessionPrsDetailed,
   removeSessionPr: mocks.removeSessionPr,
+  setSessionPrDependency: mocks.setSessionPrDependency,
   upsertSessionPrs: mocks.upsertSessionPrs,
   isValidSessionPrUrl: mocks.isValidSessionPrUrl,
 }));
@@ -119,7 +121,7 @@ describe('prCommand', () => {
     // terminal command metadata; square brackets mark the argument optional
     // (bare /pr lists). Reverting to the required <number | url> reds this.
     expect(prCommand.argumentHint).toBe(
-      '[number | url | ~number | unbind <number | url>]',
+      '[number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
     );
   });
 
@@ -149,10 +151,15 @@ describe('prCommand', () => {
   });
 
   it('lists bound PRs when no argument', async () => {
+    const upstreamUrl = 'https://github.com/o/r/pull/3';
     mocks.readSessionPrsDetailed.mockResolvedValue({
       status: 'ok',
       prs: [
-        { ...RESOLVED, createdAt: 'x' },
+        {
+          ...RESOLVED,
+          createdAt: 'x',
+          dependsOnPrs: [{ number: 3, url: upstreamUrl }],
+        },
         {
           number: 42,
           url: 'https://github.com/o/r/pull/42',
@@ -164,9 +171,225 @@ describe('prCommand', () => {
     const { context } = createContext();
     const result = await prCommand.action?.(context, '  ');
     const content = (result as { content: string }).content;
-    expect(content).toContain('#16865 (open)');
+    expect(content).toContain(`#16865 (open) ${RESOLVED.url} → ${upstreamUrl}`);
     expect(content).toContain('#42 (merged)');
     expect(mocks.readSessionPrsDetailed).toHaveBeenCalledWith(PR_PATH);
+  });
+
+  it('edits an archived dependency without resolving or rebinding a PR', async () => {
+    const { context, sessionService } = createContext();
+    sessionService.getSessionLocation.mockResolvedValue('archived');
+    mocks.setSessionPrDependency.mockResolvedValue({
+      status: 'ok',
+      pr: { ...RESOLVED, createdAt: 'z' },
+    });
+    const result = await prCommand.action?.(
+      context,
+      `depends ${RESOLVED.url} clear`,
+    );
+    expect(result).toEqual({
+      type: 'message',
+      messageType: 'info',
+      content: `PR dependency cleared: ${RESOLVED.url}`,
+    });
+    expect(mocks.setSessionPrDependency).toHaveBeenCalledWith(
+      ARCHIVED_PR_PATH,
+      RESOLVED.url,
+      null,
+    );
+    expect(sessionService.emitSessionPrBound).toHaveBeenCalledWith(SESSION_ID, {
+      number: RESOLVED.number,
+      url: RESOLVED.url,
+    });
+    expect(mocks.fetchPullRequestByReference).not.toHaveBeenCalled();
+    expect(mocks.upsertSessionPrs).not.toHaveBeenCalled();
+  });
+
+  it('canonicalizes depends tokens and renders the set confirmation', async () => {
+    const upstreamUrl = 'https://github.com/o/r/pull/3';
+    mocks.setSessionPrDependency.mockResolvedValue({
+      status: 'ok',
+      pr: {
+        ...RESOLVED,
+        createdAt: 'z',
+        dependsOnPrs: [{ number: 3, url: upstreamUrl }],
+      },
+    });
+    const { context } = createContext();
+    const result = await prCommand.action?.(
+      context,
+      `depends ${RESOLVED.url}/files ${upstreamUrl}/files`,
+    );
+    expect(mocks.setSessionPrDependency).toHaveBeenCalledWith(
+      PR_PATH,
+      RESOLVED.url,
+      upstreamUrl,
+    );
+    expect(result).toEqual({
+      type: 'message',
+      messageType: 'info',
+      content: `PR dependency set: ${RESOLVED.url} → ${upstreamUrl}`,
+    });
+
+    mocks.setSessionPrDependency.mockClear();
+    const suffixed = await prCommand.action?.(
+      context,
+      `depends ${RESOLVED.url}.diff ${upstreamUrl}.patch`,
+    );
+    expect(mocks.setSessionPrDependency).toHaveBeenCalledWith(
+      PR_PATH,
+      RESOLVED.url,
+      upstreamUrl,
+    );
+    expect(suffixed).toEqual(result);
+  });
+
+  it('guards archived edits and skips notification for unchanged dependencies', async () => {
+    const { context, sessionService } = createContext();
+    sessionService.getSessionLocation.mockResolvedValue('archived');
+    const upstream = { number: 3, url: 'https://github.com/o/r/pull/3' };
+    mocks.setSessionPrDependency.mockResolvedValueOnce({
+      status: 'ok',
+      unchanged: true,
+      pr: { ...RESOLVED, dependsOnPrs: [upstream] },
+    });
+    const result = await prCommand.action?.(
+      context,
+      `depends ${RESOLVED.url}/files ${upstream.url}.patch --if-empty`,
+    );
+    expect(result).toMatchObject({ messageType: 'info' });
+    expect(mocks.setSessionPrDependency).toHaveBeenCalledWith(
+      ARCHIVED_PR_PATH,
+      RESOLVED.url,
+      upstream.url,
+      { ifEmpty: true },
+    );
+    expect(sessionService.emitSessionPrBound).not.toHaveBeenCalled();
+  });
+
+  it('emits a bound event for a successful guarded dependency write', async () => {
+    const { context, sessionService } = createContext();
+    const upstream = { number: 3, url: 'https://github.com/o/r/pull/3' };
+    mocks.setSessionPrDependency.mockResolvedValueOnce({
+      status: 'ok',
+      pr: { ...RESOLVED, dependsOnPrs: [upstream] },
+    });
+    const result = await prCommand.action?.(
+      context,
+      `depends ${RESOLVED.url} ${upstream.url} --if-empty`,
+    );
+    expect(result).toMatchObject({ messageType: 'info' });
+    expect(mocks.setSessionPrDependency).toHaveBeenCalledWith(
+      PR_PATH,
+      RESOLVED.url,
+      upstream.url,
+      { ifEmpty: true },
+    );
+    expect(sessionService.emitSessionPrBound).toHaveBeenCalledWith(SESSION_ID, {
+      number: RESOLVED.number,
+      url: RESOLVED.url,
+    });
+  });
+
+  it('asks for a refresh on conflict without retrying unguarded', async () => {
+    const { context, sessionService } = createContext();
+    mocks.setSessionPrDependency.mockResolvedValueOnce({ status: 'conflict' });
+    const result = await prCommand.action?.(
+      context,
+      `depends ${RESOLVED.url} https://github.com/o/r/pull/3 --if-empty`,
+    );
+    expect(result).toMatchObject({
+      messageType: 'error',
+      content: expect.stringContaining('Refresh with /pr'),
+    });
+    expect(mocks.setSessionPrDependency).toHaveBeenCalledTimes(1);
+    expect(sessionService.emitSessionPrBound).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'clear --if-empty',
+    '--if-empty https://github.com/o/r/pull/3',
+    'https://github.com/o/r/pull/3 --unknown',
+    'https://github.com/o/r/pull/3 --if-empty --if-empty',
+    'https://github.com/o/r/pull/3 --if-empty extra',
+  ])('rejects invalid depends arguments: %s', async (args) => {
+    const { context } = createContext();
+    const result = await prCommand.action?.(
+      context,
+      `depends ${RESOLVED.url} ${args}`,
+    );
+    expect(result).toMatchObject({ messageType: 'error' });
+    expect(mocks.setSessionPrDependency).not.toHaveBeenCalled();
+    expect(mocks.upsertSessionPrs).not.toHaveBeenCalled();
+    expect(mocks.fetchPullRequestByReference).not.toHaveBeenCalled();
+  });
+
+  it('maps semantic refusals and storage failures to distinct messages', async () => {
+    const { context } = createContext();
+    const malformed = await prCommand.action?.(context, 'depends only-one');
+    expect(malformed).toEqual({
+      type: 'message',
+      messageType: 'error',
+      content: expect.stringContaining('Invalid PR reference'),
+    });
+    expect(mocks.setSessionPrDependency).not.toHaveBeenCalled();
+
+    const unsupported = await prCommand.action?.(
+      context,
+      `depends https://gitlab.com/o/r/-/merge_requests/2 https://github.com/a/b/pull/3`,
+    );
+    expect(unsupported).toEqual({
+      type: 'message',
+      messageType: 'error',
+      content:
+        'PR dependencies are supported only for GitHub HTTPS pull request URLs.',
+    });
+    const http = await prCommand.action?.(
+      context,
+      `depends http://github.com/o/r/pull/2 https://github.com/a/b/pull/3`,
+    );
+    expect(http).toEqual(unsupported);
+    const aone = await prCommand.action?.(
+      context,
+      `depends ${RESOLVED.url} https://aone.example.com/o/r/codereview/3`,
+    );
+    expect(aone).toEqual(unsupported);
+    expect(mocks.setSessionPrDependency).not.toHaveBeenCalled();
+
+    for (const [status, expected] of [
+      ['malformed', 'Invalid PR reference'],
+      ['not-bound', 'PR #16865 is not bound to this session.'],
+      ['not-delivery', 'Cannot set a dependency on a review or verify PR.'],
+      [
+        'ambiguous',
+        'Multiple bindings match PR #16865; cannot choose a dependency target.',
+      ],
+      ['self', 'A PR cannot depend on itself.'],
+      ['invalid', 'Failed to update PR dependency.'],
+      ['unreadable', 'Could not read the PR bindings for this session.'],
+    ] as const) {
+      mocks.setSessionPrDependency.mockResolvedValueOnce({ status });
+      const result = await prCommand.action?.(
+        context,
+        `depends ${RESOLVED.url} https://github.com/a/b/pull/3`,
+      );
+      expect(result).toEqual({
+        type: 'message',
+        messageType: 'error',
+        content: expect.stringContaining(expected),
+      });
+    }
+
+    mocks.setSessionPrDependency.mockRejectedValueOnce(new Error('disk full'));
+    const writeFailure = await prCommand.action?.(
+      context,
+      `depends ${RESOLVED.url} clear`,
+    );
+    expect(writeFailure).toEqual({
+      type: 'message',
+      messageType: 'error',
+      content: 'Failed to update PR dependency: disk full',
+    });
   });
 
   it('rejects an invalid reference', async () => {

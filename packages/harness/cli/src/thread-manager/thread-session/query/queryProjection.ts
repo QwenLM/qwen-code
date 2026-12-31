@@ -39,6 +39,7 @@ import {
   type NonNullableUsage,
   type QueryEvent,
   type QueuedCommandAttachment,
+  type MessageOrigin,
   type SDKMessage,
   type SDKMessageOrigin,
   type SDKPermissionDenial,
@@ -50,6 +51,8 @@ import {
 export interface QueryProjectionContext {
   readonly sessionId: string;
   readonly includePartialMessages: boolean;
+  /** 子 Agent 的 text / thinking 块是否外发。 */
+  readonly forwardSubagentText?: boolean;
   readonly emitReferenceContent?: boolean;
 }
 
@@ -255,7 +258,11 @@ export function* projectQueryEvent(
       break;
 
     case 'assistant':
-      for (const frame of splitAssistantForSdk(event, ctx.sessionId)) {
+      for (const frame of splitAssistantForSdk(
+        event,
+        ctx.sessionId,
+        ctx.forwardSubagentText,
+      )) {
         // Fork history retains its source IDs. Root output belongs to the
         // current session; explicitly scoped subagent output keeps its route.
         yield event.parent_tool_use_id
@@ -314,16 +321,17 @@ export function* projectQueryEvent(
         att?.type === 'queued_command'
           ? (att as unknown as QueuedCommandAttachment)
           : undefined;
-      const isTaskNotification =
-        queuedCommand !== undefined &&
-        deriveOrigin(queuedCommand)?.kind === 'task-notification';
+      const origin = queuedCommand && deriveOrigin(queuedCommand);
+      const isTaskNotification = origin?.kind === 'task-notification';
       if (queuedCommand && (!queuedCommand.isMeta || isTaskNotification)) {
         const text = extractQueuedCommandText(queuedCommand.prompt);
         if (text) {
           if (isTaskNotification) {
+            yield* drainPendingTaskSystemEvents(ctx.sessionId);
             const notification = projectQueuedTaskNotification(
               text,
               ctx.sessionId,
+              origin,
             );
             if (notification) yield notification;
           }
@@ -498,7 +506,16 @@ export function* drainPendingTaskSystemEvents(
 export function projectQueuedTaskNotification(
   promptText: string,
   sessionId: string,
+  origin?: MessageOrigin,
 ): SDKMessage | null {
+  // Session-managed Bash and background Agent tasks publish the SDK event at settlement, before the model reads the notice.
+  if (
+    origin?.kind === 'task-notification' &&
+    (origin.taskType === 'local_bash' || origin.taskType === 'local_agent') &&
+    origin.producer === 'session-task'
+  ) {
+    return null;
+  }
   const parsed = parseTaskNotificationXml(promptText);
   if (!parsed || !parsed.status) return null;
   return {

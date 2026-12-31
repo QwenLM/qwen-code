@@ -13,11 +13,19 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcRuntimeStageStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation.Mode;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeStageStore.StageBatchRequest;
+import javax.sql.DataSource;
+import org.springframework.jdbc.core.ConnectionCallback;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.http.RuntimeBrokerHttpControllerTestFixture;
@@ -75,7 +83,8 @@ class RuntimeObservationPullerTest {
     private static final String TENANT = "tenant";
     private static final String WORKSPACE = "workspace";
 
-    private JdbcDataSource source;
+    private final List<String> workerControls = new CopyOnWriteArrayList<>();
+    private CompletableFuture<Object> pendingStatus;
     private ManagedSchemaJdbcTemplate jdbc;
     private TransactionTemplate tx;
     private JdbcManagedSessionStore sessionStore;
@@ -100,9 +109,13 @@ class RuntimeObservationPullerTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        source = new JdbcDataSource();
+        var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:obs-puller-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        setUp(source);
+    }
+
+    void setUp(DataSource source) throws Exception {
         ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
@@ -139,6 +152,82 @@ class RuntimeObservationPullerTest {
         if (workerServer != null) {
             workerServer.stop(0);
         }
+    }
+
+    @Test
+    void coldBrokerKeepsTerminalReleaseRecoveryDistinctFromReleaseInProgress() {
+        var first = newBroker("first");
+        var second = newBroker("second");
+        first.acquire(harnessSessionId, runtimeSessionId, "bootstrap", null, "original-claim")
+                .toCompletableFuture().join();
+        var ready = runtimeSessionRepo.findById(scope, runtimeSessionId);
+        var releasing = runtimeSessionRepo.compareAndSet(ready,
+                ready.withState(RuntimeSessionRecord.State.RELEASING, Instant.now()));
+        assertThat(releasing).isNotNull();
+        assertThatThrownBy(() -> second.releaseMount(harnessSessionId, runtimeSessionId, "original-claim", null)
+                .toCompletableFuture().join()).cause().isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("runtime_session_not_ready");
+                });
+
+        var released = runtimeSessionRepo.compareAndSet(releasing,
+                releasing.withState(RuntimeSessionRecord.State.RELEASED, Instant.now()));
+        assertThat(released).isNotNull();
+        assertThatThrownBy(() -> second.releaseMount(harnessSessionId, runtimeSessionId, "original-claim", null)
+                .toCompletableFuture().join()).cause().isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(503);
+                    assertThat(error.getCode()).isEqualTo("runtime_reconciliation_required");
+                });
+        assertThatThrownBy(() -> second.releaseMount(harnessSessionId, runtimeSessionId, "stale-claim", null)
+                .toCompletableFuture().join()).hasRootCauseMessage("Mount claim was superseded by a later acquire");
+    }
+
+    @Test
+    void detachCannotStopOrHandBackTheSuccessorAcrossBrokers() throws Exception {
+        var first = newBroker("first");
+        var second = newBroker("second");
+        var owner = first.acquire(harnessSessionId, runtimeSessionId, "bootstrap", null, "first-claim")
+                .toCompletableFuture().join();
+        assertThatThrownBy(() -> runtimeSessionRepo.mountOperations().begin(owner.getSession(), owner.getBindingId(),
+                owner.getRuntimeGeneration(), Mode.INITIAL,
+                "late-initial-claim", Duration.ofMinutes(1))).hasMessageContaining("not acquirable");
+        // A cold replica must adopt the original worker without taking over the holder's claim.
+        assertThat(second.drain(harnessSessionId, runtimeSessionId, "first-claim", null).toCompletableFuture().join()).isTrue();
+        seedBackgroundRun(owner.getBindingId(), owner.getRuntimeGeneration(), "original-call");
+        pendingStatus = new CompletableFuture<>();
+        var oldDrain = first.drain(harnessSessionId, runtimeSessionId, "first-claim", null);
+        assertThat(workerControls).containsExactly("shell-status:original-call");
+        String held = jdbc.queryForObject("SELECT mount_operation_id FROM ma_runtime_session WHERE runtime_session_id = ?",
+                String.class, runtimeSessionId);
+        assertThatThrownBy(() -> second.acquire(harnessSessionId, runtimeSessionId, "bootstrap", null, "next-claim")
+                .toCompletableFuture().join()).hasRootCauseMessage("Another Broker operation holds the mount");
+        // An expired lease no longer authorizes a write, even before a successor takes over.
+        jdbc.update("UPDATE ma_runtime_session SET mount_operation_until = 0 WHERE mount_operation_id = ?", held);
+        tx.executeWithoutResult(status -> jdbc.execute((ConnectionCallback<Void>) conn -> {
+            assertThatThrownBy(() -> JdbcRuntimeMountOperations.requireFence(conn, owner.withMountOperation(held)))
+                    .hasMessage("The mount operation no longer owns this Session");
+            return null;
+        }));
+        second.acquire(harnessSessionId, runtimeSessionId, "bootstrap", null, "next-claim").toCompletableFuture().join();
+        seedBackgroundRun(owner.getBindingId(), owner.getRuntimeGeneration(), "successor-call");
+        var delayedStatus = pendingStatus;
+        pendingStatus = null;
+        delayedStatus.complete(Map.of("state", "running"));
+        assertThatThrownBy(() -> oldDrain.toCompletableFuture().join())
+                .hasRootCauseMessage("The mount operation no longer owns this Session");
+        assertThatThrownBy(() -> first.drain(harnessSessionId, runtimeSessionId, "first-claim", null)
+                .toCompletableFuture().join()).hasRootCauseMessage("Mount claim was superseded by a later acquire");
+        assertThatThrownBy(() -> first.releaseMount(harnessSessionId, runtimeSessionId, "first-claim", null)
+                .toCompletableFuture().join()).hasRootCauseMessage("Mount claim was superseded by a later acquire");
+        tx.executeWithoutResult(status -> jdbc.execute((ConnectionCallback<Void>) conn -> {
+            assertThatThrownBy(() -> JdbcRuntimeMountOperations.requireFence(conn, owner.withMountOperation(held)))
+                    .hasMessageContaining("no longer owns");
+            return null;
+        }));
+        assertThat(workerControls).containsExactly("shell-status:original-call");
+        assertThat(executionRepo.findByExecutionCallId("successor-call:process").isTerminal()).isFalse();
+        assertThat(second.drain(harnessSessionId, runtimeSessionId, "next-claim", null).toCompletableFuture().join()).isTrue();
+        assertThat(executionRepo.findByExecutionCallId("successor-call:process").isTerminal()).isTrue();
     }
 
     @Test
@@ -235,6 +324,7 @@ class RuntimeObservationPullerTest {
                         "writerGeneration", writerGeneration));
         assertThat(listed.statusCode()).isEqualTo(200);
         assertThat(JSON.parseObject(listed.body()).getJSONArray("entries")).hasSize(2);
+        assertThat(JSON.parseObject(listed.body()).getJSONArray("givenUp")).isEmpty();
 
         HttpResponse<String> acked = postBroker(
                 serverC,
@@ -254,6 +344,48 @@ class RuntimeObservationPullerTest {
         ToolExecutionRecord stopped = brokerC.stopBackgroundProcess(TENANT, harnessSessionId, "call-2")
                 .toCompletableFuture().join();
         assertThat(stopped.isTerminal()).isTrue();
+    }
+
+    @Test
+    void closingHarnessReadsStagedDeliveriesOnlyWithItsCurrentLifecycleClaim() throws Exception {
+        scope = new RuntimeScope(TENANT, WORKSPACE, "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        RuntimeBrokerService broker = newBroker("broker");
+        RuntimeBrokerHttpControllerTestFixture server = newHttpServer(broker);
+        var owner = broker.acquire(harnessSessionId, runtimeSessionId, "bootstrap").toCompletableFuture().join();
+        seedBackgroundRun(owner.getBindingId(), owner.getRuntimeGeneration(), "call-1");
+        var puller = stageStore.claimBindingPuller(
+                owner.getBindingId(), owner.getRuntimeGeneration(), "broker", Duration.ofSeconds(30));
+        assertThat(stageStore.stageBatch(new StageBatchRequest(puller, TENANT, WORKSPACE, harnessSessionId, "call-1",
+                List.of(terminalEntry("call-1", 1L, "man-1")))).committed()).isTrue();
+
+        bindingRepo.requestHarnessDrain(TENANT, harnessSessionId);
+        assertThat(jdbc.update("UPDATE ma_session_head SET operation_id = ?, claim_generation = 2,"
+                + " claim_lease_until = ? WHERE session_id = ?", "close".getBytes(StandardCharsets.UTF_8),
+                System.currentTimeMillis() + 60_000L, harnessSessionId)).isEqualTo(1);
+
+        String route = "/harness-sessions/" + harnessSessionId + "/staged-deliveries/";
+        Map<String, Object> list = Map.of("protocolVersion", 1, "requestId", "list", "harnessSessionId", harnessSessionId,
+                "writerId", "writer", "writerGeneration", writerGeneration);
+        Map<String, Object> acknowledge = new LinkedHashMap<>(list);
+        acknowledge.put("executionCallId", "call-1");
+        acknowledge.put("throughSeq", 1L);
+
+        for (var stale : List.of(new RuntimeLifecycleAuthority("close", 1), new RuntimeLifecycleAuthority("other", 2))) {
+            for (var refused : List.of(postBroker(server, route + "list", list, stale),
+                    postBroker(server, route + "acknowledge", acknowledge, stale))) {
+                assertThat(refused.statusCode()).isEqualTo(409);
+                assertThat(JSON.parseObject(refused.body()).getString("code")).isEqualTo("runtime_admission_closed");
+            }
+        }
+        assertThat(stageStore.highestStagedSequence("call-1")).isEqualTo(1L);
+
+        var current = new RuntimeLifecycleAuthority("close", 2);
+        HttpResponse<String> listed = postBroker(server, route + "list", list, current);
+        assertThat(listed.statusCode()).isEqualTo(200);
+        assertThat(JSON.parseObject(listed.body()).getJSONArray("entries")).hasSize(1);
+        assertThat(postBroker(server, route + "acknowledge", acknowledge, current).statusCode()).isEqualTo(200);
+        assertThat(stageStore.highestStagedSequence("call-1")).isZero();
     }
 
     @Test
@@ -445,6 +577,13 @@ class RuntimeObservationPullerTest {
             }
 
             @Override
+            public CompletionStage<RuntimeScope> resolve(String id, RuntimeLifecycleAuthority authority) {
+                // The Workspace grants no execution to a Session that is giving its resources back.
+                return authority == null ? resolve(id) : CompletableFuture.failedFuture(new RuntimeBrokerException(
+                        409, "workspace_lifecycle_claim_fenced", "Lifecycle claim is fenced", false));
+            }
+
+            @Override
             public CompletionStage<String> resolveTenant(String id) {
                 return CompletableFuture.completedFuture(TENANT);
             }
@@ -479,14 +618,25 @@ class RuntimeObservationPullerTest {
             RuntimeBrokerHttpControllerTestFixture server,
             String path,
             Map<String, Object> body) throws Exception {
+        return postBroker(server, path, body, null);
+    }
+
+    private HttpResponse<String> postBroker(
+            RuntimeBrokerHttpControllerTestFixture server,
+            String path,
+            Map<String, Object> body,
+            RuntimeLifecycleAuthority authority) throws Exception {
         URI uri = server.getBaseUri().resolve(
                 RuntimeBrokerHttpControllerTestFixture.ROUTE_PREFIX + path);
-        HttpRequest req = HttpRequest.newBuilder(uri)
+        HttpRequest.Builder req = HttpRequest.newBuilder(uri)
                 .header("Authorization", "Bearer " + BROKER_SECRET)
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(JSON.toJSONString(body)))
-                .build();
-        return httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.toJSONString(body)));
+        if (authority != null) {
+            req.header(RuntimeLifecycleAuthority.OPERATION_HEADER, authority.operationId())
+                    .header(RuntimeLifecycleAuthority.GENERATION_HEADER, Long.toString(authority.claimGeneration()));
+        }
+        return httpClient.send(req.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private void startWorkerServer() throws IOException {
@@ -720,7 +870,7 @@ class RuntimeObservationPullerTest {
         return map;
     }
 
-    private static final class ForwardingV3Transport implements RuntimeTransport {
+    private final class ForwardingV3Transport implements RuntimeTransport {
         private final HttpRuntimeTransport delegate;
 
         private ForwardingV3Transport(HttpRuntimeTransport delegate) {
@@ -768,6 +918,8 @@ class RuntimeObservationPullerTest {
         @Override
         public CompletionStage<Object> control(
                 RuntimeLease lease, RuntimeSession session, Map<String, Object> operation) {
+            workerControls.add(operation.get("kind") + ":" + operation.get("targetOperationId"));
+            if (pendingStatus != null) return pendingStatus;
             return CompletableFuture.completedFuture(
                     Map.of("state", "exited", "evidence", Map.of("exitCode", 0)));
         }

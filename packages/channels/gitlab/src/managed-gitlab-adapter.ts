@@ -32,6 +32,8 @@ import {
   DISPATCHED_TODOS_LIMIT,
   MANAGED_GITLAB_PENDING_LIMIT,
   ManagedGitlabStateStore,
+  SKIPPED_TODOS_LIMIT,
+  computeTodoScanSignature,
   type ManagedGitlabOutboundSegment,
   type ManagedGitlabPendingEvent,
   type ManagedGitlabState,
@@ -87,9 +89,16 @@ export interface GitlabSettings {
   readonly actionPromptTemplates: Readonly<Record<string, string>>;
 }
 
+export interface ListPendingTodosOptions {
+  /** Persisted SHA-256 digest of the last committed multi-page scan without X-Total. */
+  readonly lastScanSignature?: string;
+  /** Receives the verified scan digest for multi-page uncounted scans, or undefined otherwise. */
+  readonly onScanSignature?: (signature: string | undefined) => void;
+}
+
 export interface ManagedGitlabClient {
   resolveIdentity(): Promise<string>;
-  listPendingTodos(): Promise<GitlabTodo[]>;
+  listPendingTodos(options?: ListPendingTodosOptions): Promise<GitlabTodo[]>;
   getTargetDescription(
     projectPath: string,
     targetType: GitlabTargetType,
@@ -392,7 +401,9 @@ export class ManagedGitlabAdapter {
   private skippedRollback: {
     skippedTodos: number[];
     lastTodoId: number;
+    lastScanSignature: string | undefined;
     lastTodoIdForLog: number;
+    hasSkippedChange: boolean;
   } | null = null;
 
   constructor(options: ManagedGitlabAdapterOptions) {
@@ -593,9 +604,11 @@ export class ManagedGitlabAdapter {
     state.cursor.lastTodoId = todoId;
     try {
       this.persist();
+      this.skippedRollback = null;
       return true;
     } catch (error) {
       state.cursor.lastTodoId = prevLastTodoId;
+      this.rollbackSkippedTodos();
       this.log(
         `Managed GitLab could not persist cursor advancement past todo ${todoId}: ${managedPersistErrorText(error)}; retrying on the next tick.`,
       );
@@ -603,23 +616,85 @@ export class ManagedGitlabAdapter {
     }
   }
 
-  private recordSkippedTodo(todoId: number): void {
+  private ensureSkippedRollback(
+    todoIdForLog: number,
+    hasSkippedChange: boolean,
+  ): void {
     const state = this.state!;
     if (!this.skippedRollback) {
       this.skippedRollback = {
         skippedTodos: state.cursor.skippedTodos,
         lastTodoId: state.cursor.lastTodoId,
-        lastTodoIdForLog: todoId,
+        lastScanSignature: state.cursor.lastScanSignature,
+        lastTodoIdForLog: todoIdForLog,
+        hasSkippedChange,
       };
+      return;
     }
-    this.skippedRollback.lastTodoIdForLog = todoId;
-    if (!includesSortedTodoId(state.cursor.skippedTodos, todoId)) {
-      state.cursor.skippedTodos = insertSortedTodoId(
-        state.cursor.skippedTodos,
-        todoId,
-      );
+    this.skippedRollback.lastTodoIdForLog = todoIdForLog;
+    if (hasSkippedChange) {
+      this.skippedRollback.hasSkippedChange = true;
     }
-    if (todoId > state.cursor.lastTodoId) {
+  }
+
+  private rollbackSkippedTodos(): void {
+    if (!this.skippedRollback || !this.state) return;
+    const rollback = this.skippedRollback;
+    this.state.cursor.skippedTodos = rollback.skippedTodos;
+    this.state.cursor.lastTodoId = rollback.lastTodoId;
+    if (rollback.lastScanSignature === undefined) {
+      delete this.state.cursor.lastScanSignature;
+    } else {
+      this.state.cursor.lastScanSignature = rollback.lastScanSignature;
+    }
+    this.skippedRollback = null;
+  }
+
+  private pruneSkippedTodos(validTodos: readonly GitlabTodo[]): void {
+    const state = this.state!;
+    if (state.cursor.skippedTodos.length === 0) return;
+    const pendingIds = new Set<number>();
+    for (const todo of validTodos) {
+      if (todo.id > state.cursor.initialTodoId) {
+        pendingIds.add(todo.id);
+      }
+    }
+    let pruned = state.cursor.skippedTodos.filter((id) => pendingIds.has(id));
+    if (pruned.length > SKIPPED_TODOS_LIMIT) {
+      pruned = pruned.slice(-SKIPPED_TODOS_LIMIT);
+    }
+    if (pruned.length !== state.cursor.skippedTodos.length) {
+      this.ensureSkippedRollback(state.cursor.lastTodoId, true);
+      state.cursor.skippedTodos = pruned;
+    }
+  }
+
+  private recordSkippedTodo(todoId: number): void {
+    const state = this.state!;
+    const currentSkipped = state.cursor.skippedTodos;
+    let nextSkipped = currentSkipped;
+    let skippedChanged = false;
+    if (
+      !includesSortedTodoId(currentSkipped, todoId) &&
+      !(
+        currentSkipped.length >= SKIPPED_TODOS_LIMIT &&
+        todoId < currentSkipped[0]!
+      )
+    ) {
+      const inserted = insertSortedTodoId(currentSkipped, todoId);
+      nextSkipped =
+        inserted.length > SKIPPED_TODOS_LIMIT
+          ? inserted.slice(-SKIPPED_TODOS_LIMIT)
+          : inserted;
+      skippedChanged = true;
+    }
+    const cursorChanged = todoId > state.cursor.lastTodoId;
+    if (!skippedChanged && !cursorChanged) return;
+    this.ensureSkippedRollback(todoId, true);
+    if (skippedChanged) {
+      state.cursor.skippedTodos = nextSkipped;
+    }
+    if (cursorChanged) {
       state.cursor.lastTodoId = todoId;
     }
   }
@@ -632,13 +707,16 @@ export class ManagedGitlabAdapter {
       this.skippedRollback = null;
       return true;
     } catch (error) {
-      const state = this.state!;
-      state.cursor.skippedTodos = rollback.skippedTodos;
-      state.cursor.lastTodoId = rollback.lastTodoId;
-      this.skippedRollback = null;
-      this.log(
-        `Managed GitLab could not persist skipped todo ${rollback.lastTodoIdForLog}: ${managedPersistErrorText(error)}; retrying on the next tick.`,
-      );
+      this.rollbackSkippedTodos();
+      if (rollback.hasSkippedChange) {
+        this.log(
+          `Managed GitLab could not persist skipped todo ${rollback.lastTodoIdForLog}: ${managedPersistErrorText(error)}; retrying on the next tick.`,
+        );
+      } else {
+        this.log(
+          `Managed GitLab could not persist scan signature: ${managedPersistErrorText(error)}; retrying on the next tick.`,
+        );
+      }
       return false;
     }
   }
@@ -666,8 +744,16 @@ export class ManagedGitlabAdapter {
     this.loggedNoClaimSlot = false;
 
     let allTodos: GitlabTodo[];
+    let scanSignatureReported = false;
+    let reportedScanSignature: string | undefined;
     try {
-      allTodos = await this.client.listPendingTodos();
+      allTodos = await this.client.listPendingTodos({
+        lastScanSignature: state.cursor.lastScanSignature,
+        onScanSignature: (signature) => {
+          scanSignatureReported = true;
+          reportedScanSignature = signature;
+        },
+      });
     } catch (error) {
       this.log(`Managed GitLab todo poll failed: ${String(error)}`);
       return;
@@ -681,6 +767,7 @@ export class ManagedGitlabAdapter {
     if (!state.cursor.initialized) {
       const prevInitialTodoId = state.cursor.initialTodoId;
       const prevLastTodoId = state.cursor.lastTodoId;
+      const prevLastScanSignature = state.cursor.lastScanSignature;
       const maxId = validTodos.reduce(
         (max, todo) => (todo.id > max ? todo.id : max),
         prevLastTodoId,
@@ -688,18 +775,32 @@ export class ManagedGitlabAdapter {
       state.cursor.initialTodoId = maxId;
       state.cursor.lastTodoId = maxId;
       state.cursor.initialized = true;
+      if (scanSignatureReported) {
+        if (reportedScanSignature === undefined) {
+          delete state.cursor.lastScanSignature;
+        } else {
+          state.cursor.lastScanSignature = reportedScanSignature;
+        }
+      }
       try {
         this.persist();
       } catch (error) {
         state.cursor.initialTodoId = prevInitialTodoId;
         state.cursor.lastTodoId = prevLastTodoId;
         state.cursor.initialized = false;
+        if (prevLastScanSignature === undefined) {
+          delete state.cursor.lastScanSignature;
+        } else {
+          state.cursor.lastScanSignature = prevLastScanSignature;
+        }
         this.log(
           `Managed GitLab could not persist initial todo cursor: ${managedPersistErrorText(error)}; retrying on the next tick.`,
         );
       }
       return;
     }
+
+    this.pruneSkippedTodos(validTodos);
 
     // Keep the initialization high-water immutable so a pending todo missed
     // by a page-boundary skew can still be admitted when a later listing
@@ -709,8 +810,12 @@ export class ManagedGitlabAdapter {
       .sort((a, b) => a.id - b.id);
 
     let stagedAny = false;
+    const markedDoneIds = new Set<number>();
     for (const todo of newTodos) {
-      if (!this.running || this.ownershipLost) return;
+      if (!this.running || this.ownershipLost) {
+        this.rollbackSkippedTodos();
+        return;
+      }
       if (state.pending.length >= MANAGED_GITLAB_PENDING_LIMIT) {
         if (!this.loggedNoClaimSlot) {
           this.loggedNoClaimSlot = true;
@@ -801,7 +906,10 @@ export class ManagedGitlabAdapter {
               `Managed GitLab description lookup for ${rawProjectPath} ${targetType}:${iid} failed (${String(error)}); continuing with metadata only.`,
             );
           }
-          if (!this.running || this.ownershipLost) return;
+          if (!this.running || this.ownershipLost) {
+            this.rollbackSkippedTodos();
+            return;
+          }
         }
       } else {
         try {
@@ -823,7 +931,10 @@ export class ManagedGitlabAdapter {
           );
           break;
         }
-        if (!this.running || this.ownershipLost) return;
+        if (!this.running || this.ownershipLost) {
+          this.rollbackSkippedTodos();
+          return;
+        }
       }
 
       const rawBody = isNoteMention
@@ -875,7 +986,10 @@ export class ManagedGitlabAdapter {
         } satisfies GitlabReplyContext,
       };
 
-      if (!this.running || this.ownershipLost) return;
+      if (!this.running || this.ownershipLost) {
+        this.rollbackSkippedTodos();
+        return;
+      }
       const previousPending = state.pending;
       const previousLastTodoId = state.cursor.lastTodoId;
       state.pending = [...state.pending, { eventId, event }];
@@ -885,6 +999,7 @@ export class ManagedGitlabAdapter {
       } catch (error) {
         state.pending = previousPending;
         state.cursor.lastTodoId = previousLastTodoId;
+        this.rollbackSkippedTodos();
         this.log(
           `Managed GitLab could not persist todo ${todo.id}: ${managedPersistErrorText(error)}; cursor held and todo not marked done.`,
         );
@@ -896,10 +1011,40 @@ export class ManagedGitlabAdapter {
       if (!this.running || this.ownershipLost) return;
       try {
         await this.client.markTodoDone(todo.id);
+        markedDoneIds.add(todo.id);
       } catch (error) {
         this.log(
           `Managed GitLab could not mark todo ${todo.id} done (${String(error)}); cursor and pending claim are already persisted.`,
         );
+      }
+    }
+
+    if (!this.running || this.ownershipLost) {
+      this.rollbackSkippedTodos();
+      return;
+    }
+
+    if (scanSignatureReported) {
+      const nextScanSignature =
+        reportedScanSignature === undefined
+          ? undefined
+          : markedDoneIds.size === 0
+            ? reportedScanSignature
+            : computeTodoScanSignature(
+                allTodos.filter(
+                  (todo) =>
+                    !(
+                      typeof todo?.id === 'number' && markedDoneIds.has(todo.id)
+                    ),
+                ),
+              );
+      if (state.cursor.lastScanSignature !== nextScanSignature) {
+        this.ensureSkippedRollback(state.cursor.lastTodoId, false);
+        if (nextScanSignature === undefined) {
+          delete state.cursor.lastScanSignature;
+        } else {
+          state.cursor.lastScanSignature = nextScanSignature;
+        }
       }
     }
 

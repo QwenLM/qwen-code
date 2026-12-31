@@ -146,6 +146,7 @@ function isPermissionRequestData(
 export function createSdkDaemonSessionFactory(): DaemonIdeSessionFactory {
   return async (opts: DaemonIdeSessionFactoryOptions) => {
     const daemon = new DaemonClient({
+      clientType: 'vscode',
       baseUrl: validateDaemonBaseUrl(opts.baseUrl),
       token: opts.token,
     });

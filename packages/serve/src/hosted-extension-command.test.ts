@@ -240,4 +240,37 @@ describe('Hosted durable command expansion', () => {
       command: 'printf "%s" "hello; \\$(touch /tmp/never)"',
     });
   });
+
+  it('sends the saved Shell environment without showing it to Hooks', async () => {
+    const context = fixture('!{printf %s "$PROJECT_ID"}');
+    const managedEnvironment = { PROJECT_ID: 'alpha', REGION: null };
+    context.decide.mockImplementation(async (_id, toolName, input) => ({
+      allowed: true,
+      toolName,
+      input: { ...input, managedEnvironment },
+      approvalMode: 'default' as const,
+      preHookOccurrence: null,
+      permissionHookOccurrence: null,
+      actionRequestId: null,
+    }));
+    await expandHostedExtensionCommand(context.options);
+    expect(context.decide.mock.calls[0]![2]).not.toHaveProperty(
+      'managedEnvironment',
+    );
+    expect(context.control).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: {
+          command: 'printf %s "$PROJECT_ID"',
+          timeout: 120000,
+          managedEnvironment,
+        },
+      }),
+    );
+    expect(context.completed).toHaveBeenCalledWith(
+      expect.any(String),
+      'shell',
+      { command: 'printf %s "$PROJECT_ID"', timeout: 120000 },
+      expect.anything(),
+    );
+  });
 });

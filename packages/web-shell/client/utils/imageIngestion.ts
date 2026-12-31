@@ -1,4 +1,5 @@
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
+import { base64ToBlob } from './base64';
 
 export function createImageIngestionLane() {
   const activeReaders = new Set<FileReader>();
@@ -37,6 +38,7 @@ export interface AttachmentFileCandidate {
 export interface ExtractedFileTransfer {
   claimed: boolean;
   imageCandidates: ImageFileCandidate[];
+  imageDataUrl?: { mediaType: string; data: string };
   fileCandidates: AttachmentFileCandidate[];
   rejected: ImageIngestionRejection[];
 }
@@ -291,6 +293,76 @@ export function extractFiles(files: readonly File[]): ExtractedFileTransfer {
   };
   for (const file of files) classifyFile(file, file.type, result);
   return result;
+}
+
+export function extractPastedImageDataUrl(
+  text: string,
+  clipboard: DataTransfer,
+): ExtractedFileTransfer | undefined {
+  const match = /^data:(image\/[\w.+-]+);base64,(\S*)$/i.exec(text.trim());
+  if (!match) return;
+  const transfer = extractFileTransfer(clipboard, 'paste');
+  if (transfer.imageCandidates.length || transfer.fileCandidates.length) {
+    return transfer.imageCandidates.length === 1 &&
+      !transfer.fileCandidates.length &&
+      !transfer.rejected.length
+      ? transfer
+      : undefined;
+  }
+  return {
+    claimed: true,
+    imageCandidates: [],
+    fileCandidates: [],
+    rejected: [],
+    imageDataUrl: { mediaType: match[1]!, data: match[2]! },
+  };
+}
+
+function matchesImageHeader(type: string, header: string): boolean {
+  switch (type) {
+    case 'image/png':
+      return header.startsWith('\x89PNG\r\n\x1a\n');
+    case 'image/jpeg':
+      return header.startsWith('\xff\xd8\xff');
+    case 'image/gif':
+      return header.startsWith('GIF87a') || header.startsWith('GIF89a');
+    case 'image/bmp':
+      return header.startsWith('BM');
+    case 'image/webp':
+      return header.startsWith('RIFF') && header.slice(8, 12) === 'WEBP';
+    default:
+      return false;
+  }
+}
+
+export async function readPastedImageDataUrl({
+  mediaType,
+  data,
+}: NonNullable<
+  ExtractedFileTransfer['imageDataUrl']
+>): Promise<ImageIngestionBatchResult> {
+  const type = normalizeImageMediaType(mediaType);
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+  if (
+    Math.floor((data.length * 3) / 4) - padding >
+    MAX_IMAGE_ATTACHMENT_DATA_BYTES
+  ) {
+    return { accepted: [], rejected: [{ reason: 'too-large' }] };
+  }
+  const invalid: ImageIngestionBatchResult = {
+    accepted: [],
+    rejected: [{ reason: 'read-failed' }],
+  };
+  try {
+    if (!type || !matchesImageHeader(type, atob(data.slice(0, 16)))) {
+      return invalid;
+    }
+    const bitmap = await createImageBitmap(base64ToBlob(data, type));
+    bitmap.close();
+    return { accepted: [{ media_type: type, data }], rejected: [] };
+  } catch {
+    return invalid;
+  }
 }
 
 export function extractFileTransfer(

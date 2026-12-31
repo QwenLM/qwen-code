@@ -42,6 +42,10 @@ export class ProxyInstance {
     return this.proxyUrl;
   }
 
+  isActive(): boolean {
+    return this.proxyUrl !== undefined;
+  }
+
   /** Whether this origin must bypass the resolved proxy. */
   bypass(origin: string): boolean {
     return shouldBypassProxy(new URL(origin));

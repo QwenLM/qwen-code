@@ -167,7 +167,7 @@ export const plugin: ChannelPlugin = {
   // groupAllPolicy 'keyword'/'all' relies on this for shared group context;
   // without it, zero-config users would fragment group messages per sender
   // ('user' scope). Explicit sessionScope in config still wins (see
-  // parseChannelConfig in packages/cli/src/commands/channel/config-utils.ts).
+  // parseChannelConfig in packages/serve/src/support/commands/channel/config-utils.ts).
   defaultSessionScope: 'thread',
   createChannel: (name, config, bridge, options) =>
     new QQChannel(name, config, bridge, options),

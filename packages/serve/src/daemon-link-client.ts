@@ -59,14 +59,21 @@ export interface LinkedLaunchRequest extends LinkedWorkspace {
   sessionId?: string;
   name?: string;
   model?: string;
+  reasoningEffort?: string;
+  callerReasoningEffort?: string;
 }
 
 export type LinkedLaunchEvent =
   | ({ type: 'accepted'; sessionId: string; taskId?: string } & LinkedWorkspace)
+  | { type: 'dispatched' }
   | { type: 'waiting'; waitingForInput: boolean }
   | { type: 'first_turn'; result: string; stopReason: string }
   | { type: 'completion'; notification: Record<string, unknown> }
-  | { type: 'settled'; status: 'completed' | 'failed' | 'cancelled' };
+  | {
+      type: 'settled';
+      status: 'completed' | 'failed' | 'cancelled';
+      lostContact?: boolean;
+    };
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
@@ -109,7 +116,10 @@ function unreachable(link: DaemonLink, error: unknown): DaemonLinkError {
   );
 }
 
-async function readCapped(response: Response, max: number): Promise<string> {
+export async function readCapped(
+  response: Response,
+  max: number,
+): Promise<string> {
   const reader = response.body?.getReader();
   if (!reader) return '';
   const chunks: Uint8Array[] = [];
@@ -188,6 +198,10 @@ async function post(
     redirect: 'error',
     signal,
   };
+  return fetchDaemonLink(url, init);
+}
+
+export async function fetchDaemonLink(url: URL, init: RequestInit) {
   if (url.protocol !== 'http:' || !isLoopbackBind(url.hostname)) {
     return fetch(url, init);
   }
@@ -219,6 +233,13 @@ async function post(
   });
   const directFetch = undici.fetch as unknown as typeof fetch;
   const directInit = { ...init, dispatcher: loopbackDispatcher };
+  // Node's FormData would otherwise be sent by the separate undici
+  // implementation as the literal text "[object FormData]".
+  if (init.body instanceof FormData) {
+    const form = new undici.FormData();
+    init.body.forEach((value, key) => form.append(key, value));
+    directInit.body = form as unknown as FormData;
+  }
   return directFetch(url, directInit);
 }
 
@@ -236,6 +257,10 @@ export async function resolveLinkedWorkspace(
   selector: string,
   signal?: AbortSignal,
   requireFollowUp = false,
+  capabilities?: {
+    callerReasoningEffort?: boolean;
+    requestedReasoningEffort?: boolean;
+  },
 ): Promise<LinkedWorkspace> {
   // The URL policy is checked before anything is sent.
   const url = endpoint(link, 'daemon-link/sub-sessions/resolve');
@@ -273,6 +298,12 @@ export async function resolveLinkedWorkspace(
       'follow_up_unsupported',
       false,
     );
+  }
+  if (capabilities) {
+    capabilities.callerReasoningEffort =
+      body['supportsCallerReasoningEffort'] === true;
+    capabilities.requestedReasoningEffort =
+      body['supportsRequestedReasoningEffort'] === true;
   }
   return {
     workspaceId: body['workspaceId'] as string,
@@ -326,6 +357,8 @@ function parseEvent(
             workspaceGeneration: value['workspaceGeneration'] as string,
           }
         : undefined;
+    case 'dispatched':
+      return { type: 'dispatched' };
     case 'waiting':
       return typeof value['waitingForInput'] === 'boolean'
         ? { type: 'waiting', waitingForInput: value['waitingForInput'] }
@@ -354,7 +387,11 @@ function parseEvent(
       return status === 'completed' ||
         status === 'failed' ||
         status === 'cancelled'
-        ? { type: 'settled', status }
+        ? {
+            type: 'settled',
+            status,
+            ...(value['lostContact'] === true ? { lostContact: true } : {}),
+          }
         : undefined;
     }
     case 'error':

@@ -5,7 +5,10 @@
  */
 
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
-import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import {
+  loadSettings,
+  readSettingsSnapshot,
+} from '@qwen-code/settings/config/settings.js';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import {
   getAuthTypeFromEnv,
@@ -80,33 +83,40 @@ export function loadDaemonVoiceContext(
     workspaceTrusted?: boolean;
   } = {},
 ): DaemonVoiceContext {
-  const settings = loadSettings(
-    workspaceCwd,
-    options.env
-      ? {
-          skipLoadEnvironment: true,
-          skipWorkspaceSettings: options.workspaceTrusted === false,
+  const settings =
+    options.env && options.workspaceTrusted !== undefined
+      ? readSettingsSnapshot(workspaceCwd, {
+          environment: options.env,
           workspaceTrusted: options.workspaceTrusted,
-          preserveInvalidWorkspaceSettings: true,
-        }
-      : options.workspaceTrusted === false
-        ? {
-            consumeCorruptionEnvVars: true,
-            skipLoadEnvironment: true,
-            skipWorkspaceSettings: true,
-            workspaceTrusted: false,
-            preserveInvalidWorkspaceSettings: true,
-          }
-        : options.workspaceTrusted === true
-          ? {
-              workspaceTrusted: true,
-              preserveInvalidWorkspaceSettings: true,
-            }
-          : {
-              consumeCorruptionEnvVars: true,
-              preserveInvalidWorkspaceSettings: true,
-            },
-  );
+          tolerateUnsupportedVersion: true,
+        })
+      : loadSettings(
+          workspaceCwd,
+          options.env
+            ? {
+                skipLoadEnvironment: true,
+                skipWorkspaceSettings: options.workspaceTrusted === false,
+                workspaceTrusted: options.workspaceTrusted,
+                preserveInvalidWorkspaceSettings: true,
+              }
+            : options.workspaceTrusted === false
+              ? {
+                  consumeCorruptionEnvVars: true,
+                  skipLoadEnvironment: true,
+                  skipWorkspaceSettings: true,
+                  workspaceTrusted: false,
+                  preserveInvalidWorkspaceSettings: true,
+                }
+              : options.workspaceTrusted === true
+                ? {
+                    workspaceTrusted: true,
+                    preserveInvalidWorkspaceSettings: true,
+                  }
+                : {
+                    consumeCorruptionEnvVars: true,
+                    preserveInvalidWorkspaceSettings: true,
+                  },
+        );
   const voiceModel = readVoiceModel(settings);
   if (!voiceModel) {
     throw new Error('No voice model is configured for this workspace.');

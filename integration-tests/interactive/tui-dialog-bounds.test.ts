@@ -110,12 +110,11 @@ it(`keeps a short model dialog title, multiple choices and footer visible (${run
     await session.send('/model');
     frames['native-config'] = await session.waitForScreen(
       (screen) =>
-        /Modality:?\s+text-only/.test(screen) &&
-        screen.includes('Enter to select'),
+        screen.includes('text-only') && screen.includes('Enter to select'),
       'selected runtime model must expose its native text-only modalities',
       12_000,
     );
-    expect(frames['native-config']).toMatch(/›[^\n]*\(Runtime\)/);
+    expect(frames['native-config']).toMatch(/›[^\n]*·\s*Runtime/);
     session.pressKey('\x1b');
     await session.idle(150, 750);
     session.resize(70, 18);

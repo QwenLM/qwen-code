@@ -109,10 +109,10 @@ export function FollowupButton({
             variant="ghost"
             {...props}
             className={cn(
-              'h-auto min-w-0 max-w-full shrink cursor-pointer gap-1.5 rounded-[20px] border-0 px-3 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:text-foreground',
+              'h-auto min-w-0 max-w-full shrink cursor-pointer gap-1.5 rounded-[20px] border-0 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:text-foreground',
               showSendControls
-                ? 'py-1 hover:bg-[#f3f4f6] dark:hover:bg-accent'
-                : 'py-0 hover:bg-transparent dark:hover:bg-transparent',
+                ? 'px-3 py-1 hover:bg-[#f3f4f6] dark:hover:bg-accent'
+                : 'px-0 py-0 hover:bg-transparent dark:hover:bg-transparent',
             )}
           >
             {!showSendControls && (
@@ -243,8 +243,10 @@ export function FollowupSuggestionList({
           key={key}
           className={cn(
             'group/option flex min-w-0 items-center',
+            !showSendControls && 'gap-1',
             onDismiss &&
               'rounded-lg hover:bg-muted focus-within:bg-muted pointer-fine:me-4 pointer-fine:pe-1.5',
+            onDismiss && !showSendControls && '-ms-2 ps-2',
           )}
         >
           <FollowupButton

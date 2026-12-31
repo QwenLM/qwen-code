@@ -7,7 +7,7 @@ import {
 const railSelector = '[data-web-shell-navigation-rail]';
 
 for (const theme of ['dark', 'light']) {
-  test(`Home-only embedding keeps utilities and collapse without a rail in ${theme} @smoke`, async ({
+  test(`Home-only embedding keeps utilities and collapse without a rail in ${theme}`, async ({
     page,
     baseURL,
   }, info) => {
@@ -164,7 +164,7 @@ test('workspace-backed hosts retain project hooks checks', async ({
     .toBeGreaterThan(0);
 });
 
-test('minimal navigation keeps the narrow drawer usable @smoke', async ({
+test('minimal navigation keeps the narrow drawer usable', async ({
   page,
   baseURL,
 }) => {
@@ -175,7 +175,7 @@ test('minimal navigation keeps the narrow drawer usable @smoke', async ({
   await expect(drawer).toBeVisible();
   await expect(page.locator(railSelector)).toHaveCount(0);
   await expect(
-    drawer.getByRole('button', { name: 'New session', exact: true }).first(),
+    drawer.getByRole('button', { name: 'New session', exact: true }),
   ).toBeVisible();
   await expect(
     drawer.getByRole('button', { name: 'Settings', exact: true }),

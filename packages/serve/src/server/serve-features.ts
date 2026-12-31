@@ -15,6 +15,7 @@ import {
 } from '../capabilities.js';
 import { isBrowserAutomationMcpAvailable } from '../cdp-mcp-command.js';
 import { invalidateDaemonUpdateSettingsCache } from '../routes/daemon-update.js';
+import { isWorktreeArtifactReleaseSupported } from '../worktree-artifact-release-platform.js';
 import type { ServeOptions } from '../types.js';
 
 // Keep in sync with acp-bridge bridge.ts and SDK DaemonClient.ts.
@@ -75,16 +76,18 @@ interface CreateServeFeaturesDeps {
   workspaceRuntimeRemovalAvailable?: boolean;
   workspaceDirectoriesAvailable?: boolean;
   nativeDirectoryPickerAvailable?: boolean;
+  worktreeArtifactReleaseAvailable?: boolean;
   workspaceRuntimeAvailable: () => boolean;
   workspaceRuntimeStopAvailable?: () => boolean;
   localPathOpenAvailable?: boolean;
+  localFileOpenAvailable?: boolean;
   localTerminalOpenAvailable?: boolean;
   workspaceTrustHotReloadAvailable?: boolean;
   isPrimaryWorkspaceTrusted?: () => boolean;
-  turnSkillFileSnapshotAvailable?: () => boolean;
   turnExtensionStoreLeaseAvailable?: () => boolean;
   sessionRetireIfIdleAvailable?: () => boolean;
   executionSandboxEnabled?: boolean;
+  sessionTransferDisabled?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
   getEnv?: () => Readonly<Record<string, string | undefined>>;
 }
@@ -129,9 +132,11 @@ export function createServeFeatures(
     workspaceRuntimeRemovalAvailable,
     workspaceDirectoriesAvailable,
     nativeDirectoryPickerAvailable,
+    worktreeArtifactReleaseAvailable,
     workspaceRuntimeAvailable,
     workspaceRuntimeStopAvailable,
     localPathOpenAvailable,
+    localFileOpenAvailable,
     localTerminalOpenAvailable,
     workspaceTrustHotReloadAvailable,
   } = deps;
@@ -162,10 +167,10 @@ export function createServeFeatures(
         acpHttpEnabled ?? resolveAcpHttpEnabled(env as NodeJS.ProcessEnv);
       return getAdvertisedServeFeatures(undefined, {
         executionSandboxEnabled: sandboxed,
+        sessionTransferDisabled: deps.sessionTransferDisabled,
         sessionRetireIfIdleAvailable: deps.sessionRetireIfIdleAvailable?.(),
         hostedHarness: opts.profile === 'hosted-harness',
         requireAuth: opts.requireAuth === true,
-        turnSkillFileSnapshotAvailable: deps.turnSkillFileSnapshotAvailable?.(),
         turnExtensionStoreLeaseAvailable:
           deps.turnExtensionStoreLeaseAvailable?.(),
         mcpPoolActive: opts.mcpPoolActive !== false,
@@ -203,10 +208,14 @@ export function createServeFeatures(
         workspaceRuntimeRemovalAvailable,
         workspaceDirectoriesAvailable,
         nativeDirectoryPickerAvailable,
+        worktreeArtifactReleaseAvailable:
+          worktreeArtifactReleaseAvailable ??
+          isWorktreeArtifactReleaseSupported(),
         workspaceRuntimeAvailable: workspaceRuntimeAvailable(),
         workspaceRuntimeStopAvailable:
           workspaceRuntimeStopAvailable?.() === true,
         localPathOpenAvailable,
+        localFileOpenAvailable,
         localTerminalOpenAvailable,
         workspaceTrustHotReloadAvailable,
         acpHttpEnabled: currentAcpHttpEnabled,

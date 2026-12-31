@@ -13,6 +13,7 @@ import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   captureReasoningSnapshot,
+  hasGenericEffortMapping,
   resolveReasoningForModel,
 } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
 import type {
@@ -63,6 +64,8 @@ import {
 } from './support/acp-integration/model-configuration.js';
 import { snapshotProcessEnv } from './env-snapshot.js';
 import { getModelConfigurationKey } from './model-configuration.js';
+import { buildNewSessionPolicyPreview } from './new-session-policy-preview.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 const debugLogger = createDebugLogger('WORKSPACE_PROVIDERS_STATUS');
 
@@ -148,19 +151,21 @@ export function listWorkspacePreferenceModels(
         { ...generation, reasoning: undefined },
         capabilities,
       );
+      const metadata = option?._meta?.[META_KEYS.reasoning] as
+        | {
+            canEnable?: boolean;
+            enableValue?: string;
+            thinkingMandatory?: boolean;
+            defaultEffort?: ReasoningEffort;
+          }
+        | undefined;
       const pinnedTier =
+        metadata?.enableValue === 'default' ||
         override?.blocksTierChange ||
         !isReasoningEffortPlaceholder(
           generation.extra_body?.['reasoning_effort'] ??
             generation.samplingParams?.['reasoning_effort'],
         );
-      const metadata = option?._meta?.['qwenCode/reasoning'] as
-        | {
-            canEnable?: boolean;
-            thinkingMandatory?: boolean;
-            defaultEffort?: ReasoningEffort;
-          }
-        | undefined;
       const choices =
         option?.options.flatMap((choice) =>
           'value' in choice
@@ -195,6 +200,11 @@ export function listWorkspacePreferenceModels(
         resolveReasoning: (preference, fallback) => {
           if (!option) return undefined;
           const current = preview(fallback, preference) ?? option;
+          if (
+            current.currentValue === 'default' &&
+            hasGenericEffortMapping(generation, capabilities)
+          )
+            return { enabled: true };
           const effort = preference?.effort;
           return {
             enabled: current.currentValue !== 'none',
@@ -514,6 +524,7 @@ function buildWorkspaceProvidersStatus(
       );
     }
 
+    const providerValues = [...providers.values()];
     const current = buildCurrent(
       currentAuth,
       currentAcpModelId,
@@ -521,6 +532,17 @@ function buildWorkspaceProvidersStatus(
       fastModelId,
       visionModelId,
     );
+    const newSessionPolicy = collectPreferenceModel
+      ? undefined
+      : buildNewSessionPolicyPreview({
+          loaded,
+          environment: env,
+          models,
+          providers: providerValues,
+          currentAcpModelId,
+          discoveredSubscriptionModelIds:
+            modelsConfig.getSubscriptionModelIds(),
+        });
 
     return {
       v: STATUS_SCHEMA_VERSION,
@@ -528,8 +550,9 @@ function buildWorkspaceProvidersStatus(
       initialized: true,
       acpChannelLive,
       ...(current ? { current } : {}),
+      ...(newSessionPolicy ? { newSessionPolicy } : {}),
       approvalMode,
-      providers: [...providers.values()],
+      providers: providerValues,
       ...(resolvedCliConfig.warnings.length > 0
         ? {
             errors: resolvedCliConfig.warnings.map((warning) => ({

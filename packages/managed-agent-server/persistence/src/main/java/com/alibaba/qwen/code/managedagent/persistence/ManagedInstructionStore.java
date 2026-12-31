@@ -1,10 +1,14 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts.InstructionFile;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts.InstructionSet;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceRelativePath;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -38,8 +42,20 @@ public class ManagedInstructionStore {
         this.files = files;
     }
 
-    /** A Workspace record; all fields are null until the record is first set. */
-    public record WorkspaceInstructions(Long revision, String source, String text) {
+    /** A Workspace record; core fields are null until the record is first set. */
+    public record WorkspaceInstructions(
+            Long revision,
+            String source,
+            String text,
+            @JsonInclude(JsonInclude.Include.NON_NULL) List<InstructionFile> files,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean filesTruncated) {
+        public WorkspaceInstructions {
+            files = files == null ? null : List.copyOf(files);
+        }
+
+        public WorkspaceInstructions(Long revision, String source, String text) {
+            this(revision, source, text, null, null);
+        }
     }
 
     /** A user or default record; both fields are null when there is none. */
@@ -55,7 +71,7 @@ public class ManagedInstructionStore {
             Long expectedRevision, String text) {
         requireAccess(tenant, actor, workspaceId, WorkspaceAccess.OPERATOR);
         return writeWorkspace(tenant, workspaceId, expectedRevision, SOURCE_API,
-                InstructionTexts.requireText(text), false);
+                InstructionTexts.requireText(text), null, false);
     }
 
     /** Replaces the record with the Workspace's files, read now; a failed read changes nothing. */
@@ -68,44 +84,51 @@ public class ManagedInstructionStore {
             throw new ManagedAgentException(409, "workspace_files_unsupported",
                     "This Workspace storage does not support file references.");
         }
-        return writeWorkspace(tenant, workspaceId, expectedRevision, SOURCE_IMPORTED,
-                InstructionTexts.assemble(read), false);
+        InstructionSet normalized = normalizeImported(tenant, workspaceId, read);
+        String rootText = InstructionTexts.assembleForDirectory(normalized.files(), WorkspaceRelativePath.ROOT);
+        return writeWorkspace(tenant, workspaceId, expectedRevision, SOURCE_IMPORTED, rootText, normalized, false);
+    }
+
+    /** The Workspace text a new Session at the root pins. */
+    public String workspaceTextForSession(String tenant, String workspaceId) {
+        return workspaceTextForSession(tenant, workspaceId, WorkspaceRelativePath.ROOT);
     }
 
     /**
-     * The Workspace text a new Session pins: the stored record, imported once
-     * from the Workspace files when it was never set. Storage this server
-     * cannot read, and files whose content the store refuses, record an empty
-     * import; a failed read records nothing, so the next Session tries again,
-     * and this one pins no Workspace text.
+     * The Workspace text a new Session at {@code logicalDirectory} pins: the
+     * stored record, imported once from the Workspace files when it was never
+     * set. Storage this server cannot read records an empty import; individual
+     * refused files are skipped and logged; a failed read records nothing so
+     * the next Session tries again and this one pins no Workspace text.
      */
-    public String workspaceTextForSession(String tenant, String workspaceId) {
+    public String workspaceTextForSession(String tenant, String workspaceId, String logicalDirectory) {
         WorkspaceInstructions stored = readWorkspace(tenant, workspaceId);
-        if (stored.revision() != null) {
-            return stored.text();
+        if (stored.revision() == null) {
+            InstructionSet read;
+            try {
+                read = files.instructionFiles(tenant, workspaceId);
+            } catch (RuntimeException failed) {
+                LOG.warn("Workspace instruction import failed for tenant={} workspace={}: {}", tenant, workspaceId,
+                        failed.toString());
+                return "";
+            }
+            InstructionSet normalized = read == null
+                    ? new InstructionSet(List.of(), false)
+                    : normalizeImported(tenant, workspaceId, read);
+            String rootText = InstructionTexts.assembleForDirectory(normalized.files(), WorkspaceRelativePath.ROOT);
+            try {
+                stored = writeWorkspace(tenant, workspaceId, null, SOURCE_IMPORTED, rootText, normalized, true);
+            } catch (ManagedAgentException concurrent) {
+                // Another writer set the record first: its record wins.
+                stored = readWorkspace(tenant, workspaceId);
+            }
         }
-        List<InstructionTexts.InstructionFile> read;
-        try {
-            read = files.instructionFiles(tenant, workspaceId);
-        } catch (RuntimeException failed) {
-            LOG.warn("Workspace instruction import failed for tenant={} workspace={}: {}", tenant, workspaceId,
-                    failed.toString());
-            return "";
+        String directory = logicalDirectory == null || logicalDirectory.isBlank()
+                ? WorkspaceRelativePath.ROOT : WorkspaceRelativePath.normalize(logicalDirectory);
+        if (WorkspaceRelativePath.ROOT.equals(directory) || stored.files() == null) {
+            return stored.text() == null ? "" : stored.text();
         }
-        String imported;
-        try {
-            imported = read == null ? "" : InstructionTexts.assemble(read);
-        } catch (ManagedAgentException refused) {
-            LOG.warn("Workspace instruction files refused for tenant={} workspace={}: {}", tenant, workspaceId,
-                    refused.getCode());
-            imported = "";
-        }
-        try {
-            return writeWorkspace(tenant, workspaceId, null, SOURCE_IMPORTED, imported, true).text();
-        } catch (ManagedAgentException concurrent) {
-            // Another writer set the record first: its text wins.
-            return readWorkspace(tenant, workspaceId).text();
-        }
+        return InstructionTexts.assembleForDirectory(stored.files(), directory);
     }
 
     /**
@@ -145,9 +168,11 @@ public class ManagedInstructionStore {
     }
 
     public WorkspaceInstructions syncWorkspace(String tenant, String workspaceId, Long expectedRevision,
-            List<InstructionTexts.InstructionFile> files) {
-        return writeWorkspace(tenant, workspaceId, expectedRevision, SOURCE_IMPORTED,
-                InstructionTexts.assemble(files), true);
+            List<InstructionFile> instructionFiles) {
+        List<InstructionFile> normalized = InstructionTexts.normalizeStrict(instructionFiles);
+        String rootText = InstructionTexts.assembleForDirectory(normalized, WorkspaceRelativePath.ROOT);
+        return writeWorkspace(tenant, workspaceId, expectedRevision, SOURCE_IMPORTED, rootText,
+                new InstructionSet(normalized, false), true);
     }
 
     public UserInstructions user(String tenant, String actor) {
@@ -168,11 +193,18 @@ public class ManagedInstructionStore {
                 InstructionTexts.requireText(text), true);
     }
 
+    private InstructionSet normalizeImported(String tenant, String workspaceId, InstructionSet read) {
+        return InstructionTexts.normalizeImported(read.files(), read.truncated(), reason ->
+                LOG.warn("Skipped refused Workspace instruction file for tenant={} workspace={}: {}",
+                        tenant, workspaceId, reason));
+    }
+
     private WorkspaceInstructions readWorkspace(String tenant, String workspaceId) {
-        var rows = jdbc.query("SELECT instructions_revision, instructions_source, instructions_text"
+        var rows = jdbc.query("SELECT instructions_revision, instructions_source, instructions_text, instructions_files"
                         + " FROM ma_workspace WHERE tenant_id = ? AND workspace_id = ? AND" + ROOT,
-                (row, index) -> new WorkspaceInstructions(row.getObject("instructions_revision", Long.class),
-                        row.getString("instructions_source"), row.getString("instructions_text")),
+                (row, index) -> fromStored(row.getObject("instructions_revision", Long.class),
+                        row.getString("instructions_source"), row.getString("instructions_text"),
+                        row.getString("instructions_files")),
                 tenant, workspaceId);
         if (rows.isEmpty()) {
             throw missingWorkspace();
@@ -181,16 +213,18 @@ public class ManagedInstructionStore {
     }
 
     private WorkspaceInstructions writeWorkspace(String tenant, String workspaceId, Long expectedRevision,
-            String source, String text, boolean acceptRetry) {
+            String source, String text, InstructionSet fileSet, boolean acceptRetry) {
+        long revision = next(expectedRevision);
+        String filesJson = SOURCE_IMPORTED.equals(source)
+                ? InstructionTexts.toStorageJson(revision, fileSet) : null;
         String sql = "UPDATE ma_workspace SET instructions_revision = ?, instructions_source = ?,"
-                + " instructions_text = ? WHERE tenant_id = ? AND workspace_id = ? AND" + ROOT
+                + " instructions_text = ?, instructions_files = ? WHERE tenant_id = ? AND workspace_id = ? AND" + ROOT
                 + (expectedRevision == null ? " AND instructions_revision IS NULL"
                         : " AND instructions_revision = ?");
-        long revision = next(expectedRevision);
         int updated = expectedRevision == null
-                ? jdbc.update(sql, revision, source, text, tenant, workspaceId)
-                : jdbc.update(sql, revision, source, text, tenant, workspaceId, expectedRevision);
-        WorkspaceInstructions written = new WorkspaceInstructions(revision, source, text);
+                ? jdbc.update(sql, revision, source, text, filesJson, tenant, workspaceId)
+                : jdbc.update(sql, revision, source, text, filesJson, tenant, workspaceId, expectedRevision);
+        WorkspaceInstructions written = fromStored(revision, source, text, filesJson);
         if (updated == 1) {
             return written;
         }
@@ -199,6 +233,17 @@ public class ManagedInstructionStore {
             return stored;
         }
         throw conflict();
+    }
+
+    private static WorkspaceInstructions fromStored(Long revision, String source, String text, String filesJson) {
+        if (revision == null || !SOURCE_IMPORTED.equals(source) || filesJson == null) {
+            return new WorkspaceInstructions(revision, source, text);
+        }
+        InstructionSet set = InstructionTexts.fromStorageJson(filesJson, revision);
+        if (set == null || (set.files().isEmpty() && !set.truncated())) {
+            return new WorkspaceInstructions(revision, source, text);
+        }
+        return new WorkspaceInstructions(revision, source, text, set.files(), set.truncated());
     }
 
     private UserInstructions readUser(String table, String tenant, String actor) {

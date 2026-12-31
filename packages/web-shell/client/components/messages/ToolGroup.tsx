@@ -1,3 +1,4 @@
+import { InlineVideoTask } from './VideoTaskRow';
 import { MachineText } from '../ui/machine-text';
 import {
   memo,
@@ -35,10 +36,16 @@ import { SubAgentPanel } from './tools/SubAgentPanel';
 import { ParallelAgentsGroup } from './tools/ParallelAgentsGroup';
 import { DiffView } from './tools/DiffView';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
+import { Clock } from 'lucide-react';
 import { Spinner } from '../ui/spinner';
 import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
-import { projectShellHistory, ShellHistory } from './ShellHistory';
+import {
+  hasCompactShellHistory,
+  projectShellHistory,
+  ShellHistory,
+  shellHistoryCompactContainerClass,
+} from './ShellHistory';
 import { ToolDetails, type ToolDetailsNote } from './tools/ToolDetailsContext';
 import {
   extractTodosFromToolCall,
@@ -63,6 +70,7 @@ import { ThinkingDoneIcon, ThinkingTranslateButton } from './AssistantMessage';
 import {
   formatDurationMs,
   formatElapsed,
+  formatFinishedElapsed,
   localizeToolDisplayName,
   StatusIcon,
   truncateText,
@@ -100,6 +108,7 @@ import {
   isSkillToolName,
   isShellToolName,
   localizeAgentTypeName,
+  parseMcpToolName,
   toolContainsCallId,
   isWorkflowToolName,
 } from './toolFormatting';
@@ -128,14 +137,26 @@ import { GeneratedUiRevisionsContext } from '../../generated-ui/revisions';
 import { generatedUiCardId } from '../../generated-ui/view-state';
 import {
   isBundledGeneratedUi,
+  McpAppSessionContext,
   useMcpAppAdmission,
 } from '../../mcpAppHostContext';
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import { ToolFilePreviewButton } from './ToolFilePreviewButton';
 import { ManagedToolResultSummary } from '../managed/ManagedToolResultSummary';
+import { ToolDetailsContext } from './tools/ToolDetailsContext';
+import { acpDataResult } from './data-result';
+import { DataResultCard } from './DataResultCard';
 import { getAutofixPrToolView } from './autofix-pr-tool';
 import { formatAutofixPrToolView } from './autofix-pr-tool-messages';
 import type { WebShellLanguage } from '../../i18n-language';
+import {
+  TeamOpenActionRow,
+  TeamOpenInlineButton,
+} from '../team/TeamOpenActions';
+import {
+  SwarmOpenActionRow,
+  SwarmOpenInlineButton,
+} from '../swarm/SwarmOpenActions';
 
 interface ToolGroupProps {
   tools: ACPToolCall[];
@@ -213,6 +234,52 @@ function isEditToolName(toolName: string): boolean {
     name === 'write' ||
     name === 'write_file' ||
     name === 'writefile'
+  );
+}
+
+function fileLocationBadge(
+  toolName: string,
+  t: ReturnType<typeof useI18n>['t'],
+) {
+  const mcp = parseMcpToolName(toolName);
+  let label: string;
+  if (mcp) {
+    if (
+      mcp.server === 'local-files' &&
+      ['list_directory', 'read_file', 'write_file', 'search_files'].includes(
+        mcp.tool,
+      )
+    ) {
+      label = t('localFiles.device');
+    } else {
+      return null;
+    }
+  } else {
+    const name = toolName.toLowerCase();
+    if (
+      isEditToolName(name) ||
+      [
+        'read_file',
+        'readfile',
+        'read',
+        'list_directory',
+        'listfiles',
+        'glob',
+        'grep_search',
+        'grep',
+        'notebook_edit',
+        'notebookedit',
+      ].includes(name)
+    ) {
+      label = t('localFiles.workspace');
+    } else {
+      return null;
+    }
+  }
+  return (
+    <span className="shrink-0 rounded bg-muted px-1 text-xs text-muted-foreground">
+      {label}
+    </span>
   );
 }
 
@@ -521,6 +588,42 @@ function toolResultText(tool: ACPToolCall, includeExtractText = true): string {
   return includeExtractText ? (extractText(tool) ?? '') : '';
 }
 
+function planSubSessionResult(
+  tool: ACPToolCall,
+  t: ReturnType<typeof useI18n>['t'],
+  summary = false,
+): string | undefined {
+  if (
+    tool.toolName !== 'exit_plan_mode' ||
+    tool.status !== 'completed' ||
+    tool.wasCancelled
+  ) {
+    return;
+  }
+  const raw = tool.rawOutput as Record<string, unknown> | undefined;
+  // Replayed calls can carry just the text, without the plan_summary object.
+  const text =
+    toolResultText(tool) ||
+    (raw?.type === 'plan_summary' && typeof raw.message === 'string'
+      ? raw.message
+      : '');
+  const started =
+    /^Implementation started in \[sub-session ([\w-]+)\]\((qwen-(?:remote-)?session:\/\/[^)]+)\)\. This session remains in plan mode\.$/.exec(
+      text,
+    );
+  if (started) {
+    return t('plan.result.started', { id: started[1], href: started[2] });
+  }
+  const unconfirmed =
+    /^Could not confirm the sub-session launch: (.*) Remaining in plan mode\. Check for a running sub-session before requesting approval again\.$/s.exec(
+      text,
+    );
+  if (unconfirmed) {
+    const message = t('plan.result.unconfirmed', { reason: unconfirmed[1] });
+    return summary ? truncateText(message.split('\n')[0], 80) : message;
+  }
+}
+
 function cancelledOutputText(rawOutput: unknown): string {
   if (typeof rawOutput === 'string') return rawOutput;
   if (
@@ -563,14 +666,26 @@ function GenericToolDetails({
   );
   const resultText = useMemo(
     () =>
+      planSubSessionResult(tool, t) ||
       toolResultText(tool, !tool.wasCancelled) ||
       (tool.wasCancelled
         ? cancelledOutputText(tool.rawOutput)
         : stringifyValue(tool.rawOutput)) ||
       '',
-    [tool],
+    [tool, t],
   );
   const renderMode = useTranscriptRenderMode();
+  const sessionId = useContext(McpAppSessionContext);
+  const detailLoader = useContext(ToolDetailsContext);
+  const dataResult = useMemo(
+    () =>
+      import.meta.env.MODE !== 'transcript' &&
+      renderMode === 'interactive' &&
+      !detailLoader
+        ? acpDataResult(tool)
+        : undefined,
+    [renderMode, detailLoader, tool],
+  );
   const documentMode = renderMode === 'document';
   const formatBudget = documentMode
     ? MAX_DOCUMENT_JSON_PAYLOAD_LENGTH
@@ -609,7 +724,8 @@ function GenericToolDetails({
     [resultPayload.text, documentMode],
   );
   const canExpand =
-    !expanded && (argumentsNeedsExpansion || resultNeedsExpansion);
+    !expanded &&
+    (argumentsNeedsExpansion || (!dataResult && resultNeedsExpansion));
   return (
     <div className={styles.payloadSections}>
       {argumentsText && (
@@ -621,7 +737,13 @@ function GenericToolDetails({
       {(resultText || pending || cancelled) && (
         <section className={styles.payloadSection}>
           <div className={styles.payloadLabel}>{t('turnCalls.result')}</div>
-          {resultText ? (
+          {import.meta.env.MODE !== 'transcript' && dataResult ? (
+            <DataResultCard
+              key={JSON.stringify([sessionId, tool.callId, resultText])}
+              result={dataResult}
+              original={resultText}
+            />
+          ) : resultText ? (
             <ToolPayloadBlock payload={resultPayload} limit={limit} />
           ) : cancelled ? (
             <p className={styles.payloadEmpty}>{t('shell.result.cancelled')}</p>
@@ -630,7 +752,7 @@ function GenericToolDetails({
           )}
         </section>
       )}
-      {canExpand && (
+      {typeof __QWEN_HTML_EXPORT__ === 'undefined' && canExpand && (
         <button
           type="button"
           className={styles.payloadMore}
@@ -1432,6 +1554,7 @@ function areToolLinePropsEqual(
     a.subagentSessionReady === b.subagentSessionReady &&
     a.startTime === b.startTime &&
     a.endTime === b.endTime &&
+    a.durationMs === b.durationMs &&
     a.subContent === b.subContent &&
     a.rawOutput === b.rawOutput &&
     a.toolResult === b.toolResult &&
@@ -1461,8 +1584,12 @@ function areSubToolsEqual(
       a.toolName !== b.toolName ||
       a.status !== b.status ||
       a.subagentSessionReady !== b.subagentSessionReady ||
+      a.startTime !== b.startTime ||
       a.endTime !== b.endTime ||
+      a.durationMs !== b.durationMs ||
+      a.subToolTimestamp !== b.subToolTimestamp ||
       a.rawOutput !== b.rawOutput ||
+      a.content !== b.content ||
       a.toolResult !== b.toolResult ||
       a.toolDetailsRevision !== b.toolDetailsRevision ||
       a.wasCancelled !== b.wasCancelled ||
@@ -1827,6 +1954,7 @@ export const ToolLine = memo(function ToolLine({
       : undefined;
   const baseResult =
     quotaDisplay ??
+    planSubSessionResult(tool, t, !expanded) ??
     (transcriptRenderMode === 'document' && expanded
       ? (extractText(tool) ?? getToolResultSummary(tool))
       : getToolResultSummary(tool));
@@ -1858,10 +1986,13 @@ export const ToolLine = memo(function ToolLine({
     isShellToolName(tool.toolName) ||
     isWebFetchToolName(tool.toolName)
       ? ''
-      : formatElapsed(tool.startTime, isRunningTool ? now : tool.endTime);
+      : isRunningTool
+        ? formatElapsed(tool.startTime, now)
+        : formatFinishedElapsed(tool);
 
   const name = tool.toolName.toLowerCase();
   const opensMonitorDetails =
+    import.meta.env.MODE !== 'transcript' &&
     name === 'monitor' &&
     monitorDetailsAvailable &&
     !monitorDetailsUnavailable &&
@@ -1904,7 +2035,9 @@ export const ToolLine = memo(function ToolLine({
   const descExpandable =
     !isTodo && !mcpSummary && isDescriptionExpandable(description);
   const expandable = !isForcedExpanded && !locksPendingEditApproval;
-  const interactive = opensMonitorDetails || expandable;
+  const interactive =
+    typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+    (opensMonitorDetails || expandable);
   const toggleExpanded = () => {
     userToggledRef.current = true;
     setExpanded((value) => !value);
@@ -1947,15 +2080,18 @@ export const ToolLine = memo(function ToolLine({
 
   return (
     <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
-      {!hideHeader && summaryOnly && transcriptRenderMode === 'interactive' && (
-        <TrajectoryLink
-          target={{
-            callId: tool.toolCallId?.trim() || tool.callId,
-            records: tool.sourceRecordIds ?? sourceRecordIds,
-          }}
-          className={styles.trajectoryLink}
-        />
-      )}
+      {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+        !hideHeader &&
+        summaryOnly &&
+        transcriptRenderMode === 'interactive' && (
+          <TrajectoryLink
+            target={{
+              callId: tool.toolCallId?.trim() || tool.callId,
+              records: tool.sourceRecordIds ?? sourceRecordIds,
+            }}
+            className={styles.trajectoryLink}
+          />
+        )}
       {hideHeader && isRunningTool && elapsed && (
         <div className={styles.lineMain}>
           <ToolHeaderExtra
@@ -1970,6 +2106,13 @@ export const ToolLine = memo(function ToolLine({
           />
         </div>
       )}
+      {import.meta.env.MODE !== 'transcript' &&
+        tool.toolName.toLowerCase() === 'video_gen' && (
+          <InlineVideoTask
+            toolCallId={tool.callId}
+            receipt={extractText(tool)}
+          />
+        )}
       {!hideHeader && (
         <div
           className={`${styles.lineMain} ${interactive ? styles.lineExpandable : ''} ${mcpSummary?.phase === 'failed' ? styles.lineMainFailed : ''}`}
@@ -2016,6 +2159,7 @@ export const ToolLine = memo(function ToolLine({
           {mcpSummary?.phase !== 'cancelled' && (
             <StatusIcon status={tool.status} />
           )}
+          {fileLocationBadge(tool.toolName, t)}
           {!mcpSummary && (
             <span className={styles.lineName}>{displayName}</span>
           )}
@@ -2040,6 +2184,18 @@ export const ToolLine = memo(function ToolLine({
           />
           {import.meta.env.MODE !== 'transcript' && bgShell && (
             <BackgroundShellSummaryBadge tool={tool} />
+          )}
+          <TeamOpenInlineButton
+            tool={tool}
+            workspaceCwd={workspaceCwd}
+            onTurnOutputOpen={onTurnOutputOpen}
+          />
+          {import.meta.env.MODE !== 'transcript' && (
+            <SwarmOpenInlineButton
+              tool={tool}
+              workspaceCwd={workspaceCwd}
+              onTurnOutputOpen={onTurnOutputOpen}
+            />
           )}
           {interactive && (
             <span
@@ -2384,6 +2540,9 @@ const ThoughtLine = memo(function ThoughtLine({
   );
 });
 
+// HTML exports always use document mode; let esbuild prune interactive actions.
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 export const ToolGroup = memo(function ToolGroup({
   tools,
   sourceRecordIds,
@@ -2462,12 +2621,12 @@ export const ToolGroup = memo(function ToolGroup({
   const opensSubagentDetails = Boolean(
     !compactSummary && singleSubagent && subagentDetails,
   );
-  const opensMonitorDetails = Boolean(
+  const opensMonitorDetails =
+    import.meta.env.MODE !== 'transcript' &&
     !compactSummary &&
-      singleMonitor &&
-      monitorDetailsAvailable &&
-      !monitorDetailsUnavailable,
-  );
+    !!singleMonitor &&
+    monitorDetailsAvailable &&
+    !monitorDetailsUnavailable;
   const opensToolDetails = opensSubagentDetails || opensMonitorDetails;
   const unavailableReason =
     !compactSummary && singleSubagent
@@ -2585,19 +2744,25 @@ export const ToolGroup = memo(function ToolGroup({
             generateContent={generateContent}
           />
         ));
+    const compactShellHistory =
+      import.meta.env.MODE !== 'transcript' &&
+      hasCompactShellHistory(history, showGroupContent);
     return (
       <div
-        className={`${styles.groupWrap}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
+        className={`${styles.groupWrap}${compactShellHistory ? ` ${shellHistoryCompactContainerClass}` : ''}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
       >
-        {singleTool && !compactToolLines && !documentMode && (
-          <TrajectoryLink
-            target={{
-              callId: singleTool.toolCallId?.trim() || singleTool.callId,
-              records: singleTool.sourceRecordIds ?? sourceRecordIds,
-            }}
-            className={styles.trajectoryLink}
-          />
-        )}
+        {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+          singleTool &&
+          !compactToolLines &&
+          !documentMode && (
+            <TrajectoryLink
+              target={{
+                callId: singleTool.toolCallId?.trim() || singleTool.callId,
+                records: singleTool.sourceRecordIds ?? sourceRecordIds,
+              }}
+              className={styles.trajectoryLink}
+            />
+          )}
         <button
           ref={setRevealTarget}
           type="button"
@@ -2606,7 +2771,12 @@ export const ToolGroup = memo(function ToolGroup({
           tabIndex={documentMode ? -1 : undefined}
           className={styles.chatSummary}
           onClick={() => {
-            if (documentMode || unavailableReason) return;
+            if (
+              typeof __QWEN_HTML_EXPORT__ !== 'undefined' ||
+              documentMode ||
+              unavailableReason
+            )
+              return;
             if (opensSubagentDetails && singleSubagent && subagentDetails) {
               subagentDetails.onOpen(singleSubagent);
               return;
@@ -2640,6 +2810,8 @@ export const ToolGroup = memo(function ToolGroup({
           >
             {streamingThought ? (
               <ThinkingDoneIcon />
+            ) : commands?.every(({ seconds }) => seconds !== undefined) ? (
+              <Clock size={14} />
             ) : commands ? (
               <Spinner className="size-[14px] motion-reduce:animate-none" />
             ) : summaryIconTool ? (
@@ -2649,6 +2821,10 @@ export const ToolGroup = memo(function ToolGroup({
             )}
           </span>
           {showCollapsedMcpFailure && <StatusIcon status="failed" />}
+          {singleTool &&
+            !streamingThought &&
+            !(compactToolLines && showGroupContent) &&
+            fileLocationBadge(singleTool.toolName, t)}
           <span
             className={[
               styles.chatSummaryText,
@@ -2664,7 +2840,7 @@ export const ToolGroup = memo(function ToolGroup({
             {streamingThought ? (
               t('thinking.running')
             ) : commands ? (
-              <LiveCommandSummary tools={commands} />
+              <LiveCommandSummary commands={commands} />
             ) : singleTool ? (
               <SingleToolSummary
                 tool={singleTool}
@@ -2696,6 +2872,18 @@ export const ToolGroup = memo(function ToolGroup({
             aria-hidden="true"
           />
         </button>
+        <TeamOpenActionRow
+          tools={tools}
+          workspaceCwd={workspaceCwd}
+          onTurnOutputOpen={onTurnOutputOpen}
+        />
+        {import.meta.env.MODE !== 'transcript' && (
+          <SwarmOpenActionRow
+            tools={tools}
+            workspaceCwd={workspaceCwd}
+            onTurnOutputOpen={onTurnOutputOpen}
+          />
+        )}
         {import.meta.env.MODE !== 'transcript' && history && (
           <ShellHistory
             history={history}

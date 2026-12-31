@@ -90,6 +90,7 @@ const ALL_DIALOG_KINDS: readonly InkDialogKind[] = [
   'hooks',
   'mcp',
   'rewind',
+  'artifacts',
   'diff',
   'stats',
 ];
@@ -146,6 +147,7 @@ describe('routeDialogToOpenTui (ink dialog-switch parity)', () => {
       ['hooks', 'hooks'],
       ['mcp', 'mcp'],
       ['rewind', 'rewind'],
+      ['artifacts', 'artifacts'],
       ['diff', 'diff'],
       ['stats', 'stats'],
     ];

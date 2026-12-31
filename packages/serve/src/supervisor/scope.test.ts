@@ -531,6 +531,22 @@ it('invalidates the model revision on credential rotation and blocks stale infer
   expect(transport).not.toHaveBeenCalled();
 });
 
+it('stops queued batches once the workspace generation closes', async () => {
+  const { readAuthorizedScope, triage } = createSupervisorScope();
+  const scope = await readAuthorizedScope(runtime, selection, signal);
+  const sessions = Array.from({ length: 24 }, (_, i) => ({
+    ...scope!.sessions[0],
+    sessionId: String(i),
+  }));
+  transport.mockImplementationOnce(async () => {
+    runtime.generationGuard!.close();
+    return new Response(null, { status: 500 });
+  });
+  const { items } = await triage({ ...scope!, sessions }, signal);
+  expect(transport).toHaveBeenCalledTimes(2);
+  expect(items).toHaveLength(24);
+});
+
 it('refreshes busy and incomplete versions without sending model requests', async () => {
   const { readAuthorizedScope, triage } = createSupervisorScope();
   const first = await readAuthorizedScope(runtime, selection, signal);

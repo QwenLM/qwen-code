@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Application, RequestHandler } from 'express';
+import type { IRouter, RequestHandler } from 'express';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import {
   InboxAgentSettingsError,
@@ -12,7 +12,7 @@ import {
 } from '../inbox/agent-settings.js';
 
 export function registerInboxAgentSettingsRoutes(
-  app: Application,
+  app: IRouter,
   deps: {
     runtimeToken?: string;
     strictGate: RequestHandler;
@@ -37,7 +37,9 @@ export function registerInboxAgentSettingsRoutes(
       );
     } catch (error) {
       if (error instanceof InboxAgentSettingsError) {
-        res.status(error.status).json({ error: error.message });
+        res
+          .status(error.status)
+          .json({ error: error.message, revision: error.revision });
       } else {
         res.status(503).json({ error: 'Inbox Agent settings unavailable' });
       }

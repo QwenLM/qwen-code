@@ -134,7 +134,9 @@ export function fetchSessionAttachmentsDeduped(
 
 export function fetchSessionWorkflowTasksDeduped(
   session: DaemonSessionClient,
+  forceRefresh = false,
 ): ReturnType<DaemonSessionClient['workflowTasks']> {
+  if (forceRefresh) getInFlightMap(session).delete('workflowTasks');
   return dedupInFlight(session, 'workflowTasks', () => session.workflowTasks());
 }
 
@@ -146,8 +148,15 @@ export function fetchSessionStatsFromSessionDeduped(
 
 export function fetchSessionSourcesDeduped(
   session: DaemonSessionClient,
+  includeSessions = false,
 ): ReturnType<DaemonSessionClient['listSources']> {
-  return dedupInFlight(session, 'sources', () => session.listSources());
+  // A source_changed event can arrive while the previous read is in flight.
+  const key = `sources:${includeSessions}:${session.lastEventId ?? ''}`;
+  return dedupInFlight(session, key, () =>
+    includeSessions
+      ? session.listSources({ includeSessions })
+      : session.listSources(),
+  );
 }
 
 export function fetchSessionArtifactsDeduped(

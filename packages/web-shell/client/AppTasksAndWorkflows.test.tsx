@@ -1516,6 +1516,28 @@ describe('App session callbacks', () => {
     );
   });
 
+  it('localizes an uncertain workflow start without announcing failure', async () => {
+    const onToast = vi.fn();
+    testState.notices = [
+      {
+        id: 'start-timeout',
+        operation: 'run_saved_workflow',
+        category: 'user_action',
+        severity: 'error',
+        code: 'daemon.run_saved_workflow.failed',
+        message: 'English fallback',
+        workflowStartError: 'startTimeout',
+        createdAt: Date.now(),
+      },
+    ];
+    renderApp({ language: 'zh-CN', onToast });
+    await flush();
+    expect(onToast).toHaveBeenCalledWith(
+      'error',
+      expect.stringMatching(/可能已启动.*刷新.*运行中.*历史/),
+    );
+  });
+
   it('provides the Workflow menu by default and honors explicit action lists', () => {
     const { rerender } = renderApp();
     expect(testState.latestChatEditorProps?.visibleToolbarActions).toEqual(
@@ -2735,6 +2757,24 @@ describe('App session callbacks', () => {
       });
       await flush();
       expect(testState.latestBtwMessageProps?.isPending).toBe(true);
+
+      scope.dataset.webShellAnalysisPanel = 'dock';
+      act(() => {
+        button.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(
+        mockSessionActions.btwSessionStream.mock.calls.at(-1)?.[1]?.signal
+          ?.aborted,
+      ).toBe(false);
+      expect(testState.latestBtwMessageProps?.isPending).toBe(true);
+      delete scope.dataset.webShellAnalysisPanel;
 
       // A keyboard scope is not a text surface; a button inside it cancels.
       const event = new KeyboardEvent('keydown', {
@@ -6584,7 +6624,9 @@ describe('App session callbacks', () => {
         ],
       },
     ];
-    const { container } = renderApp();
+    const { container } = renderApp({
+      rightPanel: { items: ['review'] },
+    });
 
     act(() => {
       container

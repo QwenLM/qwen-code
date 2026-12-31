@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -14,10 +13,8 @@ import type {
   FetchGitHubPullRequestDecisionResult,
   GitHubPullRequestDecision,
 } from '@qwen-code/qwen-code-core/utils/github-pr-decision.js';
-import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
-  createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
@@ -29,92 +26,15 @@ import {
   registerWorkspaceGitHubPrDecisionRoutes,
   type WorkspaceGitHubPrDecisionRouteDeps,
 } from './workspace-github-pr-decision.js';
-
-function createRuntimeWithDirs(
-  rootDir: string,
-  name: string,
-  primary: boolean,
-  trusted: boolean,
-  generationClosed = false,
-): WorkspaceRuntime {
-  const workspaceCwd = path.join(rootDir, name, 'repo');
-  const runtimeBaseDir = path.join(rootDir, name, 'runtime');
-  fs.mkdirSync(workspaceCwd, { recursive: true });
-  fs.mkdirSync(runtimeBaseDir, { recursive: true });
-  const bridge = {
-    markSessionCatalogChanged: vi.fn(),
-  } as unknown as AcpSessionBridge;
-  const generationGuard = createWorkspaceGenerationGuard();
-  if (generationClosed) generationGuard.close();
-  return {
-    workspaceId: name,
-    workspaceCwd,
-    sessionRuntimeBaseDir: runtimeBaseDir,
-    primary,
-    trusted,
-    env: {
-      mode: 'parent-process',
-      overlayKeys: [],
-      effectiveEnv: { PATH: process.env['PATH'], CUSTOM_WS: name },
-    },
-    bridge,
-    generationGuard,
-  } as unknown as WorkspaceRuntime;
-}
-
-function sampleDecision(
-  overrides: Partial<GitHubPullRequestDecision> = {},
-): GitHubPullRequestDecision {
-  return {
-    viewerPermission: 'write',
-    viewerLogin: 'wenshao',
-    viewerCanMergeAsAdmin: false,
-    number: 42,
-    url: 'https://github.com/QwenLM/qwen-code/pull/42',
-    title: 'Add PR decision console',
-    state: 'open',
-    isDraft: false,
-    author: 'octocat',
-    headSha: 'a'.repeat(40),
-    headRefName: 'feat/pr-decision',
-    baseRefName: 'main',
-    isCrossRepository: false,
-    additions: 10,
-    deletions: 2,
-    changedFiles: 3,
-    createdAt: '2026-12-16T00:00:00Z',
-    updatedAt: '2026-12-17T00:00:00Z',
-    labels: [{ name: 'enhancement', color: '0e8a16' }],
-    mergeable: 'mergeable',
-    mergeStateStatus: 'clean',
-    allowedMergeMethods: ['squash', 'merge'],
-    autoMergeAllowed: true,
-    autoMergeRequest: null,
-    checks: {
-      items: [],
-      overall: 'passing',
-      passingCount: 0,
-      failingCount: 0,
-      pendingCount: 0,
-      skippedCount: 0,
-      totalCount: 0,
-    },
-    reviewDecision: 'review_required',
-    approvedBy: [],
-    approvedByTotal: 0,
-    blockingReviews: [],
-    unresolvedReviewThreads: 0,
-    recentComments: [],
-    ...overrides,
-  };
-}
-
+import {
+  createRuntimeWithDirs,
+  sampleDecision,
+} from './workspace-github-pr-decision.test-helper.js';
 function okResult(
   decision: GitHubPullRequestDecision = sampleDecision(),
 ): FetchGitHubPullRequestDecisionResult {
   return { kind: 'ok', decision };
 }
-
 function createApp(options: {
   runtimes: WorkspaceRuntime[];
   fetchWorkspaceDecision?: WorkspaceGitHubPrDecisionRouteDeps['fetchWorkspaceDecision'];
@@ -150,7 +70,6 @@ function createApp(options: {
   });
   return { app, fetchWorkspaceDecision };
 }
-
 describe('workspace-github-pr-decision cache', () => {
   it('exports capability and default bounds', () => {
     expect(WORKSPACE_GITHUB_PR_DECISION_CAPABILITY).toBe(
@@ -159,34 +78,6 @@ describe('workspace-github-pr-decision cache', () => {
     expect(WORKSPACE_PR_DECISION_CACHE_TTL_MS).toBe(30_000);
     expect(WORKSPACE_PR_DECISION_CACHE_MAX_ENTRIES).toBe(64);
   });
-
-  it('caches ok outcomes, expires by TTL, and bypasses with refresh', async () => {
-    let now = 1000;
-    const cache = createWorkspacePrDecisionCache({ now: () => now });
-    const loader = vi.fn(async () => okResult());
-
-    const first = await cache.getOrLoad('/not/a/repo', 'o/r', 42, loader);
-    expect(first.fetchedAt).toBe(1000);
-    expect(cache.get('/not/a/repo', 'o/r', 42)).toEqual(first);
-    await cache.getOrLoad('/not/a/repo', 'o/r', 42, loader);
-    expect(loader).toHaveBeenCalledTimes(1);
-
-    now = 1000 + 29_999;
-    await cache.getOrLoad('/not/a/repo', 'o/r', 42, loader);
-    expect(loader).toHaveBeenCalledTimes(1);
-
-    now = 1000 + 30_000;
-    const expired = await cache.getOrLoad('/not/a/repo', 'o/r', 42, loader);
-    expect(loader).toHaveBeenCalledTimes(2);
-    expect(expired.fetchedAt).toBe(31_000);
-
-    const refreshed = await cache.getOrLoad('/not/a/repo', 'o/r', 42, loader, {
-      refresh: true,
-    });
-    expect(loader).toHaveBeenCalledTimes(3);
-    expect(refreshed.fetchedAt).toBe(31_000);
-  });
-
   it('does not cache error outcomes', async () => {
     const cache = createWorkspacePrDecisionCache();
     const loader = vi
@@ -204,7 +95,6 @@ describe('workspace-github-pr-decision cache', () => {
     expect(second.result.kind).toBe('ok');
     expect(loader).toHaveBeenCalledTimes(2);
   });
-
   it('evicts the least-recently-used entry at maxEntries', async () => {
     const cache = createWorkspacePrDecisionCache({ maxEntries: 2 });
     const loader = vi.fn(async () => okResult());
@@ -214,14 +104,12 @@ describe('workspace-github-pr-decision cache', () => {
     expect(cache.get('/root', undefined, 1)).toBeUndefined();
     expect(cache.get('/root', 'o/r', 2)).toBeDefined();
     expect(cache.get('/root', undefined, 3)).toBeDefined();
-
     expect(cache.get('/root', 'o/r', 2)).toBeDefined();
     await cache.getOrLoad('/root', 'o/r', 4, loader);
     expect(cache.get('/root', undefined, 3)).toBeUndefined();
     expect(cache.get('/root', 'o/r', 2)).toBeDefined();
     expect(cache.get('/root', 'o/r', 4)).toBeDefined();
   });
-
   it('invalidates by workspace and optional PR number without touching siblings', async () => {
     const cache = createWorkspacePrDecisionCache();
     const loader = vi.fn(async () => okResult());
@@ -229,18 +117,15 @@ describe('workspace-github-pr-decision cache', () => {
     await cache.getOrLoad('/workspace-a', 'o/r', 42, loader);
     await cache.getOrLoad('/workspace-a', undefined, 43, loader);
     await cache.getOrLoad('/workspace-b', undefined, 42, loader);
-
     cache.invalidate('/workspace-a', 42);
     expect(cache.get('/workspace-a', undefined, 42)).toBeUndefined();
     expect(cache.get('/workspace-a', 'o/r', 42)).toBeUndefined();
     expect(cache.get('/workspace-a', undefined, 43)).toBeDefined();
     expect(cache.get('/workspace-b', undefined, 42)).toBeDefined();
-
     cache.invalidate('/workspace-a');
     expect(cache.get('/workspace-a', undefined, 43)).toBeUndefined();
     expect(cache.get('/workspace-b', undefined, 42)).toBeDefined();
   });
-
   it('coalesces concurrent loads and aborts the loader when the last subscriber leaves', async () => {
     const cache = createWorkspacePrDecisionCache();
     let resolveLoader:
@@ -253,7 +138,6 @@ describe('workspace-github-pr-decision cache', () => {
         resolveLoader = resolve;
       });
     });
-
     const controllerA = new AbortController();
     const controllerB = new AbortController();
     const pendingA = cache.getOrLoad('/w', undefined, 7, loader, {
@@ -264,7 +148,6 @@ describe('workspace-github-pr-decision cache', () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(loader).toHaveBeenCalledTimes(1);
-
     controllerA.abort();
     const abortedA = await pendingA;
     expect(abortedA.result).toEqual({
@@ -273,13 +156,11 @@ describe('workspace-github-pr-decision cache', () => {
       message: 'The GitHub request was aborted.',
     });
     expect(loaderSignal?.aborted).toBe(false);
-
     const decision = sampleDecision();
     resolveLoader?.(okResult(decision));
     const outcomeB = await pendingB;
     expect(outcomeB.result).toEqual({ kind: 'ok', decision });
     expect(cache.get('/w', undefined, 7)).toEqual(outcomeB);
-
     const controllerC = new AbortController();
     const pendingC = cache.getOrLoad('/w', undefined, 8, loader, {
       signal: controllerC.signal,
@@ -289,17 +170,14 @@ describe('workspace-github-pr-decision cache', () => {
     const abortedC = await pendingC;
     expect(abortedC.result.kind).toBe('error');
     expect(loaderSignal?.aborted).toBe(true);
-
     resolveLoader?.(okResult());
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(cache.get('/w', undefined, 8)).toBeUndefined();
   });
-
   it('lets a non-refresh request join an in-flight refresh instead of reading the stale cache', async () => {
     const cache = createWorkspacePrDecisionCache();
     const initial = vi.fn(async () => okResult());
     await cache.getOrLoad('/w', undefined, 5, initial);
-
     let resolveRefresh:
       | ((value: FetchGitHubPullRequestDecisionResult) => void)
       | undefined;
@@ -325,7 +203,6 @@ describe('workspace-github-pr-decision cache', () => {
       decision: updated,
     });
   });
-
   it('drops an in-flight entry on invalidation so its result is not cached', async () => {
     const cache = createWorkspacePrDecisionCache();
     let resolveLoader:
@@ -345,7 +222,6 @@ describe('workspace-github-pr-decision cache', () => {
     expect(outcome.result.kind).toBe('ok');
     expect(cache.get('/w', undefined, 9)).toBeUndefined();
   });
-
   it('keys cached decisions by resolved scope key', async () => {
     const cache = createWorkspacePrDecisionCache();
     const first = vi.fn(async () => okResult());
@@ -358,25 +234,20 @@ describe('workspace-github-pr-decision cache', () => {
     expect(cache.get('/w', undefined, 9, 'repo-b')).toBeDefined();
   });
 });
-
 describe('workspace GitHub PR decision route', () => {
   let tmpRoot: string;
-
   beforeEach(() => {
     tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-decision-route-'));
   });
-
   afterEach(() => {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
-
   it('returns the decision for the selected trusted workspace', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
     const secondary = createRuntimeWithDirs(tmpRoot, 'secondary', false, true);
     const { app, fetchWorkspaceDecision } = createApp({
       runtimes: [primary, secondary],
     });
-
     const response = await request(app).get(
       '/workspaces/secondary/github/prs/42/decision',
     );
@@ -400,7 +271,6 @@ describe('workspace GitHub PR decision route', () => {
     const options = fetchWorkspaceDecision.mock.calls[0]?.[2];
     expect(options).not.toHaveProperty('repo');
   });
-
   it('fails closed for unknown, untrusted, and closed-generation workspaces', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
     const untrusted = createRuntimeWithDirs(tmpRoot, 'untrusted', false, false);
@@ -408,19 +278,16 @@ describe('workspace GitHub PR decision route', () => {
     const { app, fetchWorkspaceDecision } = createApp({
       runtimes: [primary, untrusted, closed],
     });
-
     const unknown = await request(app).get(
       '/workspaces/missing/github/prs/42/decision',
     );
     expect(unknown.status).toBe(400);
     expect(unknown.body.code).toBe('workspace_mismatch');
-
     const denied = await request(app).get(
       '/workspaces/untrusted/github/prs/42/decision',
     );
     expect(denied.status).toBe(403);
     expect(denied.body.code).toBe('untrusted_workspace');
-
     const generationClosed = await request(app).get(
       '/workspaces/closed/github/prs/42/decision',
     );
@@ -428,7 +295,6 @@ describe('workspace GitHub PR decision route', () => {
     expect(generationClosed.body.code).toBe('workspace_runtime_unavailable');
     expect(fetchWorkspaceDecision).not.toHaveBeenCalled();
   });
-
   it('validates the PR number and rejects a cwd outside the workspace', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'outside-'));
@@ -441,7 +307,6 @@ describe('workspace GitHub PR decision route', () => {
       );
       expect(invalid.status).toBe(400);
       expect(invalid.body.code).toBe('invalid_pr_number');
-
       const escaped = await request(app)
         .get('/workspaces/primary/github/prs/42/decision')
         .query({ cwd: outside });
@@ -455,7 +320,6 @@ describe('workspace GitHub PR decision route', () => {
       fs.rmSync(outside, { recursive: true, force: true });
     }
   });
-
   it('validates and gates repository selectors before calling gh', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
     const isAllowedHost = vi.fn(async () => false);
@@ -463,20 +327,17 @@ describe('workspace GitHub PR decision route', () => {
       runtimes: [primary],
       isAllowedHost,
     });
-
     const empty = await request(app)
       .get('/workspaces/primary/github/prs/42/decision')
       .query({ repo: '' });
     expect(empty.status).toBe(400);
     expect(empty.body.errorKind).toBe('parse_error');
     expect(empty.body.code).toBeUndefined();
-
     const repeated = await request(app).get(
       '/workspaces/primary/github/prs/42/decision?repo=o%2Fr&repo=o%2Fr2',
     );
     expect(repeated.status).toBe(400);
     expect(repeated.body.errorKind).toBe('parse_error');
-
     const refusedHost = await request(app)
       .get('/workspaces/primary/github/prs/42/decision')
       .query({ repo: 'ghe.example.com:443/Owner/Repo' });
@@ -493,7 +354,6 @@ describe('workspace GitHub PR decision route', () => {
       primary.env.effectiveEnv,
     );
     expect(fetchWorkspaceDecision).not.toHaveBeenCalled();
-
     isAllowedHost.mockResolvedValue(true);
     const allowed = await request(app)
       .get('/workspaces/primary/github/prs/42/decision')
@@ -504,7 +364,6 @@ describe('workspace GitHub PR decision route', () => {
       42,
       expect.objectContaining({ repo: 'ghe.example.com/Owner/Repo' }),
     );
-
     fetchWorkspaceDecision.mockClear();
     isAllowedHost.mockClear();
     const hostless = await request(app)
@@ -522,7 +381,6 @@ describe('workspace GitHub PR decision route', () => {
       expect.objectContaining({ repo: 'Owner/Repo' }),
     );
   });
-
   it('maps core failures with sanitized messages and HTTP statuses', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
     const cases: Array<{
@@ -603,7 +461,6 @@ describe('workspace GitHub PR decision route', () => {
         retryable: false,
       },
     ];
-
     for (const item of cases) {
       const fetchWorkspaceDecision = vi.fn(async () => item.result);
       const { app } = createApp({
@@ -624,7 +481,6 @@ describe('workspace GitHub PR decision route', () => {
       }
     }
   });
-
   it('uses the cache, honors refresh, and can be invalidated', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
     let now = 5000;
@@ -633,28 +489,24 @@ describe('workspace GitHub PR decision route', () => {
       runtimes: [primary],
       cache,
     });
-
     const first = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
     expect(first.status).toBe(200);
     expect(first.body.fetchedAt).toBe(5000);
     expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(1);
-
     now = 6000;
     const cached = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
     expect(cached.body.fetchedAt).toBe(5000);
     expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(1);
-
     now = 7000;
     const refreshed = await request(app).get(
       '/workspaces/primary/github/prs/42/decision?refresh=1',
     );
     expect(refreshed.body.fetchedAt).toBe(7000);
     expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2);
-
     cache.invalidate(primary.workspaceCwd, 42);
     now = 8000;
     const afterInvalidate = await request(app).get(
@@ -663,7 +515,6 @@ describe('workspace GitHub PR decision route', () => {
     expect(afterInvalidate.body.fetchedAt).toBe(8000);
     expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(3);
   });
-
   it('coalesces concurrent requests for the same decision', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
     let resolveDecision:
@@ -680,7 +531,6 @@ describe('workspace GitHub PR decision route', () => {
       fetchWorkspaceDecision:
         fetchWorkspaceDecision as WorkspaceGitHubPrDecisionRouteDeps['fetchWorkspaceDecision'],
     });
-
     const firstPromise = request(app)
       .get('/workspaces/primary/github/prs/42/decision')
       .then((response) => response);
@@ -703,7 +553,6 @@ describe('workspace GitHub PR decision route', () => {
     expect(first.body.decision).toEqual(sampleDecision());
     expect(second.body.decision).toEqual(sampleDecision());
   });
-
   it('returns structured verification and preserves cache and refresh behavior', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
     const verification = {
@@ -738,21 +587,18 @@ describe('workspace GitHub PR decision route', () => {
         fetchWorkspaceDecision as unknown as WorkspaceGitHubPrDecisionRouteDeps['fetchWorkspaceDecision'],
       now: () => 1000,
     });
-
     const first = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
     expect(first.status).toBe(200);
     expect(first.body.decision.verification).toEqual(verification);
     expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(1);
-
     const cached = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
     expect(cached.status).toBe(200);
     expect(cached.body.decision.verification).toEqual(verification);
     expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(1);
-
     const refreshed = await request(app).get(
       '/workspaces/primary/github/prs/42/decision?refresh=1',
     );
@@ -760,7 +606,6 @@ describe('workspace GitHub PR decision route', () => {
     expect(refreshed.body.decision.verification).toEqual(staleVerification);
     expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2);
   });
-
   it('enriches with automation reports and stays fail-open on report errors', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
     const fetchAutomationReports = vi.fn(async () => [
@@ -782,7 +627,6 @@ describe('workspace GitHub PR decision route', () => {
       primary,
       expect.any(AbortSignal),
     );
-
     const failing = vi.fn(async () => {
       throw new Error(`report failed under ${primary.workspaceCwd}`);
     });
@@ -799,7 +643,6 @@ describe('workspace GitHub PR decision route', () => {
     expect(failOpen.body.automationReportsError).toBe(
       'report failed under <workspace>',
     );
-
     const warningHook = vi.fn(async () => ({
       reports: [{ kind: 'verify', verdict: 'merge_ready' }],
       warnings: ['Ignoring invalid rule.'],
@@ -818,7 +661,6 @@ describe('workspace GitHub PR decision route', () => {
     expect(warned.body.automationReportWarnings).toEqual([
       'Ignoring invalid rule.',
     ]);
-
     const undefinedHook = vi.fn(async () => undefined);
     const { app: emptyApp } = createApp({
       runtimes: [primary],

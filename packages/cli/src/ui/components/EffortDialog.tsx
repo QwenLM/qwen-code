@@ -23,6 +23,7 @@ interface EffortDialogProps {
 
   /** The currently active effort, used to pre-select the list. */
   currentEffort?: ReasoningEffort;
+  effortNote?: string;
   reasoning?: ModelReasoningConfiguration;
   thinkingStrength?: SubscriptionThinkingStrength;
 }
@@ -39,6 +40,7 @@ export function buildEffortPicker(
   currentEffort?: ReasoningEffort,
   reasoning?: ModelReasoningConfiguration,
   thinkingStrength?: SubscriptionThinkingStrength,
+  effortNote?: string,
 ) {
   const defaultEffort = reasoning?.toggleOnly
     ? undefined
@@ -59,20 +61,32 @@ export function buildEffortPicker(
     items,
     initialIndex:
       configuredIndex >= 0 ? configuredIndex : Math.max(0, defaultIndex),
-    showEffortNote: configuredIndex === -1,
+    noteText: !items.length
+      ? t('The current model does not expose reasoning effort tiers.')
+      : (effortNote ??
+        (configuredIndex >= 0
+          ? undefined
+          : currentEffort
+            ? t(
+                '{{effort}} is not available for this model — using the model/provider default.',
+                { effort: currentEffort },
+              )
+            : t('No effort configured — using the model/provider default.'))),
   };
 }
 
 export function EffortDialog({
   onSelect,
   currentEffort,
+  effortNote,
   reasoning,
   thinkingStrength,
 }: EffortDialogProps): React.JSX.Element {
-  const { items, initialIndex, showEffortNote } = buildEffortPicker(
+  const { items, initialIndex, noteText } = buildEffortPicker(
     currentEffort,
     reasoning,
     thinkingStrength,
+    effortNote,
   );
 
   const handleSelect = useCallback(
@@ -107,28 +121,27 @@ export function EffortDialog({
         </Text>
       </Text>
       <Box height={1} />
-      <RadioButtonSelect
-        items={items}
-        initialIndex={initialIndex}
-        onSelect={handleSelect}
-        isFocused
-        showNumbers
-      />
-      {showEffortNote && (
+      {items.length > 0 && (
+        <RadioButtonSelect
+          items={items}
+          initialIndex={initialIndex}
+          onSelect={handleSelect}
+          isFocused
+          showNumbers
+        />
+      )}
+      {noteText && (
         <Box marginTop={1}>
           <Text color={theme.text.secondary} wrap="truncate">
-            {currentEffort
-              ? t(
-                  '{{effort}} is not available for this model — using the model/provider default.',
-                  { effort: currentEffort },
-                )
-              : t('No effort configured — using the model/provider default.')}
+            {noteText}
           </Text>
         </Box>
       )}
       <Box marginTop={1}>
         <Text color={theme.text.secondary} wrap="truncate">
-          {t('(Use Enter to select, Esc to cancel)')}
+          {items.length
+            ? t('(Use Enter to select, Esc to cancel)')
+            : t('Esc to cancel')}
         </Text>
       </Box>
     </Box>

@@ -47,6 +47,7 @@ export interface DaemonModelConfiguration {
 }
 
 export interface DaemonModelConfigurationPatch {
+  modelId?: string;
   name?: string | null;
   baseUrl?: string | null;
   envKey?: string | null;
@@ -84,4 +85,9 @@ export interface DaemonModelConnectionTestResult {
   endpoint?: string;
   envKey?: string;
   message: string;
+}
+
+export interface DaemonModelCatalog {
+  models: DaemonModelConfiguration[];
+  modelCatalogWarning?: string;
 }

@@ -6,6 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core';
+import { offersSwitchToDefault } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type {
   AgentSideConnection,
@@ -18,6 +19,8 @@ import {
   formatAskUserOptionTitle,
   uniqueQuestionOptions,
 } from './ask-user-elicitation.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { isStandardAutoModeMessage } from '../../i18n/auto-mode.js';
 
 const basicPermissionOptions = [
   {
@@ -77,16 +80,14 @@ function filterAlwaysAllowOptions(
     forceHideAlwaysAllow ||
     confirmation.autoModeFallback !== undefined ||
     (confirmation.type === 'info' &&
-      confirmation.permissionRules?.length === 0) ||
+      confirmation.permissionRules?.length === 0 &&
+      !confirmation.canTrustSkillHooks) ||
     (supportsHideAlwaysAllow(confirmation) &&
       confirmation.hideAlwaysAllow === true);
   const visibleOptions = hideAlwaysAllow
     ? options.filter((option) => option.kind !== 'allow_always')
     : options;
-  if (
-    confirmation.autoModeFallback?.reason !== 'classifier_unavailable' &&
-    confirmation.autoModeFallback?.reason !== 'consecutive_unavailable'
-  ) {
+  if (!offersSwitchToDefault(confirmation.autoModeFallback)) {
     return visibleOptions;
   }
 
@@ -133,8 +134,8 @@ export function interactionMetaFields(
 ): Record<string, unknown> {
   return confirmation.type === 'ask_user_question'
     ? {
-        qwenInteractionKind: 'user_question',
-        qwenQuestions: confirmation.questions,
+        [META_KEYS.interactionKind]: 'user_question',
+        [META_KEYS.questions]: confirmation.questions,
       }
     : {};
 }
@@ -145,11 +146,11 @@ export function stripFallbackQuestionData(
 ): void {
   if (
     !structuredQuestions &&
-    toolCall._meta?.['qwenInteractionKind'] === 'user_question'
+    toolCall._meta?.[META_KEYS.interactionKind] === 'user_question'
   ) {
     // Older form clients recognize questions by rawInput or metadata alone.
     delete toolCall.rawInput;
-    delete toolCall._meta['qwenQuestions'];
+    delete toolCall._meta[META_KEYS.questions];
   }
 }
 
@@ -160,11 +161,17 @@ export function buildPermissionRequestContent(
   const content: ToolCallContent[] = [];
 
   if (confirmation.autoModeFallback) {
+    const { reason, message, detail, inPlan } = confirmation.autoModeFallback;
     content.push({
       type: 'content',
       content: {
         type: 'text',
-        text: confirmation.autoModeFallback.message,
+        text: message,
+        ...(isStandardAutoModeMessage(confirmation.autoModeFallback) && {
+          _meta: {
+            autoModeFallback: { reason, detail, ...(inPlan && { inPlan }) },
+          },
+        }),
       },
     });
   }
@@ -297,7 +304,12 @@ export function resolvePermissionOutcome(
   response: RequestPermissionResponse & { answers?: Record<string, string> },
   offeredOptions: readonly PermissionOption[],
   confirmation: ToolCallConfirmationDetails,
-): { outcome: ToolConfirmationOutcome; answers?: Record<string, string> } {
+): {
+  outcome: ToolConfirmationOutcome;
+  answers?: Record<string, string>;
+  planApprovalId?: string;
+  grantSessionAccess?: boolean;
+} {
   if (response.outcome.outcome === 'cancelled') {
     return { outcome: ToolConfirmationOutcome.Cancel };
   }
@@ -310,6 +322,22 @@ export function resolvePermissionOutcome(
     throw new Error(
       `Permission response selected unoffered option: ${optionId}`,
     );
+  }
+  if (confirmation.type === 'plan' && optionId === 'execute_in_sub_session') {
+    const planApprovalId = response._meta?.['planApprovalId'];
+    if (typeof planApprovalId !== 'string' || !planApprovalId) {
+      throw new Error('Missing sub-session plan approval.');
+    }
+    return { outcome: ToolConfirmationOutcome.RestorePrevious, planApprovalId };
+  }
+  if (
+    optionId === 'allow_session_workspace' ||
+    optionId === 'allow_session_directory'
+  ) {
+    return {
+      outcome: ToolConfirmationOutcome.ProceedOnce,
+      grantSessionAccess: true,
+    };
   }
   if (
     confirmation.type === 'ask_user_question' &&
@@ -428,6 +456,15 @@ export function toPermissionOptions(
           name: `Yes, restore previous mode (${confirmation.prePlanMode ?? 'default'})`,
           kind: 'allow_once',
         },
+        ...(confirmation.canExecuteInSubSession
+          ? [
+              {
+                optionId: 'execute_in_sub_session',
+                name: 'Implement in a new sub-session with only the plan',
+                kind: 'allow_once' as const,
+              },
+            ]
+          : []),
         {
           optionId: ToolConfirmationOutcome.ProceedAlways,
           name: 'Yes, and auto-accept edits',

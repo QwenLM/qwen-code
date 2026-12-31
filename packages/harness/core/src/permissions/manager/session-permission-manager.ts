@@ -27,7 +27,10 @@ import {
   type ToolCheckContext,
   type ToolCheckResult,
 } from './decision/index.js';
-import type { ConfigSnapshot } from './decision/config-snapshot.js';
+import {
+  captureDirectoryTargets,
+  type ConfigSnapshot,
+} from './decision/config-snapshot.js';
 import type { ToolPermissionChecker } from './decision/types/tool-check.js';
 import type {
   HostToolChecker,
@@ -90,6 +93,7 @@ export class SessionPermissionManager {
   private permissionMode: PermissionMode;
   private rules: PermissionRules;
   private additionalDirectories: string[];
+  private directoryTargets: ConfigSnapshot['directoryTargets'];
   private readonly toolNameAliases: Record<string, string>;
   private toolCheckVersion = 0;
   private askHandler: AskHandler<ToolPermissionReason> | undefined;
@@ -134,6 +138,10 @@ export class SessionPermissionManager {
     this.permissionMode = options.initialMode;
     this.rules = options.rules;
     this.additionalDirectories = [...options.directories.additional];
+    this.directoryTargets = captureDirectoryTargets(
+      options.getWorkingDir(),
+      this.additionalDirectories,
+    );
     this.toolNameAliases = { ...(options.toolNameAliases ?? {}) };
     if (options.askHandler) {
       const handler = options.askHandler;
@@ -257,6 +265,60 @@ export class SessionPermissionManager {
     if (this.applyRules(rules, opts)) this.notifyChecks();
   }
 
+  /**
+   * Replaces only the specified rule source buckets while preserving all other
+   * sources (such as cliArg, session, flagSettings, command, and managed
+   * policySettings). Returns true when the effective local rule set changed.
+   */
+  replaceRuleSources(
+    sources: readonly PermissionRuleSource[],
+    incoming: PermissionRules,
+  ): boolean {
+    if (this.disposed) return false;
+    const writableSources = sources.filter(
+      (source) => source !== 'policySettings',
+    );
+    if (writableSources.length === 0) return false;
+
+    const sessionId = this.options.getSessionId();
+    const inAutoMode = this.permissionMode === 'auto';
+    const baseRules = inAutoMode
+      ? this.autoClassifier.restoreDangerousAllowRules(sessionId, this.rules)
+      : this.rules;
+
+    let nextRules: PermissionRules = {
+      allow: { ...baseRules.allow },
+      deny: { ...baseRules.deny },
+      ask: { ...baseRules.ask },
+    };
+
+    for (const behavior of ['allow', 'deny', 'ask'] as const) {
+      const bucket = nextRules[behavior];
+      for (const source of writableSources) {
+        const replacement = incoming[behavior][source];
+        if (replacement && replacement.length > 0) {
+          bucket[source] = [...replacement];
+        } else {
+          delete bucket[source];
+        }
+      }
+    }
+
+    if (inAutoMode) {
+      nextRules = this.autoClassifier.stripDangerousAllowRules(
+        sessionId,
+        nextRules,
+      );
+    }
+
+    if (permissionRulesEqual(this.rules, nextRules)) {
+      return false;
+    }
+    this.rules = nextRules;
+    this.notifyChecks();
+    return true;
+  }
+
   getPermissionMode(): PermissionMode {
     return this.permissionMode;
   }
@@ -296,10 +358,11 @@ export class SessionPermissionManager {
     const manager = this.sessionMcpManager;
     const create = this.options.createMcpToolChecker;
     if (!manager || !create) return;
+    const tools =
+      manager.getDirectPermissionMcpTools?.() ??
+      manager.getInjectedMcpTools().tools;
     const wanted = new Map(
-      manager
-        .getInjectedMcpTools()
-        .tools.map((entry) => [entry.qualifiedName, entry]),
+      tools.map((entry) => [entry.qualifiedName, entry]),
     );
     let changed = false;
     for (const name of [...this.mcpToolCheckers.keys()]) {
@@ -328,6 +391,11 @@ export class SessionPermissionManager {
   setAdditionalDirectories(dirs: string[]): void {
     if (dirs === this.additionalDirectories) return;
     this.additionalDirectories = dirs;
+    this.directoryTargets = captureDirectoryTargets(
+      this.options.getWorkingDir(),
+      dirs,
+      this.directoryTargets,
+    );
     this.notifyChecks();
   }
 
@@ -463,11 +531,18 @@ export class SessionPermissionManager {
   }
 
   private getSnapshot(): ConfigSnapshot {
+    const cwd = this.options.getWorkingDir();
+    this.directoryTargets = captureDirectoryTargets(
+      cwd,
+      this.additionalDirectories,
+      this.directoryTargets,
+    );
     return {
       permissionMode: this.permissionMode,
       rules: this.rules,
-      cwd: this.options.getWorkingDir(),
+      cwd,
       additionalDirectories: this.additionalDirectories,
+      directoryTargets: this.directoryTargets,
       toolCheckVersion: this.toolCheckVersion,
     };
   }
@@ -737,6 +812,31 @@ export class SessionPermissionManager {
 
 function emptyRules(): PermissionRules {
   return { allow: {}, deny: {}, ask: {} };
+}
+
+function permissionRulesEqual(
+  a: PermissionRules,
+  b: PermissionRules,
+): boolean {
+  for (const behavior of ['allow', 'deny', 'ask'] as const) {
+    const bucketA = a[behavior];
+    const bucketB = b[behavior];
+    const keys = new Set([
+      ...Object.keys(bucketA),
+      ...Object.keys(bucketB),
+    ]) as Set<PermissionRuleSource>;
+    for (const key of keys) {
+      const listA = bucketA[key];
+      const listB = bucketB[key];
+      const lenA = listA?.length ?? 0;
+      const lenB = listB?.length ?? 0;
+      if (lenA !== lenB) return false;
+      for (let i = 0; i < lenA; i++) {
+        if (listA![i] !== listB![i]) return false;
+      }
+    }
+  }
+  return true;
 }
 
 function mergeRules(

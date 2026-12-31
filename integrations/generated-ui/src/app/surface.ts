@@ -4,6 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import createDOMPurify from 'dompurify';
+import {
+  DIAGRAM_STYLE,
+  TAB_BAR,
+  DiagramTabs,
+  animatingTabElements,
+  canUseTabBar,
+  clearIcons,
+  drawIcons,
+  findTabButton,
+  focusedElementInTabPanel,
+  focusedViewElement,
+  isActiveTabBar,
+  isAvailableTab,
+  selectTab,
+  selectedTab,
+  settleTabs,
+  type TabSelection,
+} from './diagrams.js';
 import type { InputValues, UiEvent, UiPatch } from './runtime-contract.js';
 
 const MAX_NODES = 512;
@@ -37,7 +55,8 @@ export const VIEW_BASE_STYLE = [
     '--gu-muted:var(--color-text-secondary,GrayText);' +
     '--gu-surface:var(--color-background-secondary,color-mix(in srgb,CanvasText 6%,Canvas));' +
     '--gu-border:var(--color-border-primary,color-mix(in srgb,CanvasText 18%,transparent));' +
-    '--gu-accent:var(--color-ring-primary,AccentColor);' +
+    '--gu-accent:var(--color-background-inverse,AccentColor);' +
+    '--gu-accent-text:var(--color-text-inverse,AccentColorText);' +
     '--gu-danger:var(--color-text-danger,#d92d20);' +
     '--gu-radius:var(--border-radius-md,6px)}',
   'html{background:transparent;color:var(--gu-text)}',
@@ -62,6 +81,7 @@ export const VIEW_BASE_STYLE = [
   '.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr))}',
   '.stat{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}',
   'pre{white-space:pre-wrap}svg{max-width:100%;height:auto}',
+  DIAGRAM_STYLE,
 ].join('');
 
 const FRAME_DOCUMENT =
@@ -92,6 +112,15 @@ export type ApplyOutcome =
   | { kind: 'superseded'; inputs: InputValues }
   | { kind: 'stopped' };
 
+function affectsTabBar(element: Element, bar: Element) {
+  return element.contains(bar) || bar.contains(element);
+}
+
+type TabBarRetry =
+  | 'pending'
+  | 'waiting'
+  | { focusedElement: Element | undefined };
+
 export class ViewSurface {
   private readonly purify;
   private content?: Document;
@@ -100,6 +129,23 @@ export class ViewSurface {
   private stopped = false;
   private hostStyle: HostStyle = {};
   private fittedWidth = 0;
+  private tabs = new DiagramTabs();
+  private tabBarRetries = new WeakMap<Element, TabBarRetry>();
+  private fadingTabFocus?: TabSelection;
+  private readonly rememberUnavailableTabBar = (bar: Element) => {
+    const retry = this.tabBarRetries.get(bar);
+    if (typeof retry === 'object') {
+      // A new edit can make a bar unavailable during its own role transition.
+      const focused = focusedElementInTabPanel(bar);
+      if (!focused || focused === retry.focusedElement) return;
+    }
+    this.queueTabBarRetry(bar);
+  };
+
+  private queueTabBarRetry(bar: Element) {
+    if (this.tabBarRetries.get(bar) !== 'waiting')
+      this.tabBarRetries.set(bar, 'pending');
+  }
 
   constructor(
     private readonly frame: HTMLIFrameElement,
@@ -134,7 +180,10 @@ export class ViewSurface {
   /** Applies the host theme now and to any document mounted later. */
   setHostStyle(style: HostStyle): void {
     this.hostStyle = style;
-    if (this.content) this.applyHostStyle(this.content);
+    if (this.content) {
+      this.applyHostStyle(this.content);
+      if (this.content.body.querySelector('.gu-tabs')) this.fit();
+    }
   }
 
   private applyHostStyle(doc: Document): void {
@@ -159,6 +208,9 @@ export class ViewSurface {
 
   attach(doc: Document, html: string, css: string): void {
     this.cleanup?.();
+    this.tabs = new DiagramTabs();
+    this.tabBarRetries = new WeakMap();
+    this.fadingTabFocus = undefined;
     this.content = doc;
     this.applyHostStyle(doc);
     const style = doc.createElement('style');
@@ -166,24 +218,201 @@ export class ViewSurface {
     doc.head.append(style);
     doc.body.replaceChildren(this.markup(html));
     this.validate(doc.body);
-    this.fit();
-    // Content reflows with width, never with the height fit() writes, so a
-    // resize that keeps the width is the frame's own and needs no refit.
+    this.fit({ redrawIcons: true });
+    // fit() handles height-dependent tab styles before returning.
     const resize = () => {
-      if (this.frame.clientWidth !== this.fittedWidth) this.fit();
+      if (this.layoutWidth() !== this.fittedWidth) this.fit();
     };
     const refit = () => this.fit();
+    const scrollEvent =
+      'onscrollend' in doc.documentElement ? 'scrollend' : 'scroll';
+    const layoutEvents = [
+      scrollEvent,
+      'transitionrun',
+      'transitionend',
+      'transitioncancel',
+      'animationstart',
+      'animationend',
+      'animationcancel',
+    ];
+    const settle = (focusedTab?: TabSelection) => {
+      const width = this.layoutWidth();
+      if (width !== this.fittedWidth) {
+        this.fit({ focusedTab });
+      } else if (width) {
+        settleTabs(doc.body, (changed) => this.layout(doc.body, changed), {
+          focus: focusedTab && { kind: 'restore', ...focusedTab },
+          onUnavailable: this.rememberUnavailableTabBar,
+        });
+        this.trackPendingTabAnimations(doc.body);
+      }
+    };
+    let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+    let tabListsAtAnimationEnd: Set<Element> | undefined;
+    const checkTabVisibility = (event: Event) => {
+      if (event.type === 'scroll') {
+        clearTimeout(scrollTimer);
+        scrollTimer = setTimeout(settle, 100);
+        return;
+      }
+      const bars = Array.from(doc.body.querySelectorAll(TAB_BAR));
+      const inactiveBars = bars.filter((bar) => !isActiveTabBar(bar));
+      const target = event.target as Element;
+      if (event.type === 'animationend') {
+        const animatedBar = target.closest(TAB_BAR);
+        // End events in the same frame can outlive a role removed by fitting.
+        if (!tabListsAtAnimationEnd && bars.length) {
+          tabListsAtAnimationEnd = new Set(
+            bars.filter((bar) => bar.matches('[role=tablist]')),
+          );
+          doc.defaultView?.requestAnimationFrame(() => {
+            tabListsAtAnimationEnd = undefined;
+          });
+        }
+        if (animatedBar?.matches('[role=tablist]')) {
+          const selected = selectedTab(animatedBar);
+          if (!selected || canUseTabBar(selected) !== true) {
+            // Let an unavailable bar settle without restarting its neighbors.
+            this.fit({ retryBars: new Set([animatedBar]) });
+            if (isActiveTabBar(animatedBar))
+              this.tabBarRetries.delete(animatedBar);
+            return;
+          }
+        } else if (animatedBar && tabListsAtAnimationEnd?.has(animatedBar)) {
+          // Other groups may still benefit from the space freed by this effect.
+          const previousTabLists = tabListsAtAnimationEnd;
+          const retryBars = new Set(
+            inactiveBars.filter((bar) => !previousTabLists.has(bar)),
+          );
+          if (retryBars.size) this.fit({ retryBars });
+          return;
+        }
+        // Other effects can make an expanded group's buttons reachable again.
+        if (inactiveBars.length) {
+          this.fit();
+          return;
+        }
+      }
+      const starting =
+        event.type === 'transitionrun' || event.type === 'animationstart';
+      const canceled =
+        event.type === 'transitioncancel' || event.type === 'animationcancel';
+      const completed =
+        event.type === 'transitionend' || event.type === 'animationend';
+      if (starting || completed || canceled) {
+        if (starting && !inactiveBars.length) return;
+        // The tab for the focused panel may still be fading in.
+        const animating = animatingTabElements(doc);
+        const retryBars = new Set<Element>();
+        for (const bar of inactiveBars) {
+          const retry = this.tabBarRetries.get(bar);
+          if (
+            !retry ||
+            typeof retry === 'object' ||
+            (canceled && retry !== 'waiting') ||
+            !affectsTabBar(target, bar)
+          )
+            continue;
+          if (animating.some((element) => affectsTabBar(element, bar))) {
+            this.tabBarRetries.set(bar, 'waiting');
+            continue;
+          }
+          if (starting) continue;
+          this.tabBarRetries.set(bar, 'pending');
+          const canceledBarFade = canceled && bar.matches('[role=tablist]');
+          if (
+            canceledBarFade ||
+            Array.from(
+              bar.querySelectorAll<HTMLButtonElement>(':scope > button'),
+            ).some((tab) => isAvailableTab(tab, true))
+          ) {
+            retryBars.add(bar);
+          }
+        }
+        if (starting) return;
+        if (retryBars.size) {
+          this.fit({ retryBars });
+          // An effect started by the retry can expand the same bar again.
+          const restarted = animatingTabElements(doc);
+          for (const bar of retryBars) {
+            if (restarted.some((element) => affectsTabBar(element, bar))) {
+              this.tabBarRetries.set(bar, {
+                focusedElement: focusedElementInTabPanel(bar),
+              });
+            }
+          }
+        } else {
+          settle();
+        }
+        // A bar that stays active after its own transitions can recover again later.
+        for (const bar of bars) {
+          if (
+            isActiveTabBar(bar) &&
+            typeof this.tabBarRetries.get(bar) === 'object' &&
+            !retryBars.has(bar) &&
+            affectsTabBar(target, bar) &&
+            !animating.some((element) => affectsTabBar(element, bar))
+          )
+            this.tabBarRetries.delete(bar);
+        }
+        return;
+      }
+      settle();
+    };
+    let focusRecovery: ReturnType<typeof setTimeout> | undefined;
+    const clearFocusRecovery = () => {
+      clearTimeout(focusRecovery);
+      this.fadingTabFocus = undefined;
+    };
+    const recoverTabFocus = (event: FocusEvent) => {
+      clearFocusRecovery();
+      if (event.relatedTarget) return;
+      const tab = findTabButton(event.target);
+      if (!tab) return;
+      // The browser can still report focus here during a handoff to the host.
+      focusRecovery = setTimeout(() => {
+        focusRecovery = undefined;
+        if (
+          focusedViewElement(doc) === doc.body &&
+          tab.button.isConnected &&
+          !isAvailableTab(tab.button, true)
+        ) {
+          settle(tab);
+        }
+      }, 0);
+    };
     doc.defaultView?.addEventListener('resize', resize);
     doc.body.addEventListener('toggle', refit, true);
+    doc.body.addEventListener('focusin', clearFocusRecovery);
+    doc.body.addEventListener('focusout', recoverTabFocus);
+    doc.body.addEventListener('pointerdown', clearFocusRecovery);
+    for (const type of layoutEvents) {
+      doc.addEventListener(type, checkTabVisibility, type === scrollEvent);
+    }
+    const navigate = (event: Event) => {
+      const selection = selectTab(event, this.layoutWidth() > 0);
+      if (!selection) return false;
+      this.fit({ selection });
+      return true;
+    };
+    doc.body.addEventListener('keydown', navigate);
     const listener = (event: Event) => {
       if (this.stopped) return;
       try {
         const target = event.target as Element | null;
         if (!target || target.nodeType !== 1) return;
-        const control =
-          (event.type === 'click' ? target.closest('button[id]') : null) ??
-          target.closest('[id]');
+        if (event.type === 'click' && navigate(event)) return;
+        const button =
+          event.type === 'click' ? target.closest('button[id]') : null;
+        const control = button ?? target.closest('[id]');
         if (!control?.id || !doc.body.contains(control)) return;
+        if (event.type !== 'click') {
+          for (const bar of doc.body.querySelectorAll(TAB_BAR)) {
+            const retry = this.tabBarRetries.get(bar);
+            if (typeof retry === 'object' && retry.focusedElement === control)
+              this.queueTabBarRetry(bar);
+          }
+        }
         const inputs = this.inputs();
         const input = inputs[control.id];
         this.onEvent({
@@ -191,6 +420,9 @@ export class ViewSurface {
           type: event.type as UiEvent['type'],
           value: input?.value ?? '',
           checked: input?.checked ?? false,
+          ...(button && event.isTrusted && !button.matches(':disabled')
+            ? { sendAllowed: true }
+            : {}),
         });
       } catch {
         this.onError('The view exceeded its input limit.');
@@ -200,11 +432,20 @@ export class ViewSurface {
       doc.body.addEventListener(type, listener);
     }
     this.cleanup = () => {
+      clearTimeout(scrollTimer);
+      clearFocusRecovery();
       for (const type of ['input', 'change', 'click']) {
         doc.body.removeEventListener(type, listener);
       }
       doc.defaultView?.removeEventListener('resize', resize);
       doc.body.removeEventListener('toggle', refit, true);
+      doc.body.removeEventListener('keydown', navigate);
+      doc.body.removeEventListener('focusin', clearFocusRecovery);
+      doc.body.removeEventListener('focusout', recoverTabFocus);
+      doc.body.removeEventListener('pointerdown', clearFocusRecovery);
+      for (const type of layoutEvents) {
+        doc.removeEventListener(type, checkTabVisibility, type === scrollEvent);
+      }
     };
   }
 
@@ -344,12 +585,26 @@ export class ViewSurface {
       });
       if (superseded) return { kind: 'superseded', inputs: current };
     }
-    this.applyTo(body, patches);
-    this.fit();
+    const redrawIcons = patches.some((patch) => patch.kind !== 'value');
+    const focusedTab = findTabButton(focusedViewElement(body.ownerDocument));
+    this.applyTo(body, patches, (element) => {
+      const bar = element.closest(TAB_BAR);
+      if (bar) this.queueTabBarRetry(bar);
+      for (const child of element.querySelectorAll(TAB_BAR)) {
+        this.queueTabBarRetry(child);
+      }
+    });
+    this.fit({ redrawIcons, focusedTab });
     return { kind: 'applied', inputs: this.inputs() };
   }
 
-  private applyTo(body: HTMLElement, patches: UiPatch[]): void {
+  private applyTo(
+    body: HTMLElement,
+    patches: UiPatch[],
+    onHtml?: (element: HTMLElement) => void,
+  ): void {
+    // Reserve the element budget for authored content before adding decorations.
+    if (patches.some((patch) => patch?.kind !== 'value')) clearIcons(body);
     for (const patch of patches) {
       if (
         !patch ||
@@ -375,6 +630,7 @@ export class ViewSurface {
           if (nextCount > MAX_NODES)
             throw new Error('The view contains too many elements.');
           element.replaceChildren(fragment);
+          onHtml?.(element);
           break;
         }
         case 'value':
@@ -389,21 +645,102 @@ export class ViewSurface {
     }
   }
 
-  /** Sizes the frame to its content within the view height bounds. */
-  fit(): void {
+  private layoutWidth(): number {
+    return this.frame.hidden ? 0 : this.frame.clientWidth;
+  }
+
+  /** Updates the diagrams and sizes the frame to its content within the view height bounds. */
+  fit({
+    redrawIcons = false,
+    focusedTab,
+    selection,
+    retryBars,
+  }: {
+    redrawIcons?: boolean;
+    focusedTab?: TabSelection;
+    selection?: TabSelection;
+    retryBars?: ReadonlySet<Element>;
+  } = {}): void {
     const body = this.content?.body;
     const view = this.content?.defaultView;
+    if (!body || !view || this.stopped) return;
+    const width = this.layoutWidth();
+    if (width !== this.fittedWidth) {
+      retryBars = undefined;
+      for (const bar of body.querySelectorAll(TAB_BAR)) {
+        this.queueTabBarRetry(bar);
+      }
+    }
+    this.fittedWidth = width;
+    const laidOut = this.fittedWidth > 0;
+    if (!laidOut && !redrawIcons && !selection) return;
+
+    const previouslyFocused = findTabButton(focusedViewElement(view.document));
+    this.tabs.layout(
+      body,
+      {
+        laidOut,
+        selection,
+        focusedTab: focusedTab ?? this.fadingTabFocus,
+        retryBars,
+        onUnavailable: this.rememberUnavailableTabBar,
+      },
+      (changed) => {
+        this.layout(body, redrawIcons || changed);
+        redrawIcons = false;
+      },
+    );
+    // Remember only focus temporarily released by layout during a bar's entrance.
+    const releasedFocus =
+      focusedViewElement(view.document) === body
+        ? (previouslyFocused ?? this.fadingTabFocus)
+        : undefined;
+    const fadingBar = releasedFocus?.button.parentElement;
+    this.fadingTabFocus =
+      fadingBar?.matches('[role=tablist]') &&
+      body.contains(fadingBar) &&
+      !isActiveTabBar(fadingBar)
+        ? releasedFocus
+        : undefined;
+    // Keep transition retries for bars left expanded after fitting.
+    for (const bar of body.querySelectorAll(TAB_BAR)) {
+      if (
+        isActiveTabBar(bar) &&
+        (!retryBars || typeof this.tabBarRetries.get(bar) !== 'object')
+      )
+        this.tabBarRetries.delete(bar);
+    }
+    if (laidOut) this.trackPendingTabAnimations(body);
+  }
+
+  private trackPendingTabAnimations(body: HTMLElement): void {
+    const pendingBars = Array.from(body.querySelectorAll(TAB_BAR)).filter(
+      (bar) =>
+        this.tabBarRetries.get(bar) === 'pending' && !isActiveTabBar(bar),
+    );
+    if (!pendingBars.length) return;
+    // A delayed animation can be canceled without sending animationstart.
+    const animating = animatingTabElements(body.ownerDocument);
+    for (const bar of pendingBars) {
+      if (animating.some((element) => affectsTabBar(element, bar)))
+        this.tabBarRetries.set(bar, 'waiting');
+    }
+  }
+
+  private layout(body: HTMLElement, redrawIcons: boolean): void {
+    if (redrawIcons) {
+      clearIcons(body);
+      drawIcons(body, MAX_NODES);
+    }
     // A hidden or zero-width frame lays its text out one character per line;
     // measuring then would flash a card thousands of pixels tall.
-    if (!body || !view || this.frame.hidden || this.frame.clientWidth === 0)
-      return;
+    if (!this.layoutWidth()) return;
     // The root's scroll height never drops below the frame, so measure the
     // body and its margins to let the frame shrink as well as grow. Measure at
     // the minimum height so content sized by the viewport (100vh, height:100%)
     // cannot grow the frame on every fit.
-    this.fittedWidth = this.frame.clientWidth;
     this.frame.style.height = `${MIN_VIEW_HEIGHT}px`;
-    const style = view.getComputedStyle(body);
+    const style = body.ownerDocument.defaultView!.getComputedStyle(body);
     const content =
       body.getBoundingClientRect().height +
       (parseFloat(style.marginTop) || 0) +
@@ -421,6 +758,12 @@ export class ViewSurface {
     this.cancelMount = undefined;
     this.cleanup?.();
     this.frame.onload = null;
-    if (this.content) this.content.body.inert = true;
+    const body = this.content?.body;
+    if (body) {
+      body.inert = true;
+      settleTabs(body, (changed) => this.layout(body, changed), {
+        stopped: true,
+      });
+    }
   }
 }

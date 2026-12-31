@@ -201,7 +201,16 @@ export interface ManagedContextAttestationResponse {
   readonly isolationClass: ManagedContextIsolationClass;
 }
 
+export interface WorkerEnvironment {
+  readonly platform: string;
+  readonly arch: string;
+  readonly osVersion?: string;
+  readonly shell?: string;
+  readonly executionEnvironment?: string;
+}
+
 export interface ManagedContextReceipt {
+  readonly workerEnvironment?: WorkerEnvironment;
   readonly protocolVersion: typeof PROTOCOL_VERSION;
   readonly managedContext: typeof MANAGED_CONTEXT_PROTOCOL;
   readonly operationId: string;
@@ -656,7 +665,7 @@ function isNonEmptyString(value: unknown): value is string {
  * A Runtime Session ID: 1 to 512 UTF-16 units as the Broker counts them,
  * well-formed so that every JSON encoder carries it unchanged, and no NUL.
  */
-function isRuntimeSessionId(value: unknown): value is string {
+export function isRuntimeSessionId(value: unknown): value is string {
   return (
     isNonEmptyString(value) &&
     value.length <= MAXIMUM_SESSION_ID_LENGTH &&

@@ -143,8 +143,12 @@ describe('prompt_policy', () => {
           mitigations: true,
           modernDefaults: false,
           skillApplicabilityGuidance: true,
+          agentExplicitRequestGuidance: true,
         },
-        disabled: { skillApplicabilityGuidance: false },
+        disabled: {
+          skillApplicabilityGuidance: false,
+          agentExplicitRequestGuidance: false,
+        },
       },
       behaviorFlags: { autonomyEnabled: false, brief: true },
     };
@@ -163,6 +167,7 @@ describe('prompt_policy', () => {
     { behaviorByModel: { custom: 'invalid' } },
     { behaviorByModel: { custom: { mitigations: 'true' } } },
     { behaviorByModel: { custom: { skillApplicabilityGuidance: 'true' } } },
+    { behaviorByModel: { custom: { agentExplicitRequestGuidance: 'true' } } },
     { behaviorFlags: { autonomyEnabled: 'false' } },
     { behaviorFlags: null },
   ])('rejects invalid behavior policy %j', (value) => {

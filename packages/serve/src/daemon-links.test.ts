@@ -7,12 +7,13 @@
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addDaemonLink,
   daemonLinkUrl,
   readDaemonLinks,
   removeDaemonLink,
+  sessionTransferLinksPath,
 } from './daemon-links.js';
 
 const SECRET = 'a'.repeat(43);
@@ -27,6 +28,7 @@ describe('daemon links', () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await rm(dir, { recursive: true, force: true });
   });
 
@@ -49,6 +51,17 @@ describe('daemon links', () => {
     await expect(removeDaemonLink(file, 'devbox')).resolves.toBe(true);
     await expect(removeDaemonLink(file, 'devbox')).resolves.toBe(false);
     expect(readDaemonLinks(file)).toEqual([]);
+  });
+
+  it('isolates transfer links from sub-session links and other runtimes', async () => {
+    vi.stubEnv('QWEN_HOME', dir);
+    vi.stubEnv('QWEN_RUNTIME_DIR', path.join(dir, 'runtime'));
+    const input = { name: 'peer', url: 'https://peer.example', secret: SECRET };
+    const link = await addDaemonLink(sessionTransferLinksPath(), input);
+    expect(readDaemonLinks(sessionTransferLinksPath())).toEqual([link]);
+    expect(readDaemonLinks()).toEqual([]);
+    vi.stubEnv('QWEN_RUNTIME_DIR', path.join(dir, 'other'));
+    expect(readDaemonLinks(sessionTransferLinksPath())).toEqual([]);
   });
 
   it('refuses a second link with the same name', async () => {

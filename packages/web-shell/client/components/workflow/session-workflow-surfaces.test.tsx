@@ -3,9 +3,13 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
-import type { DaemonSessionTaskStatus } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionGoalStage,
+  DaemonSessionTaskStatus,
+} from '@qwen-code/sdk/daemon';
 import type { ACPToolCall, TodoItem } from '../../adapters/types';
 import { I18nProvider } from '../../i18n';
+import { adaptGoalStages } from './goal-stages-adapter';
 import { SessionWorkflowCockpit } from './SessionWorkflowCockpit';
 import { SessionWorkflowInspector } from './SessionWorkflowInspector';
 
@@ -206,5 +210,78 @@ describe('session workflow surfaces share one projection', () => {
     expect(counts.projections).toBe(1);
     expect(counts.indexBuilds).toBe(1);
     expect(container.textContent).toContain('Verify the thing');
+  });
+
+  it('shares one projection across cockpit and inspector for adapted Goal stages and honors showStepDetails', () => {
+    const stages: DaemonSessionGoalStage[] = [
+      {
+        id: 'stage-1',
+        subject: 'Audit endpoints',
+        description: 'Inspect routes',
+        status: 'completed',
+        blocks: ['stage-2'],
+        blockedBy: [],
+        summary: 'All routes checked',
+      },
+      {
+        id: 'stage-2',
+        subject: 'Roll out fix',
+        description: 'Ship patch',
+        status: 'in_progress',
+        blocks: [],
+        blockedBy: ['stage-1'],
+        pendingAction: 'Confirm production window',
+      },
+    ];
+    const adapted = adaptGoalStages(stages);
+    counts.projections = 0;
+    counts.indexBuilds = 0;
+
+    const shared = buildSessionWorkflowProjection(adapted.todos, [], [], {
+      pendingActionTodoIds: adapted.pendingActionStageIds,
+    });
+    expect(counts.projections).toBe(1);
+    expect(counts.indexBuilds).toBe(1);
+    expect(shared.taskStatusTone).toBe('attention');
+    counts.projections = 0;
+    counts.indexBuilds = 0;
+
+    const container = mount(
+      <>
+        <SessionWorkflowCockpit
+          sessionId="session-goal"
+          connected
+          todos={adapted.todos}
+          tools={[]}
+          tasks={[]}
+          projection={shared}
+          selectedTodoId="stage-2"
+          onSelectedTodoIdChange={vi.fn()}
+          onBackToChat={vi.fn()}
+          onOpenSubagent={vi.fn()}
+          showStepDetails
+        />
+        <SessionWorkflowInspector
+          todos={adapted.todos}
+          tools={[]}
+          tasks={[]}
+          projection={shared}
+          artifacts={[]}
+          selectedTodoId="stage-2"
+          onSelectedTodoIdChange={vi.fn()}
+          onExpandGraph={vi.fn()}
+          onOpenSubagent={vi.fn()}
+          goalContext={{
+            snapshot: null,
+            stageDetails: adapted.stageDetails,
+          }}
+        />
+      </>,
+    );
+
+    expect(counts.projections).toBe(0);
+    expect(counts.indexBuilds).toBe(0);
+    expect(container.querySelector('[data-plan-step-details]')).toBeTruthy();
+    expect(container.textContent).toContain('Confirm production window');
   });
 });

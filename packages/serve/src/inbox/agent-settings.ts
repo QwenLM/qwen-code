@@ -28,20 +28,58 @@ export interface InboxAgentSettingsScope {
 export interface SettingsView extends InboxAgentSettingsScope {
   revision: number;
   settings: InboxAgentSettings;
+  unavailableModels?: Pick<
+    InboxAgentSettings,
+    'mode' | 'modelServiceId' | 'executionModelServiceId'
+  >;
+}
+
+export function configuredInboxAgentSettings(view: SettingsView) {
+  return view.unavailableModels
+    ? { ...view.settings, ...view.unavailableModels }
+    : view.settings;
 }
 
 export class InboxAgentSettingsError extends Error {
   constructor(
     readonly status: 400 | 403 | 409 | 503,
     message: string,
+    readonly revision?: number,
   ) {
     super(message);
   }
 }
 
+export function resolveInboxAgentSettings(
+  settings: InboxAgentSettings,
+  modelServiceIds: readonly string[],
+): Pick<SettingsView, 'settings' | 'unavailableModels'> {
+  const available = new Set(modelServiceIds);
+  let unavailableModels: SettingsView['unavailableModels'];
+  const effective = { ...settings };
+  for (const key of ['modelServiceId', 'executionModelServiceId'] as const) {
+    const id = settings[key];
+    if (id === undefined || available.has(id)) continue;
+    unavailableModels ??= { mode: settings.mode };
+    unavailableModels[key] = id;
+    delete effective[key];
+    effective.mode = 'off';
+  }
+  return unavailableModels
+    ? { settings: effective, unavailableModels }
+    : { settings };
+}
+
 export function createInboxAgentSettingsService(
-  getScope: () => InboxAgentSettingsScope,
+  getScope: () => InboxAgentSettingsScope & { authorizationKey?: string },
+  initialSettings?: InboxAgentSettings,
 ) {
+  let bootSettings = initialSettings;
+  if (bootSettings !== undefined) {
+    queueMicrotask(() => {
+      bootSettings = undefined;
+    });
+  }
   // A fresh epoch also invalidates proposals persisted by an earlier daemon.
   let revision = randomInt(2 ** 47);
   let last: string | undefined;
@@ -51,36 +89,55 @@ export function createInboxAgentSettingsService(
     last = key;
   }
 
+  let previousAuthorization: string | undefined;
   function scopeFor(settings: InboxAgentSettings, writing: boolean) {
-    const { workspaceIds, modelServiceIds } = getScope();
+    const { workspaceIds, modelServiceIds, authorizationKey } = getScope();
+    if (
+      previousAuthorization !== undefined &&
+      previousAuthorization !== authorizationKey
+    )
+      revision++;
+    previousAuthorization = authorizationKey;
     const workspaces = new Set(workspaceIds);
     if (settings.workspaceIds.some((id) => !workspaces.has(id))) {
-      throw new InboxAgentSettingsError(403, 'Workspace not authorized');
+      throw new InboxAgentSettingsError(
+        403,
+        'Workspace not authorized',
+        writing ? undefined : revision,
+      );
     }
-    for (const id of [
-      settings.modelServiceId,
-      settings.executionModelServiceId,
-    ]) {
-      if (id !== undefined && !modelServiceIds.includes(id)) {
-        throw new InboxAgentSettingsError(
-          writing ? 400 : 503,
-          'Model service unavailable',
-        );
+    const models = new Set(modelServiceIds);
+    if (writing && settings.mode !== 'off') {
+      const checkModel = (id: string | undefined) => {
+        if (id !== undefined && !models.has(id)) {
+          throw new InboxAgentSettingsError(400, 'Model service unavailable');
+        }
+      };
+      checkModel(settings.modelServiceId);
+      checkModel(settings.executionModelServiceId);
+      for (const pool of settings.modelPools ?? []) {
+        for (const member of pool.members) checkModel(member.modelServiceId);
       }
     }
     return {
       workspaceIds: [...workspaces],
-      modelServiceIds: [...new Set(modelServiceIds)],
+      modelServiceIds: [...models],
     };
   }
 
   return {
     current(): SettingsView {
-      const settings = readUserInboxAgentSettings();
+      const settings = bootSettings ?? readUserInboxAgentSettings();
       observe(settings);
-      return { revision, settings, ...scopeFor(settings, false) };
+      const scope = scopeFor(settings, false);
+      return {
+        revision,
+        ...resolveInboxAgentSettings(settings, scope.modelServiceIds),
+        ...scope,
+      };
     },
     update(input: unknown): SettingsView {
+      bootSettings = undefined;
       const result = updateSchema.safeParse(input);
       if (!result.success)
         throw new InboxAgentSettingsError(400, 'Invalid Inbox Agent settings');
@@ -96,7 +153,11 @@ export function createInboxAgentSettingsService(
         }
       });
       observe(settings, true);
-      return { revision, settings, ...scope };
+      return {
+        revision,
+        ...resolveInboxAgentSettings(settings, scope.modelServiceIds),
+        ...scope,
+      };
     },
   };
 }

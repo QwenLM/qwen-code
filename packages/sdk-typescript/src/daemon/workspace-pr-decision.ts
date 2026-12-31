@@ -107,6 +107,7 @@ export async function fetchWorkspaceGitHubPrDecision(
     'GET /workspaces/:workspace/github/prs/:number/decision',
     {
       mode: 'rest',
+      conditionalGet: true,
       timeoutMs: WORKSPACE_PR_READ_TIMEOUT_MS,
       ...(options?.signal ? { signal: options.signal } : {}),
     },

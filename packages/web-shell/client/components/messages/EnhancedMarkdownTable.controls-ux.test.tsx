@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, type ReactNode } from 'react';
+import { act, Profiler, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
@@ -13,6 +13,7 @@ import { WebShellPortalRootContext } from '../../portalRoot';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import { getSelectedReplyContent } from '../../utils/selectionClipboard';
 import { EnhancedMarkdownTable } from './EnhancedMarkdownTable';
+import { TableHeaderSortLabel } from './TableToolbarControls';
 import * as tableControlsReal from './markdown-table-controls-messages';
 import * as tableControlsStub from './markdown-table-controls-messages.transcript-stub';
 
@@ -174,6 +175,38 @@ describe('EnhancedMarkdownTable controls UX', () => {
     click(toggleAllTable);
     expect(toolbarToggle.disabled).toBe(true);
     expect(checkbox.disabled).toBe(true);
+  });
+
+  it('mounts text as buttons and inspects rich headers again after text', () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    roots.push({ root, container });
+    function firstLabel(content: ReactNode) {
+      const labels: string[] = [];
+      act(() => {
+        root.render(
+          <Profiler
+            id="label"
+            onRender={() => {
+              labels.push(container.firstElementChild!.tagName);
+            }}
+          >
+            <TableHeaderSortLabel
+              header={{ content, text: 'Total' }}
+              columnIndex={0}
+              onSort={vi.fn()}
+            />
+          </Profiler>,
+        );
+      });
+      return labels[0];
+    }
+
+    const formatted = <em>Total</em>;
+    expect(firstLabel('Total')).toBe('BUTTON');
+    expect(firstLabel(formatted)).toBe('SPAN');
+    expect(firstLabel(['To', 'tal'])).toBe('BUTTON');
+    expect(firstLabel(formatted)).toBe('SPAN');
   });
 
   it('sorts when clicking column header text and preserves header text in selection copy', () => {

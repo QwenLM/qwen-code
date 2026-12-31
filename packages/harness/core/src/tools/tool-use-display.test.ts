@@ -10,6 +10,8 @@ import {
   EDIT_DISPLAY_NAME,
   GLOB_DISPLAY_NAME,
   GREP_DISPLAY_NAME,
+  IMAGE_UNDERSTAND_DISPLAY_NAME,
+  IMAGE_UNDERSTAND_TOOL_NAME,
   READ_FILE_DISPLAY_NAME,
   SHELL_TOOL_NAME,
   SEND_MESSAGE_TOOL_NAME,
@@ -32,6 +34,36 @@ describe('getToolUseDisplayMetadata', () => {
       displayName: 'CodeMode',
       description,
     });
+  });
+
+  it.each([
+    [
+      'mixed image references',
+      {
+        images: ['https://images.example/a.png', 'local.png'],
+        question: 'Compare the screenshots',
+      },
+      'Analyzing 2 images · Compare the screenshots',
+    ],
+    [
+      'a long question',
+      { images: ['local.png'], question: ` ${'a'.repeat(80)} more` },
+      `Analyzing 1 image · ${'a'.repeat(80)}...`,
+    ],
+    [
+      'a missing question',
+      { images: ['https://images.example/a.png'] },
+      'Analyzing 1 image',
+    ],
+    [
+      'invalid image input',
+      { images: 'https://images.example/a.png' },
+      'Analyzing images',
+    ],
+  ])('summarizes ImageUnderstand with %s', (_label, input, description) => {
+    expect(getToolUseDisplayMetadata(IMAGE_UNDERSTAND_TOOL_NAME, input)).toEqual(
+      { displayName: IMAGE_UNDERSTAND_DISPLAY_NAME, description },
+    );
   });
 
   it('maps TaskStop to an action-oriented task identifier', () => {

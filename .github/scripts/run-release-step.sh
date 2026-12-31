@@ -626,7 +626,23 @@ case "${step}" in
       echo "::error::Pack Build Outputs found no build outputs beyond the hardcoded paths."
       exit 1
     }
-    tar -czf "${RUNNER_TEMP}/release-build.tgz" "${build_paths[@]}"
+    archive_path="${RUNNER_TEMP}/release-build.tar.xz"
+    XZ_OPT="${XZ_OPT:--3 -T2}" tar \
+      --exclude='*.tsbuildinfo' \
+      --exclude=packages/{cli/dist/src,core/dist/src,serve/dist}/'*.test.'{js,js.map,d.ts,d.ts.map} \
+      -cJf "${archive_path}" "${build_paths[@]}"
+    du -h "${archive_path}" || true
+    archive_sha256="$(compute_sha256_file "${archive_path}")"
+    if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+      printf 'build_artifact_sha256=%s\n' "${archive_sha256}" >> "${GITHUB_OUTPUT}"
+    fi
+    if [[ "${RUNNER_ENVIRONMENT:-}" == 'self-hosted' ]]; then
+      script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+      if [[ -f "${script_dir}/release-build-cache.sh" ]]; then
+        bash "${script_dir}/release-build-cache.sh" seed "${archive_path}" "${archive_sha256}" \
+          || echo "::warning::Failed to seed host-local release build cache; consumers will download normally."
+      fi
+    fi
     ;;
 
   verify-package)
@@ -1573,7 +1589,9 @@ BODY
           exit 1
         fi
         echo "::notice::Waiting for Managed Agent gate ${run_id} (attempt ${gate_attempt}) for ${release_sha}: ${run_url}"
-        for ((poll = 0; poll < 20; poll++)); do
+        # Up to 25 minutes (50 x 30s) covers queued SDK Java (fast) runs; keep
+        # prepare's timeout-minutes in release.yml well above this wait budget.
+        for ((poll = 0; poll < 50; poll++)); do
           sleep 30
           selected_run="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" 'type == "object" and (.status | type == "string")')"
           if ! jq -e --arg id "${run_id}" --arg attempt "${gate_attempt}" --arg sha "${release_sha}" '

@@ -1,6 +1,8 @@
 # Administrator-configured Mem0 External Context Extension
 
-**Status:** Implemented base integration; optional Auto Recall follow-up implemented
+[English](external-context-mem0-extension.md) | [简体中文](external-context-mem0-extension.zh-CN.md)
+
+**Status:** Base integration and optional Auto Recall implemented. Administrators build this private workspace from source.
 
 **Date:** 2026-08-28
 
@@ -242,30 +244,17 @@ retrieval grammar.
 
 ## Packaging and service ownership
 
-The npm package publishes only the bundled MCP and Auto Recall entry points,
-canonical schemas, Extension manifest, unbranded Hook configuration examples,
-and README. It contains no administrator dialect, provider preset, provider
-identifier, or provider-specific contract fixture.
+The CLI ships [built-in Mem0 support](./bundled-mem0.md). The separate
+`@qwen-code/external-context-mem0` workspace is private. Its package and
+Extension manifest versions follow the Qwen Code release version. The release
+workflow skips this workspace for npm publication, version conflict checks,
+and channel checks when resuming a release.
 
-The public package name is `@qwen-code/external-context-mem0`. Its package and
-Extension manifest versions follow the Qwen Code release version and are
-updated in the same release commit. Administrators can install the latest
-release with `qwen extensions install @qwen-code/external-context-mem0` or pin
-an explicit npm version. Installation never creates an instance file, dialect
-file, credential, or ordinary Qwen setting.
-
-The normal release workflow builds the self-contained bundle, checks whether
-the exact package version already exists, and publishes with the release's npm
-dist-tag and provenance. The package participates in the shared
-already-published guard so a partial release cannot be overwritten by a retry.
-Because npm requires a package to exist before trusted publishing can be
-configured, the publish step remains behind the
-`NPM_EXTERNAL_CONTEXT_MEM0_TRUSTED_PUBLISHING_ENABLED` repository variable
-until a maintainer completes the one-time public bootstrap publish and binds
-the package to the `release.yml` workflow in the `production-release`
-environment. The bootstrap should publish the first actual Qwen release that
-contains this change, not invent a second version line. Future releases use
-trusted publishing and require no npm token.
+Administrators who need a custom dialect can [build the Extension from a pinned checkout](../../integrations/external-context-mem0/README.md#installation).
+The workspace includes bundled entry points, schemas, the Extension manifest,
+generic examples, and documentation. Administrators supply the instance file,
+dialect, and credentials. The bundle excludes provider presets, identifiers,
+and provider-specific contract fixtures.
 
 When a service fits `DialectV1`, its administrator writes and validates a local
 dialect file. When it does not fit, the service owner publishes a separate MCP
@@ -282,8 +271,8 @@ built-in provider rollout for either case.
 3. **PR2:** Replace the unused registry with administrator-owned
    `InstanceConfigV2` and `DialectV1` files, while preserving the request engine
    and profile boundary.
-4. **Distribution follow-up:** Publish the self-contained Extension through the
-   normal Qwen Code npm release without adding provider data or Core wiring.
+4. **Distribution follow-up:** Ship built-in Mem0 with the CLI and keep the
+   administrator-configured Extension available as a private source build.
 5. **Auto Recall follow-up:** Add a separately installed, administrator-owned
    Hook profile while leaving the default manifest MCP-only.
 6. Design any portable write capability separately.

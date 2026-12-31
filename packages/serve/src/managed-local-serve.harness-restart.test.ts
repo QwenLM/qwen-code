@@ -40,6 +40,9 @@ vi.mock('./managed-local-runtime.js', () => ({
 }));
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
+  readManagedLocalStateFile: vi.fn(async () => undefined),
+  resolveManagedLocalStateDirectory: (directory?: string) =>
+    directory ?? '/tmp/managed-local-default',
   resetManagedLocalStorageBeforeStartup: vi.fn(),
 }));
 vi.mock('./managed-local-web.js', () => ({
@@ -76,6 +79,7 @@ vi.mock('./web-shell-resolver.js', () => ({
 vi.mock('./support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLine: mocks.stderr,
+  writeStderrLineSafe: mocks.stderr,
 }));
 
 interface FakeChild extends ChildProcess {

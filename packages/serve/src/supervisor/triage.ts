@@ -33,6 +33,7 @@ interface Options {
   config: InboxModelConfig;
   modelServiceId: string;
   signal: AbortSignal;
+  available: () => boolean;
 }
 
 const batchSize = 6;
@@ -213,6 +214,7 @@ export function createSupervisorTriage({
     config,
     modelServiceId,
     signal,
+    available,
   }: Options): Promise<SupervisorResult[]> {
     const results = sessions.map<SupervisorResult>(
       ({ workspaceId, sessionId, version, state }) => ({
@@ -238,7 +240,12 @@ export function createSupervisorTriage({
     const jobs: Job[] = [];
     let route: ReturnType<typeof inboxRoutes>[number] | undefined;
     try {
-      const routes = inboxRoutes(config).filter((r) => r.id === modelServiceId);
+      const { modelProviders, providerProtocol, env } = config;
+      const routes = inboxRoutes({
+        modelProviders,
+        providerProtocol,
+        env,
+      }).filter((r) => r.id === modelServiceId);
       if (routes.length === 1) route = routes[0];
     } catch {
       // Only eligible sessions depend on a usable model route.
@@ -281,7 +288,8 @@ export function createSupervisorTriage({
         jobs.length &&
         active < 2 &&
         !signal.aborted &&
-        !limited
+        !limited &&
+        available()
       ) {
         const batch = jobs.splice(0, batchSize);
         active++;

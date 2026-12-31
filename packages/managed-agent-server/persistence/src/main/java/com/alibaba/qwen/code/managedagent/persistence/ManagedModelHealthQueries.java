@@ -55,7 +55,7 @@ public final class ManagedModelHealthQueries implements ManagedModelHealthStore 
                         + " AND r.tenant_id = ?"
                         + " AND s.session_kind = 'PUBLIC'"
                         + " AND s.deleted_at IS NULL"
-                        + " AND s.status <> 'DELETED'");
+                        + " AND s.status NOT IN ('DELETED', 'IMPORTING')");
         arguments.add(ManagedModelDiagnostics.STATS_DOMAIN);
         arguments.add(tenantId);
         if (workspaceId != null) {
@@ -64,12 +64,19 @@ public final class ManagedModelHealthQueries implements ManagedModelHealthStore 
         }
         sql.append(" AND (s.workspace_id IS NULL OR EXISTS ("
                 + " SELECT 1 FROM ma_workspace_access wa"
-                + " WHERE wa.tenant_id = s.tenant_id"
+                + " WHERE NOT EXISTS (SELECT 1 FROM ma_workspace retired"
+                + " WHERE retired.tenant_id = wa.tenant_id AND retired.workspace_id = wa.workspace_id"
+                + " AND retired.state = 'REMOVED')"
+                + " AND wa.tenant_id = s.tenant_id"
                 + " AND wa.workspace_id = s.workspace_id"
                 + " AND wa.actor_id = ?"
                 + " AND wa.role IN ('READER', 'OPERATOR', 'OWNER')))"
-                + " AND (s.owner_only = 0 OR COALESCE(s.owner_actor_key, s.creator_actor_key) = ?)"
-                + " AND u.state = 'REFERENCED'"
+                + " AND (s.owner_only = 0 OR COALESCE(s.owner_actor_key, s.creator_actor_key) = ?)");
+        arguments.add(actorId);
+        arguments.add(actorId);
+        sql.append(ExternalPrivateWorkspaceGuard.notHiddenClause(
+                jdbc, tenantId, actorId, arguments, "s.workspace_storage_id"));
+        sql.append(" AND u.state = 'REFERENCED'"
                 + " AND u.storage_kind = 'MYSQL_INLINE'"
                 + " AND u.object_key IS NULL"
                 + " AND u.object_version_id IS NULL"
@@ -78,8 +85,6 @@ public final class ManagedModelHealthQueries implements ManagedModelHealthStore 
                 + " AND u.deletion_operation_ref IS NULL"
                 + " ORDER BY COALESCE(r.settled_at, r.gmt_create) DESC, s.session_id DESC"
                 + " LIMIT ?");
-        arguments.add(actorId);
-        arguments.add(actorId);
         arguments.add(limit);
 
         List<SessionStatisticsProjection> projections = new ArrayList<>();

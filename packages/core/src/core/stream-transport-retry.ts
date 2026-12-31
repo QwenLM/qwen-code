@@ -47,6 +47,19 @@ export function isRetryableStatuslessUpstreamError(
   return classification.reason === 'upstream-error-without-status';
 }
 
+/**
+ * True when an upstream server-side output parser rejected a single bad model
+ * generation (e.g. "Malformed Qwen4 tool call: text outside a parameter").
+ * Kept separate from {@link isRetryableStatuslessUpstreamError} so post-finish
+ * trailing-error acceptance and Anthropic's deferred tool-call release do not
+ * treat a malformed-output rejection as a benign trailing stream cut.
+ */
+export function isRetryableUpstreamModelOutputError(
+  classification: RetryErrorClassification,
+): boolean {
+  return classification.reason === 'upstream-model-output-error';
+}
+
 const flushedToolCallParks = new WeakMap<GenerateContentResponse, true>();
 
 /**

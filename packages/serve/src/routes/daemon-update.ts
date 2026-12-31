@@ -9,14 +9,77 @@ import { getServeHost } from '../host.js';
 import type { Application, RequestHandler } from 'express';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
+import { encodeManagedRecoveryHandoff } from '../managed-local-recovery.js';
+import type { ManagedAdoptionCommit } from '../managed-local-update.js';
 import { access, readFile, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import semver from 'semver';
+import {
+  compareAotPreviewTags,
+  parseAotPreviewTag,
+  type ParsedAotPreviewTag,
+} from '../support/utils/aot-preview-release.js';
 
 const CHECK_CACHE_MS = 15 * 60_000;
 const ERROR_CACHE_MS = 60_000;
 const SETTINGS_CACHE_MS = CHECK_CACHE_MS;
+
+function shellQuotePath(p: string): string {
+  return `'${p.replace(/'/g, "'\\''")}'`;
+}
+
+function wrapperTargetsStandalone(content: string, dir: string): boolean {
+  const q = shellQuotePath;
+  const entry = join(dir, 'lib', 'cli-entry.js');
+  const expectedExecLines = [
+    `exec ${q(join(dir, 'bin', 'qwen'))} "$@"`,
+    `exec ${q(join(dir, 'node', 'bin', 'node'))} ${q(entry)} "$@"`,
+    `exec ${q(join(dir, 'bun', 'bin', 'bun'))} ${q(entry)} "$@"`,
+  ];
+  const expectedLauncherlessExecs = expectedExecLines.slice(1);
+  const expectedWindowsLines = [
+    `call "${join(dir, 'bin', 'qwen.cmd')}" %*`,
+    ...['node', 'bun'].map(
+      (runtime) => `"${join(dir, runtime, `${runtime}.exe`)}" "${entry}" %*`,
+    ),
+  ];
+  return content.split(/\r?\n/u).some((line) => {
+    const trimmed = line.trim();
+    if (
+      expectedExecLines.includes(trimmed) ||
+      expectedWindowsLines.includes(trimmed)
+    ) {
+      return true;
+    }
+    return (
+      trimmed.startsWith('QWEN_CODE_LAUNCHER_PATH=') &&
+      expectedLauncherlessExecs.some((expected) => trimmed.endsWith(expected))
+    );
+  });
+}
+
+function pathContains(parent: string, child: string): boolean {
+  const folds = process.platform === 'win32' || process.platform === 'darwin';
+  const rel = relative(
+    folds ? parent.toLowerCase() : parent,
+    folds ? child.toLowerCase() : child,
+  );
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  );
+}
+
+function formatUpdateError(error: unknown): string {
+  if (error instanceof AggregateError) {
+    const details = error.errors
+      .map(formatUpdateError)
+      .filter((message) => message.length > 0);
+    if (details.length > 0) return details.join('; ');
+  }
+  return error instanceof Error ? error.message : String(error);
+}
 
 async function managedNpmLauncher(
   bootstrap: string | undefined,
@@ -52,8 +115,16 @@ async function managedNpmLauncher(
 }
 
 interface PreparedUpdate {
+  preview?: ParsedAotPreviewTag | null;
   launcher: string;
-  activate(): Promise<unknown>;
+  installedIdentity?: { dev: number; ino: number; birthtimeMs: number };
+  rollbackActivation?(): void;
+  recoveryStamp?: string;
+  npmPin?: string;
+  managedRuntimeTarget?: import('../managed-local-update.js').ManagedRuntimeTarget;
+  activate(
+    beforeActivate?: () => Promise<{ rollback?(): void } | undefined>,
+  ): Promise<unknown>;
   cleanup(): void | Promise<void>;
 }
 
@@ -66,7 +137,9 @@ async function standaloneUpdateLauncher(
   const wrapper = join(dirname(standaloneDir), '..', 'bin', 'qwen');
   try {
     await access(wrapper, constants.X_OK);
-    if ((await readFile(wrapper, 'utf8')).includes(standaloneDir)) {
+    if (
+      wrapperTargetsStandalone(await readFile(wrapper, 'utf8'), standaloneDir)
+    ) {
       return wrapper;
     }
   } catch {
@@ -84,7 +157,13 @@ async function standaloneUpdateLauncher(
 interface UpdateRouteDeps {
   currentVersion?: string;
   runtimeToken?: string;
-  restartForUpdate?: (launcher: string) => Promise<void>;
+  restartForUpdate?: (
+    launcher: string,
+    recoveryStamp?: string,
+  ) => Promise<void>;
+  managedUpdate?: import('../managed-local-update.js').ManagedUpdate;
+  manualOnlyInstructions?: (latestVersion: string) => readonly string[];
+  isolated?: boolean;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
 }
 
@@ -97,7 +176,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
   let checkedAt = Number.NEGATIVE_INFINITY;
   let checking: Promise<DaemonUpdateStatus> | undefined;
   let checkingEpoch = 0;
-  let prepare: (() => Promise<PreparedUpdate>) | undefined;
+  let prepare: ((consent?: boolean) => Promise<PreparedUpdate>) | undefined;
   let prepared: PreparedUpdate | undefined;
   let autoUpdateEnabled: boolean | undefined;
   let autoUpdateCheckedAt = 0;
@@ -161,34 +240,83 @@ function createUpdateController(deps: UpdateRouteDeps) {
       state: 'error',
       currentVersion,
       canInstall: false,
-      message: error instanceof Error ? error.message : String(error),
+      message: formatUpdateError(error),
     };
+    delete status.canAdoptRuntime;
     return status;
   };
   // Resolves how a given release can be staged. Shared by the periodic check
   // and the pre-activation re-resolve so both agree on what one-click covers.
   const resolveInstallTarget = async (
     latestVersion: string,
+    releaseTag?: string,
   ): Promise<{
-    prepare?: () => Promise<PreparedUpdate>;
+    prepare?: (consent?: boolean) => Promise<PreparedUpdate>;
     instructions?: string[];
   }> => {
     const selfUpdate = getServeHost().selfUpdate;
     if (!selfUpdate) return {};
+    const managed = deps.managedUpdate;
     const installation = await selfUpdate.getInstallationInfo(
       startupDirectory,
       false,
     );
-    let prepare: (() => Promise<PreparedUpdate>) | undefined;
+    let managedBundleInstallation = false;
+    if (installation.isStandalone && installation.standaloneDir) {
+      try {
+        const manifest: unknown = JSON.parse(
+          await readFile(
+            join(installation.standaloneDir, 'manifest.json'),
+            'utf8',
+          ),
+        );
+        managedBundleInstallation =
+          !!manifest &&
+          typeof manifest === 'object' &&
+          !Array.isArray(manifest) &&
+          (manifest as Record<string, unknown>)['managedLocal'] === true;
+      } catch {
+        managedBundleInstallation = false;
+      }
+    }
+    const includeGenericInstructions =
+      !managed?.bundle && !managedBundleInstallation;
+    if (deps.manualOnlyInstructions && !managed) {
+      return {
+        instructions: [
+          ...deps.manualOnlyInstructions(latestVersion),
+          ...(includeGenericInstructions
+            ? ((await selfUpdate.formatUpdateInstructions(
+                installation,
+                latestVersion,
+              )) ?? [])
+            : []),
+        ],
+      };
+    }
+    let prepare: ((consent?: boolean) => Promise<PreparedUpdate>) | undefined;
+    let resolveLauncher: (() => Promise<string | undefined>) | undefined;
     if (installation.isStandalone && installation.standaloneDir) {
       const standaloneDir = installation.standaloneDir;
+      resolveLauncher = () => standaloneUpdateLauncher(standaloneDir);
       const launcher = await standaloneUpdateLauncher(standaloneDir);
       if (launcher) {
         prepare = async () => ({
-          ...(await selfUpdate.prepareStandaloneUpdate(
-            standaloneDir,
-            latestVersion,
-          )),
+          ...(await (releaseTag || managed
+            ? selfUpdate.prepareStandaloneUpdate(standaloneDir, latestVersion, {
+                ...(releaseTag
+                  ? { releaseTag }
+                  : {
+                      managedRuntime: managed?.explicitPath
+                        ? 'explicit'
+                        : 'installed',
+                    }),
+              })
+            : selfUpdate.prepareStandaloneUpdate(
+                standaloneDir,
+                latestVersion,
+              ))),
+          preview: releaseTag ? parseAotPreviewTag(releaseTag) : null,
           launcher,
         });
       }
@@ -206,10 +334,163 @@ function createUpdateController(deps: UpdateRouteDeps) {
       const launcher = await managedNpmLauncher(bootstrap, launcherStamp);
       if (launcher) {
         prepare = async () => ({
-          ...(await selfUpdate.stageManagedNpmUpdate(latestVersion, launcher)),
+          ...(await (managed
+            ? selfUpdate.stageManagedNpmUpdate(
+                latestVersion,
+                launcher,
+                managed.explicitPath ? 'explicit' : 'installed',
+              )
+            : selfUpdate.stageManagedNpmUpdate(latestVersion, launcher))),
           launcher,
         });
       }
+    }
+    if (managed && prepare) {
+      const overlapsPath = (dir: string | undefined, root: string) =>
+        dir !== undefined &&
+        (pathContains(root, dir) || pathContains(dir, root));
+      const roots = installation.standaloneDir
+        ? [
+            installation.standaloneDir,
+            `${installation.standaloneDir}.old`,
+            `${installation.standaloneDir}.failed`,
+          ]
+        : [];
+      const overlapping = roots.some((root) =>
+        [managed.dataDir, managed.explicitPath].some((dir) =>
+          overlapsPath(dir, root),
+        ),
+      );
+      let parentWritable = true;
+      if (installation.standaloneDir) {
+        try {
+          await access(
+            dirname(installation.standaloneDir),
+            constants.W_OK | constants.X_OK,
+          );
+        } catch {
+          parentWritable = false;
+        }
+      }
+      if (
+        releaseTag ||
+        (managed.bundle && installation.standaloneDir !== managed.bundle) ||
+        overlapping ||
+        !parentWritable
+      ) {
+        return {
+          instructions: [
+            ...(overlapping
+              ? [
+                  'Move --managed-data-dir and QWEN_MANAGED_LOCAL_RUNTIME_DIR outside the standalone installation and its .old/.failed backups, then retry the update.',
+                ]
+              : []),
+            ...(!parentWritable
+              ? [
+                  'The standalone installation parent directory is not writable; use a user-writable installation or update it manually.',
+                ]
+              : []),
+            ...(deps.manualOnlyInstructions?.(latestVersion) ?? []),
+            ...(includeGenericInstructions
+              ? ((await selfUpdate.formatUpdateInstructions(
+                  installation,
+                  latestVersion,
+                )) ?? [])
+              : []),
+          ],
+        };
+      }
+      const stage = prepare;
+      return {
+        prepare: async (consent = false) => {
+          const candidate = await stage();
+          const runtimeTarget = candidate.managedRuntimeTarget ?? {
+            runtimeVersion: latestVersion,
+          };
+          try {
+            if (consent) {
+              await managed.prepare(runtimeTarget, { consent: true });
+            } else {
+              await managed.prepare(runtimeTarget);
+            }
+          } catch (error) {
+            try {
+              await candidate.cleanup();
+            } catch {
+              // Keep the runtime preparation failure that blocked activation.
+            }
+            throw error;
+          }
+          const wrapped: PreparedUpdate = {
+            ...candidate,
+            async activate() {
+              let adoption: ManagedAdoptionCommit | undefined;
+              let activationResult: unknown;
+              if (installation.standaloneDir && candidate.installedIdentity) {
+                activationResult = await candidate.activate(async () => {
+                  await managed.recheck?.(runtimeTarget);
+                  const committed = await managed.commit?.(runtimeTarget);
+                  adoption = committed;
+                  return committed
+                    ? { rollback: () => committed.rollback() }
+                    : undefined;
+                });
+              } else {
+                await managed.recheck?.(runtimeTarget);
+                adoption = await managed.commit?.(runtimeTarget);
+                try {
+                  activationResult = await candidate.activate();
+                } catch (error) {
+                  try {
+                    adoption?.rollback();
+                  } catch (rollbackError) {
+                    throw new AggregateError(
+                      [error, rollbackError],
+                      'Update activation and Managed runtime adoption rollback failed.',
+                    );
+                  }
+                  throw error;
+                }
+              }
+              if (adoption) {
+                const committed = adoption;
+                const baseRollback = candidate.rollbackActivation;
+                if (baseRollback) {
+                  wrapped.rollbackActivation = () => {
+                    baseRollback();
+                    committed.rollback();
+                  };
+                }
+                if (candidate.recoveryStamp && committed.adoptionMarker) {
+                  wrapped.recoveryStamp = encodeManagedRecoveryHandoff({
+                    stamp: candidate.recoveryStamp,
+                    adoptionMarker: committed.adoptionMarker,
+                  });
+                }
+              }
+              if (resolveLauncher) {
+                const nextLauncher = await resolveLauncher();
+                if (nextLauncher) wrapped.launcher = nextLauncher;
+              }
+              return activationResult;
+            },
+          };
+          return wrapped;
+        },
+      };
+    }
+    if (managed && deps.manualOnlyInstructions) {
+      return {
+        instructions: [
+          ...deps.manualOnlyInstructions(latestVersion),
+          ...(includeGenericInstructions
+            ? ((await selfUpdate.formatUpdateInstructions(
+                installation,
+                latestVersion,
+              )) ?? [])
+            : []),
+        ],
+      };
     }
     return prepare
       ? { prepare }
@@ -298,7 +579,10 @@ function createUpdateController(deps: UpdateRouteDeps) {
           return status;
         }
         const latestVersion = result.info.update.latest;
-        const target = await resolveInstallTarget(latestVersion);
+        const target = await resolveInstallTarget(
+          latestVersion,
+          result.info.update.releaseTag,
+        );
         const afterResolve = abortedStatus(epoch);
         if (afterResolve) return afterResolve;
         prepare = target.prepare;
@@ -307,7 +591,11 @@ function createUpdateController(deps: UpdateRouteDeps) {
           state: 'available',
           currentVersion,
           latestVersion,
-          canInstall: prepare !== undefined,
+          canInstall:
+            prepare !== undefined && !deps.managedUpdate?.needsConsent,
+          ...(prepare && deps.managedUpdate?.needsConsent
+            ? { canAdoptRuntime: true }
+            : {}),
           ...(target.instructions ? { instructions: target.instructions } : {}),
         };
         return status;
@@ -382,9 +670,14 @@ function createUpdateController(deps: UpdateRouteDeps) {
         return candidate;
       }
       if (result.status !== 'update') return candidate;
-      const latestVersion = result.info.update.latest;
-      if (!semver.gt(latestVersion, preparedVersion)) return candidate;
-      const target = await resolveInstallTarget(latestVersion);
+      const { latest: latestVersion, releaseTag } = result.info.update;
+      const preview = releaseTag && parseAotPreviewTag(releaseTag);
+      const newer =
+        preview && candidate.preview
+          ? compareAotPreviewTags(preview, candidate.preview) > 0
+          : semver.gt(latestVersion, preparedVersion);
+      if (!newer) return candidate;
+      const target = await resolveInstallTarget(latestVersion, releaseTag);
       if (!target.prepare) return candidate;
       const staged = await target.prepare();
       prepared = staged;
@@ -427,24 +720,51 @@ function createUpdateController(deps: UpdateRouteDeps) {
         checkedAt = Number.NEGATIVE_INFINITY;
       }
     },
-    async prepare(): Promise<DaemonUpdateStatus> {
+    async prepare(
+      adopt: boolean,
+    ): Promise<{ status: DaemonUpdateStatus; rejected?: boolean }> {
       const current = await check(false, false);
-      if (current.state !== 'available' || !prepare) return current;
+      if (current.state !== 'available' || !prepare) {
+        return {
+          status: current,
+          rejected: adopt && current.canAdoptRuntime !== true,
+        };
+      }
       try {
         const allowed = await enabled(true);
         const locked = stagingStatus();
-        if (locked) return locked;
-        if (!allowed) return await disable();
+        if (locked) {
+          return {
+            status: locked,
+            rejected: adopt && locked.canAdoptRuntime !== true,
+          };
+        }
+        if (!allowed) return { status: await disable() };
       } catch (error) {
         const locked = stagingStatus();
-        if (locked) return locked;
-        return fail(error);
+        if (locked) {
+          return {
+            status: locked,
+            rejected: adopt && locked.canAdoptRuntime !== true,
+          };
+        }
+        return { status: fail(error) };
       }
-      if (status?.state !== 'available' || !prepare) return status ?? current;
+      if (status?.state !== 'available' || !prepare) {
+        const currentStatus = status ?? current;
+        return {
+          status: currentStatus,
+          rejected: adopt && currentStatus.canAdoptRuntime !== true,
+        };
+      }
+      if (Boolean(status.canAdoptRuntime) !== adopt) {
+        return { status, rejected: true };
+      }
       const installer = prepare;
       status = { ...status, state: 'installing', canInstall: false };
+      delete status.canAdoptRuntime;
       const installing = status;
-      void installer()
+      void installer(adopt)
         .then(async (result) => {
           if (closed) {
             await result.cleanup();
@@ -454,7 +774,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
           status = { ...installing, state: 'ready' };
         })
         .catch(fail);
-      return installing;
+      return { status: installing };
     },
     async reserveRestart() {
       const current = await check(false, false);
@@ -479,9 +799,29 @@ function createUpdateController(deps: UpdateRouteDeps) {
           try {
             target = await restageIfNewer(candidate, current.latestVersion);
             await target.activate();
-            await target.cleanup();
-            prepared = undefined;
-            await restart(target.launcher);
+            try {
+              await target.cleanup();
+              prepared = undefined;
+              const handoff = target.npmPin ?? target.recoveryStamp;
+              if (deps.managedUpdate && handoff) {
+                await restart(target.launcher, handoff);
+              } else {
+                await restart(target.launcher);
+              }
+            } catch (error) {
+              // A successful execve never returns. Only undo a failed handoff.
+              if (deps.managedUpdate) {
+                try {
+                  target.rollbackActivation?.();
+                } catch (rollbackError) {
+                  throw new AggregateError(
+                    [error, rollbackError],
+                    'Update restart failed and rollback reported an error.',
+                  );
+                }
+              }
+              throw error;
+            }
           } catch (error) {
             restartStarted = false;
             prepared = undefined;
@@ -517,7 +857,9 @@ export function registerDaemonUpdateRoutes(
   app: Application,
   deps: UpdateRouteDeps,
 ): void {
-  const update = (processUpdate ??= createUpdateController(deps));
+  const update = deps.isolated
+    ? createUpdateController(deps)
+    : (processUpdate ??= createUpdateController(deps));
   app.locals['cleanupDaemonUpdate'] = update.cleanup;
   const canReconnect = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
   const reconnectableOnly: RequestHandler = (req, res, next) => {
@@ -567,9 +909,32 @@ export function registerDaemonUpdateRoutes(
     '/daemon/update/prepare',
     deps.mutate({ strict: true }),
     reconnectableOnly,
-    emptyBody,
-    async (_req, res) => {
-      const status = await update.prepare();
+    (req, res, next) => {
+      if (
+        req.body &&
+        typeof req.body === 'object' &&
+        !Array.isArray(req.body) &&
+        Object.keys(req.body).length === 1 &&
+        req.body.adoptRuntime === true
+      )
+        return next();
+      return emptyBody(req, res, next);
+    },
+    async (req, res) => {
+      const { status, rejected } = await update.prepare(
+        req.body?.adoptRuntime === true,
+      );
+      if (rejected) {
+        res.status(409).json({
+          ...status,
+          error:
+            req.body?.adoptRuntime === true
+              ? 'Adoption consent is not available for the current update.'
+              : 'Managed runtime adoption requires explicit consent.',
+          code: 'update_unavailable',
+        });
+        return;
+      }
       if (
         status.state === 'installing' ||
         status.state === 'ready' ||

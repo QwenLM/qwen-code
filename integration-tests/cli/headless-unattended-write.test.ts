@@ -5,7 +5,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   CONTAINER_SANDBOX_NO_PROXY,
@@ -18,6 +19,8 @@ import {
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
+import { approveProjectHooks } from '../project-hook-approval.js';
+import { removeScratchDir } from '../scratch-dir.js';
 
 const DELEGATED = 'DELEGATED-WRITE-TASK';
 const REFUSAL = 'was not run: it needs the user';
@@ -25,15 +28,21 @@ const REFUSAL = 'was not run: it needs the user';
 describe('Unattended writes in a one-shot run', () => {
   let rig: TestRig;
   let server: FakeOpenAIServer | undefined;
+  let refusal: string;
   let refusals: number;
   let subagentAsked: boolean;
+  let command: string | undefined;
+  let toolResults: string;
   const file = (...parts: string[]): string =>
     join(realpathSync(rig.testDir!), ...parts);
 
   beforeEach(() => {
     rig = new TestRig();
+    refusal = REFUSAL;
     refusals = 0;
     subagentAsked = false;
+    command = undefined;
+    toolResults = '';
     const noProxy = IS_CONTAINER_SANDBOX
       ? CONTAINER_SANDBOX_NO_PROXY
       : '127.0.0.1,localhost';
@@ -74,13 +83,17 @@ describe('Unattended writes in a one-shot run', () => {
         '---\nname: yolo-agent\ndescription: Writes files\napprovalMode: yolo\n---\n\nDo the task.\n',
       );
     }
+    if (settings['hooks']) {
+      approveProjectHooks(process.env['QWEN_HOME']!, rig.testDir!);
+    }
     server = await startFakeOpenAIServer(({ body }) => {
       const messages = (body['messages'] ?? []) as Array<{
         role?: string;
         content?: unknown;
       }>;
       const results = messages.filter(({ role }) => role === 'tool');
-      if (JSON.stringify(results).includes(REFUSAL)) refusals += 1;
+      toolResults = JSON.stringify(results);
+      if (toolResults.includes(refusal)) refusals += 1;
       const inSubagent = messages.some(
         ({ role, content }) =>
           role === 'user' && JSON.stringify(content).includes(DELEGATED),
@@ -99,7 +112,16 @@ describe('Unattended writes in a one-shot run', () => {
         };
       }
       subagentAsked ||= inSubagent;
-      return { toolCalls: [write(file(...target))] };
+      return {
+        toolCalls: [
+          command
+            ? fakeToolCall('run_shell_command', {
+                command,
+                is_background: false,
+              })
+            : write(file(...target)),
+        ],
+      };
     }, fakeServerHostOptions());
     await rig.runCommand([
       '-p',
@@ -174,4 +196,115 @@ describe('Unattended writes in a one-shot run', () => {
       expect(existsSync(file('src.txt'))).toBe(false);
     },
   );
+
+  describe.skipIf(IS_CONTAINER_SANDBOX)('Shell reads', () => {
+    let outside: string;
+
+    beforeEach(() => {
+      outside = mkdtempSync(join(tmpdir(), 'qwen-e2e-outside-'));
+      writeFileSync(join(outside, 'secret.txt'), 'OUTSIDE CONTENT');
+    });
+
+    afterEach(() => removeScratchDir(outside));
+
+    it.each([
+      ['cat FILE', 'Shell(node *)', false],
+      ['wc -l < FILE', 'Shell(node *)', false],
+      ['cd "OUTSIDE" && cat secret.txt', 'Shell(node *)', false],
+      ['node -v && cat FILE', 'Shell(node *)', false],
+      ["bash -c 'ls' && cat FILE", 'Shell(node *)', false],
+      ['cat FILE', 'Shell(cat *)', true],
+    ])('decides about %s with the rule %s', async (template, rule, runs) => {
+      command = template
+        .replace('FILE', join(outside, 'secret.txt'))
+        .replace('OUTSIDE', outside);
+      await run('default', [], undefined, { permissions: { allow: [rule] } });
+      expect(refusals > 0).toBe(!runs);
+      expect(toolResults.includes('OUTSIDE CONTENT')).toBe(runs);
+    });
+
+    it('runs a read inside the workspace next to a command with a rule', async () => {
+      command = 'node -v 2>&1 | head -1; cat .qwen/settings.json';
+      await run('default', [], undefined, {
+        permissions: { allow: ['Shell(node *)'] },
+      });
+      expect(refusals).toBe(0);
+      expect(toolResults).toContain('folderTrust');
+    });
+  });
+
+  describe.skipIf(IS_CONTAINER_SANDBOX)('with a PermissionRequest hook', () => {
+    let home: string;
+    const answer = (decision?: Record<string, unknown>) => ({
+      permissions: { allow: ['agent', 'Shell(touch *)', 'Shell(node *)'] },
+      hooks: {
+        PermissionRequest: [
+          {
+            hooks: [
+              {
+                type: 'command',
+                command: `echo '${JSON.stringify(
+                  decision ? { hookSpecificOutput: { decision } } : {},
+                )}'`,
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    beforeEach(() => {
+      home = mkdtempSync(join(tmpdir(), 'qwen-e2e-home-unattended-'));
+      vi.stubEnv('QWEN_HOME', home);
+    });
+
+    afterEach(() => removeScratchDir(home));
+
+    it.each([
+      ['default', undefined, undefined],
+      ['default', 'general-purpose', undefined],
+      ['default', 'yolo-agent', undefined],
+      ['default', undefined, 'touch src.txt'],
+      ['default', 'yolo-agent', 'touch src.txt'],
+    ])(
+      'lets it decide about a write in %s via %s with command %s',
+      async (mode, agent, shellCommand) => {
+        command = shellCommand;
+        await run(mode, ['src.txt'], agent, answer());
+        expect(refusals).toBeGreaterThan(0);
+        expect(existsSync(file('src.txt'))).toBe(false);
+        await server!.close();
+        await rig.cleanup();
+
+        refusals = 0;
+        await run(mode, ['src.txt'], agent, answer({ behavior: 'allow' }));
+        expect(refusals).toBe(0);
+        expect(existsSync(file('src.txt'))).toBe(true);
+      },
+    );
+
+    it.each([
+      ['auto', undefined, undefined, REFUSAL],
+      ['plan', undefined, undefined, REFUSAL],
+      ['plan', 'yolo-agent', undefined, REFUSAL],
+      ['plan', undefined, 'touch src.txt', 'Matching deny rule'],
+      ['plan', 'yolo-agent', 'touch src.txt', 'Matching deny rule'],
+      [
+        'plan',
+        undefined,
+        `node -e "require('fs').writeFileSync('src.txt', '')"`,
+        'could not determine whether this shell command is read-only',
+      ],
+    ])(
+      'does not let it approve a write in %s via %s with command %s',
+      async (mode, agent, shellCommand, reason) => {
+        command = shellCommand;
+        refusal = reason;
+        await run(mode, ['src.txt'], agent, answer({ behavior: 'allow' }));
+        expect(subagentAsked).toBe(agent !== undefined);
+        expect(refusals).toBeGreaterThan(0);
+        expect(existsSync(file('src.txt'))).toBe(false);
+      },
+    );
+  });
 });

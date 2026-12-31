@@ -675,7 +675,17 @@ export async function registerAutofixWatch(input: Registration) {
               mergeable: snapshot.mergeable,
               latestComment: snapshot.latestComment,
               unresolvedReviewThreads: snapshot.unresolvedReviewThreads,
+              unresolvedReviewThreadsTruncated:
+                snapshot.unresolvedReviewThreadsTruncated,
+              unresolvedReviewThreadAuthors:
+                snapshot.unresolvedReviewThreadAuthors,
+              unresolvedReviewThreadAuthorsTotal:
+                snapshot.unresolvedReviewThreadAuthorsTotal,
               reviewDecision: snapshot.reviewDecision,
+              approvedBy: snapshot.approvedBy,
+              approvedByTotal: snapshot.approvedByTotal,
+              changesRequestedBy: snapshot.changesRequestedBy,
+              changesRequestedByTotal: snapshot.changesRequestedByTotal,
               observedAt: snapshot.observedAt,
               detailObservedAt: snapshot.detailObservedAt,
               commentsObservedAt: snapshot.commentsObservedAt,
@@ -694,7 +704,17 @@ export async function registerAutofixWatch(input: Registration) {
               mergeable: carry.mergeable,
               latestComment: carry.latestComment,
               unresolvedReviewThreads: carry.unresolvedReviewThreads,
+              unresolvedReviewThreadsTruncated:
+                carry.unresolvedReviewThreadsTruncated,
+              unresolvedReviewThreadAuthors:
+                carry.unresolvedReviewThreadAuthors,
+              unresolvedReviewThreadAuthorsTotal:
+                carry.unresolvedReviewThreadAuthorsTotal,
               reviewDecision: carry.reviewDecision,
+              approvedBy: carry.approvedBy,
+              approvedByTotal: carry.approvedByTotal,
+              changesRequestedBy: carry.changesRequestedBy,
+              changesRequestedByTotal: carry.changesRequestedByTotal,
               observedAt: carry.observedAt,
               detailObservedAt: carry.detailObservedAt,
               commentsObservedAt: carry.commentsObservedAt,

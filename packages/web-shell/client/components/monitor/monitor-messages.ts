@@ -21,7 +21,7 @@ export const MONITOR_MESSAGES_EN: Messages = {
   'monitor.summary.error': (v) =>
     num(v, 'count') === 1 ? '1 error' : `${num(v, 'count')} errors`,
   'monitor.summary.running': (v) => `${num(v, 'count')} running`,
-  'monitor.summary.background': (v) => `${num(v, 'count')} background`,
+  'monitor.view.background': 'With background tasks',
   'monitor.view.active': 'All active',
   'monitor.view.attention': 'Attention & errors',
   'monitor.view.workspace': 'By workspace',
@@ -94,6 +94,7 @@ export const MONITOR_MESSAGES_EN: Messages = {
   'subSessionFleet.filter.all': 'All',
   'subSessionFleet.filter.running': 'Running',
   'subSessionFleet.filter.waiting': 'Waiting',
+  'subSessionFleet.filter.issues': 'Issues',
   'subSessionFleet.filter.failed': 'Failed',
   'subSessionFleet.filter.completed': 'Done',
   'subSessionFleet.filterEmpty': 'No sub-sessions match this status.',
@@ -105,6 +106,11 @@ export const MONITOR_MESSAGES_EN: Messages = {
   'subSessionFleet.chip.title': (v) =>
     `Sub-session fleet (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': 'Fleet panel',
+  'subSessionFleet.ack': 'Acknowledge',
+  'subSessionFleet.ackAll': 'Acknowledge all issues',
+  'subSessionFleet.history': 'Acknowledged issues',
+  'subSessionFleet.unknown': 'Status unknown',
+  'subSessionFleet.reconnecting': 'Reconnecting',
   'subSessionFleet.chip.running': (v) =>
     num(v, 'running') === 1
       ? `1 sub-session (${num(v, 'completed')}/${num(v, 'total')})`
@@ -131,7 +137,7 @@ export const MONITOR_MESSAGES_JA: Messages = {
   'monitor.summary.error': (v) =>
     num(v, 'count') === 1 ? '1 件のエラー' : `${num(v, 'count')} 件のエラー`,
   'monitor.summary.running': (v) => `${num(v, 'count')} 実行中`,
-  'monitor.summary.background': (v) => `${num(v, 'count')} バックグラウンド`,
+  'monitor.view.background': 'バックグラウンドタスクあり',
   'monitor.view.active': 'すべてアクティブ',
   'monitor.view.attention': '注意とエラー',
   'monitor.view.workspace': 'ワークスペース別',
@@ -207,6 +213,7 @@ export const MONITOR_MESSAGES_JA: Messages = {
   'subSessionFleet.filter.all': 'すべて',
   'subSessionFleet.filter.running': '実行中',
   'subSessionFleet.filter.waiting': '待機中',
+  'subSessionFleet.filter.issues': '問題',
   'subSessionFleet.filter.failed': '失敗',
   'subSessionFleet.filter.completed': '完了',
   'subSessionFleet.filterEmpty':
@@ -219,6 +226,11 @@ export const MONITOR_MESSAGES_JA: Messages = {
   'subSessionFleet.chip.title': (v) =>
     `サブセッション群 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': 'フリートパネル',
+  'subSessionFleet.ack': '確認する',
+  'subSessionFleet.ackAll': 'すべて確認',
+  'subSessionFleet.history': '確認済みの問題',
+  'subSessionFleet.unknown': 'ステータス不明',
+  'subSessionFleet.reconnecting': '再接続中',
   'subSessionFleet.chip.running': (v) =>
     num(v, 'running') === 1
       ? `1 件のサブセッション (${num(v, 'completed')}/${num(v, 'total')})`
@@ -247,7 +259,7 @@ export const MONITOR_MESSAGES_ZH: Messages = {
   'monitor.summary.attention': (v) => `${num(v, 'count')} 待干预`,
   'monitor.summary.error': (v) => `${num(v, 'count')} 报错`,
   'monitor.summary.running': (v) => `${num(v, 'count')} 运行中`,
-  'monitor.summary.background': (v) => `${num(v, 'count')} 后台任务`,
+  'monitor.view.background': '有后台任务',
   'monitor.view.active': '全部活跃',
   'monitor.view.attention': '异常与待干预',
   'monitor.view.workspace': '按工作区分组',
@@ -258,7 +270,7 @@ export const MONITOR_MESSAGES_ZH: Messages = {
   'monitor.status.askUserQuestion': '待回答',
   'monitor.status.error': '回合报错',
   'monitor.status.running': '运行中',
-  'monitor.status.background': '后台任务',
+  'monitor.status.background': '后台活动',
   'monitor.status.idle': '空闲',
   'monitor.card.current': '当前',
   'monitor.card.standalone': '独立会话',
@@ -317,6 +329,7 @@ export const MONITOR_MESSAGES_ZH: Messages = {
   'subSessionFleet.filter.all': '全部',
   'subSessionFleet.filter.running': '运行中',
   'subSessionFleet.filter.waiting': '待干预',
+  'subSessionFleet.filter.issues': '异常',
   'subSessionFleet.filter.failed': '报错',
   'subSessionFleet.filter.completed': '已完成',
   'subSessionFleet.filterEmpty': '当前状态下没有子会话。',
@@ -328,6 +341,11 @@ export const MONITOR_MESSAGES_ZH: Messages = {
   'subSessionFleet.chip.title': (v) =>
     `子任务集群 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': '集群面板',
+  'subSessionFleet.ack': '知道了',
+  'subSessionFleet.ackAll': '全部确认',
+  'subSessionFleet.history': '历史异常（已确认）',
+  'subSessionFleet.unknown': '状态未知',
+  'subSessionFleet.reconnecting': '重连中',
   'subSessionFleet.chip.running': (v) =>
     `${num(v, 'running')} 个子会话 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.runningFailed': (v) =>
@@ -346,7 +364,7 @@ export const MONITOR_MESSAGES_ZH_TW: Messages = {
   'monitor.summary.attention': (v) => `${num(v, 'count')} 待處理`,
   'monitor.summary.error': (v) => `${num(v, 'count')} 錯誤`,
   'monitor.summary.running': (v) => `${num(v, 'count')} 執行中`,
-  'monitor.summary.background': (v) => `${num(v, 'count')} 背景任務`,
+  'monitor.view.background': '有背景任務',
   'monitor.view.active': '全部進行中',
   'monitor.view.attention': '異常與待處理',
   'monitor.view.workspace': '依工作區分組',
@@ -357,7 +375,7 @@ export const MONITOR_MESSAGES_ZH_TW: Messages = {
   'monitor.status.askUserQuestion': '待回覆',
   'monitor.status.error': '回合錯誤',
   'monitor.status.running': '執行中',
-  'monitor.status.background': '背景任務',
+  'monitor.status.background': '背景活動',
   'monitor.status.idle': '閒置',
   'monitor.card.current': '目前',
   'monitor.card.standalone': '獨立工作階段',
@@ -417,6 +435,7 @@ export const MONITOR_MESSAGES_ZH_TW: Messages = {
   'subSessionFleet.filter.all': '全部',
   'subSessionFleet.filter.running': '執行中',
   'subSessionFleet.filter.waiting': '待處理',
+  'subSessionFleet.filter.issues': '異常',
   'subSessionFleet.filter.failed': '失敗',
   'subSessionFleet.filter.completed': '已完成',
   'subSessionFleet.filterEmpty': '此狀態下沒有子工作階段。',
@@ -428,6 +447,11 @@ export const MONITOR_MESSAGES_ZH_TW: Messages = {
   'subSessionFleet.chip.title': (v) =>
     `子任務群集 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': '群集面板',
+  'subSessionFleet.ack': '知道了',
+  'subSessionFleet.ackAll': '全部確認',
+  'subSessionFleet.history': '歷史異常（已確認）',
+  'subSessionFleet.unknown': '狀態未知',
+  'subSessionFleet.reconnecting': '重連中',
   'subSessionFleet.chip.running': (v) =>
     `${num(v, 'running')} 個子工作階段 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.runningFailed': (v) =>
@@ -446,7 +470,7 @@ export const MONITOR_MESSAGES_RU: Messages = {
   'monitor.summary.attention': (v) => `Требуют внимания: ${num(v, 'count')}`,
   'monitor.summary.error': (v) => `Ошибок: ${num(v, 'count')}`,
   'monitor.summary.running': (v) => `Выполняются: ${num(v, 'count')}`,
-  'monitor.summary.background': (v) => `Фоновых: ${num(v, 'count')}`,
+  'monitor.view.background': 'С фоновыми задачами',
   'monitor.view.active': 'Все активные',
   'monitor.view.attention': 'Ошибки и внимание',
   'monitor.view.workspace': 'По рабочим областям',
@@ -457,7 +481,7 @@ export const MONITOR_MESSAGES_RU: Messages = {
   'monitor.status.askUserQuestion': 'Ждёт ответа',
   'monitor.status.error': 'Ошибка хода',
   'monitor.status.running': 'Выполняется',
-  'monitor.status.background': 'Фоновая задача',
+  'monitor.status.background': 'В фоне',
   'monitor.status.idle': 'Ожидание',
   'monitor.card.current': 'Текущая',
   'monitor.card.standalone': 'Отдельная',
@@ -517,6 +541,7 @@ export const MONITOR_MESSAGES_RU: Messages = {
   'subSessionFleet.filter.all': 'Все',
   'subSessionFleet.filter.running': 'В работе',
   'subSessionFleet.filter.waiting': 'Ждут',
+  'subSessionFleet.filter.issues': 'Проблемы',
   'subSessionFleet.filter.failed': 'Ошибки',
   'subSessionFleet.filter.completed': 'Готово',
   'subSessionFleet.filterEmpty': 'Нет подсессий с таким статусом.',
@@ -528,6 +553,11 @@ export const MONITOR_MESSAGES_RU: Messages = {
   'subSessionFleet.chip.title': (v) =>
     `Подсессии (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': 'Панель подсессий',
+  'subSessionFleet.ack': 'Понятно',
+  'subSessionFleet.ackAll': 'Подтвердить все',
+  'subSessionFleet.history': 'Подтверждённые проблемы',
+  'subSessionFleet.unknown': 'Статус неизвестен',
+  'subSessionFleet.reconnecting': 'Переподключение',
   'subSessionFleet.chip.running': (v) =>
     `Подсессии: ${num(v, 'running')} (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.runningFailed': (v) =>
@@ -546,7 +576,7 @@ export const MONITOR_MESSAGES_AR: Messages = {
   'monitor.summary.attention': (v) => `تحتاج تدخلاً: ${num(v, 'count')}`,
   'monitor.summary.error': (v) => `أخطاء: ${num(v, 'count')}`,
   'monitor.summary.running': (v) => `قيد التشغيل: ${num(v, 'count')}`,
-  'monitor.summary.background': (v) => `في الخلفية: ${num(v, 'count')}`,
+  'monitor.view.background': 'مع مهام في الخلفية',
   'monitor.view.active': 'كل النشطة',
   'monitor.view.attention': 'الأخطاء والتدخل',
   'monitor.view.workspace': 'حسب مساحة العمل',
@@ -557,7 +587,7 @@ export const MONITOR_MESSAGES_AR: Messages = {
   'monitor.status.askUserQuestion': 'بانتظار الإجابة',
   'monitor.status.error': 'خطأ في الدور',
   'monitor.status.running': 'قيد التشغيل',
-  'monitor.status.background': 'مهمة خلفية',
+  'monitor.status.background': 'في الخلفية',
   'monitor.status.idle': 'خاملة',
   'monitor.card.current': 'الحالية',
   'monitor.card.standalone': 'مستقلة',
@@ -617,6 +647,7 @@ export const MONITOR_MESSAGES_AR: Messages = {
   'subSessionFleet.filter.all': 'الكل',
   'subSessionFleet.filter.running': 'قيد التشغيل',
   'subSessionFleet.filter.waiting': 'بانتظارك',
+  'subSessionFleet.filter.issues': 'مشكلات',
   'subSessionFleet.filter.failed': 'فشل',
   'subSessionFleet.filter.completed': 'مكتمل',
   'subSessionFleet.filterEmpty': 'لا توجد جلسات فرعية بهذه الحالة.',
@@ -628,6 +659,11 @@ export const MONITOR_MESSAGES_AR: Messages = {
   'subSessionFleet.chip.title': (v) =>
     `الجلسات الفرعية (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': 'لوحة الأسطول',
+  'subSessionFleet.ack': 'حسنًا',
+  'subSessionFleet.ackAll': 'تأكيد الكل',
+  'subSessionFleet.history': 'المشكلات المؤكدة',
+  'subSessionFleet.unknown': 'الحالة غير معروفة',
+  'subSessionFleet.reconnecting': 'إعادة الاتصال',
   'subSessionFleet.chip.running': (v) =>
     `جلسات فرعية: ${num(v, 'running')} (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.runningFailed': (v) =>

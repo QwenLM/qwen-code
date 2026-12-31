@@ -197,6 +197,10 @@ export class ManagedCsiMount extends ManagedContextMount {
     return this.#closing;
   }
 
+  override async revalidateDirectory(cwdRelative: string): Promise<boolean> {
+    return (await this.resolve(cwdRelative)) !== undefined;
+  }
+
   override async resolve(cwdRelative: string): Promise<string | undefined> {
     try {
       if (normalizeWorkspaceRelativePath(cwdRelative) !== cwdRelative)

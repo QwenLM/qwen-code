@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
@@ -127,7 +128,10 @@ public class ActionResponseCoordinator {
                 return;
             }
             try {
-                harness.resolveAction(tenant, session, response.actionId(), response.body());
+                if (!resolve(op, response, renewal)) {
+                    span.setAttribute("managed_agent.outcome", "already_settled");
+                    return;
+                }
                 harnessAnswered = true;
             } catch (HarnessHttpFailure error) {
                 if (settled(op, response)) {
@@ -206,7 +210,8 @@ public class ActionResponseCoordinator {
             // false here (the Harness did answer), so an expired decision
             // records its own. It stays java_durable: with no projection
             // there is nothing the Harness confirmed that Java could certify.
-            if (answered && decisionExpired(currentAction)) {
+            // A response that found no Harness until then ends the same way.
+            if ((answered || error instanceof HarnessClaimWait) && decisionExpired(currentAction)) {
                 if (projectionLag) {
                     span.recordSafeError(error);
                 }
@@ -289,6 +294,30 @@ public class ActionResponseCoordinator {
                     "Action response will retry operation={} failure={}",
                     operation,
                     error.toString());
+        }
+    }
+
+    /**
+     * Hands the decision to the Session's Harness; false when the Action settled first. While no poller has claimed
+     * the Session it waits on within this attempt, as a Turn's dispatch does, until the Action expires: that wait
+     * must not spend the retries meant for failed deliveries, and the decision leaves as soon as the claim commits.
+     */
+    private boolean resolve(OperationRecord op, Response response, LeaseRenewalRunner.RenewalHandle renewal) {
+        while (true) {
+            try {
+                harness.resolveAction(op.tenantId(), op.sessionId(), response.actionId(), response.body());
+                return true;
+            } catch (HarnessClaimWait wait) {
+                Action current = action(op, response);
+                if (settled(op, response, current)) {
+                    return false;
+                }
+                Thread thread = Thread.currentThread();
+                // Only a virtual thread waits inside the call; another one would spin here.
+                if (!thread.isVirtual() || thread.isInterrupted() || !renewal.isLive() || decisionExpired(current)) {
+                    throw wait;
+                }
+            }
         }
     }
 

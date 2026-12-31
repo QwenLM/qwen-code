@@ -41,6 +41,8 @@ export enum TeamEventType {
    *  context for a CLI-level handler to resolve the approval
    *  through the session's own permission channel. */
   TEAMMATE_APPROVAL_REQUEST = 'teammate_approval_request',
+  /** A requested approval no longer waits, whoever answered it. */
+  TEAMMATE_APPROVAL_RESOLVED = 'teammate_approval_resolved',
 }
 
 // ─── Event Payloads ─────────────────────────────────────────
@@ -94,9 +96,15 @@ export interface AllTeammatesTerminatedEvent {
   timestamp: number;
 }
 
+export interface TeammateApprovalResolvedEvent {
+  teammateName: string;
+  callId: string;
+}
+
 export interface TeammateApprovalRequestEvent {
   /** Name of the teammate requesting approval. */
   teammateName: string;
+  callId: string;
   /** Tool that needs approval. */
   toolName: string;
   /** Tool input parameters (for display). */
@@ -122,6 +130,7 @@ export interface TeamEventMap {
   [TeamEventType.TASK_AUTO_CLAIMED]: TaskAutoClaimedEvent;
   [TeamEventType.ALL_TEAMMATES_TERMINATED]: AllTeammatesTerminatedEvent;
   [TeamEventType.TEAMMATE_APPROVAL_REQUEST]: TeammateApprovalRequestEvent;
+  [TeamEventType.TEAMMATE_APPROVAL_RESOLVED]: TeammateApprovalResolvedEvent;
 }
 
 // ─── Event Emitter ──────────────────────────────────────────

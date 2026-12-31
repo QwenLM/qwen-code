@@ -9,10 +9,12 @@ import {
   type RestoreToolResponseBinding,
 } from '../utils/restore-tool-response.js';
 import { observeInteractiveModTool } from '../../services/interactive-mod-tool-observer.js';
+import { createStreamEventBuffer } from './use-llm-stream-buffer.js';
 import {
   runUserPromptSubmit,
   type UserPromptSubmitDecision,
 } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
+import type { SkillInvocation } from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
 import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 import {
   useState,
@@ -97,11 +99,14 @@ import {
 } from '@qwen-code/qwen-code-core';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import { getStructuredErrorCause } from '@qwen-code/qwen-code-core/core/turn.js';
+import { readGoalStages } from '@qwen-code/qwen-code-core/agents/team/goal-stages.js';
 import {
   type QueuedNotification,
+  createVideoNotifier,
   interimMonitorWaitMs,
   isProtectedNotification,
   prepareShellNotifications,
+  pruneCancelledCronNotifications,
   restoreNotifications,
 } from './use-llm-stream-notifications.js';
 import type {
@@ -135,7 +140,6 @@ import type {
   HistoryItemWithoutId,
   HistoryItemToolGroup,
   HistoryItemLlm,
-  InlineImageData,
   SlashCommandProcessorResult,
 } from '../types.js';
 import { StreamingState, MessageType, ToolCallStatus } from '../types.js';
@@ -185,6 +189,7 @@ import { t } from '../../i18n/index.js';
 import { useDualOutput } from '../../dualOutput/DualOutputContext.js';
 import { shouldDisplayGoalStateCause } from '../utils/goal-runtime.js';
 import { sanitizeDisplayText } from '../../utils/extension-mention.js';
+import { createCliVideoHost, publishCliArtifacts } from './video-task-host.js';
 import { useSessionReferences } from './use-session-references.js';
 import process from 'node:process';
 import {
@@ -480,6 +485,7 @@ interface SharedToolBatch {
   handled: Map<string, string>;
   responded: Set<string>;
   releaseReplayReservations: () => void;
+  clearToolCallCap: () => void;
   /** The round's loop call, whose batch waits for this one. */
   loop: SharedLoopRound;
 }
@@ -592,11 +598,6 @@ interface PendingDroppedSummary {
   status: 'dropped' | 'recorded';
   displayed?: boolean;
 }
-
-type BufferedStreamEvent =
-  | { kind: 'content'; value: string }
-  | { kind: 'image'; value: InlineImageData }
-  | { kind: 'thought'; value: ThoughtSummary };
 
 function showCitations(settings: LoadedSettings): boolean {
   const enabled = settings?.merged?.ui?.showCitations;
@@ -2009,6 +2010,7 @@ export const useLlmStream = (
       isCurrentSubmission?: () => boolean,
       modPrompt?: ModQueuedPrompt,
     ): Promise<{
+      skillInvocation?: SkillInvocation;
       queryToSend: PartListUnion | null;
       shouldProceed: boolean;
       scheduledClientTool?: {
@@ -2271,6 +2273,7 @@ export const useLlmStream = (
 
               return {
                 queryToSend: localQueryToSendToLlm,
+                skillInvocation: slashCommandResult.skillInvocation,
                 shouldProceed: true,
               };
             }
@@ -3189,166 +3192,90 @@ export const useLlmStream = (
       let streamInteractionOwner = trackInteractionOwner
         ? activeInteractionOwnerRef.current
         : undefined;
-      const bufferedEvents: BufferedStreamEvent[] = [];
-      let flushTimer: ReturnType<typeof setTimeout> | null = null;
-      let lastStreamFlushAt: number | undefined;
-
-      const discardBufferedStreamEvents = () => {
-        if (flushTimer) {
-          clearTimeout(flushTimer);
-          flushTimer = null;
-        }
-        bufferedEvents.length = 0;
-        lastStreamFlushAt = undefined;
-      };
-
-      const flushBufferedStreamEvents = () => {
-        if (flushTimer) {
-          clearTimeout(flushTimer);
-          flushTimer = null;
-        }
-
-        if (bufferedEvents.length === 0) {
-          return;
-        }
-        lastStreamFlushAt = performance.now();
-
-        while (bufferedEvents.length > 0) {
-          const nextEvent = bufferedEvents.shift()!;
-
-          if (nextEvent.kind === 'content') {
-            const contentParts = [nextEvent.value];
-
-            while (bufferedEvents[0]?.kind === 'content') {
-              const queuedContent = bufferedEvents.shift();
-              if (queuedContent?.kind !== 'content') {
-                break;
-              }
-              contentParts.push(queuedContent.value);
-            }
-
-            llmMessageBuffer = handleContentEvent(
-              contentParts.join(''),
-              llmMessageBuffer,
-              userMessageTimestamp,
-              assistantOutputStarted,
-            );
-            if (contentParts.some((part) => part.trim().length > 0)) {
-              assistantOutputStarted = true;
-            }
-            continue;
-          }
-
-          if (nextEvent.kind === 'image') {
-            if (turnCancelledRef.current) {
-              continue;
-            }
-            setIsReceivingContent(true);
-            turnSawContentEventRef.current = true;
-            const pendingItem = pendingHistoryItemRef.current;
-            const isOverflowOnlyItem =
-              (pendingItem?.type === 'gemini' ||
-                pendingItem?.type === 'gemini_content') &&
-              pendingItem.text.length === 0 &&
-              !pendingItem.images?.length &&
-              Boolean(pendingItem.omittedImageCount);
-            const shouldDisplayImage =
-              assistantInlineImageCount < MAX_INLINE_IMAGES_PER_ITEM;
-
-            if (!shouldDisplayImage && isOverflowOnlyItem) {
-              setPendingHistoryItem({
-                ...pendingItem,
-                omittedImageCount: (pendingItem.omittedImageCount ?? 0) + 1,
-              });
-              llmMessageBuffer = '';
-              assistantOutputStarted = true;
-              continue;
-            }
-
-            if (pendingHistoryItemRef.current) {
-              if (!stagePendingAssistantItem()) {
-                commitItemInOrder(
-                  pendingHistoryItemRef.current,
-                  userMessageTimestamp,
-                );
-                setPendingHistoryItem(null);
-              }
-            }
-            llmMessageBuffer = '';
-            if (shouldDisplayImage) {
-              setPendingHistoryItem({
-                type: assistantOutputStarted ? 'gemini_content' : 'gemini',
-                text: '',
-                images: [nextEvent.value],
-                ...(!assistantOutputStarted ? { timestamp: Date.now() } : {}),
-              });
-              assistantInlineImageCount++;
-            } else {
-              setPendingHistoryItem({
-                type: assistantOutputStarted ? 'gemini_content' : 'gemini',
-                text: '',
-                omittedImageCount: 1,
-                ...(!assistantOutputStarted ? { timestamp: Date.now() } : {}),
-              });
-            }
+      const streamBuffer = createStreamEventBuffer({
+        throttleMs: STREAM_UPDATE_THROTTLE_MS,
+        onContent: (text) => {
+          llmMessageBuffer = handleContentEvent(
+            text,
+            llmMessageBuffer,
+            userMessageTimestamp,
+            assistantOutputStarted,
+          );
+          if (text.trim().length > 0) {
             assistantOutputStarted = true;
-            continue;
+          }
+        },
+        onImage: (image) => {
+          if (turnCancelledRef.current) {
+            return;
+          }
+          setIsReceivingContent(true);
+          turnSawContentEventRef.current = true;
+          const pendingItem = pendingHistoryItemRef.current;
+          const isOverflowOnlyItem =
+            (pendingItem?.type === 'gemini' ||
+              pendingItem?.type === 'gemini_content') &&
+            pendingItem.text.length === 0 &&
+            !pendingItem.images?.length &&
+            Boolean(pendingItem.omittedImageCount);
+          const shouldDisplayImage =
+            assistantInlineImageCount < MAX_INLINE_IMAGES_PER_ITEM;
+
+          if (!shouldDisplayImage && isOverflowOnlyItem) {
+            setPendingHistoryItem({
+              ...pendingItem,
+              omittedImageCount: (pendingItem.omittedImageCount ?? 0) + 1,
+            });
+            llmMessageBuffer = '';
+            assistantOutputStarted = true;
+            return;
           }
 
-          let subject = nextEvent.value.subject;
-          const thoughtDescriptions: string[] = [];
-          if (nextEvent.value.description) {
-            thoughtDescriptions.push(nextEvent.value.description);
-          }
-
-          while (bufferedEvents[0]?.kind === 'thought') {
-            const queuedThought = bufferedEvents.shift();
-            if (queuedThought?.kind !== 'thought') {
-              break;
+          if (pendingHistoryItemRef.current) {
+            if (!stagePendingAssistantItem()) {
+              commitItemInOrder(
+                pendingHistoryItemRef.current,
+                userMessageTimestamp,
+              );
+              setPendingHistoryItem(null);
             }
-            subject = queuedThought.value.subject || subject;
-            if (queuedThought.value.description) {
-              thoughtDescriptions.push(queuedThought.value.description);
-            }
           }
-
-          const description = thoughtDescriptions.join('');
-          if (description.trim().length > 0 && stagePendingAssistantItem()) {
+          llmMessageBuffer = '';
+          if (shouldDisplayImage) {
+            setPendingHistoryItem({
+              type: assistantOutputStarted ? 'gemini_content' : 'gemini',
+              text: '',
+              images: [image],
+              ...(!assistantOutputStarted ? { timestamp: Date.now() } : {}),
+            });
+            assistantInlineImageCount++;
+          } else {
+            setPendingHistoryItem({
+              type: assistantOutputStarted ? 'gemini_content' : 'gemini',
+              text: '',
+              omittedImageCount: 1,
+              ...(!assistantOutputStarted ? { timestamp: Date.now() } : {}),
+            });
+          }
+          assistantOutputStarted = true;
+        },
+        onThought: (thought) => {
+          if (
+            thought.description.trim().length > 0 &&
+            stagePendingAssistantItem()
+          ) {
             llmMessageBuffer = '';
           }
           thoughtBuffer = handleThoughtEvent(
-            {
-              subject,
-              description,
-            },
+            thought,
             thoughtBuffer,
             userMessageTimestamp,
           );
-        }
-      };
-
-      const scheduleBufferedStreamFlush = () => {
-        if (flushTimer) {
-          return;
-        }
-
-        const remaining =
-          lastStreamFlushAt === undefined
-            ? STREAM_UPDATE_THROTTLE_MS
-            : Math.max(
-                0,
-                lastStreamFlushAt +
-                  STREAM_UPDATE_THROTTLE_MS -
-                  performance.now(),
-              );
-        if (remaining === 0) {
-          flushBufferedStreamEvents();
-          return;
-        }
-        flushTimer = setTimeout(() => {
-          flushBufferedStreamEvents();
-        }, Math.ceil(remaining));
-      };
+        },
+      });
+      const discardBufferedStreamEvents = streamBuffer.discard;
+      const flushBufferedStreamEvents = streamBuffer.flush;
+      const scheduleBufferedStreamFlush = streamBuffer.schedule;
 
       const handleStreamEvent = (
         event: LlmEvent,
@@ -3377,7 +3304,7 @@ export const useLlmStream = (
               flushBufferedStreamEvents();
               setThought(event.value);
             } else {
-              bufferedEvents.push({ kind: 'thought', value: event.value });
+              streamBuffer.enqueueThought(event.value);
               scheduleBufferedStreamFlush();
             }
             break;
@@ -3389,7 +3316,7 @@ export const useLlmStream = (
             // condition is false, so normal content batching resumes.
             if (
               pendingThoughtItemRef.current ||
-              bufferedEvents.some((e) => e.kind === 'thought')
+              streamBuffer.hasBufferedThought()
             ) {
               flushBufferedStreamEvents();
               commitPendingThought(userMessageTimestamp, true);
@@ -3399,15 +3326,13 @@ export const useLlmStream = (
             const displayParts = event.parts ?? [{ text: event.value }];
             for (const part of displayParts) {
               if ('text' in part) {
-                if (part.text.length > 0) {
-                  bufferedEvents.push({ kind: 'content', value: part.text });
-                }
+                streamBuffer.enqueueContent(part.text);
               } else {
                 const image = getInlineImageData({
                   inlineData: part.inlineData,
                 });
                 if (image) {
-                  bufferedEvents.push({ kind: 'image', value: image });
+                  streamBuffer.enqueueImage(image);
                 }
               }
             }
@@ -3563,7 +3488,7 @@ export const useLlmStream = (
             // create a fresh one, and reset the buffer to just the new chunk,
             // losing the partial text we meant to preserve.
             if (!event.isContinuation) {
-              discardBufferedStreamEvents();
+              streamBuffer.flushThoughtsAndDiscard();
               commitPendingThought(userMessageTimestamp, true);
               setPendingAssistantItems([]);
               if (pendingHistoryItemRef.current) {
@@ -3590,7 +3515,7 @@ export const useLlmStream = (
             // budget on a capacity/availability error and the system is
             // switching to the next fallback model. Discard partial content
             // from the failed attempt and show a notification.
-            discardBufferedStreamEvents();
+            streamBuffer.flushThoughtsAndDiscard();
             commitPendingThought(userMessageTimestamp, true);
             setPendingAssistantItems([]);
             if (pendingHistoryItemRef.current) {
@@ -3864,6 +3789,7 @@ export const useLlmStream = (
               : [],
           );
           for (const id of replayIds) pendingReplayIds.add(id);
+          const batchSessionId = config.getSessionId();
           const turn: SharedToolBatchTurn = { left: false };
           const done = runSharedToolBatchRef.current(
             {
@@ -3876,6 +3802,14 @@ export const useLlmStream = (
               responded,
               releaseReplayReservations: () => {
                 for (const id of replayIds) pendingReplayIds.delete(id);
+              },
+              clearToolCallCap: () => {
+                if (
+                  config.getSessionId() === batchSessionId &&
+                  llmClientRef.current === source.client
+                ) {
+                  source.client.clearToolCallCap?.(source.round.promptId);
+                }
               },
               loop: (source as SharedModelRound).loop!,
             },
@@ -4252,6 +4186,7 @@ export const useLlmStream = (
       submitType: SendMessageType = SendMessageType.UserQuery,
       prompt_id?: string,
       metadata?: {
+        recordedVideoTaskId?: string;
         notificationDisplayText?: string;
         todoWorkChainId?: string;
         onDelivered?: () => void;
@@ -4568,6 +4503,7 @@ export const useLlmStream = (
       const submission = promptIdContext.run(prompt_id, async () => {
         let queuedGoal = metadata?.goal;
         let preparedQuery: {
+          skillInvocation?: SkillInvocation;
           queryToSend: PartListUnion | null;
           shouldProceed: boolean;
           scheduledClientTool?: {
@@ -4577,12 +4513,26 @@ export const useLlmStream = (
           promptSubmitted?: PromptSubmitted;
         };
         try {
+          const goalTurn =
+            submitType === SendMessageType.Goal && queuedGoal
+              ? config.isGoalStagesEnabled?.()
+                ? {
+                    ...queuedGoal,
+                    goalStages: {
+                      enabled: true,
+                      stages: await readGoalStages(
+                        config.getSessionId?.() ?? '',
+                      ),
+                    },
+                  }
+                : queuedGoal
+              : undefined;
           preparedQuery =
             submitType === SendMessageType.Goal
-              ? queuedGoal
+              ? goalTurn
                 ? {
                     queryToSend: renderGoalContinuationTurn(
-                      queuedGoal,
+                      goalTurn,
                       config.getToolRegistry?.(),
                     ),
                     shouldProceed: true,
@@ -4980,6 +4930,12 @@ export const useLlmStream = (
                   },
                 }
               : {}),
+            ...(metadata?.recordedVideoTaskId
+              ? { userTurn: { promptId: prompt_id! } }
+              : {}),
+            ...(preparedQuery.skillInvocation && {
+              skillInvocation: preparedQuery.skillInvocation,
+            }),
             notificationDisplayText: metadata?.notificationDisplayText,
             todoWorkChainId: metadata?.todoWorkChainId,
             modelOverride: modelOverrideRef.current,
@@ -6310,6 +6266,17 @@ export const useLlmStream = (
       }
       let promptId =
         ownerToolCall?.request.prompt_id ?? continuationOwner?.promptId;
+      const clearCompletedToolCallCaps = (continuingPromptId?: string) => {
+        if (!isCurrentSession()) return;
+        const promptIds = new Set([
+          promptId,
+          ...llmTools.map(({ request }) => request.prompt_id),
+        ]);
+        for (const id of promptIds) {
+          if (id && id !== continuingPromptId)
+            llmClient?.clearToolCallCap?.(id);
+        }
+      };
       const pairGoalToolResponsesIntoHistory = async () => {
         if (!llmClient || llmTools.length === 0) return;
         const responses = await finalizeToolResponses(
@@ -6340,6 +6307,7 @@ export const useLlmStream = (
         errorType?: string,
         endsModTurn = true,
       ) => {
+        clearCompletedToolCallCaps();
         if (endsModTurn && status !== 'ok')
           recordModTurnEnding(
             modTurnRef.current,
@@ -6689,6 +6657,12 @@ export const useLlmStream = (
           ),
         );
       });
+
+      await publishCliArtifacts(config, llmTools);
+      if (!isCurrentSession()) {
+        if (toolGoalBinding) releaseGoalTurn(toolGoalBinding);
+        return;
+      }
 
       // Only a batch the shared loop awaits sends a next round. The loop
       // abandons a batch only when its turn is cancelled, so the late results
@@ -7063,6 +7037,7 @@ export const useLlmStream = (
         releaseScheduler: shared.releaseScheduler,
       };
       // The turn that awaits the batch sends the next round.
+      clearCompletedToolCallCaps(promptId);
       return () => sendToolResultRoundRef.current(round);
     },
     [
@@ -7665,6 +7640,7 @@ export const useLlmStream = (
             }
             toolBatchIdByCallIdRef.current.delete(callId);
           }
+          if (abandonedCallIds.length > 0) batch.clearToolCallCap();
           releaseToolOwners(abandonedCallIds);
           if (goalBinding) {
             await failClosedGoalTurn(
@@ -7795,6 +7771,9 @@ export const useLlmStream = (
    */
   const admitNotification = useCallback(
     (item: QueuedNotification): void => {
+      if (item.cancelSignal?.aborted) {
+        return;
+      }
       if (
         item.kind === 'shell' &&
         item.taskId &&
@@ -7805,6 +7784,7 @@ export const useLlmStream = (
         return;
       }
       const queue = notificationQueueRef.current;
+      pruneCancelledCronNotifications(queue);
       const admission = decideNotificationAdmission(queue, item, {
         max: MAX_BACKGROUND_NOTIFICATION_QUEUE,
         isProtected: isProtectedNotification,
@@ -7942,6 +7922,9 @@ export const useLlmStream = (
       // Unmount may have happened during the await above; the cleanup below
       // already ran scheduler.stop(), so do not (re)install onFire.
       if (stopped) return;
+      scheduler.setJobCancelledListener?.(() => {
+        pruneCancelledCronNotifications(notificationQueueRef.current);
+      });
       scheduler.start(
         (job: {
           id?: string;
@@ -7949,6 +7932,7 @@ export const useLlmStream = (
           cronExpr?: string;
           missed?: boolean;
           todoWorkChainId?: string;
+          cancelSignal?: AbortSignal;
         }) => {
           const source = job.cronExpr === '@wakeup' ? 'Loop' : 'Cron';
           const autonomousMode = detectAutonomousSentinel(job.prompt);
@@ -7967,6 +7951,7 @@ export const useLlmStream = (
               kind: 'cron',
               taskId: job.id,
               todoWorkChainId: job.todoWorkChainId,
+              cancelSignal: job.cancelSignal,
               onDelivered: () => resolver.markDelivered(),
             });
             return;
@@ -7978,6 +7963,7 @@ export const useLlmStream = (
             kind: 'cron',
             taskId: job.id,
             todoWorkChainId: job.todoWorkChainId,
+            cancelSignal: job.cancelSignal,
           });
         },
       );
@@ -7985,6 +7971,7 @@ export const useLlmStream = (
 
     return () => {
       stopped = true;
+      scheduler.setJobCancelledListener?.(null);
       const summary = scheduler.getExitSummary();
       scheduler.stop();
       if (summary) {
@@ -8015,6 +8002,13 @@ export const useLlmStream = (
       registry.setNotificationCallback(undefined);
     };
   }, [admitNotification, config]);
+
+  useEffect(() => {
+    if (!isConfigInitialized) return;
+    const show = createVideoNotifier(addItem, admitNotification);
+    const manager = config.getVideoTaskManager?.();
+    return manager?.setHost(createCliVideoHost(config, show));
+  }, [addItem, admitNotification, config, isConfigInitialized]);
 
   // Register background shell terminal notification callback onto the shared queue.
   useEffect(() => {
@@ -8106,6 +8100,7 @@ export const useLlmStream = (
         awaitedShellResult,
         (text) => addItem({ type: 'notification', text }, Date.now()),
       );
+      pruneCancelledCronNotifications(notificationQueueRef.current);
       if (!notificationQueueRef.current.length && !awaitedShellResult.current)
         return;
       // #10818: interim monitor pulses arrive at whatever rate the monitored
@@ -8161,6 +8156,7 @@ export const useLlmStream = (
             queue.splice(i, 1);
           }
         }
+        pruneCancelledCronNotifications(queue);
         if (queue.length === 0) {
           return;
         }
@@ -8231,12 +8227,16 @@ export const useLlmStream = (
               item.onDeliveryFailed?.();
             },
             onAdmissionFailed: () => {
-              queue.unshift(item);
+              if (!item.cancelSignal?.aborted) {
+                queue.unshift(item);
+              }
               restoreDroppedSummary();
             },
             claimGoalTurn: admission.claimGoalTurn,
             onGoalClaimDeferred: () => {
-              queue.unshift(item);
+              if (!item.cancelSignal?.aborted) {
+                queue.unshift(item);
+              }
               restoreDroppedSummary();
               setNotificationTrigger((n) => n + 1);
             },
@@ -8251,6 +8251,9 @@ export const useLlmStream = (
         while (
           splitIdx < queue.length &&
           queue[splitIdx]!.sendMessageType === targetType &&
+          (splitIdx === 0 ||
+            (queue[0]!.kind !== 'video' &&
+              queue[splitIdx]!.kind !== 'video')) &&
           queue[splitIdx]!.todoWorkChainId === queue[0]!.todoWorkChainId
         ) {
           splitIdx++;
@@ -8268,6 +8271,9 @@ export const useLlmStream = (
           targetType,
           undefined,
           {
+            ...(batch[0]?.kind === 'video'
+              ? { recordedVideoTaskId: batch[0].taskId }
+              : {}),
             notificationDisplayText: combinedDisplayText,
             todoWorkChainId: batch[0]?.todoWorkChainId,
             onAdmissionFailed: () => {
@@ -8282,6 +8288,11 @@ export const useLlmStream = (
             },
             onRequestStarted: () => {
               const now = Date.now();
+              if (batch[0]?.kind === 'video' && batch[0].taskId) {
+                config
+                  .getChatRecordingService()
+                  ?.recordBackgroundNotificationDelivery(batch[0].taskId, true);
+              }
               displayDroppedSummary(now);
               for (const item of batch) {
                 if (!item.displayed) {

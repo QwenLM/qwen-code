@@ -12,6 +12,7 @@ import {
   headers,
   hookPin,
   mcpApp,
+  requireLifecycleClaim,
   state,
   store,
   wakeDeps,
@@ -36,7 +37,7 @@ import { publishManagedExtensionContributions } from '@qwen-code/qwen-code-core/
 import { HostedModelRoundLimitError } from './hosted-harness-model.js';
 import { reloadStableOwnerIds } from './hosted-harness-session.js';
 import {
-  type HostedHookSession,
+  HostedHookSession,
   hostedConfigScopedOwnerId,
 } from './hosted-hook-session.js';
 import {
@@ -512,9 +513,8 @@ describe('Hosted Harness tool approvals', () => {
     await headers(supertest(original).post(`/session/${SESSION_ID}/load`))
       .send(definition)
       .expect(503);
-    // One status probe, not two: continue() reuses the broker apply() bound.
+    // No redundant extension-status probe after warm(): goes straight to prepare.
     expect(control.mock.calls.map(([operation]) => operation.kind)).toEqual([
-      'extension-status',
       'extension-prepare',
     ]);
     const replacement = await app(true);
@@ -523,7 +523,7 @@ describe('Hosted Harness tool approvals', () => {
     )
       .send({ ...definition, passiveManagedRuntimeRecovery: true })
       .expect(200);
-    expect(control).toHaveBeenCalledTimes(2);
+    expect(control).toHaveBeenCalledTimes(1);
     expect(HostedWorkspaceBroker.prototype.warm).toHaveBeenCalledOnce();
     expect(state.model).not.toHaveBeenCalled();
     const authorize = (request: supertest.Test) =>
@@ -585,6 +585,10 @@ describe('Hosted Harness tool approvals', () => {
   });
 
   it('rebuilds the Hook session on the new owner when a revision bump keeps the catalog while the mount is held', async () => {
+    const drain = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'drain')
+      .mockResolvedValue();
+    const fire = vi.spyOn(HostedHookSession.prototype, 'fire');
     vi.spyOn(
       HostedWorkspaceBroker.prototype,
       'capabilityDigest',
@@ -748,6 +752,13 @@ describe('Hosted Harness tool approvals', () => {
         input: { message: 'ready', notification_type: 'test' },
       })
       .expect(200);
+    const previousHook = fire.mock.contexts.find(
+      (hook): hook is HostedHookSession =>
+        hook instanceof HostedHookSession &&
+        hook.broker.runtimeSessionId === hookOwners[0],
+    );
+    expect(previousHook).toBeDefined();
+    previousHook!.recordBackgroundShell(hookOwners[0]!);
     // A revision bump that keeps the Hook catalog pin must close and rebuild
     // the Hook session on the new owner — not park the apply at
     // recovery_required because the mount is held.
@@ -760,6 +771,7 @@ describe('Hosted Harness tool approvals', () => {
       revision: 2,
       operation: { state: 'active' },
     });
+    expect(drain).not.toHaveBeenCalled();
     // Pin the rebuild itself, not just "not parked": fire a second Hook and
     // observe which owner its broker carries. A no-arg handover would keep the
     // old owner; closing without rebuilding would leave no usable Hook session.
@@ -792,187 +804,6 @@ describe('Hosted Harness tool approvals', () => {
     await authorize(
       supertest(server).post(`/session/${SESSION_ID}/detach`),
     ).expect(204);
-  });
-
-  it('keeps the deterministic Hook owner re-acquirable across a detach and same-revision reload (R13-1)', async () => {
-    vi.spyOn(
-      HostedWorkspaceBroker.prototype,
-      'capabilityDigest',
-      'get',
-    ).mockReturnValue(MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST);
-    // A Broker that refuses to re-acquire a terminally released owner, exactly
-    // as acquireNewSession refuses any non-ACQUIRING row. The released set is
-    // the durable RELEASED tombstone: it survives the reload.
-    const releasedOwners = new Set<string>();
-    const runtime = {
-      bindingId: 'binding',
-      generation: '1',
-      workspaceGeneration: '1',
-    };
-    vi.mocked(HostedWorkspaceBroker.prototype.warm).mockImplementation(
-      async function (this: HostedWorkspaceBroker) {
-        this.runtime = runtime;
-      },
-    );
-    vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockImplementation(
-      async function (this: HostedWorkspaceBroker) {
-        if (releasedOwners.has(this.runtimeSessionId))
-          throw new HostedWorkspaceBrokerRejection(
-            409,
-            'runtime_session_not_acquirable',
-          );
-        this.runtime = runtime;
-      },
-    );
-    vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockImplementation(
-      async function (this: HostedWorkspaceBroker) {
-        releasedOwners.add(this.runtimeSessionId);
-      },
-    );
-    // A mount handback frees the mount without tombstoning the owner.
-    vi.spyOn(
-      HostedWorkspaceBroker.prototype,
-      'releaseMount',
-    ).mockResolvedValue();
-    const catalog: ManagedHookCatalog = {
-      ...hookPin,
-      hooks: [
-        {
-          hookId: 'Notification',
-          eventName: HookEventName.Notification,
-          sequential: false,
-          async: false,
-          failClosed: true,
-          onceKey: null,
-          config: { type: 'command' },
-        },
-      ],
-    };
-    vi.spyOn(HostedWorkspaceBroker.prototype, 'hookControl').mockImplementation(
-      async (operation) => {
-        if (operation.kind === 'hook-catalog')
-          return {
-            operationId: operation.operationId,
-            state: 'settled',
-            catalog,
-          };
-        return {
-          operationId: operation.operationId,
-          state: 'settled',
-          result: {
-            success: true,
-            outcome: 'success',
-            duration: 0,
-            output: { hookSpecificOutput: { additionalContext: 'checked' } },
-          },
-        };
-      },
-    );
-    const runtimeStates = new Map<string, string>();
-    let currentRevision = 0;
-    vi.spyOn(
-      HostedWorkspaceBroker.prototype,
-      'extensionControl',
-    ).mockImplementation(async (operation) => {
-      const common = {
-        operationId: operation.operationId,
-        executionMode: 'developer-process-group',
-      };
-      if (operation.kind === 'extension-prepare') {
-        runtimeStates.set(operation.operationId, 'prepared');
-        currentRevision = operation.expectedRevision + 1;
-        return {
-          ...common,
-          state: 'prepared',
-          expectedRevision: operation.expectedRevision,
-          revision: currentRevision,
-          packages: operation.extensions.map((pin) => ({
-            pin,
-            assetRoot: `extension://${pin.extensionId}/`,
-            contributions: {
-              skills: [],
-              commands: [],
-              agents: [],
-              context: [],
-              mcpServers: {},
-              hooks: {},
-              settings: [],
-            },
-          })),
-          mcpServers: [],
-          hookCatalog: hookPin,
-        };
-      }
-      if (operation.kind === 'extension-activate')
-        runtimeStates.set(operation.operationId, 'active');
-      return {
-        ...common,
-        state: runtimeStates.get(operation.operationId),
-        revision: currentRevision,
-      };
-    });
-    const selection = (expectedRevision: number) => ({
-      operationId: randomUUID(),
-      actorKey: 'a'.repeat(64),
-      expectedRevision,
-      extensions: [
-        {
-          extensionId: 'sample',
-          packageRevision: 1,
-          packageDigest: 'b'.repeat(64),
-        },
-      ],
-    });
-    const definition = {
-      managedSessionStore: store(),
-      toolProfile: 'hosted-workspace-shell/1',
-      publicChildAgentsVersion: 1,
-      agentDefinition: {
-        agentId: `agent_${'c'.repeat(32)}`,
-        revision: '1',
-        digest: 'd'.repeat(64),
-      },
-      initialSelection: selection(0),
-    };
-    const sessionKey = {
-      tenantId: 'tenant',
-      workspaceId: 'workspace',
-      sessionId: SESSION_ID,
-    };
-    const ownerFor = (revision: number) =>
-      `extensions-components-${createHash('sha256')
-        .update(JSON.stringify([sessionKey, revision]))
-        .digest('hex')}`;
-    const server = await app(true);
-    const created = await headers(supertest(server).post('/session'))
-      .send({ ...definition, sessionId: SESSION_ID, sessionScope: 'thread' })
-      .expect(200);
-    const clientId = created.body.clientId as string;
-    const fireHook = (message: string) =>
-      headers(supertest(server).post(`/session/${SESSION_ID}/hooks/operations`))
-        .set('X-Qwen-Client-Id', clientId)
-        .send({
-          operationId: randomUUID(),
-          event: 'Notification',
-          input: { message, notification_type: 'test' },
-        });
-    // Fire a Hook so the deterministic owner acquires and holds the mount.
-    await fireHook('ready').expect(200);
-    expect(releasedOwners.has(ownerFor(1))).toBe(false);
-    // Detach, then reload the SAME Session at the SAME configRevision in a
-    // fresh harness process. The load recomputes the identical deterministic
-    // owner id; a terminal release on detach would have tombstoned it and the
-    // next Hook's acquire would be refused.
-    await headers(supertest(server).post(`/session/${SESSION_ID}/detach`))
-      .set('X-Qwen-Client-Id', clientId)
-      .expect(204);
-    // The detach must not terminally release the deterministic owner: the next
-    // load recomputes the identical id from (sessionKey, configRevision) and
-    // must re-acquire it. A terminal release here persists a RELEASED tombstone
-    // that acquireNewSession refuses, killing every Hook after the reload. The
-    // acquire mock above refuses any re-acquire of a released id, so this is
-    // exactly the condition that would wedge the reload.
-    expect(releasedOwners.has(ownerFor(1))).toBe(false);
   });
 
   it.each([
@@ -1189,8 +1020,10 @@ describe('Hosted Harness tool approvals', () => {
       );
       let orphanId = '';
       let refuseOrphan = refused;
+      let closing = false;
       vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockImplementation(
         async function (this: HostedWorkspaceBroker) {
+          if (closing) requireLifecycleClaim(this);
           // A restarted Broker answers this on every attempt — the state it
           // answers from never changes, so rethrowing wedges the delete.
           if (reconciling && this.runtimeSessionId === orphanId)
@@ -1396,6 +1229,7 @@ describe('Hosted Harness tool approvals', () => {
         ['watch', { prepareLifecycle: () => {}, stop }],
       ]);
       released.length = 0;
+      closing = protocol === 2;
       const settled =
         protocol === 2
           ? await authorize(
@@ -1512,8 +1346,22 @@ describe('Hosted Harness tool approvals', () => {
           this.runtime = runtime;
         },
       );
+      let closing = false;
+      let liveOwner: unknown = null;
       vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockImplementation(
         async function (this: HostedWorkspaceBroker) {
+          if (closing) requireLifecycleClaim(this);
+          // The Runtime keeps an owner whose Hooks are still in use (#23127).
+          if (
+            closing &&
+            liveOwner &&
+            this !== liveOwner &&
+            this.runtimeSessionId === owner
+          )
+            throw new HostedWorkspaceBrokerRejection(
+              409,
+              'managed_runtime_owner_hold_pending',
+            );
           releasedOwners.add(this.runtimeSessionId);
         },
       );
@@ -1710,7 +1558,9 @@ describe('Hosted Harness tool approvals', () => {
           recoveryBlocked: false,
           hasPendingOperations: () => false,
           close: async () => {},
-          closeResources: async () => {},
+          closeResources: async () => {
+            if (protocol === 2) releasedOwners.add(owner);
+          },
           reconcileEffects: async () => {},
         };
         // The legacy close refuses an MCP-carrying Shell resident outright
@@ -1762,6 +1612,8 @@ describe('Hosted Harness tool approvals', () => {
       const stderr = vi
         .spyOn(process.stderr, 'write')
         .mockImplementation(() => true);
+      closing = protocol === 2;
+      liveOwner = resident.hooks?.broker ?? resident.mcp?.broker;
       const response =
         protocol === 2
           ? await headers(

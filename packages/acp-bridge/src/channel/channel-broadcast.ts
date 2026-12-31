@@ -9,7 +9,16 @@ import {
   BridgeTimeoutError,
   SERVE_CONTROL_EXT_METHODS,
 } from '../status.js';
+import type { ClientSideConnection } from '@agentclientprotocol/sdk';
+import type {
+  DaemonToChildRequests,
+  ParamsOf,
+  ResultOf,
+} from '@qwen-code/acp-protocol/child/contract.js';
+import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import { PERMISSIONS_SET_RULES_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
+import { requestChild } from './request-child.js';
 import { WorkspaceChangePartiallyAppliedError } from '../bridgeErrors.js';
 import { raceLongLived } from '../utils/race-long-lived.js';
 import { withTimeout } from '../utils/with-timeout.js';
@@ -17,12 +26,7 @@ import { withTimeout } from '../utils/with-timeout.js';
 export interface ShardBroadcastTarget {
   readonly id: string;
   readonly harness: HarnessChannel;
-  readonly connection: {
-    extMethod(
-      method: string,
-      params: Record<string, unknown>,
-    ): Promise<Record<string, unknown>>;
-  };
+  readonly connection: Pick<ClientSideConnection, 'extMethod'>;
 }
 
 export interface ShardBroadcastContext<T extends ShardBroadcastTarget> {
@@ -31,13 +35,15 @@ export interface ShardBroadcastContext<T extends ShardBroadcastTarget> {
   readonly withWorkspaceControl: <R>(
     channel: HarnessChannel,
     fn: () => Promise<R>,
+    recordUse?: boolean,
+    retireOnTimeout?: boolean,
   ) => Promise<R>;
-  readonly invokeChannel: (
+  readonly invokeChannel: <M extends keyof DaemonToChildRequests>(
     target: T,
-    method: string,
-    params: Record<string, unknown>,
+    method: M,
+    params: ParamsOf<DaemonToChildRequests, M>,
     timeoutMs: number,
-  ) => Promise<Record<string, unknown>>;
+  ) => Promise<ResultOf<DaemonToChildRequests, M>>;
   readonly onWarning: (message: string) => void;
   readonly retireUnacknowledged?: (target: T) => Promise<unknown>;
 }
@@ -51,9 +57,8 @@ const DIRECT_FANOUT_METHODS = new Set<string>([
   SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
   SERVE_CONTROL_EXT_METHODS.projectHooksApprove,
   SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+  SERVE_CONTROL_EXT_METHODS.compiledIndexReload,
 ]);
-
-const PERMISSIONS_SET_RULES_METHOD = 'qwen/permissions/setRules';
 
 /**
  * Whether a workspace command actually contacts sibling shards. Callers that
@@ -72,32 +77,47 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
 
 async function throwIfUnacknowledged<T extends ShardBroadcastTarget>(
   ctx: ShardBroadcastContext<T>,
-  settled: ReadonlyArray<PromiseSettledResult<Record<string, unknown>>>,
+  settled: ReadonlyArray<PromiseSettledResult<unknown>>,
   siblings: readonly T[],
   kind: string,
   result: unknown,
+  validateFulfilled?: (value: unknown) => string | undefined,
 ): Promise<void> {
-  const failed = siblings.filter(
-    (_, index) => settled[index]?.status === 'rejected',
-  );
-  if (failed.length > 0) {
+  const failures: Array<{ sibling: T; reason: string }> = [];
+  siblings.forEach((sibling, index) => {
+    const outcome = settled[index];
+    if (!outcome) return;
+    if (outcome.status === 'rejected') {
+      failures.push({
+        sibling,
+        reason:
+          outcome.reason instanceof Error
+            ? outcome.reason.message
+            : String(outcome.reason),
+      });
+      return;
+    }
+    const invalidReason = validateFulfilled?.(outcome.value);
+    if (invalidReason) {
+      failures.push({ sibling, reason: invalidReason });
+    }
+  });
+  if (failures.length > 0) {
     // Log each reason before retiring: the thrown error carries only channel
     // ids, so without this an operator cannot tell a disk-reload refusal from
     // a transport timeout.
-    siblings.forEach((sibling, index) => {
-      const outcome = settled[index];
-      if (outcome?.status !== 'rejected') return;
+    for (const { sibling, reason } of failures) {
       ctx.onWarning(
-        `qwen serve: ${kind} fan-out failed on ACP shard ${sibling.id}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`,
+        `qwen serve: ${kind} fan-out failed on ACP shard ${sibling.id}: ${reason}`,
       );
-    });
+    }
     await Promise.allSettled(
-      failed.map((sibling) => ctx.retireUnacknowledged?.(sibling)),
+      failures.map(({ sibling }) => ctx.retireUnacknowledged?.(sibling)),
     );
     throw new WorkspaceChangePartiallyAppliedError(
       0,
       kind,
-      failed.map((sibling) => sibling.id),
+      failures.map(({ sibling }) => sibling.id),
       result,
     );
   }
@@ -105,7 +125,7 @@ async function throwIfUnacknowledged<T extends ShardBroadcastTarget>(
 
 function mergeWorkspaceCommandResult(
   primaryResult: unknown,
-  settled: ReadonlyArray<PromiseSettledResult<Record<string, unknown>>>,
+  settled: ReadonlyArray<PromiseSettledResult<unknown>>,
 ): unknown {
   if (!isObjectRecord(primaryResult)) return primaryResult;
   const responses = [
@@ -178,14 +198,16 @@ function mergeWorkspaceCommandResult(
  */
 export async function fanOutWorkspaceCommandToShards<
   T extends ShardBroadcastTarget,
+  M extends keyof DaemonToChildRequests,
 >(
   ctx: ShardBroadcastContext<T>,
   primary: T,
   primaryResult: unknown,
-  method: string,
-  params: Record<string, unknown> | undefined,
+  method: M,
+  request: ParamsOf<DaemonToChildRequests, M>,
   timeoutMs: number,
 ): Promise<unknown> {
+  const params = request as Record<string, unknown>;
   const isDirect = DIRECT_FANOUT_METHODS.has(method);
   const isPermissions = method === PERMISSIONS_SET_RULES_METHOD;
   if (!isDirect && !isPermissions) return primaryResult;
@@ -197,20 +219,16 @@ export async function fanOutWorkspaceCommandToShards<
 
   const isDirectories =
     method === SERVE_CONTROL_EXT_METHODS.workspaceDirectories;
-  const fanoutMethod =
-    isPermissions || isDirectories
-      ? SERVE_CONTROL_EXT_METHODS.workspaceChange
-      : method;
-  const fanoutParams: Record<string, unknown> = isDirectories
-    ? {
+  const change: WorkspaceChangeParams | undefined = isDirectories
+    ? ({
         v: 1,
         revision: 0,
         kind: 'directories',
         tightening: false,
-        cwd: params?.['cwd'] ?? ctx.boundWorkspace,
-        action: params?.['action'],
-        path: params?.['path'],
-      }
+        cwd: ctx.boundWorkspace,
+        action: params['action'],
+        path: params['path'],
+      } as WorkspaceChangeParams)
     : isPermissions
       ? {
           v: 1,
@@ -218,29 +236,67 @@ export async function fanOutWorkspaceCommandToShards<
           kind: 'permissions',
           tightening: false,
           cwd: ctx.boundWorkspace,
-          ...(params?.['scope'] === 'user' || params?.['scope'] === 'workspace'
+          ...(params['scope'] === 'user' || params['scope'] === 'workspace'
             ? { scope: params['scope'] }
             : {}),
         }
-      : (params ?? {});
+      : undefined;
 
+  const isModelPreferencesReload =
+    method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+    params['modelPreferencesOnly'] === true;
   const settled = await Promise.allSettled(
     siblings.map((sibling) =>
-      ctx.withWorkspaceControl(sibling.harness, () =>
-        ctx.invokeChannel(sibling, fanoutMethod, fanoutParams, timeoutMs),
+      ctx.withWorkspaceControl(
+        sibling.harness,
+        (): Promise<unknown> =>
+          change
+            ? ctx.invokeChannel(
+                sibling,
+                SERVE_CONTROL_EXT_METHODS.workspaceChange,
+                change,
+                timeoutMs,
+              )
+            : ctx.invokeChannel(sibling, method, request, timeoutMs),
+        true,
+        !isModelPreferencesReload,
       ),
     ),
   );
 
   const isSettingsReload =
     method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-    params?.['generatedUiOnly'] !== true;
+    params['generatedUiOnly'] !== true &&
+    params['modelPreferencesOnly'] !== true;
+  const validateCompiledIndexAck =
+    method === SERVE_CONTROL_EXT_METHODS.compiledIndexReload
+      ? (value: unknown): string | undefined => {
+          if (!isObjectRecord(value) || value['accepted'] !== true) {
+            return 'did not accept compiled index reload';
+          }
+          if (
+            !isObjectRecord(primaryResult) ||
+            primaryResult['accepted'] !== true
+          ) {
+            return 'accepted compiled index reload while primary shard did not';
+          }
+          if (
+            params['restorePrevious'] !== true &&
+            typeof primaryResult['rev'] === 'string' &&
+            value['rev'] !== primaryResult['rev']
+          ) {
+            return `loaded compiled index rev ${String(value['rev'])} instead of ${primaryResult['rev']}`;
+          }
+          return undefined;
+        }
+      : undefined;
   if (
     isPermissions ||
     isDirectories ||
     isSettingsReload ||
     method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove ||
-    method === SERVE_CONTROL_EXT_METHODS.workspaceHooksReload
+    method === SERVE_CONTROL_EXT_METHODS.workspaceHooksReload ||
+    method === SERVE_CONTROL_EXT_METHODS.compiledIndexReload
   ) {
     await throwIfUnacknowledged(
       ctx,
@@ -254,9 +310,32 @@ export async function fanOutWorkspaceCommandToShards<
             ? 'settings'
             : method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove
               ? 'projectHooksApprove'
-              : 'workspaceHooksReload',
+              : method === SERVE_CONTROL_EXT_METHODS.compiledIndexReload
+                ? 'compiledIndexReload'
+                : 'workspaceHooksReload',
       primaryResult,
+      validateCompiledIndexAck,
     );
+  }
+  if (isModelPreferencesReload) {
+    const failed = siblings.filter(
+      (_, index) => settled[index]?.status === 'rejected',
+    );
+    if (failed.length > 0) {
+      siblings.forEach((sibling, index) => {
+        const outcome = settled[index];
+        if (outcome?.status !== 'rejected') return;
+        ctx.onWarning(
+          `qwen serve: modelPreferences fan-out failed on ACP shard ${sibling.id}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`,
+        );
+      });
+      throw new WorkspaceChangePartiallyAppliedError(
+        0,
+        'settings',
+        failed.map((sibling) => sibling.id),
+        primaryResult,
+      );
+    }
   }
 
   settled.forEach((outcome, idx) => {
@@ -274,7 +353,8 @@ export async function fanOutWorkspaceCommandToShards<
         settled.every(
           (outcome) =>
             outcome.status === 'fulfilled' &&
-            outcome.value?.['reloaded'] === true,
+            isObjectRecord(outcome.value) &&
+            outcome.value['reloaded'] === true,
         ),
     };
   }
@@ -306,11 +386,12 @@ export async function fanOutWorkspaceCommandToShards<
  */
 export async function fanOutExtMethodToSiblingShards<
   T extends ShardBroadcastTarget,
+  M extends keyof DaemonToChildRequests,
 >(
   ctx: ShardBroadcastContext<T>,
   primary: T,
-  method: string,
-  params: Record<string, unknown>,
+  method: M,
+  params: ParamsOf<DaemonToChildRequests, M>,
   timeoutMs: number,
   requiredChange?: { kind: string; result: unknown },
 ): Promise<void> {
@@ -366,10 +447,7 @@ export function createShardBroadcastContext<
   liveChannels: () => T[];
   withWorkspaceControl: ShardBroadcastContext<T>['withWorkspaceControl'];
   closedReject: (target: T) => Promise<never>;
-  trackReload: (
-    target: T,
-    pending: Promise<Record<string, unknown>>,
-  ) => Promise<Record<string, unknown>>;
+  trackReload: <R>(target: T, pending: Promise<R>) => Promise<R>;
   onWarning: (message: string) => void;
   retire: (target: T) => Promise<unknown>;
 }): ShardBroadcastContext<T> {
@@ -377,14 +455,16 @@ export function createShardBroadcastContext<
     boundWorkspace: deps.boundWorkspace,
     liveChannels: deps.liveChannels,
     withWorkspaceControl: deps.withWorkspaceControl,
-    invokeChannel: async (target, method, params, timeoutMs) => {
+    invokeChannel: async (target, method, request, timeoutMs) => {
+      const params = request as Record<string, unknown>;
       const pending = raceLongLived(
-        target.connection.extMethod(method, params),
+        requestChild(target.connection, method, request),
         deps.closedReject(target),
       );
       return await withTimeout(
         method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-          params['generatedUiOnly'] !== true
+          params['generatedUiOnly'] !== true &&
+          params['modelPreferencesOnly'] !== true
           ? deps.trackReload(target, pending)
           : pending,
         timeoutMs,
@@ -448,7 +528,7 @@ export async function reconcileCompletedMcpAuthentications<
         cwd: ctx.boundWorkspace,
         serverName,
         action: 'authenticate',
-      },
+      } satisfies WorkspaceChangeParams,
       timeoutMs,
     );
   }

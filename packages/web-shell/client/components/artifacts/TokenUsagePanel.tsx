@@ -168,6 +168,9 @@ export function TokenUsagePanel({
           setStatus(snapshot);
           setLastUpdated(Date.now());
           setError(null);
+          if (snapshot.unavailable) {
+            pollingPausedRef.current = true;
+          }
         })
         .catch((loadError: unknown) => {
           if (!mountedRef.current) return;
@@ -1400,18 +1403,30 @@ function ModelPerformance({
         ))}
       </dl>
       {m.failures && Object.keys(m.failures.byKind).length > 0 && (
-        <FailureKinds byKind={m.failures.byKind} />
+        <FailureKinds
+          byKind={m.failures.byKind}
+          truncated={m.failures.truncated === true}
+        />
       )}
     </div>
   );
 }
 
-function FailureKinds({ byKind }: { byKind: Record<string, number> }) {
+function FailureKinds({
+  byKind,
+  truncated,
+}: {
+  byKind: Record<string, number>;
+  truncated?: boolean;
+}) {
   const { t } = useI18n();
   const text = t('tokenUsage.failuresByKind', {
     kinds: Object.entries(byKind)
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(([kind, count]) => `${kind} ×${formatCount(count)}`)
+      .map(
+        ([kind, count]) =>
+          `${truncated ? '≥' : ''}${kind} ×${formatCount(count)}`,
+      )
       .join(' · '),
   });
   return (

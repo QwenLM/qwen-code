@@ -398,6 +398,22 @@ describe('resolveDisplayMessages and buildDisplayMessages', () => {
       expect(actual).toEqual(expected);
     }
 
+    // Cache metadata preserves hiddenCount and lastHiddenIndex across recap split.
+    const splitAfterHidden = resolveDisplayMessages(
+      null,
+      base,
+      recap(0, 'ms-1'),
+    );
+    expect(splitAfterHidden.hiddenCount).toBe(2);
+    expect(splitAfterHidden.lastHiddenIndex).toBe(3);
+    const splitBeforeHidden = resolveDisplayMessages(
+      null,
+      base,
+      recap(0, 'ms-2'),
+    );
+    expect(splitBeforeHidden.hiddenCount).toBe(2);
+    expect(splitBeforeHidden.lastHiddenIndex).toBe(3);
+
     // replace-one before lastHiddenIndex falls back cleanly.
     let cache: DisplayMessagesCache = resolveDisplayMessages(null, base, null);
     const editedBeforeHidden = base.slice();
@@ -425,6 +441,8 @@ describe('resolveDisplayMessages and buildDisplayMessages', () => {
     expect(cache.displayMessages).toEqual(
       buildDisplayMessages(appendedHidden, null),
     );
+    expect(cache.hiddenCount).toBe(3);
+    expect(cache.lastHiddenIndex).toBe(5);
 
     // Follow-up streaming update after the newly appended hidden message stays exact.
     const streamedAfterSwitch = appendedHidden.slice();
@@ -441,6 +459,22 @@ describe('resolveDisplayMessages and buildDisplayMessages', () => {
     expect(cache.displayMessages).toEqual(
       buildDisplayMessages(streamedAfterSwitch, null),
     );
+
+    // Visible-only append-tail preserves cached lastHiddenIndex.
+    const appendedVisibleOnly = [
+      ...streamedAfterSwitch,
+      userMsg('u-3', 'visible tail'),
+    ];
+    cache = resolveDisplayMessages(cache, appendedVisibleOnly, null, {
+      kind: 'append-tail',
+      previous: streamedAfterSwitch,
+      appendedStartIndex: streamedAfterSwitch.length,
+    });
+    expect(cache.displayMessages).toEqual(
+      buildDisplayMessages(appendedVisibleOnly, null),
+    );
+    expect(cache.hiddenCount).toBe(3);
+    expect(cache.lastHiddenIndex).toBe(5);
 
     // append-tail when recapMessage is active falls back cleanly to recompute anchorIndex clamping.
     const smallBase = [userMsg('u-1')];
@@ -612,6 +646,24 @@ describe('LiveMessageList end-to-end incremental pipeline with real store and us
       buildDisplayMessages(messagesRef.current, anchoredRecap),
     );
 
+    // Client observation times alone must not add a span or invalidate either cache.
+    now = 1_050;
+    const untimed = {
+      type: 'tool.update',
+      toolCallId: 'untimed',
+      toolName: 'read_file',
+      toolKind: 'read',
+    } as const;
+    store.dispatch({ ...untimed, status: 'in_progress' });
+    now = 1_150;
+    store.dispatch({ ...untimed, status: 'completed' });
+    syncFromStore(store);
+    expect(harness.todoTimeline).toBe(timelineAfterMod);
+    expect(harness.todoDetails).toBe(detailsAfterMod);
+    expect(harness.todoDetails).toEqual(
+      computeTodoDetails(messagesRef.current),
+    );
+
     // A non-todo tool starting and completing updates todoDetails while leaving todoTimeline stable.
     now = 1_200;
     store.dispatch({
@@ -628,6 +680,8 @@ describe('LiveMessageList end-to-end incremental pipeline with real store and us
       toolName: 'read_file',
       toolKind: 'read',
       status: 'completed',
+      startedAt: 1_180,
+      durationMs: 300,
     });
     syncFromStore(store);
     expect(harness.todoTimeline).toBe(timelineAfterMod);
@@ -640,6 +694,7 @@ describe('LiveMessageList end-to-end incremental pipeline with real store and us
     now = 1_650;
     store.dispatch({
       type: 'tool.update',
+      serverTimestamp: 1_600,
       toolCallId: 'todo-2',
       toolName: 'todo_write',
       toolKind: 'think',

@@ -25,7 +25,10 @@ import lockfile from 'proper-lockfile';
 import { Mutex } from 'async-mutex';
 import { isNodeError } from '../../utils/errors.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
-import { atomicWriteJSON } from '../../utils/atomicFileWrite.js';
+import {
+  atomicWriteFile,
+  atomicWriteJSON,
+} from '../../utils/atomicFileWrite.js';
 import { getTasksDir, sanitizeName } from './teamHelpers.js';
 import type { SwarmTask, SwarmTaskStatus } from './types.js';
 
@@ -48,6 +51,9 @@ const MAX_METADATA_BYTES = 32_768;
  * over a large board risks EMFILE under fd pressure.
  */
 const MAX_PARALLEL_TASK_READS = 16;
+
+const HIGH_WATERMARK_FILE = '.highwatermark';
+const TASK_DIR_LOCK_FILE = '.lock';
 
 function assertMetadataWithinLimit(
   metadata: Record<string, unknown> | undefined,
@@ -136,6 +142,54 @@ async function withTaskFileLock<T>(
         await release();
       } catch (error) {
         debug.warn('Failed to release task lock:', error);
+      }
+    }
+  });
+}
+
+async function withTaskDirLock<T>(
+  dir: string,
+  fn: () => Promise<T>,
+  onMissing?: () => T,
+): Promise<T> {
+  const lockTarget = path.join(dir, TASK_DIR_LOCK_FILE);
+  return getTaskFileLock(lockTarget).runExclusive(async () => {
+    if (!onMissing) {
+      await fs.mkdir(dir, { recursive: true });
+    }
+    try {
+      const handle = await fs.open(
+        lockTarget,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+      );
+      await handle.close();
+    } catch (err) {
+      if (isNodeError(err) && err.code === 'ENOENT' && onMissing) {
+        return onMissing();
+      }
+      if (!isNodeError(err) || err.code !== 'EEXIST') throw err;
+    }
+    let release: (() => Promise<void>) | undefined;
+    try {
+      release = await lockfile.lock(lockTarget, LOCK_OPTIONS);
+    } catch (err) {
+      if (isNodeError(err) && err.code === 'ENOENT' && onMissing) {
+        return onMissing();
+      }
+      throw err;
+    }
+    try {
+      return await fn();
+    } catch (err) {
+      if (isNodeError(err) && err.code === 'ENOENT' && onMissing) {
+        return onMissing();
+      }
+      throw err;
+    } finally {
+      try {
+        await release();
+      } catch (error) {
+        debug.warn('Failed to release task dir lock:', error);
       }
     }
   });
@@ -249,6 +303,7 @@ export async function createTask(
     description: string;
     activeForm?: string;
     owner?: string;
+    blockedBy?: string[];
     metadata?: Record<string, unknown>;
   },
 ): Promise<SwarmTask> {
@@ -263,7 +318,7 @@ export async function createTask(
   // race on task_create simultaneously.
   const MAX_RETRIES = 15;
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-    const nextId = await getNextTaskId(dir);
+    const nextId = await allocateNextTaskId(dir);
     const task: SwarmTask = {
       id: nextId,
       subject: opts.subject,
@@ -272,7 +327,7 @@ export async function createTask(
       owner: opts.owner,
       status: 'pending',
       blocks: [],
-      blockedBy: [],
+      blockedBy: opts.blockedBy ? Array.from(new Set(opts.blockedBy)) : [],
       metadata: opts.metadata,
     };
 
@@ -641,6 +696,13 @@ export async function deleteTask(
 
       const deps = new Set<string>([...task.blocks, ...task.blockedBy]);
       deps.delete(taskId);
+
+      // Persist the deleted ID before unlinking so directories created before
+      // `.highwatermark` existed never reuse this ID on the next createTask.
+      await ensureHighWatermarkAtLeast(
+        path.dirname(taskPath),
+        parsePositiveInt(taskId),
+      );
 
       try {
         await fs.unlink(taskPath);
@@ -1111,22 +1173,68 @@ export async function getAgentStatuses(
 
 // ─── Helpers ────────────────────────────────────────────────
 
-/** Get the next task ID by scanning existing files. */
-async function getNextTaskId(dir: string): Promise<string> {
+function parsePositiveInt(raw: string): number {
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) return 0;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : 0;
+}
+
+async function readHighWatermark(dir: string): Promise<number> {
+  try {
+    const raw = await fs.readFile(path.join(dir, HIGH_WATERMARK_FILE), 'utf-8');
+    return parsePositiveInt(raw);
+  } catch (err) {
+    if (isNodeError(err) && err.code === 'ENOENT') return 0;
+    debug.warn(`Failed to read task high-water mark in ${dir}: ${err}`);
+    return 0;
+  }
+}
+
+async function scanMaxTaskId(dir: string): Promise<number> {
   let entries: string[];
   try {
     entries = await fs.readdir(dir);
-  } catch {
-    return '1';
+  } catch (err) {
+    if (isNodeError(err) && err.code === 'ENOENT') return 0;
+    throw err;
   }
 
   let maxId = 0;
   for (const entry of entries) {
     if (!entry.endsWith('.json')) continue;
-    const num = parseInt(entry.replace('.json', ''), 10);
-    if (!isNaN(num) && num > maxId) {
+    const num = parsePositiveInt(entry.slice(0, -'.json'.length));
+    if (num > maxId) {
       maxId = num;
     }
   }
-  return String(maxId + 1);
+  return maxId;
+}
+
+async function allocateNextTaskId(dir: string): Promise<string> {
+  return withTaskDirLock(dir, async () => {
+    const [persisted, maxExisting] = await Promise.all([
+      readHighWatermark(dir),
+      scanMaxTaskId(dir),
+    ]);
+    const nextId = Math.max(persisted, maxExisting) + 1;
+    await atomicWriteFile(path.join(dir, HIGH_WATERMARK_FILE), `${nextId}\n`);
+    return String(nextId);
+  });
+}
+
+async function ensureHighWatermarkAtLeast(
+  dir: string,
+  minId: number,
+): Promise<void> {
+  if (minId <= 0 || (await readHighWatermark(dir)) >= minId) return;
+  await withTaskDirLock(
+    dir,
+    async () => {
+      const persisted = await readHighWatermark(dir);
+      if (persisted >= minId) return;
+      await atomicWriteFile(path.join(dir, HIGH_WATERMARK_FILE), `${minId}\n`);
+    },
+    () => undefined,
+  );
 }

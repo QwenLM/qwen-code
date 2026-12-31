@@ -116,10 +116,10 @@ function fixture(
   );
   const session = {
     authority: {
-      eventsInSequenceRange: (from: number, through: number) =>
-        events.filter(
-          (event) => event.sequence >= from && event.sequence <= through,
-        ),
+      eventOutline: (through: number) =>
+        events.filter((event) => event.sequence <= through),
+      findLastEvent: (matches: (event: ManagedSessionEvent) => boolean) =>
+        events.findLast(matches),
     },
     resources: { read },
   } as unknown as Pick<ManagedSession, 'authority' | 'resources'>;

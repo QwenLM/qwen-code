@@ -192,6 +192,60 @@ describe('AcpHttpTransport', () => {
     }
   });
 
+  it('maps SDK requireIdle close through ACP HTTP to 409 busy and 204 success', async () => {
+    let busy = true;
+    const { fetch, calls } = initAwareFetch({
+      capabilitiesResult: {
+        v: 1,
+        features: [],
+        modelServices: [],
+        transports: ['acp-http'],
+        sessionCloseRequireIdle: true,
+      },
+      subsequentReply: ({ body }) => {
+        const request = JSON.parse(body!);
+        if (busy) {
+          return jsonResponse(200, {
+            jsonrpc: '2.0',
+            id: request.id,
+            error: {
+              code: -32603,
+              message: 'busy',
+              data: { errorKind: 'session_busy', httpStatus: 409 },
+            },
+          });
+        }
+        return jsonResponse(200, {
+          jsonrpc: '2.0',
+          id: request.id,
+          result: {},
+        });
+      },
+    });
+    const transport = new AcpHttpTransport('http://d', undefined, fetch);
+    const client = new DaemonClient({ baseUrl: 'http://d', transport });
+    try {
+      await expect(
+        client.closeSession('s-1', undefined, { requireIdle: true }),
+      ).rejects.toMatchObject({
+        status: 409,
+        body: {
+          data: { errorKind: 'session_busy', httpStatus: 409 },
+        },
+      });
+      expect(JSON.parse(calls.at(-1)!.body!)).toMatchObject({
+        method: 'session/close',
+        params: { sessionId: 's-1', requireIdle: true },
+      });
+      busy = false;
+      await expect(
+        client.closeSession('s-1', undefined, { requireIdle: true }),
+      ).resolves.toBeUndefined();
+    } finally {
+      transport.dispose();
+    }
+  });
+
   it('preserves the HTTP ACP rejection for unsupported reasoning options', async () => {
     const message =
       'ConfigId not supported by this transport: reasoning_effort';

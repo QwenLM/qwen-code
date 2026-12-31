@@ -59,6 +59,8 @@ function setup(
     targetDir: '/tmp',
     cwd: '/tmp',
     disableAllHooks: !options.hookOutput,
+    // A stream-json host answers once it sent `initialize`.
+    sdkMode: options.config?.inputFormat === InputFormat.STREAM_JSON,
     ...options.config,
   });
   const execute = vi.fn(async () => ({
@@ -296,6 +298,7 @@ describe('headless-owned Mod tool.check restriction', () => {
   it.each([
     [{}, Kind.Read, { isReadOnly: true }],
     [{ inputFormat: InputFormat.STREAM_JSON }, Kind.Edit, { approver: 'host' }],
+    [{ inputFormat: InputFormat.STREAM_JSON, sdkMode: false }, Kind.Edit, {}],
     [
       { interactive: true },
       Kind.Search,
@@ -742,7 +745,12 @@ describe('headless-owned Mod tool.check restriction', () => {
       'keeps the unchanged native ask executable under %s',
       async (approvalMode) => {
         const check = vi.fn<ModToolCheck>(async (_input, verdict) => verdict);
-        const harness = await setupWithMode(check, 'ask', approvalMode);
+        const harness = await setupWithMode(
+          check,
+          'ask',
+          approvalMode,
+          'person',
+        );
         expect((await harness.run()).status).toBe('success');
         expect(check.mock.calls[0][1]).toEqual({ decision: 'ask' });
         expect(harness.waiting()).toBeUndefined();

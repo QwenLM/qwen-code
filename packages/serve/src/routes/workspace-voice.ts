@@ -19,6 +19,7 @@ import {
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import {
   loadSettings,
+  readSettingsSnapshot,
   SettingScope,
   type LoadedSettings,
 } from '@qwen-code/settings/config/settings.js';
@@ -42,6 +43,7 @@ import {
   isVoiceEnabled,
   isVoiceMode,
   readVoiceModel,
+  validateVoiceLanguageValue,
 } from '../support/services/voice-settings.js';
 import {
   MAX_VOICE_LANGUAGE_LENGTH,
@@ -95,6 +97,7 @@ type PersistSettings = (
   workspace: string,
   writes: WorkspaceSettingsWrites,
   assertGenerationOpen?: () => void,
+  snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
 ) => Promise<void>;
 
 export interface WorkspaceVoiceRouteDeps {
@@ -141,7 +144,7 @@ export interface WorkspaceQualifiedVoiceRouteDeps {
   getCacheVersion?: () => number;
 }
 
-function sendVoiceError(res: Response, err: unknown): boolean {
+export function sendVoiceError(res: Response, err: unknown): boolean {
   if (err instanceof SubscriptionOAuthError) {
     if (err.retryAfterMs !== undefined) {
       res.set('Retry-After', String(Math.ceil(err.retryAfterMs / 1000)));
@@ -200,20 +203,19 @@ export function parseWorkspaceVoiceUpdateParams(
     parsed.mode = body['mode'];
   }
   if ('language' in body) {
-    if (typeof body['language'] !== 'string') {
+    const validation = validateVoiceLanguageValue(body['language']);
+    if (!validation.ok) {
       return {
-        error: '`language` must be a string',
+        error:
+          validation.reason === 'type'
+            ? '`language` must be a string'
+            : validation.reason === 'length'
+              ? `\`language\` exceeds the ${MAX_VOICE_LANGUAGE_LENGTH}-character limit`
+              : '`language` must not contain control characters',
         code: 'invalid_voice_language',
       };
     }
-    const language = body['language'].trim();
-    if (language.length > MAX_VOICE_LANGUAGE_LENGTH) {
-      return {
-        error: `\`language\` exceeds the ${MAX_VOICE_LANGUAGE_LENGTH}-character limit`,
-        code: 'invalid_voice_language',
-      };
-    }
-    parsed.language = language;
+    parsed.language = validation.language;
   }
   if ('voiceModel' in body) {
     if (typeof body['voiceModel'] !== 'string') {
@@ -291,9 +293,15 @@ async function persistVoiceUpdate(
           deps.boundWorkspace,
           planWrites,
           assertGenerationOpen,
+          deps.env,
         );
       } else {
-        await deps.persistSettings(deps.boundWorkspace, planWrites);
+        await deps.persistSettings(
+          deps.boundWorkspace,
+          planWrites,
+          undefined,
+          deps.env,
+        );
       }
     } catch (err) {
       if (err instanceof WorkspaceSettingsPartialPersistError) {
@@ -390,6 +398,13 @@ function requestAbortSignal(req: Request, res: Response): AbortSignal {
 
 function loadVoiceSettings(deps: WorkspaceVoiceRouteDeps): LoadedSettings {
   const workspaceTrusted = deps.isWorkspaceTrusted?.();
+  if (deps.env && workspaceTrusted !== undefined) {
+    return readSettingsSnapshot(deps.boundWorkspace, {
+      environment: deps.env,
+      workspaceTrusted,
+      tolerateUnsupportedVersion: true,
+    });
+  }
   return loadSettings(
     deps.boundWorkspace,
     deps.env

@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import {
   LineTooLongError,
   readJsonLines,
   scrubAgentEnv,
+  terminateAgentProcess,
 } from './agent-process.js';
 
 describe('readJsonLines', () => {
@@ -57,5 +59,41 @@ describe('scrubAgentEnv', () => {
       CLAUDE_CODE_GIT_BASH_PATH: 'C:\\bash.exe',
       EXTRA: 'x',
     });
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('terminateAgentProcess', () => {
+  it('does not signal a recycled pid group after the child has exited', async () => {
+    const unrelated = spawn(
+      process.execPath,
+      ['-e', 'setInterval(() => {}, 1000)'],
+      { detached: true, stdio: 'ignore' },
+    );
+    await new Promise<void>((resolve, reject) => {
+      unrelated.once('error', reject);
+      unrelated.once('spawn', () => resolve());
+    });
+    const pid = unrelated.pid!;
+    try {
+      const exitedChild = {
+        pid,
+        exitCode: 0,
+        signalCode: null,
+        stdin: null,
+        kill: () => true,
+      } as unknown as Parameters<typeof terminateAgentProcess>[0];
+      await terminateAgentProcess(exitedChild, 20);
+      expect(unrelated.signalCode).toBeNull();
+      expect(() => process.kill(pid, 0)).not.toThrow();
+    } finally {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+      if (unrelated.exitCode === null && unrelated.signalCode === null) {
+        await new Promise((resolve) => unrelated.once('exit', resolve));
+      }
+    }
   });
 });

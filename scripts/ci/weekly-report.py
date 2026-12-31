@@ -19,7 +19,7 @@ LINT = "Lint & Static (ubuntu-latest, Node 22.x)"
 UNIT = "Test (ubuntu-latest, Node 22.x)"
 INTEGRATION = "Integration Tests (no-AK, No Sandbox)"
 REQUIRED = {"Classify PR", LINT, UNIT, INTEGRATION}
-SHARDS = {f"Linux unit tests (shard {i}/2)" for i in (1, 2)}
+SHARDS = {f"Linux unit tests (shard {i}/3)" for i in (1, 2, 3)}
 NO_AK = {f"Integration Tests (no-AK, shard {i}/2)" for i in (1, 2)}
 TEST_PATH = re.compile(r"(?:packages|integrations|scripts/tests)/[a-zA-Z0-9_./-]{1,180}\.(?:test|spec)\.[cm]?[jt]sx?")
 

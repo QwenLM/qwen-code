@@ -108,6 +108,9 @@ describe('strict-pr-verifier', () => {
         'packages/serve/src/support/commands/autofix-pr/bot-report-comments.ts',
       ),
     ).toMatchObject({ touchesAutofixCli: false });
+    expect(
+      classify('packages/serve/src/support/commands/serve.ts'),
+    ).toMatchObject({ touchesAutofixCli: false, touchesServeRuntime: true });
     expect(classify('packages/serve/src/support/utils/host.ts')).toMatchObject({
       touchesAutofixCli: false,
       touchesServeRuntime: false,
@@ -118,15 +121,6 @@ describe('strict-pr-verifier', () => {
     'commands/autofix-pr/fix',
     'commands/autofix-pr/refusal',
     'commands/autofix-pr/schedule',
-    'commands/channel/channel-cwd',
-    'commands/channel/channel-registry',
-    'commands/channel/config-utils',
-    'commands/channel/daemon-worker',
-    'commands/channel/loop-runtime',
-    'commands/channel/memory-intent-classifier',
-    'commands/channel/observed-contact-store',
-    'commands/channel/proxy',
-    'commands/channel/runtime',
     'config/config',
     'services/web-shell-brand',
   ])(

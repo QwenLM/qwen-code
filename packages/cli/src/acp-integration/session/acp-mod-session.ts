@@ -12,6 +12,7 @@ import {
   MOD_ROWS_CLIENT_CAPABILITY,
   type BridgeModRowAnswer,
 } from '@qwen-code/acp-bridge/status';
+import { MOD_LOG_NOTIFICATION } from '@qwen-code/acp-protocol/child/methods.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { ServerLlmStreamEvent } from '@qwen-code/qwen-code-core/core/turn.js';
 import type {
@@ -27,6 +28,7 @@ import {
   drawsTranslatedRows,
   modsWanted,
 } from '../../services/display-translation-mod.js';
+import { notifyDaemon } from '../child-protocol.js';
 import { AcpDisplayTranslationRows } from './acp-display-translation-rows.js';
 
 const debugLogger = createDebugLogger('MODS');
@@ -111,8 +113,7 @@ async function settled(
   }
 }
 
-/** The notification each Mod log line reaches the client with. */
-export const MOD_LOG_NOTIFICATION = 'qwen/notify/session/mod-log';
+export { MOD_LOG_NOTIFICATION };
 
 /** The error a prompt is refused with while the session's Mods failed to load. */
 export const ACP_MODS_FAILED =
@@ -146,11 +147,13 @@ export class AcpModSession {
       this.translationRows = new AcpDisplayTranslationRows(config);
     }
     const send = (plugin: string, text: string) =>
-      void client
-        .extNotification(MOD_LOG_NOTIFICATION, { sessionId, plugin, text })
-        .catch((error: unknown) =>
-          debugLogger.debug(`Mod log not delivered: ${String(error)}`),
-        );
+      void notifyDaemon(client, MOD_LOG_NOTIFICATION, {
+        sessionId,
+        plugin,
+        text,
+      }).catch((error: unknown) =>
+        debugLogger.debug(`Mod log not delivered: ${String(error)}`),
+      );
     // A client that draws rows is the desktop the Mods draw on.
     this.session = ModSession.create(config, settings, {
       surface: sites.length ? 'desktop' : null,

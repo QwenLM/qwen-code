@@ -5,13 +5,14 @@
  */
 
 import { createHash } from 'node:crypto';
-import { AuthType } from '../core/contentGenerator.js';
+import { AuthType } from '../utils/auth-type.js';
 import {
   resolveModelProtocol,
   tryResolveModelProtocol,
 } from '../models/modelRegistry.js';
 import type { ProviderProtocolConfig } from '../models/types.js';
 import { ProviderInstallError } from './install.js';
+import { matchesCustomEnvKey } from './presets/custom-provider.js';
 import type {
   ModelSpec,
   ProviderConfig,
@@ -845,10 +846,9 @@ export function providerMatchesCredentials(
         const derived = config.envKey(proto, baseUrl);
         if (
           derived === envKey ||
-          (config.id === 'custom-openai-compatible' &&
-            (envKey === `${derived}_IMAGE` ||
-              envKey === `${derived}_VIDEO` ||
-              envKey === `${derived}_VOICE`))
+          (envKey &&
+            config.id === 'custom-openai-compatible' &&
+            matchesCustomEnvKey(proto, baseUrl, derived, envKey))
         ) {
           configEnvKey = envKey;
           break;

@@ -15,30 +15,44 @@ import {
 import path from 'node:path';
 import type { Duplex } from 'node:stream';
 import { TLSSocket } from 'node:tls';
-import express from 'express';
+import express, { type ErrorRequestHandler } from 'express';
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
 import {
   allowOriginCors,
   allowOriginMatches,
   bearerAuth,
+  createMutationGate,
   hostAllowlist,
   originIsExplicitlyAllowed,
   parseAllowOriginPatterns,
   type ParsedAllowOriginPatterns,
 } from './auth.js';
+import { tagListener } from './local-control/listener-identity.js';
+import { registerDaemonUpdateRoutes } from './routes/daemon-update.js';
 import {
   DAEMON_DISCOVERY_VERSION,
   buildDaemonDiscoveryManagedLocal,
   currentPidNamespace,
   removeDaemonDiscovery,
+  removeDaemonToken,
   writeDaemonDiscovery,
 } from './daemon-discovery.js';
+import { consumeExecveProcessStartedAt } from './daemon-identity.js';
+import { isDaemonLogFileOptedOut } from './daemon-logger.js';
 import {
   canonicalHost,
   formatHostForAuthority,
   isLoopbackBind,
 } from './loopback-binds.js';
 import { mountManagedLocalDiagnostics } from './managed-local-diagnostics.js';
+import { mountManagedLocalTelemetry } from './managed-local-telemetry.js';
+import { registerDaemonAuditRoute } from './routes/daemon-audit.js';
+import {
+  classifyUpgradeAuditRoute,
+  createAccessAuditSink,
+  installAccessAuditMiddleware,
+} from './server/access-audit.js';
+import { startWsAudit } from './server/ws-audit.js';
 import {
   forwardManagedAcpUpgrade,
   forwardManagedTerminalUpgrade,
@@ -70,20 +84,33 @@ export interface ManagedLocalGatewayOptions {
   hostname: string;
   token: string;
   dataDirectory: string;
+  managedOnlyWorkspaces?: string[];
+  team?: boolean;
   managedLocalWeb: Omit<ManagedLocalWebOptions, 'managedOnly'>;
   tlsFiles?: ServingTlsFiles;
   allowOrigins?: string[];
+  expectedBoundAddress?: string;
   tokenQr?: boolean;
   webShellDir?: string;
   discoveryDir?: string;
   qwenCodeVersion?: string;
+  /** Original process start time inherited across an in-place `execve` update. */
+  processStartedAt?: string;
+  restartForUpdate?: (
+    launcher: string,
+    recoveryStamp?: string,
+  ) => Promise<void>;
+  managedUpdate?: import('./managed-local-update.js').ManagedUpdate;
+  daemonUpdateManualOnlyInstructions?: (
+    latestVersion: string,
+  ) => readonly string[];
 }
 
 export interface ManagedLocalGatewayHandle {
   url: string;
   port: number;
   server: HttpServer | HttpsServer;
-  close(): Promise<void>;
+  close(options?: { preserveDaemonToken?: boolean }): Promise<void>;
 }
 
 export function isAllowedLoopbackHost(
@@ -232,6 +259,9 @@ async function listenWithBoundedRetry(
 export async function startManagedLocalGateway(
   options: ManagedLocalGatewayOptions,
 ): Promise<ManagedLocalGatewayHandle> {
+  const consumedProcessStartedAt = consumeExecveProcessStartedAt();
+  const inheritedProcessStartedAt =
+    options.processStartedAt ?? consumedProcessStartedAt;
   if (
     !Number.isInteger(options.port) ||
     options.port < 0 ||
@@ -263,6 +293,7 @@ export async function startManagedLocalGateway(
     ...options.managedLocalWeb,
     dataDirectory,
     managedOnly: true,
+    localUpdateAvailable: Boolean(options.restartForUpdate),
   };
   const java = parseManagedLocalJavaUrl(managedWebOptions.javaUrl);
   const qwenCodeVersion =
@@ -271,8 +302,14 @@ export async function startManagedLocalGateway(
       .getVersion()
       .catch(() => 'unknown'));
 
+  const logPath = path.join(dataDirectory, 'logs', 'server.log');
+  const accessAudit = createAccessAuditSink(
+    isDaemonLogFileOptedOut() ? '' : logPath,
+    { stderr: writeStderrLine },
+  );
   const app = express();
   app.disable('x-powered-by');
+  installAccessAuditMiddleware(app, accessAudit);
   let actualPort = options.port;
   const getPort = () => actualPort;
 
@@ -316,6 +353,7 @@ export async function startManagedLocalGateway(
   });
 
   app.use(bearerAuth(token));
+  registerDaemonAuditRoute(app, accessAudit, false);
 
   const startedAtMs = Date.now();
   const startedAtIso = new Date(startedAtMs).toISOString();
@@ -329,7 +367,11 @@ export async function startManagedLocalGateway(
   // process-global: gateway capability summary
   app.get('/capabilities', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ mode: 'managed', managedOnly: true });
+    res.json({
+      mode: 'managed',
+      managedOnly: true,
+      ...(options.restartForUpdate ? { features: ['daemon_update'] } : {}),
+    });
   });
 
   // process-global: lightweight read-only v1 contract for `qwen daemon status --detail` / `waitForDaemonReady`
@@ -346,13 +388,61 @@ export async function startManagedLocalGateway(
     });
   });
 
+  // process-global: scoped JSON body parser for `/daemon/update/*` so
+  // `mountManagedLocalWeb` keeps exact raw byte bodies for HMAC signing.
+  const updateJsonErrorHandler: ErrorRequestHandler = (
+    err,
+    _req,
+    res,
+    next,
+  ) => {
+    if (err && typeof err === 'object' && 'status' in err) {
+      const status = (err as { status?: number }).status;
+      if (status === 400 || status === 413) {
+        res.status(status).json({
+          error:
+            status === 413
+              ? 'Request body too large'
+              : 'Invalid JSON request body',
+        });
+        return;
+      }
+    }
+    next(err);
+  };
+  app.use(
+    '/daemon/update',
+    express.json({ limit: '16kb' }),
+    updateJsonErrorHandler,
+  );
+
+  // process-global: self-update status, prepare, and restart routes
+  registerDaemonUpdateRoutes(app, {
+    currentVersion: qwenCodeVersion,
+    runtimeToken: token,
+    restartForUpdate: options.restartForUpdate,
+    managedUpdate: options.managedUpdate,
+    manualOnlyInstructions: options.daemonUpdateManualOnlyInstructions,
+    isolated: true,
+    mutate: createMutationGate({
+      tokenConfigured: true,
+      requireAuth: true,
+    }),
+  });
+
   // process-global: lazy image proxy
+  let disposeImageProxy: (() => Promise<void>) | undefined;
+  let imageProxyClosed = false;
   mountLazyRoutes(app, {
     match: (req) => /^\/image-proxy\/?$/i.test(req.path),
-    register: async (router) =>
-      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(
-        router,
-      ),
+    register: async (router) => {
+      disposeImageProxy = (
+        await import('./routes/image-proxy.js')
+      ).registerImageProxyRoutes(router);
+      if (imageProxyClosed) {
+        await disposeImageProxy();
+      }
+    },
   });
 
   // process-global: Managed Web front door (/managed/boot, /managed/local-assets, /acp, /api/agent/web-shell/v1/**)
@@ -360,6 +450,9 @@ export async function startManagedLocalGateway(
 
   // process-global: read-only local Managed diagnostics (/managed/local/ops/status, /managed/local/ops/logs)
   mountManagedLocalDiagnostics(app, managedWebOptions);
+
+  // process-global: read-only local Managed OTel per-request telemetry (/managed/local/telemetry/sessions/:sessionId)
+  mountManagedLocalTelemetry(app, managedWebOptions);
 
   // process-global: catch-all JSON 404 (no legacy daemon routes exist)
   app.use((_req, res) => {
@@ -369,6 +462,7 @@ export async function startManagedLocalGateway(
   const server = tlsFiles
     ? createHttpsServer({ cert: tlsFiles.cert, key: tlsFiles.key }, app)
     : createHttpServer(app);
+  tagListener(server, { kind: 'primary' });
 
   const upgradedSockets = new Set<Duplex>();
   const bindIsLoopback = isLoopbackBind(canonicalHost(options.hostname));
@@ -377,7 +471,13 @@ export async function startManagedLocalGateway(
     const rawPath = (request.url ?? '').split('?', 1)[0] ?? '';
     const isTerminal = isManagedTerminalUpgradePath(rawPath);
     const isAcp = !isTerminal && isManagedAcpUpgradeRequest(request, true);
+    const audit = startWsAudit(
+      accessAudit,
+      request,
+      classifyUpgradeAuditRoute(request.url),
+    );
     if (!isTerminal && !isAcp) {
+      audit?.reject(404);
       socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
       socket.destroy();
       return;
@@ -388,6 +488,7 @@ export async function startManagedLocalGateway(
       bindIsLoopback &&
       !isAllowedLoopbackHost(host, options.hostname, actualPort)
     ) {
+      audit?.reject(403);
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       socket.destroy();
       return;
@@ -407,6 +508,7 @@ export async function startManagedLocalGateway(
           allowedOrigins,
         })
       ) {
+        audit?.reject(403);
         socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
         socket.destroy();
         return;
@@ -420,9 +522,17 @@ export async function startManagedLocalGateway(
         socket,
         head,
         upgradedSockets,
+        audit,
       );
     } else {
-      forwardManagedAcpUpgrade(java, request, socket, head, upgradedSockets);
+      forwardManagedAcpUpgrade(
+        java,
+        request,
+        socket,
+        head,
+        upgradedSockets,
+        audit,
+      );
     }
   });
 
@@ -431,7 +541,21 @@ export async function startManagedLocalGateway(
     options.port,
     listenHostname,
   );
+  if (
+    options.expectedBoundAddress !== undefined &&
+    bound.boundAddress !== options.expectedBoundAddress
+  ) {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await mcpAppSandboxHandle.stop();
+    throw new Error(
+      'trusted-local could not confirm the bound loopback address.',
+    );
+  }
   actualPort = bound.port;
+  const versionLeasePromise =
+    getServeHost().selfUpdate?.ensureManagedNpmVersionLease() ??
+    Promise.resolve(null);
 
   const scheme = tlsFiles ? 'https' : 'http';
   const url = `${scheme}://${formatHostForAuthority(options.hostname)}:${actualPort}`;
@@ -448,17 +572,25 @@ export async function startManagedLocalGateway(
         url,
         workspaces: [workspacesRoot],
         startupWorkspaces: [workspacesRoot],
+        managedOnlyWorkspaces: options.managedOnlyWorkspaces,
         primaryWorkspace: workspacesRoot,
-        startedAt: startedAtIso,
+        startedAt: inheritedProcessStartedAt ?? startedAtIso,
+        ...(inheritedProcessStartedAt
+          ? { serviceStartedAt: startedAtIso }
+          : {}),
         auth: 'bearer',
         web: true,
         requireAuth: true,
-        logPath: path.join(dataDirectory, 'logs', 'server.log'),
+        logPath,
+        ...(accessAudit.getPath()
+          ? { auditLogPath: accessAudit.getPath() }
+          : {}),
         pidNamespace: currentPidNamespace(),
         managedLocal: buildDaemonDiscoveryManagedLocal({
           dataDirectory,
           approvalMode: options.managedLocalWeb.approvalMode,
           managedOnly: true,
+          team: options.team,
           databaseEngine: options.managedLocalWeb.localOps?.databaseEngine,
           databaseTarget: options.managedLocalWeb.localOps?.databaseTarget,
           databasePasswordProtected:
@@ -522,17 +654,40 @@ export async function startManagedLocalGateway(
     url,
     port: actualPort,
     server,
-    close() {
+    close(closeOptions) {
       closePromise ??= (async () => {
+        imageProxyClosed = true;
         process.off('exit', cleanupDiscovery);
         cleanupDiscovery();
-        await mcpAppSandboxHandle.stop();
-        for (const socket of upgradedSockets) {
-          socket.destroy();
+        let tokenCleanupError: unknown;
+        if (!closeOptions?.preserveDaemonToken) {
+          try {
+            removeDaemonToken(actualPort, process.pid, options.discoveryDir);
+          } catch (error) {
+            tokenCleanupError = error;
+          }
         }
-        upgradedSockets.clear();
-        server.closeAllConnections();
-        await new Promise<void>((resolve) => server.close(() => resolve()));
+        const disposeImageProxyDone = disposeImageProxy?.();
+        try {
+          const cleanupDaemonUpdate = app.locals['cleanupDaemonUpdate'] as
+            | (() => Promise<void>)
+            | undefined;
+          await (cleanupDaemonUpdate?.() ?? Promise.resolve());
+          await versionLeasePromise
+            .then((lease) => lease?.release())
+            .catch(() => undefined);
+          await mcpAppSandboxHandle.stop();
+          for (const socket of upgradedSockets) {
+            socket.destroy();
+          }
+          upgradedSockets.clear();
+          server.closeAllConnections();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        } finally {
+          await disposeImageProxyDone;
+          await accessAudit.close();
+        }
+        if (tokenCleanupError !== undefined) throw tokenCleanupError;
       })();
       return closePromise;
     },

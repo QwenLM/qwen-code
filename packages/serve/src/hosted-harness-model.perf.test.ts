@@ -55,9 +55,30 @@ describe('Hosted Harness per-turn performance invariants', () => {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const body = chunks.length
+        ? JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        : {};
+      const callTool =
+        body.tools?.length > 0 &&
+        !body.messages.some(({ role }: { role: string }) => role === 'tool');
       for (const [delta, finishReason] of [
-        [{ role: 'assistant', content: 'PERF_OK' }, null],
-        [{}, 'stop'],
+        [
+          callTool
+            ? {
+                role: 'assistant',
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'perf-call',
+                    type: 'function',
+                    function: { name: 'perf_tool', arguments: '{}' },
+                  },
+                ],
+              }
+            : { role: 'assistant', content: 'PERF_OK' },
+          null,
+        ],
+        [{}, callTool ? 'tool_calls' : 'stop'],
       ]) {
         res.write(
           `data: ${JSON.stringify({
@@ -300,6 +321,68 @@ describe('Hosted Harness per-turn performance invariants', () => {
       outputTokenCount: 42,
       isEstimated: false,
     });
+  });
+
+  it('copies the Session history only to build the request', async () => {
+    const tailUuid = randomUUID();
+    const history = [
+      historyRecord('user', 'first prompt'),
+      historyRecord('assistant', 'first reply', tailUuid),
+    ];
+    const copySpy = vi.spyOn(LlmChat.prototype, 'getHistoryShallow');
+    const seedSpy = vi.spyOn(LlmChat.prototype, 'seedResumeTokenCounts');
+    let counts: HostedTurnTokenCounts | undefined;
+    const run = (
+      input: Pick<
+        Parameters<typeof runHostedHarnessTextTurn>[0],
+        'resumeTokenCounts' | 'toolTurn'
+      > = {},
+    ) =>
+      runHostedHarnessTextTurn({
+        ...input,
+        sessionId: randomUUID(),
+        cwd: root,
+        history,
+        prompt: 'second prompt',
+        promptId: randomUUID(),
+        signal: AbortSignal.timeout(15_000),
+        onFinalTokenCounts: (reported) => {
+          counts = reported;
+        },
+        prepareModel: async (prepared) => {
+          const stored = JSON.stringify(prepared.history);
+          for (const content of prepared.request.contents)
+            content.parts!.push({ text: 'added' });
+          expect(stored).toContain('first prompt');
+          expect(JSON.stringify(prepared.history)).toBe(stored);
+          for (const content of prepared.request.contents) content.parts!.pop();
+          return undefined;
+        },
+      });
+
+    await run();
+    expect(seedSpy).not.toHaveBeenCalled();
+    await run({ resumeTokenCounts: { ...counts!, lastRecordUuid: tailUuid } });
+    expect(seedSpy).toHaveBeenCalledOnce();
+    const execute = vi.fn(async () => [
+      {
+        functionResponse: {
+          id: 'perf-call',
+          name: 'perf_tool',
+          response: { output: 'done' },
+        },
+      },
+    ]);
+    const result = await run({
+      toolTurn: {
+        declarations: async () => [{ name: 'perf_tool' }],
+        execute,
+        consumeResults: async () => {},
+      },
+    });
+    expect(result.text).toBe('PERF_OK');
+    expect(execute).toHaveBeenCalledOnce();
+    expect(copySpy).not.toHaveBeenCalled();
   });
 
   it('deep-clones hook history only for events present in the HostedHookSession catalog', async () => {

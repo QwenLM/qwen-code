@@ -30,6 +30,8 @@ export function createGlobalCheckerDeps(
     getShellReadOnlyContext: () => ({ cwd: getCwd() }),
     getSearchCwd: getCwd,
     skill: {
+      resolveSkillRuleTarget: (name, ctx) =>
+        ctx.skill?.resolveSkillRuleTarget?.(name, ctx),
       isAllowedForMainSession: (name, ctx) =>
         ctx.skill?.isAllowedForMainSession(name, ctx) ??
         !(ctx.skillRules?.disabled?.has(name) ?? false),

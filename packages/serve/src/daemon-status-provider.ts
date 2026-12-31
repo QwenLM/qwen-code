@@ -156,9 +156,22 @@ async function buildDaemonPreflightCells(
           ? 'QWEN_CLI_ENTRY'
           : 'process.argv[1]',
     };
-    const stat = await fs.stat(detail.path).catch(() => undefined);
-    if (stat?.isFile()) {
-      return { kind: 'cli_entry', status: 'ok', locality: 'daemon', detail };
+    try {
+      if ((await fs.stat(detail.path)).isFile()) {
+        return { kind: 'cli_entry', status: 'ok', locality: 'daemon', detail };
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        const errorKind = mapDomainErrorToErrorKind(err);
+        return {
+          kind: 'cli_entry',
+          status: 'error',
+          error: err instanceof Error ? err.message : String(err),
+          ...(errorKind ? { errorKind } : {}),
+          locality: 'daemon',
+          detail,
+        };
+      }
     }
     return {
       kind: 'cli_entry',

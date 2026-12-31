@@ -26,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -173,6 +174,16 @@ class HarnessWorkPollFreshClaimTest {
         });
 
         assertThat(claimed(1)).containsExactly("a2");
+    }
+
+    @Test
+    void demandDroppedInsteadOfClaimedLeavesTheSlotToTheNextCandidate() throws Exception {
+        when(placements.findClaimCandidates(100)).thenReturn(List.of(unplaced("t", "left"), unplaced("t", "next")));
+        when(placements.claim(eq("t"), eq("next"), any(), any(), any())).thenReturn(
+                new Claim(new Placement("t", "next", "ws", "pod-b", "boot-b", 1, "ACTIVE"), 99, false));
+
+        assertThat(claimed(1)).containsExactly("next");
+        verify(placements).claim(eq("t"), eq("left"), any(), any(), any());
     }
 
     private List<String> claimed(int freeSlots) throws Exception {

@@ -16,6 +16,7 @@
 
 import type { Application, Request, RequestHandler, Response } from 'express';
 import {
+  createIdleWorkspaceHooksStatus,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from '@qwen-code/acp-bridge/status';
@@ -135,7 +136,7 @@ async function reloadLiveHooks(
   workspace: string,
 ): Promise<ReloadOutcome> {
   try {
-    const result = await bridge.invokeWorkspaceCommand<{ reloaded: boolean }>(
+    const result = await bridge.invokeWorkspaceCommand(
       SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
       { cwd: workspace },
     );
@@ -363,13 +364,11 @@ async function runtimeHookClaims(
   ): Promise<void> => {
     if (typeof bridge.queryWorkspaceStatus !== 'function') return;
     try {
-      const status = await bridge.queryWorkspaceStatus<{
-        hooks?: ReadonlyArray<{
-          source?: string;
-          hookKey?: string;
-          config?: unknown;
-        }>;
-      }>(SERVE_STATUS_EXT_METHODS.workspaceHooks, () => ({ hooks: [] }), {});
+      const status = await bridge.queryWorkspaceStatus(
+        SERVE_STATUS_EXT_METHODS.workspaceHooks,
+        () => createIdleWorkspaceHooksStatus(''),
+        {},
+      );
       for (const hook of status?.hooks ?? []) {
         if (typeof hook.source !== 'string' || !sources.has(hook.source)) {
           continue;
@@ -377,9 +376,7 @@ async function runtimeHookClaims(
         if (typeof hook.hookKey === 'string' && hook.hookKey !== '') {
           keys.add(hook.hookKey);
         }
-        const config = hook.config;
-        if (!config || typeof config !== 'object') continue;
-        const name = (config as Record<string, unknown>)['name'];
+        const name = hook.config?.name;
         if (typeof name === 'string' && name !== '') names.add(name);
       }
     } catch {

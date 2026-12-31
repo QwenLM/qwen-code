@@ -241,6 +241,7 @@ class FakeBridge {
     clientId?: string;
   }> = [];
   resumeRequests: string[] = [];
+  ackRecoveredShells = vi.fn(async () => {});
   replaySnapshot: SessionReplaySnapshot | undefined;
   loadState: Record<string, unknown> = { replayed: true };
   generatedUi: BridgeSession['generatedUi'];
@@ -688,6 +689,7 @@ class FakeBridge {
     this.lastCancelledTask = { sessionId, taskId, kind, context, source };
     return { cancelled: true };
   }
+  retryVideoDownload = vi.fn().mockResolvedValue({ retried: true });
   lastWorkflowAction:
     | {
         sessionId: string;
@@ -1281,6 +1283,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     daemonEnv?: Readonly<NodeJS.ProcessEnv>;
     primaryTrusted?: boolean;
     generationGuard?: WorkspaceGenerationGuard;
+    isStandbyBoundWorkspace?: (cwd: string) => boolean;
   }): Promise<void> {
     server.closeAllConnections?.();
     await new Promise<void>((r) => server.close(() => r()));
@@ -1309,6 +1312,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     mountAcpHttp(app, bridge as unknown as HttpAcpBridge, {
       boundWorkspace,
       workspace: fakeWorkspace,
+      isStandbyBoundWorkspace: opts.isStandbyBoundWorkspace,
       enabled: true,
       daemonEnv: opts.daemonEnv,
       isPrimaryWorkspaceTrusted: () => opts.primaryTrusted ?? true,
@@ -5297,6 +5301,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       clientId: clientIdForConnection(connId),
       historyReplay: 'response',
     });
+    expect(bridge.ackRecoveredShells).not.toHaveBeenCalled();
 
     const sess = await openStream(connId, 'loaded-1');
     const framesPromise = takeFrames(sess, 4, 1000);
@@ -5334,6 +5339,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       method: '_qwen/notify',
       params: { kind: 'replay_complete' },
     });
+    expect(bridge.ackRecoveredShells).toHaveBeenCalledWith('loaded-1');
   });
 
   it('arms initial load replay before an already-owned load reply is delivered', async () => {
@@ -7633,6 +7639,31 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     expect(bridge.closedSessions).toContain('sess-1');
   });
 
+  it('session/close forwards requireIdle to the bridge', async () => {
+    const connId = await initialize();
+    const connStream = await openStream(connId);
+    const got = takeFrames(connStream, 2);
+    await new Promise((r) => setTimeout(r, 50));
+    await post(connId, {
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'session/new',
+      params: {},
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    await post(connId, {
+      jsonrpc: '2.0',
+      id: 22,
+      method: 'session/close',
+      params: { sessionId: 'sess-1', requireIdle: true },
+    });
+    await got;
+    expect(bridge.closeSessionCalls.at(-1)).toEqual({
+      sessionId: 'sess-1',
+      closeOpts: { cancelReason: 'user', requireIdle: true },
+    });
+  });
+
   it('initialize clamps protocolVersion to [1, 1]', async () => {
     for (const [requested, expected] of [
       [0, 1],
@@ -9160,6 +9191,32 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     expect(grantSpy).not.toHaveBeenCalled();
     trustSpy.mockRestore();
     grantSpy.mockRestore();
+  });
+
+  it('rejects _qwen/workspace/trust/{grant,request} when standby-bound', async () => {
+    const grant = vi.spyOn(fakeWorkspace, 'grantWorkspaceTrust');
+    const req = vi.spyOn(fakeWorkspace, 'requestWorkspaceTrustChange');
+    await restartServer({ isStandbyBoundWorkspace: () => true });
+    const cid = await initialize();
+    const got = takeFrames(await openStream(cid), 2);
+    await new Promise((r) => setTimeout(r, 50));
+    const rpc = (id: number, method: string, params: Record<string, unknown>) =>
+      post(cid, { jsonrpc: '2.0', id, method, params });
+    await rpc(218, '_qwen/workspace/trust/grant', {});
+    await rpc(219, '_qwen/workspace/trust/request', {
+      desiredState: 'untrusted',
+    });
+    const kind = {
+      code: -32600,
+      data: { errorKind: 'standby_bound_trust_fixed' },
+    };
+    for (const f of (await got) as Array<{ error?: unknown }>) {
+      expect(f.error).toMatchObject(kind);
+    }
+    expect(grant).not.toHaveBeenCalled();
+    expect(req).not.toHaveBeenCalled();
+    grant.mockRestore();
+    req.mockRestore();
   });
 
   it('dispatches _qwen/workspace/permissions', async () => {
@@ -10795,6 +10852,34 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       });
       expect(cancel).not.toHaveBeenCalled();
       cancel.mockRestore();
+    });
+
+    it('routes retry_download through the owned session with trusted client identity', async () => {
+      const connId = await initialize();
+      const streamRes = openStream(connId);
+      await new Promise((r) => setTimeout(r, 30));
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 99,
+        method: 'session/new',
+        params: {},
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      const sessionId = 'sess-1';
+      const taskId = 'vid_1';
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 59,
+        method: '_qwen/session/tasks/retry_download',
+        params: { sessionId, taskId, clientId: 'forged-client' },
+      });
+      const frames = await takeFrames(await streamRes, 2);
+      expect(frames[1]).toMatchObject({ result: { retried: true } });
+      expect(bridge.retryVideoDownload).toHaveBeenCalledWith(
+        sessionId,
+        taskId,
+        { clientId: 'client-1', fromLoopback: true },
+      );
     });
 
     it('_qwen/session/tasks/workflow_action forwards the action result and trusted client context', async () => {

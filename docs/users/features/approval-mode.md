@@ -112,6 +112,8 @@ How should we handle database migration?
 
 Ask Permissions Mode is the standard way to work with Qwen Code. In this mode, you maintain full control over all potentially risky operations - Qwen Code will ask for your approval before making any file changes or executing shell commands.
 
+Shell commands that only read, such as `ls` or `git status`, run without a prompt as long as they read only what the file tools may read without approval, such as files in the workspace. A command asks first when it names any other path, such as `cat ~/.ssh/config`, or a path that Qwen Code cannot resolve for certain, such as `cat "$FILE"` or `cat src/../notes.txt`. It also asks when an option follows links or reads a list of files, or when a command such as `grep` or `git log` gets an option that Qwen Code does not know. The same applies to the commands that `monitor` runs and to `!{...}` in [custom commands](./commands.md). To skip the prompt, add a rule for the command, such as `Shell(tail *)`, to `permissions.allow`; it covers whatever the command reads.
+
 ### When to use Ask Permissions Mode
 
 - **New to a codebase**: When you're exploring an unfamiliar project and want to be extra cautious
@@ -138,11 +140,11 @@ To [set Ask Permissions Mode as the default](#configure-ask-permissions-mode-as-
 
 **Run "headless" queries in Ask Permissions Mode**
 
-Headless runs use the same startup defaults. In standard headless runs with text input, Auto and Ask Permissions exclude the shell and monitor tools by default. File edits are refused when the model attempts them, because nobody can approve them; Qwen Code can still save to its own managed memory.
+Headless runs with text input use the same startup defaults as interactive sessions. In these runs, Auto and Ask Permissions exclude the shell and monitor tools by default. File edits are refused when the model attempts them, because nobody can approve them. In Ask Permissions, a [`PermissionRequest` hook](./hooks.md#permissionrequest) can approve them. Qwen Code can still save to its own managed memory.
 
 An explicit allow rule in `permissions.allow` or `--allowed-tools` can keep a tool available. The selected approval mode and permission rules then determine which calls can run. For example, a path-scoped allow rule can keep `edit` available, and Auto Mode can still approve ordinary workspace edits outside that rule.
 
-With both `--input-format stream-json` and `--output-format stream-json`, the host can respond to approval requests through the protocol.
+With both `--input-format stream-json` and `--output-format stream-json`, the host can respond to approval requests through the protocol. Updated TypeScript and Python SDKs request Ask Permissions as their session default on supported CLI versions. An explicit approval mode from the SDK options, a CLI flag, or `tools.approvalMode` takes precedence.
 
 To run in Ask Permissions Mode explicitly:
 
@@ -186,7 +188,13 @@ Auto-Edit Mode instructs Qwen Code to automatically approve file edits while req
 
 Auto-approved edit tools include `edit`, `write_file`, and `notebook_edit`.
 
-A call that matches a [`permissions.ask`](../configuration/settings.md#permissions) rule still asks for confirmation in this mode, the same as in Auto Mode. That applies to subagents too, which run in Auto-Edit by default when the session is in Ask Permissions mode in a trusted folder: a foreground subagent asks inline, and a background subagent, which cannot ask, has the call denied.
+In a [one-shot run](headless.md#tool-approval-in-one-shot-runs) this mode approves file edits only. In other sessions it also approves starting [subagents](sub-agents.md), loading [Skills](skills.md), and calls that only show information, such as web fetches and reading files outside the workspace. It still asks before it:
+
+- starts a subagent whose definition has an `executor`, `mcpServers` or `hooks`, because these start programs;
+- creates or switches to a Git worktree for a subagent;
+- loads a Skill whose `hooks` or `allowedTools` [take effect](skills.md), unless the Skill ships with Qwen Code.
+
+A call that matches a [`permissions.ask`](../configuration/settings.md#permissions) rule still asks for confirmation in this mode, the same as in Auto Mode. That applies to subagents too, which, outside one-shot runs, use Auto-Edit by default when the session is in Ask Permissions mode in a trusted folder: a foreground subagent asks inline, and a background subagent, which cannot ask, has the call denied.
 
 ### When to use Auto-Accept Edits Mode
 
@@ -213,10 +221,11 @@ Shift+Tab (or Tab on Windows) # Switch from other modes
 
 ## 4. Auto Mode - Classifier-Driven Approval
 
-Auto Mode sits between Auto-Edit and YOLO. An LLM classifier evaluates each
-shell command, network call, and out-of-workspace edit and auto-approves
-the ones it judges safe while blocking risky ones. Most read-only operations
-and in-workspace edits skip the classifier for speed.
+Auto Mode lets ordinary local reads run across workspace boundaries without
+an approval prompt or a classifier request. Routine edits in the workspace
+or temporary directories and recognized read-only commands can also skip
+review. A classifier evaluates other actions such as ordinary external
+writes and scripts. Explicit ask and deny rules still apply.
 
 See [auto-mode.md](./auto-mode.md) for the full reference (hints
 configuration, troubleshooting, FAQ).
@@ -263,9 +272,9 @@ works. The notice does not appear again.
 
 The classifier is biased toward blocking when uncertain. Defaults:
 
-- **Auto-approved**: read-only commands (ls, cat, git status, grep, find),
-  package install in cwd, build/test commands, file edits inside the
-  workspace, local-only operations.
+- **Auto-approved**: read-only commands inside the workspace (ls, cat,
+  git status, grep, find), package install in cwd, build/test commands,
+  file edits inside the workspace, local-only operations.
 - **Blocked**: irreversible destruction (rm -rf /, fdisk, mkfs),
   code-from-external execution (curl | sh, eval of remote content),
   credential exfiltration, unauthorized persistence (.bashrc edits,
