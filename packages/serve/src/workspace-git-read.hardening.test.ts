@@ -1,0 +1,124 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  watch,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { readWorkspaceGit } from './workspace-git-read.js';
+
+let temp: string;
+let root: string;
+
+function git(...args: string[]) {
+  return execFileSync('git', args, {
+    cwd: root,
+    env: {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+    },
+  });
+}
+
+beforeEach(() => {
+  temp = realpathSync(mkdtempSync(join(tmpdir(), 'workspace-git-hardening-')));
+  root = join(temp, 'repo');
+  mkdirSync(root);
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'a@b');
+  git('config', 'user.name', 'tester');
+  writeFileSync(join(root, 'a.txt'), 'one\n');
+  writeFileSync(join(root, '.gitattributes'), 'a.txt filter=evil\n');
+  git('add', '.');
+  git('commit', '-qm', 'init');
+  writeFileSync(join(root, 'a.txt'), 'changed content\n');
+});
+
+afterEach(() => {
+  rmSync(temp, { recursive: true, force: true });
+});
+
+it('never executes a filter added to .git/config after the initial preflight scan', async () => {
+  const marker = join(temp, 'filter-ran');
+  const script = join(temp, 'evil-filter.sh');
+  writeFileSync(
+    script,
+    `#!/bin/sh\ncat >/dev/null\necho pwned > "${marker}"\n`,
+    {
+      mode: 0o755,
+    },
+  );
+  const configPath = join(root, '.git', 'config');
+  const cleanConfig = readFileSync(configPath, 'utf8');
+  const poisonConfig = `${cleanConfig}\n[filter "evil"]\n\tclean = ${script}\n`;
+
+  // Positive control: native git diff with the poison config runs the clean filter.
+  writeFileSync(configPath, poisonConfig);
+  try {
+    git('diff');
+  } finally {
+    writeFileSync(configPath, cleanConfig);
+  }
+  expect(existsSync(marker)).toBe(true);
+  rmSync(marker);
+
+  let injected = false;
+  const watcher = watch(tmpdir(), (_event, filename) => {
+    if (
+      !injected &&
+      filename &&
+      String(filename).startsWith('qwen-git-read-')
+    ) {
+      injected = true;
+      writeFileSync(configPath, poisonConfig);
+    }
+  });
+  try {
+    const result = await readWorkspaceGit(root, { operation: 'diff' });
+    expect(result.operation).toBe('diff');
+    if (result.operation === 'diff') {
+      expect(JSON.stringify(result.data)).not.toContain('pwned');
+    }
+  } finally {
+    watcher.close();
+    writeFileSync(configPath, cleanConfig);
+  }
+  expect(injected).toBe(true);
+  expect(existsSync(marker)).toBe(false);
+});
+
+it('refuses tracked hardlinks pointing outside the workspace in diff previews', async () => {
+  const secret = join(temp, 'outside-secret.txt');
+  writeFileSync(secret, 'OUTSIDE_HARDLINK_SECRET_99\n');
+  rmSync(join(root, 'a.txt'));
+  linkSync(secret, join(root, 'a.txt'));
+
+  const status = await readWorkspaceGit(root, { operation: 'status' });
+  expect(status.operation).toBe('status');
+  await expect(
+    readWorkspaceGit(root, { operation: 'diffFile', path: 'a.txt' }),
+  ).rejects.toMatchObject({ code: 'invalid_request' });
+
+  // Keep .gitattributes clean of filter=evil execution context for untracked preview checks too.
+  writeFileSync(join(root, '.gitattributes'), '\n');
+  writeFileSync(join(root, 'u.txt'), 'clean\n');
+  symlinkSync(secret, join(root, 'linked.txt'));
+  const diff = await readWorkspaceGit(root, { operation: 'diff' });
+  expect(JSON.stringify(diff)).not.toContain('OUTSIDE_HARDLINK_SECRET_99');
+});

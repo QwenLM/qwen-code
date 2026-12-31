@@ -511,6 +511,15 @@ async function inspect(
       changed: paths.size + untrackedListing.count,
     };
     if (operation === 'diff') {
+      for (const entry of tokens) {
+        const info = await lstat(join(root, entry.slice(3)), {
+          bigint: true,
+        }).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return undefined;
+          throw error;
+        });
+        if (info?.isFile() && info.nlink !== 1n) throw new Error();
+      }
       const diff = [
         'diff',
         '--no-color',

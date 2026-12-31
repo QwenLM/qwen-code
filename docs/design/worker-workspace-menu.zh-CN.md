@@ -16,6 +16,8 @@
 
 每个新绑定的两步 Java 请求均使用稳定的幂等键，因此创建响应丢失后，即使客户端换键也能重放。存储注册是原子提交，首次修订遇到 `alias_conflict` 即说明存储已存在（例如已提交在丢失的旧客户端键下）；Gateway 直接进入确定性 materialize，由 Java 重新校验存储绑定身份，或者仅当已有 ACTIVE 工作区的 `registeredAliasId`、存储身份一致且 `ownerActorId` 持有 OWNER 时认领该工作区。因此即使旧客户端键已丢失，旧版未完成的请求也能收敛。
 
+Worker 的 `diff` 与 Serve 的 `readWorkspaceGit` 都会拒绝链接计数 `nlink !== 1` 的已跟踪普通文件，防止指向工作区外的硬链接内容被 diff 进响应。Serve 的 `readWorkspaceGit` 在预检后所有 git 命令均通过私有临时 git-dir 覆盖层执行，其 `config` 与 `config.worktree` 来自单次禁止跟随读取的副本并对覆盖层副本做键扫描，`info/attributes` 追加 `* -filter`；链接工作区以绝对路径保留 `commondir` 并保留 `reftable` 链接，因此预检后替换实时 `.git/config` 也无法加载 filter 驱动。
+
 仅在移除成功且未查看会话时清除对应的选中项，列表缺项也可能由分页导致。临时 Git 配置通过 Git 规范化布尔比较参数，并保留特殊的 `core.autocrlf=input` 模式。
 
 ## 验收

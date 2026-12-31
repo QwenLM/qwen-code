@@ -8,15 +8,19 @@ import { spawn } from 'node:child_process';
 import { constants, createWriteStream } from 'node:fs';
 import {
   lstat,
+  mkdir,
   mkdtemp,
   open,
   readdir,
+  realpath,
   readFile,
   rm,
+  symlink,
   utimes,
+  writeFile,
 } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 import {
@@ -244,14 +248,18 @@ export function gitReaderEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
 function reader(
   root: string,
   deadline: number,
-  { indexFile, signal }: { indexFile?: string; signal?: AbortSignal },
+  {
+    indexFile,
+    gitDir,
+    signal,
+  }: { indexFile?: string; gitDir?: string; signal?: AbortSignal },
 ): Git {
   return async (...args) => {
     const timeout = Math.min(5000, deadline - Date.now());
     const env = gitReaderEnv(indexFile ? { GIT_INDEX_FILE: indexFile } : {});
     const output = await execGit(
       [
-        '--git-dir=.git',
+        `--git-dir=${gitDir ?? '.git'}`,
         '--work-tree=.',
         '--no-pager',
         '--no-optional-locks',
@@ -299,7 +307,11 @@ async function canDiffFile(root: string, path: string) {
     current = join(current, segment);
     const info = await stat(current);
     // A deleted HEAD path can now be a directory or have a file as its parent.
-    if (!info || info.isFile()) break;
+    if (!info) break;
+    if (info.isFile()) {
+      if (info.nlink !== 1) return false;
+      break;
+    }
     if (!info.isDirectory() || (await stat(join(current, '.git'))))
       return false;
   }
@@ -684,6 +696,18 @@ async function history(
   };
 }
 
+function isForbiddenGitKey(key: string): boolean {
+  return (
+    /^(filter|include|includeif)\./i.test(key) ||
+    /^core\.(worktree|attributesfile|excludesfile|fsmonitor|hookspath)$/i.test(
+      key,
+    ) ||
+    /^(extensions\.partialclone|remote\..*\.promisor)$/is.test(key) ||
+    /^diff\.(external|orderfile|.*\.(command|textconv))$/is.test(key) ||
+    /^merge\..*\.driver$/is.test(key)
+  );
+}
+
 export async function checkedGitDirectory(
   root: string,
   deadline: number,
@@ -697,18 +721,106 @@ export async function checkedGitDirectory(
     await scanGit('config', '--no-includes', '--name-only', '--list', '-z'),
   );
   for (const key of keys) {
-    if (
-      /^(filter|include|includeif)\./i.test(key) ||
-      /^core\.(worktree|attributesfile|excludesfile|fsmonitor|hookspath)$/i.test(
-        key,
-      ) ||
-      /^(extensions\.partialclone|remote\..*\.promisor)$/is.test(key) ||
-      /^diff\.(external|orderfile|.*\.(command|textconv))$/is.test(key) ||
-      /^merge\..*\.driver$/is.test(key)
-    )
-      throw new ReadError();
+    if (isForbiddenGitKey(key)) throw new ReadError();
   }
   return (await scanGit('rev-parse', '--absolute-git-dir')).trimEnd();
+}
+
+async function readPrivateSmallFile(file: string, maxBytes: number) {
+  let handle: Awaited<ReturnType<typeof openNoFollowWithParentIdentity>>;
+  try {
+    handle = await openNoFollowWithParentIdentity(file, { nonBlocking: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > maxBytes) throw new ReadError();
+    const bytes = Buffer.alloc(info.size);
+    if (info.size > 0 && (await handle.read(bytes)).bytesRead !== info.size)
+      throw new ReadError();
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function buildReadOverlay(
+  root: string,
+  realGitDir: string,
+  indexTemp: string,
+  deadline: number,
+  signal?: AbortSignal,
+): Promise<{ gitDir: string; git: Git }> {
+  const gitDir = join(indexTemp, 'git');
+  const commondirText = await readPrivateSmallFile(
+    join(realGitDir, 'commondir'),
+    8192,
+  );
+  const commonDir = commondirText
+    ? await realpath(resolve(realGitDir, commondirText.toString('utf8').trim()))
+    : realGitDir;
+  await mkdir(join(gitDir, 'info'), { recursive: true, mode: 0o700 });
+  await symlink(join(commonDir, 'objects'), join(gitDir, 'objects'));
+  await symlink(join(commonDir, 'refs'), join(gitDir, 'refs'));
+  for (const optional of ['packed-refs', 'shallow']) {
+    if (await stat(join(commonDir, optional)))
+      await symlink(join(commonDir, optional), join(gitDir, optional));
+  }
+  const worktreeReftable = commondirText
+    ? await stat(join(realGitDir, 'reftable'))
+    : null;
+  const reftableDir = worktreeReftable
+    ? join(realGitDir, 'reftable')
+    : join(commonDir, 'reftable');
+  if (await stat(reftableDir))
+    await symlink(reftableDir, join(gitDir, 'reftable'));
+  if (await stat(join(commonDir, 'info', 'exclude')))
+    await symlink(
+      join(commonDir, 'info', 'exclude'),
+      join(gitDir, 'info', 'exclude'),
+    );
+  const infoAttributes =
+    (await readPrivateSmallFile(
+      join(commonDir, 'info', 'attributes'),
+      256 * 1024,
+    )) ?? Buffer.alloc(0);
+  const infoText = infoAttributes.toString('utf8');
+  await writeFile(
+    join(gitDir, 'info', 'attributes'),
+    `${infoText.endsWith('\n') || !infoText ? infoText : infoText + '\n'}* -filter\n`,
+    { mode: 0o600 },
+  );
+  if (commondirText)
+    await writeFile(join(gitDir, 'commondir'), `${commonDir}\n`, {
+      mode: 0o600,
+    });
+  const head = await readPrivateSmallFile(join(realGitDir, 'HEAD'), 64 * 1024);
+  const config = await readPrivateSmallFile(
+    join(commonDir, 'config'),
+    4 * 1024 * 1024,
+  );
+  if (!head || !config) throw new ReadError();
+  await writeFile(join(gitDir, 'HEAD'), head, { mode: 0o600 });
+  await writeFile(join(gitDir, 'config'), config, { mode: 0o600 });
+  const worktreeConfig = await readPrivateSmallFile(
+    join(realGitDir, 'config.worktree'),
+    4 * 1024 * 1024,
+  );
+  if (worktreeConfig)
+    await writeFile(join(gitDir, 'config.worktree'), worktreeConfig, {
+      mode: 0o600,
+    });
+
+  const git = reader(root, deadline, { gitDir, signal });
+  const keys = records(
+    await git('config', '--no-includes', '--name-only', '--list', '-z'),
+  );
+  for (const key of keys) {
+    if (isForbiddenGitKey(key)) throw new ReadError();
+  }
+  return { gitDir, git };
 }
 
 export const readWorkspaceGit: GitReader = async (
@@ -727,12 +839,24 @@ export const readWorkspaceGit: GitReader = async (
       Date.now() + 25000,
       suppliedDeadline ?? Number.POSITIVE_INFINITY,
     );
-    const dir = await checkedGitDirectory(root, deadline);
+    const marker = await stat(join(root, '.git'));
+    if (!marker) throw new ReadError('workspace_git_not_repository');
+    if (!marker.isFile() && !marker.isDirectory()) throw new ReadError();
+    const dir = (
+      await reader(root, deadline, {})('rev-parse', '--absolute-git-dir')
+    ).trimEnd();
     // git diff can rewrite stat-dirty index entries even with optional locks off.
     indexTemp = await mkdtemp(join(tmpdir(), 'qwen-git-read-'));
+    const realGitDir = await realpath(dir);
+    const { gitDir: overlayDir } = await buildReadOverlay(
+      root,
+      realGitDir,
+      indexTemp,
+      deadline,
+    );
     const indexFile = join(indexTemp, 'index');
     await copyIndex(dir, indexFile);
-    const git = reader(root, deadline, { indexFile });
+    const git = reader(root, deadline, { indexFile, gitDir: overlayDir });
     const [header, ...tokens] = records(
       await git(
         'status',

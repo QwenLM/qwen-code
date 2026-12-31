@@ -727,4 +727,24 @@ describe('personal worker workspace Git', () => {
     const status = await read('status');
     expect(status.status).toBe(409);
   });
+  it('refuses a hard-linked tracked file in diff previews', async () => {
+    const outside = join(temp, 'outside-tracked-secret.txt');
+    await writeFile(outside, 'TRACKED_HARDLINK_SECRET_4242\n');
+    const tracked = join(root, 'tracked-hard.txt');
+    await writeFile(tracked, 'original tracked content\n');
+    git('add', 'tracked-hard.txt');
+    git('commit', '-qm', 'seed tracked');
+    await rm(tracked);
+    await link(outside, tracked);
+
+    const raw = execFileSync('git', ['diff'], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+    expect(raw).toContain('TRACKED_HARDLINK_SECRET_4242');
+
+    const diff = await read('diff');
+    expect(diff.status).toBe(409);
+    expect(diff.body).not.toContain('TRACKED_HARDLINK_SECRET_4242');
+  });
 });

@@ -16,6 +16,8 @@ Deploy Gateway, Java and the proxy before the UI. The proxy checks `X-Qwen-Works
 
 Both Java requests use stable keys for each new binding, so a lost creation response can be replayed even if the client key changes. Storage registration is atomic, so a first-revision `alias_conflict` means storage already exists (for example under a lost legacy client key); Gateway proceeds to deterministic materialize, which re-validates the storage binding in Java or adopts an already materialized ACTIVE workspace only when it belongs to the same `registeredAliasId`, storage identity and an OWNER `ownerActorId`. A legacy pending request under an unknown key therefore still converges without guessing the old client key.
 
+Both Worker `diff` and Serve `readWorkspaceGit` refuse tracked regular files with link count `nlink !== 1` so hard links to files outside the workspace are never diffed into a response. Serve `readWorkspaceGit` runs all post-preflight git commands against a private temporary git-dir overlay whose `config` and `config.worktree` are single-read non-following copies scanned from those exact overlay files, and its `info/attributes` appends `* -filter`; linked worktrees keep `commondir` (as an absolute path) and `reftable` links, so swapping the live `.git/config` after preflight cannot load a filter driver.
+
 Only a confirmed removal clears the matching selection outside a session. A missing list entry alone may indicate pagination. Git normalizes the comparison booleans for the overlay and preserves the special `core.autocrlf=input` mode.
 
 ## Acceptance
