@@ -210,6 +210,7 @@ public class JdbcManagedUserMessageStore
         switch (command.action()) {
             case "submit" -> {
                 requireWorktreeReady(tenant, session, verifiedRevision);
+                ManagedModelCatalogStore.requireModelGrant(locked.modelGrantActor(), actor);
                 List<Map<String, Object>> input = input(locked.toolProfile(), command.input());
                 Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ma_user_message WHERE tenant_id = ?"
                         + " AND session_id = ? AND state IN ('queued', 'claimed', 'recovery_blocked')", Integer.class, tenant, session);
@@ -232,7 +233,11 @@ public class JdbcManagedUserMessageStore
                 SideQueryConversation.mainInputAccepted(jdbc, tenant, session);
             }
             case "edit", "withdraw" -> {
-                String input = "edit".equals(command.action()) ? encode(input(locked.toolProfile(), command.input())) : null;
+                boolean edit = "edit".equals(command.action());
+                if (edit) {
+                    ManagedModelCatalogStore.requireModelGrant(locked.modelGrantActor(), actor);
+                }
+                String input = edit ? encode(input(locked.toolProfile(), command.input())) : null;
                 if (input == null && snapshot(tenant, session).messages().stream()
                         .anyMatch(message -> message.id().equals(command.messageId()) && "recovery_blocked".equals(message.state()))) {
                     jdbc.update("UPDATE ma_user_message_queue SET is_paused = TRUE WHERE tenant_id = ? AND session_id = ?", tenant, session);
@@ -517,21 +522,22 @@ public class JdbcManagedUserMessageStore
     private String lockSession(String tenant, String session) {
         var status = jdbc.query("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
                 (row, index) -> row.getString(1), tenant, session);
-        if (status.isEmpty()) {
+        if (status.isEmpty() || "IMPORTING".equals(status.getFirst())) {
             throw new ManagedAgentException(404, "session_not_found", "Session not found.");
         }
         return status.getFirst();
     }
 
-    private record LockedSession(String status, Long contextRevision, String toolProfile) { }
+    private record LockedSession(String status, Long contextRevision, String toolProfile, String modelGrantActor) { }
 
     // A queue command reads the locked row's other columns with the lock: only the lock holder can change them.
     private LockedSession lockSessionRow(String tenant, String session) {
-        var rows = jdbc.query("SELECT status, context_revision, tool_profile FROM ma_session"
+        var rows = jdbc.query("SELECT status, context_revision, tool_profile, model_grant_actor_key FROM ma_session"
                         + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
-                (row, index) -> new LockedSession(row.getString(1), row.getObject(2, Long.class), row.getString(3)),
+                (row, index) -> new LockedSession(row.getString(1), row.getObject(2, Long.class), row.getString(3),
+                        row.getString(4)),
                 tenant, session);
-        if (rows.isEmpty()) {
+        if (rows.isEmpty() || "IMPORTING".equals(rows.getFirst().status())) {
             throw new ManagedAgentException(404, "session_not_found", "Session not found.");
         }
         return rows.getFirst();
@@ -579,7 +585,7 @@ public class JdbcManagedUserMessageStore
     private Snapshot tryReadSnapshot(String tenant, String session) {
         var status = jdbc.query("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                 (row, index) -> row.getString(1), tenant, session);
-        if (status.isEmpty()) {
+        if (status.isEmpty() || "IMPORTING".equals(status.getFirst())) {
             throw new ManagedAgentException(404, "session_not_found", "Session not found.");
         }
         if (!"ACTIVE".equals(status.getFirst())) {

@@ -18,6 +18,7 @@ import { ManagedLocalOpsOpenContext } from './ManagedStandaloneSidebar';
 
 export function ManagedStandalonePrimaryNav({
   pendingInbox,
+  workersEntry,
   localOpsEntry,
   onHome,
   onSessions,
@@ -25,6 +26,7 @@ export function ManagedStandalonePrimaryNav({
   onOpenGitHubPrs,
 }: {
   pendingInbox?: ReactNode;
+  workersEntry?: ReactNode;
   localOpsEntry?: ReactNode;
   onHome: () => void;
   onSessions: () => void;
@@ -84,6 +86,7 @@ export function ManagedStandalonePrimaryNav({
           <span className="truncate">{t('githubPrs.title')}</span>
         </Button>
       )}
+      {workersEntry}
       {localOpsEntry && openLocalOps && (
         <Button
           type="button"

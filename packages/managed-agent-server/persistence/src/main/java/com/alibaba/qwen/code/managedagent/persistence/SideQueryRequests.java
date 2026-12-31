@@ -4,17 +4,37 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.Create;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.InputPublication;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 
 /** Checks side-query creation and staged input-closure requests. */
 final class SideQueryRequests {
+    static final int MAX_USAGE_BYTES = 32 * 1024;
+
     private SideQueryRequests() {}
+
+    static String encodeUsage(ObjectMapper json, Map<String, Object> usage) {
+        if (usage == null) {
+            return null;
+        }
+        try {
+            String encoded = json.writeValueAsString(usage);
+            if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_USAGE_BYTES) {
+                throw ManagedSideQueryStore.error(400, "invalid_side_query_result");
+            }
+            return encoded;
+        } catch (JsonProcessingException error) {
+            throw ManagedSideQueryStore.error(400, "invalid_side_query_result");
+        }
+    }
 
     static void validate(Create request) {
         if (request == null || request.kind() == null || !Set.of("btw", "recap").contains(request.kind())

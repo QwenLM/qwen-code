@@ -133,10 +133,11 @@ it('offers glob under the unified Shell, file-search and read profiles', async (
     ).map((tool) => tool.name);
   const file = ['read_file', 'write_file', 'edit', 'web_fetch'];
   const shellTools = [...file, 'run_shell_command'];
-  await expect(advertised()).resolves.toEqual(file);
+  await expect(advertised()).resolves.toEqual([...file, 'get_worker_info']);
   await expect(advertised('hosted-workspace-files/1')).resolves.toEqual([
     ...file,
     'glob',
+    'get_worker_info',
   ]);
   await expect(
     advertised('hosted-workspace-external-files/1'),
@@ -145,14 +146,16 @@ it('offers glob under the unified Shell, file-search and read profiles', async (
     ...shellTools,
     'glob',
     'todo_write',
+    'get_worker_info',
   ]);
   await expect(advertised('hosted-workspace-files/2')).resolves.toEqual([
     ...file,
     'glob',
+    'get_worker_info',
   ]);
   await expect(
     advertised('hosted-workspace-team-lead/1', true),
-  ).resolves.toEqual(shellTools);
+  ).resolves.toEqual([...shellTools, 'get_worker_info']);
   // #13753 I3: the read profile declares its two read tools, whatever
   // lane the Session has.
   await expect(advertised('hosted-workspace-read/1')).resolves.toEqual([

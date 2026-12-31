@@ -17,6 +17,7 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptions;
+import com.alibaba.qwen.code.managedagent.model.DirectModelSelection;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
@@ -69,6 +70,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     private final AgentMessageProjection messageProjection;
     private final MessageHandoffReader messageHandoffReader;
     private final AgentSessionPolicies sessionPolicies;
+    private final SessionModelChanges sessionModels;
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionQueries sessionQueries;
     private final AgentLifecycleOperations lifecycleOperations;
@@ -153,6 +155,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         this.messageProjection = assembly.messageProjection();
         this.messageHandoffReader = assembly.messageHandoffReader();
         this.sessionPolicies = assembly.sessionPolicies();
+        this.sessionModels = assembly.sessionModels();
         this.sessionCommands = assembly.sessionCommands();
         this.sessionQueries = assembly.sessionQueries();
         this.lifecycleOperations = assembly.lifecycleOperations();
@@ -184,8 +187,8 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     @Override @Transactional
     public Admission insertSessionCommand(String tenantId, String actorId, String operation, String idempotencyKey, String requestDigest,
             String agentId, String requestedRevision, String title, List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig, String memoryStoreId, boolean askUserQuestionEnabled,
-            String hostInstructions) {
-        return admitSessionCreation(jdbc, tenantId, input, () -> turnSettings().created(tenantId, sessionAdmissions.insertSessionCommand(tenantId, actorId, operation, idempotencyKey, requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig, memoryStoreId, askUserQuestionEnabled), hostInstructions));
+            String hostInstructions, List<String> disabledSkills) {
+        return admitSessionCreation(jdbc, tenantId, input, () -> turnSettings().created(tenantId, sessionAdmissions.insertSessionCommand(tenantId, actorId, operation, idempotencyKey, requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig, memoryStoreId, askUserQuestionEnabled), hostInstructions, disabledSkills));
     }
 
     @Override
@@ -579,19 +582,19 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     @Override
     @Transactional
     public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId, String sessionId, String key, String digest, String modelId, long expectedRevision, boolean supported) {
-        return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported, null, false, false);
+        return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported, null, false, false, false);
     }
 
     @Override
     @Transactional
-    public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId, String sessionId, String key, String digest, String modelId, long expectedRevision, boolean supported, String reasoningEffort, boolean reasoningEffortSupported) {
-        return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported, reasoningEffort, reasoningEffortSupported, false);
+    public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId, String sessionId, String key, String digest, String modelId, long expectedRevision, boolean supported, String reasoningEffort, boolean reasoningEffortSupported, boolean hostModelCatalogSupported, boolean modelReasoningSupported) {
+        return sessionModels.fromCatalog(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported, reasoningEffort, reasoningEffortSupported, hostModelCatalogSupported, modelReasoningSupported);
     }
 
     @Override
     @Transactional
-    public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId, String sessionId, String key, String digest, String modelId, long expectedRevision, boolean supported, String reasoningEffort, boolean reasoningEffortSupported, boolean hostModelCatalogSupported) {
-        return sessionPolicies.changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported, reasoningEffort, reasoningEffortSupported, hostModelCatalogSupported);
+    public WebShellModelChangeResult changeSessionModelDirectly(String tenantId, String actorId, String sessionId, String key, String digest, DirectModelSelection selection, long expectedRevision, boolean supported) {
+        return sessionModels.direct(tenantId, actorId, sessionId, key, digest, selection, expectedRevision, supported);
     }
 
     @Override
@@ -605,8 +608,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
             String sessionId, String key, String digest, String mode, long expectedRevision,
             boolean supported, boolean agentDefinitionSupported, Boolean requestedPlanMode, boolean planModeSupported) {
-        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision,
-                supported, agentDefinitionSupported, requestedPlanMode, planModeSupported, false, null, false, false);
+        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, requestedPlanMode, planModeSupported, false, null, false, false);
     }
 
     @Override
@@ -615,9 +617,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String sessionId, String key, String digest, String mode, long expectedRevision,
             boolean supported, boolean agentDefinitionSupported, Boolean requestedPlanMode, boolean planModeSupported,
             boolean liveSupported) {
-        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision,
-                supported, agentDefinitionSupported, requestedPlanMode, planModeSupported, liveSupported,
-                null, false, false);
+        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, requestedPlanMode, planModeSupported, liveSupported, null, false, false);
     }
 
     @Override

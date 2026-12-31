@@ -38,7 +38,7 @@ export const LIVE_COMMAND_MESSAGES = {
     'toolGroup.live.running': '正在执行',
     'toolGroup.live.waiting': '等待中',
     'runningCommands.live.running': '正在执行',
-    'runningCommands.live.waiting': '等待中',
+    'runningCommands.live.waiting': '定时等待',
     'runningCommands.live.remaining': (v) => `剩余 ${v?.time}`,
   },
   'zh-TW': {
@@ -55,7 +55,7 @@ export const LIVE_COMMAND_MESSAGES = {
     'toolGroup.live.running': '正在執行',
     'toolGroup.live.waiting': '等待中',
     'runningCommands.live.running': '正在執行',
-    'runningCommands.live.waiting': '等待中',
+    'runningCommands.live.waiting': '定時等待',
     'runningCommands.live.remaining': (v) => `剩餘 ${v?.time}`,
   },
   ru: {

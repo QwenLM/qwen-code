@@ -92,4 +92,28 @@ describe('batchTextEvents', () => {
     const out = await collect(src(), 20);
     expect(out).toEqual([segmentEnd(), info('notice')]);
   });
+
+  it('coalesces consecutive thinking deltas and preserves text/thinking ordering', async () => {
+    async function* src() {
+      yield { type: 'thinking', delta: 't1' } as OpenTuiStreamEvent;
+      yield { type: 'thinking', delta: 't2' } as OpenTuiStreamEvent;
+      yield text('a');
+      yield text('b');
+    }
+    const out = await collect(src(), 20);
+    expect(out).toEqual([{ type: 'thinking', delta: 't1t2' }, text('ab')]);
+  });
+
+  it('flushes first delta immediately in leading mode and coalesces the rest', async () => {
+    async function* src() {
+      yield text('first');
+      yield text(' ');
+      yield text('rest');
+    }
+    const out: OpenTuiStreamEvent[] = [];
+    for await (const ev of batchTextEvents(src(), 50, { leading: true })) {
+      out.push(ev);
+    }
+    expect(out).toEqual([text('first'), text(' rest')]);
+  });
 });

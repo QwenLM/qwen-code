@@ -108,6 +108,7 @@ public class ManagedAgentProperties
     private List<String> modelConfigBaseUrls = List.of();
     private List<String> shellEnvironmentKeys = List.of();
     private boolean hostInstructionsEnabled;
+    private boolean skillDisablingEnabled;
     private String trustedActorHeader = "";
     // The account the server runs as; preflight checks file access as it.
     private String serviceUser = "";
@@ -391,8 +392,10 @@ public class ManagedAgentProperties
         if (clientFiles.getQueueDepth() < 1) {
             throw new IllegalStateException("client-files.queue-depth must be at least 1");
         }
-        if (clientFiles.getMaxPayloadBytes() < 1) {
-            throw new IllegalStateException("client-files.max-payload-bytes must be at least 1");
+        if (clientFiles.getMaxPayloadBytes() < 1
+                || clientFiles.getMaxPayloadBytes() > ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES) {
+            throw new IllegalStateException("client-files.max-payload-bytes must be between 1 and "
+                    + ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES);
         }
         if (clientFiles.getRequestTtl() == null || clientFiles.getRequestTtl().isNegative()
                 || clientFiles.getRequestTtl().isZero()) {
@@ -823,6 +826,7 @@ public class ManagedAgentProperties
         private boolean externalWorkspaceShellEnabled;
         private boolean externalWorkspacePackageChildAgentsEnabled;
         private boolean workspaceChildAgentsEnabled = true;
+        private boolean crossWorkspaceDelegationEnabled;
         private String token = "";
         private String capabilityDigest = "";
         private String credentialsFile = "";

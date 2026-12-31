@@ -17,7 +17,6 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Runner;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
-import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.WorkspaceSummary;
 import com.alibaba.qwen.code.managedagent.workspace.WorkspaceDiscoveryService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityReader;
@@ -99,7 +98,7 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
         return context;
     }
 
-    private WorkspaceSummary summary(AnnotationConfigApplicationContext context) {
+    private WorkspaceDiscoveryController.WebShellItem summary(AnnotationConfigApplicationContext context) {
         return context.getBean(WorkspaceDiscoveryController.class)
                 .webShellGet(tenant, new WorkspaceDiscoveryController.GetRequest(workspace)).getBody();
     }

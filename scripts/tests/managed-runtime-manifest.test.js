@@ -854,6 +854,16 @@ esac
       'dist/chunks/managed-local-serve-ABC123.js',
       'var m={schemaVersion:1,protocolVersion:2,runtimeVersion:null,serverSha256:null};',
     );
+    writeFileSync(
+      join(distDir, 'package.json'),
+      JSON.stringify({
+        name: '@qwen-code/qwen-code',
+        version: '0.30.11',
+        managedRuntimeAdoption: 1,
+        managedRuntimeVersion: '0.30.10',
+        managedRuntimeServerSha256: digest,
+      }),
+    );
     expect(() =>
       verifyPinnedManagedRuntimeBundle({
         sourceManifestPath: sourceManifest,
