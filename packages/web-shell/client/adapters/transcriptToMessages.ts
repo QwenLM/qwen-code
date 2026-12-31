@@ -2251,10 +2251,7 @@ function skillPreviewArgs(block: DaemonToolTranscriptBlock) {
     if (skill) return { skill };
     if (
       preview.rows.some((row) => row.label === 'Query') &&
-      !isSkillLabel(input?.['name']) &&
-      !preview.rows.some(
-        (row) => row.label === 'name' && isSkillLabel(row.value),
-      )
+      typeof input?.['query'] === 'string'
     ) {
       return undefined;
     }

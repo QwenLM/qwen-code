@@ -840,7 +840,30 @@ const SKILL_CREDENTIAL =
   /(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[A-Za-z0-9]{16}|AIza[A-Za-z0-9_-]{20,}|[A-Za-z]{2,10}_(?:live|test)_[A-Za-z0-9_]{16,}|sk-(?:proj-|ant-)[A-Za-z0-9_-]{4,}|(?<![\p{L}\p{N}])sk-[A-Za-z0-9_-]{4,}|eyJ[A-Za-z0-9_-]{10,})/iu;
 
 const SKILL_SENSITIVE =
-  /password|passwd|passphrase|passcode|secret|token|bearer|credential|authorization|cookie|private[ _-]?key|api[ _-]?key|skill\.md|\bauth\s*[:=]\s*\S+|\bpass\s*[:=]\s*(?=[^\s,;]*[A-Za-z])[^\s,;]+|\bp4ssw0rd\b|\b(?:totp|otp|2fa|mfa)\b[^.\n]{0,25}\b(?!(?:19|20)\d{2}\b\s+(?:policy|enrollment|release|guide|roadmap|rollout|plans?|budget|reports?|updates?|notes|strategy|schedule|checklist|review)\b)\d{3,}\b|\b(?:auth|authentication|authenticator)\s+codes?\b|\b(?:auth|authentication|authenticator)[ _-]?codes?\b[^.\n]{0,16}?\d{3,}\b|\b(?:one[ _-]?time|verification|confirmation|security|access)\s+(?:pass)?codes?\b|\b(?:one[ _-]?time|verification|confirmation|security|access)[ _-]?(?:pass)?codes?\b[^.\n]{0,16}?\d{3,}\b|\b(?:recovery|backup|seed|mnemonic)[ _-]?(?:codes?|phrases?|words?)\b|\b(?:recovery\s+)?seed\s*[:=]|\byour\s+code\s+(?:is\s+)?\d{3,}\b|验证码|动态码|\b\d{3}-\d{2}-\d{4}\b|\b(?:\d{4}[ .-]?){3}\d{4}\b|\b\d(?:[ \t]+\d){7,}\b|\b\d{12,}\b|[\p{C}\p{Zl}\p{Zp}]/iu;
+  /password|passwd|passphrase|passcode|secret|token|bearer|credential|authorization|cookie|private[ _-]?key|api[ _-]?key|skill\.md|\bauth\s*[:=]\s*\S+|\bpass\s*[:=]\s*(?=[^\s,;]*[A-Za-z])[^\s,;]+|\bp4ssw0rd\b|\b(?:auth|authentication|authenticator)\s+codes?\b|\b(?:auth|authentication|authenticator)[ _-]?codes?\b[^.\n]*?\d{3,}\b|\b(?:one[ _-]?time|verification|confirmation|security|access)\s+(?:pass)?codes?\b|\b(?:one[ _-]?time|verification|confirmation|security|access)[ _-]?(?:pass)?codes?\b[^.\n]*?\d{3,}\b|\b(?:recovery|backup|seed|mnemonic)[ _-]?(?:codes?|phrases?|words?)\b|\b(?:recovery\s+)?seed\s*[:=]|\byour\s+code\s+(?:is\s+)?\d{3,}\b|验证码|动态码|\b\d{3}-\d{2}-\d{4}\b|\b(?:\d{4}[ .-]?){3}\d{4}\b|\b\d(?:[ \t]+\d){7,}\b|\b\d{12,}\b|[\p{C}\p{Zl}\p{Zp}]/iu;
+
+function hasSensitiveOtp(text: string): boolean {
+  const policyContext =
+    /\b(?:policy|enrollment|release|guide|roadmap|rollout|plans?|budget|reports?|updates?|notes|strategy|schedule|checklist|review)\b/i;
+  for (const match of text.matchAll(
+    /\b(?:totp|otp|2fa|mfa)\b[^.\n]{0,25}\b(\d{3,})\b/giu,
+  )) {
+    const tail = text
+      .slice((match.index ?? 0) + match[0].length)
+      .split(/[.\n]/, 1)[0];
+    if (
+      /^(?:19|20)\d{2}$/.test(match[1]) &&
+      policyContext.test(`${match[0]} ${tail}`) &&
+      !/[:=]/.test(match[0]) &&
+      !/\bcode\b/i.test(tail) &&
+      !/\b(?:code|is|pin|pass|password|token|secret)\b/i.test(match[0])
+    ) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
 
 function hasSensitivePin(text: string): boolean {
   if (/\bpin\b\s*[:=]\s*\d{3,}\b/iu.test(text)) return true;
@@ -863,6 +886,7 @@ function hasSensitiveSkillText(text: string, prose = false): boolean {
   if (
     SKILL_CREDENTIAL.test(text) ||
     SKILL_SENSITIVE.test(text) ||
+    hasSensitiveOtp(text) ||
     hasSensitivePin(text) ||
     (prose && /[a-z0-9]{32}/i.test(text))
   ) {
