@@ -36,6 +36,7 @@ import type {
   RetryInfo,
   ServerGeminiStreamEvent,
 } from '@qwen-code/qwen-code-core';
+import { toolSkillActivation } from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
 import type { StreamEvent } from '../model/streaming-model.js';
 import type { TodoItem } from '../components/TodoDisplay.js';
 import type {
@@ -663,7 +664,13 @@ export function createEventMapper(
           args?: Record<string, unknown>;
         };
         const id = v.callId ?? `tool-${++toolSeq}`;
-        out.push({ type: 'tool-start', id, tool: v.name, title: v.name });
+        out.push({
+          type: 'tool-start',
+          id,
+          tool: v.name,
+          title: v.name,
+          ...toolSkillActivation(v.name, v.args),
+        });
         const args = formatToolArgs(v.args);
         if (args) out.push({ type: 'tool-args', id, args });
         break;
@@ -765,7 +772,13 @@ export function createEventMapper(
         const reasonClause =
           v?.triggerReason === 'image_overflow'
             ? `accumulated enough tool screenshots to trigger compaction for ${model}`
-            : `approached the input token limit for ${model}`;
+            : v?.triggerReason === 'payload_overflow'
+              ? `exceeded the endpoint request-body limit for ${model}`
+              : v?.triggerReason === 'stalled_tool_calls'
+                ? 'was automatically compacted because repeated tool calls made no progress'
+                : v?.triggerReason === 'repetitive_tool_calls'
+                  ? `was rejected for repetitive tool calls by ${model} and was automatically compacted to recover`
+                  : `approached the input token limit for ${model}`;
         // ink's formatCount (useGeminiStream): estimated counts carry a '~'
         // prefix so locally-measured figures don't read as API-reported ones.
         const formatCount = (count?: number, isEstimated?: boolean) =>

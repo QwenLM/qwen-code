@@ -18,6 +18,7 @@ import {
 } from './tools.js';
 import type { FunctionDeclaration } from '@google/genai';
 import type { Config } from '../config/config.js';
+import { canDeclareAsyncQuestions } from '../config/interaction-tools.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { resolveInteractionMode } from '../core/prompts.js';
@@ -176,10 +177,7 @@ class AskUserQuestionToolInvocation extends BaseToolInvocation<
    * stream-json *direct* mode the first stdin frame is a plain user message,
    * so `Session.handleFirstMessage()` leaves the control system off, no
    * `PermissionController` is built and `onToolCallsUpdate` is never wired
-   * (`nonInteractiveCli.ts`, gated on `options.controlService`). Claiming a
-   * host there parks the call in `awaiting_approval` forever: the scheduler's
-   * non-interactive auto-deny carries `getInputFormat() !== STREAM_JSON` as a
-   * required conjunct, so it does not fire either.
+   * (`nonInteractiveCli.ts`, gated on `options.controlService`).
    */
   private canCollectAnswers(): boolean {
     if (resolveInteractionMode(this._config) === 'headless') {
@@ -347,7 +345,7 @@ export class AskUserQuestionTool extends BaseDeclarativeTool<
   override get schema(): FunctionDeclaration {
     const schema = super.schema;
     if (
-      this.config.getAsyncUserQuestionWaiter?.() &&
+      canDeclareAsyncQuestions(this.config) &&
       this.config.getToolRegistry()?.getTool(ToolNames.ASK_USER_QUESTION_ASYNC)
     ) {
       schema.description = `This blocks the turn. Prefer ${ToolNames.ASK_USER_QUESTION_ASYNC} when independent work can continue.\n${this.description}`;

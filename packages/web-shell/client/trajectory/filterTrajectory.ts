@@ -41,6 +41,9 @@ function executionStatus(
   if (row.kind === 'request') {
     return row.status === 'ok' ? 'success' : row.status;
   }
+  if (row.kind === 'phase') {
+    return row.status === 'failed' ? 'error' : 'success';
+  }
   if (row.kind !== 'tool') return undefined;
   switch (row.toolStatus ?? row.block.status) {
     case 'success':
@@ -80,6 +83,8 @@ function metadata(row: TrajectoryRow): Array<string | undefined> {
         row.block.subagentType,
         row.block.title,
       ];
+    case 'phase':
+      return [row.phase, row.status, row.turnId];
     case 'user':
     case 'message':
       return [row.block.id];
@@ -89,7 +94,7 @@ function metadata(row: TrajectoryRow): Array<string | undefined> {
 }
 
 function body(row: TrajectoryRow): unknown[] {
-  if (row.kind === 'request') return [];
+  if (row.kind === 'request' || row.kind === 'phase') return [];
   if (row.kind === 'tool') {
     return [
       row.block.rawInput,
@@ -105,8 +110,18 @@ function body(row: TrajectoryRow): unknown[] {
     case 'error':
     case 'debug':
       return [row.block.text];
-    case 'user_shell':
-      return [row.block.command, row.block.text];
+    case 'user_shell': {
+      const fields = [row.block.command, row.block.text];
+      if (row.block.status) {
+        fields.push(row.block.status);
+        const label = row.block.status.replaceAll('_', ' ');
+        if (label !== row.block.status) fields.push(label);
+      }
+      if (typeof row.block.exitCode === 'number') {
+        fields.push(`exit ${row.block.exitCode}`);
+      }
+      return fields;
+    }
     case 'permission':
       return [row.block.title];
     case 'prompt_cancelled':
@@ -247,7 +262,7 @@ export function buildTrajectorySearchIndex(
       kind: row.kind,
       status: executionStatus(row),
       durationMs:
-        row.kind === 'request' || row.kind === 'tool'
+        row.kind === 'request' || row.kind === 'tool' || row.kind === 'phase'
           ? row.timing?.durationMs
           : undefined,
       ttftMs: row.kind === 'request' ? row.timing.ttftMs : undefined,

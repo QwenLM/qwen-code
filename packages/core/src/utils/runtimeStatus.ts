@@ -184,14 +184,20 @@ export async function readRuntimeStatus(
     return null;
   }
   options.signal?.throwIfAborted();
+  return parseRuntimeStatus(raw, options.signal);
+}
 
+export function parseRuntimeStatus(
+  raw: string,
+  signal?: AbortSignal,
+): RuntimeStatus | null {
   let data: unknown;
   try {
     data = JSON.parse(raw);
   } catch {
     return null;
   }
-  options.signal?.throwIfAborted();
+  signal?.throwIfAborted();
 
   if (data === null || typeof data !== 'object' || Array.isArray(data)) {
     return null;

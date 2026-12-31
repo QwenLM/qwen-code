@@ -221,20 +221,27 @@ describe.skipIf(process.platform === 'win32')('skill hooks with once', () => {
       type: HookType.Command,
       command: 'echo run >> calls; exit 1',
     } as const;
-    const system = await makeSystem({
-      [HookEventName.Notification]: [{ sequential: true, hooks: [hook] }],
+    const system = await makeSystem();
+    const sessionHooks = system.getSessionHooksManager();
+    sessionHooks.addSessionHook(SESSION, HookEventName.Notification, '', hook, {
+      sequential: true,
     });
-    registerSkillForEvent(system, HookEventName.Notification, {
-      ...hook,
-      once: true,
-    });
+    sessionHooks.addSessionHook(
+      SESSION,
+      HookEventName.Notification,
+      '',
+      { ...hook },
+      { sequential: true, once: true },
+    );
     const notify = () =>
       system.fireNotificationEvent('test', NotificationType.IdlePrompt);
 
     await notify();
     await notify();
     expect(runs('calls')).toBe(3);
-    expect(registered(system)).toBe(1);
+    expect(
+      sessionHooks.getAllSessionHooks(SESSION).filter((entry) => entry.once),
+    ).toHaveLength(1);
 
     await system.reload();
     await notify();

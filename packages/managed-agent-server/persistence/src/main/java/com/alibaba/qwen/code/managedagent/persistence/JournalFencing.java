@@ -68,7 +68,27 @@ final class JournalFencing {
         lockBounded(() -> ToolPublicationRetentionStore.lockTenant(jdbc, tenantId,
                 GUARD_ACQUIRE_TIMEOUT_SECONDS));
         ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
+        if (SessionImportRows.hasLiveImportClaim(jdbc, tenantId, sessionId, authority)) {
+            return;
+        }
         JdbcWorkspaceLifecycleStore.requireClaim(jdbc, tenantId, sessionId, authority, true);
+    }
+
+    void requireAcquireAuthority(String tenantId, String sessionId,
+            RuntimeLifecycleAuthority authority) {
+        if (SessionImportRows.hasLiveImportClaim(jdbc, tenantId, sessionId, authority)) {
+            return;
+        }
+        JdbcWorkspaceLifecycleStore.requireClaim(jdbc, tenantId, sessionId, authority,
+                JdbcWorkspaceLifecycleStore.resourceClaim(jdbc, tenantId, sessionId, authority));
+    }
+
+    boolean isResourceCleanupClaim(String tenantId, String sessionId,
+            RuntimeLifecycleAuthority authority) {
+        if (authority == null || SessionImportRows.hasLiveImportClaim(jdbc, tenantId, sessionId, authority)) {
+            return false;
+        }
+        return JdbcWorkspaceLifecycleStore.resourceClaim(jdbc, tenantId, sessionId, authority);
     }
 
     static ManagedAgentException guardContended() {
@@ -185,7 +205,7 @@ final class JournalFencing {
                 WorkspaceMigrationAdmission.sessionStorage(jdbc, tenantId, sessionId, workspaceId));
     }
 
-    // Locks the Session root by primary key (a record lock, never a gap) as
+    // Locks the Session root by its unique key (a record lock once the row exists) as
     // the transaction's first statement, ahead of the head row — the order
     // Turn admission, Session commands and journal commits share. Outside a
     // transaction the lock would be released at once, so nothing is taken

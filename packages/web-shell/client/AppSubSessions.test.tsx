@@ -128,6 +128,45 @@ describe('App sub-sessions in the environment panel', () => {
     });
   });
 
+  it('keeps same-id sessions from different workspaces in distinct tabs', async () => {
+    renderApp({
+      header: { items: ['title', 'environment', 'rightPanel'] },
+    });
+    await flush();
+    const openSessionFromReply = testState.openSessionFromReply;
+    await act(async () => {
+      openSessionFromReply?.({
+        sessionId: 'child-2',
+        workspaceCwd: '/tmp/ws-a',
+        title: 'Workspace A child',
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    await act(async () => {
+      openSessionFromReply?.({
+        sessionId: 'child-2',
+        workspaceCwd: '/tmp/ws-b',
+        title: 'Workspace B child',
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    const tabs =
+      testState.latestArtifactPanelProps?.tabs.filter(
+        (tab) => tab.kind === 'session',
+      ) ?? [];
+    expect(tabs).toHaveLength(2);
+    expect(tabs.map((tab) => tab.workspaceCwd)).toEqual([
+      '/tmp/ws-a',
+      '/tmp/ws-b',
+    ]);
+    expect(activeTab()).toMatchObject({
+      sessionId: 'child-2',
+      workspaceCwd: '/tmp/ws-b',
+    });
+  });
+
   it('leaves out launches into another workspace when the view is locked', async () => {
     listed([
       launch(),
@@ -466,7 +505,7 @@ describe('App sub-sessions in the environment panel', () => {
     unmount();
   });
 
-  it('mounts the collapsible sub-session fleet banner above the transcript for an active fleet', async () => {
+  it('routes active sub-session fleet state to the bottom composer task chips without mounting a top banner', async () => {
     listed([
       launch({ id: 'child-1', sessionId: 'child-1', status: 'running' }),
       launch({ id: 'child-2', sessionId: 'child-2', status: 'running' }),
@@ -476,21 +515,44 @@ describe('App sub-sessions in the environment panel', () => {
     });
     await flush();
 
-    const banner = container.querySelector<HTMLElement>(
-      '[data-testid="sub-session-fleet-banner"]',
-    );
-    expect(banner).not.toBeNull();
-    expect(banner?.getAttribute('data-expanded')).toBe('false');
-    act(() => {
-      banner!
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="sub-session-fleet-banner-toggle"]',
-        )!
-        .click();
-    });
     expect(
-      container.querySelector('[data-testid="sub-session-fleet-banner-list"]'),
-    ).not.toBeNull();
+      container.querySelector('[data-testid="sub-session-fleet-banner"]'),
+    ).toBeNull();
+    expect(testState.latestTaskChipsSessionKey).toBe('session-1');
+    expect(testState.latestTaskChipsSubSessionFleet).toMatchObject({
+      subSessions: [
+        expect.objectContaining({ id: 'child-1', sessionId: 'child-1' }),
+        expect.objectContaining({ id: 'child-2', sessionId: 'child-2' }),
+      ],
+    });
+    expect(typeof testState.latestTaskChipsSubSessionFleet?.onOpenPanel).toBe(
+      'function',
+    );
+    expect(
+      typeof testState.latestTaskChipsSubSessionFleet?.onOpenSubSession,
+    ).toBe('function');
+    unmount();
+  });
+
+  it('omits the fleet panel opener on bottom chips when the environment panel cannot show sub-sessions', async () => {
+    listed([
+      launch({ id: 'child-1', sessionId: 'child-1', status: 'running' }),
+      launch({ id: 'child-2', sessionId: 'child-2', status: 'running' }),
+    ]);
+    const { unmount } = renderApp({
+      header: { items: ['title'] },
+    });
+    await flush();
+
+    expect(testState.latestTaskChipsSubSessionFleet?.subSessions).toHaveLength(
+      2,
+    );
+    expect(
+      testState.latestTaskChipsSubSessionFleet?.onOpenPanel,
+    ).toBeUndefined();
+    expect(typeof testState.latestTaskChipsSubSessionFleet?.onAcknowledge).toBe(
+      'function',
+    );
     unmount();
   });
 });

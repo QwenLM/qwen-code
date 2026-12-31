@@ -11,7 +11,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -26,6 +25,7 @@ import { E2E_MEMORY_SETTINGS_DEFAULTS } from '../e2e-memory-defaults.js';
 import { startFakeOpenAIServer } from '../fake-openai-server.js';
 import { pickE2eRenderer, resolveE2eCliCommand } from '../renderer-matrix.js';
 import { createUntil } from './wait.js';
+import { listFiles } from './list-files.js';
 import { composerValue } from './composer-screen.js';
 import {
   InteractiveSession,
@@ -56,12 +56,6 @@ type Journal = {
   message: unknown;
   systemPayload?: { userText: string };
 };
-function files(directory: string): string[] {
-  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const file = join(directory, entry.name);
-    return entry.isDirectory() ? files(file) : [file];
-  });
-}
 function canonical(message: Message): Message {
   return {
     ...message,
@@ -179,7 +173,7 @@ async function setup(name: string) {
   const sessions: InteractiveSession[] = [];
   const frames: Record<string, string> = {};
   const journals = () =>
-    files(runtimeDir)
+    listFiles(runtimeDir)
       .filter((file) => file.endsWith('.jsonl'))
       .flatMap((file) =>
         readFileSync(file, 'utf8')
@@ -294,7 +288,7 @@ async function setup(name: string) {
       await api.session.idle(200, 1_500);
     },
     logs() {
-      return files(runtimeDir)
+      return listFiles(runtimeDir)
         .filter((file) => basename(file) === 'logs.json')
         .flatMap(
           (file) =>

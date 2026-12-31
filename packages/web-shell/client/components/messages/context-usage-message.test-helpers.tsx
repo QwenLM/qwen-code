@@ -7,7 +7,10 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
-import type { ContextUsageReading } from '../artifacts/contextUsageView';
+import type {
+  ContextUsageMemoryDetail,
+  ContextUsageReading,
+} from '../artifacts/contextUsageView';
 import { ContextUsageMessage } from './ContextUsageMessage';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -20,6 +23,7 @@ export function createContextUsageMessageHarness() {
     compact?: boolean,
     onShowDetail?: () => void,
     language: 'en' | 'zh-CN' = 'en',
+    onOpenMemoryFile?: (file: ContextUsageMemoryDetail) => void,
   ): HTMLElement {
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -30,6 +34,7 @@ export function createContextUsageMessageHarness() {
           <ContextUsageMessage
             status={status}
             onShowDetail={onShowDetail}
+            onOpenMemoryFile={onOpenMemoryFile}
             {...(compact === undefined ? {} : { compact })}
           />
         </I18nProvider>,

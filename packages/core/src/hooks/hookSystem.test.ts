@@ -188,6 +188,94 @@ describe('HookSystem', () => {
   };
   afterEach(() => vi.restoreAllMocks());
 
+  describe('SessionStart outputs', () => {
+    const titled: HookOutput = {
+      hookSpecificOutput: { hookEventName: 'SessionStart', sessionTitle: 'T' },
+    };
+    let recordCustomTitle: Mock;
+    beforeEach(() => {
+      recordCustomTitle = vi.fn();
+      Object.assign(mockConfig, {
+        getChatRecordingService: () => ({ recordCustomTitle }),
+      });
+    });
+
+    it('applies the hook outputs to the session they started', async () => {
+      await fire('fireSessionStartEvent', [SessionStartSource.Startup, 'm'], {
+        ...aggregated(),
+        allOutputs: [titled],
+      });
+      expect(recordCustomTitle).toHaveBeenCalledWith('T', 'manual');
+    });
+
+    it('drops the outputs when another session started meanwhile', async () => {
+      vi.mocked(mockHookEventHandler.fireSessionStartEvent).mockImplementation(
+        async () => {
+          vi.mocked(mockConfig.getSessionId).mockReturnValue('next-session');
+          return { ...aggregated(), allOutputs: [titled] };
+        },
+      );
+      await hookSystem.fireSessionStartEvent(SessionStartSource.Startup, 'm');
+      expect(recordCustomTitle).not.toHaveBeenCalled();
+    });
+
+    it('records the title in its session when another starts during the watcher update', async () => {
+      const nextSessionTitle = vi.fn();
+      Object.assign(mockConfig, {
+        getChatRecordingService: () => ({
+          recordCustomTitle:
+            mockConfig.getSessionId() === 'next-session'
+              ? nextSessionTitle
+              : recordCustomTitle,
+        }),
+      });
+      vi.mocked(mockHookRegistry.getHooksForEvent).mockReturnValue([
+        { ...registryEntry(HookEventName.FileChanged), matcher: '.env' },
+      ]);
+      vi.mocked(FileChangedWatcher).mockImplementation(
+        () =>
+          ({
+            setPaths: vi.fn(async () => {
+              vi.mocked(mockConfig.getSessionId).mockReturnValue(
+                'next-session',
+              );
+            }),
+          }) as unknown as FileChangedWatcher,
+      );
+      await fire('fireSessionStartEvent', [SessionStartSource.Startup, 'm'], {
+        ...aggregated(),
+        allOutputs: [titled],
+      });
+      expect(recordCustomTitle).toHaveBeenCalledWith('T', 'manual');
+      expect(nextSessionTitle).not.toHaveBeenCalled();
+    });
+
+    it('hands out the first message once and keeps it through a later start', async () => {
+      const opening: HookOutput = {
+        hookSpecificOutput: {
+          hookEventName: 'SessionStart',
+          initialUserMessage: 'Check the build',
+        },
+      };
+      await fire('fireSessionStartEvent', [SessionStartSource.Startup, 'm'], {
+        ...aggregated(),
+        allOutputs: [opening],
+      });
+      await fire('fireSessionStartEvent', [SessionStartSource.Compact, 'm'], {
+        ...aggregated(),
+        allOutputs: [],
+      });
+      expect(hookSystem.takeInitialUserMessage()).toBe('Check the build');
+      expect(hookSystem.takeInitialUserMessage()).toBeUndefined();
+
+      await fire('fireSessionStartEvent', [SessionStartSource.Clear, 'm'], {
+        ...aggregated(),
+        allOutputs: [opening],
+      });
+      expect(hookSystem.takeInitialUserMessage()).toBeUndefined();
+    });
+  });
+
   describe('FileChanged registration', () => {
     const watchOutput = (watchPaths: unknown): HookOutput => ({
       hookSpecificOutput: { hookEventName: 'SessionStart', watchPaths },

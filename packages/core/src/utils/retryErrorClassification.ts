@@ -75,6 +75,7 @@ export const RETRY_DIAGNOSTIC_REASONS: ReadonlySet<string> = new Set([
   'transport-error',
   'unclassified',
   'upstream-error-without-status',
+  'upstream-model-output-error',
 ]);
 
 const RETRY_ERROR_KINDS: ReadonlySet<string> = new Set([
@@ -325,6 +326,23 @@ export function classifyRetryError(
         };
       }
 
+      if (
+        (statusCode === 400 || statusCode === 422) &&
+        !hasNonFormatPermanentCode(
+          providerCode,
+          providerFields.providerType,
+          details.providerType,
+        ) &&
+        isUpstreamModelOutputFormatError(error, providerMessage)
+      ) {
+        return {
+          kind,
+          diagnosis: 'retryable',
+          reason: 'upstream-model-output-error',
+          ...common,
+        };
+      }
+
       return {
         kind,
         diagnosis: 'fail-fast',
@@ -334,6 +352,14 @@ export function classifyRetryError(
     }
 
     if (statusCode >= 500 && statusCode < 600) {
+      if (isUpstreamModelOutputFormatError(error, providerMessage)) {
+        return {
+          kind,
+          diagnosis: 'retryable',
+          reason: 'upstream-model-output-error',
+          ...common,
+        };
+      }
       return {
         kind,
         diagnosis: 'retryable',
@@ -358,6 +384,22 @@ export function classifyRetryError(
   // 'sse-provider'.
   const statuslessKind: RetryErrorKind =
     details.transport === 'sse' ? 'sse-provider' : 'provider';
+
+  if (
+    !hasNonFormatPermanentCode(
+      providerCode,
+      providerFields.providerType,
+      details.providerType,
+    ) &&
+    isUpstreamModelOutputFormatError(error, providerMessage)
+  ) {
+    return {
+      kind: statuslessKind,
+      diagnosis: 'retryable',
+      reason: 'upstream-model-output-error',
+      ...common,
+    };
+  }
 
   // With no status left to read, permanence has to come off the provider body:
   // a moderation rejection necessarily arrives after the 200, and a gateway can
@@ -493,6 +535,79 @@ export function isEmptyBodyError(error: unknown): boolean {
     if (typeof current !== 'object' || current === null) return false;
     const message = (current as { message?: unknown }).message;
     if (typeof message === 'string' && EMPTY_BODY_MESSAGE_RE.test(message)) {
+      return true;
+    }
+    current = current instanceof Error ? current.cause : undefined;
+  }
+  return false;
+}
+
+// Server-side model-output parser rejections (e.g. Qwen4's native tool-call
+// parser rejecting stray text outside a parameter tag, or llama.cpp's
+// peg-native output parser rejecting a single bad generation). These are
+// transient generation-format failures rather than permanent request/auth
+// errors. Kept narrow so generic HTTP 400 "malformed tool call" request
+// rejections remain fail-fast client errors.
+const UPSTREAM_MODEL_OUTPUT_ERROR_RE =
+  /\bmalformed\s+qwen\d*\s+tool\s+call\b|\bmodel produced output that does not match the expected\b/i;
+
+const INVALID_REQUEST_CODE_PATTERN =
+  /^(?:invalid[_-]?request[_-]?error|invalid[_-]?parameter(?:[_-]?error)?)$/i;
+
+function isNonFormatPermanentCode(providerCode?: string): boolean {
+  return (
+    providerCode !== undefined &&
+    isPermanentProviderCode(providerCode) &&
+    !INVALID_REQUEST_CODE_PATTERN.test(providerCode)
+  );
+}
+
+function hasNonFormatPermanentCode(
+  ...codes: Array<string | undefined>
+): boolean {
+  return codes.some(isNonFormatPermanentCode);
+}
+
+function isUpstreamModelOutputFormatError(
+  error: unknown,
+  providerMessage?: string,
+): boolean {
+  if (
+    typeof providerMessage === 'string' &&
+    UPSTREAM_MODEL_OUTPUT_ERROR_RE.test(providerMessage)
+  ) {
+    return true;
+  }
+  let current: unknown = error;
+  for (let depth = 0; depth <= MAX_TRANSPORT_CAUSE_DEPTH; depth++) {
+    if (typeof current === 'string') {
+      return UPSTREAM_MODEL_OUTPUT_ERROR_RE.test(current);
+    }
+    if (typeof current !== 'object' || current === null) return false;
+    const record = current as {
+      message?: unknown;
+      error?: unknown;
+    };
+    if (
+      typeof record.message === 'string' &&
+      UPSTREAM_MODEL_OUTPUT_ERROR_RE.test(record.message)
+    ) {
+      return true;
+    }
+    if (
+      typeof record.error === 'string' &&
+      UPSTREAM_MODEL_OUTPUT_ERROR_RE.test(record.error)
+    ) {
+      return true;
+    }
+    if (
+      typeof record.error === 'object' &&
+      record.error !== null &&
+      typeof (record.error as { message?: unknown }).message === 'string' &&
+      UPSTREAM_MODEL_OUTPUT_ERROR_RE.test(
+        (record.error as { message: string }).message,
+      )
+    ) {
       return true;
     }
     current = current instanceof Error ? current.cause : undefined;

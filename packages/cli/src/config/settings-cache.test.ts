@@ -324,6 +324,17 @@ describe('loadSettingsCached', () => {
     expect(loadSettingsCached(workspaceDir)).toBe(third);
   });
 
+  it('leaves a malformed workspace settings file intact instead of recovering it', () => {
+    const malformed = '{"hooks": {"PreToolUse": [},';
+    fs.mkdirSync(path.dirname(workspaceSettingsPath()), { recursive: true });
+    fs.writeFileSync(workspaceSettingsPath(), malformed);
+
+    expect(() => loadSettingsCached(workspaceDir)).toThrow();
+
+    expect(fs.readFileSync(workspaceSettingsPath(), 'utf8')).toBe(malformed);
+    expect(fs.existsSync(`${workspaceSettingsPath()}.corrupted`)).toBe(false);
+  });
+
   it('does not cache a load failure and recovers once the file is fixed', () => {
     // A malformed operator sandbox policy must fail closed without caching
     // the failure, so a repaired file can be loaded normally.

@@ -222,16 +222,23 @@ export function normalize(model: string): string {
   // the version parser and the limit tables agree on every alias shape.
   s = s.replace(/^(claude-[a-z]+-\d+(?:-\d+)?)\.(\d+)(?:\.\d+)*/, '$1-$2');
 
+  // Quantized Hugging Face builds name the method after the model
+  // (`Qwen2.5-72B-Instruct-AWQ`, `-GPTQ-Int4`, `GLM-4.5-Air-FP8`). Drop it
+  // first so the build gets its base model's catalog window rather than a
+  // broader family row (262K instead of Qwen2.5's 131K).
+  s = s.replace(/-(?:awq|fp8|gptq(?:-int[48])?)$/, '');
+
   // remove trailing build / date / revision suffixes:
   // - dates (e.g., -20250219), -v1, version numbers, 'latest', 'preview' etc.
   s = s.replace(/-preview/g, '');
   // Special handling for model names that include date/version as part of the model identifier
   // - Qwen models: qwen-plus-latest, qwen-flash-latest, qwen-vl-max-latest
+  // - gemini-pro-latest: bare gemini-pro is the legacy 1.0 Pro
   // - Kimi models: kimi-k2-0905, kimi-k2-0711, etc. (keep date for version distinction)
   // - DeepSeek V4: the trailing -v4 IS the generation the limit tables key
   //   on; stripping it drops the bare alias onto the generic ^deepseek row
   if (
-    !s.match(/^qwen-(?:plus|flash|vl-max)-latest$/) &&
+    !s.match(/^(?:qwen-(?:plus|flash|vl-max)|gemini-pro)-latest$/) &&
     !s.match(/^kimi-k2-\d{4}$/) &&
     !s.match(/^deepseek-v4/)
   ) {
@@ -277,6 +284,13 @@ const CLAUDE_OPUS_EXTENDED = /^claude-opus-(?:4-(?:6|7|8)|5)/;
 const QWEN4_OUTPUT_EXTENDED = /^qwen4-max/;
 
 /**
+ * GPT-5 through GPT-9 and the `gpt-daybreak` models, shared by the input and
+ * output tables. Single digits only, so Azure's legacy `gpt-35-turbo` keeps
+ * the GPT fallback.
+ */
+const GPT_5_PLUS = /^gpt-(?:[5-9]|daybreak)/;
+
+/**
  * qwen4-max non-thinking output cap: with thinking disabled the gateway rejects
  * max_tokens above 131,072 (400 range error), while thinking mode allows the
  * full 262,144. The pipeline clamps the final disable shape to this value.
@@ -300,7 +314,7 @@ const PATTERNS: PatternEntry[] = [
   // -------------------
   // OpenAI
   // -------------------
-  [/^gpt-5/, LIMITS['272k']], // GPT-5.x: 272K input (400K total - 128K output)
+  [GPT_5_PLUS, LIMITS['272k']], // GPT-5.x and later: 272K input (400K total - 128K output)
   [/^gpt-/, LIMITS['128k']], // GPT fallback (4o, 4.1, etc.): 128K
   [/^o\d/, LIMITS['200k']], // o-series (o3, o4-mini, etc.): 200K
 
@@ -388,12 +402,25 @@ const PATTERNS: PatternEntry[] = [
  */
 const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   // Google Gemini
-  [/^gemini-4/, LIMITS['64k']], // Gemini 4.x: 64K
-  [/^gemini-3/, LIMITS['64k']], // Gemini 3.x: 64K
-  [/^gemini-/, LIMITS['8k']], // Gemini fallback: 8K
+  // Gemini 3.x and 4.x image models get no row, here or in the fallback
+  // below, so the catalog's own cap applies (4,096 for 3.1 Flash-Lite Image).
+  [/^(?!.*-image(?:-|$))gemini-4/, LIMITS['64k']], // Gemini 4.x: 64K
+  [/^(?!.*-image(?:-|$))gemini-3/, LIMITS['64k']], // Gemini 3.x: 64K
+  [/^gemini-2[.-]5-computer-use/, 64_000 as TokenCount], // Gemini 2.5 Computer Use: 64,000
+  // Gemini 2.5 Pro, Flash and Flash-Lite: 64K. The image, TTS, live and
+  // native-audio variants keep the 8K fallback below.
+  [
+    /^(?!.*-(?:image|tts|live|native-audio))gemini-2[.-]5-(?:pro|flash(?:-lite)?)(?:-|$)/,
+    LIMITS['64k'],
+  ],
+  // `gemini-flash-latest` and `gemini-flash-lite-latest` (normalized without
+  // `-latest`) point at the 2.5 generation.
+  [/^gemini-flash(?:-lite)?$/, LIMITS['64k']],
+  [/^gemini-pro-latest$/, LIMITS['64k']],
+  [/^(?!gemini-[34].*-image(?:-|$))gemini-/, LIMITS['8k']], // Gemini fallback (1.5, 2.0): 8K
 
   // OpenAI
-  [/^gpt-5/, LIMITS['128k']], // GPT-5.x: 128K
+  [GPT_5_PLUS, LIMITS['128k']], // GPT-5.x and later: 128K
   [/^gpt-/, LIMITS['16k']], // GPT fallback: 16K
   [/^o\d/, LIMITS['128k']], // o-series: 128K
 

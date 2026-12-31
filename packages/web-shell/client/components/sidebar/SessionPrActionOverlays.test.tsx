@@ -96,65 +96,24 @@ function makeActions(
   };
 }
 
-function openRadixMenu(trigger: HTMLButtonElement) {
-  act(() => {
-    trigger.dispatchEvent(
-      new PointerEvent('pointerdown', {
-        bubbles: true,
-        cancelable: true,
-        button: 0,
-        pointerType: 'mouse',
-      }),
-    );
-    trigger.click();
-  });
-}
-
-function clickRadixMenuItem(item: HTMLElement) {
-  act(() => {
-    item.dispatchEvent(
-      new PointerEvent('pointerdown', {
-        bubbles: true,
-        cancelable: true,
-        button: 0,
-        pointerType: 'mouse',
-      }),
-    );
-    item.dispatchEvent(
-      new PointerEvent('pointerup', {
-        bubbles: true,
-        cancelable: true,
-        button: 0,
-        pointerType: 'mouse',
-      }),
-    );
-    item.click();
-  });
-}
-
-function MenuHarness(props: {
+function ActionsHarness(props: {
   pr: DaemonSessionPrInfo;
   prActions: SessionPrActionHandlers;
   onPrUpdated?: () => void;
 }) {
   const actions = useSessionPrRowActions({
-    sessionId: 'sess-menu-harness',
+    sessionId: 'sess-actions-harness',
     pr: props.pr,
     catalogPr: props.pr,
-    attention: derivePrAttention('sess-menu-harness', props.pr),
+    attention: derivePrAttention('sess-actions-harness', props.pr),
     prActions: props.prActions,
     onPrUpdated: props.onPrUpdated ?? vi.fn(),
   });
-  return (
-    <div>
-      {actions.menuTrigger}
-      {actions.footer}
-    </div>
-  );
+  return <div>{actions.footer}</div>;
 }
 
-describe('SessionPrActionControls overflow menu, live conflict, and SessionDetailsTooltip overlays', () => {
-  it('opens overflow menu items for unapproved direct update, conflict disabled state, and dismiss dialog with focus hand-off', async () => {
+describe('SessionPrActionControls inline actions, live conflict, and SessionDetailsTooltip overlays', () => {
+  it('triggers unapproved direct update, dismiss dialog, and disabled conflict state with hint directly inline', async () => {
     const container = document.createElement('div');
     const portalRoot = document.createElement('div');
     document.body.append(container, portalRoot);
@@ -168,7 +127,7 @@ describe('SessionPrActionControls overflow menu, live conflict, and SessionDetai
         root.render(
           <I18nProvider language="en">
             <WebShellPortalRootContext.Provider value={portalRoot}>
-              <MenuHarness pr={nextPr} prActions={actions} />
+              <ActionsHarness pr={nextPr} prActions={actions} />
             </WebShellPortalRootContext.Provider>
           </I18nProvider>,
         );
@@ -176,42 +135,38 @@ describe('SessionPrActionControls overflow menu, live conflict, and SessionDetai
     };
 
     renderPr(pr);
-    const trigger = container.querySelector<HTMLButtonElement>(
-      `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
-    )!;
-    trigger.focus();
+    expect(
+      container.querySelector('[data-web-shell-session-pr-actions-trigger]'),
+    ).toBeNull();
 
-    // Unapproved behind PR triggers updateBranch directly from menu item.
-    openRadixMenu(trigger);
-    const updateItem = portalRoot.querySelector<HTMLElement>(
-      '[data-web-shell-pr-menu-update-branch]',
+    // Unapproved behind PR triggers updateBranch directly from inline button.
+    const updateBtn = container.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
     )!;
-    expect(updateItem).not.toBeNull();
+    expect(updateBtn).not.toBeNull();
+    expect(updateBtn.getAttribute('data-variant')).toBe('secondary');
     await act(async () => {
-      clickRadixMenuItem(updateItem);
+      updateBtn.click();
       await Promise.resolve();
     });
     expect(actions.updateBranch).toHaveBeenCalledTimes(1);
 
-    // Selecting Dismiss review opens the dialog and hands focus into it rather
-    // than returning focus to the menu trigger.
-    openRadixMenu(trigger);
-    const dismissItem = portalRoot.querySelector<HTMLElement>(
-      '[data-web-shell-pr-menu-dismiss-review]',
+    // Selecting Dismiss review opens the dialog directly from inline button.
+    const dismissBtn = container.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-dismiss-review="${pr.url}"]`,
     )!;
-    expect(dismissItem).not.toBeNull();
+    expect(dismissBtn).not.toBeNull();
     await act(async () => {
-      clickRadixMenuItem(dismissItem);
+      dismissBtn.click();
       await Promise.resolve();
     });
     const dialog = portalRoot.querySelector<HTMLElement>(
       '[data-web-shell-dismiss-review-dialog]',
     );
     expect(dialog).not.toBeNull();
-    expect(document.activeElement).not.toBe(trigger);
 
-    // Close dismiss dialog, switch PR to conflicting, and verify disabled item
-    // shows conflict sub-label.
+    // Close dismiss dialog, switch PR to conflicting, and verify inline button
+    // switches to disabled with hover title + inline conflict hint.
     const cancelBtn = Array.from(dialog!.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Cancel'),
     )!;
@@ -228,12 +183,21 @@ describe('SessionPrActionControls overflow menu, live conflict, and SessionDetai
         },
       }),
     );
-    openRadixMenu(trigger);
-    const disabledUpdate = portalRoot.querySelector<HTMLElement>(
-      '[data-web-shell-pr-menu-update-branch]',
+    const disabledUpdate = container.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
     )!;
-    expect(disabledUpdate.getAttribute('aria-disabled')).toBe('true');
-    expect(disabledUpdate.textContent).toContain('conflict');
+    expect(disabledUpdate.disabled).toBe(true);
+    const conflictWrapper = container.querySelector<HTMLElement>(
+      `[data-web-shell-session-pr-update-branch-wrapper="${pr.url}"]`,
+    )!;
+    expect(conflictWrapper.getAttribute('title')).toContain('conflict');
+    const conflictHint = container.querySelector<HTMLElement>(
+      `[data-web-shell-session-pr-update-branch-conflict-hint="${pr.url}"]`,
+    )!;
+    expect(conflictHint.textContent).toContain('conflict');
+    expect(disabledUpdate.getAttribute('aria-describedby')).toBe(
+      conflictHint.id,
+    );
   });
 
   it('disables confirmation submit and shows conflict hint if a conflict arrives while Update Branch confirm dialog is open', () => {
@@ -259,7 +223,7 @@ describe('SessionPrActionControls overflow menu, live conflict, and SessionDetai
         root.render(
           <I18nProvider language="en">
             <WebShellPortalRootContext.Provider value={portalRoot}>
-              <MenuHarness pr={nextPr} prActions={actions} />
+              <ActionsHarness pr={nextPr} prActions={actions} />
             </WebShellPortalRootContext.Provider>
           </I18nProvider>,
         );
@@ -267,15 +231,13 @@ describe('SessionPrActionControls overflow menu, live conflict, and SessionDetai
     };
 
     renderPr(approvedBehind);
-    const trigger = container.querySelector<HTMLButtonElement>(
-      `[data-web-shell-session-pr-actions-trigger="${approvedBehind.url}"]`,
-    )!;
-    openRadixMenu(trigger);
-    clickRadixMenuItem(
-      portalRoot.querySelector<HTMLElement>(
-        '[data-web-shell-pr-menu-update-branch]',
-      )!,
-    );
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-session-pr-update-branch="${approvedBehind.url}"]`,
+        )!
+        .click();
+    });
 
     const submitBefore = portalRoot.querySelector<HTMLButtonElement>(
       '[data-web-shell-update-branch-confirm-submit]',
@@ -371,15 +333,14 @@ describe('SessionPrActionControls overflow menu, live conflict, and SessionDetai
     )!;
     expect(detailsContent).not.toBeNull();
 
-    // Open overflow menu -> click Update Branch (approved -> confirm dialog).
-    const trigger = detailsContent.querySelector<HTMLButtonElement>(
-      `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
-    )!;
-    openRadixMenu(trigger);
-    const menuItem = portalRoot.querySelector<HTMLElement>(
-      '[data-web-shell-pr-menu-update-branch]',
-    )!;
-    clickRadixMenuItem(menuItem);
+    // Click Update Branch directly (approved -> confirm dialog).
+    act(() => {
+      detailsContent
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+        )!
+        .click();
+    });
 
     // Popover details remain mounted and confirm dialog is mounted above it.
     expect(
@@ -447,7 +408,7 @@ describe('SessionPrActionControls overflow menu, live conflict, and SessionDetai
       root.render(
         <I18nProvider language="en">
           <WebShellPortalRootContext.Provider value={portalRoot}>
-            <MenuHarness
+            <ActionsHarness
               pr={pr}
               prActions={actions}
               onPrUpdated={onPrUpdated}
@@ -457,15 +418,13 @@ describe('SessionPrActionControls overflow menu, live conflict, and SessionDetai
       );
     });
 
-    const trigger = container.querySelector<HTMLButtonElement>(
-      `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
-    )!;
-    openRadixMenu(trigger);
-    clickRadixMenuItem(
-      portalRoot.querySelector<HTMLElement>(
-        '[data-web-shell-pr-menu-update-branch]',
-      )!,
-    );
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+        )!
+        .click();
+    });
     expect(actions.updateBranch).toHaveBeenCalledTimes(1);
 
     act(() => root.unmount());
@@ -549,15 +508,13 @@ describe('SessionPrActionControls overflow menu, live conflict, and SessionDetai
       new DOMRect(220, 40, 280, 180),
     );
 
-    const trigger = detailsContent.querySelector<HTMLButtonElement>(
-      `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
-    )!;
-    openRadixMenu(trigger);
-    clickRadixMenuItem(
-      portalRoot.querySelector<HTMLElement>(
-        '[data-web-shell-pr-menu-update-branch]',
-      )!,
-    );
+    act(() => {
+      detailsContent
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+        )!
+        .click();
+    });
     // Flush MutationObserver microtask after overlay mounts.
     await act(async () => {
       await Promise.resolve();
@@ -593,137 +550,165 @@ describe('SessionPrActionControls overflow menu, live conflict, and SessionDetai
     ).toBeNull();
   });
 
-  it('keeps hover SessionDetailsTooltip mounted to show update feedback after an in-flight pointer-leave, then releases the keep-alive', async () => {
-    vi.useFakeTimers();
-    const container = document.createElement('div');
-    const portalRoot = document.createElement('div');
-    document.body.append(container, portalRoot);
-    const root = createRoot(container);
-    roots.push(root);
+  it.each([
+    {
+      outcome: 'resolved' as const,
+      feedbackKind: 'success' as const,
+      expectedSnippet: 'Branch updated',
+    },
+    {
+      outcome: 'rejected' as const,
+      feedbackKind: 'error' as const,
+      expectedSnippet: 'Branch protection rejected update',
+    },
+  ])(
+    'keeps hover SessionDetailsTooltip mounted to show $outcome update feedback after an in-flight pointer-leave, then releases the keep-alive',
+    async ({ outcome, feedbackKind, expectedSnippet }) => {
+      vi.useFakeTimers();
+      const container = document.createElement('div');
+      const portalRoot = document.createElement('div');
+      document.body.append(container, portalRoot);
+      const root = createRoot(container);
+      roots.push(root);
 
-    let resolveUpdate!: (value: { updated: boolean; message: string }) => void;
-    const pr = makePr({
-      activity: {
-        observedAt: nowIso,
-        headSha: 'a'.repeat(40),
-        mergeable: 'mergeable',
-        mergeStateStatus: 'behind',
-        reviewDecision: 'changes_requested',
-      },
-    });
-    const session: DaemonSessionSummary = {
-      sessionId: 'sess-feedback-keepalive',
-      displayName: 'Feedback Keepalive Session',
-      workspaceCwd: '/work/primary',
-      prs: [pr],
-    };
-    const prActions = makeActions({
-      updateBranch: vi.fn(
-        () =>
-          new Promise((resolve) => {
-            resolveUpdate = resolve;
-          }),
-      ),
-    });
-
-    act(() => {
-      root.render(
-        <I18nProvider language="en">
-          <WebShellPortalRootContext.Provider value={portalRoot}>
-            <SessionDetailsTooltip
-              session={session}
-              label="Feedback Keepalive Session"
-              time="now"
-              prActions={prActions}
-            >
-              <button type="button" data-test-anchor="">
-                Row
-              </button>
-            </SessionDetailsTooltip>
-          </WebShellPortalRootContext.Provider>
-        </I18nProvider>,
-      );
-    });
-
-    const anchor = container.querySelector<HTMLElement>(
-      '[data-slot="popover-anchor"]',
-    )!;
-    act(() => {
-      anchor.dispatchEvent(new Event('pointerover', { bubbles: true }));
-      vi.advanceTimersByTime(350);
-    });
-    const detailsContent = portalRoot.querySelector<HTMLElement>(
-      '[data-web-shell-session-details-content]',
-    )!;
-    expect(detailsContent).not.toBeNull();
-    vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue(
-      new DOMRect(10, 40, 200, 32),
-    );
-    vi.spyOn(detailsContent, 'getBoundingClientRect').mockReturnValue(
-      new DOMRect(220, 40, 280, 180),
-    );
-
-    const updateButton = detailsContent.querySelector<HTMLButtonElement>(
-      `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
-    )!;
-    await act(async () => {
-      updateButton.click();
-      await Promise.resolve();
-    });
-    expect(prActions.updateBranch).toHaveBeenCalledTimes(1);
-
-    // Pointer leaves while the request is still in flight.
-    act(() => {
-      detailsContent.dispatchEvent(
-        new PointerEvent('pointerout', { bubbles: true }),
-      );
-      window.dispatchEvent(
-        new PointerEvent('pointermove', {
-          bubbles: true,
-          clientX: 640,
-          clientY: 400,
-        }),
-      );
-      vi.advanceTimersByTime(500);
-    });
-    expect(
-      portalRoot.querySelector('[data-web-shell-session-details-content]'),
-    ).not.toBeNull();
-
-    // Resolve: feedback lands while the pointer is already outside.
-    await act(async () => {
-      resolveUpdate({
-        updated: true,
-        message: 'Updating pull request branch.',
+      let resolveUpdate!: (value: {
+        updated: boolean;
+        message: string;
+      }) => void;
+      let rejectUpdate!: (reason?: unknown) => void;
+      const pr = makePr({
+        activity: {
+          observedAt: nowIso,
+          headSha: 'a'.repeat(40),
+          mergeable: 'mergeable',
+          mergeStateStatus: 'behind',
+          reviewDecision: 'changes_requested',
+        },
       });
-      await Promise.resolve();
-    });
-    expect(
-      portalRoot.querySelector(
-        '[data-web-shell-session-pr-action-feedback="success"]',
-      )?.textContent,
-    ).toContain('Branch updated');
-    act(() => {
-      vi.advanceTimersByTime(200);
-    });
-    expect(
-      portalRoot.querySelector('[data-web-shell-session-details-content]'),
-    ).not.toBeNull();
+      const session: DaemonSessionSummary = {
+        sessionId: `sess-feedback-keepalive-${outcome}`,
+        displayName: 'Feedback Keepalive Session',
+        workspaceCwd: '/work/primary',
+        prs: [pr],
+      };
+      const prActions = makeActions({
+        updateBranch: vi.fn(
+          () =>
+            new Promise((resolve, reject) => {
+              resolveUpdate = resolve;
+              rejectUpdate = reject;
+            }),
+        ),
+      });
 
-    // Once the feedback keep-alive expires, the tooltip closes as usual.
-    act(() => {
-      vi.advanceTimersByTime(3_800);
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    act(() => {
-      vi.advanceTimersByTime(150);
-    });
-    expect(
-      portalRoot.querySelector('[data-web-shell-session-details-content]'),
-    ).toBeNull();
-  });
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={portalRoot}>
+              <SessionDetailsTooltip
+                session={session}
+                label="Feedback Keepalive Session"
+                time="now"
+                prActions={prActions}
+              >
+                <button type="button" data-test-anchor="">
+                  Row
+                </button>
+              </SessionDetailsTooltip>
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        );
+      });
+
+      const anchor = container.querySelector<HTMLElement>(
+        '[data-slot="popover-anchor"]',
+      )!;
+      act(() => {
+        anchor.dispatchEvent(new Event('pointerover', { bubbles: true }));
+        vi.advanceTimersByTime(350);
+      });
+      const detailsContent = portalRoot.querySelector<HTMLElement>(
+        '[data-web-shell-session-details-content]',
+      )!;
+      expect(detailsContent).not.toBeNull();
+      vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(10, 40, 200, 32),
+      );
+      vi.spyOn(detailsContent, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(220, 40, 280, 180),
+      );
+
+      const updateButton = detailsContent.querySelector<HTMLButtonElement>(
+        `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+      )!;
+      await act(async () => {
+        updateButton.click();
+        await Promise.resolve();
+      });
+      expect(prActions.updateBranch).toHaveBeenCalledTimes(1);
+
+      // Pointer leaves while the request is still in flight.
+      act(() => {
+        detailsContent.dispatchEvent(
+          new PointerEvent('pointerout', { bubbles: true }),
+        );
+        window.dispatchEvent(
+          new PointerEvent('pointermove', {
+            bubbles: true,
+            clientX: 640,
+            clientY: 400,
+          }),
+        );
+        vi.advanceTimersByTime(500);
+      });
+      expect(
+        portalRoot.querySelector('[data-web-shell-session-details-content]'),
+      ).not.toBeNull();
+
+      // Settle while the pointer is already outside.
+      await act(async () => {
+        if (outcome === 'resolved') {
+          resolveUpdate({
+            updated: true,
+            message: 'Updating pull request branch.',
+          });
+        } else {
+          rejectUpdate(new Error('Branch protection rejected update'));
+        }
+        await Promise.resolve();
+      });
+      expect(
+        portalRoot.querySelector(
+          `[data-web-shell-session-pr-action-feedback="${feedbackKind}"]`,
+        )?.textContent,
+      ).toContain(expectedSnippet);
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(
+        portalRoot.querySelector('[data-web-shell-session-details-content]'),
+      ).not.toBeNull();
+      expect(
+        portalRoot.querySelector(
+          `[data-web-shell-session-pr-action-feedback="${feedbackKind}"]`,
+        )?.textContent,
+      ).toContain(expectedSnippet);
+
+      // Once the feedback keep-alive expires, the tooltip closes as usual.
+      act(() => {
+        vi.advanceTimersByTime(3_800);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(
+        portalRoot.querySelector('[data-web-shell-session-details-content]'),
+      ).toBeNull();
+    },
+  );
 
   it('does not auto-close hover SessionDetailsTooltip when a non-PR-action aria-expanded watch trigger collapses', async () => {
     vi.useFakeTimers();
@@ -800,5 +785,124 @@ describe('SessionPrActionControls overflow menu, live conflict, and SessionDetai
     expect(
       portalRoot.querySelector('[data-web-shell-session-details-content]'),
     ).not.toBeNull();
+  });
+
+  it('keeps Merge accessible on conflicting/unstable/no-snapshot PRs while omitting empty action bar for merge-only drafts', async () => {
+    const container = document.createElement('div');
+    const portalRoot = document.createElement('div');
+    document.body.append(container, portalRoot);
+    const root = createRoot(container);
+    roots.push(root);
+
+    const mergeHandlers = {
+      getMergeInfo: vi.fn(async () => ({
+        state: 'open' as const,
+        isDraft: false,
+        title: 'PR #42',
+        headSha: 'a'.repeat(40),
+        allowedMergeMethods: ['squash' as const],
+        autoMergeAllowed: true,
+        autoMergeRequest: null,
+      })),
+      merge: vi.fn(async () => ({
+        merged: true,
+        method: 'squash' as const,
+        message: 'Merged.',
+      })),
+      enableAutoMerge: vi.fn(async () => ({
+        autoMergeEnabled: true,
+        method: 'squash' as const,
+      })),
+      disableAutoMerge: vi.fn(async () => ({ autoMergeDisabled: true })),
+    };
+
+    const renderState = (
+      nextPr: DaemonSessionPrInfo,
+      prActions: SessionPrActionHandlers,
+    ) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={portalRoot}>
+              <ActionsHarness pr={nextPr} prActions={prActions} />
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        );
+      });
+    };
+
+    // Conflict PR: Update branch disabled with hint; Merge stays outline + clickable.
+    const conflictPr = makePr({
+      activity: {
+        observedAt: nowIso,
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting',
+        mergeStateStatus: 'dirty',
+      },
+    });
+    renderState(conflictPr, { ...makeActions(), merge: mergeHandlers });
+    const conflictUpdate = container.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-update-branch="${conflictPr.url}"]`,
+    )!;
+    const conflictMerge = container.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-merge="${conflictPr.url}"]`,
+    )!;
+    expect(conflictUpdate.disabled).toBe(true);
+    expect(conflictMerge.disabled).toBe(false);
+    expect(conflictMerge.getAttribute('data-variant')).toBe('outline');
+    await act(async () => {
+      conflictMerge.click();
+      await Promise.resolve();
+    });
+    expect(
+      portalRoot.querySelector('[data-web-shell-merge-pr-dialog="42"]'),
+    ).not.toBeNull();
+
+    // Unstable / no-snapshot open PRs both surface Merge + Update branch directly.
+    for (const pr of [
+      makePr({
+        activity: {
+          observedAt: nowIso,
+          headSha: 'a'.repeat(40),
+          mergeable: 'mergeable',
+          mergeStateStatus: 'unstable',
+        },
+      }),
+      {
+        number: 42,
+        url: 'https://github.com/QwenLM/qwen-code/pull/42',
+        state: 'open' as const,
+      },
+    ]) {
+      renderState(pr, { ...makeActions(), merge: mergeHandlers });
+      const mergeBtn = container.querySelector<HTMLButtonElement>(
+        `[data-web-shell-session-pr-merge="${pr.url}"]`,
+      )!;
+      const updateBtn = container.querySelector<HTMLButtonElement>(
+        `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+      )!;
+      expect(mergeBtn.getAttribute('data-variant')).toBe('outline');
+      expect(updateBtn.disabled).toBe(false);
+      expect(updateBtn.getAttribute('data-variant')).toBe('outline');
+    }
+
+    // Merge-only Draft PR renders neither Merge nor an empty quick-actions container.
+    renderState(
+      makePr({
+        activity: {
+          observedAt: nowIso,
+          headSha: 'a'.repeat(40),
+          isDraft: true,
+          mergeStateStatus: 'draft',
+        },
+      }),
+      { merge: mergeHandlers },
+    );
+    expect(
+      container.querySelector('[data-web-shell-session-pr-merge]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-session-pr-quick-actions]'),
+    ).toBeNull();
   });
 });

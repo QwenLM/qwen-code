@@ -4,8 +4,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
-import { getDiffStat, hasHunks, createPatchSmart } from './diffOptions.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  getDiffStat,
+  hasHunks,
+  createPatchSmart,
+  createPatchAndDiffStat,
+} from './diffOptions.js';
+
+const diffSpies = vi.hoisted(() => ({
+  createPatch: vi.fn(),
+  structuredPatch: vi.fn(),
+}));
+
+vi.mock('diff', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('diff')>();
+  diffSpies.createPatch.mockImplementation(actual.createPatch);
+  diffSpies.structuredPatch.mockImplementation(actual.structuredPatch);
+  return {
+    ...actual,
+    createPatch: diffSpies.createPatch,
+    structuredPatch: diffSpies.structuredPatch,
+  };
+});
 
 describe('hasHunks', () => {
   it('should return false for empty string', () => {
@@ -233,5 +254,250 @@ describe('getDiffStat', () => {
       user_added_chars: 0,
       user_removed_chars: 0,
     });
+  });
+});
+
+describe('createPatchAndDiffStat', () => {
+  it('matches createPatchSmart and getDiffStat byte-for-byte for content changes', () => {
+    const cases: Array<{
+      name: string;
+      oldStr: string;
+      aiStr: string;
+      userStr: string;
+      oldHeader: string;
+      newHeader: string;
+    }> = [
+      {
+        name: 'modified line',
+        oldStr: 'line1\nline2\nline3\n',
+        aiStr: 'line1\nline_two\nline3\n',
+        userStr: 'line1\nline_two\nline3\n',
+        oldHeader: 'Current',
+        newHeader: 'Proposed',
+      },
+      {
+        name: 'whitespace-only change',
+        oldStr: '        foo();\n',
+        aiStr: '    foo();\n',
+        userStr: '    foo();\n',
+        oldHeader: 'Current',
+        newHeader: 'Proposed',
+      },
+      {
+        name: 'two-stage whitespace-only reindent',
+        oldStr: '        foo();\n',
+        aiStr: '    foo();\n',
+        userStr: 'foo();\n',
+        oldHeader: 'Current',
+        newHeader: 'Proposed',
+      },
+      {
+        name: 'empty to new file',
+        oldStr: '',
+        aiStr: 'new content\nsecond line\n',
+        userStr: 'new content\nsecond line\n',
+        oldHeader: 'Original',
+        newHeader: 'Written',
+      },
+      {
+        name: 'new file from empty without trailing newline',
+        oldStr: '',
+        aiStr: 'no newline',
+        userStr: 'no newline',
+        oldHeader: 'Original',
+        newHeader: 'Written',
+      },
+      {
+        name: 'no trailing newline on old and new',
+        oldStr: 'a\nb\nc',
+        aiStr: 'a\nB\nc',
+        userStr: 'a\nB\nc',
+        oldHeader: 'Current',
+        newHeader: 'Proposed',
+      },
+      {
+        name: 'removed trailing newline',
+        oldStr: 'a\nb\n',
+        aiStr: 'a\nb',
+        userStr: 'a\nb',
+        oldHeader: 'Current',
+        newHeader: 'Proposed',
+      },
+      {
+        name: 'CRLF line endings',
+        oldStr: 'a\r\nb\r\nc\r\n',
+        aiStr: 'a\r\nB\r\nc\r\n',
+        userStr: 'a\r\nB\r\nc\r\n',
+        oldHeader: 'Current',
+        newHeader: 'Proposed',
+      },
+      {
+        name: 'multi-hunk change',
+        oldStr: 'a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n',
+        aiStr: 'a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nK\nl\n',
+        userStr: 'a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nK\nl\n',
+        oldHeader: 'Current',
+        newHeader: 'Proposed',
+      },
+      {
+        name: 'identical content',
+        oldStr: 'same\n',
+        aiStr: 'same\n',
+        userStr: 'same\n',
+        oldHeader: 'Current',
+        newHeader: 'Proposed',
+      },
+      {
+        name: 'user modified content',
+        oldStr: 'line1\nline2\n',
+        aiStr: 'line1\nline2\nline3\n',
+        userStr: 'line1\nedited\nline3\n',
+        oldHeader: 'Current',
+        newHeader: 'Proposed',
+      },
+    ];
+
+    for (const c of cases) {
+      const combined = createPatchAndDiffStat(
+        'test.txt',
+        c.oldStr,
+        c.aiStr,
+        c.userStr,
+        c.oldHeader,
+        c.newHeader,
+      );
+      const expectedDiff = createPatchSmart(
+        'test.txt',
+        c.oldStr,
+        c.userStr,
+        c.oldHeader,
+        c.newHeader,
+      );
+      const expectedStat = getDiffStat(
+        'test.txt',
+        c.oldStr,
+        c.aiStr,
+        c.userStr,
+      );
+      expect({ case: c.name, fileDiff: combined.fileDiff }).toEqual({
+        case: c.name,
+        fileDiff: expectedDiff,
+      });
+      expect({ case: c.name, diffStat: combined.diffStat }).toEqual({
+        case: c.name,
+        diffStat: expectedStat,
+      });
+    }
+  });
+
+  it('preserves no-newline-at-EOF markers', () => {
+    const combined = createPatchAndDiffStat(
+      'test.txt',
+      'a\nb',
+      'a\nB',
+      'a\nB',
+      'Current',
+      'Proposed',
+    );
+    expect(combined.fileDiff).toContain('\\ No newline at end of file');
+    expect(combined.fileDiff).toBe(
+      createPatchSmart('test.txt', 'a\nb', 'a\nB', 'Current', 'Proposed'),
+    );
+  });
+
+  it('reports the same stats for whitespace-only changes as getDiffStat', () => {
+    const combined = createPatchAndDiffStat(
+      'test.java',
+      '        foo();\n',
+      '    foo();\n',
+      '    foo();\n',
+      'Current',
+      'Proposed',
+    );
+    expect(combined.fileDiff).toContain('-        foo();');
+    expect(combined.fileDiff).toContain('+    foo();');
+    expect(combined.diffStat).toEqual({
+      model_added_lines: 1,
+      model_removed_lines: 1,
+      model_added_chars: 10,
+      model_removed_chars: 14,
+      user_added_lines: 0,
+      user_removed_lines: 0,
+      user_added_chars: 0,
+      user_removed_chars: 0,
+    });
+  });
+
+  it('keeps a two-stage whitespace-only delta visible and counted', () => {
+    const combined = createPatchAndDiffStat(
+      'test.java',
+      '        foo();\n',
+      '    foo();\n',
+      'foo();\n',
+      'Current',
+      'Proposed',
+    );
+    expect(combined.fileDiff).toContain('-        foo();');
+    expect(combined.fileDiff).toContain('+foo();');
+    expect(combined.diffStat).toMatchObject({
+      model_added_lines: 1,
+      model_removed_lines: 1,
+      user_added_lines: 1,
+      user_removed_lines: 1,
+    });
+  });
+});
+
+describe('createPatchAndDiffStat diff computation count', () => {
+  beforeEach(() => {
+    diffSpies.createPatch.mockClear();
+    diffSpies.structuredPatch.mockClear();
+  });
+
+  const totalMyersDiffCalls = () =>
+    diffSpies.createPatch.mock.calls.length +
+    diffSpies.structuredPatch.mock.calls.length;
+
+  it('computes the diff once for a normal change', () => {
+    const result = createPatchAndDiffStat(
+      'test.txt',
+      'line1\nline2\n',
+      'line1\nchanged\n',
+      'line1\nchanged\n',
+      'Current',
+      'Proposed',
+    );
+    expect(result.fileDiff).toContain('@@ ');
+    expect(diffSpies.createPatch).not.toHaveBeenCalled();
+    expect(diffSpies.structuredPatch).toHaveBeenCalledTimes(1);
+    expect(totalMyersDiffCalls()).toBe(1);
+  });
+
+  it('falls back at most once for whitespace-only changes', () => {
+    createPatchAndDiffStat(
+      'test.java',
+      '        foo();\n',
+      '    foo();\n',
+      '    foo();\n',
+      'Current',
+      'Proposed',
+    );
+    expect(diffSpies.createPatch).not.toHaveBeenCalled();
+    expect(diffSpies.structuredPatch).toHaveBeenCalledTimes(2);
+    expect(totalMyersDiffCalls()).toBe(2);
+  });
+
+  it('does not repeat the file diff when the user modified the proposal', () => {
+    createPatchAndDiffStat(
+      'test.txt',
+      'line1\nline2\n',
+      'line1\nproposed\n',
+      'line1\nuser\n',
+      'Current',
+      'Proposed',
+    );
+    expect(diffSpies.createPatch).not.toHaveBeenCalled();
+    expect(diffSpies.structuredPatch).toHaveBeenCalledTimes(3);
+    expect(totalMyersDiffCalls()).toBe(3);
   });
 });

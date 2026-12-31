@@ -83,21 +83,20 @@ describe('asynchronous questions', () => {
   });
 
   it.each(['direct', 'code_mode'] as const)(
-    'declares direct tools only during supported main turns in %s',
+    'keeps host declarations stable while gating execution by turn in %s',
     async (toolMode) => {
       const { config, registry, names, permissions } = await setup({
         eagerTools: [],
         toolMode,
       });
-      expect(names()).toEqual([sync]);
+      const original = registry.getFunctionDeclarations();
+      expect(names()).toEqual(expect.arrayContaining([ask, wait, sync]));
       const blocking = registry.getTool(sync)!;
-      const original = blocking.schema;
-      expect(original.description).not.toContain(ask);
+      expect(blocking.schema.description).toContain(ask);
       const waiter = async () => false;
       expect(config.setAsyncUserQuestionWaiter(waiter)).toBe(true);
       expect(config.setAsyncUserQuestionWaiter(waiter)).toBe(false);
-      expect(names()).toEqual(expect.arrayContaining([ask, wait, sync]));
-      expect(blocking.schema.description).toContain(ask);
+      expect(registry.getFunctionDeclarations()).toEqual(original);
       for (const name of [ask, wait]) {
         expect(registry.isDeferredAndHidden(name)).toBe(false);
         expect(isCodeModeToolCallAllowed(name, 'code_mode')).toBe(false);
@@ -114,16 +113,36 @@ describe('asynchronous questions', () => {
         .spyOn(config, 'getApprovalMode')
         .mockReturnValue(ApprovalMode.PLAN);
       expect(names()).toEqual([sync]);
-      expect(blocking.schema).toEqual(original);
+      expect(blocking.schema.description).not.toContain(ask);
       mode.mockRestore();
       expect(config.setAsyncUserQuestionWaiter(undefined)).toBe(true);
-      expect(names()).toEqual([sync]);
-      expect(blocking.schema).toEqual(original);
+      expect(registry.getFunctionDeclarations()).toEqual(original);
+      expect(
+        (await invocation.execute(new AbortController().signal)).error?.type,
+      ).toBe(ToolErrorType.EXECUTION_DENIED);
       config.setAsyncUserQuestionWaiter(waiter);
       permissions.addSessionDenyRule(sync);
       expect(names()).toEqual([sync]);
     },
   );
+
+  it('says how to wait for background work when no reply can arrive', async () => {
+    const { registry } = await setup();
+    const signal = new AbortController().signal;
+    const waited = await registry.getTool(wait)!.build({}).execute(signal);
+    expect(waited.error?.type).toBe(ToolErrorType.EXECUTION_DENIED);
+    expect(waited.llmContent).toContain('Do not call this tool again');
+    expect(waited.llmContent).toContain(
+      'end your turn and wait only if a completion notification will reach this session or a follow-up is already scheduled',
+    );
+    expect(waited.llmContent).toContain(
+      'Otherwise, arrange a follow-up before ending your turn',
+    );
+
+    const asked = await registry.getTool(ask)!.build(params).execute(signal);
+    expect(asked.error?.type).toBe(ToolErrorType.EXECUTION_DENIED);
+    expect(asked.llmContent).not.toContain('background work');
+  });
 
   it('uses the same questions and returns publication without waiting or approving', async () => {
     const { config, registry } = await setup();

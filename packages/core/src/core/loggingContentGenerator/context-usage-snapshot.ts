@@ -16,7 +16,7 @@ import type {
 import * as path from 'node:path';
 import type { Config } from '../../config/config.js';
 import { getCustomSystemPrompt } from '../prompts.js';
-import { computeThresholds } from '../../services/chatCompressionService.js';
+import { computeThresholds } from '../../services/chat-compression-thresholds.js';
 import {
   estimateContentTokens,
   estimateContextTextTokens,
@@ -26,6 +26,7 @@ import { DiscoveredMCPTool } from '../../tools/mcp-tool.js';
 import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
   EMPTY_AUTO_MEMORY_CATALOG,
+  getRequestOnlyMemoryCatalog,
   withoutAutoMemorySnapshots,
 } from '../../memory/request-context.js';
 import { ToolNames } from '../../tools/tool-names.js';
@@ -267,7 +268,9 @@ export function createContextUsageSnapshot(
   const tools = estimateToolCategories(request, config);
   if (!tools) return undefined;
   const contents = toContents(request.contents);
-  const catalog = config.getAutoMemoryContext?.() ?? '';
+  const catalog = getRequestOnlyMemoryCatalog(
+    config.getAutoMemoryContext?.() ?? '',
+  );
   const last = contents.at(-1);
   const hasCatalog =
     catalog.length > 0 &&
@@ -299,6 +302,7 @@ export function createContextUsageSnapshot(
   const thresholds = computeThresholds(
     contextWindowSize,
     config.getAutoCompactThreshold(),
+    config.autoCompactTokenLimit,
   );
   const snapshot: ContextUsageV1 = {
     version: 1,

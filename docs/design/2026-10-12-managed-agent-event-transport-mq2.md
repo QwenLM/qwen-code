@@ -137,7 +137,12 @@ binding, or for an unbound Session its journal's workspace). The wiring:
   Session's workspace once it exists (both sources are written once and never
   updated, so a found value is cached), and sends to the Session's own
   LiteTopic, which the journal envelopes share;
-  `stream` tells them apart. The journal producer also sends every
+  `stream` tells them apart. `LiteTopicEventTransport` likewise copies the
+  committed journal record bytes onto its own bounded single-thread queue
+  (`event-transport-journal`, capacity 1024; a full queue drops the record and
+  logs its byte size, and `close()` drains queued records on shutdown) so JSON
+  parsing, envelope serialization, and RocketMQ client request construction
+  never run or contend on the committing thread; it also sends every
   `wake.requested` envelope to the wake bootstrap LiteTopic. Both producers
   share one RocketMQ producer and isolate a synchronously refused send.
 - **Lanes.** Two LITE groups bound to the topic: the wake bootstrap group,
@@ -254,8 +259,12 @@ with only the Harness stood in for. The rows:
   scheduler-noise mitigation, so CI takes no widened allowance (green CI
   runs measure medians in the tens of microseconds). The journal wire's
   after-commit hand-off runs in its own 300-round loop afterward (so its
-  synchronous gRPC and broker bursts do not contend with the on/off
-  comparison) and keeps its own 20 ms p95 bound. The record keeps both arm
+  broker bursts do not contend with the on/off comparison), offloads parsing
+  and RocketMQ client request construction onto its own bounded single-thread
+  queue (`event-transport-journal`), and keeps its own 20 ms p95 bound; the
+  `event-transport-broker-gates` Maven profile also skips JaCoCo bytecode
+  instrumentation because the broker latency gate produces no coverage
+  report. The record keeps both arm
   levels (p50/p95/p99/max), the growth's median, p95 and max, the count of
   rounds over budget, and the budget the count was taken against. In three
   local runs (macOS, 300 rounds each) the transport added 13–186 µs at p95

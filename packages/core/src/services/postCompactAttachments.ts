@@ -20,7 +20,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { resolve as resolvePath, sep as pathSep } from 'node:path';
 import { CHARS_PER_TOKEN } from './tokenEstimation.js';
-import { getFunctionResponseParts } from './compactionInputSlimming.js';
+import { getFunctionResponseParts } from '../utils/transcript-records.js';
 import { escapeXml } from '../utils/xml.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
@@ -268,7 +268,7 @@ export function extractRecentImages(
  * tool screenshot-overflow auto-compact trigger, whose concern
  * is screenshot accumulation from tool results, not occasional pastes.
  */
-export function countToolResponseImages(history: Content[]): number {
+export function countToolResponseImages(history: readonly Content[]): number {
   let count = 0;
   for (const content of history) {
     for (const part of content.parts ?? []) {

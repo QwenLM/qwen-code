@@ -269,6 +269,42 @@ export interface GitStatusConfigLike {
   getShellExecutionSandbox?: () => unknown;
 }
 
+export interface StartupGitStatusProbe {
+  readonly generation: number;
+  readonly promise: Promise<string | null>;
+  settled: boolean;
+  value: string | null;
+}
+
+export async function awaitStartupGitStatusProbe(
+  probe: StartupGitStatusProbe,
+  signal?: AbortSignal,
+): Promise<
+  { status: 'settled'; value: string | null } | { status: 'aborted' }
+> {
+  if (probe.settled) {
+    return { status: 'settled', value: probe.value };
+  }
+  if (!signal) {
+    return { status: 'settled', value: await probe.promise };
+  }
+  if (signal.aborted) {
+    return { status: 'aborted' };
+  }
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      resolve({ status: 'aborted' });
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    void probe.promise.then((value) => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(
+        signal.aborted ? { status: 'aborted' } : { status: 'settled', value },
+      );
+    });
+  });
+}
+
 export class ClientGitStatusState {
   private cached: string | null | undefined;
   private forceFresh = false;
@@ -278,10 +314,54 @@ export class ClientGitStatusState {
     private readonly probe: typeof getRecentGitStatusAsync = getRecentGitStatusAsync,
   ) {}
 
+  getGeneration(): number {
+    return this.generation;
+  }
+
   invalidate(): void {
     this.generation += 1;
     this.cached = undefined;
     this.forceFresh = true;
+  }
+
+  startProbe(config: GitStatusConfigLike): StartupGitStatusProbe {
+    const generation = this.generation;
+    if (isHostGitStatusDisabledForConfig(config)) {
+      return {
+        generation,
+        settled: true,
+        value: null,
+        promise: Promise.resolve(null),
+      };
+    }
+    if (!this.forceFresh && this.cached !== undefined) {
+      return {
+        generation,
+        settled: true,
+        value: this.cached,
+        promise: Promise.resolve(this.cached),
+      };
+    }
+    const probe: StartupGitStatusProbe = {
+      generation,
+      settled: false,
+      value: null,
+      promise: Promise.resolve(null),
+    };
+    const promise = this.getAsync(config).then(
+      (value) => {
+        probe.settled = true;
+        probe.value = value;
+        return value;
+      },
+      () => {
+        probe.settled = true;
+        probe.value = null;
+        return null;
+      },
+    );
+    (probe as { promise: Promise<string | null> }).promise = promise;
+    return probe;
   }
 
   getSync(

@@ -13,7 +13,7 @@
    - **审批模式**显式排除了底部抽屉（`!modePopover`）。
    - **工作区选择器（`WorkspaceSelector`）**使用桌面 `DropdownMenu`，行高紧凑、无搜索过滤，且「新建工作区」挂在窄屏极难操作的侧滑二级菜单 `DropdownMenuSub` 中。
    - **Git 模式选择器（`GitModePopover`）**使用固定 `310px` 宽的桌面 `Popover`，缺少 `max-height` 与滚动（软键盘弹起后易被裁切），Portal 内部按钮偏小，且分支名 `<input>` 缺少 `autoCapitalize="none"` / `autoCorrect="off"`。
-3. **从已有会话发起新建会话路径偏深**：移动端会话页顶栏缺少一键「新建会话」按钮，用户必须先够左上角汉堡菜单拉出抽屉，再点击侧栏中高度仅 `32px` 的按钮。
+3. **侧栏抽屉新建会话按钮触控目标偏小**：移动端侧栏抽屉中的「新建会话」按钮高度仅 `32px`。_（早期迭代曾在移动端会话页顶栏增加一键「新建会话」按钮，但该重复按钮与空的 `.location` 容器挤占了 390 px 顶栏标题空间，现已撤回并统一由 44 px 侧栏按钮承接。）_
 4. **空态切换工作区时未发草稿看似丢失**：新建会话草稿按工作区 `cwd` 分桶存储；在空态写完一段 prompt 后才发现选错仓库并切换到一个无待发草稿的工作区时，刚写好的内容会留在原工作区存储键下而从输入框中消失。
 
 ## 目标
@@ -21,7 +21,7 @@
 - 在窄屏移动端新建会话页，将「工作区 + Git 模式」常显且可点地放入空态顶栏，聚焦打字与软键盘弹起期间始终可见、可随时切换。
 - 在移动端（`MODEL_SHEET_QUERY`）将审批模式、工作区、Git 模式统一升级为共享 `Drawer` 底部抽屉，具备安全区留白、粗指针 44 px 触控标准、适配软键盘高度的内部滚动，并在工作区抽屉中以扁平操作区替代 `DropdownMenuSub`。
 - 修复 iOS 上 Git 分支输入框的输入体验（禁用自动大写与自动纠错、`spellCheck={false}`、`enterKeyHint="done"`、16 px 触控字号）。
-- 在移动端会话页顶栏增加一键「新建会话」入口，并将 `ChatContextHeader` 与侧栏 `.newChatButton` 在粗指针设备上的命中区提升至 44 px。
+- 保持移动端会话页顶栏聚焦于会话标题、PR 摘要与紧凑操作菜单（不放重复的新建按钮），并将 `ChatContextHeader` 与侧栏 `.newChatButton` 在粗指针设备上的命中区提升至 44 px，同时隐藏空的 `.location` 容器。
 - 在空态通过工作区选择器切换仓库且目标工作区无既有待发草稿时，自动将未发草稿迁移到目标工作区，且绝不覆盖目标工作区已有的待发草稿。
 - 完整保持宽屏桌面（640 px 及以上）与已有会话页的原有行为，并在 480 px 及以上保持 composer 自身上下文行的位置不变（顶栏上下文条只在 460 px 以下接管）。640 px 以下时三个选择器沿用模型选择器既有的 `MODEL_SHEET_QUERY` 门控，因此窄屏鼠标窗口同样使用抽屉——见方案设计 §2。
 
@@ -69,11 +69,11 @@
   - 在 `MODEL_SHEET_QUERY` 下将 `BranchPickerPopover` 渲染为 `DrawerContent[data-web-shell-branch-picker-sheet]`，粗指针下跳过搜索框与内联表单 `autoFocus`，全部分支与远端输入框禁用自动大写/纠错/拼写检查，在 `TOUCH_COMPOSER_QUERY` 下统一 16 px 输入框与 44 px 触控目标，保留 Escape 先退出远端视图行为，并为 `ChatEditor` 中的 `BranchPickerPopover` 触发按钮接上 `touchDownGuard`。
   - 在粗指针设备上为 `AddWorkspaceDialog` 的 4 个 `<Input>` 字段加上 `h-11 min-h-11 md:text-base`，避免横屏大屏手机与平板（`>= 768px`）回落到 14 px 触发 iOS Safari 自动放大。
 
-### 3. 移动端会话页顶栏一键「新建会话」与 44 px 触控区
+### 3. 简洁移动端会话顶栏与 44 px 触控区
 
-- 为 `ChatContextHeader` 新增可选属性 `onNewSession?: () => void`，渲染与侧栏一致的 `SquarePenIcon` 图标按钮（`data-testid="chat-header-new-session"`、`aria-label={t('sidebar.newChat')}`）。
-- 在 `App.tsx` 中仅于触控或窄屏已有会话页传入 `onNewSession`（`!isChatEmptyState && mainView === 'chat' && !managedMode && !approvalOverlayActive && !isExtraNarrowMobileViewport && (isTouchComposer || isNarrowMobileViewport)`）。这里刻意不把侧栏自身的 `showCompactToggle` 选项纳入门控：它对所有宿主默认为 true，据此判断会让宽屏桌面顶栏也出现这个移动端按钮；点击后调用 `createNewSession({ kind: 'inherit', leaveLive: true })`，默认沿用当前会话所在工作区新建草稿，同时用户可在新建页顶栏一键切换其他仓库。`createNewSession` 改为调度 `focusChatAfterNavigation`，避免触屏设备在非用户手势栈中对 textarea 调用 `.focus()`（规避 iOS Safari 抢占焦点却不弹键盘的卡死现象），桌面细指针仍保持自动聚焦编辑器。
-- 在 `@media (hover: none) and (pointer: coarse)` 下，将 `ChatContextHeader` 的 `.header` 纵向内边距收紧为 `padding-block: 4px`（单行总高仍保持 52 px），并将 `.workspaceIcon` 与 `.action:not([data-web-shell-session-pr-summary])` 高度提升至 44 px（次要辅助图标保留 30 px 紧凑宽度，核心 `chat-header-new-session` 按钮保持 `44px × 44px`；紧凑 PR 摘要图标保留 30×30 px，且在 `<= 359px` 极窄屏上退让 `chat-header-new-session` 以免 320 px 顶栏挤压标题或裁切尾部图标）；并将侧栏 `WebShellSidebar` 的 `.newChatButton` 高度提升至 44 px（折叠态同步放宽至 `width: 44px`）。
+- 移动端会话页顶栏不放重复的「新建会话」按钮，将完整横向宽度留给会话标题与紧凑 PR/更多菜单；从已有会话发起新建统一走侧栏抽屉中的 44 px「新建会话」按钮（仍通过 `focusChatAfterNavigation` 规避触屏非手势栈 `.focus()` 引发的 iOS Safari 抢焦不弹键盘问题）。
+- 将空的 `.location` 容器隐藏（`.location:empty { display: none; }`），避免单机场景下在标题与右侧操作之间凭空占据横向边距。
+- 在 `@media (hover: none) and (pointer: coarse)` 下，将 `ChatContextHeader` 的 `.header` 纵向内边距收紧为 `padding-block: 4px`（单行总高仍保持 52 px），将 `.workspaceIcon` 与 `.action:not([data-web-shell-session-pr-summary])` 高度提升至 44 px（紧凑操作与菜单触发器保持 `min-width: 44px`），并将侧栏 `WebShellSidebar` 的 `.newChatButton` 高度提升至 44 px（折叠态同步放宽至 `width: 44px`）。
 
 ### 4. 空态切换工作区时自动迁移未发草稿
 
@@ -102,9 +102,9 @@
    - `GitModePopover`：移动端底部抽屉渲染、分支输入框属性（`autoCapitalize="none"`、`autoCorrect="off"`、`spellCheck={false}`）、确认/重置行为及桌面弹层保持不变。
    - `BranchPickerPopover`：粗指针下抽屉打开时不聚焦搜索框，展开「新建分支 / checkout 引用 / 在此创建分支」表单时也不聚焦其输入框——每个输入各一条断言，使每处 `autoFocus={!touchDevice}` 都被单独钉住。
    - `ChatEditor` 与 `toolbarDropdown`：审批模式底部抽屉（`[data-web-shell-mode-sheet]`）打开、点选即关，以及 `contextChipPlacement="external"` 抑制下方/行内上下文行。
-   - `ChatContextHeader`：`onNewSession` 按钮渲染/点击及 CSS 粗指针 44 px 门禁检查。
-   - `App`：顶栏按钮在触控设备与窄屏非触控窗口渲染，在宽屏非触控会话顶栏保持缺席（门控的每个子句各配一条夹具）。
+   - `ChatContextHeader`：`.location:empty` 折叠及 CSS 粗指针 44 px 门禁检查。
+   - `App`：会话顶栏在触控、窄屏与宽屏下均不渲染重复的 `chat-header-new-session` 按钮。
    - `useComposerCore`：空态切工作区在目标为空时带走文本/附件且清空旧键、目标非空时不覆盖既有草稿（含目标仅有 IndexedDB 持久化附件的情形，并配空记录正对照），以及移动端 `<textarea>` 的 `pagehide` 刷盘见证。
    - `MobileNewSessionHeaderContext`：触摸按下防失焦守卫在聚焦态不丢点击。
 2. 全量构建（`npm run build`）、类型检查（`npm run typecheck`）、Lint、格式化与 TS 行数棘轮检查。
-3. 运行 Playwright 移动端 E2E（`web-shell.composer.mobile.spec.ts` 与 `web-shell.composer-new-session.mobile.spec.ts`），并采集 Chromium 与 WebKit（iPhone 13 引擎）截图，覆盖新建页顶栏上下文条（常态与聚焦态）、审批模式抽屉、工作区抽屉、Git 模式抽屉及会话页顶栏新建按钮。
+3. 运行 Playwright 移动端 E2E（`web-shell.composer.mobile.spec.ts` 与 `web-shell.composer-new-session.mobile.spec.ts`），并采集 Chromium 与 WebKit（iPhone 13 引擎）截图，覆盖新建页顶栏上下文条（常态与聚焦态）、审批模式抽屉、工作区抽屉、Git 模式抽屉及简洁会话顶栏与抽屉新建流程。

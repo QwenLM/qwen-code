@@ -5,6 +5,11 @@
  */
 
 import type { Dispatch, SetStateAction } from 'react';
+import {
+  beginPendingEffortTimelineChange,
+  beginPendingModelTimelineChange,
+} from './pending-timeline-change.js';
+import { hasPossibleTablePreview } from '../../utils/table-preview.js';
 import type { McpAppGeneratedUiInvalidation } from '../../mcpAppHostContext.js';
 import type {
   DaemonClient,
@@ -17,6 +22,7 @@ import type {
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptSummary,
   DaemonRewindResult,
@@ -48,6 +54,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { isDefinitelyRejectedPromptAdmission } from '../../utils/promptAdmission.js';
 import { getLatestHookPromptBlockId } from '../../utils/userBlocks.js';
+import { randomUUID } from '../../utils/random-uuid.js';
 import {
   appendLocalPromptMessage,
   normalizePromptFiles,
@@ -68,21 +75,34 @@ import {
   isSystemOverloadedError,
 } from './httpErrors.js';
 import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
+import { savedWorkflowNotice, startSavedWorkflow } from './actions-workflow.js';
+import { classifyWorkflowStartError } from './workflow-start-error.js';
 import { buildWorktreeRestoreIntegrityNoticeOverride } from './worktree-restore-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
+import { retainTranscriptTooLarge } from './transcript-too-large.js';
+import {
+  cancelActiveShellCommand,
+  getNextShellPromptKey,
+  hasActiveShellPrompt,
+} from './shell-command-cancel.js';
 import {
   applyConfigOptions,
   applySessionConfigContext,
   getPlanExecutionMode,
   mapProviderStatus,
-  mapSessionContextModels,
   mapReasoningControls,
   mapSessionContextReasoning,
   mapSupportedCommands,
+  mergeModelMetadata,
   reconcileContextUsageSnapshot,
+  resolveModelContextWindow,
+  resolveModelSelectionWindow,
+  resolveSessionContextModelUpdate,
   resolveSwitchDisplayNameHint,
   selectGoalState,
   selectGoalStateFromRead,
+  resolveSessionModelRefresh,
+  applyUnavailableSessionContext,
 } from './mappers.js';
 import {
   formatPermissionResponseOutcome,
@@ -96,6 +116,7 @@ import {
   beginSessionConfigMutation,
   beginSessionConfigRead,
   getSessionConfigSync,
+  invalidateSessionConfigReads,
   observeSessionConfig,
   queueSessionConfigRefresh,
   type SessionConfigSyncMap,
@@ -123,11 +144,16 @@ import {
   withActionTimeout,
   type TimerRef,
 } from '../timing.js';
+import { createGoalStageSessionActions } from './actions-goal-stages.js';
+import { createTeamSessionActions } from './actions-team.js';
+import { createSwarmSessionActions } from './actions-swarm.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
   getPersistedClientId,
   persistStableClientId,
 } from './clientLifecycle.js';
+import * as dedup from './in-flight-dedup.js';
+import { resolveCreatedSessionFreshPatch } from './fresh-session-state.js';
 import {
   daemonClientSessionContext,
   getDaemonErrorCode,
@@ -144,6 +170,7 @@ import type {
   DaemonPromptSettledEvent,
   DaemonPromptStatus,
   DaemonSessionActions,
+  SendPromptOptions,
   SettledPrompt,
   PendingSessionLoad,
   SessionCreationNavigation,
@@ -182,6 +209,15 @@ const WATCHDOG_HEADROOM_MS = 15_000;
 const CAPABILITY_PREFLIGHT_BUDGET_MS = 30_000;
 const ATTACH_WATCHDOG_TIMEOUT_MS = 30_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+function appendExtraPromptBlocks(
+  content: PromptContentBlock[],
+  extraBlocks: readonly PromptContentBlock[] | undefined,
+): PromptContentBlock[] {
+  return extraBlocks && extraBlocks.length > 0
+    ? [...content, ...extraBlocks]
+    : content;
+}
 
 function resolveAdvertisedServerTimeoutMs(
   capabilities: DaemonCapabilities | undefined,
@@ -308,6 +344,9 @@ export interface CreateDaemonSessionActionsArgs {
     sessionId: string,
     workspaceCwd: string,
   ) => Promise<DaemonSessionClient>;
+  loadDetachedSession: (
+    ...args: Parameters<DaemonSessionActions['prepareSessionLoad']>
+  ) => Promise<DaemonSessionClient>;
   getDefaultSessionContext: () => DaemonProductSessionContext | undefined;
   getClient?: () => DaemonClient | undefined;
   getConnection: () => DaemonConnectionState;
@@ -338,6 +377,8 @@ export interface CreateDaemonSessionActionsArgs {
   setAttachSessionNonce: Dispatch<SetStateAction<number>>;
   setNewSessionNonce: Dispatch<SetStateAction<number>>;
   clearLiveJournalRepair?: () => void;
+  markFreshEmptySession?: (session: DaemonSessionClient) => void;
+  clearFreshEmptySession?: (session?: DaemonSessionClient) => void;
   onGeneratedUiInvalidated?: (
     owner: DaemonSessionClient,
     reason: McpAppGeneratedUiInvalidation['reason'],
@@ -442,7 +483,10 @@ export function getConnectionAfterSessionClear(
     delete next.titleSource;
     delete next.tokenUsage;
     delete next.tokenCount;
+    delete next.contextSummaryCount;
     delete next.goalState;
+    delete next.goalReadOnly;
+    delete next.freshEmptySession;
     delete next.restoredArtifacts;
     delete next.restoredArtifactsSessionId;
     delete next.artifactCountHint;
@@ -452,6 +496,7 @@ export function getConnectionAfterSessionClear(
     delete next.backgroundTurn;
     delete next.finishedBackgroundTurnId;
     delete next.backgroundTurnObservedAt;
+    delete next.retryStatus;
     delete next.standaloneSession;
     // Drop the session-scoped raw snapshots (both carry the cleared
     // sessionId), which also makes the effect's canReuseSessionMetadata
@@ -489,6 +534,7 @@ export function getConnectionAfterSessionClear(
       delete next.planExecutionMode;
       delete next.contextWindow;
       delete next.providers;
+      delete next.newSessionPolicy;
       delete next.gitBranch;
       delete next.gitStatus;
     }
@@ -500,6 +546,7 @@ export function getConnectionAfterSessionClear(
     catchingUp: undefined,
     error: undefined,
     errorStatus: undefined,
+    transcriptTooLarge: undefined,
     missingSession: false,
   };
 }
@@ -534,6 +581,7 @@ export function createDaemonSessionActions({
   createDetachedSession,
   createDetachedStandaloneSession,
   restoreDetachedWorktreeSession,
+  loadDetachedSession,
   getDefaultSessionContext,
   getClient,
   getConnection,
@@ -560,6 +608,8 @@ export function createDaemonSessionActions({
   setAttachSessionNonce,
   setNewSessionNonce,
   clearLiveJournalRepair = () => undefined,
+  markFreshEmptySession,
+  clearFreshEmptySession,
   onGeneratedUiInvalidated,
   onPromptAdmitted,
   onPromptSettled,
@@ -588,6 +638,30 @@ export function createDaemonSessionActions({
       ? adapter
       : undefined;
   };
+
+  function applyPromptOptions(
+    promptRequest: Record<string, unknown>,
+    text: string,
+    options?: SendPromptOptions,
+  ): void {
+    if (options?.retry) promptRequest['retry'] = true;
+    // Workspace history stores plain text, so it cannot restore snapshot chips.
+    if (
+      options?.suppressInputHistory ||
+      hasPossibleTablePreview(text) ||
+      hasPossibleTablePreview(options?.submittedPrompt ?? '') ||
+      options?.inputAnnotations?.some(
+        (annotation) => annotation?.reference?.kind === 'table-selection',
+      )
+    ) {
+      promptRequest['suppressInputHistory'] = true;
+    }
+    if (!options?.promptLinkId) return;
+    promptRequest['promptLinkId'] = options.promptLinkId;
+    if (options.promptLinkEdited !== undefined) {
+      promptRequest['promptLinkEdited'] = options.promptLinkEdited;
+    }
+  }
 
   async function submitSessionPrompt(
     session: DaemonSessionClient,
@@ -792,6 +866,16 @@ export function createDaemonSessionActions({
       ).then((status) => {
         if (!isCurrent())
           throw new Error('Session changed before prompt submission');
+        if (status.unavailable) {
+          setConnection((current) =>
+            sessionRef.current === session
+              ? { ...current, supportedCommands: status }
+              : current,
+          );
+          throw new Error(
+            'Cannot classify slash command attachments because command metadata is unavailable.',
+          );
+        }
         const mapped = mapSupportedCommands(status);
         commands = mapped.commands;
         setConnection((current) =>
@@ -1026,7 +1110,7 @@ export function createDaemonSessionActions({
     return loadPromise;
   }
 
-  async function detachAfterFirstPrompt(
+  async function detachIfUnclaimed(
     session: DaemonSessionClient,
     detach: () => Promise<void>,
   ) {
@@ -1236,6 +1320,10 @@ export function createDaemonSessionActions({
           goalState: undefined,
           error: undefined,
           errorStatus: undefined,
+          transcriptTooLarge: retainTranscriptTooLarge(
+            current.transcriptTooLarge,
+            sessionId,
+          ),
           missingSession: false,
           loadingTranscript: true,
           catchingUp: undefined,
@@ -1552,6 +1640,7 @@ export function createDaemonSessionActions({
         );
       }
       clearPassiveAssistantDoneTimer(passiveAssistantDoneTimerRef);
+      clearFreshEmptySession?.(session);
       const { blocks } = store.getSnapshot();
       const localPrompt = {
         sessionId,
@@ -1575,7 +1664,7 @@ export function createDaemonSessionActions({
           ) {
             return false;
           }
-          detachAfterSubmission = () => detachAfterFirstPrompt(session, detach);
+          detachAfterSubmission = () => detachIfUnclaimed(session, detach);
           return true;
         };
       }
@@ -1690,7 +1779,10 @@ export function createDaemonSessionActions({
           ctrl.signal.throwIfAborted();
         }
         const promptRequest: Record<string, unknown> = {
-          prompt: uploaded.content,
+          prompt: appendExtraPromptBlocks(
+            uploaded.content,
+            options?.extraBlocks,
+          ),
           eventDetailMode: getEventDetailMode(),
         };
         if (options?.idempotencyKey) {
@@ -1705,12 +1797,7 @@ export function createDaemonSessionActions({
             ...(inputAnnotations ? { inputAnnotations } : {}),
           };
         }
-        if (options?.retry) {
-          promptRequest['retry'] = true;
-        }
-        if (options?.suppressInputHistory) {
-          promptRequest['suppressInputHistory'] = true;
-        }
+        applyPromptOptions(promptRequest, text, options);
         let accepted: PromptAdmission;
         const guardedBeforeDispatch = options?.beforeDispatch
           ? (clientId: string | undefined): void | Promise<void> => {
@@ -2117,6 +2204,7 @@ export function createDaemonSessionActions({
       if (options?.sessionId && session.sessionId !== options.sessionId) {
         throw new Error('Session changed before prompt submission');
       }
+      clearFreshEmptySession?.(session);
       const normalizedImages = normalizePromptImages(options?.images);
       const normalizedFiles = normalizePromptFiles(options?.files);
       const classification = discardsSlashCommandAttachments(
@@ -2203,7 +2291,7 @@ export function createDaemonSessionActions({
         throw error instanceof AttachmentUploadError ? error.reason : error;
       }
       const promptRequest: Record<string, unknown> = {
-        prompt: uploaded.content,
+        prompt: appendExtraPromptBlocks(uploaded.content, options?.extraBlocks),
         eventDetailMode: getEventDetailMode(),
       };
       if (options?.idempotencyKey) {
@@ -2217,12 +2305,7 @@ export function createDaemonSessionActions({
           ...(inputAnnotations ? { inputAnnotations } : {}),
         };
       }
-      if (options?.retry) {
-        promptRequest['retry'] = true;
-      }
-      if (options?.suppressInputHistory) {
-        promptRequest['suppressInputHistory'] = true;
-      }
+      applyPromptOptions(promptRequest, text, options);
       options?.onAdmissionStarted?.();
       let accepted: PromptAdmission;
       try {
@@ -2359,9 +2442,13 @@ export function createDaemonSessionActions({
         }
       });
       if (options?.signal?.aborted) {
-        throw (
-          options.signal.reason ?? new DOMException('Aborted', 'AbortError')
-        );
+        const err: unknown =
+          options.signal.reason ?? new DOMException('Aborted', 'AbortError');
+        if (typeof err === 'object' && err !== null) {
+          (err as { admittedPromptId?: string }).admittedPromptId =
+            accepted.promptId;
+        }
+        throw err;
       }
       return { promptId: accepted.promptId };
     },
@@ -2403,7 +2490,10 @@ export function createDaemonSessionActions({
             ? options.inputAnnotations
             : undefined;
         const promptRequest: Record<string, unknown> = {
-          prompt: uploaded.content,
+          prompt: appendExtraPromptBlocks(
+            uploaded.content,
+            options?.extraBlocks,
+          ),
           eventDetailMode: getEventDetailMode(),
         };
         if (options?.idempotencyKey) {
@@ -2417,12 +2507,7 @@ export function createDaemonSessionActions({
             ...(inputAnnotations ? { inputAnnotations } : {}),
           };
         }
-        if (options?.retry) {
-          promptRequest['retry'] = true;
-        }
-        if (options?.suppressInputHistory) {
-          promptRequest['suppressInputHistory'] = true;
-        }
+        applyPromptOptions(promptRequest, text, options);
         options?.onAdmissionStarted?.();
         let accepted: PromptAdmission;
         try {
@@ -2449,7 +2534,7 @@ export function createDaemonSessionActions({
         });
         return { promptId: accepted.promptId };
       } finally {
-        await detachAfterFirstPrompt(session, () =>
+        await detachIfUnclaimed(session, () =>
           session.detach().catch((error: unknown) => {
             console.warn(
               '[DaemonSessionActions] detach after detached prompt failed:',
@@ -2477,7 +2562,10 @@ export function createDaemonSessionActions({
         });
       }
       try {
-        await withActionTimeout(session.cancel(), 'Cancel timed out');
+        await withActionTimeout(
+          session.cancel({ cancelReason: 'user' }),
+          'Cancel timed out',
+        );
         if (
           cancelGuard &&
           sessionRef.current === session &&
@@ -2511,10 +2599,33 @@ export function createDaemonSessionActions({
       }
     },
 
+    async retryNow() {
+      const session = requireSessionForAction(
+        addNotice,
+        sessionRef.current,
+        'Retry now failed',
+        'retry_now',
+      );
+      try {
+        return await withActionTimeout(
+          session.retryNow(),
+          'Retry now timed out',
+        );
+      } catch (error) {
+        throw dispatchActionError(
+          addNotice,
+          'Retry now failed',
+          error,
+          'retry_now',
+        );
+      }
+    },
+
     async refreshModels(beforeRefresh, options) {
       const session = sessionRef.current;
       const before = getConnection();
       const readOnly = options?.reloadProviders === false;
+      const observeConfig = options?.observeConfig !== false;
       const priorModelMutation = modelMutationGeneration;
       const context = before.sessionContext;
       const client = session?.client ?? getClient?.();
@@ -2529,6 +2640,7 @@ export function createDaemonSessionActions({
       ) {
         throw new Error('Model refresh requires a connected workspace.');
       }
+      const isConfigOwner = session ? captureConfigOwner(session) : undefined;
       const isCurrent = (current = getConnection()) =>
         sessionRef.current === session &&
         current.sessionId === before.sessionId &&
@@ -2537,9 +2649,12 @@ export function createDaemonSessionActions({
         current.workspaceCwd === before.workspaceCwd &&
         current.status === 'connected' &&
         (session ? session.client === client : getClient?.() === client) &&
+        (!isConfigOwner || isConfigOwner(current)) &&
         (!readOnly ||
           (priorModelMutation === modelMutationGeneration &&
             current.currentModel === before.currentModel));
+      const configOwner =
+        readOnly && session ? captureConfigOwner(session) : undefined;
       const checkSubscriptionSelection = (models: typeof before.models) => {
         const selected = before.models?.find(
           (model) => model.id === before.currentModel,
@@ -2555,10 +2670,30 @@ export function createDaemonSessionActions({
       };
       await beforeRefresh?.({ workspaceCwd, sessionId: session?.sessionId });
       if (!isCurrent()) return;
+      let readConfigSync: SessionConfigSync | undefined;
+      let readConfigGeneration: number | undefined;
+      let readConfigSequence: number | undefined;
+      let readConfigEpoch: number | undefined;
       if (readOnly && session) {
-        // Invalidate older reconnect snapshots without starting a config write.
-        observeSessionConfig(sessionConfigGeneration, session);
+        readConfigSync = getSessionConfigSync(sessionConfigGeneration, session);
+        if (observeConfig) {
+          // Invalidate older reconnect snapshots without starting a config write.
+          observeSessionConfig(sessionConfigGeneration, session);
+        } else {
+          invalidateSessionConfigReads(sessionConfigGeneration, session);
+        }
+        readConfigGeneration = readConfigSync.generation;
+        readConfigSequence = readConfigSync.readSequence;
+        readConfigEpoch = readConfigSync.readEpoch;
       }
+      const canApplyConfigRead = () =>
+        !readOnly ||
+        !readConfigSync ||
+        (configOwner?.() === true &&
+          readConfigSync.generation === readConfigGeneration &&
+          readConfigSync.readSequence === readConfigSequence &&
+          readConfigSync.readEpoch === readConfigEpoch &&
+          readConfigSync.pendingWrites === 0);
       const workspace = client.workspaceByCwd(workspaceCwd);
       let modelCatalogWarning: string | undefined;
       if (!readOnly) {
@@ -2582,81 +2717,107 @@ export function createDaemonSessionActions({
       }
       if (session) {
         const status = await session.context();
-        if (!isCurrent()) return;
+        if (!isCurrent() || !canApplyConfigRead()) return;
         const providers = await workspace.workspaceProviders();
-        if (!isCurrent()) return;
+        if (!isCurrent() || !canApplyConfigRead()) return;
         if (!providers.initialized) {
           throw new Error(
             providers.errors?.[0]?.error ??
               'Unable to read the refreshed model list.',
           );
         }
-        const refreshed = mapSessionContextModels(status);
-        if (
-          status.sessionId !== session.sessionId ||
-          (!refreshed && providers.current?.authType)
-        ) {
-          throw new Error('Unable to read the refreshed session model list.');
-        }
-        const models = refreshed ?? { models: [] };
+        const { refreshed, providerModels, applyUnavailable } =
+          resolveSessionModelRefresh(
+            status,
+            session.sessionId,
+            getConnection().context,
+            providers,
+            readOnly,
+            modelCatalogWarning,
+          );
+        const models = refreshed
+          ? {
+              ...refreshed,
+              models: mergeModelMetadata(refreshed.models, providerModels),
+            }
+          : { models: [] };
         const currentModel =
           readOnly ||
           models.models.some((model) => model.id === refreshed?.currentModel)
             ? refreshed?.currentModel
             : undefined;
         setConnection((current) =>
-          isCurrent(current)
-            ? {
-                ...current,
-                providers,
-                models: models.models,
-                ...(readOnly && current.context
-                  ? {
-                      context: {
-                        ...current.context,
-                        state: {
-                          ...current.context.state,
-                          _meta: {
-                            ...current.context.state._meta,
-                            authType: status.state._meta?.['authType'],
+          !isCurrent(current) || !canApplyConfigRead()
+            ? current
+            : applyUnavailable
+              ? applyUnavailable(current)
+              : {
+                  ...current,
+                  providers,
+                  models: models.models,
+                  ...(readOnly && current.context
+                    ? {
+                        context: {
+                          ...current.context,
+                          state: {
+                            ...current.context.state,
+                            _meta: {
+                              ...current.context.state._meta,
+                              authType: status.state._meta?.['authType'],
+                            },
+                            models: status.state.models,
                           },
-                          models: status.state.models,
                         },
-                      },
-                    }
-                  : {}),
-                contextWindow:
-                  models.models.find(
-                    (model) => model.id === current.currentModel,
-                  )?.contextWindow ?? current.contextWindow,
-                ...((readOnly ||
-                  (models.models.length === 0 &&
-                    !providers.current?.authType)) &&
-                priorModelMutation === modelMutationGeneration
-                  ? {
-                      currentModel,
-                      contextWindow:
-                        models.models.find((model) => model.id === currentModel)
-                          ?.contextWindow ??
-                        (current.currentModel === currentModel
-                          ? current.contextWindow
-                          : undefined),
-                      reasoning:
-                        current.currentModel === currentModel
-                          ? current.reasoning
-                          : undefined,
-                    }
-                  : {}),
-              }
-            : current,
+                      }
+                    : {}),
+                  contextWindow:
+                    models.models.find(
+                      (model) => model.id === current.currentModel,
+                    )?.contextWindow ?? current.contextWindow,
+                  ...((readOnly ||
+                    (models.models.length === 0 &&
+                      !providers.current?.authType)) &&
+                  priorModelMutation === modelMutationGeneration
+                    ? {
+                        currentModel,
+                        contextWindow:
+                          models.models.find(
+                            (model) => model.id === currentModel,
+                          )?.contextWindow ??
+                          (current.currentModel === currentModel
+                            ? current.contextWindow
+                            : undefined),
+                        reasoning:
+                          current.currentModel === currentModel
+                            ? readOnly
+                              ? (mapReasoningControls(
+                                  status.state.configOptions,
+                                ) ?? current.reasoning)
+                              : current.reasoning
+                            : undefined,
+                      }
+                    : {}),
+                },
         );
+        const nextModels = applyUnavailable ? providerModels : models.models;
         if (!readOnly && !modelCatalogWarning)
-          checkSubscriptionSelection(models.models);
+          checkSubscriptionSelection(nextModels);
       } else {
         const providers = await workspace.workspaceProviders();
         if (!isCurrent()) return;
-        const { models, currentModel, contextWindow } =
-          mapProviderStatus(providers);
+        const {
+          models,
+          currentModel,
+          policyModel,
+          newSessionPolicy,
+          contextWindow,
+        } = mapProviderStatus(providers);
+        const welcomeModel = policyModel ?? currentModel;
+        const welcomeContextWindow =
+          welcomeModel && welcomeModel !== currentModel
+            ? (models.find((model) => model.id === welcomeModel)
+                ?.contextWindow ?? contextWindow)
+            : contextWindow;
         if (
           !providers.initialized ||
           (models.length === 0 &&
@@ -2675,14 +2836,15 @@ export function createDaemonSessionActions({
                 ...current,
                 providers,
                 models,
+                newSessionPolicy,
                 ...(readOnly
                   ? {
                       currentModel: providers.current?.authType
-                        ? currentModel
+                        ? welcomeModel
                         : undefined,
                       contextWindow: providers.current?.authType
-                        ? (contextWindow ??
-                          (current.currentModel === currentModel
+                        ? (welcomeContextWindow ??
+                          (current.currentModel === welcomeModel
                             ? current.contextWindow
                             : undefined))
                         : undefined,
@@ -2714,6 +2876,15 @@ export function createDaemonSessionActions({
         'switch_model',
       );
       const isOwner = captureConfigOwner(session);
+      const beforeConnection = getConnection();
+      const initialModel = beforeConnection.currentModel;
+      const clearPendingChange = beginPendingModelTimelineChange(
+        setConnection,
+        isOwner,
+        beforeConnection,
+        session.sessionId,
+        modelId,
+      );
       try {
         const result = await trackSessionConfigMutation(
           session,
@@ -2726,6 +2897,9 @@ export function createDaemonSessionActions({
         const modelGeneration = isOwner()
           ? ++modelMutationGeneration
           : undefined;
+        let expectedContextWindow: number | undefined;
+        let hasExpectedContextWindow = false;
+        let preservedLiveWindow = false;
         if (modelGeneration !== undefined) {
           setConnection((current) => {
             if (
@@ -2734,7 +2908,20 @@ export function createDaemonSessionActions({
             ) {
               return current;
             }
-            return { ...current, currentModel: modelId, reasoning: undefined };
+            const selection = resolveModelSelectionWindow(
+              current,
+              modelId,
+              initialModel,
+            );
+            preservedLiveWindow = selection.preservedLiveWindow;
+            expectedContextWindow = selection.contextWindow;
+            hasExpectedContextWindow = true;
+            return {
+              ...current,
+              currentModel: modelId,
+              contextWindow: selection.contextWindow,
+              reasoning: undefined,
+            };
           });
         }
         const configCurrent = beginSessionConfigRead(
@@ -2764,6 +2951,19 @@ export function createDaemonSessionActions({
             ) {
               return current;
             }
+            if (context?.unavailable) {
+              return applyUnavailableSessionContext(current, context);
+            }
+            const nextContextWindow =
+              hasExpectedContextWindow &&
+              !preservedLiveWindow &&
+              current.contextWindow === expectedContextWindow
+                ? resolveModelContextWindow(
+                    context,
+                    modelId,
+                    current.contextWindow,
+                  )
+                : current.contextWindow;
             return {
               ...current,
               ...(context
@@ -2777,6 +2977,7 @@ export function createDaemonSessionActions({
                       : context.recovery,
                   }
                 : current.context,
+              contextWindow: nextContextWindow,
               reasoning: context
                 ? mapSessionContextReasoning(context)
                 : undefined,
@@ -2796,6 +2997,8 @@ export function createDaemonSessionActions({
           error,
           'switch_model',
         );
+      } finally {
+        clearPendingChange();
       }
     },
 
@@ -2877,7 +3080,9 @@ export function createDaemonSessionActions({
       );
       let completePersistedAction: (() => void) | undefined;
       const canPersist =
-        opts?.persist === true || opts?.persistIfUnset === true;
+        opts?.persist === true ||
+        opts?.persistIfUnset === true ||
+        opts?.persistModelPreference === true;
       const persistedAction = canPersist
         ? new Promise<void>((resolve) => {
             completePersistedAction = resolve;
@@ -2886,9 +3091,17 @@ export function createDaemonSessionActions({
       if (persistedAction) pendingPersistedReasoningAction = persistedAction;
 
       const actionToken = ++reasoningActionToken;
-      const sourceModel = getConnection().currentModel;
+      const beforeConnection = getConnection();
+      const sourceModel = beforeConnection.currentModel;
       const sourceModelGeneration = modelMutationGeneration;
       const isOwner = captureConfigOwner(session);
+      const clearPendingChange = beginPendingEffortTimelineChange(
+        setConnection,
+        isOwner,
+        beforeConnection,
+        session.sessionId,
+        value,
+      );
       const mutation = beginSessionConfigMutation(
         sessionConfigGeneration,
         session,
@@ -2937,6 +3150,19 @@ export function createDaemonSessionActions({
             return {
               ...current,
               reasoning: nextReasoning,
+              ...(canPersist &&
+              result.persisted &&
+              sourceModel &&
+              nextReasoning &&
+              current.models?.some((model) => model.id === sourceModel)
+                ? {
+                    models: current.models.map((model) =>
+                      model.id === sourceModel
+                        ? { ...model, reasoningPreview: nextReasoning }
+                        : model,
+                    ),
+                  }
+                : {}),
               providers:
                 canPersist && result.persisted
                   ? withPersistedReasoningPreview(
@@ -2980,6 +3206,7 @@ export function createDaemonSessionActions({
           'set_reasoning_effort',
         );
       } finally {
+        clearPendingChange();
         mutation.finish();
         if (isOwner() && getConnection().workflowModeStatus !== undefined) {
           queueSessionConfigRefresh(sessionConfigGeneration, session, () => {
@@ -3091,6 +3318,17 @@ export function createDaemonSessionActions({
       return startSessionSwitch(sessionId, 'load', options);
     },
 
+    async prepareSessionLoad(sessionId, context) {
+      const session = await loadDetachedSession(sessionId, context);
+      return {
+        session,
+        discard: () =>
+          detachIfUnclaimed(session, () =>
+            session.detach({ keepalive: isPageHidden() }),
+          ).catch(() => {}),
+      };
+    },
+
     async restoreWorktreeSession(sessionId, options) {
       try {
         return await restoreDetachedWorktreeSession(
@@ -3177,10 +3415,11 @@ export function createDaemonSessionActions({
         }
         if (
           targetSessionContext?.kind !== 'standalone' &&
+          targetSessionContext?.kind !== 'workspace' &&
           options?.modelServiceId !== undefined
         ) {
           throw new Error(
-            'Per-call modelServiceId is only supported for standalone session creation',
+            'Per-call modelServiceId is only supported for standalone or workspace session creation',
           );
         }
         // Fold the initial approval mode into the create request so the daemon
@@ -3306,6 +3545,10 @@ export function createDaemonSessionActions({
         }
         sessionRef.current = nextSession;
         skipNextCleanupDetachSessionRef.current = nextSession;
+        const freshPatch = resolveCreatedSessionFreshPatch(
+          nextSession,
+          markFreshEmptySession,
+        );
         setConnection((current) => {
           const base =
             createdSessionContext.kind === 'workspace'
@@ -3323,7 +3566,7 @@ export function createDaemonSessionActions({
             backgroundTurn: undefined,
             finishedBackgroundTurnId: undefined,
             backgroundTurnObservedAt: undefined,
-            goalState: undefined,
+            ...freshPatch,
             ...(nextSession.clientId ? { clientId: nextSession.clientId } : {}),
             workspaceCwd:
               createdSessionContext.kind === 'workspace'
@@ -3335,6 +3578,7 @@ export function createDaemonSessionActions({
                 : undefined,
             error: undefined,
             errorStatus: undefined,
+            transcriptTooLarge: undefined,
             missingSession: false,
           };
         });
@@ -3470,9 +3714,11 @@ export function createDaemonSessionActions({
         finishedBackgroundTurnId: undefined,
         backgroundTurnObservedAt: undefined,
         goalState: undefined,
+        freshEmptySession: undefined,
         missingSession: false,
         error: undefined,
         errorStatus: undefined,
+        transcriptTooLarge: undefined,
       }));
       setNewSessionNonce((nonce) => nonce + 1);
     },
@@ -3534,11 +3780,12 @@ export function createDaemonSessionActions({
           'Refresh commands timed out',
         );
         if (sessionRef.current === session) {
-          const { commands, skills } = mapSupportedCommands(status);
+          const mapped = status.unavailable
+            ? undefined
+            : mapSupportedCommands(status);
           setConnection((current) => ({
             ...current,
-            commands,
-            skills,
+            ...mapped,
             supportedCommands: status,
           }));
         }
@@ -3568,10 +3815,10 @@ export function createDaemonSessionActions({
         session,
       );
       const isOwner = captureConfigOwner(session);
-      const { models } = getConnection();
+      const { models, contextWindow: beforeContextWindow } = getConnection();
       try {
         const context = await withActionTimeout(
-          session.context(),
+          dedup.fetchSessionContextDeduped(session, opts?.silent),
           'Load context timed out',
         );
         setConnection((current) => {
@@ -3580,7 +3827,16 @@ export function createDaemonSessionActions({
           }
           if (context.sessionId !== session.sessionId)
             return { ...current, workflowModeStatus: 'unknown' };
+          if (context.unavailable) {
+            return applyUnavailableSessionContext(current, context);
+          }
           const currentMode = getModeFromSessionContext(context);
+          const modelUpdate = resolveSessionContextModelUpdate(
+            current,
+            context,
+            models,
+            beforeContextWindow,
+          );
           return {
             ...applyConfigOptions(current, context.state.configOptions ?? []),
             context: {
@@ -3594,10 +3850,7 @@ export function createDaemonSessionActions({
               currentMode !== undefined
                 ? getPlanExecutionMode(context)
                 : current.planExecutionMode,
-            currentModel:
-              current.models === models
-                ? (getModelFromSessionContext(context) ?? current.currentModel)
-                : current.currentModel,
+            ...modelUpdate,
             reasoning: mapSessionContextReasoning(context),
           };
         });
@@ -3734,7 +3987,31 @@ export function createDaemonSessionActions({
       }
     },
 
-    async recapSession(): Promise<DaemonSessionRecapResult> {
+    async unbindSessionPr(unbindPr) {
+      const session = requireSessionForAction(
+        addNotice,
+        sessionRef.current,
+        'Unbind PR failed',
+        'unbind_session_pr',
+      );
+      try {
+        return await withActionTimeout(
+          session.updateMetadata({ unbindPr }),
+          'Unbind PR timed out',
+        );
+      } catch (error) {
+        throw dispatchActionError(
+          addNotice,
+          'Unbind PR failed',
+          error,
+          'unbind_session_pr',
+        );
+      }
+    },
+
+    async recapSession(options?: {
+      trigger?: 'automatic';
+    }): Promise<DaemonSessionRecapResult> {
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -3743,7 +4020,7 @@ export function createDaemonSessionActions({
       );
       try {
         return await withActionTimeout(
-          session.recap(),
+          session.recap(options),
           'Recap session timed out',
         );
       } catch (error) {
@@ -3960,6 +4237,7 @@ export function createDaemonSessionActions({
       if (opts?.sessionId && opts.sessionId !== session.sessionId) {
         throw new Error('Attachment session changed');
       }
+      clearFreshEmptySession?.(session);
       const mimeType =
         attachment.mimeType ??
         attachment.mediaType ??
@@ -4003,7 +4281,7 @@ export function createDaemonSessionActions({
       // missing or unreachable session must never surface a user-facing notice.
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
-      return await session.listAttachments();
+      return await dedup.fetchSessionAttachmentsDeduped(session);
     },
 
     async removeAttachment(attachmentId, opts) {
@@ -4042,6 +4320,8 @@ export function createDaemonSessionActions({
         signal?: AbortSignal;
         messageId?: string;
         content?: PromptContentBlock[];
+        promptLinkId?: string;
+        promptLinkEdited?: boolean;
         onAdmissionStarted?: () => void;
       },
     ): Promise<DaemonMidTurnMessageResult> {
@@ -4051,6 +4331,7 @@ export function createDaemonSessionActions({
       // reporting a false rejection.
       const session = sessionRef.current;
       if (!session) return { accepted: false };
+      clearFreshEmptySession?.(session);
       try {
         const { onAdmissionStarted, ...requestOptions } = opts ?? {};
         onAdmissionStarted?.();
@@ -4114,6 +4395,26 @@ export function createDaemonSessionActions({
       return await session.sendMidTurnMessagesNow();
     },
 
+    async reorderMidTurnMessages(
+      messageId,
+      targetId,
+      position,
+      opts,
+    ): Promise<DaemonReorderMidTurnMessagesResult> {
+      const session = sessionRef.current;
+      if (
+        !session ||
+        (opts?.sessionId !== undefined && session.sessionId !== opts.sessionId)
+      ) {
+        return { reordered: false };
+      }
+      return await session.reorderMidTurnMessages(
+        messageId,
+        targetId,
+        position,
+      );
+    },
+
     async getMidTurnMessages(opts?: {
       signal?: AbortSignal;
     }): Promise<DaemonMidTurnMessagesResult | undefined> {
@@ -4124,7 +4425,7 @@ export function createDaemonSessionActions({
       const session = sessionRef.current;
       if (!session) return undefined;
       try {
-        return await session.getMidTurnMessages(opts);
+        return await dedup.fetchSessionMidTurnMessagesDeduped(session, opts);
       } catch (err) {
         if (!(err instanceof DOMException && err.name === 'AbortError')) {
           console.debug(
@@ -4171,13 +4472,27 @@ export function createDaemonSessionActions({
         'Shell command failed',
         'send_shell_command',
       );
-      const shellKey = getShellPromptKey(session.sessionId);
+      const shellKey = getNextShellPromptKey(session.sessionId);
+      const executionId = randomUUID();
+      clearFreshEmptySession?.(session);
       setPromptStatus('waiting');
       const ctrl = new AbortController();
-      activePromptsRef.current.set(shellKey, { controller: ctrl });
+      activePromptsRef.current.set(shellKey, {
+        controller: ctrl,
+        command,
+        executionId,
+      });
       try {
-        return await session.shellCommand(command, ctrl.signal);
+        return await session.shellCommand(command, ctrl.signal, executionId);
       } catch (error) {
+        if (ctrl.signal.aborted) {
+          return {
+            exitCode: null,
+            output: '',
+            aborted: true,
+            timedOut: false,
+          };
+        }
         publishStandaloneWorkingDirectoryError(session.sessionId, error);
         throw dispatchActionError(
           addNotice,
@@ -4198,20 +4513,20 @@ export function createDaemonSessionActions({
       }
     },
 
+    cancelShellCommand: (command?: string, executionId?: string) =>
+      cancelActiveShellCommand(
+        activePromptsRef.current,
+        sessionRef.current?.sessionId,
+        command,
+        executionId,
+      ),
+
     async getTasks(opts) {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
       try {
         return await withActionTimeout(
-          session.tasks({
-            ...(opts?.includeSubSessions ? { includeSubSessions: true } : {}),
-            ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
-              ? { includeRemoteSubSessions: true }
-              : {}),
-            ...(opts?.includeMonitorEvents
-              ? { includeMonitorEvents: true }
-              : {}),
-          }),
+          dedup.fetchSessionTasksDeduped(session, opts),
           'Get tasks timed out',
         );
       } catch (error) {
@@ -4257,10 +4572,11 @@ export function createDaemonSessionActions({
       if (!session) throw new Error('Daemon session is not connected');
       try {
         return await withActionTimeout(
-          session.workflowTasks(),
+          dedup.fetchSessionWorkflowTasksDeduped(session, opts?.forceRefresh),
           'Get tasks timed out',
         );
       } catch (error) {
+        if (opts?.isCurrent?.() === false) throw error;
         if (
           error instanceof Error &&
           error.message === 'Daemon session is not connected'
@@ -4311,6 +4627,15 @@ export function createDaemonSessionActions({
       }
     },
 
+    async retryVideoDownload(sessionId, taskId) {
+      const session = sessionRef.current;
+      if (!session || session.sessionId !== sessionId)
+        return { retried: false };
+      return withActionTimeout(
+        session.retryVideoDownload(taskId),
+        'Video download retry timed out',
+      );
+    },
     async controlWorkflowTask(
       taskId: string,
       action: 'pause' | 'resume' | 'retry' | 'rerun' | 'delete-history',
@@ -4336,7 +4661,7 @@ export function createDaemonSessionActions({
       }
     },
 
-    async runSavedWorkflow(name: string) {
+    async runSavedWorkflow(name: string, args?: unknown) {
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -4345,19 +4670,24 @@ export function createDaemonSessionActions({
       );
       try {
         const { changed, ...result } = await withActionTimeout(
-          session.client.sessionWorkflowTaskAction(
-            session.sessionId,
+          startSavedWorkflow(
+            session,
+            getConnection().supportedCommands,
             name,
-            'run-saved',
-            session.clientId,
+            args,
           ),
           'Run saved workflow timed out',
         );
         return { started: changed, ...result };
       } catch (error) {
+        const kind = classifyWorkflowStartError(error);
+        const message =
+          kind === 'startTimeout' || kind === 'startUnknown'
+            ? 'Could not confirm the start. Refresh and check Running and History before starting again.'
+            : 'Run saved workflow failed';
         throw dispatchActionError(
-          noticeForSession(session),
-          'Run saved workflow failed',
+          savedWorkflowNotice(noticeForSession(session), message, kind),
+          message,
           error,
           'run_saved_workflow',
         );
@@ -4379,7 +4709,10 @@ export function createDaemonSessionActions({
         return status.workflow;
       } catch (error) {
         throw dispatchActionError(
-          noticeForSession(session),
+          savedWorkflowNotice(
+            noticeForSession(session),
+            'Read saved workflow failed',
+          ),
           'Read saved workflow failed',
           error,
           'read_saved_workflow',
@@ -4434,8 +4767,13 @@ export function createDaemonSessionActions({
             response.snapshot,
             observedGoalId,
           );
-          if (goalState === current.goalState) return current;
-          return { ...current, goalState };
+          const goalReadOnly = response.readOnly === true ? true : undefined;
+          if (
+            goalState === current.goalState &&
+            goalReadOnly === current.goalReadOnly
+          )
+            return current;
+          return { ...current, goalState, goalReadOnly };
         });
         return response;
       } catch (error) {
@@ -4447,6 +4785,10 @@ export function createDaemonSessionActions({
         );
       }
     },
+
+    ...createGoalStageSessionActions(sessionRef),
+    ...createTeamSessionActions(sessionRef),
+    ...createSwarmSessionActions(sessionRef),
 
     applyGoalSnapshot(sessionId: string, snapshot: GoalSnapshotV2) {
       setConnection((current) =>
@@ -4466,6 +4808,7 @@ export function createDaemonSessionActions({
         'Control goal failed',
         'control_goal',
       );
+      clearFreshEmptySession?.(session);
       try {
         const response = await withActionTimeout(
           session.controlGoal(request),
@@ -4497,7 +4840,10 @@ export function createDaemonSessionActions({
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
       try {
-        return await withActionTimeout(session.stats(), 'Load stats timed out');
+        return await withActionTimeout(
+          dedup.fetchSessionStatsFromSessionDeduped(session),
+          'Load stats timed out',
+        );
       } catch (error) {
         if (isDaemonSessionDisconnectedError(error)) {
           throw error;
@@ -4511,15 +4857,19 @@ export function createDaemonSessionActions({
       }
     },
 
-    async listSources() {
+    async listSources(options) {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
-      return withActionTimeout(session.listSources(), 'Load sources timed out');
+      return withActionTimeout(
+        dedup.fetchSessionSourcesDeduped(session, options?.includeSessions),
+        'Load sources timed out',
+      );
     },
 
     async upsertSource(source) {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
+      clearFreshEmptySession?.(session);
       return withActionTimeout(
         session.upsertSource(source),
         'Add source timed out',
@@ -4538,7 +4888,10 @@ export function createDaemonSessionActions({
     async loadArtifacts(): Promise<DaemonSessionArtifactsEnvelope> {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
-      return withActionTimeout(session.artifacts(), 'Load artifacts timed out');
+      return withActionTimeout(
+        dedup.fetchSessionArtifactsDeduped(session),
+        'Load artifacts timed out',
+      );
     },
 
     async addArtifact(
@@ -4546,6 +4899,7 @@ export function createDaemonSessionActions({
     ): Promise<DaemonSessionArtifactMutationResult> {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
+      clearFreshEmptySession?.(session);
       return withActionTimeout(
         session.addArtifact(artifact),
         'Add artifact timed out',
@@ -4819,15 +5173,6 @@ function waitForAcceptedPromptCompletion(
 }
 
 /**
- * Key under which a shell command tracks its prompt in the active-prompt map.
- * Shell commands run as their own prompt alongside a conversation turn, so they
- * cannot share the plain session key.
- */
-export function getShellPromptKey(sessionId: string): string {
-  return `${sessionId}:shell`;
-}
-
-/**
  * Whether this browser has a prompt of any kind in flight for `sessionId`.
  *
  * Every active-prompt key scheme lives here. Readers that hand-rolled the
@@ -4841,7 +5186,7 @@ export function hasLocallySubmittedPrompt(
 ): boolean {
   return (
     activePrompts.has(sessionId) ||
-    activePrompts.has(getShellPromptKey(sessionId))
+    hasActiveShellPrompt(activePrompts, sessionId)
   );
 }
 
@@ -4861,17 +5206,6 @@ function getModeFromSessionContext(
       : undefined;
   const mode = modes?.['currentModeId'] ?? modes?.['currentMode'];
   return typeof mode === 'string' ? mode : undefined;
-}
-
-function getModelFromSessionContext(
-  context: DaemonSessionContextStatus,
-): string | undefined {
-  const models =
-    typeof context.state.models === 'object' && context.state.models !== null
-      ? (context.state.models as Record<string, unknown>)
-      : undefined;
-  const model = models?.['currentModelId'] ?? models?.['currentModel'];
-  return typeof model === 'string' ? model : undefined;
 }
 
 function requireSessionForAction(

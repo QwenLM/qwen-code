@@ -18,8 +18,12 @@ import {
   prepareManagedNpmUpdate,
   stageManagedNpmUpdate,
 } from './managed-npm-update.js';
-import { EventEmitter } from 'node:events';
-import type { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { spawn } from 'node:child_process';
+import {
+  readPidNamespaceId,
+  readProcStartToken,
+} from '@qwen-code/qwen-code-core/utils/process-liveness.js';
 import { createHash } from 'node:crypto';
 import { mockCompromisedLock } from '../test-utils/mock-compromised-lock.js';
 import * as npmRuntime from './npm-runtime.js';
@@ -525,6 +529,9 @@ describe('managed npm update', () => {
 
     const older = prepareManagedNpmUpdate('2.0.0', bootstrap, updateRoot);
     writeInstallation(older.stagingDir, '2.0.0');
+    await expect(
+      activateManagedNpmUpdate(older, '2.0.0', bootstrap, 'installed'),
+    ).rejects.toThrow('newer CLI');
     await activateManagedNpmUpdate(older, '2.0.0', bootstrap);
 
     // The pointer stays on 3.0.0 and that directory is what the launcher runs,
@@ -537,6 +544,92 @@ describe('managed npm update', () => {
     expectExecBit(
       path.join(vendoredRipgrepDir(newer.versionDir), 'x64-linux', 'rg'),
     );
+  });
+
+  it('rejects a staged npm target whose runtime pin differs from the prepared target', async () => {
+    const root = makeTemporaryDirectory();
+    const bootstrap = writeBaseInstallation(root);
+    const update = prepareManagedNpmUpdate(
+      '2.0.0',
+      bootstrap,
+      path.join(root, 'updates'),
+    );
+    writeInstallation(update.stagingDir, '2.0.0');
+    const file = path.join(
+      update.stagingDir,
+      'node_modules',
+      '@qwen-code',
+      'qwen-code',
+      'package.json',
+    );
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(file, 'utf8')),
+        managedRuntimeAdoption: 1,
+        managedRuntimeVersion: '1.9.0',
+      }),
+    );
+    await expect(
+      activateManagedNpmUpdate(update, '2.0.0', bootstrap, 'installed', {
+        runtimeVersion: '1.8.0',
+      }),
+    ).rejects.toThrow(
+      'Staged target CLI does not match the prepared Managed runtime',
+    );
+  });
+
+  it('verifies active target Managed runtime metadata after a version collision', async () => {
+    for (const [stagedFields, activeFields, message] of [
+      [
+        {
+          managedRuntimeAdoption: 1,
+          managedRuntimeVersion: '1.9.0',
+          managedRuntimeServerSha256: 'a'.repeat(64),
+        },
+        { managedRuntimeAdoption: 1, managedRuntimeVersion: '1.8.0' },
+        'does not match the prepared Managed runtime',
+      ],
+      [
+        { managedRuntimeAdoption: 1, managedRuntimeVersion: '1.9.0' },
+        { managedRuntimeAdoption: 0, managedRuntimeVersion: '1.9.0' },
+        'does not support Managed runtime adoption',
+      ],
+    ] as const) {
+      const root = makeTemporaryDirectory();
+      const bootstrap = writeBaseInstallation(root);
+      const update = prepareManagedNpmUpdate(
+        '2.0.0',
+        bootstrap,
+        path.join(root, 'updates'),
+      );
+      writeInstallation(update.stagingDir, '2.0.0');
+      writeInstallation(update.versionDir, '2.0.0');
+      const writeMetadata = (
+        prefix: string,
+        fields: Record<string, unknown>,
+      ) => {
+        const file = path.join(
+          prefix,
+          'node_modules',
+          '@qwen-code',
+          'qwen-code',
+          'package.json',
+        );
+        fs.writeFileSync(
+          file,
+          JSON.stringify({
+            ...JSON.parse(fs.readFileSync(file, 'utf8')),
+            ...fields,
+          }),
+        );
+      };
+      writeMetadata(update.stagingDir, stagedFields);
+      writeMetadata(update.versionDir, activeFields);
+      await expect(
+        activateManagedNpmUpdate(update, '2.0.0', bootstrap, 'explicit'),
+      ).rejects.toThrow(message);
+    }
   });
 
   it('still activates when the lock is compromised during activation', async () => {
@@ -787,17 +880,17 @@ describe('managed npm update', () => {
     expect(fs.existsSync(update.stagingDir)).toBe(false);
   });
 
-  it('removes only orphaned managed update artifacts before staging', () => {
+  it('preserves artifacts whose owning process cannot be proven dead', () => {
     const root = makeTemporaryDirectory();
     const bootstrap = writeBaseInstallation(root);
     const updateRoot = path.join(root, 'updates');
     const current = prepareManagedNpmUpdate('2.0.0', bootstrap, updateRoot);
     const versionsDir = path.dirname(current.stagingDir);
     const missingPid = 999999999;
-    const staleStagingDir = fs.mkdtempSync(
+    const unprovenStagingDir = fs.mkdtempSync(
       path.join(versionsDir, `.2.1.0-${missingPid}-`),
     );
-    const staleActiveFile = path.join(
+    const unprovenActiveFile = path.join(
       current.launcherRoot,
       `active.json.${missingPid}`,
     );
@@ -818,7 +911,7 @@ describe('managed npm update', () => {
       versionsDir,
       `.2.3.0-${missingPid}-abcdef`,
     );
-    fs.writeFileSync(staleActiveFile, 'stale');
+    fs.writeFileSync(unprovenActiveFile, 'stale');
     fs.writeFileSync(activeTemporaryFile, 'active');
     fs.mkdirSync(versionDir);
     fs.mkdirSync(unknownDir);
@@ -828,58 +921,104 @@ describe('managed npm update', () => {
       stagingSymlink,
       process.platform === 'win32' ? 'junction' : 'dir',
     );
-    const kill = vi.spyOn(process, 'kill').mockImplementation((pid) => {
-      if (pid === missingPid) {
-        const error = new Error('process not found') as NodeJS.ErrnoException;
-        error.code = 'ESRCH';
-        throw error;
-      }
-      return true;
-    });
-    try {
-      prepareManagedNpmUpdate('3.0.0', bootstrap, updateRoot);
 
-      expect(fs.existsSync(staleStagingDir)).toBe(false);
-      expect(fs.existsSync(staleActiveFile)).toBe(false);
-      expect(fs.existsSync(current.stagingDir)).toBe(true);
-      expect(fs.existsSync(activeStagingDir)).toBe(true);
-      expect(fs.existsSync(activeTemporaryFile)).toBe(true);
-      expect(fs.existsSync(versionDir)).toBe(true);
-      expect(fs.existsSync(unknownDir)).toBe(true);
-      expect(fs.existsSync(nonSemverDir)).toBe(true);
-      expect(fs.existsSync(stagingSymlink)).toBe(true);
-    } finally {
-      kill.mockRestore();
-    }
+    prepareManagedNpmUpdate('3.0.0', bootstrap, updateRoot);
+
+    expect(fs.existsSync(unprovenStagingDir)).toBe(true);
+    expect(fs.existsSync(unprovenActiveFile)).toBe(true);
+    expect(fs.existsSync(current.stagingDir)).toBe(true);
+    expect(fs.existsSync(activeStagingDir)).toBe(true);
+    expect(fs.existsSync(activeTemporaryFile)).toBe(true);
+    expect(fs.existsSync(versionDir)).toBe(true);
+    expect(fs.existsSync(unknownDir)).toBe(true);
+    expect(fs.existsSync(nonSemverDir)).toBe(true);
+    expect(fs.existsSync(stagingSymlink)).toBe(true);
   });
 
-  it('keeps artifacts when process liveness is uncertain', () => {
+  it('reclaims artifacts only after a matching lease proves the process dead', async () => {
     const root = makeTemporaryDirectory();
     const bootstrap = writeBaseInstallation(root);
-    const updateRoot = path.join(root, 'updates');
-    const current = prepareManagedNpmUpdate('2.0.0', bootstrap, updateRoot);
-    const versionsDir = path.dirname(current.stagingDir);
-    const inaccessiblePid = 888888888;
-    const stagingDir = fs.mkdtempSync(
-      path.join(versionsDir, `.2.1.0-${inaccessiblePid}-`),
+    const current = prepareManagedNpmUpdate(
+      '2.0.0',
+      bootstrap,
+      path.join(root, 'updates'),
     );
-    const temporaryActiveFile = path.join(
-      current.launcherRoot,
-      `active.json.${inaccessiblePid}`,
+    const child = spawn(
+      process.execPath,
+      ['-e', 'setInterval(() => {}, 60_000)'],
+      { stdio: 'ignore' },
     );
-    fs.writeFileSync(temporaryActiveFile, 'unverified');
-    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
-      const error = new Error('permission denied') as NodeJS.ErrnoException;
-      error.code = 'EPERM';
-      throw error;
-    });
     try {
-      prepareManagedNpmUpdate('3.0.0', bootstrap, updateRoot);
+      await once(child, 'spawn');
+      const childPid = child.pid;
+      if (childPid === undefined) throw new Error('child PID is unavailable');
+      const pidNs = readPidNamespaceId();
+      const procStart = readProcStartToken(childPid);
+      if (process.platform === 'linux') {
+        expect(pidNs).not.toBeNull();
+        expect(procStart).not.toBeNull();
+      }
+      const leasesDir = path.join(current.launcherRoot, 'leases');
+      fs.mkdirSync(leasesDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(leasesDir, `${childPid}.json`),
+        JSON.stringify({
+          version: '2.1.0',
+          pid: childPid,
+          pidNs,
+          procStart,
+          startedAt: new Date().toISOString(),
+        }),
+      );
+      const staleStaging = path.join(
+        path.dirname(current.stagingDir),
+        `.2.1.0-${childPid}-abc123`,
+      );
+      const legacyTemporary = path.join(
+        current.launcherRoot,
+        `active.json.${childPid}`,
+      );
+      const suffixedTemporary = path.join(
+        current.launcherRoot,
+        `active.json.${childPid}-abcd1234`,
+      );
+      const historicalOwner = { pid: childPid, pidNs, procStart };
+      fs.mkdirSync(staleStaging);
+      fs.writeFileSync(
+        path.join(staleStaging, '.qwen-owner.json'),
+        JSON.stringify({ ...historicalOwner, version: '2.1.0' }),
+      );
+      fs.writeFileSync(
+        legacyTemporary,
+        JSON.stringify({ ...historicalOwner, version: '2.1.0' }),
+      );
+      fs.writeFileSync(
+        suffixedTemporary,
+        JSON.stringify({ ...historicalOwner, version: '3.0.0' }),
+      );
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
 
-      expect(fs.existsSync(stagingDir)).toBe(true);
-      expect(fs.existsSync(temporaryActiveFile)).toBe(true);
+      prepareManagedNpmUpdate(
+        '3.0.0',
+        bootstrap,
+        path.dirname(current.launcherRoot),
+      );
+
+      expect(fs.existsSync(staleStaging)).toBe(false);
+      expect(fs.existsSync(legacyTemporary)).toBe(false);
+      expect(fs.existsSync(suffixedTemporary)).toBe(false);
     } finally {
-      kill.mockRestore();
+      if (
+        child.pid !== undefined &&
+        child.exitCode === null &&
+        child.signalCode === null
+      ) {
+        const exited = once(child, 'exit');
+        child.kill();
+        await exited;
+      }
     }
   });
 

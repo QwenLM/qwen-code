@@ -68,7 +68,7 @@
   1. **预览阶段（`preview`）**：展示待清理清单与总数，支持逐项取消勾选，同时显示自动跳过的受保护条目统计，并明确说明使用 `force: false` 安全删除。预览进行期间，底层行复选框与顶部批量清理入口均锁定，确保预览清单是本次批次的唯一目标来源。
   2. **执行阶段（`running`）**：以有界并发（默认 `4` 路）调用 `workspaceGitRemoveWorktree(path, { force: false })`，实时更新进度条与计数，提供「停止剩余任务」中止按钮（在途请求平稳收敛，未启动项计入跳过）。
   3. **结果汇总阶段（`summary`）**：汇总「已移除 / 已跳过 / 被拒或失败」数量，逐条展示被拒/失败项的路径与原因（保留 `worktree_dirty`、`worktree_in_use`、`worktree_locked`、`worktree_nested_repository` 等结构化拒绝码及 `directoryRemains` 提示），完成后自动刷新列表。
-- 保留既有单行垃圾桶按钮与被拒后的二次强制删除确认（`Remove anyway`），行为零退化。
+- 保留既有单行垃圾桶按钮与被拒后的二次强制删除确认（`Remove anyway`），对可覆盖的拒绝行为零退化。`worktree_in_use` 拒绝是硬阻断：就地说清计数与警告，只提供取消——不提供覆盖——因为路由在任何 force 级别都拒绝它。
 
 ### 2. Daemon Status 可控运维台（`components/dialogs/daemon-ops/*`）
 

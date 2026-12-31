@@ -17,6 +17,7 @@
  * native to OpenTUI: hover highlights, left-click selects, wheel scrolls.
  */
 
+import type { Key } from '../hooks/useKeypress.js';
 import {
   useEffect,
   useLayoutEffect,
@@ -180,7 +181,7 @@ export function DialogTabBar(props: {
                   ? 'screen-reader-selected-tab'
                   : 'screen-reader-unselected-tab'
               }
-              fg={active ? '#000000' : C.dim}
+              fg={active ? C.hover : C.dim}
               bg={active ? C.accent : undefined}
               attributes={active ? 1 : undefined}
             >
@@ -215,6 +216,7 @@ export interface UseDialogSelectOptions<TItem extends DialogListItem<unknown>> {
   focused?: boolean;
   /** Numeric quick-select (the numbered rows' "type the row number"). */
   numbers?: boolean;
+  ignoreKey?: (key: Key) => boolean;
   /** Rows kept visible at once; drives the scroll window. */
   maxItemsToShow?: number;
   onSelect?: (value: TItem['value']) => void;
@@ -269,6 +271,7 @@ export function useDialogSelect<TItem extends DialogListItem<unknown>>(
     resyncKey,
     focused = true,
     numbers = true,
+    ignoreKey,
     maxItemsToShow = DEFAULT_MAX_ITEMS_TO_SHOW,
     onSelect,
     onHighlight,
@@ -438,6 +441,10 @@ export function useDialogSelect<TItem extends DialogListItem<unknown>>(
     if (!focused || items.length === 0) return;
     const original = toOriginalKey(key);
 
+    if (ignoreKey?.(original)) {
+      clearNumberBuffer();
+      return;
+    }
     if (numbers && !original.ctrl && /^[0-9]$/.test(original.sequence)) {
       // The original hook clears the pending flush on every digit first —
       // an invalid digit (leading '0', out-of-range) must disarm it, or the

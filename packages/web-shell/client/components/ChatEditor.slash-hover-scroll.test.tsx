@@ -364,6 +364,77 @@ describe('ChatEditor slash hover scroll', () => {
     expect(detail()).toBeNull();
   });
 
+  it('keeps the card hover placement when a rebuild refreshes it', () => {
+    const hovered = 'suite:rust:chat';
+    const menu = (detail: string): SlashMenuState => ({
+      kind: 'command',
+      from: 0,
+      to: 1,
+      query: '',
+      selectedIndex: 0,
+      items: [
+        {
+          id: hovered,
+          label: `/${hovered}`,
+          apply: `/${hovered} `,
+          detail,
+          category: 'skill' as const,
+        },
+      ],
+    });
+    const props = (description: string) => ({
+      commands: [{ name: hovered, description, source: 'plugin-command' }],
+      skills: [{ name: hovered, description, extensionName: 'suite' }],
+    });
+    const container = document.createElement('div');
+    container.dataset.webShellRoot = '';
+    container.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        right: 1200,
+        top: 0,
+        bottom: 800,
+        width: 1200,
+        height: 800,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const portalRoot = document.createElement('div');
+    portalRoot.dataset.webShellPortalRoot = '';
+    document.body.append(container, portalRoot);
+    const root = createRoot(container);
+    mounted.push({ root, container, portalRoot });
+    composerCoreState.slashMenu = menu('Original description');
+    renderEditor(root, portalRoot, props('Original description'));
+    const option = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-slash-menu] [role="option"]',
+    )!;
+    option.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        right: 100,
+        top: 0,
+        bottom: 30,
+        width: 100,
+        height: 30,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    act(() =>
+      option.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
+    );
+    const side = () =>
+      document
+        .querySelector('[data-web-shell-slash-detail]')
+        ?.getAttribute('data-web-shell-slash-detail-side');
+    expect(side()).toBe('right');
+    composerCoreState.slashMenu = menu('Refreshed description');
+    renderEditor(root, portalRoot, props('Refreshed description'));
+    expect(side()).toBe('right');
+  });
+
   it('re-derives the kept card payload when a rebuild changes the row content', () => {
     const hovered = 'suite:rust:chat';
     const item = (detail: string) => ({

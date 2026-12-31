@@ -1576,7 +1576,7 @@ describe('managed message body cache', () => {
           MANAGED_MESSAGE_BODY_ENTRY_BYTES,
         0,
       );
-    const sharedCache = new ManagedMessageBodyCache(budget);
+    const sharedCache = new ManagedMessageBodyCache(budget, undefined, 0);
     const readMessageBodies = vi.fn(
       (refs: readonly ManagedSessionDurableRef[]) =>
         Promise.all(refs.map((ref) => first.store.read(ref))),
@@ -1887,7 +1887,7 @@ describe('managed message body cache', () => {
   }
 
   it('makes room from the least recently read other stores', async () => {
-    const cache = new ManagedMessageBodyCache(200, 0);
+    const cache = new ManagedMessageBodyCache(200, 0, 0);
     const a = fakeStore();
     const b = fakeStore();
     const c = fakeStore();
@@ -1930,7 +1930,7 @@ describe('managed message body cache', () => {
   });
 
   it('re-reads only what another store displaced', async () => {
-    const cache = new ManagedMessageBodyCache(300, 0);
+    const cache = new ManagedMessageBodyCache(300, 0, 0);
     const a = fakeStore();
     const b = fakeStore();
     await pass(cache, a, ['a1', 'a2', 'a3']);
@@ -2008,7 +2008,7 @@ describe('managed message body cache', () => {
   );
 
   it('lets a store whose bodies exceed the bound use only free room', async () => {
-    const cache = new ManagedMessageBodyCache(300, 0);
+    const cache = new ManagedMessageBodyCache(300, 0, 0);
     const big = fakeStore();
     const small = fakeStore();
     await pass(cache, big, ['b1', 'b2', 'b3', 'b4']);
@@ -2023,7 +2023,7 @@ describe('managed message body cache', () => {
   });
 
   it('does not cap a store for one body larger than the bound', async () => {
-    const cache = new ManagedMessageBodyCache(200, 0);
+    const cache = new ManagedMessageBodyCache(200, 0, 0);
     const a = fakeStore();
     const c = fakeStore();
     await pass(cache, a, ['a']);
@@ -2037,7 +2037,7 @@ describe('managed message body cache', () => {
 
   it('charges every entry a fixed overhead by default', async () => {
     const entry = 10 + MANAGED_MESSAGE_BODY_ENTRY_BYTES;
-    const cache = new ManagedMessageBodyCache(2 * entry);
+    const cache = new ManagedMessageBodyCache(2 * entry, undefined, 0);
     const stores = [fakeStore(), fakeStore(), fakeStore()];
     await cache.read(stores[0], ref('first', 10));
     expect(cache.bytes).toBe(entry);
@@ -2097,7 +2097,7 @@ describe('managed message body cache', () => {
   });
 
   it('fills free room once a store has exceeded the bound', async () => {
-    const cache = new ManagedMessageBodyCache(300, 0);
+    const cache = new ManagedMessageBodyCache(300, 0, 0);
     const store = fakeStore();
     const other = fakeStore();
     const history: Array<[string, number]> = [
@@ -2138,7 +2138,7 @@ describe('managed message body cache', () => {
 
   it('gives back a store its overhead when another store takes its room', async () => {
     const entry = 100 + MANAGED_MESSAGE_BODY_ENTRY_BYTES;
-    const cache = new ManagedMessageBodyCache(3 * entry);
+    const cache = new ManagedMessageBodyCache(3 * entry, undefined, 0);
     const a = fakeStore();
     const b = fakeStore();
     await pass(cache, a, ['a1', 'a2', 'a3']);
@@ -2151,7 +2151,7 @@ describe('managed message body cache', () => {
   });
 
   it('keeps a body whose charge reaches the bound exactly', async () => {
-    const cache = new ManagedMessageBodyCache(300, 0);
+    const cache = new ManagedMessageBodyCache(300, 0, 0);
     const exact = fakeStore();
     await cache.read(exact, ref('exact', 300));
     await cache.read(exact, ref('exact', 300));
@@ -2161,7 +2161,7 @@ describe('managed message body cache', () => {
     // An oversized store fills free room up to the bound exactly.
     const big = fakeStore();
     const other = fakeStore();
-    const capped = new ManagedMessageBodyCache(300, 0);
+    const capped = new ManagedMessageBodyCache(300, 0, 0);
     await capped.read(big, ref('b1', 200));
     await capped.read(big, ref('b2', 150));
     await capped.read(other, ref('w', 50));
@@ -2297,7 +2297,7 @@ describe('managed message body cache', () => {
   });
 
   it('keeps a store to free room after other stores empty it', async () => {
-    const cache = new ManagedMessageBodyCache(300, 0);
+    const cache = new ManagedMessageBodyCache(300, 0, 0);
     const big = fakeStore();
     const others = [fakeStore(), fakeStore(), fakeStore()];
     await pass(cache, big, ['b1', 'b2', 'b3', 'b4']);

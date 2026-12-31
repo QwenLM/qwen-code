@@ -13,8 +13,10 @@ import {
   getToolResultSummary,
   isMachineToolDescription,
   getToolSummaryDescription,
+  getWaitReason,
   localizeToolDisplayName,
   sanitizeControlChars,
+  truncateText,
   TOOL_DISPLAY_NAMES,
 } from './toolFormatting';
 import { getTranslator } from '../../i18n';
@@ -27,6 +29,80 @@ function tool(overrides: Partial<ACPToolCall>): ACPToolCall {
     ...overrides,
   };
 }
+
+describe('getWaitReason', () => {
+  const wait = tool({
+    toolName: 'run_shell_command',
+    status: 'in_progress',
+    title: 'Check CI',
+    parentToolCallId: 'agent-1',
+    rawOutput: 'background task running',
+  });
+  const command = 'sleep\t6 # private';
+
+  it.each([
+    undefined,
+    42,
+    '  ',
+    '\u200b \u200d',
+    command,
+    ' sleep  6 ',
+    'Shell: sleep 6 # private',
+    'Shell command: sleep 6 # private',
+    'Shell：sleep 6 # private',
+    '运行命令：sleep 6 # private',
+    '執行命令：sleep 6 # private',
+    'Shell 命令：sleep 6 # private',
+    'Bash：`sleep 6` [in ~/src] [timeout: 9000ms]',
+    'Bash sleep 6',
+    '`sleep 6`',
+    'sleep 6 [timeout: 9000ms]',
+    'Bash: `sleep 6` [in /tmp] [timeout: 9000ms]',
+    'Shell: `Sleep 6 # private`',
+    'Shell: ` sleep 6 # private `',
+    'Shell : ` sleep 6 ` [in /tmp] [timeout: 9000ms]',
+  ])('rejects missing descriptions and command echoes: %j', (description) => {
+    expect(
+      getWaitReason({ ...wait, args: { command, description } }),
+    ).toBeUndefined();
+  });
+
+  it.each(['./src/[slug]', 'src/`docs`'])(
+    'matches the supplied directory %s',
+    (directory) => {
+      const description = `sleep 6 [in ${directory}] [timeout: 9000ms]`;
+      expect(
+        getWaitReason({ ...wait, args: { command, directory, description } }),
+      ).toBeUndefined();
+    },
+  );
+
+  it.each([
+    'Briefly sleep 30s for DNS propagation',
+    'sleep 30 [in case CI is slow]',
+    'sleep 30 [in .NET build]',
+    'sleep 30 [in ~6 seconds]',
+    'sleep 30 seconds before retrying',
+    'sleep 30 [let CI finish]',
+    'sleep 30 [in /tmp] [let CI finish]',
+    'sleep 30 [in /tmp] while waiting for [CI]',
+    'Use `sleep 30` to let the deployment settle',
+  ])('keeps prose that mentions the command: %s', (description) => {
+    const args = {
+      command: 'sleep 30 # intentional-sleep: allow DNS propagation',
+      description,
+    };
+    expect(getWaitReason({ ...wait, args })).toBe(description);
+  });
+
+  it('uses only the shell call’s explicit description', () => {
+    const args = { command, description: '  Allow\nsync  ' };
+    expect(getWaitReason({ ...wait, toolName: 'Bash', args })).toBe(
+      'Allow sync',
+    );
+    expect(getWaitReason(tool({ args }))).toBeUndefined();
+  });
+});
 
 describe('toolFormatting', () => {
   it('treats a producer-prefixed shell title as machine text', () => {
@@ -147,6 +223,15 @@ describe('toolFormatting', () => {
       );
     });
 
+    it('escapes bidi marks while preserving joiners and zero-width formatting text', () => {
+      expect(sanitizeControlChars('a\u061cb\u200ec\u200fd')).toBe(
+        'a\\u061cb\\u200ec\\u200fd',
+      );
+      expect(sanitizeControlChars('👩\u200d💻')).toBe('👩\u200d💻');
+      expect(sanitizeControlChars('می\u200cخواهم')).toBe('می\u200cخواهم');
+      expect(sanitizeControlChars('a\u200bb\ufeffc')).toBe('a\u200bb\ufeffc');
+    });
+
     it('leaves ordinary text, tabs, and newlines untouched', () => {
       expect(sanitizeControlChars('git log --oneline')).toBe(
         'git log --oneline',
@@ -236,6 +321,15 @@ describe('toolFormatting', () => {
         '/workspace/project',
       ),
     ).toBe('pwd');
+  });
+
+  it('omits the plan placeholder but keeps descriptive tool titles', () => {
+    const plan = tool({ toolName: 'exit_plan_mode', title: 'Plan:' });
+    expect(getToolSummaryDescription(plan)).toBe('');
+    expect(getToolDescription({ ...plan, title: 'Plan: Add tests' })).toBe(
+      'Plan: Add tests',
+    );
+    expect(getToolDescription(tool({ title: 'Plan:' }))).toBe('Plan:');
   });
 
   it('names Generated UI calls by their card title', () => {
@@ -509,6 +603,28 @@ describe('toolFormatting', () => {
     ).toBe('Found 12 matches (truncated)');
   });
 
+  it.each([
+    'Search incomplete',
+    'Error: Search incomplete',
+    'Found 1 match (incomplete)',
+    'Found 2 matches (truncated, incomplete)',
+  ])('keeps the incomplete grep summary %s above the content', (summary) => {
+    expect(
+      getToolResultSummary(
+        tool({
+          toolName: 'grep_search',
+          rawOutput: summary,
+          content: [
+            {
+              type: 'content',
+              content: { type: 'text', text: 'Search coverage was partial.' },
+            },
+          ],
+        }),
+      ),
+    ).toBe(summary);
+  });
+
   it('keeps empty grep_search returnDisplay summaries unchanged', () => {
     expect(
       getToolResultSummary(
@@ -711,6 +827,7 @@ describe('toolFormatting', () => {
     it('translates known tool names in Chinese', () => {
       const t = getTranslator('zh-CN');
       expect(localizeToolDisplayName('todo_write', t)).toBe('任务清单');
+      expect(localizeToolDisplayName('exit_plan_mode', t)).toBe('确认执行计划');
       expect(localizeToolDisplayName('run_shell_command', t)).toBe('运行命令');
       expect(localizeToolDisplayName('read_file', t)).toBe('读取文件');
       expect(localizeToolDisplayName('agent', t)).toBe('智能体');
@@ -920,4 +1037,10 @@ it('reports launch failure before the tool status catches up', () => {
       }),
     ),
   ).toBe('subagent.failed');
+});
+
+it('truncates text without splitting surrogate pairs', () => {
+  expect(truncateText(`${'a'.repeat(118)}😀tail`, 120)).toBe(
+    `${'a'.repeat(118)}😀t...`,
+  );
 });

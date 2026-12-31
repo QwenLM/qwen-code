@@ -22,6 +22,8 @@ import type {
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { EditorType } from '@qwen-code/qwen-code-core/utils/editor.js';
 import { IdeClient } from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { isShellSandboxWritablePath } from '@qwen-code/qwen-code-core/sandbox/runtime-shell-policy.js';
+import { offersSwitchToDefault } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import { buildHumanReadableRuleLabel } from '@qwen-code/qwen-code-core/permissions/rule-parser.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { isEditorAvailable } from '@qwen-code/qwen-code-core/utils/editor.js';
@@ -34,6 +36,7 @@ import { useLaunchEditor } from '../../hooks/useLaunchEditor.js';
 import { useSettings } from '../../contexts/SettingsContext.js';
 import { theme } from '../../semantic-colors.js';
 import { t } from '../../../i18n/index.js';
+import { localizeAutoModeMessage } from '../../../i18n/auto-mode.js';
 import { AskUserQuestionDialog } from './AskUserQuestionDialog.js';
 
 // Cap the body height of inline subagent approval banners so a
@@ -62,14 +65,15 @@ export const ToolConfirmationMessage: React.FC<
 }) => {
   const { onConfirm } = confirmationDetails;
   const autoModeFallback = confirmationDetails.autoModeFallback;
-  const offersSwitchToDefault =
-    autoModeFallback?.reason === 'classifier_unavailable' ||
-    autoModeFallback?.reason === 'consecutive_unavailable';
+  const fallbackMessage =
+    autoModeFallback && localizeAutoModeMessage(autoModeFallback);
+  const showDefaultSwitch = offersSwitchToDefault(autoModeFallback);
   const hidesAlwaysAllow =
     ('hideAlwaysAllow' in confirmationDetails &&
       confirmationDetails.hideAlwaysAllow === true) ||
     (confirmationDetails.type === 'info' &&
-      confirmationDetails.permissionRules?.length === 0);
+      confirmationDetails.permissionRules?.length === 0 &&
+      !confirmationDetails.canTrustSkillHooks);
 
   // An open right-click context menu owns the keyboard while it is up. The
   // dispatch in KeypressContext is a broadcast that discards return values,
@@ -107,11 +111,21 @@ export const ToolConfirmationMessage: React.FC<
   const [ideClient, setIdeClient] = useState<IdeClient | null>(null);
   const [isDiffingEnabled, setIsDiffingEnabled] = useState(false);
 
+  const shellSandbox = config.getShellExecutionSandbox?.();
+  const isIdeDiffAllowedForFile =
+    !shellSandbox ||
+    (confirmationDetails.type === 'edit' &&
+      isShellSandboxWritablePath(shellSandbox, confirmationDetails.filePath));
+  const canUseIdeDiff =
+    config.getIdeMode() && isDiffingEnabled && isIdeDiffAllowedForFile;
+
   useEffect(() => {
     let isMounted = true;
     if (config.getIdeMode()) {
       const getIdeClient = async () => {
-        const client = await IdeClient.getInstance();
+        const client = await IdeClient.getInstance({
+          sandboxed: Boolean(config.getShellExecutionSandbox?.()),
+        });
         if (isMounted) {
           setIdeClient(client);
           setIsDiffingEnabled(client?.isDiffingEnabled() ?? false);
@@ -140,7 +154,7 @@ export const ToolConfirmationMessage: React.FC<
       confirmationDetails.type === 'edit' &&
       !confirmationDetails.skipIdeDiff
     ) {
-      if (config.getIdeMode() && isDiffingEnabled) {
+      if (canUseIdeDiff) {
         const cliOutcome =
           outcome === ToolConfirmationOutcome.Cancel ? 'rejected' : 'accepted';
         await ideClient?.resolveDiffFromCli(
@@ -225,10 +239,10 @@ export const ToolConfirmationMessage: React.FC<
     const HEIGHT_QUESTION = 1;
     const MARGIN_QUESTION_BOTTOM = compactMode ? 0 : 1;
     const HEIGHT_OPTIONS = compactMode
-      ? 2 + (offersSwitchToDefault ? 1 : 0) + (hidesAlwaysAllow ? 0 : 1)
-      : options.length + (offersSwitchToDefault ? 1 : 0);
-    const AUTO_MODE_FALLBACK_HEIGHT = autoModeFallback
-      ? wrapAnsi(`⚠ ${autoModeFallback.message}`, warningContentWidth, {
+      ? 2 + (showDefaultSwitch ? 1 : 0) + (hidesAlwaysAllow ? 0 : 1)
+      : options.length + (showDefaultSwitch ? 1 : 0);
+    const AUTO_MODE_FALLBACK_HEIGHT = fallbackMessage
+      ? wrapAnsi(`⚠ ${fallbackMessage}`, warningContentWidth, {
           trim: false,
           hard: true,
         }).split('\n').length + 1
@@ -297,11 +311,7 @@ export const ToolConfirmationMessage: React.FC<
         key: 'Yes, allow always',
       });
     }
-    if (
-      !confirmationDetails.hideModify &&
-      (!config.getIdeMode() || !isDiffingEnabled) &&
-      editorAvailable
-    ) {
+    if (!confirmationDetails.hideModify && !canUseIdeDiff && editorAvailable) {
       options.push({
         label: t('Modify with external editor'),
         value: ToolConfirmationOutcome.ModifyWithEditor,
@@ -717,7 +727,7 @@ export const ToolConfirmationMessage: React.FC<
     });
   }
 
-  if (offersSwitchToDefault) {
+  if (showDefaultSwitch) {
     const cancelIndex = options.findIndex(
       (option) => option.value === ToolConfirmationOutcome.Cancel,
     );
@@ -733,13 +743,11 @@ export const ToolConfirmationMessage: React.FC<
     );
   }
 
-  if (autoModeFallback) {
+  if (fallbackMessage) {
     bodyContent = (
       <Box flexDirection="column">
         <Box paddingX={1} marginLeft={1} marginBottom={1}>
-          <Text color={theme.status.warning}>
-            ⚠ {autoModeFallback.message}
-          </Text>
+          <Text color={theme.status.warning}>⚠ {fallbackMessage}</Text>
         </Box>
         {bodyContent}
       </Box>
@@ -768,7 +776,7 @@ export const ToolConfirmationMessage: React.FC<
             label: t('Yes, allow once'),
             value: ToolConfirmationOutcome.ProceedOnce,
           },
-          ...(offersSwitchToDefault
+          ...(showDefaultSwitch
             ? [
                 {
                   key: 'switch-default-and-proceed-once',

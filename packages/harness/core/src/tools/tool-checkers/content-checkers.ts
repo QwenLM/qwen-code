@@ -17,7 +17,10 @@
  * WebFetch one.
  */
 
-import type { ToolCheckContext } from '../../permissions/manager/decision/index.js';
+import type {
+  PermissionBehavior,
+  ToolCheckContext,
+} from '../../permissions/manager/decision/index.js';
 import type { ToolPermissionReason } from './checker-reasons.js';
 
 /** Extract a non-empty string field from a tool input. */
@@ -52,10 +55,71 @@ export function skillRuleMatches(
 }
 
 /**
+ * Resolved skill identity and peer metadata used for rule matching.
+ */
+export interface SkillRuleTarget {
+  readonly canonicalName: string;
+  readonly directoryScope?: string;
+  readonly unqualifiedName?: string;
+  /** Exact-cased names of other registered skills to guard case-folding rules. */
+  readonly peerNames?: readonly string[];
+}
+
+/**
+ * Match a skill permission rule against a resolved skill target.
+ * Exact and `:*` restrictions match case-insensitively (plus `unqualifiedName`
+ * for directory-scoped skills) unless another skill matches the rule spelling
+ * or prefix in its exact case. Allow rules stay exact.
+ */
+export function skillRuleMatchesTarget(
+  ruleContent: string,
+  behavior: PermissionBehavior,
+  skillName: string,
+  target?: SkillRuleTarget,
+): boolean {
+  const canonicalName = target?.canonicalName ?? skillName;
+  const normalized = ruleContent.startsWith('/')
+    ? ruleContent.slice(1)
+    : ruleContent;
+  const exactCandidates =
+    behavior === 'allow' || !target?.directoryScope || !target.unqualifiedName
+      ? [canonicalName, skillName]
+      : [canonicalName, skillName, target.unqualifiedName];
+
+  if (exactCandidates.some((name) => skillRuleMatches(normalized, name))) {
+    return true;
+  }
+  if (behavior === 'allow') {
+    return false;
+  }
+  const peerNames = target?.peerNames ?? [];
+  if (normalized.endsWith(':*')) {
+    const prefix = normalized.slice(0, -2);
+    if (peerNames.some((peer) => peer.startsWith(prefix))) {
+      return false;
+    }
+    const prefixLower = prefix.toLowerCase();
+    return exactCandidates.some((name) =>
+      name.toLowerCase().startsWith(prefixLower),
+    );
+  }
+  if (peerNames.includes(normalized)) {
+    return false;
+  }
+  const normalizedLower = normalized.toLowerCase();
+  return exactCandidates.some((name) => name.toLowerCase() === normalizedLower);
+}
+
+/**
  * What the skill check needs from the skill registry. Supplied at registration
  * so the check itself stays free of the skill subsystem.
  */
 export interface SkillCheckerDeps {
+  /** Resolve canonical name, directory scope, and peers for rule matching. */
+  resolveSkillRuleTarget?(
+    skillName: string,
+    ctx: ToolCheckContext<ToolPermissionReason>,
+  ): SkillRuleTarget | undefined;
   /** Whether this session's allowlist admits the skill at all. */
   isAllowedForMainSession(
     skillName: string,

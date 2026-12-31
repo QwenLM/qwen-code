@@ -22,7 +22,7 @@ public class HarnessRequestSweep {
         this.boots = boots;
     }
 
-    @Scheduled(fixedDelay = 60_000)
+    @Scheduled(scheduler = "managedAgentScheduler", fixedDelay = 60_000)
     public void sweep() {
         for (int batch = 0; batch < MAX_BATCHES; batch++) {
             if (requests.sweep(BATCH) < BATCH) {

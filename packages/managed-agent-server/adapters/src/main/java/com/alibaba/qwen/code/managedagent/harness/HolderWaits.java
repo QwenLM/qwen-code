@@ -18,15 +18,18 @@ import java.util.function.Supplier;
 
 /**
  * The callers on this Java instance that wait on pull holders: channel callers waiting for their item's outcome,
- * and callers waiting for a claim. Every 50 ms while any caller waits, one query finds which waited items are no
+ * and callers waiting for a claim. Every 10 ms while any caller waits, one query finds which waited items are no
  * longer open and another which waited Sessions a live pull holder holds, and only those callers wake to make
  * their own check. Periodically, a batched ownership check also wakes Session-item waiters whose holder is no longer
- * live, so a dead holder's pending or delivered item does not sit until its full reply deadline.
+ * live, so a dead holder's pending or delivered item does not sit until its full reply deadline. A check that finds
+ * a Session item open and its holder live spares that caller its own safety check.
  */
 final class HolderWaits implements AutoCloseable {
-    private static final long TICK_MILLIS = 50;
+    // A reply or claim recorded on another instance reaches its caller only through this tick, and the tick reads
+    // nothing while no caller waits.
+    private static final long TICK_MILLIS = 10;
     private static final long LIVENESS_NANOS = TimeUnit.MILLISECONDS.toNanos(500);
-    // A caller that no tick wakes still checks this often, in case a tick failed.
+    // A caller that no tick wakes or checks still checks this often, in case ticks fail.
     private static final long SAFETY_NANOS = TimeUnit.SECONDS.toNanos(5);
     private static final Logger LOG = LoggerFactory.getLogger(HolderWaits.class);
 
@@ -82,6 +85,7 @@ final class HolderWaits implements AutoCloseable {
     }
 
     private void tick() {
+        long started = System.nanoTime();
         try {
             HarnessRequestStore store = requests.get();
             if (store != null && !items.isEmpty()) {
@@ -111,8 +115,12 @@ final class HolderWaits implements AutoCloseable {
                         for (var entry : items.entrySet()) {
                             Item item = entry.getValue();
                             if (item.session() != null && openSessions.contains(item.session())
-                                    && open.contains(item.key()) && !live.contains(item.session())) {
-                                entry.getKey().wake();
+                                    && open.contains(item.key())) {
+                                if (live.contains(item.session())) {
+                                    entry.getKey().checked = started;
+                                } else {
+                                    entry.getKey().wake();
+                                }
                             }
                         }
                     }
@@ -142,18 +150,29 @@ final class HolderWaits implements AutoCloseable {
     static final class Signal implements AutoCloseable {
         private final Semaphore wakes = new Semaphore(0);
         private final Map<Signal, ?> registry;
+        // When the last tick that found this caller's Session item open and its holder live started.
+        private volatile long checked = System.nanoTime();
 
         private Signal(Map<Signal, ?> registry) {
             this.registry = registry;
         }
 
-        /** Waits for a wake, at most {@code nanos} and never longer than the safety interval; true if woken. */
+        /**
+         * Waits for a wake, at most {@code nanos}; true if woken. It returns for the caller's own check after each
+         * safety interval, unless a tick that started within that interval checked the caller's item.
+         */
         boolean await(long nanos) throws InterruptedException {
-            if (wakes.tryAcquire(Math.min(Math.max(nanos, 0), SAFETY_NANOS), TimeUnit.NANOSECONDS)) {
-                wakes.drainPermits();
-                return true;
+            long end = System.nanoTime() + Math.max(nanos, 0);
+            while (true) {
+                long start = System.nanoTime();
+                if (wakes.tryAcquire(Math.min(Math.max(end - start, 0), SAFETY_NANOS), TimeUnit.NANOSECONDS)) {
+                    wakes.drainPermits();
+                    return true;
+                }
+                if (end - System.nanoTime() <= 0 || checked - start <= 0) {
+                    return false;
+                }
             }
-            return false;
         }
 
         private void wake() {

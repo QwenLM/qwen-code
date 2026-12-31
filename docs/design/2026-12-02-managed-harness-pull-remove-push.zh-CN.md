@@ -94,13 +94,14 @@ P5 完成后（`main` 提交 `e421c3e80a3`），参考 Kubernetes 部署已经�
   - 移除 `discovery`、`clients`、`tls`、`members`、`accepting`、`next`、`REAPER_BATCH_SIZE`、`REAPER_DEFER_CODES`、`CLAIM_FALLBACK_MILLIS`、`workPullEnabled`、`holderChannelClaims`、`firstPlacement`、`pullOnly`、`connect()`、`validateEndpoint()`、成员 `refresh()` 循环、`reapDepartedPlacements()`、`placesNew()`、`memberSideQuery()`、`packagePreparationMember()`、`drainInstance()`。
   - `select()` 检查存活 pull holder -> 返回其通道；否则若 `mayAcquire`，记录 demand、通知 `demandListener`、在虚拟线程或标记了 `HarnessClaimWait.awaiting(...)` 的同步 HTTP 调用方上等待认领并在未认领时抛出 `HarnessClaimWait`；若 `!mayAcquire` 则返回 `null`。
   - `closeSession(OperationRecord)` 仅联系存活 holder（`select(..., false)`），无存活 holder 时返回 `null`。
+  - `rename` 仅联系存活 holder，无存活 holder 或其首次附着尚未完成时跳过。
   - `prepareSideQuery` 始终走 `holderSideQuery`；`supportsSideQueries` 仅检查 `feature(SIDE_QUERY)`。
   - `supportsClientFiles(SessionRecord)` 检查 `feature(CLIENT_FILES) && sessionProfiles.clientFilesProfile(session)`；`clientFilesOperation` 仅在 `"register"` 时允许认领获取。
   - `supportsPackagePreparation()` 检查 `linkedPreparation != null && feature(PACKAGE_PREPARATION_LINK)`；`preparePackage`、`inspectPackage`、`previewPackage` 委托给 `LinkedPackagePreparation`（在存在 `ToolPublicationObjectStore` 时由 `HarnessConfiguration` 注入并受 `qwen.managed-agent.harness.claim-deadline` 约束），否则以 `503 package_preparation_unavailable` 失败关闭。
   - `attachedSessions()` 遍历 `channels`，返回与当前 placement 及 epoch 匹配的挂载记录。
   - `stream()` 与 `observeStream()` 抛出 `UnsupportedOperationException("Hosted Harness event streaming is unavailable in pull mode")`。
   - 后台清理定时器回收过期 `holderPollers` 与无未释放所有权的空闲 `channels`。
-- 同步 HTTP 调用方（`ManagedAutomationService`、`ManagedMcpManagementService`、`ManagedChannelService`、`ManagedPrWatchService`、`ManagedExtensionManagementService`、`ManagedAgentService.rename`、`SessionRecoveryService.recheckCleanup`）：
+- 同步 HTTP 调用方（`ManagedAutomationService`、`ManagedMcpManagementService`、`ManagedChannelService`、`ManagedPrWatchService`、`ManagedExtensionManagementService`、`SessionRecoveryService.recheckCleanup`）：
   - 用 `HarnessClaimWait.awaiting(...)` 包裹需要认领的 Harness 调用，并将未认领的 `HarnessClaimWait` 映射为各自的临时不可用语义。
 - `QwenHostedHarnessConnector`：
   - 移除 `baseUrl` 校验、`sslContext`、`createClient()` 直连构建与 `adoptGeneration()`。

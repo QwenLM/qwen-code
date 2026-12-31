@@ -3,10 +3,13 @@ import type { DaemonGitCommitDetail } from '@qwen-code/sdk/daemon';
 /** One delivery unit in the change overview: a batch of changed files. */
 export interface ChangeOverviewFile {
   path: string;
+  oldPath?: string;
   additions: number;
   deletions: number;
   /** Binary rows carry zero counts by design; render a marker, not "+0 -0". */
   isBinary?: boolean;
+  isUntracked?: boolean;
+  isDeleted?: boolean;
 }
 
 /** Why a PR's file list could not be fetched, so the panel can say so honestly. */

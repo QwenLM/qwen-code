@@ -16,10 +16,9 @@ import {
 } from './state.js';
 
 /**
- * Runs one model round per `llm.request`, wrapping the unchanged
- * `runModelRound`. The host's `onModelEvent` fires inside that call, in stream
- * order, exactly as in the procedural loop. Writes only the round's model
- * slot, then reports `llm.settled`.
+ * Runs one model round per `llm.request`, wrapping `runModelRound`. The
+ * host's `onModelEvent` fires inside that call, in stream order. Writes only
+ * the round's model slot, then reports `llm.settled`.
  */
 export class LlmHandler {
   constructor(

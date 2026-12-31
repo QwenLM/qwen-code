@@ -14,6 +14,7 @@ import type {
 import { describe, expect, it, vi } from 'vitest';
 import {
   SESSION_PR_ACTIONS_FEATURE,
+  SESSION_PR_MERGE_FEATURE,
   canPerformSessionPrActions,
   createSessionPrActions,
   createSessionPrActionsFactory,
@@ -59,10 +60,34 @@ function makeClient() {
     dismissed: true,
     reviewId: '6311345541',
   }));
+  const getSessionPrMergeInfo = vi.fn(async () => ({
+    state: 'open' as const,
+    isDraft: false,
+    headSha: 'a'.repeat(40),
+    allowedMergeMethods: ['squash' as const],
+    autoMergeAllowed: true,
+    autoMergeRequest: null,
+  }));
+  const mergeSessionPr = vi.fn(async () => ({
+    merged: true,
+    method: 'squash' as const,
+    message: 'Merged.',
+  }));
+  const enableSessionPrAutoMerge = vi.fn(async () => ({
+    autoMergeEnabled: true,
+    method: 'squash' as const,
+  }));
+  const disableSessionPrAutoMerge = vi.fn(async () => ({
+    autoMergeDisabled: true,
+  }));
   const workspaceByCwd = vi.fn(() => ({
     updateSessionPrBranch,
     listSessionPrBlockingReviews,
     dismissSessionPrReview,
+    getSessionPrMergeInfo,
+    mergeSessionPr,
+    enableSessionPrAutoMerge,
+    disableSessionPrAutoMerge,
   }));
   return {
     client: { workspaceByCwd } as unknown as Pick<
@@ -254,8 +279,8 @@ describe('session-pr-actions', () => {
         'sess-2',
       );
       expect(secondaryHandlers).toBeDefined();
-      await secondaryHandlers!.updateBranch(openPr);
-      await secondaryHandlers!.dismissReview(openPr, '6311345541', 'Fixed');
+      await secondaryHandlers!.updateBranch!(openPr);
+      await secondaryHandlers!.dismissReview!(openPr, '6311345541', 'Fixed');
       expect(workspaceByCwd).toHaveBeenCalledWith('/work/secondary');
       expect(workspaceByCwd).not.toHaveBeenCalledWith('/work/primary');
     }
@@ -269,6 +294,54 @@ describe('session-pr-actions', () => {
     });
     expect(factory({ sessionId: 's-1' }, { standalone: false })).toBeDefined();
     expect(factory({ sessionId: 's-1' }, { standalone: true })).toBeUndefined();
+  });
+
+  it('gates merge handlers independently on session_pr_merge and reconciles catalog in finally', async () => {
+    const primaryScope: SessionPrWorkspaceScope = {
+      kind: 'primary',
+      cwd: '/work/primary',
+      workspace: makeWorkspace('/work/primary', { primary: true }),
+    };
+    const { client, workspaceByCwd } = makeClient();
+    const refreshWorkspace = vi.fn();
+
+    const actionsOnly = createSessionPrActions(
+      {
+        scope: primaryScope,
+        client,
+        sessionPrActionsEnabled: true,
+        sessionPrMergeEnabled: false,
+        standalone: false,
+        refreshWorkspace,
+      },
+      'sess-1',
+    );
+    expect(actionsOnly?.updateBranch).toBeDefined();
+    expect(actionsOnly?.merge).toBeUndefined();
+
+    const mergeOnlyFactory = createSessionPrActionsFactory({
+      resolveScope: () => primaryScope,
+      features: [SESSION_PR_MERGE_FEATURE],
+      client,
+      refreshWorkspace,
+    });
+    const mergeOnly = mergeOnlyFactory({ sessionId: 'sess-merge' });
+    expect(mergeOnly?.updateBranch).toBeUndefined();
+    expect(mergeOnly?.merge).toBeDefined();
+
+    await mergeOnly!.merge!.getMergeInfo(openPr);
+    await mergeOnly!.merge!.merge(openPr, {
+      method: 'squash',
+      expectedHeadSha: 'a'.repeat(40),
+    });
+    await mergeOnly!.merge!.enableAutoMerge(openPr, {
+      method: 'squash',
+      expectedHeadSha: 'a'.repeat(40),
+    });
+    await mergeOnly!.merge!.disableAutoMerge(openPr);
+
+    expect(workspaceByCwd).toHaveBeenCalledWith('/work/primary');
+    expect(refreshWorkspace).toHaveBeenCalledTimes(3);
   });
 
   it('useSessionPrActionsFactory rebuilds when each dependency changes individually', () => {

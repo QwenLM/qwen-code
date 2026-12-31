@@ -32,7 +32,7 @@ vi.mock('@qwen-code/qwen-code-core/ipc/peer-controllers.js', () => ({
 const stdout: string[] = [];
 const stderr: string[] = [];
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: (line: string) => stdout.push(line),
   writeStderrLine: (line: string) => stderr.push(line),
 }));

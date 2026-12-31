@@ -41,8 +41,8 @@ async function validateResolvedHost(
   allowPrivateNetworkHosts: boolean = false,
 ): Promise<{ ok: boolean; error?: string }> {
   return new Promise((resolve) => {
-    // Cloud metadata endpoints stay blocked in every configuration, even
-    // when private-network hooks are explicitly allowed (trusted scopes).
+    // The metadata IPs that isMetadataAddress knows stay blocked in every
+    // configuration, even when private-network hooks are explicitly allowed.
     if (isMetadataAddress(hostname)) {
       resolve({
         ok: false,

@@ -14,6 +14,7 @@
 
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type {
+  AgentApprovalRequestEvent,
   MCPServerConfig,
   TeammateApprovalRequestEvent,
   WorkflowApproval,
@@ -57,6 +58,9 @@ export interface PermissionServiceAPI {
    * SDK host for permission; other modes are handled by the caller.
    */
   handleTeammateApproval(event: TeammateApprovalRequestEvent): Promise<void>;
+
+  /** Ask the host about a call that a foreground subagent waits for. */
+  handleSubagentApproval(event: AgentApprovalRequestEvent): Promise<void>;
 
   handleWorkflowApproval(
     runId: string,

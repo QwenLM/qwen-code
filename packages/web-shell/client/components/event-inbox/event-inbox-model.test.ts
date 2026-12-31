@@ -4,17 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { DaemonStatusReportIssue } from '@qwen-code/sdk/daemon';
 import type { SessionCard } from '../overview/overview-model';
 import {
+  acknowledgeSessionPrEventInEventInbox,
   applyAckToEngineState,
-  canEmbedCardInSidePane,
   clampInboxSplitRatio,
+  compareEventInboxItems,
   countEventInboxFilters,
   countEventInboxTabs,
   createInitialEventInboxEngineState,
   DEFAULT_INBOX_SPLIT_RATIO,
+  makeEventInboxId,
   matchesEventInboxFilter,
   matchesSearchQuery,
   matchesWorkspaceScope,
@@ -22,10 +24,12 @@ import {
   MAX_RESOLVED_EVENTS,
   MIN_INBOX_SPLIT_RATIO,
   pruneInboxAckMap,
+  readInboxAckMap,
   reconcileEventInbox,
   resolveInboxNavigation,
   resolveNextEventExcludingEntity,
   selectTabItems,
+  writeInboxAckMap,
   type EventInboxAckMap,
 } from './event-inbox-model';
 
@@ -181,6 +185,7 @@ describe('event-inbox-model', () => {
     expect(inbox[0]?.isLiveEdge).toBe(true);
     expect(inbox[0]?.parentLabel).toBe('Main Refactor');
     expect(inbox[1]?.durationMs).toBe(25_000);
+    expect(inbox.map((item) => item.occurrences)).toEqual([1, 1]);
     // Settling ambient background_running items must not flood Resolved history.
     expect(settled.resolvedItems).toHaveLength(0);
 
@@ -245,6 +250,36 @@ describe('event-inbox-model', () => {
     });
     expect(state.resolvedItems.length).toBe(200);
     expect(MAX_RESOLVED_EVENTS).toBe(200);
+  });
+
+  it('drops stale resolved history when the same event becomes active again', () => {
+    const t0 = 1_700_000_000_000;
+    const blocking = makeCard({
+      sessionId: 'perm-return',
+      status: 'needsApproval',
+      hasActivePrompt: true,
+    });
+    let state = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [blocking],
+      ackMap: {},
+      now: t0,
+    });
+    state = reconcileEventInbox(state, {
+      cards: [{ ...blocking, status: 'running', hasActivePrompt: true }],
+      ackMap: {},
+      now: t0 + 1_000,
+    });
+    const resolvedId = state.resolvedItems[0]?.item.id;
+    expect(resolvedId).toBeDefined();
+    state = reconcileEventInbox(state, {
+      cards: [blocking],
+      ackMap: {},
+      now: t0 + 2_000,
+    });
+    expect(selectTabItems(state, 'inbox')).toHaveLength(1);
+    expect(
+      state.resolvedItems.some((entry) => entry.item.id === resolvedId),
+    ).toBe(false);
   });
 
   it('keeps acked items quiet while fingerprint is unchanged and wakes them up on new PR signal transitions', () => {
@@ -388,24 +423,7 @@ describe('event-inbox-model', () => {
     });
   });
 
-  it('rejects live voice and removed-worktree cards from side-pane embedding and clamps split ratios', () => {
-    expect(canEmbedCardInSidePane(makeCard())).toEqual({ ok: true });
-    expect(
-      canEmbedCardInSidePane(makeCard({ sourceType: 'qwen-live' })),
-    ).toEqual({ ok: false, reason: 'liveVoice' });
-    expect(
-      canEmbedCardInSidePane(
-        makeCard({
-          worktree: {
-            slug: 'wt-1',
-            path: '/tmp/wt-1',
-            branch: 'feat/x',
-            worktreeRemoved: { archiveKey: 'arch-1' },
-          },
-        }),
-      ),
-    ).toEqual({ ok: false, reason: 'removedWorktree' });
-
+  it('clamps split ratios within the inbox bounds', () => {
     expect(clampInboxSplitRatio(Number.NaN)).toBe(DEFAULT_INBOX_SPLIT_RATIO);
     expect(clampInboxSplitRatio(0.1)).toBe(MIN_INBOX_SPLIT_RATIO);
     expect(clampInboxSplitRatio(0.9)).toBe(MAX_INBOX_SPLIT_RATIO);
@@ -631,5 +649,172 @@ describe('event-inbox-model', () => {
     expect(Object.keys(pruned)).toHaveLength(500);
     expect(pruned['k-539']).toBeDefined();
     expect(pruned['k-0']).toBeUndefined();
+  });
+
+  it('skips __proto__ entries from persisted ack data without polluting prototypes', () => {
+    const storage = new Map([
+      [
+        'qwen-web-shell-event-inbox-acks-v1',
+        '{"__proto__":{"fingerprint":"evil","ackedAt":1},"valid":{"fingerprint":"ok","ackedAt":2}}',
+      ],
+    ]);
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+      },
+    });
+    try {
+      const ackMap = readInboxAckMap();
+      expect(Object.keys(ackMap)).toEqual(['valid']);
+      expect(Object.prototype.hasOwnProperty.call(ackMap, '__proto__')).toBe(
+        false,
+      );
+      expect(Object.getPrototypeOf(ackMap)).toBe(Object.prototype);
+      expect(ackMap['valid']).toEqual({ fingerprint: 'ok', ackedAt: 2 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('ranks pr_ready_to_merge ahead of pr_merged_cleanup in both reconcileEventInbox and compareEventInboxItems', () => {
+    const cards: SessionCard[] = [
+      makeCard({
+        sessionId: 'merged-newer',
+        label: 'Merged PR Newer',
+        updatedAt: '2026-12-14T11:00:00.000Z',
+        hasPrMergedPendingCleanup: true,
+        prSummary: {
+          kind: 'merged',
+          prNumber: 20901,
+          needsAction: false,
+          mergedPendingCleanup: true,
+        },
+      }),
+      makeCard({
+        sessionId: 'ready-older',
+        label: 'Ready To Merge Older',
+        updatedAt: '2026-12-14T09:00:00.000Z',
+        prSummary: {
+          kind: 'mergeReady',
+          prNumber: 20902,
+          needsAction: false,
+          mergedPendingCleanup: false,
+        },
+      }),
+    ];
+
+    const state = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards,
+      ackMap: {},
+      now: Date.parse('2026-12-14T12:00:00.000Z'),
+    });
+    const inbox = selectTabItems(state, 'inbox');
+    expect(inbox.map((item) => item.kind)).toEqual([
+      'pr_ready_to_merge',
+      'pr_merged_cleanup',
+    ]);
+    expect(inbox[0]?.severity).toBe('p1');
+    expect(inbox[1]?.severity).toBe('p2');
+
+    // KIND_RANK alone also keeps pr_ready_to_merge ahead even under equal severity.
+    const sameSevReady = { ...inbox[0]!, severity: 'p2' as const };
+    const sameSevMerged = { ...inbox[1]!, severity: 'p2' as const };
+    expect(compareEventInboxItems(sameSevReady, sameSevMerged)).toBeLessThan(0);
+    expect(compareEventInboxItems(sameSevMerged, sameSevReady)).toBeGreaterThan(
+      0,
+    );
+  });
+
+  it('includes headSha in pr_attention fingerprint and wakes back up when a new commit fails CI again', () => {
+    writeInboxAckMap({});
+    const shaA = 'a'.repeat(40);
+    const shaB = 'b'.repeat(40);
+    const prUrl = 'https://github.com/org/repo/pull/77';
+
+    const sessionOnA = {
+      sessionId: 'ci-session',
+      workspaceCwd: '/repo',
+      prs: [
+        {
+          number: 77,
+          url: prUrl,
+          state: 'open' as const,
+          activity: {
+            headSha: shaA,
+            observedAt: '2026-12-25T10:00:00.000Z',
+            checks: 'failing' as const,
+            failingChecksTotal: 1,
+          },
+        },
+      ],
+    };
+
+    // Unrelated PR URL must not acknowledge PR #77.
+    expect(
+      acknowledgeSessionPrEventInEventInbox(sessionOnA, {
+        prUrl: 'https://github.com/org/repo/pull/999',
+        now: 1000,
+      }),
+    ).toBe(false);
+    expect(readInboxAckMap()).toEqual({});
+
+    expect(
+      acknowledgeSessionPrEventInEventInbox(sessionOnA, {
+        prUrl,
+        now: 1000,
+      }),
+    ).toBe(true);
+    // Repeat call for the same fingerprint is a no-op.
+    expect(
+      acknowledgeSessionPrEventInEventInbox(sessionOnA, {
+        prUrl,
+        now: 2000,
+      }),
+    ).toBe(false);
+
+    const ackMap = readInboxAckMap();
+    const id = makeEventInboxId('/repo\0ci-session', 'pr_attention');
+    expect(ackMap[id]?.fingerprint).toBe(
+      `pr:github.com/org/repo#77:failingCi:1:${shaA}`,
+    );
+
+    const cardOnA = makeCard({
+      sessionId: 'ci-session',
+      workspaceCwd: '/repo',
+      hasPrNeedsAction: true,
+      prSummary: {
+        kind: 'failingCi',
+        prNumber: 77,
+        prUrl,
+        headSha: shaA,
+        count: 1,
+        needsAction: true,
+        mergedPendingCleanup: false,
+      },
+    });
+    const resolvedOnA = reconcileEventInbox(
+      createInitialEventInboxEngineState(),
+      { cards: [cardOnA], ackMap, now: 1500 },
+    );
+    expect(selectTabItems(resolvedOnA, 'inbox')).toEqual([]);
+    expect(selectTabItems(resolvedOnA, 'resolved')).toHaveLength(1);
+
+    // New commit shaB failing 1 check wakes pr_attention back into Inbox.
+    const cardOnB = makeCard({
+      ...cardOnA,
+      prSummary: { ...cardOnA.prSummary!, headSha: shaB },
+    });
+    const wokenOnB = reconcileEventInbox(resolvedOnA, {
+      cards: [cardOnB],
+      ackMap,
+      now: 2500,
+    });
+    const inboxOnB = selectTabItems(wokenOnB, 'inbox');
+    expect(inboxOnB).toHaveLength(1);
+    expect(inboxOnB[0]?.fingerprint).toBe(
+      `pr:github.com/org/repo#77:failingCi:1:${shaB}`,
+    );
+    writeInboxAckMap({});
   });
 });

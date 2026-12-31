@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CsiFileFinalizeProtocolTest {
     private static Map<String, Object> fixture() throws Exception {
         return ManagedCsiFilesProtocol.parse(Files.readAllBytes(
-                VerificationFixtures.moduleRoot().resolve("../cli/src/serve/contracts/managed-csi-file-finalize-v1.fixtures.json")));
+                VerificationFixtures.moduleRoot().resolve("../serve/src/contracts/managed-csi-file-finalize-v1.fixtures.json")));
     }
 
     @Test

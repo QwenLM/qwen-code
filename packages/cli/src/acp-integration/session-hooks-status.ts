@@ -5,95 +5,77 @@
  */
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import {
-  formatCommandHook,
-  type HookConfig,
-} from '@qwen-code/qwen-code-core/hooks/types.js';
+import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { hasEnvVarReferences } from '@qwen-code/qwen-code-core/hooks/envInterpolator.js';
 import { buildHooksListing } from '@qwen-code/qwen-code-core/hooks/hooks-listing.js';
 import {
   IDLE_HOOK_EVENTS,
   STATUS_SCHEMA_VERSION,
-  type ServeHookConfig,
-  type ServeHookEntry,
-  type ServeHookSource,
-  type ServeSessionHooksStatus,
-  type ServeWorkspaceHooksStatus,
 } from '@qwen-code/acp-bridge/status';
+import {
+  HOOK_PUBLIC_PROJECTION,
+  type HookStatusEntry,
+  type ServeHookHealthStatus,
+  type ServeHookSource,
+  type SessionHooksResult,
+  type WorkspaceHooksResult,
+} from '@qwen-code/acp-protocol/child/families/hooks.js';
+import { hasUrlCredentials, serializeHookConfig } from './hooks-wire.js';
+import {
+  getHookOriginalText,
+  HOOK_ORIGINAL_VALUES,
+} from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
+import { sanitizeHookHealthForWire } from '@qwen-code/serve/support/runtime/hook-wire-shape.js';
 import { workspaceCwd as liveWorkspaceCwd } from './workspace-settings.js';
 
-export function serializeHookConfig(config: HookConfig): ServeHookConfig {
-  switch (config.type) {
-    case 'command':
-      return {
-        type: 'command',
-        command: config.command,
-        ...(config.args !== undefined
-          ? { commandText: formatCommandHook(config) }
-          : {}),
-        ...(config.name !== undefined ? { name: config.name } : {}),
-        ...(config.description !== undefined
-          ? { description: config.description }
-          : {}),
-        ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-        ...(config.env ? { env: config.env } : {}),
-        ...(config.async !== undefined ? { async: config.async } : {}),
-        ...(config.shell ? { shell: config.shell } : {}),
-        ...(config.statusMessage !== undefined
-          ? { statusMessage: config.statusMessage }
-          : {}),
-      };
-    case 'http':
-      return {
-        type: 'http',
-        url: config.url,
-        ...(config.name !== undefined ? { name: config.name } : {}),
-        ...(config.description !== undefined
-          ? { description: config.description }
-          : {}),
-        ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-        ...(config.headers ? { headers: config.headers } : {}),
-        ...(config.allowedEnvVars
-          ? { allowedEnvVars: config.allowedEnvVars }
-          : {}),
-        ...(config.if !== undefined ? { if: config.if } : {}),
-        ...(config.statusMessage !== undefined
-          ? { statusMessage: config.statusMessage }
-          : {}),
-        ...(config.once !== undefined ? { once: config.once } : {}),
-      };
-    case 'function':
-      return {
-        type: 'function',
-        ...(config.id !== undefined ? { id: config.id } : {}),
-        ...(config.name !== undefined ? { name: config.name } : {}),
-        ...(config.description !== undefined
-          ? { description: config.description }
-          : {}),
-        ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-        ...(config.errorMessage !== undefined
-          ? { errorMessage: config.errorMessage }
-          : {}),
-        ...(config.statusMessage !== undefined
-          ? { statusMessage: config.statusMessage }
-          : {}),
-      };
-    case 'prompt':
-      return {
-        type: 'prompt',
-        prompt: config.prompt,
-        ...(config.name !== undefined ? { name: config.name } : {}),
-        ...(config.description !== undefined
-          ? { description: config.description }
-          : {}),
-        ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-        ...(config.model ? { model: config.model } : {}),
-        ...(config.statusMessage !== undefined
-          ? { statusMessage: config.statusMessage }
-          : {}),
-      };
-    default:
-      return { type: (config as { type: string }).type };
-  }
+export { serializeHookConfig };
+
+function hasMapEntries(value: unknown): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    Object.keys(value as Record<string, unknown>).length > 0
+  );
+}
+
+function mayContainExpandedHookSecrets(config: HookConfig): boolean {
+  return (
+    Object.hasOwn(config, HOOK_ORIGINAL_VALUES) ||
+    getHookOriginalText(config, 'matcher') !== undefined ||
+    (config.type === 'command' &&
+      (config.args !== undefined ||
+        'commandForDisplay' in config ||
+        typeof config.command !== 'string' ||
+        config.command.includes('$') ||
+        hasMapEntries(config.env))) ||
+    (config.type === 'http' &&
+      ('urlForDisplay' in config ||
+        hasMapEntries(config.headers) ||
+        // The refused request can echo the URL after runtime interpolation.
+        hasEnvVarReferences(config.url) ||
+        hasUrlCredentials(config.url))) ||
+    (config.type === 'prompt' && 'promptForDisplay' in config)
+  );
+}
+
+function sanitizeWireHealth(
+  health: ServeHookHealthStatus | undefined,
+  config: HookConfig,
+): ServeHookHealthStatus | undefined {
+  return sanitizeHookHealthForWire(
+    health,
+    !mayContainExpandedHookSecrets(config),
+  );
+}
+
+function sanitizeWireMute(
+  message: string | undefined,
+  config: HookConfig,
+  matcherExpanded: boolean,
+): string | undefined {
+  return !matcherExpanded && !mayContainExpandedHookSecrets(config)
+    ? message
+    : undefined;
 }
 
 export function buildWorkspaceHooksStatus(
@@ -104,7 +86,7 @@ export function buildWorkspaceHooksStatus(
     pendingApprovalHooks?: string[];
     pendingApprovalHash?: string;
   },
-): ServeWorkspaceHooksStatus {
+): WorkspaceHooksResult {
   const workspaceCwd = liveWorkspaceCwd(config);
   const listing = buildHooksListing(config, {
     includeHealth: () => includeHealth,
@@ -112,23 +94,45 @@ export function buildWorkspaceHooksStatus(
   // The workspace view lists the registry only; session hooks have their own
   // per-session status method. Entries a subagent attached while it runs sit
   // in the registry too, but they are not workspace configuration.
-  const hooks: ServeHookEntry[] = listing.rows
+  const hooks: HookStatusEntry[] = listing.rows
     .filter((row) => row.origin === 'registry' && row.agentScope === undefined)
-    .map(
-      (row): ServeHookEntry => ({
+    .map((row): HookStatusEntry => {
+      const originalMatcher =
+        getHookOriginalText(row, 'matcher') ??
+        getHookOriginalText(row.config, 'matcher');
+      const matcher =
+        originalMatcher ??
+        (typeof row.matcher === 'string' ? row.matcher : undefined);
+      const unsafeMatcher =
+        originalMatcher !== undefined ||
+        (row.matcher !== undefined && typeof row.matcher !== 'string');
+      return {
         kind: 'hook',
         eventName: row.eventName,
         config: serializeHookConfig(row.config),
         source: row.source as ServeHookSource,
-        ...(row.matcher ? { matcher: row.matcher } : {}),
+        publicProjection: HOOK_PUBLIC_PROJECTION,
+        ...(matcher ? { matcher } : {}),
         ...(row.sequential !== undefined ? { sequential: row.sequential } : {}),
         enabled: row.enabled,
         ...(row.disabledReason ? { disabledReason: row.disabledReason } : {}),
-        hookKey: row.hookKey,
-        ...(row.health ? { health: row.health } : {}),
-        ...(row.muteMessage ? { muteMessage: row.muteMessage } : {}),
-      }),
-    );
+        // The v1 prefix embeds matcher. Do not leak expanded secret text as
+        // a management key; such rows remain usable through the global toggle.
+        hookKey: unsafeMatcher ? undefined : row.hookKey,
+        ...(row.health
+          ? { health: sanitizeWireHealth(row.health, row.config) }
+          : {}),
+        ...(row.muteMessage
+          ? {
+              muteMessage: sanitizeWireMute(
+                row.muteMessage,
+                row.config,
+                unsafeMatcher,
+              ),
+            }
+          : {}),
+      };
+    });
   return {
     v: STATUS_SCHEMA_VERSION,
     workspaceCwd,
@@ -145,9 +149,9 @@ export function buildSessionHooksStatus(
   sessionId: string,
   serializeConfig: (
     config: HookConfig,
-  ) => ServeHookEntry['config'] = serializeHookConfig,
+  ) => HookStatusEntry['config'] = serializeHookConfig,
   includeHealth = false,
-): ServeSessionHooksStatus {
+): SessionHooksResult {
   const workspaceCwd = liveWorkspaceCwd(config);
   const disabled = config.getDisableAllHooks();
   const hookSystem = config.getHookSystem();
@@ -168,22 +172,42 @@ export function buildSessionHooksStatus(
       .rows.filter((row) => row.hookId)
       .map((row) => [row.hookId!, row]),
   );
-  const hooks: ServeHookEntry[] = sessionHooks.map((entry) => {
+  const hooks: HookStatusEntry[] = sessionHooks.map((entry) => {
     const row = rowsByHookId.get(entry.hookId);
+    const originalMatcher = getHookOriginalText(entry.config, 'matcher');
+    const matcher =
+      originalMatcher ??
+      (typeof entry.matcher === 'string' ? entry.matcher : undefined);
+    const unsafeMatcher =
+      originalMatcher !== undefined ||
+      (entry.matcher !== undefined && typeof entry.matcher !== 'string');
     return {
       kind: 'hook',
       eventName: entry.eventName,
       config: serializeConfig(entry.config),
       source: 'session',
-      ...(entry.matcher ? { matcher: entry.matcher } : {}),
+      ...(serializeConfig === serializeHookConfig
+        ? { publicProjection: HOOK_PUBLIC_PROJECTION }
+        : {}),
+      ...(matcher ? { matcher } : {}),
       ...(entry.sequential !== undefined
         ? { sequential: entry.sequential }
         : {}),
       enabled: row?.enabled ?? true,
       ...(row?.disabledReason ? { disabledReason: row.disabledReason } : {}),
-      ...(row?.hookKey ? { hookKey: row.hookKey } : {}),
-      ...(row?.health ? { health: row.health } : {}),
-      ...(row?.muteMessage ? { muteMessage: row.muteMessage } : {}),
+      ...(row?.hookKey && !unsafeMatcher ? { hookKey: row.hookKey } : {}),
+      ...(row?.health
+        ? { health: sanitizeWireHealth(row.health, entry.config) }
+        : {}),
+      ...(row?.muteMessage
+        ? {
+            muteMessage: sanitizeWireMute(
+              row.muteMessage,
+              entry.config,
+              unsafeMatcher,
+            ),
+          }
+        : {}),
       hookId: entry.hookId,
       ...(entry.skillRoot ? { skillRoot: entry.skillRoot } : {}),
     };

@@ -5,7 +5,10 @@
  */
 
 import type { ShellResultDisplay } from '../shellResult.js';
-export type { DaemonTranscriptTimingMeta } from './utils.js';
+export type {
+  DaemonTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown,
+} from './utils.js';
 import type {
   DaemonAuthDeviceFlowSdkErrorKind,
   DaemonAuthProviderId,
@@ -28,6 +31,7 @@ export type DaemonUiEventType =
   | 'user.file.delta'
   | 'user.resource_link.delta'
   | 'user.shell.command'
+  | 'user.shell.result'
   | 'assistant.text.delta'
   | 'assistant.done'
   | 'assistant.usage'
@@ -45,6 +49,7 @@ export type DaemonUiEventType =
   | 'session.metadata.changed'
   | 'session.artifact.changed'
   | 'session.source.changed'
+  | 'session.swarm.updated'
   | 'session.sub_session_task.changed'
   | 'session.approval_mode.changed'
   | 'session.available_commands'
@@ -106,6 +111,7 @@ export interface DaemonUiEventBase {
   /** Durable checkpoint UUID for branching from this Assistant response. */
   branchRecordId?: string;
   originatorClientId?: string;
+  shellExecutionId?: string;
   rawEvent?: DaemonEvent;
 }
 
@@ -169,6 +175,8 @@ export interface DaemonInputSourceAnnotation {
   sessionId: string;
   workspaceCwd: string;
   title?: string;
+  /** Whether a person forwarded this (`/send`) or an agent dispatched it. */
+  origin?: 'agent' | 'user';
 }
 
 export interface DaemonTextDeltaMeta extends Record<string, unknown> {
@@ -221,6 +229,16 @@ export interface DaemonUiUserShellCommandEvent extends DaemonUiEventBase {
   type: 'user.shell.command';
   command: string;
   cwd?: string;
+}
+
+export interface DaemonUiUserShellResultEvent extends DaemonUiEventBase {
+  type: 'user.shell.result';
+  exitCode?: number | null;
+  signal?: number | string | null;
+  aborted?: boolean;
+  timedOut?: boolean;
+  truncated?: boolean;
+  error?: string;
 }
 
 export interface DaemonUiAssistantDoneEvent extends DaemonUiEventBase {
@@ -284,9 +302,16 @@ export interface DaemonUiToolUpdateEvent extends DaemonUiEventBase {
   /**
    * Set when the event only carries a late-arriving tool name (a metadata
    * lifecycle frame). Reducers may name an existing block by `toolCallId`
-   * but must not create a block from it.
+   * (scoped to the matching main/subagent side) or park the name without
+   * creating a block. Activity and terminal renderers should ignore it.
    */
   nameOnly?: boolean;
+  /**
+   * Sub-agent instance id carried by `_meta.toolLifecycle.subagentId` (or
+   * explicit metadata). Disambiguates colliding `toolCallId` values between
+   * main-session and sub-agent tool calls.
+   */
+  subagentId?: string;
   /** Server-measured call timing; absent in older recordings. */
   startedAt?: number;
   durationMs?: number;
@@ -324,8 +349,11 @@ export interface DaemonUiToolUpdateEvent extends DaemonUiEventBase {
    */
   subagentType?: string;
   /**
-   * The agent that produced this tool call, when it was not the session's
-   * root agent. Same shape and source as `DaemonUiTextEvent.agent`.
+   * The agent associated with this tool call. Normally names the non-root
+   * agent that produced the call; on replayed Agent tool results it instead
+   * carries the spawned child subagent's identity reconstructed from
+   * `task_execution` metadata so the reducer can backfill the Agent tool
+   * block. Same shape and source as `DaemonUiTextEvent.agent`.
    */
   agent?: DaemonAgentIdentity;
   details?: string;
@@ -382,6 +410,9 @@ export interface DaemonUiPermissionResolvedEvent extends DaemonUiEventBase {
 export interface DaemonUiModelChangedEvent extends DaemonUiEventBase {
   type: 'model.changed';
   modelId: string;
+  previousModelId?: string;
+  modelLabel?: string;
+  previousModelLabel?: string;
 }
 
 /**
@@ -529,6 +560,14 @@ export interface DaemonUiSessionSourceChangedEvent extends DaemonUiEventBase {
   revision: number;
 }
 
+export interface DaemonUiSessionSwarmUpdatedEvent extends DaemonUiEventBase {
+  type: 'session.swarm.updated';
+  sessionId: string;
+  swarmId: string;
+  head: number;
+  revision: number;
+}
+
 export interface DaemonUiSessionArtifactChangedEvent extends DaemonUiEventBase {
   type: 'session.artifact.changed';
   sessionId: string;
@@ -591,13 +630,15 @@ export interface DaemonUiPromptCancelledEvent extends DaemonUiEventBase {
   /** Execution time before explicit cancellation, excluding cleanup. */
   elapsedMs?: number;
   /**
-   * Why the turn was cancelled. Absent for a user-initiated cancel;
+   * Why the turn was cancelled. `'user'` for an explicit user stop;
    * `'forward_failed'` when the daemon synthesized the cancel because the
    * prompt forward rejected after the user echo was already published (the
-   * bridge's C3 compensating broadcast). Lets the UI distinguish "peer
-   * cancelled" from "the request failed to reach the agent".
+   * bridge's C3 compensating broadcast). Absent means the origin was never
+   * stated, which renderers must show as a neutral stop rather than read as a
+   * user cancel. Lets the UI distinguish "peer cancelled" from "the request
+   * failed to reach the agent".
    */
-  reason?: 'forward_failed' | (string & {});
+  reason?: 'user' | 'forward_failed' | (string & {});
 }
 
 /**
@@ -836,6 +877,7 @@ export type DaemonUiEvent =
   | DaemonUiUserFileEvent
   | DaemonUiUserResourceLinkEvent
   | DaemonUiUserShellCommandEvent
+  | DaemonUiUserShellResultEvent
   | DaemonUiAssistantDoneEvent
   | DaemonUiAssistantUsageEvent
   | DaemonUiToolUpdateEvent
@@ -851,6 +893,7 @@ export type DaemonUiEvent =
   | DaemonUiSessionArtifactChangedEvent
   | DaemonUiSessionSubSessionTaskChangedEvent
   | DaemonUiSessionSourceChangedEvent
+  | DaemonUiSessionSwarmUpdatedEvent
   | DaemonUiSessionApprovalModeChangedEvent
   | DaemonUiSessionAvailableCommandsEvent
   | DaemonUiStateResyncRequiredEvent
@@ -1158,6 +1201,8 @@ export interface DaemonToolTranscriptBlock extends DaemonTranscriptBlockBase {
   /** Server-measured call timing; absent in older recordings. */
   startedAt?: number;
   durationMs?: number;
+  /** 服务端完成帧的时间。回放时 updatedAt 记录的是客户端加载时间。 */
+  completedAt?: number;
   toolKind?: string;
   preview: DaemonToolPreview;
   /** Typed, redacted result data for explicit document/export projection. */
@@ -1185,9 +1230,15 @@ export interface DaemonToolTranscriptBlock extends DaemonTranscriptBlockBase {
    */
   subagentType?: string;
   /**
-   * The agent that produced this block, when it was not the session's root
-   * agent. Carried through from the event so renderers can attribute a block
-   * by path without walking `parentToolCallId` chains.
+   * Sub-agent instance id when carried by lifecycle or tool metadata.
+   */
+  subagentId?: string;
+  /**
+   * The agent associated with this block. Normally names the non-root agent
+   * that produced the tool call; on a replayed Agent tool card it carries the
+   * spawned child subagent's identity backfilled from the closing
+   * `task_execution` result. Carried through from the event so renderers can
+   * attribute a block by path without walking `parentToolCallId` chains.
    */
   agent?: DaemonAgentIdentity;
   /**
@@ -1204,6 +1255,13 @@ export interface DaemonShellTranscriptBlock extends DaemonTranscriptBlockBase {
   stream?: 'stdout' | 'stderr';
 }
 
+export type DaemonUserShellStatus =
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'aborted'
+  | 'timed_out';
+
 export interface DaemonUserShellTranscriptBlock
   extends DaemonTranscriptBlockBase {
   kind: 'user_shell';
@@ -1211,6 +1269,18 @@ export interface DaemonUserShellTranscriptBlock
   command: string;
   cwd?: string;
   stream?: 'stdout' | 'stderr';
+  status?: DaemonUserShellStatus;
+  exitCode?: number | null;
+  signal?: number | string | null;
+  aborted?: boolean;
+  timedOut?: boolean;
+  truncated?: boolean;
+  error?: string;
+  startedAt?: number;
+  completedAt?: number;
+  durationMs?: number;
+  originatorClientId?: string;
+  executionId?: string;
 }
 
 export interface DaemonPermissionTranscriptBlock
@@ -1319,10 +1389,6 @@ export interface DaemonTranscriptSidechannelState {
    * `UNRECOGNIZED_DIAGNOSTICS_LIMIT`.
    */
   unrecognizedDiagnostics: readonly DaemonUnrecognizedDiagnostic[];
-  pendingUserShellCommand?: {
-    command: string;
-    cwd?: string;
-  };
 }
 
 export interface DaemonTranscriptState
@@ -1346,9 +1412,11 @@ export interface DaemonTranscriptState
   blockIndexById: Readonly<Record<string, number>>;
   toolBlockByCallId: Record<string, string>;
   /**
-   * Late tool name keyed by call id, for lifecycle frames that arrive before
-   * the block they name (mid-run attach). The create path consumes its entry;
-   * the oldest entry is evicted past `MAX_PENDING_TOOL_NAMES`. #16301
+   * Late tool name keyed by JSON-encoded `[subagentId ?? null, callId]` for
+   * lifecycle frames that arrive before the block they name (mid-run attach).
+   * Tuple keys isolate subagent vs main-session call ids and avoid numeric-key
+   * reordering in `Object.keys`. The create path consumes its entry once; the
+   * oldest entry is evicted past `MAX_PENDING_TOOL_NAMES`. #16301
    */
   pendingToolNameByCallId: Record<string, string>;
   trimmedToolNotificationByCallId: Record<string, true>;

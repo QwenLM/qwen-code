@@ -75,10 +75,7 @@ function makeConfig(generator: { generateContentStream: unknown }): Config {
   } as unknown as Config;
 }
 
-describe.each([
-  { loop: 'procedural', useEventBus: false },
-  { loop: 'event-bus', useEventBus: true },
-])('$loop model cancellation', ({ useEventBus }) => {
+describe('model cancellation', () => {
   it.each(['establish', 'establish-error', 'read', 'close'] as const)(
     'releases the next prompt during a stalled provider %s and discards late state',
     async (stage) => {
@@ -160,7 +157,6 @@ describe.each([
           client,
           config,
           signal,
-          useEventBus,
           first: {
             parts: promptId,
             promptId,

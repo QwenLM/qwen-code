@@ -18,6 +18,17 @@ export interface EntryGuard {
   anchor: string;
 }
 
+export interface MissingPathSegment {
+  /** Logical path of the nearest existing directory ancestor. */
+  parentLogical: string;
+  /** Canonical (realpath) path of that nearest existing directory ancestor. */
+  parentAnchor: string;
+  /** Basename of the first missing child segment below parentLogical. */
+  childName: string;
+  /** Logical full path of the first missing child segment. */
+  childPath: string;
+}
+
 export interface RegistrationAnchor {
   anchor: string;
   flat: boolean;
@@ -34,6 +45,8 @@ export interface ResolvedWatchTarget {
   flat: boolean;
   /** True while the requested path does not exist yet. */
   fallback: boolean;
+  /** First missing segment on the path to `requested` when `fallback` is true. */
+  missingSegment?: MissingPathSegment;
   /** Flat parent watches for the target entry and symlink ancestors. */
   entryGuards: EntryGuard[];
 }
@@ -53,16 +66,6 @@ export function resolveSignalPath(anchor: string, filename: string): string {
   return candidate === anchor || isUnder(candidate, anchor)
     ? candidate
     : anchor;
-}
-
-function nearestExistingAncestor(path: string): string {
-  let current = path;
-  while (!existsSync(current)) {
-    const parent = dirname(current);
-    if (parent === current) return current;
-    current = parent;
-  }
-  return current;
 }
 
 function findEntryGuards(
@@ -103,15 +106,37 @@ function findEntryGuards(
   return guards;
 }
 
+export function resolveMissingPathSegment(
+  requestedPath: string,
+): MissingPathSegment | undefined {
+  const requested = resolve(requestedPath);
+  if (existsSync(requested)) return undefined;
+  let missingChild = requested;
+  let parent = dirname(requested);
+  while (parent !== missingChild && !existsSync(parent)) {
+    missingChild = parent;
+    parent = dirname(parent);
+  }
+  const parentAnchor = canonicalPath(parent);
+  const childName = basename(missingChild);
+  return {
+    parentLogical: parent,
+    parentAnchor,
+    childName,
+    childPath: missingChild,
+  };
+}
+
 /** Picks the narrowest anchor that still observes the requested path. */
 export function resolveWatchTarget(
   path: string,
   logicalRoot?: string,
 ): ResolvedWatchTarget {
   const requested = resolve(path);
+  const missingSegment = resolveMissingPathSegment(requested);
   const matched = canonicalPath(requested);
   const entryGuards = findEntryGuards(requested, logicalRoot);
-  if (existsSync(requested)) {
+  if (!missingSegment) {
     return {
       requested,
       matched,
@@ -119,10 +144,11 @@ export function resolveWatchTarget(
       anchorMatched: matched,
       flat: false,
       fallback: false,
+      missingSegment: undefined,
       entryGuards,
     };
   }
-  const anchor = canonicalPath(nearestExistingAncestor(dirname(requested)));
+  const anchor = missingSegment.parentAnchor;
   return {
     requested,
     matched,
@@ -130,8 +156,20 @@ export function resolveWatchTarget(
     anchorMatched: anchor,
     flat: true,
     fallback: true,
+    missingSegment,
     entryGuards,
   };
+}
+
+/**
+ * Content-only Chokidar anchors. Missing targets and symlink ancestor deletion
+ * are guarded by MissingPathGuard so Chokidar never scans ancestor directories.
+ */
+export function contentRegistrationAnchors(
+  target: ResolvedWatchTarget,
+): RegistrationAnchor[] {
+  if (target.fallback) return [];
+  return [{ anchor: target.anchor, flat: target.flat }];
 }
 
 export function registrationAnchors(
@@ -151,6 +189,7 @@ export function registrationAnchors(
 export function signalRegistrationAnchors(
   target: ResolvedWatchTarget,
 ): RegistrationAnchor[] {
+  if (target.fallback) return [];
   const anchors = new Map<string, RegistrationAnchor>();
   const add = (anchor: RegistrationAnchor): void => {
     anchors.set(anchorKey(anchor.anchor, anchor.flat), anchor);

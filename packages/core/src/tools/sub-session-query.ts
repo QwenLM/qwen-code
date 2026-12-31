@@ -168,8 +168,13 @@ function boundWaitResults(
 function summarizeSnapshot(snapshot: Record<string, unknown>): string {
   const tasks = Array.isArray(snapshot['tasks']) ? snapshot['tasks'] : [];
   const lines = tasks.map((task) => {
-    const { taskId, status } = (task ?? {}) as Record<string, unknown>;
-    return `${String(taskId)}: ${String(status)}`;
+    const { taskId, status, trackingStatus } = (task ?? {}) as Record<
+      string,
+      unknown
+    >;
+    return trackingStatus === undefined
+      ? `${String(taskId)}: ${String(status)}`
+      : `${String(taskId)}: ${String(status)} (${String(trackingStatus)})`;
   });
   const results = tasks.filter(
     (task) => (task as Record<string, unknown>)?.['result'] !== undefined,

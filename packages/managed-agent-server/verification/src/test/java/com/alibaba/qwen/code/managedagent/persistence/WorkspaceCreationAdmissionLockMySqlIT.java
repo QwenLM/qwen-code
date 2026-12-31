@@ -10,6 +10,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.transaction.TransactionDefinition;
 
 import javax.sql.DataSource;
 
@@ -29,6 +30,12 @@ class WorkspaceCreationAdmissionLockMySqlIT extends WorkspaceCreationAdmissionLo
     @Override
     protected DataSource dataSource() {
         return database.initializedSource();
+    }
+
+    // Managed sessions run READ COMMITTED; only REPEATABLE READ keeps the earlier read view this test needs.
+    @Override
+    protected int readViewIsolation() {
+        return TransactionDefinition.ISOLATION_REPEATABLE_READ;
     }
 
     @Test

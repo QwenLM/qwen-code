@@ -8,7 +8,8 @@ import { isAutomaticTriggerSource } from './automatic-trigger.js';
 
 function isBackgroundTaskToolCall(tool: ACPToolCall): boolean {
   const name = tool.toolName.toLowerCase();
-  if (name === 'monitor' || name === 'workflow') return true;
+  if (name === 'monitor' || name === 'workflow' || name === 'video_gen')
+    return true;
   if (backgroundShellTaskId(tool) !== undefined) return true;
   if (tool.args?.is_background !== true) return false;
   return (

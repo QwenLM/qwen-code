@@ -4,6 +4,8 @@
 
 **状态：** 已在全部 4 个发布目标完成实现与验证（`x64-linux`、`riscv64-linux` 本机重编，`arm64-linux`、`arm64-darwin` 从 run `49271673657` 同步并核验），已合流 `main` `5811a5829ae7`（2026-12-14）
 
+**更新（2026-12-16）：** 默认常驻 worker 预算改为 `total_budget = pool_threads <= 8`（不再取 `default_threads().max(pool_threads)`），默认 worker 线程数硬上界降至 `1 (stdin reader) + pool_threads (<= 8) + (total_budget - 1) (<= 7) <= 16` OS 线程；显式 `--threads N` 上界保持不变。TypeScript 客户端现在为 worker 子进程环境注入 `MALLOC_ARENA_MAX=2`，且 worker 在 `pending_tasks` 归零后调用 glibc `malloc_trim(0)`。下文历史 24 线程测量记录的是本次更新前的状态。
+
 ## 问题陈述
 
 基于 0.30.0 线上 7.24 小时真实 `qwen serve` 运行剖析，原生 Rust 扫描器（`packages/core/vendor/session-scan/`）存在两处显著的结构性性能瓶颈：

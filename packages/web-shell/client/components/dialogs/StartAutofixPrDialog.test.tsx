@@ -192,6 +192,7 @@ describe('StartAutofixPrDialog', () => {
     expect(onStart).toHaveBeenCalledWith({
       prompt:
         '/autofix-pr https://github.com/o/r/pull/42 --every 5 --no-reply keep API stable',
+      prUrl: 'https://github.com/o/r/pull/42',
       workspaceCwd: '/w/main',
       sessionTitle: 'Watch PR #42',
     });
@@ -539,6 +540,7 @@ describe('StartAutofixPrDialog', () => {
     });
     expect(onStart).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/42',
+      prUrl: 'https://github.com/o/r/pull/42',
       workspaceCwd: '/work/qwen-code',
       sessionTitle: 'Watch PR #42',
     });

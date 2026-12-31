@@ -18,6 +18,7 @@ import {
 } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
+import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
@@ -346,7 +347,14 @@ export const McpServerActionsView = ({
 
   const handleClearAuth = useCallback(async () => {
     try {
-      await new MCPOAuthTokenStorage().deleteCredentials(serverName);
+      const serverConfig =
+        server?.config ?? config.getMcpServers?.()?.[serverName];
+      const authProvider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+      await authProvider.revokeAndClearCredentials(
+        serverName,
+        serverConfig?.oauth,
+        serverConfig?.httpUrl || serverConfig?.url,
+      );
       await config.getToolRegistry()?.disconnectServer(serverName);
       await reload();
       onStatus({
@@ -356,7 +364,7 @@ export const McpServerActionsView = ({
     } catch (error) {
       onStatus({ type: 'error', text: getErrorMessage(error) });
     }
-  }, [config, serverName, reload, onStatus]);
+  }, [config, server, serverName, reload, onStatus]);
 
   if (loading && !server) {
     return <Text color={theme.text.secondary}>{t('Loading...')}</Text>;

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { cliInvocationArgs } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { runExitCleanup } from './cleanup.js';
 
 /**
@@ -95,8 +96,11 @@ export async function relaunchApp(): Promise<void> {
   if (supervisedInProcess && proc.execve) {
     proc.execve(process.execPath, [
       process.execPath,
-      ...getRelaunchExecArgv(),
-      ...process.argv.slice(1),
+      ...cliInvocationArgs(
+        getRelaunchExecArgv(),
+        process.argv[1]!,
+        process.argv.slice(2),
+      ),
     ]);
   }
   process.exit(RELAUNCH_EXIT_CODE);

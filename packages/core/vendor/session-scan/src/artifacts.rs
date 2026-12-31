@@ -674,17 +674,6 @@ struct ArtifactPartitionResult {
     truncated: bool,
 }
 
-impl<'a> Drop for BatchWorkerGuard<'a> {
-    fn drop(&mut self) {
-        if self.held_bytes > 0 {
-            self.budget
-                .global_retained
-                .fetch_sub(self.held_bytes, Ordering::Relaxed);
-        }
-        self.budget.active_workers.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
 enum ParsedArtifactLine {
     Blank,
     Record(ArtifactLeanRecord, Option<ArtifactFirstMeta>),

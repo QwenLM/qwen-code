@@ -11,10 +11,11 @@ import type { PromptSectionDescriptor } from '../types.js';
 export const MANDATORY_SECTIONS: readonly PromptSectionDescriptor[] = [
   {
     id: 'mandatory.core',
-    version: 1,
+    version: 2,
     systemBlock: 'stable',
     order: 0,
     mandatory: true,
-    render: () => renderMainMandatoryPrefix(),
+    cacheVariant: ({ bundle }) => bundle,
+    render: ({ bundle }) => renderMainMandatoryPrefix(bundle),
   },
 ];

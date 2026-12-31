@@ -42,6 +42,33 @@ describe('SessionGroupSection', () => {
     container.remove();
   });
 
+  it('renders only the list when the header is hidden', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionGroupSection
+            id="ungrouped"
+            label="Ungrouped"
+            count={1}
+            expanded
+            hideHeader
+            onToggle={() => {}}
+          >
+            <div>Session 1</div>
+          </SessionGroupSection>
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.textContent).toBe('Session 1');
+    expect(container.querySelector('section, button')).toBeNull();
+    act(() => root.unmount());
+    container.remove();
+  });
+
   it('expands ten sessions at a time and resets after collapsing', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);

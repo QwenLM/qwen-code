@@ -30,24 +30,29 @@ import {
   LoadedSettings,
   SettingScope,
   type SettingsFile,
-} from '../../config/settings.js';
-import { setNestedPropertySafe } from '../../config/settingsUtils.js';
+} from '@qwen-code/settings/config/settings.js';
+import { setNestedPropertySafe } from '@qwen-code/settings/config/settingsUtils.js';
 import { useProviderUpdates } from './useProviderUpdates.js';
 
 vi.mock('@qwen-code/qwen-code-core/providers/model-discovery.js', () => ({
   discoverProviderModels: vi.fn(),
 }));
 
-vi.mock('../../config/settingsUtils.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../config/settingsUtils.js')>();
-  return {
-    ...actual,
-    backupSettingsFile: vi.fn(),
-    restoreSettingsFromBackup: vi.fn(),
-    cleanupSettingsBackup: vi.fn(),
-  };
-});
+vi.mock(
+  '@qwen-code/settings/config/settingsUtils.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/settings/config/settingsUtils.js')
+      >();
+    return {
+      ...actual,
+      backupSettingsFile: vi.fn(),
+      restoreSettingsFromBackup: vi.fn(),
+      cleanupSettingsBackup: vi.fn(),
+    };
+  },
+);
 
 const chinaTemplate = buildProviderTemplate(
   codingPlanProvider,

@@ -16,12 +16,11 @@ import type {
   LlmClient,
   ShellExecutionResult,
 } from '@qwen-code/qwen-code-core';
-import {
-  compactToolResultDisplayForHistory,
-  createDebugLogger,
-  isSignalTermination,
-  isBinary,
-} from '@qwen-code/qwen-code-core';
+import { isSignalTermination } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
+import { resolveActiveExecutionPolicy } from '@qwen-code/qwen-code-core/services/shell-execution-policy.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { isBinary } from '@qwen-code/qwen-code-core/utils/textUtils.js';
+import { compactToolResultDisplayForHistory } from '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js';
 import { type PartListUnion } from '@google/genai';
 import type { UseHistoryManagerReturn } from './useHistoryManager.js';
 import { SHELL_COMMAND_NAME } from '../constants.js';
@@ -106,8 +105,17 @@ export const useShellCommandProcessor = (
       let commandToExecute = rawQuery;
       let pwdFilePath: string | undefined;
 
+      const hasExecutionPolicy = Boolean(
+        resolveActiveExecutionPolicy(
+          config.getShellExecutionConfig?.()?.executionPolicy,
+        ),
+      );
       // On non-windows, wrap the command to capture the final working directory.
-      if (!isWindows && !config.getShellExecutionSandbox?.()) {
+      if (
+        !isWindows &&
+        !config.getShellExecutionSandbox?.() &&
+        !hasExecutionPolicy
+      ) {
         let command = rawQuery.trim();
         const pwdFileName = `shell_pwd_${crypto.randomBytes(6).toString('hex')}.tmp`;
         pwdFilePath = path.join(os.tmpdir(), pwdFileName);

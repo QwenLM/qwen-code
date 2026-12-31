@@ -127,7 +127,7 @@ function canWrite(repository, login) {
 }
 
 // Same warn-and-continue tolerance as canWrite(): the load fan-out is one
-// `gh issue list` per eligible owner (up to 15 for the core pool), and one
+// `gh issue list` per eligible owner, and one
 // transient failure — secondary rate limit, 5xx, issues disabled — must not
 // fail the run on the contributor's PR. Retry once, then degrade to a zero
 // load so the weighted draw still lands an owner; the load metric biases

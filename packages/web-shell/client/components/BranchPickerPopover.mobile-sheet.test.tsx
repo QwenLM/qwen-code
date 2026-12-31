@@ -747,7 +747,19 @@ describe('BranchPickerPopover mobile bottom sheet', () => {
 
     for (const cls of ['.searchInput', '.inlineInputField']) {
       const rule = touchRules.find((entry) => entry.selector.includes(cls));
-      expect(rule?.decls).toContain('font-size: 16px');
+      const fontSizeDecl = rule?.decls.find((decl) =>
+        decl.startsWith('font-size:'),
+      );
+      expect(fontSizeDecl).toBeDefined();
+      const normalizedFontSize = fontSizeDecl!
+        .replace(/\s*\(\s*/g, '(')
+        .replace(/\s*\)\s*/g, ')')
+        .replace(/\s*,\s*/g, ', ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      expect(normalizedFontSize).toBe(
+        'font-size: max(16px, var(--web-shell-text-lg, calc(16px * var(--web-shell-font-scale, 1))))',
+      );
       expect(rule?.decls).toContain('min-height: 44px');
     }
     // Every touch target the sheet renders, anchored at the selector's end so

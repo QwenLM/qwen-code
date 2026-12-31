@@ -71,6 +71,7 @@ describe('ChatRecordingService - list title sidecar', () => {
       getDebugMode: () => false,
       getResumedSessionData: () => undefined,
       storage: {
+        getRuntimeBaseDir: () => path.join(root, '.qwen'),
         getProjectDir: () => projectDir,
         getProjectTempDir: () => path.join(root, '.qwen', 'tmp'),
       },
@@ -364,13 +365,19 @@ describe('ChatRecordingService - list title sidecar', () => {
     },
     {
       expansion: sessionReference,
-      suffix: '',
+      suffix: ' What changed?',
       reference: {
         id: sessionReference,
         kind: 'session',
         value: 'Earlier session',
         serialized: sessionReference,
       },
+      label: 'Earlier session What changed?',
+    },
+    {
+      expansion: sessionReference,
+      suffix: '',
+      reference: { id: sessionReference, kind: 'session' },
       label: sessionReference,
     },
   ])(

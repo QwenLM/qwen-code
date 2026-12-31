@@ -3179,8 +3179,9 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
   it('omits execution IDs on standalone transcripts in loadUsageDashboardSources while preserving dedup, ledger evidence, cache upgrade, renamed collisions, and multi-root parity', async () => {
     process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'] = '0';
     const now = new Date();
-    const ts = new Date(now.getTime() - 60_000).toISOString();
-    const localDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const tsDate = new Date(now.getTime() - 60_000);
+    const ts = tsDate.toISOString();
+    const localDate = `${tsDate.getFullYear()}-${String(tsDate.getMonth() + 1).padStart(2, '0')}-${String(tsDate.getDate()).padStart(2, '0')}`;
     const project = path.join(tmpHome, 'omit-exec-proj');
 
     const sidStandalone = '19604000-0000-4000-8000-000000000021';
@@ -3853,8 +3854,9 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'] = '0';
     const proj = path.join(tmpHome, 'cap-and-future');
     const now = new Date();
-    const ts = new Date(now.getTime() - 60_000).toISOString();
-    const localDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const tsDate = new Date(now.getTime() - 60_000);
+    const ts = tsDate.toISOString();
+    const localDate = `${tsDate.getFullYear()}-${String(tsDate.getMonth() + 1).padStart(2, '0')}-${String(tsDate.getDate()).padStart(2, '0')}`;
     const localMonth = localDate.slice(0, 7);
 
     // 10,001 events sharing one execution_id (NOT overflowed -> hasRequestExecutionIds=true)

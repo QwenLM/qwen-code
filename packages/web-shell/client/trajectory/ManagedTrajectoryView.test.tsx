@@ -18,6 +18,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../i18n';
 import { ManagedTrajectoryView } from './ManagedTrajectoryView';
+import type { ManagedTrajectoryNavigation } from './use-managed-trajectory-navigation';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionEvent,
@@ -264,7 +265,10 @@ function stubProvider(
 ) {
   const streams: StreamControl[] = [];
   const getTranscript = vi.fn(
-    async (): Promise<ManagedAgentSessionTranscript> => ({
+    async (
+      _sessionId: string,
+      _options?: { limit?: number },
+    ): Promise<ManagedAgentSessionTranscript> => ({
       events,
       lastEventId: events.at(-1)?.id ?? 0,
       history: 'items',
@@ -306,6 +310,10 @@ async function render(
   capabilities:
     | ManagedAgentSessionSummary['capabilities']
     | undefined = SESSION_CAPABILITIES,
+  options?: {
+    active?: boolean;
+    navigation?: ManagedTrajectoryNavigation;
+  },
 ): Promise<HTMLElement> {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -318,6 +326,8 @@ async function render(
           provider={provider}
           sessionId={sessionId}
           clientId="client-1"
+          active={options?.active ?? true}
+          navigation={options?.navigation}
           session={capabilities ? { capabilities } : undefined}
         />
       </I18nProvider>,
@@ -433,6 +443,640 @@ describe('ManagedTrajectoryView', () => {
       '[data-testid="trajectory-executions"]',
     );
     expect(executions!.textContent).toContain('glob');
+  });
+
+  it('refreshes the window to show a completed user shell command', async () => {
+    let events = [...HISTORY_EVENTS];
+    const { provider, getTranscript, streams } = stubProvider(events);
+    getTranscript.mockImplementation(async () => ({
+      events,
+      lastEventId: events.at(-1)?.id ?? 0,
+      history: 'items',
+    }));
+    const container = await render(provider);
+    await flush();
+    const before = getTranscript.mock.calls.length;
+    const shell = event(
+      4,
+      'user_shell',
+      {
+        itemId: 'cmd-1',
+        id: 'cmd-1',
+        command: 'make test',
+        output: 'failed',
+        exitCode: 7,
+        timedOut: false,
+        aborted: false,
+        truncated: false,
+      },
+      6000,
+    );
+    await act(async () => {
+      events = [...events, shell];
+      streams[0]!.established();
+      streams[0]!.push(shell);
+    });
+    await flush();
+    await flush();
+    expect(getTranscript.mock.calls.length).toBeGreaterThan(before);
+    expect(container.textContent).toContain('make test · exit 7');
+  });
+
+  it('refreshes the window to show a completed context compaction', async () => {
+    let events = [...HISTORY_EVENTS];
+    const { provider, getTranscript, streams } = stubProvider(events);
+    getTranscript.mockImplementation(async () => ({
+      events,
+      lastEventId: events.at(-1)?.id ?? 0,
+      history: 'items',
+    }));
+    const container = await render(provider);
+    await flush();
+    const before = getTranscript.mock.calls.length;
+    const compaction = event(
+      4,
+      'context_compacted',
+      {
+        itemId: 'context_compaction_42',
+        compactionRevision: 42,
+        contextCompression: {
+          phase: 'done',
+          originalTokenCount: 200,
+          newTokenCount: 80,
+          originalTokenCountIsEstimated: false,
+          newTokenCountIsEstimated: true,
+        },
+      },
+      6000,
+    );
+    await act(async () => {
+      events = [...events, compaction];
+      streams[0]!.established();
+      streams[0]!.push(compaction);
+    });
+    await flush();
+    await flush();
+    expect(getTranscript.mock.calls.length).toBeGreaterThan(before);
+    expect(container.textContent).toContain('Context compressed (200 -> ~80).');
+  });
+
+  it('retries until the compaction projection covers the live event', async () => {
+    vi.useFakeTimers();
+    const events = [...HISTORY_EVENTS];
+    let pushed = false;
+    let probesAfterPush = 0;
+    let pageReadsAfterCoverage = 0;
+    const { provider, getTranscript, streams } = stubProvider(events);
+    const compaction = event(
+      4,
+      'context_compacted',
+      {
+        itemId: 'context_compaction_42',
+        compactionRevision: 42,
+        contextCompression: {
+          phase: 'done',
+          originalTokenCount: 200,
+          newTokenCount: 80,
+          originalTokenCountIsEstimated: false,
+          newTokenCountIsEstimated: true,
+        },
+      },
+      6000,
+    );
+    const fresh = {
+      events: [...events, compaction],
+      lastEventId: 4,
+      history: 'items' as const,
+    };
+    const stale = { events, lastEventId: 3, history: 'items' as const };
+    getTranscript.mockImplementation(async (_sessionId, options) => {
+      if (!pushed) return stale;
+      if (options?.limit === 1) {
+        probesAfterPush += 1;
+        return probesAfterPush < 2 ? stale : fresh;
+      }
+      if (probesAfterPush < 2) return stale;
+      pageReadsAfterCoverage += 1;
+      return fresh;
+    });
+    const container = await render(provider);
+    await flush();
+    await act(async () => {
+      pushed = true;
+      streams[0]!.established();
+      streams[0]!.push(compaction);
+    });
+    await flush();
+    expect(probesAfterPush).toBe(1);
+    expect(pageReadsAfterCoverage).toBe(0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    await flush();
+    await flush();
+    expect(probesAfterPush).toBe(2);
+    expect(pageReadsAfterCoverage).toBe(1);
+    expect(container.textContent).toContain('Context compressed (200 -> ~80).');
+  });
+
+  it('coalesces overlapping projection waits into a single refresh', async () => {
+    vi.useFakeTimers();
+    const events = [...HISTORY_EVENTS];
+    let pushed = false;
+    let probesAfterPush = 0;
+    let pageLoadsAfterPush = 0;
+    const { provider, getTranscript, streams } = stubProvider(events);
+    const first = event(
+      4,
+      'context_compacted',
+      {
+        itemId: 'context_compaction_42',
+        compactionRevision: 42,
+        contextCompression: {
+          phase: 'done',
+          originalTokenCount: 200,
+          newTokenCount: 80,
+          originalTokenCountIsEstimated: false,
+          newTokenCountIsEstimated: true,
+        },
+      },
+      6000,
+    );
+    const second = event(
+      5,
+      'context_compacted',
+      {
+        itemId: 'context_compaction_43',
+        compactionRevision: 43,
+        contextCompression: {
+          phase: 'done',
+          originalTokenCount: 400,
+          newTokenCount: 90,
+          originalTokenCountIsEstimated: false,
+          newTokenCountIsEstimated: true,
+        },
+      },
+      7000,
+    );
+    const stale = { events, lastEventId: 3, history: 'items' as const };
+    const fresh = {
+      events: [...events, first, second],
+      lastEventId: 5,
+      history: 'items' as const,
+    };
+    getTranscript.mockImplementation(async (_sessionId, options) => {
+      if (!pushed) return stale;
+      if (options?.limit === 1) {
+        probesAfterPush += 1;
+        return probesAfterPush < 2 ? stale : fresh;
+      }
+      if (probesAfterPush < 2) return stale;
+      pageLoadsAfterPush += 1;
+      return fresh;
+    });
+    const container = await render(provider);
+    await flush();
+    await act(async () => {
+      pushed = true;
+      streams[0]!.established();
+      streams[0]!.push(first);
+    });
+    await flush();
+    await flush();
+    expect(probesAfterPush).toBe(1);
+    expect(pageLoadsAfterPush).toBe(0);
+    await act(async () => {
+      streams[0]!.push(second);
+    });
+    await flush();
+    await flush();
+    expect(probesAfterPush).toBe(1);
+    expect(pageLoadsAfterPush).toBe(0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    await flush();
+    await flush();
+    expect(probesAfterPush).toBe(2);
+    expect(pageLoadsAfterPush).toBe(1);
+    expect(container.textContent).toContain('Context compressed (200 -> ~80).');
+    expect(container.textContent).toContain('Context compressed (400 -> ~90).');
+  });
+
+  it('stops retrying when the projection probe rejects', async () => {
+    vi.useFakeTimers();
+    const events = [...HISTORY_EVENTS];
+    let pushed = false;
+    let probesAfterPush = 0;
+    let pageLoadsAfterPush = 0;
+    const { provider, getTranscript, streams } = stubProvider(events);
+    const compaction = event(
+      4,
+      'context_compacted',
+      {
+        itemId: 'context_compaction_42',
+        compactionRevision: 42,
+        contextCompression: {
+          phase: 'done',
+          originalTokenCount: 200,
+          newTokenCount: 80,
+          originalTokenCountIsEstimated: false,
+          newTokenCountIsEstimated: true,
+        },
+      },
+      6000,
+    );
+    const stale = { events, lastEventId: 3, history: 'items' as const };
+    getTranscript.mockImplementation(async (_sessionId, options) => {
+      if (!pushed) return stale;
+      if (options?.limit === 1) {
+        probesAfterPush += 1;
+        throw new Error('projection probe rejected');
+      }
+      pageLoadsAfterPush += 1;
+      return stale;
+    });
+    await render(provider);
+    await flush();
+    await act(async () => {
+      pushed = true;
+      streams[0]!.established();
+      streams[0]!.push(compaction);
+    });
+    await flush();
+    await flush();
+    expect(probesAfterPush).toBe(1);
+    expect(pageLoadsAfterPush).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    await flush();
+    expect(probesAfterPush).toBe(1);
+    expect(pageLoadsAfterPush).toBe(1);
+  });
+
+  it.each([false, true])(
+    'retries a sequence raised while the final probe is in flight (reject=%s)',
+    async (rejectFinalProbe) => {
+      vi.useFakeTimers();
+      const events = [...HISTORY_EVENTS];
+      let pushed = false;
+      let probesAfterPush = 0;
+      let pageLoadsAfterPush = 0;
+      let releaseFinalProbe: (() => void) | undefined;
+      const { provider, getTranscript, streams } = stubProvider(events);
+      const compaction = (
+        id: number,
+        revision: number,
+        from: number,
+        to: number,
+      ) =>
+        event(
+          id,
+          'context_compacted',
+          {
+            itemId: `context_compaction_${revision}`,
+            compactionRevision: revision,
+            contextCompression: {
+              phase: 'done',
+              originalTokenCount: from,
+              newTokenCount: to,
+              originalTokenCountIsEstimated: false,
+              newTokenCountIsEstimated: true,
+            },
+          },
+          id * 1000,
+        );
+      const first = compaction(4, 42, 200, 80);
+      const second = compaction(5, 43, 400, 90);
+      const stale = { events, lastEventId: 3, history: 'items' as const };
+      const fresh = {
+        events: [...events, first, second],
+        lastEventId: 5,
+        history: 'items' as const,
+      };
+      getTranscript.mockImplementation(async (_sessionId, options) => {
+        if (!pushed) return stale;
+        if (options?.limit === 1) {
+          probesAfterPush += 1;
+          if (probesAfterPush === 15) {
+            return new Promise<typeof stale>((resolve, reject) => {
+              releaseFinalProbe = () => {
+                if (rejectFinalProbe) {
+                  reject(new Error('projection probe failed'));
+                } else {
+                  resolve(stale);
+                }
+              };
+            });
+          }
+          return probesAfterPush > 15 ? fresh : stale;
+        }
+        pageLoadsAfterPush += 1;
+        return probesAfterPush > 15 ? fresh : stale;
+      });
+      const container = await render(provider);
+      await flush();
+      await act(async () => {
+        pushed = true;
+        streams[0]!.established();
+        streams[0]!.push(first);
+      });
+      await flush();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200 * 14);
+      });
+      await flush();
+      expect(probesAfterPush).toBe(15);
+      await act(async () => {
+        streams[0]!.push(second);
+        releaseFinalProbe!();
+      });
+      await flush();
+      await flush();
+      expect(probesAfterPush).toBe(16);
+      expect(pageLoadsAfterPush).toBeGreaterThanOrEqual(1);
+      expect(container.textContent).toContain(
+        'Context compressed (200 -> ~80).',
+      );
+      expect(container.textContent).toContain(
+        'Context compressed (400 -> ~90).',
+      );
+    },
+  );
+
+  it('retries a sequence raised during the wait before the final probe', async () => {
+    vi.useFakeTimers();
+    const events = [...HISTORY_EVENTS];
+    let pushed = false;
+    let probesAfterPush = 0;
+    let pageLoadsAfterPush = 0;
+    const { provider, getTranscript, streams } = stubProvider(events);
+    const compaction = (
+      id: number,
+      revision: number,
+      from: number,
+      to: number,
+    ) =>
+      event(
+        id,
+        'context_compacted',
+        {
+          itemId: `context_compaction_${revision}`,
+          compactionRevision: revision,
+          contextCompression: {
+            phase: 'done',
+            originalTokenCount: from,
+            newTokenCount: to,
+            originalTokenCountIsEstimated: false,
+            newTokenCountIsEstimated: true,
+          },
+        },
+        id * 1000,
+      );
+    const first = compaction(4, 42, 200, 80);
+    const second = compaction(5, 43, 400, 90);
+    const stale = { events, lastEventId: 3, history: 'items' as const };
+    const fresh = {
+      events: [...events, first, second],
+      lastEventId: 5,
+      history: 'items' as const,
+    };
+    getTranscript.mockImplementation(async (_sessionId, options) => {
+      if (!pushed) return stale;
+      if (options?.limit === 1) {
+        probesAfterPush += 1;
+        return probesAfterPush > 15 ? fresh : stale;
+      }
+      pageLoadsAfterPush += 1;
+      return probesAfterPush > 15 ? fresh : stale;
+    });
+    const container = await render(provider);
+    await flush();
+    await act(async () => {
+      pushed = true;
+      streams[0]!.established();
+      streams[0]!.push(first);
+    });
+    await flush();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200 * 13);
+    });
+    await flush();
+    expect(probesAfterPush).toBe(14);
+    await act(async () => {
+      streams[0]!.push(second);
+    });
+    await flush();
+    expect(probesAfterPush).toBe(14);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    await flush();
+    await flush();
+    expect(probesAfterPush).toBe(16);
+    expect(pageLoadsAfterPush).toBeGreaterThanOrEqual(1);
+    expect(container.textContent).toContain('Context compressed (200 -> ~80).');
+    expect(container.textContent).toContain('Context compressed (400 -> ~90).');
+  });
+
+  it('refreshes covered rows while projection targets keep advancing', async () => {
+    vi.useFakeTimers();
+    const events = [...HISTORY_EVENTS];
+    let pushed = false;
+    let probesAfterPush = 0;
+    let pageLoadsAfterPush = 0;
+    const { provider, getTranscript, streams } = stubProvider(events);
+    const compactions: ManagedAgentSessionEvent[] = [];
+    let nextId = 4;
+    const compaction = (id: number) =>
+      event(
+        id,
+        'context_compacted',
+        {
+          itemId: `context_compaction_${id}`,
+          compactionRevision: id,
+          contextCompression: {
+            phase: 'done',
+            originalTokenCount: 200 + id * 10,
+            newTokenCount: 80 + id * 10,
+            originalTokenCountIsEstimated: false,
+            newTokenCountIsEstimated: true,
+          },
+        },
+        id * 1000,
+      );
+    const covered = () => Math.max(3, (compactions.at(-1)?.id ?? 3) - 1);
+    const stale = { events, lastEventId: 3, history: 'items' as const };
+    getTranscript.mockImplementation(async (_sessionId, options) => {
+      if (!pushed) return stale;
+      if (options?.limit === 1) {
+        probesAfterPush += 1;
+        return {
+          events: [],
+          lastEventId: covered(),
+          history: 'items' as const,
+        };
+      }
+      pageLoadsAfterPush += 1;
+      return {
+        events: [
+          ...events,
+          ...compactions.filter((item) => item.id <= covered()),
+        ],
+        lastEventId: covered(),
+        history: 'items' as const,
+      };
+    });
+    const container = await render(provider);
+    await flush();
+    const pushNext = async () => {
+      const compactionEvent = compaction(nextId++);
+      compactions.push(compactionEvent);
+      await act(async () => {
+        if (compactions.length === 1) streams[0]!.established();
+        streams[0]!.push(compactionEvent);
+      });
+      await flush();
+    };
+    await act(async () => {
+      pushed = true;
+    });
+    await pushNext();
+    expect(probesAfterPush).toBe(1);
+    for (let second = 0; second < 11; second++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      await flush();
+      await pushNext();
+    }
+    expect(probesAfterPush).toBeGreaterThan(15);
+    expect(pageLoadsAfterPush).toBeGreaterThanOrEqual(1);
+    expect(container.textContent).toContain(
+      'Context compressed (240 -> ~120).',
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    await flush();
+    await flush();
+    expect(container.textContent).toContain(
+      'Context compressed (340 -> ~220).',
+    );
+  });
+
+  it('cancels a pending projection retry on unmount', async () => {
+    vi.useFakeTimers();
+    const events = [...HISTORY_EVENTS];
+    let pushed = false;
+    let probesAfterPush = 0;
+    const { provider, getTranscript, streams } = stubProvider(events);
+    const compaction = event(
+      4,
+      'context_compacted',
+      {
+        itemId: 'context_compaction_42',
+        compactionRevision: 42,
+        contextCompression: {
+          phase: 'done',
+          originalTokenCount: 200,
+          newTokenCount: 80,
+          originalTokenCountIsEstimated: false,
+          newTokenCountIsEstimated: true,
+        },
+      },
+      6000,
+    );
+    const stale = { events, lastEventId: 3, history: 'items' as const };
+    getTranscript.mockImplementation(async (_sessionId, options) => {
+      if (!pushed) return stale;
+      if (options?.limit === 1) {
+        probesAfterPush += 1;
+        return stale;
+      }
+      return stale;
+    });
+    await render(provider);
+    await flush();
+    await act(async () => {
+      pushed = true;
+      streams[0]!.established();
+      streams[0]!.push(compaction);
+    });
+    await flush();
+    expect(probesAfterPush).toBe(1);
+    const { root, container } = mounted.pop()!;
+    act(() => root.unmount());
+    container.remove();
+    const callsAtUnmount = getTranscript.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    await flush();
+    expect(getTranscript.mock.calls.length).toBe(callsAtUnmount);
+    expect(probesAfterPush).toBe(1);
+  });
+
+  it('refreshes once when the bounded projection retry is exhausted', async () => {
+    vi.useFakeTimers();
+    const events = [...HISTORY_EVENTS];
+    let pushed = false;
+    let probesAfterPush = 0;
+    let pageLoadsAfterPush = 0;
+    const { provider, getTranscript, streams } = stubProvider(events);
+    const compaction = event(
+      4,
+      'context_compacted',
+      {
+        itemId: 'context_compaction_42',
+        compactionRevision: 42,
+        contextCompression: {
+          phase: 'done',
+          originalTokenCount: 200,
+          newTokenCount: 80,
+          originalTokenCountIsEstimated: false,
+          newTokenCountIsEstimated: true,
+        },
+      },
+      6000,
+    );
+    const stale = { events, lastEventId: 3, history: 'items' as const };
+    const fresh = {
+      events: [...events, compaction],
+      lastEventId: 4,
+      history: 'items' as const,
+    };
+    getTranscript.mockImplementation(async (_sessionId, options) => {
+      if (!pushed) return stale;
+      if (options?.limit === 1) {
+        probesAfterPush += 1;
+        return stale;
+      }
+      pageLoadsAfterPush += 1;
+      return probesAfterPush >= 15 ? fresh : stale;
+    });
+    const container = await render(provider);
+    await flush();
+    await act(async () => {
+      pushed = true;
+      streams[0]!.established();
+      streams[0]!.push(compaction);
+    });
+    await flush();
+    expect(probesAfterPush).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200 * 15);
+    });
+    await flush();
+    await flush();
+    expect(probesAfterPush).toBe(15);
+    expect(pageLoadsAfterPush).toBe(1);
+    expect(container.textContent).toContain('Context compressed (200 -> ~80).');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(probesAfterPush).toBe(15);
   });
 
   it('drops frames for another session', async () => {
@@ -924,5 +1568,105 @@ describe('ManagedTrajectoryView', () => {
     await flush();
     // s2 is idle by now, so a late bump from s1 would re-read its window.
     expect(getTranscript.mock.calls.length).toBe(before);
+  });
+
+  it('renders repeated tool call ids as separate rows per persisted item', async () => {
+    const { provider } = stubProvider(
+      [
+        event(1, 'accepted', {
+          itemId: 'item_t1_input',
+          prompt: [{ type: 'text', text: 'first prompt' }],
+        }),
+        event(
+          2,
+          'tool_requested',
+          {
+            itemId: 'item_t1_tool_1',
+            toolCallId: 'call_shared',
+            toolName: 'read_file',
+            title: 'Read README.md',
+            status: 'pending',
+          },
+          2000,
+        ),
+        event(
+          3,
+          'tool_completed',
+          {
+            itemId: 'item_t1_tool_1',
+            toolCallId: 'call_shared',
+            toolName: 'read_file',
+            title: 'Read README.md',
+            status: 'completed',
+          },
+          3000,
+        ),
+        event(
+          4,
+          'accepted',
+          {
+            itemId: 'item_t2_input',
+            prompt: [{ type: 'text', text: 'second prompt' }],
+          },
+          4000,
+        ),
+        event(
+          5,
+          'tool_requested',
+          {
+            itemId: 'item_t2_tool_1',
+            toolCallId: 'call_shared',
+            toolName: 'grep_search',
+            title: 'Search CHANGELOG.md',
+            status: 'pending',
+          },
+          5000,
+        ),
+        event(
+          6,
+          'tool_completed',
+          {
+            itemId: 'item_t2_tool_1',
+            toolCallId: 'call_shared',
+            toolName: 'grep_search',
+            title: 'Search CHANGELOG.md',
+            status: 'completed',
+          },
+          6000,
+        ),
+      ],
+      [],
+    );
+    const container = await render(provider);
+    await flush();
+    const panel = container.querySelector('[data-testid="trajectory-panel"]');
+    expect(panel).not.toBeNull();
+    expect(panel!.textContent).toContain('first prompt');
+    expect(panel!.textContent).toContain('second prompt');
+    expect(panel!.textContent).toContain('Read README.md');
+    expect(panel!.textContent).toContain('Search CHANGELOG.md');
+  });
+
+  it('does not apply a navigation target while the keep-alive view is inactive', async () => {
+    const consume = vi.fn();
+    const { provider } = stubProvider(HISTORY_EVENTS);
+    const container = await render(provider, 's1', SESSION_CAPABILITIES, {
+      active: false,
+      navigation: {
+        sessionId: 's1',
+        target: { callId: 'call-1', records: ['i1'] },
+        consume,
+        locate: () => true,
+      },
+    });
+    await flush();
+    const panel = container.querySelector('[data-testid="trajectory-panel"]');
+    expect(panel).not.toBeNull();
+    expect(panel!.textContent).toContain('Read note.txt');
+    expect(consume).not.toHaveBeenCalled();
+    expect(panel!.querySelectorAll('[aria-selected="true"]').length).toBe(0);
+    expect(container.textContent).not.toContain(
+      'No unique match in the loaded history of the current session.',
+    );
   });
 });

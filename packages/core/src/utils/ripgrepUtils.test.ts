@@ -761,6 +761,7 @@ describe('ripgrepUtils', () => {
       expect(systemProbe).toHaveBeenCalledWith(
         'rg',
         [
+          '--no-config',
           '--json',
           '--no-messages',
           '--path-separator',
@@ -852,6 +853,22 @@ describe('ripgrepUtils', () => {
         recovery: { selectionMode: 'system' },
       });
       expect(execFile.mock.calls[0][0]).toBe('rg');
+    });
+
+    it('scrubs RIPGREP_CONFIG_PATH before probing and executing ripgrep', async () => {
+      vi.stubEnv('RIPGREP_CONFIG_PATH', '/tmp/custom-ripgreprc');
+      vi.stubEnv('ripgrep_config_path', '/tmp/custom-ripgreprc-lower');
+      systemWorks();
+      mockRipgrepAttempt({ stdout: '' });
+
+      await runRipgrep(['--no-config', '--version']);
+      for (const opts of [
+        systemProbe.mock.calls[0]?.[2],
+        execFile.mock.calls[0]?.[2],
+      ] as Array<{ env?: NodeJS.ProcessEnv } | undefined>) {
+        expect(opts?.env?.['RIPGREP_CONFIG_PATH']).toBe('');
+        expect(opts?.env?.['ripgrep_config_path']).toBeUndefined();
+      }
     });
 
     it('reports the bundled failure when no system rg is installed', async () => {

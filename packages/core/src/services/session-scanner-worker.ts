@@ -23,8 +23,10 @@ export type SessionScannerWorkerOp =
   | 'verify-prefix'
   | 'scan-prompt-time'
   | 'scan-pr-commands'
+  | 'scan-posted-comments'
   | 'scan-artifacts'
-  | 'aggregate-token-ledger';
+  | 'aggregate-token-ledger'
+  | 'walk-contained';
 
 export const SESSION_SCANNER_WORKER_DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 export const SESSION_SCANNER_WORKER_DEFAULT_MAX_IN_FLIGHT = 64;
@@ -190,6 +192,10 @@ export function isSessionScannerWorkerDisabled(): boolean {
 export function isSessionScannerWorkerEnabled(): boolean {
   if (isSessionScannerWorkerDisabled()) return false;
   if (isEnvTruthy('QWEN_SESSION_SCAN_WORKER')) return true;
+  return workerModeRefCount > 0;
+}
+
+export function hasActiveSessionScannerWorkerOwners(): boolean {
   return workerModeRefCount > 0;
 }
 
@@ -546,6 +552,10 @@ class PersistentScannerWorker {
       child = spawn(this.binaryPath, args, {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
+        env: {
+          ...process.env,
+          MALLOC_ARENA_MAX: process.env['MALLOC_ARENA_MAX'] || '2',
+        },
       });
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;

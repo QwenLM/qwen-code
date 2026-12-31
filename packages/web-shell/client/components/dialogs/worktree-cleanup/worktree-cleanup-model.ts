@@ -10,6 +10,11 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import {
+  hasOtherWorkspaceActiveSession,
+  isCurrentWorkspaceCheckout,
+  sameWorkspacePath,
+} from './worktree-ownership-scope';
 
 export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -25,20 +30,49 @@ export type WorktreeGovernanceFilter =
   | 'noSession'
   | 'clean'
   | 'dirty'
+  | 'blocked'
+  | 'occupied'
+  | 'ahead'
   | 'stale7d';
 
 export const WORKTREE_GOVERNANCE_FILTERS: readonly WorktreeGovernanceFilter[] =
-  ['all', 'safe', 'terminalPr', 'noSession', 'clean', 'dirty', 'stale7d'];
+  [
+    'all',
+    'safe',
+    'blocked',
+    'occupied',
+    'ahead',
+    'terminalPr',
+    'noSession',
+    'clean',
+    'dirty',
+    'stale7d',
+  ];
 
 export type WorktreeSafetyBlockReason =
   | 'main'
   | 'current_workspace'
+  | 'other_workspace'
   | 'bare'
   | 'locked'
   | 'running_session'
+  | 'ahead'
+  | 'other_workspace_session'
   | 'dirty'
   | 'status_pending'
   | 'status_unavailable';
+
+export type WorktreeForceBlockReason =
+  | 'main'
+  | 'current_workspace'
+  | 'other_workspace'
+  | 'bare'
+  | 'running_session'
+  | 'ahead'
+  | 'other_workspace_session'
+  | 'status_pending'
+  | 'sessions_unknown'
+  | 'not_reclaimable';
 
 export type WorktreeTerminalPrState = 'merged' | 'closed' | null;
 
@@ -50,6 +84,13 @@ export interface WorktreeGovernanceEntry {
   isClean: boolean;
   isDirty: boolean;
   dirtyCount: number;
+  ahead: number | null;
+  sessionTotalCount: number;
+  activeSessionCount: number;
+  archivedSessionCount: number;
+  isCurrentWorkspaceCheckout: boolean;
+  isOtherWorkspace: boolean;
+  hasOtherWorkspaceActiveSession: boolean;
   hasRunningSession: boolean;
   hasNoSession: boolean;
   terminalPrState: WorktreeTerminalPrState;
@@ -58,6 +99,8 @@ export interface WorktreeGovernanceEntry {
   isStale7d: boolean;
   isSafeToClean: boolean;
   blockReason: WorktreeSafetyBlockReason | null;
+  isForceCleanEligible: boolean;
+  forceBlockReason: WorktreeForceBlockReason | null;
 }
 
 export type WorktreeGovernanceCounts = Record<WorktreeGovernanceFilter, number>;
@@ -143,25 +186,101 @@ function computeDirtyCount(status: DaemonGitWorktreeStatus): number {
   );
 }
 
+/**
+ * The one part of a classification that moves with the clock. Exported so a
+ * caller caching entries can re-check just this instead of re-classifying a
+ * row whose inputs have not changed.
+ */
+export function isWorktreeStale7d(
+  worktree: DaemonGitWorktree,
+  lastActivityMs: number | null,
+  hasRunningSession: boolean,
+  nowMs: number,
+): boolean {
+  return (
+    !worktree.isMain &&
+    !worktree.isWorkspace &&
+    lastActivityMs !== null &&
+    !hasRunningSession &&
+    nowMs - lastActivityMs >= SEVEN_DAYS_MS
+  );
+}
+
 export function classifyWorktreeGovernance(
   worktree: DaemonGitWorktree,
   status: WorktreeStatusEntry | undefined,
   sessions: readonly DaemonSessionSummary[],
   nowMs: number = Date.now(),
+  currentWorkspaceCwd?: string,
 ): WorktreeGovernanceEntry {
   const isPrunable = worktree.prunable !== undefined;
-  const hasRunningSession = sessions.some(isSessionRunningOrActive);
-  const hasNoSession = !worktree.isMain && sessions.length === 0;
-  const terminalPrState = classifyTerminalPrState(sessions);
+  const summary = worktree.sessionSummary;
+  const currentWsCheckout = isCurrentWorkspaceCheckout(
+    worktree,
+    currentWorkspaceCwd,
+  );
+  const isOtherWorkspace = worktree.isWorkspace && !currentWsCheckout;
+
+  const sessionTotalCount =
+    summary !== undefined ? summary.totalCount : sessions.length;
+  const archivedSessionCount =
+    summary !== undefined
+      ? summary.archivedCount
+      : sessions.filter((session) => session.isArchived === true).length;
+  const activeSessionCount =
+    summary !== undefined
+      ? summary.activeCount
+      : Math.max(0, sessionTotalCount - archivedSessionCount);
+  const hasRunningSession =
+    summary !== undefined
+      ? summary.runningCount > 0
+      : sessions.some(isSessionRunningOrActive);
+  const otherWorkspaceActive = hasOtherWorkspaceActiveSession(
+    worktree,
+    sessions,
+    currentWorkspaceCwd,
+  );
+  // The legacy client session list only covers the current workspace, so an
+  // empty bucket from a daemon without `sessionSummary` is "no sessions
+  // known", never "no sessions exist": a sibling workspace may be running a
+  // session in this very checkout. Only the server summary, the current
+  // workspace's own checkout/ownership, or a session it owns proves the
+  // picture is complete.
+  const sessionStateKnown =
+    summary !== undefined ||
+    currentWsCheckout ||
+    (worktree.ownerWorkspaceCwd !== undefined &&
+      sameWorkspacePath(worktree.ownerWorkspaceCwd, currentWorkspaceCwd)) ||
+    sessions.some((session) =>
+      sameWorkspacePath(session.workspaceCwd, currentWorkspaceCwd),
+    );
+  const hasNoSession =
+    !worktree.isMain && !worktree.isWorkspace && sessionTotalCount === 0;
+  const terminalPrState: WorktreeTerminalPrState =
+    summary !== undefined
+      ? summary.hasOpenPr
+        ? null
+        : (summary.terminalPrState ?? null)
+      : classifyTerminalPrState(sessions);
   const hasMergedOrClosedPr = terminalPrState !== null;
-  const lastActivityMs = latestSessionActivityMs(sessions);
-  const isStale7d =
-    lastActivityMs !== null &&
-    !hasRunningSession &&
-    nowMs - lastActivityMs >= SEVEN_DAYS_MS;
+  const lastActivityMs =
+    summary !== undefined
+      ? parseTimestampMs(summary.latestActivityAt)
+      : latestSessionActivityMs(sessions);
+  const isStale7d = isWorktreeStale7d(
+    worktree,
+    lastActivityMs,
+    hasRunningSession,
+    nowMs,
+  );
 
   const readyAvailable =
     status?.kind === 'ready' && status.data.available === true;
+  // The wire also reports zero without an upstream, so zero cannot prove push state.
+  const ahead =
+    readyAvailable && status.data.ahead && status.data.ahead > 0
+      ? status.data.ahead
+      : null;
   const dirtyCount = readyAvailable ? computeDirtyCount(status.data) : 0;
   const isClean = readyAvailable && dirtyCount === 0;
   const isDirty = readyAvailable && dirtyCount > 0;
@@ -170,13 +289,17 @@ export function classifyWorktreeGovernance(
   if (worktree.isMain) {
     blockReason = 'main';
   } else if (worktree.isWorkspace) {
-    blockReason = 'current_workspace';
+    blockReason = currentWsCheckout ? 'current_workspace' : 'other_workspace';
   } else if (worktree.bare) {
     blockReason = 'bare';
   } else if (worktree.locked !== undefined) {
     blockReason = 'locked';
   } else if (hasRunningSession) {
     blockReason = 'running_session';
+  } else if (otherWorkspaceActive) {
+    blockReason = 'other_workspace_session';
+  } else if (ahead !== null) {
+    blockReason = 'ahead';
   } else if (!isPrunable) {
     if (status === undefined || status.kind === 'loading') {
       blockReason = 'status_pending';
@@ -187,6 +310,41 @@ export function classifyWorktreeGovernance(
     }
   }
 
+  // Force may bypass dirty/locked/status/unmerged checks, but only for
+  // worktrees that are clearly reclaimable: a closed-out PR, archived-only
+  // sessions, no sessions at all, or stale for 7+ days. Hard protections
+  // (main, workspaces, bare, live sessions) are never overridable — the
+  // server refuses a live-session removal at every force level — so a
+  // session picture the client cannot prove complete blocks force as
+  // unknown rather than being read as empty.
+  const hasArchivedOnlySessions =
+    archivedSessionCount > 0 && activeSessionCount === 0;
+  const isReclaimableForForce =
+    hasMergedOrClosedPr || hasArchivedOnlySessions || hasNoSession || isStale7d;
+
+  let forceBlockReason: WorktreeForceBlockReason | null = null;
+  if (worktree.isMain) {
+    forceBlockReason = 'main';
+  } else if (worktree.isWorkspace) {
+    forceBlockReason = currentWsCheckout
+      ? 'current_workspace'
+      : 'other_workspace';
+  } else if (worktree.bare) {
+    forceBlockReason = 'bare';
+  } else if (hasRunningSession) {
+    forceBlockReason = 'running_session';
+  } else if (otherWorkspaceActive) {
+    forceBlockReason = 'other_workspace_session';
+  } else if (ahead !== null) {
+    forceBlockReason = 'ahead';
+  } else if (!sessionStateKnown) {
+    forceBlockReason = 'sessions_unknown';
+  } else if (!isPrunable && (!status || status.kind === 'loading')) {
+    forceBlockReason = 'status_pending';
+  } else if (!isReclaimableForForce) {
+    forceBlockReason = 'not_reclaimable';
+  }
+
   return {
     worktree,
     sessions,
@@ -195,6 +353,13 @@ export function classifyWorktreeGovernance(
     isClean,
     isDirty,
     dirtyCount,
+    ahead,
+    sessionTotalCount,
+    activeSessionCount,
+    archivedSessionCount,
+    isCurrentWorkspaceCheckout: currentWsCheckout,
+    isOtherWorkspace,
+    hasOtherWorkspaceActiveSession: otherWorkspaceActive,
     hasRunningSession,
     hasNoSession,
     terminalPrState,
@@ -203,6 +368,8 @@ export function classifyWorktreeGovernance(
     isStale7d,
     isSafeToClean: blockReason === null,
     blockReason,
+    isForceCleanEligible: forceBlockReason === null,
+    forceBlockReason,
   };
 }
 
@@ -215,10 +382,16 @@ export function matchesGovernanceFilter(
       return true;
     case 'safe':
       return entry.isSafeToClean;
+    case 'ahead':
+      return entry.ahead !== null;
+    case 'occupied':
+      return entry.hasRunningSession || entry.hasOtherWorkspaceActiveSession;
+    case 'blocked':
+      return !entry.isSafeToClean;
     case 'terminalPr':
       return entry.hasMergedOrClosedPr;
     case 'noSession':
-      return entry.hasNoSession;
+      return entry.hasNoSession && entry.worktree.sessionSummary !== undefined;
     case 'clean':
       return entry.isClean;
     case 'dirty':
@@ -232,8 +405,11 @@ export function computeGovernanceCounts(
   entries: readonly WorktreeGovernanceEntry[],
 ): WorktreeGovernanceCounts {
   const counts: WorktreeGovernanceCounts = {
-    all: entries.length,
+    all: 0,
     safe: 0,
+    blocked: 0,
+    occupied: 0,
+    ahead: 0,
     terminalPr: 0,
     noSession: 0,
     clean: 0,
@@ -241,12 +417,9 @@ export function computeGovernanceCounts(
     stale7d: 0,
   };
   for (const entry of entries) {
-    if (entry.isSafeToClean) counts.safe += 1;
-    if (entry.hasMergedOrClosedPr) counts.terminalPr += 1;
-    if (entry.hasNoSession) counts.noSession += 1;
-    if (entry.isClean) counts.clean += 1;
-    if (entry.isDirty) counts.dirty += 1;
-    if (entry.isStale7d) counts.stale7d += 1;
+    for (const filter of WORKTREE_GOVERNANCE_FILTERS) {
+      if (matchesGovernanceFilter(entry, filter)) counts[filter] += 1;
+    }
   }
   return counts;
 }

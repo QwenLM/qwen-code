@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isShellResultDisplay } from '@qwen-code/sdk/daemon';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { getManagedClientId } from './managed-session-storage';
+import { modelShortcutKey } from '../model-shortcuts';
 import { webcrypto } from 'node:crypto';
 import { pendingQuestion } from './managed-question.test-fixtures';
 import {
@@ -31,6 +32,7 @@ import type { EditorHandle } from '../../hooks/useComposerCore';
 import { getComposerDraftStorageKey } from '../../hooks/useComposerCore';
 import { getSlashCommandCompletionResult } from '../../completions/slashCompletion';
 import { createInputAnnotationsFromComposerTags } from '../../utils/composerTag';
+import * as replyQuote from '../../utils/reply-quote';
 import type { ComponentProps } from 'react';
 import {
   ToolDetailsContext,
@@ -187,6 +189,10 @@ vi.mock('../ChatEditor', async () => {
               update('');
             },
             getText: () => input.current?.value ?? '',
+            submit: () =>
+              input.current?.form?.dispatchEvent(
+                new Event('submit', { bubbles: true, cancelable: true }),
+              ),
             focus: () => input.current?.focus(),
           }) as EditorHandle,
       );
@@ -1149,7 +1155,7 @@ describe('ManagedSessionsPage', () => {
       ).not.toBeNull();
       await click('Close tasks');
       expect(document.activeElement).toBe(
-        container.querySelector('[data-web-shell-focus-region]'),
+        container.querySelector('[data-web-shell-environment-toggle]'),
       );
     } finally {
       width.mockRestore();
@@ -1901,6 +1907,61 @@ describe('ManagedSessionsPage', () => {
       slot.remove();
     }
   });
+
+  it.each([false, true])(
+    'exposes Hooks only when the provider supports the selected row (supported=%s)',
+    async (supported) => {
+      const selected = summary('s1');
+      const other = summary('s2', { title: 'Background session' });
+      const list = vi.fn().mockImplementation(() => new Promise(() => {}));
+      provider = {
+        ...provider,
+        ...(supported ? {} : { exportSnapshot: vi.fn() }),
+        ...(supported ? { hooks: { list } } : {}),
+      };
+      mocks.client.listSessions.mockResolvedValue({
+        sessions: [selected, other],
+      });
+      mocks.client.getSession.mockResolvedValue(selected);
+      const slot = document.createElement('aside');
+      document.body.appendChild(slot);
+      try {
+        await render('s1', 'en', provider, slot);
+        await act(async () => {
+          slot
+            .querySelector<HTMLButtonElement>(
+              '[data-managed-session-id="s2"] button[aria-haspopup="menu"]',
+            )!
+            .dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+            );
+        });
+        const item = [
+          ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ].find((entry) => entry.textContent === 'Hooks');
+        expect(Boolean(item)).toBe(supported);
+        expect(list).not.toHaveBeenCalled();
+        if (item) {
+          await act(async () => item.click());
+          expect(list).toHaveBeenCalledWith(
+            's2',
+            expect.objectContaining({ signal: expect.any(AbortSignal) }),
+          );
+          expect(
+            document.querySelector('[role="dialog"]')?.textContent,
+          ).toContain('Hooks · Background session');
+          expect(onSelect).not.toHaveBeenCalled();
+          const signal = list.mock.calls[0]![1].signal as AbortSignal;
+          expect(signal.aborted).toBe(false);
+          await render('s2', 'en', provider, slot);
+          expect(signal.aborted).toBe(true);
+          expect(document.querySelector('[role="dialog"]')).toBeNull();
+        }
+      } finally {
+        slot.remove();
+      }
+    },
+  );
 
   it.each(['permission', 'provider', 'interactivity'] as const)(
     'gates sidebar Rename by %s',
@@ -3121,6 +3182,17 @@ describe('ManagedSessionsPage', () => {
       workspaceId: 'session-workspace',
     });
     expect(mocks.editorProps?.sessionId).toBeUndefined();
+    const key = modelShortcutKey({
+      providerKey: provider.storageKey,
+      workspaceId: 'session-workspace',
+    })!;
+    expect(mocks.editorProps?.modelShortcutsKey).toBe(key);
+    expect(localStorage.getItem(key)).toBeNull();
+    await act(async () => {
+      mocks.editorProps!.onSelectModel!('B');
+      await flush();
+    });
+    expect(JSON.parse(localStorage.getItem(key)!).recent).toHaveLength(1);
   });
 
   it('uses the selected managed draft workspace for model picker content', async () => {
@@ -3263,6 +3335,10 @@ describe('ManagedSessionsPage', () => {
     vi.mocked(provider.modelChange!.submit).mockRejectedValueOnce(
       new TypeError('rejected'),
     );
+    const key = modelShortcutKey({
+      providerKey: provider.storageKey,
+      workspaceId: 'ws',
+    })!;
     await render('s1');
     expect(mocks.editorProps?.currentModel).toBe('B');
     expect(mocks.editorProps?.contextUsageKnown).toBe(false);
@@ -3270,6 +3346,7 @@ describe('ManagedSessionsPage', () => {
       mocks.editorProps?.onSelectModel?.('A');
       await flush();
     });
+    expect(localStorage.getItem(key)).toBeNull();
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
       'Could not change the model. Check the current selection and try again.',
     );
@@ -3301,11 +3378,24 @@ describe('ManagedSessionsPage', () => {
     await render('s1', 'en', provider, undefined, false);
     expect(provider.modelChange!.queryOptions).not.toHaveBeenCalled();
     expect(mocks.editorProps?.visibleToolbarActions).toEqual([]);
+    expect(mocks.editorProps?.modelShortcutsKey).toBeUndefined();
     expect(mocks.editorProps?.modelControlsDisabled).toBe(true);
     await act(async () => {
       mocks.editorProps?.onSelectModel?.('B');
     });
     expect(provider.modelChange!.submit).not.toHaveBeenCalled();
+  });
+
+  it('hides shortcut scope when model options are unsupported', async () => {
+    const session = switchableSession();
+    modelApi(() => session);
+    vi.mocked(provider.modelChange!.queryOptions).mockResolvedValueOnce({
+      supported: false,
+      modelSelection: session.modelSelection ?? { revision: 0 },
+      models: [],
+    });
+    await render('s1');
+    expect(mocks.editorProps?.modelShortcutsKey).toBeUndefined();
   });
 
   it('keeps observed zero distinct from unknown and never carries an observation into another Session', async () => {
@@ -3954,6 +4044,10 @@ describe('ManagedSessionsPage', () => {
     await escape({}, document.body);
     expect(mocks.client.cancel).not.toHaveBeenCalled();
     await render('s1', 'en', provider, null);
+    // First Escape arms the confirmation window without cancelling yet.
+    await escape({}, document.body);
+    expect(mocks.client.cancel).not.toHaveBeenCalled();
+    // Second Escape within the window confirms cancellation.
     await escape({}, document.body);
     expect(mocks.client.cancel).toHaveBeenCalledOnce();
   });
@@ -4607,9 +4701,20 @@ describe('ManagedSessionsPage', () => {
     const respond = vi
       .fn()
       .mockRejectedValueOnce(new Error('unconfirmed'))
-      .mockResolvedValue(undefined);
+      .mockImplementation(async (_action, _response, command) => {
+        command.onAccepted({ operationId: 'question-op', sessionId: 's1' });
+        await flush();
+        throw new Error('unconfirmed');
+      });
+    const confirmResponse = vi.fn(async (sessionId, operationId, command) => {
+      command.onAccepted({ sessionId, operationId });
+      command.onSettlement({ sessionId, operationId, status: 'completed' });
+    });
     const listPending = vi.fn().mockResolvedValue([question]);
-    provider = { ...provider, actions: { listPending, respond } };
+    provider = {
+      ...provider,
+      actions: { listPending, respond, confirmResponse },
+    };
     await render('s1');
     await act(async () => flush());
     const card = container.querySelector('[data-testid="managed-approval"]')!;
@@ -4693,6 +4798,16 @@ describe('ManagedSessionsPage', () => {
         { questionId: 'q2', text: 'Custom answer 1' },
       ],
     });
+    await act(async () => {
+      submitButton().click();
+      await flush();
+    });
+    expect(confirmResponse).toHaveBeenCalledWith(
+      's1',
+      'question-op',
+      expect.anything(),
+    );
+    expect(respond).toHaveBeenCalledTimes(2);
     expect(
       container.querySelector('[data-testid="managed-approval"]'),
     ).toBeNull();
@@ -6109,9 +6224,10 @@ describe('ManagedSessionsPage', () => {
       );
       await render('bound');
 
-      // Without workspaceTurns the composer stays hidden, but Cancel does not.
+      // Without workspaceTurns the composer stays hidden, but Cancel does not;
+      // with workspaceTurns the standard composer stop button owns cancellation.
       expect(container.querySelector('textarea') !== null).toBe(workspaceTurns);
-      await click('Cancel turn');
+      await click(workspaceTurns ? 'Stop managed task' : 'Cancel turn');
 
       expect(mocks.client.cancel).toHaveBeenCalledWith(
         'bound',
@@ -7032,6 +7148,7 @@ describe('ManagedSessionsPage', () => {
     expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(2);
     expect(mocks.client.submitPrompt.mock.calls[1]).toEqual(original);
     expect(messageErrorTexts()).toEqual([]);
+    expect(container.querySelector('textarea')?.value).toBe('');
   });
 
   function seedPending(record: {
@@ -7986,7 +8103,7 @@ describe('ManagedSessionsPage', () => {
     );
     await render('s1');
     expect(container.querySelector('textarea')?.disabled).toBe(true);
-    await click('Cancel turn');
+    await click('Stop managed task');
     expect(mocks.client.cancel).toHaveBeenCalledWith(
       's1',
       'p1',
@@ -8050,6 +8167,32 @@ describe('ManagedSessionsPage', () => {
     expect(container.querySelector('textarea')?.disabled).toBe(true);
     expect(mocks.client.createSession).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['p1', 'workspace_wait', true],
+    ['p2', 'workspace_wait', false],
+    ['p1', 'workspace_wait_ended', false],
+    ['p1', 'failed', false],
+    ['p1', 'cancelling', false],
+  ] as const)(
+    'shows mount wait only for active %s with status %s',
+    async (activeTurnId, status, visible) => {
+      mocks.client.getSession.mockResolvedValue(
+        summary('s1', { phase: 'agent_running', activeTurnId }),
+      );
+      const wait = { ...event(1, ''), type: 'workspace_wait' as const };
+      mocks.client.getTranscript.mockResolvedValue({
+        events: [wait, { ...wait, id: 2, type: status }],
+        lastEventId: 2,
+      });
+      await render('s1', 'zh-CN');
+      expect(
+        container
+          .querySelector('[data-managed-progress]')
+          ?.textContent?.includes('工作区正忙'),
+      ).toBe(visible);
+    },
+  );
 
   it.each(['completed', 'failed', 'cancelled'] as const)(
     'keeps elapsed progress during silent intervals and removes it on %s',
@@ -8117,6 +8260,28 @@ describe('ManagedSessionsPage', () => {
     );
     expect(container.querySelector('textarea')?.value).toBe('Keep this prompt');
     expect(container.querySelector('textarea')?.disabled).toBe(false);
+  });
+
+  it('retries a rejected quoted prompt with the full expanded content', async () => {
+    const quote = replyQuote.createReplyQuote({ messageId: 'a', text: 'Q' })!;
+    const expanded = replyQuote.expandPromptWithReplyQuotes([quote], 'Why?');
+    mocks.client.submitPrompt.mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(413, 'a', 'b'),
+    );
+    await render('s1');
+    await input('Why?');
+    await act(async () => {
+      mocks.editorProps!.onSubmit!(expanded, undefined, undefined, vi.fn(), {
+        draftText: 'Why?',
+      });
+      await flush();
+    });
+    expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(1);
+    await retryMessage();
+    expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(2);
+    expect(mocks.client.submitPrompt.mock.calls[1]![1]).toMatchObject({
+      text: expanded,
+    });
   });
 
   it('renders the unavailable fallback and no fetching when no provider is supplied', async () => {

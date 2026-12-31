@@ -1,0 +1,185 @@
+.diffContainer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+  border-top: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+  background: var(--background);
+  overflow: hidden;
+}
+
+.renameNotice,
+.footerNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  color: var(--muted-foreground);
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.renameNotice {
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.18));
+}
+
+.footerNotice {
+  border-top: 1px solid var(--border, rgba(128, 128, 128, 0.18));
+}
+
+.diffScroll {
+  /* Pin the horizontal scroll origin to the left even in RTL shells so long
+     diff lines still begin at the old/new line-number column. */
+  direction: ltr;
+  width: 100%;
+  max-width: 100%;
+  max-height: 460px;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.diffScroll:focus-visible {
+  outline: 2px solid var(--primary, #3b82f6);
+  outline-offset: -2px;
+}
+
+.diffLines {
+  min-width: 100%;
+  width: max-content;
+}
+
+.diffLine {
+  /* oldNo / newNo / marker / content are a LTR diff row; RTL would swap the
+     columns and right-align the code. */
+  direction: ltr;
+  display: flex;
+  align-items: stretch;
+  min-height: calc(18px * var(--web-shell-font-scale, 1));
+  line-height: 1.5;
+}
+
+.diffLineAdd {
+  background: var(--success-bg, rgba(34, 197, 94, 0.14));
+}
+
+.diffLineDel {
+  background: var(--error-bg, rgba(239, 68, 68, 0.14));
+}
+
+.diffLineHeader {
+  background: var(--agent-blue-100, rgba(59, 130, 246, 0.1));
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+
+.diffLineContext {
+  background: transparent;
+}
+
+.diffLineNo {
+  width: calc(38px * var(--web-shell-font-scale, 1));
+  flex-shrink: 0;
+  text-align: right;
+  padding: 0 6px 0 4px;
+  user-select: none;
+  color: var(--muted-foreground);
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}
+
+.diffMarker {
+  width: calc(14px * var(--web-shell-font-scale, 1));
+  flex-shrink: 0;
+  text-align: center;
+  user-select: none;
+  color: var(--muted-foreground);
+}
+
+.diffLineAdd .diffMarker {
+  color: var(--success-color, #22c55e);
+}
+
+.diffLineDel .diffMarker {
+  color: var(--error-color, #ef4444);
+}
+
+.diffContent {
+  flex: 1 0 auto;
+  white-space: pre;
+  padding-right: 12px;
+  color: var(--foreground);
+}
+
+.diffLineHeader .diffContent {
+  color: var(--muted-foreground);
+}
+
+.stateBox {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 10px 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+  color: var(--muted-foreground);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.stateRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.errorDetail {
+  margin: 0;
+  max-width: 100%;
+  color: var(--error-color, #ef4444);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border, rgba(128, 128, 128, 0.3));
+  border-top-color: var(--primary, #3b82f6);
+  border-radius: 50%;
+  animation: prFileDiffSpin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes prFileDiffSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}

@@ -467,8 +467,8 @@ impl<'a> JsonParser<'a> {
     }
 
 
-    /// Parses a JSON object key as a borrowed slice when it contains no escapes,
-    /// otherwise falls back to allocating.
+    /// Parses a JSON object key by delegating to `parse_string`, so it always
+    /// allocates and applies the same lone-surrogate rejection.
     pub(crate) fn parse_key(&mut self) -> Result<String, ()> {
         self.parse_string()
     }

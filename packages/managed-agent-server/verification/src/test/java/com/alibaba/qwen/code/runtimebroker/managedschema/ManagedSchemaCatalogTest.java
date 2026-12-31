@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.managedschema;
 
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -10,6 +11,7 @@ import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -30,6 +32,26 @@ class ManagedSchemaCatalogTest {
                     var error = assertThrows(SQLException.class,
                             () -> ManagedSchemaCatalog.requireApplicationCatalog(connection));
                     assertTrue(error.getMessage().contains("requires strict SQL mode"));
+                }
+            }
+        }
+    }
+
+    @Test
+    void requiresReadCommittedSessionIsolationWithoutReadingGlobalDefaults() throws Exception {
+        for (String[] engine : new String[][] {
+                {"MySQL", "8.4.11"},
+                {"MariaDB", "10.11.18-MariaDB"},
+                {"MySQL", "10.11.18-MariaDB"}}) {
+            try (var data = fixture(false)) {
+                ManagedSchemaCatalog.requireApplicationCatalog(adapted(data, engine[0], engine[1], 1, 1,
+                        "STRICT_TRANS_TABLES", "READ-COMMITTED"));
+                for (String isolation : new String[] {
+                        "", "REPEATABLE-READ", "READ-UNCOMMITTED", "SERIALIZABLE"}) {
+                    var connection = adapted(data, engine[0], engine[1], 1, 1, "STRICT_TRANS_TABLES", isolation);
+                    var error = assertThrows(SQLException.class,
+                            () -> ManagedSchemaCatalog.requireApplicationCatalog(connection));
+                    assertTrue(error.getMessage().contains("requires READ COMMITTED transaction isolation"));
                 }
             }
         }
@@ -139,6 +161,21 @@ class ManagedSchemaCatalogTest {
                 }
             }
         }
+        String childProofBody = "\n    CONSTRAINT ck_probe CHECK (external_package_child_proof_json IS NULL OR ("
+                + "parent_session_id IS NOT NULL AND child_depth = 1"
+                + " AND OCTET_LENGTH(external_package_child_proof_json) <= 65536))\n";
+        String childProofStored = "(`external_package_child_proof_json` is null) or ((`parent_session_id` is not null)"
+                + " and (`child_depth` = 1) and (length(`external_package_child_proof_json`) <= 65536))";
+        try (var data = fixture(true); var update = data.prepareStatement(
+                "UPDATE catalog_fixture.check_constraints SET check_clause=?")) {
+            update.setString(1, childProofStored);
+            update.executeUpdate();
+            ManagedSchemaCatalog.validateChecks(data, "ma_operation", childProofBody);
+            update.setString(1, childProofStored.replace("65536", "65537"));
+            update.executeUpdate();
+            assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validateChecks(data, "ma_operation", childProofBody));
+        }
     }
 
     @Test
@@ -209,6 +246,28 @@ class ManagedSchemaCatalogTest {
     }
 
     @Test
+    void missingCheckDoesNotHideAnInvalidOrUnreadableSibling() throws Exception {
+        String body = "\n    CONSTRAINT ck_absent CHECK (state <> 'NEW')," + BODY;
+        try (var data = fixture(true); var statement = data.createStatement()) {
+            ManagedSchemaCatalog.validateChecks(data, "ma_operation", body);
+            statement.execute("UPDATE catalog_fixture.table_constraints SET enforced='NO'");
+            assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validateChecks(data, "ma_operation", body));
+            statement.execute("UPDATE catalog_fixture.table_constraints SET enforced='YES'");
+            statement.execute("UPDATE catalog_fixture.check_constraints SET check_clause='1 = 0'");
+            assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validateChecks(data, "ma_operation", body));
+            statement.execute("DELETE FROM catalog_fixture.check_constraints");
+            assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validateChecks(data, "ma_operation", body));
+            statement.execute("DELETE FROM catalog_fixture.table_constraints");
+            ManagedSchemaCatalog.validateChecks(data, "ma_operation", body);
+            ManagedSchemaCatalog.validateChecks(
+                    mariaDb(data, "MySQL", 1, 1), "ma_operation", body);
+        }
+    }
+
+    @Test
     void stillRejectsMySqlNotEnforcedAndBothEnginesExpressionDrift() throws Exception {
         try (var data = fixture(true); var statement = data.createStatement()) {
             ManagedSchemaCatalog.validateChecks(data, "ma_operation", BODY);
@@ -222,6 +281,110 @@ class ManagedSchemaCatalogTest {
             assertThrows(SQLException.class,
                     () -> ManagedSchemaCatalog.validateChecks(mariaDb(data, "MySQL", 1, 1),
                             "ma_operation", BODY));
+        }
+    }
+
+    @Test
+    void validatesFullSchemaWithSchemaWideQueriesInsteadOfPerTableLookups() throws Exception {
+        var url = "jdbc:h2:mem:catalog-bulk-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        try (var raw = DriverManager.getConnection(url)) {
+            ManagedSchema.initialize(new SingleConnectionDataSource(raw, true));
+            var metadataCalls = new AtomicInteger();
+            var preparedStatements = new AtomicInteger();
+            DatabaseMetaData countingMetadata = (DatabaseMetaData) Proxy.newProxyInstance(
+                    ManagedSchemaCatalogTest.class.getClassLoader(),
+                    new Class<?>[] {DatabaseMetaData.class},
+                    (proxy, method, args) -> {
+                        if (method.getName().startsWith("get")
+                                && java.sql.ResultSet.class.equals(method.getReturnType())) {
+                            metadataCalls.incrementAndGet();
+                        }
+                        return invoke(method, raw.getMetaData(), args);
+                    });
+            Connection countingConnection = (Connection) Proxy.newProxyInstance(
+                    ManagedSchemaCatalogTest.class.getClassLoader(),
+                    new Class<?>[] {Connection.class},
+                    (proxy, method, args) -> {
+                        if ("getMetaData".equals(method.getName())) {
+                            return countingMetadata;
+                        }
+                        if ("prepareStatement".equals(method.getName())) {
+                            preparedStatements.incrementAndGet();
+                        }
+                        return invoke(method, raw, args);
+                    });
+            ManagedSchema.validate(new SingleConnectionDataSource(countingConnection, true));
+            // Schema-wide validation issues O(1) metadata + SQL calls regardless of table count (63+ tables).
+            assertTrue(metadataCalls.get() <= 2, "Expected <= 2 metadata ResultSet calls, got " + metadataCalls.get());
+            assertTrue(preparedStatements.get() <= 6,
+                    "Expected <= 6 prepared statements, got " + preparedStatements.get());
+            // Schema-wide foreign key check still rejects any added foreign key constraint.
+            try (var st = raw.createStatement()) {
+                st.execute("ALTER TABLE ma_session ADD CONSTRAINT fk_probe_tenant"
+                        + " FOREIGN KEY (tenant_id) REFERENCES ma_tenant_guard(tenant_id)");
+            }
+            var fkError = assertThrows(IllegalStateException.class,
+                    () -> ManagedSchema.validate(new SingleConnectionDataSource(raw, true)));
+            assertTrue(fkError.getCause() != null
+                    && fkError.getCause().getMessage().contains("must not contain foreign keys: ma_session"),
+                    String.valueOf(fkError.getCause()));
+        }
+    }
+
+    @Test
+    void fullSchemaSnapshotRejectsDisabledAndUnreadableChecksWhileAllowingAbsentOnes() throws Exception {
+        var url = "jdbc:h2:mem:catalog-check-states-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        try (var raw = DriverManager.getConnection(url)) {
+            ManagedSchema.initialize(new SingleConnectionDataSource(raw, true));
+            // 1. Disabled CHECK (ENFORCED = 'NO') must fail closed through the full-schema snapshot path.
+            Connection disabledCheckConnection = (Connection) Proxy.newProxyInstance(
+                    ManagedSchemaCatalogTest.class.getClassLoader(),
+                    new Class<?>[] {Connection.class},
+                    (proxy, method, args) -> {
+                        if ("prepareStatement".equals(method.getName())
+                                && ((String) args[0]).contains("INFORMATION_SCHEMA.CHECK_CONSTRAINTS")) {
+                            args[0] = ((String) args[0]).replace(
+                                    "t.ENFORCED",
+                                    "CASE WHEN LOWER(t.CONSTRAINT_NAME) = 'ck_ma_operation_kind'"
+                                            + " THEN 'NO' ELSE t.ENFORCED END");
+                        }
+                        return invoke(method, raw, args);
+                    });
+            var disabledError = assertThrows(IllegalStateException.class,
+                    () -> ManagedSchema.validate(new SingleConnectionDataSource(disabledCheckConnection, true)));
+            assertTrue(disabledError.getCause() != null
+                    && disabledError.getCause().getMessage()
+                            .contains("Managed schema check differs: ma_operation.ck_ma_operation_kind")
+                    && disabledError.getCause().getMessage().contains("actual=null"),
+                    String.valueOf(disabledError.getCause()));
+
+            // 2. Unreadable CHECK (present in TABLE_CONSTRAINTS, missing from CHECK_CONSTRAINTS) must fail closed.
+            Connection unreadableCheckConnection = (Connection) Proxy.newProxyInstance(
+                    ManagedSchemaCatalogTest.class.getClassLoader(),
+                    new Class<?>[] {Connection.class},
+                    (proxy, method, args) -> {
+                        if ("prepareStatement".equals(method.getName())
+                                && ((String) args[0]).contains("INFORMATION_SCHEMA.CHECK_CONSTRAINTS")) {
+                            args[0] = ((String) args[0]).replace(
+                                    "AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME",
+                                    "AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME"
+                                            + " AND LOWER(c.CONSTRAINT_NAME) <> 'ck_ma_operation_kind'");
+                        }
+                        return invoke(method, raw, args);
+                    });
+            var unreadableError = assertThrows(IllegalStateException.class,
+                    () -> ManagedSchema.validate(new SingleConnectionDataSource(unreadableCheckConnection, true)));
+            assertTrue(unreadableError.getCause() != null
+                    && unreadableError.getCause().getMessage()
+                            .contains("Managed schema check differs: ma_operation.ck_ma_operation_kind")
+                    && unreadableError.getCause().getMessage().contains("actual=null"),
+                    String.valueOf(unreadableError.getCause()));
+
+            // 3. Genuinely absent CHECK (dropped from TABLE_CONSTRAINTS) remains accepted per #21306.
+            try (var st = raw.createStatement()) {
+                st.execute("ALTER TABLE ma_operation DROP CONSTRAINT ck_ma_operation_kind");
+            }
+            ManagedSchema.validate(new SingleConnectionDataSource(raw, true));
         }
     }
 
@@ -265,6 +428,157 @@ class ManagedSchemaCatalogTest {
         org.junit.jupiter.api.Assertions.assertEquals(parsedCanonical, parsedTabIndented);
     }
 
+    @Test
+    void validatesTextColumnMetadataAndRejectsNarrowOrMismatchedTypes() throws Exception {
+        String textTableDdl = """
+                CREATE TABLE ma_text_meta (
+                    id VARCHAR(32) NOT NULL,
+                    payload TEXT NULL,
+                    wide_body LONGTEXT NULL,
+                    CONSTRAINT pk_text_meta PRIMARY KEY (id)
+                ) ENGINE=InnoDB;
+                """;
+        var parsed = ManagedSchemaDdlParser.parse(textTableDdl);
+        var tables = java.util.Set.of("ma_text_meta");
+        var url = "jdbc:h2:mem:catalog-text-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        try (var raw = DriverManager.getConnection(url);
+                var stmt = raw.createStatement()) {
+            stmt.execute(textTableDdl);
+            ManagedSchemaCatalog.validate(raw, parsed, tables, false);
+
+            // Narrow VARCHAR fails the TEXT capacity floor on H2 as well.
+            stmt.execute("ALTER TABLE ma_text_meta MODIFY COLUMN payload VARCHAR(8192) NULL");
+            var narrowError = assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validate(raw, parsed, tables, false));
+            assertTrue(narrowError.getMessage().contains("Managed schema body capacity differs: ma_text_meta.payload"),
+                    narrowError.getMessage());
+
+            // Non-character column fails compatibleType.
+            stmt.execute("ALTER TABLE ma_text_meta MODIFY COLUMN payload BIGINT NULL");
+            var incompatibleError = assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validate(raw, parsed, tables, false));
+            assertTrue(incompatibleError.getMessage().contains("Managed schema column type differs: ma_text_meta.payload"),
+                    incompatibleError.getMessage());
+
+            // Restore TEXT and verify simulated MySQL metadata accepts TEXT (16383 utf8mb4 chars)
+            // and rejects LONGTEXT, MEDIUMTEXT, TINYTEXT, VARCHAR for TEXT, as well as TEXT for LONGTEXT.
+            stmt.execute("ALTER TABLE ma_text_meta MODIFY COLUMN payload TEXT NULL");
+            ManagedSchemaCatalog.validate(
+                    mySqlTextProxy(raw, "TEXT", java.sql.Types.LONGVARCHAR, 16_383,
+                            "LONGTEXT", java.sql.Types.LONGVARCHAR, Integer.MAX_VALUE),
+                    parsed, tables, false);
+
+            for (Object[] badPayload : new Object[][] {
+                    {"LONGTEXT", java.sql.Types.LONGVARCHAR, Integer.MAX_VALUE, "storage type differs"},
+                    {"MEDIUMTEXT", java.sql.Types.LONGVARCHAR, 4_194_303, "storage type differs"},
+                    {"VARCHAR", java.sql.Types.VARCHAR, 16_383, "storage type differs"},
+                    {"TINYTEXT", java.sql.Types.VARCHAR, 63, "capacity differs"}
+            }) {
+                var mismatch = assertThrows(SQLException.class,
+                        () -> ManagedSchemaCatalog.validate(
+                                mySqlTextProxy(raw, (String) badPayload[0], (int) badPayload[1], (int) badPayload[2],
+                                        "LONGTEXT", java.sql.Types.LONGVARCHAR, Integer.MAX_VALUE),
+                                parsed, tables, false));
+                assertTrue(mismatch.getMessage().contains((String) badPayload[3]),
+                        badPayload[0] + ": " + mismatch.getMessage());
+            }
+
+            var narrowedLongtext = assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validate(
+                            mySqlTextProxy(raw, "TEXT", java.sql.Types.LONGVARCHAR, 16_383,
+                                    "TEXT", java.sql.Types.LONGVARCHAR, 16_383),
+                            parsed, tables, false));
+            assertTrue(narrowedLongtext.getMessage().contains("Managed schema body capacity differs: ma_text_meta.wide_body"),
+                    narrowedLongtext.getMessage());
+        }
+    }
+
+    private static Connection mySqlTextProxy(
+            Connection raw,
+            String payloadTypeName,
+            int payloadDataType,
+            int payloadSize,
+            String wideTypeName,
+            int wideDataType,
+            int wideSize) {
+        DatabaseMetaData metadata = (DatabaseMetaData) Proxy.newProxyInstance(
+                ManagedSchemaCatalogTest.class.getClassLoader(),
+                new Class<?>[] {DatabaseMetaData.class},
+                (proxy, method, args) -> {
+                    if ("getDatabaseProductName".equals(method.getName())) {
+                        return "MySQL";
+                    }
+                    if ("getDatabaseProductVersion".equals(method.getName())) {
+                        return "8.4.11";
+                    }
+                    if ("getColumns".equals(method.getName())) {
+                        java.sql.ResultSet rs = (java.sql.ResultSet) invoke(method, raw.getMetaData(), args);
+                        return Proxy.newProxyInstance(
+                                ManagedSchemaCatalogTest.class.getClassLoader(),
+                                new Class<?>[] {java.sql.ResultSet.class},
+                                (rsProxy, rsMethod, rsArgs) -> {
+                                    if (("getString".equals(rsMethod.getName()) || "getInt".equals(rsMethod.getName()))
+                                            && rsArgs != null && rsArgs.length == 1 && rsArgs[0] instanceof String col) {
+                                        String columnName = rs.getString("COLUMN_NAME");
+                                        if ("payload".equalsIgnoreCase(columnName)) {
+                                            if ("TYPE_NAME".equals(col)) {
+                                                return payloadTypeName;
+                                            }
+                                            if ("DATA_TYPE".equals(col)) {
+                                                return payloadDataType;
+                                            }
+                                            if ("COLUMN_SIZE".equals(col)) {
+                                                return payloadSize;
+                                            }
+                                        }
+                                        if ("wide_body".equalsIgnoreCase(columnName)) {
+                                            if ("TYPE_NAME".equals(col)) {
+                                                return wideTypeName;
+                                            }
+                                            if ("DATA_TYPE".equals(col)) {
+                                                return wideDataType;
+                                            }
+                                            if ("COLUMN_SIZE".equals(col)) {
+                                                return wideSize;
+                                            }
+                                        }
+                                    }
+                                    return invoke(rsMethod, rs, rsArgs);
+                                });
+                    }
+                    return invoke(method, raw.getMetaData(), args);
+                });
+        return (Connection) Proxy.newProxyInstance(
+                ManagedSchemaCatalogTest.class.getClassLoader(),
+                new Class<?>[] {Connection.class},
+                (proxy, method, args) -> {
+                    if ("getMetaData".equals(method.getName())) {
+                        return metadata;
+                    }
+                    if ("prepareStatement".equals(method.getName())) {
+                        String sql = (String) args[0];
+                        if ("SELECT @@SESSION.sql_mode".equals(sql)) {
+                            args[0] = "SELECT 'STRICT_TRANS_TABLES'";
+                        } else if ("SELECT @@SESSION.transaction_isolation".equals(sql)) {
+                            args[0] = "SELECT 'READ-COMMITTED'";
+                        } else if (sql.startsWith("SELECT TABLE_NAME, ENGINE")) {
+                            args[0] = "SELECT TABLE_NAME, 'InnoDB' AS ENGINE FROM INFORMATION_SCHEMA.TABLES"
+                                    + " WHERE TABLE_SCHEMA = ?";
+                        } else if (sql.contains("COLUMN_TYPE, COLLATION_NAME, GENERATION_EXPRESSION")) {
+                            args[0] = "SELECT TABLE_NAME, COLUMN_NAME, 'varchar(32)' AS COLUMN_TYPE,"
+                                    + " 'utf8mb4_bin' AS COLLATION_NAME, GENERATION_EXPRESSION"
+                                    + " FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ?";
+                        } else if (sql.contains("INFORMATION_SCHEMA.STATISTICS")) {
+                            args[0] = "SELECT TABLE_NAME, 'PRIMARY' AS INDEX_NAME, 0 AS NON_UNIQUE,"
+                                    + " 1 AS SEQ_IN_INDEX, 'id' AS COLUMN_NAME, CAST(NULL AS INT) AS SUB_PART"
+                                    + " FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ?"
+                                    + " AND LOWER(TABLE_NAME) = 'ma_text_meta'";
+                        }
+                    }
+                    return invoke(method, raw, args);
+                });
+    }
+
     private static Connection fixture(boolean enforcedColumn) throws SQLException {
         Connection data = DriverManager.getConnection("jdbc:h2:mem:catalog-" + UUID.randomUUID());
         try (var statement = data.createStatement()) {
@@ -295,6 +609,11 @@ class ManagedSchemaCatalogTest {
 
     private static Connection adapted(Connection data, String product, String version,
             int global, int session, String sessionMode) {
+        return adapted(data, product, version, global, session, sessionMode, "READ-COMMITTED");
+    }
+
+    private static Connection adapted(Connection data, String product, String version,
+            int global, int session, String sessionMode, String sessionIsolation) {
         DatabaseMetaData metadata = (DatabaseMetaData) Proxy.newProxyInstance(
                 ManagedSchemaCatalogTest.class.getClassLoader(), new Class<?>[] {DatabaseMetaData.class},
                 (proxy, method, args) -> switch (method.getName()) {
@@ -302,6 +621,7 @@ class ManagedSchemaCatalogTest {
                     case "getDatabaseProductVersion" -> version;
                     default -> invoke(method, data.getMetaData(), args);
                 });
+        boolean mariaDb = "MariaDB".equals(product) || version.toLowerCase(java.util.Locale.ROOT).contains("mariadb");
         return (Connection) Proxy.newProxyInstance(ManagedSchemaCatalogTest.class.getClassLoader(),
                 new Class<?>[] {Connection.class}, (proxy, method, args) -> {
                     if ("getMetaData".equals(method.getName())) {
@@ -309,10 +629,16 @@ class ManagedSchemaCatalogTest {
                     }
                     if ("prepareStatement".equals(method.getName())) {
                         String sql = (String) args[0];
-                        if (sql.contains("@@GLOBAL.sql_mode")) {
+                        if (sql.contains("@@GLOBAL.sql_mode")
+                                || sql.contains("@@GLOBAL.transaction_isolation")
+                                || sql.contains("@@GLOBAL.tx_isolation")) {
                             throw new AssertionError("Schema admission must not require global SQL defaults");
                         } else if (sql.equals("SELECT @@SESSION.sql_mode")) {
                             args[0] = "SELECT '" + sessionMode + "'";
+                        } else if (sql.equals(mariaDb
+                                ? "SELECT @@SESSION.tx_isolation"
+                                : "SELECT @@SESSION.transaction_isolation")) {
+                            args[0] = "SELECT '" + sessionIsolation + "'";
                         } else {
                             args[0] = sql.contains("@@GLOBAL.check_constraint_checks")
                                     ? "SELECT " + global + ", " + session

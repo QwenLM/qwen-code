@@ -5,6 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -54,6 +55,7 @@ import {
   userText,
 } from '../test-utils/model-fixtures.js';
 import type { LlmChat } from '../core/llm-chat.js';
+import { todoWorkChainContext } from '../utils/promptIdContext.js';
 
 type ExecuteContext = { get: (key: string) => unknown };
 
@@ -305,6 +307,8 @@ describe('BackgroundAgentResumeService', () => {
       getMaxToolCalls: () => -1,
       isTrustedFolder: () => true,
       isInteractive: () => false,
+      // A client that can answer, so not a one-shot run.
+      getExperimentalZedIntegration: () => true,
       getSessionId: () => 'session-1',
       getProjectRoot: () => tempDir,
       getCliVersion: () => 'test-version',
@@ -334,7 +338,6 @@ describe('BackgroundAgentResumeService', () => {
       getToolRegistry: () => stubToolRegistry,
       createToolRegistry: vi.fn().mockResolvedValue(overrideToolRegistry),
       getPermissionManager: () => permissionManager,
-      isEventBusAgentLoopEnabled: () => true,
       getMaxToolCallsPerTurn: () => Number.POSITIVE_INFINITY,
       getToolOutputBatchBudget: () => Number.POSITIVE_INFINITY,
       getToolResultBytesWritten: () => 0,
@@ -1167,6 +1170,33 @@ describe('BackgroundAgentResumeService', () => {
     expect(subagentManager.loadSubagent).toHaveBeenCalledWith('researcher');
   });
 
+  it('restores only intact scheduler reminders on the resumed branch', async () => {
+    const id = 'reader';
+    const { outputFile } = seedPaused('session', id, 'read');
+    const envelope = '<system-reminder>\nrule\n</system-reminder>';
+    const digest = hash('sha256', envelope);
+    const tool = (id: string, parent: string, output: string, key?: string) =>
+      rec(id, parent, 'session', T0, 'tool_result', {
+        message: content('user', fnResponse('read_file', { output }, id)),
+        toolCallResult: { callId: id, ruleReminderDigest: key },
+      });
+    writeJsonl(
+      outputFile,
+      userRec('session', 'read'),
+      tool('other-branch', 'u1', envelope, digest),
+      tool('file-content', 'u1', envelope),
+      tool('truncated', 'file-content', envelope.slice(0, -1), digest),
+      tool('kept', 'truncated', 'file\n\n' + envelope + '\n\nhook', digest),
+    );
+    const { service, subagentManager } = createService({
+      subagent: stubSubagent(),
+    });
+    await service.resumeBackgroundAgent(id, 'continue');
+    expect(
+      subagentManager.createAgentHeadless.mock.calls[0][2].ruleReminders,
+    ).toEqual([envelope]);
+  });
+
   it('stamps the resumed prompt-avoidance policy where nested launches inherit it', async () => {
     // The policy must sit on the config the rebuilt tool registry binds to
     // (the createToolRegistry receiver), not on a wrapper above it, so a
@@ -1287,7 +1317,7 @@ describe('BackgroundAgentResumeService', () => {
       throw new Error('Expected resume execute context');
     }
     expect(contextArg.get('hook_context')).toBe('resume-context');
-    expect(contextArg.get('task_prompt')).toBe('continue');
+    expect(contextArg.get('task_prompt')).toBe('continue\n\nresume-context');
     expect(resumedInvocation).toBeUndefined();
     await waitForStatus(agentId, 'completed');
   });
@@ -1306,6 +1336,31 @@ describe('BackgroundAgentResumeService', () => {
     expect(subagent.execute).toHaveBeenCalledTimes(1);
     const contextArg = subagent.execute.mock.calls[0]![0];
     expect(contextArg.get('hook_context')).toBe('');
+  });
+
+  it('keeps SubagentStart context out of the resumed task when the system prompt places it', async () => {
+    const agentId = 'agent-placeholder';
+    seedPaused('session-placeholder', agentId, 'Resume with a placeholder', {
+      resolvedApprovalMode: 'auto-edit',
+    });
+    const subagent = stubSubagent();
+    const { service, subagentManager, hookSystem } = createService({
+      subagent,
+    });
+    subagentManager.loadSubagent.mockResolvedValue({
+      name: 'researcher',
+      systemPrompt: 'Research. Hook context: ${hook_context}',
+    } as never);
+    hookSystem.fireSubagentStartEvent.mockResolvedValue({
+      getAdditionalContext: () => 'resume-context',
+    });
+
+    await service.resumeBackgroundAgent(agentId, 'continue');
+
+    const contextArg = subagent.execute.mock.calls[0]![0];
+    expect(contextArg.get('hook_context')).toBe('resume-context');
+    expect(contextArg.get('task_prompt')).toBe('continue');
+    await waitForStatus(agentId, 'completed');
   });
 
   // #12424: the resumed agent is shown the skill listing exactly when
@@ -1703,6 +1758,25 @@ describe('BackgroundAgentResumeService', () => {
     const [, overriddenConfig] =
       subagentManager.createAgentHeadless.mock.calls[0]!;
     expect(overriddenConfig.getApprovalMode()).toBe('default');
+  }, 20000);
+
+  it('gives a resumed agent the mode of a one-shot run', async () => {
+    const agentId = 'agent-one-shot';
+    seedPaused('session-one-shot', agentId, 'Resume in a one-shot run', {
+      resolvedApprovalMode: 'yolo',
+    });
+    const { service, subagentManager, config } = createService({
+      subagent: stubSubagent(),
+    });
+    Object.assign(config, {
+      getExperimentalZedIntegration: () => false,
+      getApprovalMode: () => 'default',
+    });
+
+    await service.resumeBackgroundAgent(agentId, 'continue');
+
+    const [, childConfig] = subagentManager.createAgentHeadless.mock.calls[0]!;
+    expect(childConfig.getApprovalMode()).toBe('default');
   }, 20000);
 
   it('restores persisted launch flags while resuming an agent', async () => {
@@ -2562,7 +2636,7 @@ describe('BackgroundAgentResumeService', () => {
     );
   });
 
-  it('reconstructs a completed agent once, then reuses and disposes its resident runtime', async () => {
+  it('reuses a revived agent after hooks are enabled and disposes it on reset', async () => {
     const agentId = 'agent-revive';
     const { metaPath } = seedCompleted('session-revive', agentId, {
       meta: { resumeCount: 0 },
@@ -2574,7 +2648,10 @@ describe('BackgroundAgentResumeService', () => {
     fs.utimesSync(sessionDir, oldSessionMtime, oldSessionMtime);
     const subagent = stubSubagent({ getFinalText: () => 'iterated' });
     const { execute } = subagent;
-    const { service, subagentManager, dispose } = createService({ subagent });
+    const { service, subagentManager, dispose, config, hookSystem } =
+      createService({ subagent });
+    const getHookSystem = vi.spyOn(config, 'getHookSystem');
+    getHookSystem.mockReturnValue(undefined);
 
     const revived = await service.reviveCompletedBackgroundAgent(
       agentId,
@@ -2594,9 +2671,11 @@ describe('BackgroundAgentResumeService', () => {
       oldSessionMtime.getTime(),
     );
 
-    expect(registry.continueResidentAgent(agentId, 'tighten the summary')).toBe(
-      'continued',
-    );
+    getHookSystem.mockRestore();
+    hookSystem.fireSubagentStartEvent.mockResolvedValue({
+      getAdditionalContext: () => 'hook context',
+    });
+    expect(registry.continueResidentAgent(agentId, 'edit')).toBe('continued');
     expect(registry.get(agentId)?.status).toBe('running');
     await vi.waitFor(() => {
       expect(execute).toHaveBeenCalledTimes(2);
@@ -2604,7 +2683,7 @@ describe('BackgroundAgentResumeService', () => {
     });
     expect(subagentManager.createAgentHeadless).toHaveBeenCalledTimes(1);
     const hotContextArg = execute.mock.calls[1]?.[0];
-    expect(hotContextArg?.get('task_prompt')).toBe('tighten the summary');
+    expect(hotContextArg?.get('task_prompt')).toBe('edit\n\nhook context');
     expect(readAgentMeta(metaPath)?.resumeCount).toBe(2);
     expect(dispose).not.toHaveBeenCalled();
 
@@ -2756,6 +2835,7 @@ describe('BackgroundAgentResumeService', () => {
     );
     register(agentId, 'Isolated result', {
       status: 'running',
+      todoWorkChainId: 'scheduled',
       workspacePinned: true,
       outputFile,
       metaPath,
@@ -2768,10 +2848,17 @@ describe('BackgroundAgentResumeService', () => {
       }),
     });
 
+    const chains: Array<string | undefined> = [];
+    registry.setNotificationCallback((_display, _model, meta) => {
+      chains.push(meta.todoWorkChainId);
+    });
     await expect(
-      service.reviveCompletedBackgroundAgent(agentId, 'continue'),
+      todoWorkChainContext.run('user', () =>
+        service.reviveCompletedBackgroundAgent(agentId, 'continue'),
+      ),
     ).resolves.toMatchObject({ workspacePinned: false });
     await waitForStatus(agentId, 'completed');
+    expect(chains).toEqual(['user']);
 
     expect(subagentManager.createAgentHeadless).toHaveBeenCalledOnce();
     expect(registry.continueResidentAgent(agentId, 'again')).toBe('fallback');
@@ -2865,7 +2952,7 @@ describe('BackgroundAgentResumeService', () => {
     const recentActivities = makeActivities();
     const { metaPath } = seedCompleted('session-revive-setup-fails', agentId, {
       meta: { sessionWorkflow: true, stats, recentActivities },
-      entry: { stats, recentActivities },
+      entry: { stats, recentActivities, todoWorkChainId: 'scheduled' },
       stats,
     });
     const original = registry.get(agentId);
@@ -2901,6 +2988,7 @@ describe('BackgroundAgentResumeService', () => {
 
     const restored = registry.get(agentId);
     expect(restored?.status).toBe('completed');
+    expect(restored?.todoWorkChainId).toBe('scheduled');
     expect(restored?.result).toBe('All done');
     expect(restored?.notified).toBe(true);
     expect(restoredStates.at(-1)).toEqual({

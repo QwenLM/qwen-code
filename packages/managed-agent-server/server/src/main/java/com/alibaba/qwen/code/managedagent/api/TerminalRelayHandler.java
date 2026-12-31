@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
@@ -38,7 +39,7 @@ import java.util.function.Function;
  * the other.
  */
 public final class TerminalRelayHandler extends AbstractWebSocketHandler
-        implements SubProtocolCapable {
+        implements SubProtocolCapable, AutoCloseable {
     /** The non-secret marker the handshake selects; never the bearer ticket. */
     private static final String WS_SUBPROTOCOL = "qwen-ws";
     private static final String WORKER_TERMINAL_PATH =
@@ -65,15 +66,31 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
     public static final int MAX_TERMINAL_MESSAGE_BYTES = 8 * 1024 * 1024;
 
     private final HttpClient client;
+    private final boolean ownsClient;
     private final RuntimeBrokerOperations broker;
 
     public TerminalRelayHandler(RuntimeBrokerOperations broker) {
-        this(broker, HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build());
+        this(broker, HttpClient.newBuilder()
+                .connectTimeout(CONNECT_TIMEOUT)
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build(), true);
     }
 
     TerminalRelayHandler(RuntimeBrokerOperations broker, HttpClient client) {
+        this(broker, client, false);
+    }
+
+    private TerminalRelayHandler(RuntimeBrokerOperations broker, HttpClient client, boolean ownsClient) {
         this.broker = broker;
         this.client = client;
+        this.ownsClient = ownsClient;
+    }
+
+    @Override
+    public void close() {
+        if (ownsClient) {
+            client.close();
+        }
     }
 
     @Override
@@ -188,11 +205,12 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
         }
     }
 
-    private static URI workerUri(URI endpoint, String sessionId, String terminalId) {
-        String scheme = "https".equalsIgnoreCase(endpoint.getScheme()) ? "wss" : "ws";
+    static URI workerUri(URI endpoint, String sessionId, String terminalId) {
+        URI origin = BrokerValues.requireOrigin(endpoint, "Terminal worker endpoint");
+        String scheme = "https".equalsIgnoreCase(origin.getScheme()) ? "wss" : "ws";
         String query = "terminalId=" + encode(terminalId)
                 + "&cwd=" + encode(sessionId) + "&replay=1";
-        return URI.create(scheme + "://" + endpoint.getRawAuthority()
+        return URI.create(scheme + "://" + origin.getRawAuthority()
                 + WORKER_TERMINAL_PATH + "?" + query);
     }
 

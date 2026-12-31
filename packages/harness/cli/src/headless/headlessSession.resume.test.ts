@@ -26,7 +26,10 @@ import { resolveHeadlessResume } from './sessionResume.js';
 
 vi.mock('./startup.js', () => ({ prepareHeadlessSession: vi.fn() }));
 
-vi.mock('./sessionResume.js', () => ({ resolveHeadlessResume: vi.fn() }));
+vi.mock('./sessionResume.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./sessionResume.js')>()),
+  resolveHeadlessResume: vi.fn(),
+}));
 
 it('hands the bounded candidate to Manager and releases admission when open fails', async () => {
   const attempt = await beginResumeRead();

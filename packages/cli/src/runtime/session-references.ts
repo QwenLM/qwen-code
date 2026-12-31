@@ -30,13 +30,9 @@ import {
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import { ToolMode } from '@qwen-code/qwen-code-core/tools/code-mode.js';
+import { isDirectToolBridgeAvailable } from '@qwen-code/qwen-code-core/tools/tool-search.js';
 import { normalizeSessionIdForLookup } from '../config/session-id.js';
-import { isHiddenCatalogSource } from './agent-session-source.js';
-import {
-  isReservedLiveSessionSource,
-  isReservedStandaloneSessionSource,
-  type LiveSessionCreationMetadata,
-} from './live-session-source.js';
+import { isWorkspaceSession } from './live-session-source.js';
 import {
   isSessionId,
   parseSessionRef,
@@ -46,7 +42,20 @@ const debugLogger = createDebugLogger('SESSION_REFERENCES');
 const MAX_REFERENCES = 16;
 export { READ_SESSION_TOOL_NAME };
 
-export type SessionReference = { session_id: string; title?: string };
+type SessionPage = Awaited<ReturnType<SessionReferenceService['readPage']>>;
+
+export type SessionReference = {
+  session_id: string;
+  title?: string;
+  readPage?: (
+    cursor: string | undefined,
+    signal: AbortSignal,
+  ) => Promise<SessionPage | undefined>;
+};
+type ResolveExternalSession = (
+  id: string,
+) => Promise<SessionReference['readPage']>;
+type GetAuthorizedReference = (id: string) => SessionReference | undefined;
 
 const referenceParts = new WeakMap<Part, readonly SessionReference[]>();
 
@@ -64,14 +73,6 @@ export function stripSessionReferenceParts(
   return kept.length === query.length ? query : kept;
 }
 
-function isWorkspaceSession(source: LiveSessionCreationMetadata): boolean {
-  return (
-    !isHiddenCatalogSource(source.sourceType) &&
-    !isReservedLiveSessionSource(source) &&
-    !isReservedStandaloneSessionSource(source)
-  );
-}
-
 function canReferenceSessions(config: Config): boolean {
   return (
     !config.getExecutionEnvironment?.() &&
@@ -83,16 +84,22 @@ function canReferenceSessions(config: Config): boolean {
   );
 }
 
-async function isEligibleSession(
+async function resolveSessionById(
   config: Config,
   id: string,
   signal: AbortSignal,
-): Promise<boolean> {
-  if (id === config.getSessionId() || !isSessionId(id)) return false;
+  resolveExternal?: ResolveExternalSession,
+): Promise<SessionReference | undefined> {
+  if (id === config.getSessionId() || !isSessionId(id)) return undefined;
   const source = await config
     .getSessionService()
     .readSessionReferenceSource(id, signal);
-  return source !== undefined && isWorkspaceSession(source);
+  if (source !== undefined) {
+    return isWorkspaceSession(source) ? { session_id: id } : undefined;
+  }
+  signal.throwIfAborted();
+  const readPage = await resolveExternal?.(id);
+  return readPage && { session_id: id, readPage };
 }
 
 export async function resolveSessionReferences(
@@ -100,6 +107,7 @@ export async function resolveSessionReferences(
   config: Config,
   signal: AbortSignal,
   onUnavailable?: (token: string, ambiguous: boolean) => void,
+  resolveExternal?: ResolveExternalSession,
 ): Promise<SessionReference[]> {
   if (!canReferenceSessions(config)) return [];
 
@@ -117,33 +125,28 @@ export async function resolveSessionReferences(
           : (
               await sessionService.findSessionsByTitle(ref.title, { signal })
             ).map(({ sessionId }) => sessionId);
-      const eligible: string[] = [];
+      const eligible: SessionReference[] = [];
       for (const id of candidates) {
         signal.throwIfAborted();
         const sessionId = normalizeSessionIdForLookup(id);
-        if (
-          references.has(sessionId) ||
-          (await isEligibleSession(config, sessionId, signal))
-        ) {
-          eligible.push(sessionId);
-        }
+        const match =
+          references.get(sessionId) ??
+          (await resolveSessionById(
+            config,
+            sessionId,
+            signal,
+            ref.id === undefined ? undefined : resolveExternal,
+          ));
+        if (match) eligible.push(match);
         if (eligible.length > 1) break;
       }
       if (eligible.length !== 1) {
         onUnavailable?.(token, eligible.length > 1);
         continue;
       }
-      const sessionId = eligible[0];
-      const previous = references.get(sessionId);
-      if (
-        !previous ||
-        (previous.title === undefined && ref.title !== undefined)
-      ) {
-        references.set(sessionId, {
-          session_id: sessionId,
-          ...(ref.title !== undefined ? { title: ref.title } : {}),
-        });
-      }
+      const match = eligible[0];
+      if (ref.title !== undefined) match.title ??= ref.title;
+      references.set(match.session_id, match);
     } catch (error) {
       signal.throwIfAborted();
       debugLogger.debug('Could not resolve session reference', error);
@@ -163,7 +166,7 @@ class ReadSessionInvocation extends BaseToolInvocation<
   constructor(
     params: ReadSessionParams,
     private readonly config: Config,
-    private readonly isAuthorized: (id: string) => boolean,
+    private readonly getAuthorizedReference: GetAuthorizedReference,
   ) {
     super(params);
   }
@@ -181,25 +184,29 @@ class ReadSessionInvocation extends BaseToolInvocation<
       returnDisplay: unavailable,
       error: { message: unavailable },
     };
-    const canRead = () =>
-      this.isAuthorized(id) && canReferenceSessions(this.config);
+    const authorized = () =>
+      canReferenceSessions(this.config)
+        ? this.getAuthorizedReference(id)
+        : undefined;
     signal.throwIfAborted();
-    if (!canRead()) return denied;
+    const reference = authorized();
+    if (!reference) return denied;
     try {
-      if (!(await isEligibleSession(this.config, id, signal)) || !canRead())
-        return denied;
-      signal.throwIfAborted();
-      const sessionService = this.config.getSessionService();
-      const result = await new SessionReferenceService(sessionService).readPage(
-        id,
-        this.params.cursor,
-        signal,
-      );
-      signal.throwIfAborted();
-      if (!canRead() || !(await isEligibleSession(this.config, id, signal))) {
-        return denied;
+      let result: SessionPage | undefined;
+      if (reference.readPage) {
+        result = await reference.readPage(this.params.cursor, signal);
+      } else {
+        const eligible = () => resolveSessionById(this.config, id, signal);
+        if (!(await eligible()) || !authorized()) return denied;
+        signal.throwIfAborted();
+        result = await new SessionReferenceService(
+          this.config.getSessionService(),
+        ).readPage(id, this.params.cursor, signal);
+        signal.throwIfAborted();
+        if (!authorized() || !(await eligible())) return denied;
       }
-      if (!canRead()) return denied;
+      signal.throwIfAborted();
+      if (!result || !authorized()) return denied;
       return {
         ...codeModeFields(() => ({
           excerptTruncated: result.truncated,
@@ -211,7 +218,7 @@ class ReadSessionInvocation extends BaseToolInvocation<
     } catch (error) {
       signal.throwIfAborted();
       debugLogger.debug('Could not read session reference', error);
-      if (!canRead()) return denied;
+      if (!authorized()) return denied;
       if (
         error instanceof SessionTranscriptTooLargeError ||
         error instanceof SessionTranscriptPageTooLargeError ||
@@ -240,7 +247,7 @@ export class ReadSessionTool extends BaseDeclarativeTool<
     'excerptTruncated?: boolean; next_cursor?: string';
   constructor(
     private readonly config: Config,
-    private readonly isAuthorized: (id: string) => boolean,
+    private readonly getAuthorizedReference: GetAuthorizedReference,
     deferred: boolean,
   ) {
     super(
@@ -271,18 +278,24 @@ export class ReadSessionTool extends BaseDeclarativeTool<
   }
 
   protected createInvocation(params: ReadSessionParams): ReadSessionInvocation {
-    return new ReadSessionInvocation(params, this.config, this.isAuthorized);
+    return new ReadSessionInvocation(
+      params,
+      this.config,
+      this.getAuthorizedReference,
+    );
   }
 }
 
 export function createSessionReferencePart(
   config: Config,
   references: readonly SessionReference[],
+  directBridge = false,
 ): Part {
   const part = {
     text: renderSessionReferences(
       references,
       config.getToolMode?.() === ToolMode.CodeModeOnly,
+      directBridge,
     ),
   };
   referenceParts.set(part, references);
@@ -290,7 +303,7 @@ export function createSessionReferencePart(
 }
 
 export class SessionReferenceScope {
-  private readonly ids = new Set<string>();
+  private readonly references = new Map<string, SessionReference>();
   private readonly sessionId: string;
   private tool?: ReadSessionTool;
   private registration?: Promise<boolean>;
@@ -329,11 +342,13 @@ export class SessionReferenceScope {
       return false;
     }
     const authorize = (id: string, promptId?: string) =>
-      this.isActive() && promptId === this.promptId && this.ids.has(id);
+      this.isActive() && promptId === this.promptId
+        ? this.references.get(id)
+        : undefined;
     const tool = new ReadSessionTool(
       this.config,
       (id) => authorize(id, promptIdContext.getStore()),
-      status === 'deferred',
+      status === 'deferred' || isDirectToolBridgeAvailable(registry),
     );
     registry.registerTool(tool);
     if (registry.getTool(tool.name) !== tool) return false;
@@ -342,7 +357,7 @@ export class SessionReferenceScope {
       tool,
       (id, promptId) =>
         promptId !== undefined &&
-        authorize(id, this.getDispatchTurnKey(promptId)),
+        authorize(id, this.getDispatchTurnKey(promptId)) !== undefined,
     );
     try {
       await this.config.getLlmClient().setTools({ skipHistoryReveal: true });
@@ -355,7 +370,9 @@ export class SessionReferenceScope {
   }
 
   getAuthorizedIds(): string[] {
-    return this.ids.size > 0 && this.isActive() ? [...this.ids] : [];
+    return this.references.size > 0 && this.isActive()
+      ? [...this.references.keys()]
+      : [];
   }
 
   async prepare(
@@ -377,7 +394,10 @@ export class SessionReferenceScope {
         accept: () => {},
       };
     }
-    const ids = new Set([...this.ids, ...retryIds]);
+    const pending = new Map(this.references);
+    for (const id of retryIds) {
+      if (!pending.has(id)) pending.set(id, { session_id: id });
+    }
     const shown = new Set<string>();
     const preparedParts: typeof parts = [];
     for (const part of parts) {
@@ -386,24 +406,35 @@ export class SessionReferenceScope {
         preparedParts.push(part);
         continue;
       }
-      const allowed = references.filter(({ session_id }) => {
+      const firstBlock = shown.size === 0;
+      const allowed = references.filter((reference) => {
+        const { session_id } = reference;
         if (shown.has(session_id)) return false;
-        if (!ids.has(session_id) && ids.size >= MAX_REFERENCES) return false;
-        ids.add(session_id);
+        if (!pending.has(session_id)) {
+          if (pending.size >= MAX_REFERENCES) return false;
+          pending.set(session_id, reference);
+        }
         shown.add(session_id);
         return true;
       });
       if (allowed.length > 0) {
-        preparedParts.push(createSessionReferencePart(this.config, allowed));
+        preparedParts.push(
+          createSessionReferencePart(
+            this.config,
+            allowed,
+            firstBlock &&
+              isDirectToolBridgeAvailable(this.config.getToolRegistry()),
+          ),
+        );
       }
     }
     return {
       parts: preparedParts,
       accept: () => {
         if (!this.isActive()) return;
-        for (const id of ids) {
-          if (this.ids.size >= MAX_REFERENCES) break;
-          this.ids.add(id);
+        for (const [id, reference] of pending) {
+          if (this.references.size >= MAX_REFERENCES) break;
+          if (!this.references.has(id)) this.references.set(id, reference);
         }
       },
     };
@@ -423,7 +454,7 @@ export class SessionReferenceScope {
 
   private async finish(): Promise<void> {
     this.closed = true;
-    this.ids.clear();
+    this.references.clear();
     await this.registration?.catch(() => undefined);
     if (!this.unregister()) return;
     try {

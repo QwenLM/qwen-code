@@ -39,6 +39,7 @@ final class RuntimeExecutionRecovery {
     private final RuntimeSessionRepository sessionRepository;
     private final RuntimeTransport transport;
     private final RuntimeExecutionReconciler executionReconciler;
+    private final ExternalBackgroundRuns externalRuns;
     private final AtomicBoolean closed;
     private final RuntimeProvisionTracing tracing;
     private volatile BiFunction<String, String, CompletionStage<SessionContext>> adoptedSessions;
@@ -54,17 +55,7 @@ final class RuntimeExecutionRecovery {
             RuntimeSessionRepository sessionRepository,
             RuntimeTransport transport,
             RuntimeExecutionReconciler executionReconciler,
-            AtomicBoolean closed) {
-        this(bindingRegistry, executionState, executionRepository, sessionRepository, transport,
-                executionReconciler, closed, new RuntimeProvisionTracing());
-    }
-
-    RuntimeExecutionRecovery(RuntimeBindingRegistry bindingRegistry,
-            RuntimeExecutionState executionState,
-            ToolExecutionRepository executionRepository,
-            RuntimeSessionRepository sessionRepository,
-            RuntimeTransport transport,
-            RuntimeExecutionReconciler executionReconciler,
+            ExternalBackgroundRuns externalRuns,
             AtomicBoolean closed,
             RuntimeProvisionTracing tracing) {
         this.bindingRegistry = bindingRegistry;
@@ -73,6 +64,7 @@ final class RuntimeExecutionRecovery {
         this.sessionRepository = sessionRepository;
         this.transport = transport;
         this.executionReconciler = executionReconciler;
+        this.externalRuns = externalRuns;
         this.closed = closed;
         this.tracing = tracing;
         this.adoptedSessions = bindingRegistry::requireReadySession;
@@ -351,18 +343,21 @@ final class RuntimeExecutionRecovery {
         }
         return mapFailure(safeStage(() -> {
             bindingRegistry.requireUsableLease(context);
-            return transport.control(context.lease(), context.session(),
-                    operation);
+            return bindingRegistry.dispatchControl(context.binding(),
+                    () -> transport.control(context.lease(), context.session(), operation));
         }), "runtime_shell_status_failed", "Shell status lookup failed")
-            .thenApply(view -> {
+            .thenCompose(view -> {
                 if (!(view instanceof Map<?, ?> answer)
                         || !"exited".equals(answer.get("state"))) {
-                    return process;
+                    return CompletableFuture.completedFuture(process);
+                }
+                if (ExternalBackgroundRuns.owns(context.binding(), process)) {
+                    return externalRuns.awaitLastEntry(process);
                 }
                 executionState.settleBackgroundProcess(process, (Map<String, Object>) view);
                 ToolExecutionRecord current = executionRepository
                         .findByExecutionCallId(process.getExecutionCallId());
-                return current == null ? process : current;
+                return CompletableFuture.completedFuture(current == null ? process : current);
             })
             .whenComplete((ignored, error) -> {
                 if (fenced) {
@@ -382,6 +377,10 @@ final class RuntimeExecutionRecovery {
      */
     CompletionStage<Void> settleUnprovenBackgroundRows(
             SessionContext context, boolean drain) {
+        return settleUnprovenBackgroundRows(context, drain, () -> {});
+    }
+
+    CompletionStage<Void> settleUnprovenBackgroundRows(SessionContext context, boolean drain, Runnable verify) {
         CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
         List<String> processIds;
         List<ToolExecutionRecord> durable = durableBackgroundProcessRows(
@@ -395,6 +394,8 @@ final class RuntimeExecutionRecovery {
         } finally {
             context.unlock();
         }
+        // A delayed Broker may only stop this fixed snapshot, even if another Broker takes over.
+        verify.run();
         for (String processId : processIds) {
             ToolExecutionRecord row = executionRepository
                     .findByExecutionCallId(processId);
@@ -414,20 +415,47 @@ final class RuntimeExecutionRecovery {
             } catch (RuntimeException notOurs) {
                 continue;
             }
+            ToolExecutionRecord resolved = invocation;
+            if (resolved.getState() == ToolExecutionRecord.State.PREPARED
+                    && resolved.getDispatchOwner() == null) {
+                ToolExecutionRecord settled = executionState.settleStrandedPrepared(resolved);
+                if (settled != null) {
+                    resolved = settled;
+                }
+            }
+            final ToolExecutionRecord parent = resolved;
+            if (parent.isTerminal()) {
+                executionState.settleUnstartedBackgroundSiblings(
+                        parent.getExecutionCallId(), parent.getResult());
+                ToolExecutionRecord repaired = executionRepository
+                        .findByExecutionCallId(processId);
+                if (repaired == null || repaired.isTerminal()) {
+                    context.lock();
+                    try {
+                        context.backgroundProcesses().remove(processId);
+                    } finally {
+                        context.unlock();
+                    }
+                    continue;
+                }
+            }
             // Status first. A drain gives a row the owner still counts
             // running one stop it must prove — an unproven stop keeps the
             // hold, and the busy answer behind it stays accurate. A routine
             // release stops nothing: the run holds its Runtime for as long
             // as it needs it, and the release answers held instead.
             chain = chain.thenCompose(ignored -> observeProcessRow(
-                    context, invocation, row)
+                    context, parent, row)
+                    .thenCompose(current -> {
+                        if (!drain || current.isTerminal()) {
+                            return CompletableFuture.completedFuture(current);
+                        }
+                        verify.run();
+                        return controlProcessRow(context, parent, current, stopKind(current));
+                    })
                     .thenCompose(current -> !drain || current.isTerminal()
                             ? CompletableFuture.completedFuture(current)
-                            : controlProcessRow(context, invocation, current,
-                                    stopKind(current)))
-                    .thenCompose(current -> !drain || current.isTerminal()
-                            ? CompletableFuture.completedFuture(current)
-                            : observeProcessRow(context, invocation, current))
+                            : observeProcessRow(context, parent, current))
                     .thenApply(current -> {
                         if (current.isTerminal()) {
                             context.lock();
@@ -446,22 +474,20 @@ final class RuntimeExecutionRecovery {
 
     /**
      * The mount handback's guarded second half, after the observe-only sweep:
-     * re-check the claim under the lock, refuse while any operation is active
+     * refuse while any operation is active
      * (the swept background rows excluded), then re-read WITHOUT the exclusion
      * so a background row the sweep could not prove stopped keeps the mount
      * instead of being handed back over a running writer (#13800
      * observe-and-hold). A settled execution whose capture never proved its
      * writer stopped keeps the mount for good. Kept beside the sweep so the
-     * broker facade stays under its size ratchet.
+     * broker facade stays under its size ratchet. The storage transaction
+     * verifies the mount operation before handing the mount back.
      */
     CompletionStage<Boolean> releaseMountAfterSweep(SessionContext context,
-            String claimId, String runtimeId) {
+            String operation) {
+        String runtimeId = context.session().getRuntimeSessionId();
         context.lock();
         try {
-            if (!claimId.equals(context.mountClaim())) {
-                throw conflict("runtime_session_conflict",
-                        "Mount claim was superseded by a later acquire");
-            }
             if (context.hasActiveControl()
                     || executionRepository.hasActiveByRuntimeSession(
                             context.binding().getBindingId(),
@@ -487,7 +513,7 @@ final class RuntimeExecutionRecovery {
                         "A settled execution never proved its writer stopped");
             }
             return safeStage(() -> transport.releaseMount(context.lease(),
-                    context.session())).toCompletableFuture();
+                    context.session().withMountOperation(operation))).toCompletableFuture();
         } finally {
             context.unlock();
         }

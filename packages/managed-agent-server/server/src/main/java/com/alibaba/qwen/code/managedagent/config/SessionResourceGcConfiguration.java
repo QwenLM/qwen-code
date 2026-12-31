@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.adapters.event.RocketMqSessionResourceGc;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.persistence.SessionResourceCollectionCollector;
 import com.alibaba.qwen.code.managedagent.session.SessionResourceGcWakeup;
 import org.apache.commons.lang3.StringUtils;
@@ -37,11 +38,14 @@ public class SessionResourceGcConfiguration {
     }
 
     @Bean
-    Dispatch sessionResourceGcDispatch(ManagedAgentProperties properties, ObjectProvider<Polling> workers) {
+    Dispatch sessionResourceGcDispatch(ManagedAgentProperties properties, ObjectProvider<Polling> workers,
+            ObjectProvider<ToolPublicationObjectStore> objects) {
         var storage = properties.getSessionResources();
         if (properties.getToolPublication().isEnabled() || storage.isEnabled()
-                || storage.isPackJobEnabled() || storage.isDeletionEnabled()) {
-            throw new IllegalStateException("MySQL Session resource GC requires external Session resources and tool publication to be disabled");
+                || storage.isPackJobEnabled() || storage.isDeletionEnabled()
+                || objects.getIfAvailable() != null) {
+            throw new IllegalStateException(
+                    "MySQL Session resource GC requires external Session resources and tool publication to be disabled");
         }
         var gc = properties.getSessionResourceGc();
         if (StringUtils.isAllBlank(gc.getEndpoints(), gc.getTopic(), gc.getConsumerGroup())) {

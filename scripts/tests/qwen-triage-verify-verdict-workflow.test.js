@@ -31,7 +31,12 @@ import {
 } from './verify-publish-harness.js';
 
 const triageDoc = parse(rawWorkflow);
-const resolvePrRun = triageDoc.jobs.verify.steps.find((s) => s.id === 'pr').run;
+const preflightDoc = parse(
+  readFileSync('.github/workflows/qwen-verify-preflight.yml', 'utf8'),
+);
+const resolvePrRun = preflightDoc.jobs.preflight.steps.find(
+  (s) => s.id === 'pr',
+).run;
 const deepenRun = triageDoc.jobs.verify.steps.find(
   (s) => s.name === 'Deepen history for the verify round',
 ).run;
@@ -346,7 +351,9 @@ describe('qwen-triage verify-verdict machine marker', () => {
       expect(code.match(/[^>]> "\$BODY_FILE"/g)).toHaveLength(1);
       expect(
         stepIn('publish-verify', 'Post verification report comment'),
-      ).toContain("VERIFY_HEAD_OID: '${{ needs.verify.outputs.head_oid }}'");
+      ).toContain(
+        "VERIFY_HEAD_OID: '${{ needs.verify.outputs.head_oid || needs.verify-preflight.outputs.head_oid }}'",
+      );
       expect(job('verify')).toContain(
         "head_oid: '${{ steps.pr.outputs.head_oid }}'",
       );

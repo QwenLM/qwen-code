@@ -3243,6 +3243,23 @@ describe('loadCliConfig', () => {
     },
   );
 
+  it.each(['interactive', 'headless', 'acp', 'sdk'] as const)(
+    'limits explicit Delete enablement to SDK sessions (%s)',
+    async (startupMode) => {
+      const config = await loadCliConfig(
+        createLoadedSettings(),
+        'delete-tool',
+        { tools: ['Read', 'Delete'] } as CliArgs,
+        { cwd: process.cwd(), startupMode },
+      );
+      try {
+        expect(config.isDeleteToolEnabled()).toBe(startupMode === 'sdk');
+      } finally {
+        await config.dispose();
+      }
+    },
+  );
+
   it.each([
     { startupMode: 'interactive' as const, enabled: true, streaming: true },
     { startupMode: 'acp' as const, enabled: true, streaming: false },
@@ -4338,24 +4355,32 @@ describe('Permission mode tool exclusion logic', () => {
     expect(rules?.deny.cliArg).toEqual(['Agent']);
   });
 
-  it('applies legacy max-output-tokens to the launch model config', async () => {
-    process.argv = ['node', 'script.js'];
-    const settings = createLoadedSettings();
-    const config = await loadCliConfig(
-      settings,
-      'test-session',
-      {
-        model: 'gemini-2.5-pro',
-        permissionMode: 'default',
-        promptInteractive: '',
-        prompt: '',
-        maxOutputTokens: '16k',
-      } as CliArgs,
-      {},
-    );
+  it.each([
+    ['16k', 16 * 1024],
+    ['32k', 32 * 1024],
+    [undefined, undefined],
+  ] as const)(
+    'preserves CLI output limit %s separately from model preferences',
+    async (flag, limit) => {
+      process.argv = ['node', 'script.js'];
+      const settings = createLoadedSettings();
+      const config = await loadCliConfig(
+        settings,
+        'test-session',
+        {
+          model: 'gemini-2.5-pro',
+          permissionMode: 'default',
+          promptInteractive: '',
+          prompt: '',
+          maxOutputTokens: flag,
+        } as CliArgs,
+        {},
+      );
 
-    expect(launchModelConfig(config)?.context?.maxOutputTokens).toBe(16 * 1024);
-  });
+      expect(launchModelConfig(config)?.context?.maxOutputTokens).toBe(limit);
+      expect(config.getCliMaxOutputTokens()).toBe(limit);
+    },
+  );
 
   it('should fall back to default permission mode if plan mode is requested but not enabled', async () => {
     process.argv = ['node', 'script.js'];
@@ -5502,6 +5527,7 @@ describe('loadCliConfig headless permission prompts', () => {
     const config = await loadConfigForArgv(['--print', 'test prompt']);
 
     expect(config.shouldHideInteractiveTools()).toBe(false);
+    expect(config.getCustomProviderAccessMode()).toBe('local');
   });
 });
 

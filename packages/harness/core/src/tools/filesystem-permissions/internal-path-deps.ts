@@ -1,5 +1,11 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { getTaskOutputBaseDir } from '../../utils/task/diskOutput.js';
-import { realpathSync } from 'node:fs';
+import { promises as fsPromises, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { resolveConfigDirectoryNames } from '../../config/configDirectory.js';
@@ -18,6 +24,14 @@ export interface InternalPathDeps {
   readonly resolve: (
     context: InternalPathResolveContext,
   ) => InternalPathContext;
+  /**
+   * Async resolver for callers on the daemon event loop. Product adapters that
+   * cannot resolve asynchronously may omit it; those callers fall back to the
+   * sync resolver.
+   */
+  readonly resolveAsync?: (
+    context: InternalPathResolveContext,
+  ) => Promise<InternalPathContext>;
 }
 
 export interface InternalPathRoots {
@@ -28,24 +42,14 @@ export interface InternalPathRoots {
   readonly inboundUploadDir?: string;
 }
 
-/** Product adapters resolve environment/configuration before calling this helper. */
-export function resolveInternalPaths(
+function buildInternalPaths(
   { cwd, sessionId }: InternalPathResolveContext,
   roots: InternalPathRoots,
+  realProjectTempDir: string | undefined,
 ): InternalPathContext {
   const projectId = sanitizePath(cwd);
   const projectConfigDir = join(cwd, roots.projectConfigDirName);
   const projectTempDir = join(roots.userConfigDir, 'tmp', projectId);
-  let realProjectTempDir: string | undefined;
-  try {
-    realProjectTempDir = join(
-      realpathSync(roots.userConfigDir),
-      'tmp',
-      projectId,
-    );
-  } catch {
-    // An unresolved root cannot grant an additional real-path allowance.
-  }
   return {
     projectConfigDir,
     userConfigDir: roots.userConfigDir,
@@ -68,44 +72,87 @@ export function resolveInternalPaths(
   };
 }
 
+/** Product adapters resolve environment/configuration before calling this helper. */
+export function resolveInternalPaths(
+  context: InternalPathResolveContext,
+  roots: InternalPathRoots,
+): InternalPathContext {
+  let realProjectTempDir: string | undefined;
+  try {
+    realProjectTempDir = join(
+      realpathSync(roots.userConfigDir),
+      'tmp',
+      sanitizePath(context.cwd),
+    );
+  } catch {
+    // An unresolved root cannot grant an additional real-path allowance.
+  }
+  return buildInternalPaths(context, roots, realProjectTempDir);
+}
+
+/** Async counterpart used by daemon request paths; never blocks the event loop. */
+export async function resolveInternalPathsAsync(
+  context: InternalPathResolveContext,
+  roots: InternalPathRoots,
+): Promise<InternalPathContext> {
+  let realProjectTempDir: string | undefined;
+  try {
+    realProjectTempDir = join(
+      await fsPromises.realpath(roots.userConfigDir),
+      'tmp',
+      sanitizePath(context.cwd),
+    );
+  } catch {
+    // An unresolved root cannot grant an additional real-path allowance.
+  }
+  return buildInternalPaths(context, roots, realProjectTempDir);
+}
+
+function qwenInternalPathRoots(
+  context: InternalPathResolveContext,
+): InternalPathRoots {
+  const names = resolveConfigDirectoryNames({
+    rawValue: process.env['QWEN_CONFIG_DIR_NAME'],
+    envName: 'QWEN_CONFIG_DIR_NAME',
+    userDefault: '.qwen',
+    projectDefault: '.qwen',
+  });
+  const userConfigDir =
+    getConfigHomeDirOverride() ??
+    (process.env['QWEN_CONFIG_DIR']
+      ? resolve(process.env['QWEN_CONFIG_DIR'])
+      : join(
+          process.env['QWEN_CLI_HOME'] || homedir() || tmpdir(),
+          names.userConfigDirName,
+        ));
+  return {
+    userConfigDir,
+    projectConfigDirName: names.projectConfigDirName,
+    mcpOutputDirName: 'qwen-mcp-outputs',
+    taskOutputDir: context.sessionId
+      ? join(
+          getTaskOutputBaseDir('qwen-code'),
+          sanitizePath(context.cwd),
+          context.sessionId,
+          'tasks',
+        )
+      : undefined,
+    inboundUploadDir: context.sessionId
+      ? join(
+          process.env['QWEN_HOME'] || join(homedir(), '.qwen-code'),
+          'uploads',
+          context.sessionId,
+        )
+      : undefined,
+  };
+}
+
 /** Shared Core/CLI defaults do not read product branding. */
 export const qwenInternalPathDeps: InternalPathDeps = {
   resolve(context) {
-    const names = resolveConfigDirectoryNames({
-      rawValue: process.env['QWEN_CONFIG_DIR_NAME'],
-      envName: 'QWEN_CONFIG_DIR_NAME',
-      userDefault: '.qwen',
-      projectDefault: '.qwen',
-    });
-    const userConfigDir =
-      getConfigHomeDirOverride() ??
-      (process.env['QWEN_CONFIG_DIR']
-        ? resolve(process.env['QWEN_CONFIG_DIR'])
-        : join(
-            process.env['QWEN_CLI_HOME'] || homedir() || tmpdir(),
-            names.userConfigDirName,
-          ));
-    return resolveInternalPaths(context, {
-      userConfigDir,
-      projectConfigDirName: names.projectConfigDirName,
-      mcpOutputDirName: 'qwen-mcp-outputs',
-      taskOutputDir: context.sessionId
-        ? join(
-            getTaskOutputBaseDir('qwen-code'),
-            sanitizePath(context.cwd),
-            context.sessionId,
-            'tasks',
-          )
-        : undefined,
-      inboundUploadDir: context.sessionId
-        ? join(
-            process.env['QWEN_HOME'] || join(homedir(), '.qwen-code'),
-            'uploads',
-            context.sessionId,
-          )
-        : undefined,
-    });
+    return resolveInternalPaths(context, qwenInternalPathRoots(context));
+  },
+  resolveAsync(context) {
+    return resolveInternalPathsAsync(context, qwenInternalPathRoots(context));
   },
 };
-
-
