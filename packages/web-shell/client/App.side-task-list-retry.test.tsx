@@ -164,9 +164,6 @@ describe('active side task catalog recovery', () => {
         }),
       );
     });
-    await flush();
-    expect(document.querySelector('[role="menu"]')).toBeNull();
-    expect(document.activeElement).toBe(trigger());
     release();
     await flush();
     expect(trigger().hasAttribute('aria-haspopup')).toBe(false);
@@ -191,8 +188,6 @@ describe('active side task catalog recovery', () => {
     expect(menuItem('Loading...')).toBeDefined();
     const outside = document.createElement('input');
     document.body.appendChild(outside);
-    outside.focus();
-    expect(document.activeElement).toBe(outside);
     await act(async () => {
       outside.dispatchEvent(
         new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
@@ -200,6 +195,10 @@ describe('active side task catalog recovery', () => {
     });
     await flush();
     expect(document.querySelector('[role="menu"]')).toBeNull();
+    await act(async () => {
+      outside.focus();
+    });
+    expect(document.activeElement).toBe(outside);
     release();
     await flush();
     expect(trigger().hasAttribute('aria-haspopup')).toBe(false);

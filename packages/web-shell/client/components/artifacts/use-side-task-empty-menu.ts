@@ -67,6 +67,38 @@ export function useSideTaskEmptyMenu({
     : null;
   const wasOpenRef = useRef(false);
   const wasMountedRef = useRef(false);
+  const focusWasInsideRef = useRef(false);
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof Element === 'undefined')
+      return;
+    const isEntry = (node: EventTarget | null | undefined) =>
+      node instanceof Element &&
+      node.closest('[data-side-task-entry]') !== null;
+    const deepActiveElement = (): Element | null => {
+      let active: Element | null = document.activeElement;
+      while (active?.shadowRoot?.activeElement) {
+        active = active.shadowRoot.activeElement;
+      }
+      return active;
+    };
+    const onFocusIn = () => {
+      focusWasInsideRef.current = isEntry(deepActiveElement());
+    };
+    const onPointerDown = (event: Event) => {
+      const target =
+        event
+          .composedPath()
+          .find((node): node is Element => node instanceof Element) ??
+        event.target;
+      if (!isEntry(target)) focusWasInsideRef.current = false;
+    };
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, []);
   useEffect(() => {
     // Radix does not call onOpenChange(false) when the trigger is replaced.
     if (!menuMounted && open) setOpen(false);
@@ -75,16 +107,12 @@ export function useSideTaskEmptyMenu({
     wasOpenRef.current = visibleOpen;
     wasMountedRef.current = menuMounted;
   }, [menuMounted, onOpen, open, setOpen, listFailed]);
-  const activeElement =
-    typeof document === 'undefined' ? null : document.activeElement;
-  const focusInsideEntry =
-    activeElement instanceof Element &&
-    activeElement.closest('[data-side-task-entry]') !== null;
   return {
     showSideTaskMenuItems,
     hasSideTaskMenu,
     listError,
     retryItem,
-    shouldFocusEntry: open || (wasMountedRef.current && focusInsideEntry),
+    shouldFocusEntry:
+      open || (wasMountedRef.current && focusWasInsideRef.current),
   };
 }
