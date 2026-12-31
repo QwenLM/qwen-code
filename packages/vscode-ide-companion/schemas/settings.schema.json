@@ -161,6 +161,80 @@
             }
           }
         },
+        "eventInbox": {
+          "description": "Persistent Event Inbox automation settings. Honored from user, system, and system-defaults settings only — a workspace settings file must not map repositories to workspaces or enable PR task processing.",
+          "type": "object",
+          "properties": {
+            "githubPrTasks": {
+              "description": "Operator-only GitHub pull request task processing configuration. Disabled by default; maps repositories to daemon workspaces and bounds review and verify-pr task concurrency. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable PR task processing or map repositories to workspaces.",
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "description": "Enable GitHub pull request tasks. Defaults to false and is honored from operator settings only.",
+                  "type": "boolean",
+                  "default": false
+                },
+                "maxConcurrentTasks": {
+                  "description": "Maximum number of GitHub pull request tasks that may run concurrently (integer 1-16, default 1).",
+                  "type": "integer",
+                  "default": 1,
+                  "minimum": 1,
+                  "maximum": 16
+                },
+                "queuePolicy": {
+                  "description": "Queue policy for repeated pull request head events. Only latest-head-wins is currently supported. Options: latest-head-wins",
+                  "enum": [
+                    "latest-head-wins"
+                  ],
+                  "default": "latest-head-wins"
+                },
+                "actions": {
+                  "description": "Action-specific settings for review and verify-pr tasks. Both actions are disabled by default.",
+                  "type": "object",
+                  "properties": {
+                    "review": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "modelServiceId": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "verify-pr": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "modelServiceId": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    }
+                  }
+                },
+                "repositories": {
+                  "type": "object",
+                  "propertyNames": {
+                    "pattern": "^(?!www\\.)(?!.*\\.git$)[a-z0-9._-]+\\/[a-z0-9._-]+\\/[a-z0-9._-]+$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "Maps each GitHub repository name (host/owner/repository, for example github.com/qwenlm/qwen-code) to its served workspaceId."
+                }
+              }
+            }
+          }
+        },
         "oauth": {
           "description": "Built-in third-party OAuth (GitHub, standard OIDC, DingTalk, and WeChat) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
           "type": "object",
@@ -6209,6 +6283,48 @@
           "description": "Enable daemon-managed Swarm multi-session orchestration (/swarm) and the Swarm panel in Web Shell. Disabled by default; takes effect immediately without restarting.",
           "type": "boolean",
           "default": false
+        },
+        "swarmKvCacheWarming": {
+          "description": "Opt-in periodic KV-cache prefix warming for parked Swarm coordinators while workers are active and coordinator context exceeds the configured token threshold. Disabled by default; takes effect on new Swarm activations.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Enable periodic KV-cache warming probes for parked Swarm coordinators while workers remain active.",
+              "type": "boolean",
+              "default": false
+            },
+            "intervalMs": {
+              "type": "number",
+              "minimum": 1000,
+              "maximum": 3600000,
+              "default": 240000,
+              "description": "Interval in milliseconds between KV-cache warming probes for a parked coordinator (default 240000 ms)."
+            },
+            "minContextTokens": {
+              "type": "number",
+              "minimum": 0,
+              "default": 32000,
+              "description": "Minimum parked coordinator context tokens required before KV-cache warming runs (default 32000 tokens)."
+            }
+          }
+        },
+        "swarmDreamConsolidation": {
+          "description": "Opt-in post-Swarm asynchronous Dream consolidation that distills verified Swarm findings into Git team memory (.qwen/team-memory/) inside an isolated Git worktree and merges back with --ff-only. Requires experimental.swarm and memory.enableTeamMemory. Disabled by default.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Automatically run asynchronous post-Swarm Dream consolidation into team memory when a Swarm stops.",
+              "type": "boolean",
+              "default": false
+            },
+            "maxEntries": {
+              "description": "Maximum number of distilled memory entries written per Swarm consolidation run. An integer from 1 through 50; an invalid bound disables consolidation.",
+              "type": "integer",
+              "default": 20,
+              "minimum": 1,
+              "maximum": 50
+            }
+          }
         },
         "mcpEvents": {
           "description": "Let the model subscribe to events from MCP servers (SEP-3415) in the interactive terminal UI and in ACP sessions (daemon, Web Shell, IDE). Each subscription needs your approval, and arriving events start a turn. Needs a server connected with the 2026-07-28 protocol (\"versionNegotiation\": \"auto\").",

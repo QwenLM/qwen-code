@@ -85,6 +85,7 @@ export interface ManagedLocalGatewayOptions {
   token: string;
   dataDirectory: string;
   managedOnlyWorkspaces?: string[];
+  team?: boolean;
   managedLocalWeb: Omit<ManagedLocalWebOptions, 'managedOnly'>;
   tlsFiles?: ServingTlsFiles;
   allowOrigins?: string[];
@@ -95,7 +96,11 @@ export interface ManagedLocalGatewayOptions {
   qwenCodeVersion?: string;
   /** Original process start time inherited across an in-place `execve` update. */
   processStartedAt?: string;
-  restartForUpdate?: (launcher: string) => Promise<void>;
+  restartForUpdate?: (
+    launcher: string,
+    recoveryStamp?: string,
+  ) => Promise<void>;
+  managedUpdate?: import('./managed-local-update.js').ManagedUpdate;
   daemonUpdateManualOnlyInstructions?: (
     latestVersion: string,
   ) => readonly string[];
@@ -416,6 +421,7 @@ export async function startManagedLocalGateway(
     currentVersion: qwenCodeVersion,
     runtimeToken: token,
     restartForUpdate: options.restartForUpdate,
+    managedUpdate: options.managedUpdate,
     manualOnlyInstructions: options.daemonUpdateManualOnlyInstructions,
     isolated: true,
     mutate: createMutationGate({
@@ -584,6 +590,7 @@ export async function startManagedLocalGateway(
           dataDirectory,
           approvalMode: options.managedLocalWeb.approvalMode,
           managedOnly: true,
+          team: options.team,
           databaseEngine: options.managedLocalWeb.localOps?.databaseEngine,
           databaseTarget: options.managedLocalWeb.localOps?.databaseTarget,
           databasePasswordProtected:

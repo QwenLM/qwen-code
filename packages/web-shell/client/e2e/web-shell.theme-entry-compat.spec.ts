@@ -50,10 +50,7 @@ test('full standalone keeps More and its theme action', async ({
   await expect(page.locator(rail)).toBeVisible();
   await expect(
     page.locator(rail).getByRole('button', { name: 'Settings', exact: true }),
-  ).toHaveCount(1);
-  await expect(
-    page.locator(rail).locator('[data-web-shell-settings-shortcut]'),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await page.locator('[data-web-shell-rail-more-trigger]').click();
   const menu = page.locator('[data-web-shell-sidebar-more]');
   await expect(

@@ -15,6 +15,8 @@ import {
 } from './daemon-protocol.js';
 import { DaemonHookRunner } from './daemon-hook-runner.js';
 import { DaemonMidTurnPlugin } from './daemon-mid-turn.js';
+import { DaemonSessionAccessPlugin } from './daemon-session-access.js';
+import { DaemonSkillHookTrustPlugin } from './daemon-skill-hook-trust.js';
 import { DaemonSubSessionsPlugin } from './daemon-sub-sessions.js';
 import { DaemonToolGuardPlugin } from './daemon-tool-guard.js';
 import { QwenAcpServer } from './qwen-acp-server.js';
@@ -29,6 +31,14 @@ export class QwenAcpAppFramework extends AcpAppFramework {
   private readonly subSessions =
     this.parentCapability !== undefined
       ? new DaemonSubSessionsPlugin()
+      : undefined;
+  private readonly sessionAccess =
+    this.parentCapability !== undefined
+      ? new DaemonSessionAccessPlugin()
+      : undefined;
+  private readonly skillHookTrust =
+    this.parentCapability !== undefined
+      ? new DaemonSkillHookTrustPlugin()
       : undefined;
 
   constructor(
@@ -52,6 +62,8 @@ export class QwenAcpAppFramework extends AcpAppFramework {
       this.midTurn,
       ...(this.toolGuard ? [this.toolGuard] : []),
       ...(this.subSessions ? [this.subSessions] : []),
+      ...(this.sessionAccess ? [this.sessionAccess] : []),
+      ...(this.skillHookTrust ? [this.skillHookTrust] : []),
     ];
   }
 
@@ -68,6 +80,8 @@ export class QwenAcpAppFramework extends AcpAppFramework {
         toolGuardInstalled: this.toolGuard !== undefined,
         midTurn: this.midTurn,
         subSessions: this.subSessions,
+        sessionAccess: this.sessionAccess,
+        skillHookTrust: this.skillHookTrust,
         updateMeta: tracker,
         flagSettings: this.input?.settings?.flag?.settings as
           | Record<string, unknown>

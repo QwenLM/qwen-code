@@ -813,6 +813,32 @@ it('loads the Skill selected by PreToolUse updatedInput without a new approval',
   expect(broker.execute).not.toHaveBeenCalled();
 });
 
+it.each([{ disabled: ['review'] }, { disabled: ['review', 'testing'] }])(
+  'answers a call of a disabled Skill and goes on: $disabled',
+  async ({ disabled }) => {
+    const skills = new HostedSkillCatalog(
+      ['review', 'testing'].map((name) => ({
+        name,
+        description: name,
+        body: `${name} body`,
+      })),
+    ).without(disabled);
+    turn = createTurn(false, { mode: 'default' }, undefined, skills);
+    const call = { ...calls[0], name: 'skill', args: { skill: 'review' } };
+    const responses = await turn.execute(
+      [call],
+      [{ functionCall: { id: call.callId, name: call.name, args: call.args } }],
+      'model',
+      new AbortController().signal,
+    );
+    expect(responses[0].functionResponse?.response?.['error']).toContain(
+      'Skill "review" is disabled for this Turn.',
+    );
+    expect(actionIds()).toEqual([]);
+    expect(broker.execute).not.toHaveBeenCalled();
+  },
+);
+
 it('commits the whole batch before the first dispatch and each receipt before resolving it', async () => {
   const original = harness.resolveAwaitRuntime.bind(harness);
   vi.spyOn(harness, 'resolveAwaitRuntime').mockImplementation(
