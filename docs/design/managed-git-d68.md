@@ -4,7 +4,7 @@
 
 ## Gap and scope
 
-D66a (`2090f0e35d6`) reaps one child. A nested writer may survive. D68 is an independent Rust 2024 library under `packages/managed-agent-server/host-supervisor/domain`, not a launcher, CLI, release component or authorization source. No parent slice, CI job or release wiring changes.
+A single-child reaping prototype (D66a) confirms only that child's exit; a nested writer may survive. D68 is an independent Rust 2024 library under `packages/managed-agent-server/host-supervisor/domain`, not a launcher, CLI, release component or authorization source. No parent slice, CI job or release wiring changes.
 
 ## Trust and observation
 

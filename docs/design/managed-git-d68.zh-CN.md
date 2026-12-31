@@ -4,7 +4,7 @@
 
 ## 缺口与范围
 
-D66a（`2090f0e35d6`）回收一个子进程，嵌套写者仍可能存活。D68 是 `packages/managed-agent-server/host-supervisor/domain` 下独立的 Rust 2024 库，不是启动器、CLI、发行组件或授权源。不改父切片、CI 任务或发行接线。
+单子进程回收原型（D66a）只能确认该子进程退出，嵌套写者仍可能存活。D68 是 `packages/managed-agent-server/host-supervisor/domain` 下独立的 Rust 2024 库，不是启动器、CLI、发行组件或授权源。不改父切片、CI 任务或发行接线。
 
 ## 信任与观测
 
