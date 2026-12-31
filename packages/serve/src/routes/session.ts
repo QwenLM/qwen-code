@@ -392,6 +392,7 @@ import {
 } from '../server/disconnect-release.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { registerReportDraftRoutes } from './session/report-draft-routes.js';
+import { sessionMatchesAnyState } from './session/session-any-state.js';
 import type {
   WorkspaceEntry,
   WorkspaceRegistry,
@@ -1993,22 +1994,6 @@ export function registerSessionRoutes(
         });
         return requirePrimarySessionRuntime(workspaceRegistry, res);
       }
-      throw error;
-    }
-  };
-
-  const sessionMatchesAnyState = async (
-    service: ReturnType<typeof createWorkspaceRuntimeSessionService>,
-    sessionId: string,
-    ignoreCase = false,
-  ): Promise<string | undefined> => {
-    if (await service.sessionExistsInAnyState(sessionId)) return sessionId;
-    if (!ignoreCase) return undefined;
-    try {
-      return await service.findSessionIdIgnoringCase(sessionId);
-    } catch (error) {
-      if (error instanceof SessionIdCaseConflictError)
-        throw new SessionConflictError(sessionId);
       throw error;
     }
   };
