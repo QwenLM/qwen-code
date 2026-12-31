@@ -13,18 +13,19 @@ import { useCallback, useState } from 'react';
  */
 export function usePrWatchesNavigation(
   closeMobileDrawer: () => void,
-  openFullPage: (view: 'prWatches', page: 'pr-watches') => void,
+  openFullPage: (view: 'prWatches', page: 'pr-watches') => boolean,
 ) {
   const [target, setTarget] = useState<string>();
   const [nonce, setNonce] = useState(0);
   const open = useCallback(
     (url?: string) => {
+      if (!openFullPage('prWatches', 'pr-watches')) return false;
       closeMobileDrawer();
       setTarget(url);
       // Re-opening the PR already targeted must still clear the page's
       // filter/query, and an unchanged URL alone cannot signal that.
       if (url) setNonce((n) => n + 1);
-      openFullPage('prWatches', 'pr-watches');
+      return true;
     },
     [closeMobileDrawer, openFullPage],
   );

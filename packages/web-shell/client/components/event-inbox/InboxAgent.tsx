@@ -305,6 +305,7 @@ export function InboxAgent({
   onViewContextChange,
   onStatusChange,
   onSettingsDirtyChange,
+  onOpenModelSettings,
   settingsResetToken,
   manualTrigger = 0,
   manualHandoff,
@@ -330,6 +331,7 @@ export function InboxAgent({
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   onSettingsDirtyChange?: (dirty: boolean) => void;
+  onOpenModelSettings?: () => void;
   settingsResetToken?: number;
   manualTrigger?: number;
   manualHandoff?: InboxAskManualHandoff & { seq: number };
@@ -942,6 +944,7 @@ export function InboxAgent({
           currentCwd={currentCwd}
           onSettingsDirty={setSettingsDirty}
           onRefreshModels={initial.refresh}
+          onOpenModelSettings={onOpenModelSettings}
           settingsResetToken={settingsResetToken}
           decisions={decisions}
           start={start}

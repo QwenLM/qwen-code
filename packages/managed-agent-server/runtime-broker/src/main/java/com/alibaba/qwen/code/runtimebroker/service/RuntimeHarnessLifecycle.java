@@ -3,11 +3,13 @@ package com.alibaba.qwen.code.runtimebroker.service;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 
 import java.util.List;
@@ -75,6 +77,22 @@ final class RuntimeHarnessLifecycle {
         var binding = idleBinding(tenantId, bindingId, generation);
         return binding == null ? CompletableFuture.completedFuture(false)
                 : drainCoordinator.drainBinding(binding, null, null, null, true).thenApply(ignored -> true);
+    }
+
+    CompletionStage<Boolean> drainPersonalFiles(String tenant, String storage, String lease, String runtime) {
+        requireOpen(closed);
+        var binding = bindingRepository.findActiveByLeaseId(tenant, storage, lease).orElse(null);
+        if (binding == null || binding.getLease() == null || binding.getState() != RuntimeBindingRecord.State.READY
+                || binding.isDrainRequested() || binding.getOperationOwner() != null
+                || !tenant.equals(binding.getRequest().getScope().getTenantId()) || !storage.equals(binding.getRequest().getStorageId())
+                || !lease.equals(binding.getLease().getLeaseId()) || !runtime.equals(binding.getLease().getRuntimeInstanceId())
+                || !WorkspaceExecutionProfile.isSessionFilesRequest(binding.getRequest())) {
+            return CompletableFuture.completedFuture(false);
+        }
+        return drainCoordinator.drainBinding(binding, null, null, null, true).thenApply(ignored -> true)
+                .exceptionallyCompose(error -> RuntimeBrokerSupport.unwrap(error) instanceof RuntimeBrokerException failure
+                        && "runtime_idle_drain_refused".equals(failure.getCode())
+                                ? CompletableFuture.completedFuture(false) : CompletableFuture.failedFuture(error));
     }
 
     public boolean supportsDrainedStop() {
