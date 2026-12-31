@@ -17,6 +17,7 @@ import com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
+import com.alibaba.qwen.code.runtimebroker.transport.ManagedHoldFamily;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -134,7 +135,8 @@ final class RuntimeExecutionDispatcher {
         // even when a caller or test injects a single-threaded scheduler.
         this.sharedDispatchWait = new SharedDispatchWait(bindingRegistry,
                 executionState, bindingRepository, executionRepository, scheduler,
-                renewalScheduler, this::dispatchClaimed, brokerOwnerId,
+                renewalScheduler, (ctx, claim, body, grant, channel) ->
+                        dispatchClaimed(ctx, claim, body, grant, channel, true), brokerOwnerId,
                 dispatchLeaseDuration, v3ResultWindow, clock, closed, externalShellLane);
     }
 
@@ -197,11 +199,8 @@ final class RuntimeExecutionDispatcher {
                         || !prepared.isCancelRequested() && (grant == null
                                 || publicationVerifier == null
                                 || publicationVerifier.externalShell() == null
-                                || payload == null
-                                || !"run_shell_command".equals(String.valueOf(payload.get("toolName")))
-                                || !(payload.get("input") instanceof Map<?, ?> input)
-                                || Boolean.TRUE.equals(input.get("is_background"))
-                                || Boolean.TRUE.equals(input.get("is_monitor"))))) {
+                                || !RuntimeExecutionExternalShell.runs(
+                                        context.binding().getRequest(), payload)))) {
             throw invalid("runtime_payload_invalid",
                     "External Shell requires a foreground Tool v3 Shell payload");
         }
@@ -293,14 +292,21 @@ final class RuntimeExecutionDispatcher {
                     verifiedPayload, externalChannelId);
         }
         return externalShellLane.dispatchOrDiscard(claimed, context, prepared, grant,
-                () -> dispatchClaimed(context, claimed, payload, grant, externalChannelId));
+                () -> dispatchClaimed(context, claimed, payload, grant, externalChannelId, false));
     }
 
-    private CompletionStage<Void> dispatchClaimed(
-            SessionContext context, ToolExecutionRecord claimed,
-            Map<String, Object> payload,
-            RuntimePublicationGrant grant, String externalChannelId) {
-        ToolExecutionRecord executing = enterExecuting(claimed);
+    private CompletionStage<Void> dispatchClaimed(SessionContext context, ToolExecutionRecord claimed,
+            Map<String, Object> payload, RuntimePublicationGrant grant, String externalChannelId, boolean queued) {
+        ToolExecutionRecord executing;
+        try {
+            executing = enterExecuting(claimed);
+        } catch (RuntimeException failure) {
+            if ((!queued || !SharedDispatchWait.retryableWaitFailure(failure)) && payload != null
+                    && ("read_file".equals(payload.get("toolName")) || "glob".equals(payload.get("toolName")))) {
+                executionState.settleFailedReadClaim(claimed, failure);
+            }
+            throw failure;
+        }
         if (executing == null || executing.isTerminal()
                 || executing.getState()
                         != ToolExecutionRecord.State.EXECUTING
@@ -354,6 +360,7 @@ final class RuntimeExecutionDispatcher {
                 // Opening a channel is idempotent per execution, including recovery.
                 // The worker needs it before the Shell starts. Never wait under the session lock.
                 CompletionStage<String> channel = externalChannelId != null
+                        || ManagedHoldFamily.startedBy(payload) != null
                         ? CompletableFuture.completedFuture(externalChannelId)
                         : externalShellLane.channel(context, executing, grant);
                 boolean pendingChannel = !channel.toCompletableFuture().isDone();
@@ -686,18 +693,10 @@ final class RuntimeExecutionDispatcher {
             if (current.getState() != ToolExecutionRecord.State.DISPATCHING) {
                 return null;
             }
-            ToolExecutionRecord replacement;
-            if (current.isCancelRequested()) {
-                replacement = current.withResult(
-                        current.cancellationBeforeDispatch(),
-                        current.getLastSequence(), clock.instant());
-            } else {
-                replacement = current.withState(
-                        ToolExecutionRecord.State.EXECUTING, false);
-            }
             ToolExecutionRecord updated = current.isCancelRequested()
-                    ? executionRepository.compareAndSet(current, replacement, brokerOwnerId,
-                            claimed.getDispatchGeneration())
+                    ? executionRepository.compareAndSet(current, current.withResult(
+                            current.cancellationBeforeDispatch(), current.getLastSequence(), clock.instant()),
+                            brokerOwnerId, claimed.getDispatchGeneration())
                     : bindingRepository.authorizeDispatch(sessionRepository, executionRepository, current,
                             brokerOwnerId, claimed.getDispatchGeneration());
             if (updated != null) {

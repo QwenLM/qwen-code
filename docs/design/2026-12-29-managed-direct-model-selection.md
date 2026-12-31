@@ -90,7 +90,7 @@ On MySQL 8.4.2 the new columns and the two `DROP CONSTRAINT` statements are acce
 
 Another OPERATOR of a shared Session therefore cannot spend the first user's access. To continue, the host passes a selection for that actor, or the actor chooses a model from a catalog if there is one.
 
-A public child Session copies the selection of the Turn that launched it, now with its declaration, but not the grant. Its only Turn is admitted together with it and needs no check. A manual compression of the child is new work, though. Without a grant it goes through the catalog check, so it fails with `409 model_unavailable` unless a catalog lists the model. The same already happens to a child whose agent names a model outside the catalog. Automatic compaction is not affected.
+A public child Session copies the selection of the Turn that launched it, now with its declaration, but not the grant. Its only Turn is admitted together with it and needs no check. A manual compression of the child is new work, though. Without a grant it goes through the catalog check, so it fails with `409 model_unavailable` unless a catalog lists the model and allows the inherited effort. The request then carries the declaration of the catalog entry, not the inherited one. The same already happens to a child whose agent names a model outside the catalog. Automatic compaction is not affected.
 
 ### 5. Queued messages
 
@@ -114,7 +114,7 @@ No change. The Harness already supports declarations since [#23224](https://gith
 
 A direct selection with an effort needs the server half of the thinking-off design. This change implements the shared part of it: the declaration's type and validation, its storage, the `model-reasoning/1` check, the field in the Java SDK, the copy to child Sessions, and the readback of `"none"`.
 
-What stays with #22945 is the catalog: accepting a declaration in a published entry, offering `"none"` to browser and ACP callers, and showing them the default tier and whether thinking can be turned off.
+The rest followed with #22945: a published entry accepts a declaration, and Web Shell callers can select `"none"` and see the default tier and whether thinking can be turned off.
 
 ## Design decisions and rationale
 

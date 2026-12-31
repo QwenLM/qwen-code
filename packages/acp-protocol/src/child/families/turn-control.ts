@@ -339,6 +339,8 @@ export type GoalTurnEnd = {
 /** A stored file; `type` is the kind of content block that stands for it. */
 export interface SessionAttachmentReference {
   type: 'image' | 'resource';
+  /** Resolve a stored resource to its daemon path without embedding its bytes. */
+  pathOnly?: true;
   attachmentId: string;
   mimeType: string;
   size: number;

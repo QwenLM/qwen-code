@@ -139,6 +139,7 @@ describe('initialize', () => {
       }),
     );
     expect(response._meta).toEqual({
+      'qwen/control/channel/prepare_shutdown': 1,
       [LIVENESS]: { v: 1 },
       'qwen.daemon.activeWorkHeartbeat': {
         v: 1,

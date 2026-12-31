@@ -6790,6 +6790,7 @@ describe('createDaemonSessionActions', () => {
         {
           type: 'resource',
           attachmentId: 'report.pdf',
+          pathOnly: true,
           mimeType: 'application/pdf',
           size: 3,
         },

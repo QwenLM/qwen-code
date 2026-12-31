@@ -237,6 +237,13 @@ export function authorizeManagedRuntime(
 export const MANAGED_RUNTIME_INCARNATION_HEADER =
   'X-Qwen-Managed-Runtime-Incarnation';
 
+/**
+ * The response header in which an external worker says that it can run
+ * background commands and Monitors, hold their output for the Broker, and
+ * prove after a restart that they are gone.
+ */
+export const MANAGED_BACKGROUND_WORK_HEADER = 'X-Qwen-Managed-Background-Work';
+
 /** Names the worker's incarnation on every answer to an authorized request. */
 export function nameManagedRuntimeIncarnation(
   identity: Pick<ManagedRuntimeAttestationIdentity, 'runtimeIncarnation'>,
