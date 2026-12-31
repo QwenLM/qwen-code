@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.contracts.session;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.model.DirectModelSelection;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 
@@ -38,7 +39,8 @@ public record SessionCreationCommand(
         String requestedToolProfile, String sessionId,
         String reasoningEffort, boolean reasoningEffortSupported,
         boolean askUserQuestionEnabled, boolean hostModelCatalogSupported, Map<String, String> shellEnvironment,
-        String hostInstructions, DelegationOrigin delegation, List<String> disabledSkills) {
+        String hostInstructions, DelegationOrigin delegation, List<String> disabledSkills,
+        DirectModelSelection directModel) {
     public SessionCreationCommand(
             String tenantId, String actorId, String idempotencyKey,
             String requestDigest, String agentId, String requestedRevision,
@@ -59,7 +61,7 @@ public record SessionCreationCommand(
                 sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                 extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
                 requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported, true, false, null, null, null,
-                null);
+                null, null);
     }
     public SessionCreationCommand(
             String tenantId, String actorId, String idempotencyKey,
@@ -80,7 +82,7 @@ public record SessionCreationCommand(
                 sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                 extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
                 requestedToolProfile, sessionId, null, false, true, false, null, null, null,
-                null);
+                null, null);
     }
     public static Builder builder() {
         return new Builder();
@@ -122,6 +124,7 @@ public record SessionCreationCommand(
         private String hostInstructions;
         private DelegationOrigin delegation;
         private List<String> disabledSkills;
+        private DirectModelSelection directModel;
 
         public Builder tenantId(String value) {
             this.tenantId = value;
@@ -302,6 +305,12 @@ public record SessionCreationCommand(
             return this;
         }
 
+        /** The host's own model selection; it excludes modelId, reasoningEffort and modelConfig. */
+        public Builder directModel(DirectModelSelection value) {
+            this.directModel = value;
+            return this;
+        }
+
         public SessionCreationCommand build() {
             return new SessionCreationCommand(tenantId, actorId, idempotencyKey,
                     requestDigest, agentId, requestedRevision, title, input,
@@ -311,7 +320,7 @@ public record SessionCreationCommand(
                     extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
                     requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported,
                     askUserQuestionEnabled, hostModelCatalogSupported, shellEnvironment, hostInstructions, delegation,
-                    disabledSkills);
+                    disabledSkills, directModel);
         }
     }
 }

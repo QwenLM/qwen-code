@@ -1,7 +1,11 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.model.DirectModelSelection;
+import com.alibaba.qwen.code.managedagent.model.ReasoningDeclaration;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -48,8 +52,8 @@ import static org.awaitility.Awaitility.await;
 
 /**
  * End-to-end process verification for dynamic host model catalog publication,
- * actor authorization, unlisted model execution, context-attribution isolation,
- * and pre-send auto-compaction across 128K -> 32K switches (resident and after
+ * actor authorization, unlisted model execution, direct selection by the embedding
+ * host, context-attribution isolation, and pre-send auto-compaction across 128K -> 32K switches (resident and after
  * Hosted Harness reattachment).
  */
 class HostedDynamicModelCatalogProcessIT {
@@ -275,6 +279,29 @@ class HostedDynamicModelCatalogProcessIT {
                 "input", List.of(Map.of("type", "input_text", "text", "after-removal"))),
                 "reattach-revoked", 409);
         assertThat(unavailable.at("/error/code").asText()).isEqualTo("model_unavailable");
+
+        // Scenario 1c: the embedding host selects models that no catalog lists, on a change and at creation.
+        var agents = spring.getBean(ManagedAgentService.class);
+        var reasoning = new ReasoningDeclaration("openai-effort", List.of("low", "high"), "low", null);
+        agents.changeSessionModel(tenant, ACTOR, reattachSession, "reattach-direct-off",
+                new DirectModelSelection("model-b-32k", 32_768L, ReasoningDeclaration.OFF, reasoning), 2);
+        String offTurn = submitTurn(reattachSession, "reattach-direct-off-run", "MARKER_DIRECT_OFF");
+        awaitTurnCompleted(reattachSession, offTurn);
+        assertThat(requestForMarker("MARKER_DIRECT_OFF").path("model").asText()).isEqualTo("model-b-32k");
+        assertThat(requestForMarker("MARKER_DIRECT_OFF").path("reasoning_effort").asText()).isEqualTo("none");
+        agents.changeSessionModel(tenant, ACTOR, reattachSession, "reattach-direct-high",
+                new DirectModelSelection("model-b-32k", 32_768L, "high", reasoning), 3);
+        String highTurn = submitTurn(reattachSession, "reattach-direct-high-run", "MARKER_DIRECT_HIGH");
+        awaitTurnCompleted(reattachSession, highTurn);
+        assertThat(requestForMarker("MARKER_DIRECT_HIGH").path("reasoning_effort").asText()).isEqualTo("high");
+        String directSession = agents.createWorkspaceSession(tenant, ACTOR, "direct-create", "qwen-code", null,
+                null, null, List.of(), new WorkspaceSelection(WORKSPACE_ID, "child"), null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null,
+                new DirectModelSelection("model-c-unlisted", 65_536L, null, null)).sessionId();
+        String createdTurn = submitTurn(directSession, "direct-run", "MARKER_DIRECT_CREATE");
+        awaitTurnCompleted(directSession, createdTurn);
+        assertThat(requestForMarker("MARKER_DIRECT_CREATE").path("model").asText()).isEqualTo("model-c-unlisted");
+        assertThat(getSessionSummary(directSession).at("/modelContext/contextWindowSize").asLong()).isEqualTo(65_536L);
         assertThat(modelFailure.get()).isNull();
     }
 
