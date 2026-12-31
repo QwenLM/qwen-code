@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -87,7 +88,7 @@ final class ClonePhysicalInventory {
                         && parent.device().equals(file.device()) && positive(file.inode()) && inodes.add(file.inode())
                         && file.changeTime().isAfter(Instant.EPOCH) && file.json().length() <= 4096
                         && file.json().getBytes(StandardCharsets.UTF_8).length <= 4096
-                        && JSON.writeValueAsString(expected).equals(file.json()));
+                        && Arrays.equals(JSON.writeValueAsBytes(expected), file.json().getBytes(StandardCharsets.UTF_8)));
             }
             return roots.isEmpty();
         } catch (IOException | RuntimeException invalid) {

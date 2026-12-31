@@ -349,9 +349,25 @@ class ClonePhysicalInventoryTest {
 
         Files.write(marker, new byte[]{0x20}, StandardOpenOption.APPEND);
         assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isFalse();
-        Files.write(marker, bytes, StandardOpenOption.TRUNCATE_EXISTING);
+        Files.write(marker, bytes, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
         first = liveCollect(parent, pin);
         second = liveCollect(parent, pin);
+        assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isTrue();
+
+        // Same inode, size and mtime, one byte differs: only the live byte comparison can refuse.
+        long inoBefore = (Long) Files.getAttribute(marker, "unix:ino", LinkOption.NOFOLLOW_LINKS);
+        var mtimeBefore = (FileTime) Files.getAttribute(marker, "unix:lastModifiedTime", LinkOption.NOFOLLOW_LINKS);
+        byte[] tampered = bytes.clone();
+        int mountAt = new String(bytes, StandardCharsets.UTF_8).indexOf(MOUNT);
+        assertThat(mountAt).isGreaterThan(0);
+        tampered[mountAt] ^= 0x01;
+        Files.write(marker, tampered, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+        Files.setLastModifiedTime(marker, mtimeBefore);
+        assertThat(Files.getAttribute(marker, "unix:ino", LinkOption.NOFOLLOW_LINKS)).isEqualTo(inoBefore);
+        assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isFalse();
+        Files.write(marker, bytes, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+        Files.setLastModifiedTime(marker, mtimeBefore);
+        assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isTrue();
 
         Path saved = Files.move(marker, lab.resolve("saved"));
         Files.createSymbolicLink(marker, saved);
@@ -370,12 +386,29 @@ class ClonePhysicalInventoryTest {
         Identity id64 = productionIdentity(sixtyFour);
         assertThat(CloneInventoryReader.matches(id64, "tenant", "actor", List.of(),
                 liveCollect(sixtyFour, id64), liveCollect(sixtyFour, id64))).isTrue();
-        Path deep65 = sixtyFour.resolve("d");
+        Path deep65 = Files.createDirectory(sixtyFour.resolve("d"));
         assertThat(deep65.getNameCount()).isEqualTo(65);
-        Identity id65 = new Identity(deep65.toString(), id64.hostId(), id64.device(), id64.inode(), id64.birthTime());
-        var domain65 = new Directory(id65, TIME, true);
+        Identity id65 = productionIdentity(deep65);
         assertThat(CloneInventoryReader.matches(id65, "tenant", "actor", List.of(),
-                new Scan(domain65, domain65, List.of(), true),
-                new Scan(domain65, domain65, List.of(), true))).isFalse();
+                liveCollect(deep65, id65), liveCollect(deep65, id65))).isFalse();
+    }
+
+    @Test
+    void usesPublisherByteEncodingForNonAsciiPaths() throws Exception {
+        Identity parent = new Identity("/lab🚀", HOST, "7", "1", TIME.toString());
+        var r = new Reservation("tenant", "actor", "demo", RESERVATION.url(), OPERATION,
+                LocalStorageOwners.physicalKey(parent));
+        String name = r.receiptKey();
+        Identity id = new Identity(parent.root() + "/" + name, HOST, "7", "2", TIME.toString());
+        Marker m = markerFor("tenant", name, id, MOUNT);
+        String publisherText = new String(JSON.writeValueAsBytes(m), StandardCharsets.UTF_8);
+        assertThat(publisherText).isNotEqualTo(json(m));
+        var reg = new Registration(r, jobFor(name, id), "LOCAL", "REGISTERED", "READY", 1, OPERATION, MOUNT, m,
+                r.details().workspaceId(), "ACTIVE", "actor", "OWNER");
+        Directory pd = new Directory(parent, TIME, true);
+        Directory d = new Directory(id, TIME, true);
+        var s = new Scan(pd, pd, List.of(new Root(name, d, d,
+                new MarkerFile(WorkspaceStorageMarkers.FILE_NAME, "7", "3", TIME, true, 1, publisherText), false)), true);
+        assertThat(ClonePhysicalInventory.matches(parent, "tenant", "actor", List.of(reg), s, s)).isTrue();
     }
 }
