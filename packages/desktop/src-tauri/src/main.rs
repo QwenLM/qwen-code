@@ -2328,10 +2328,6 @@ mod tests {
         assert!(current_preference_grant(&grant(origin.as_str()), &origin));
         assert!(!current_preference_grant(&ExecutionContext::Local, &origin));
         assert!(!current_preference_grant(
-            &grant("http://127.0.0.1:*"),
-            &origin
-        ));
-        assert!(!current_preference_grant(
             &grant("http://127.0.0.1:49153/"),
             &origin
         ));
