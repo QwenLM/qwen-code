@@ -2144,6 +2144,10 @@ function isDeferredSkillBlock(block: DaemonToolTranscriptBlock): boolean {
   ) {
     return true;
   }
+  if (block.preview?.kind === 'generic') {
+    const summary = block.preview.summary?.trim();
+    return typeof summary === 'string' && /^skill\b/i.test(summary);
+  }
   if (block.preview?.kind !== 'key_value') return false;
   return block.preview.rows.some(
     (row) =>

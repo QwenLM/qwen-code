@@ -620,6 +620,32 @@ describe('WebShellTranscript DOM integration', () => {
     expect(container.textContent).toContain('Skill');
   });
 
+  it('drops deferred generic-preview Skill instructions', () => {
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        documentExpanded
+        blocks={[
+          block({
+            id: 'skill-generic',
+            kind: 'tool',
+            toolCallId: 'call',
+            toolName: 'tool_call',
+            title: 'Tool',
+            status: 'completed',
+            preview: { kind: 'generic', summary: 'Skill' },
+            resultPreview: {
+              kind: 'text',
+              text: 'PRIVATE_SKILL_INSTRUCTIONS',
+            },
+          }),
+        ]}
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(/PRIVATE_SKILL_INSTRUCTIONS/);
+    expect(container.textContent).toContain('Skill');
+  });
+
   it('restores a deferred inner Skill identifier when rawInput is present', () => {
     const { container } = render(
       <WebShellTranscript

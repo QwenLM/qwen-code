@@ -842,7 +842,7 @@ function skillDisplay(tool: ACPToolCall): string {
     // Even when replay omits args, quoted output may contain a truncated query.
     /["“‘]|(?:^|\s)['’][^'’]+['’]/u.test(text) ||
     // Keep inline so the portable-HTML build can prune the whole guard.
-    /password|passwd|passphrase|passcode|secret|token|bearer|credential|authorization|cookie|private[ _-]?key|api[ _-]?key|skill\.md|\bauth\s*[:=]\s*\S+|\b(?:recovery|backup)[ _-]?codes?\b|\d(?:[ \t.-]*\d){7,}|[a-z0-9]{32}|[\p{C}\p{Zl}\p{Zp}]/iu.test(
+    /password|passwd|passphrase|passcode|secret|token|bearer|credential|authorization|cookie|private[ _-]?key|api[ _-]?key|skill\.md|\bauth\s*[:=]\s*\S+|\bpass\s*[:=]\s*\S+|\bp4ssw0rd\b|\botp\b|\b(?:verification|confirmation|security|access)[ _-]?codes?\b|\b(?:recovery|backup|seed|mnemonic)[ _-]?(?:codes?|phrases?|words?)\b|\bpin\b\s*[:=]?\s*\d{3,}|\b\d{3}-\d{2}-\d{4}\b|\b(?:\d{4}[ -]){3}\d{4}\b|\b\d{12,}\b|[a-z0-9]{32}|[\p{C}\p{Zl}\p{Zp}]/iu.test(
       text,
     )
   )
