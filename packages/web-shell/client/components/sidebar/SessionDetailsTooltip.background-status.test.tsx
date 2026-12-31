@@ -68,8 +68,13 @@ describe('SessionDetailsContent background status and time-basis split', () => {
     });
   }
 
-  it('separates last chat time from background running status in background-only sessions', () => {
-    renderDetails(makeSession(), { time: '2h ago' });
+  it('uses turn recency when the last user prompt is unavailable', () => {
+    renderDetails(
+      makeSession({
+        recencyAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+      }),
+      { time: '1m ago' },
+    );
 
     const lastChatRow = container!.querySelector(
       '[data-web-shell-session-last-chat-time]',
@@ -123,11 +128,35 @@ describe('SessionDetailsContent background status and time-basis split', () => {
     expect(container!.textContent).toContain('后台任务执行中');
   });
 
-  it('preserves background indicator badge alongside active prompt status in concurrent-background sessions', () => {
+  it.each(['popover', 'sheet'] as const)(
+    'never presents a sort time as chat time in the %s',
+    (variant) => {
+      renderDetails(
+        makeSession({
+          sessionId: 'no-time',
+          lastUserPromptAt: variant === 'sheet' ? 'invalid' : undefined,
+          pendingPromptCount: 42,
+        }),
+        { time: '5m ago', variant },
+      );
+      expect(container!.textContent).not.toMatch(
+        /Last chat|5m ago|Finished|42/,
+      );
+      expect(container!.textContent).toContain('Main chat idle');
+    },
+  );
+
+  it('does not infer an idle main chat from a missing prompt flag', () => {
+    renderDetails(makeSession({ hasActivePrompt: undefined }));
+    expect(container!.textContent).toContain('Background tasks running');
+    expect(container!.textContent).not.toMatch(/Main chat|Finished|Last chat/);
+  });
+
+  it('names both activities once without a redundant badge', () => {
     renderDetails(
       makeSession({
         hasActivePrompt: true,
-        hasRunningBackgroundTasks: true,
+        lastUserPromptAt: new Date(Date.now() - 60_000).toISOString(),
       }),
       { time: '1m ago' },
     );
@@ -135,14 +164,12 @@ describe('SessionDetailsContent background status and time-basis split', () => {
     const lastChatRow = container!.querySelector(
       '[data-web-shell-session-last-chat-time]',
     );
-    expect(lastChatRow?.textContent).toBe('Last chat · 1m ago');
-    expect(container!.textContent).toContain(
-      'Running · Background tasks running',
-    );
-    const concurrentBadge = container!.querySelector(
-      '[data-web-shell-session-details-concurrent-bg]',
-    );
-    expect(concurrentBadge?.textContent).toContain('+BG');
+    expect(lastChatRow?.textContent).toBe('Last chat · 1 min ago');
+    expect(
+      container!.querySelector('[data-web-shell-session-details-concurrent-bg]')
+        ?.textContent,
+    ).toBe('Main chat running · Background tasks running');
+    expect(container!.textContent).not.toMatch(/\+BG|Main chat idle/);
   });
 
   it('omits Main chat idle when a background-only session is waiting for approval', () => {
@@ -151,6 +178,7 @@ describe('SessionDetailsContent background status and time-basis split', () => {
         hasActivePrompt: false,
         hasRunningBackgroundTasks: true,
         isWaitingForPermission: true,
+        recencyAt: new Date(Date.now() - 5 * 60_000).toISOString(),
       }),
       { time: '5m ago' },
     );
@@ -158,7 +186,7 @@ describe('SessionDetailsContent background status and time-basis split', () => {
     const lastChatRow = container!.querySelector(
       '[data-web-shell-session-last-chat-time]',
     );
-    expect(lastChatRow?.textContent).toBe('Last chat · 5m ago');
+    expect(lastChatRow?.textContent).toBe('Last chat · 5 min ago');
     expect(lastChatRow?.textContent).not.toContain('Main chat idle');
     expect(
       container!.querySelector('[data-web-shell-session-main-chat-idle]'),

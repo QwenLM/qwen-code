@@ -172,12 +172,11 @@ describe('SessionDetailsTooltip', () => {
       'Background tasks running',
       'Finished',
     ],
-    // Unread dot with a turn in flight: the hidden background dot is named
-    // by the suffix, exactly as in the running arm.
+    // Keep the unread dot, but describe the current concurrent work.
     [
       { hasActivePrompt: true, hasRunningBackgroundTasks: true },
-      'Finished · Background tasks running',
-      undefined,
+      'Main chat running · Background tasks running',
+      'Finished',
     ],
     // Blocked states stay pinned above the unread dot.
     [{ isWaitingForPermission: true }, 'Needs approval', 'Finished'],
@@ -239,7 +238,7 @@ describe('SessionDetailsTooltip', () => {
     [
       { hasActivePrompt: true, hasRunningBackgroundTasks: true },
       false,
-      'Running · Background tasks running',
+      'Main chat running · Background tasks running',
       'running',
       'sessionStatusDotRunning',
     ],
@@ -1110,8 +1109,8 @@ describe('SessionDetailsTooltip', () => {
   it.each([
     [{ isWaitingForPermission: true }, false, 'Needs approval'],
     [{ isWaitingForUserQuestion: true }, false, 'User input needed'],
-    [{ hasActivePrompt: true }, false, 'Running'],
-    [{ hasActivePrompt: true }, true, 'Finished'],
+    [{ hasActivePrompt: true }, false, 'Main chat running'],
+    [{ hasActivePrompt: true }, true, 'Main chat running'],
   ])(
     'composes the background suffix exactly once on every suffixed arm: %s',
     async (flags, unread, label) => {
@@ -1222,7 +1221,7 @@ describe('SessionDetailsTooltip', () => {
       await openDetails(container);
       const details = document.querySelector('[role="dialog"]');
       expect(details?.textContent).toContain(
-        'Running · Background tasks running',
+        'Main chat running · Background tasks running',
       );
     } finally {
       act(() => root.unmount());
