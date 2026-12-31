@@ -31,6 +31,25 @@ import type { GitHubPrRunTask } from './github-pr-scheduler.js';
 
 const REVIEW_TURN_DEADLINE_MS = 10 * 60_000;
 const SESSION_CLOSE_TIMEOUT_MS = 60_000;
+const SPAWN_TEARDOWN_TIMEOUT_MS = 60_000;
+
+async function settleWithin<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  fallback: T,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 export interface GitHubPrExecutorDeps {
   workspaceRegistry: Pick<WorkspaceRegistry, 'getEntryByWorkspaceId'>;
@@ -53,7 +72,7 @@ async function checkOrigin(
   }
   const { stdout } = await promisify(execFile)(
     'git',
-    ['remote', 'get-url', '--all', 'origin'],
+    ['config', '-z', '--get-all', 'remote.origin.url'],
     {
       cwd: runtime.workspaceCwd,
       env: gitEnv(effectiveEnv),
@@ -65,7 +84,11 @@ async function checkOrigin(
     signal.throwIfAborted();
     throw new Error('Cannot confirm PR workspace origin');
   });
-  const remote = stdout.toLowerCase().replace(/(?:\.git)?\/?\r?\n$/, '');
+  const configured = stdout.split('\0').filter((url) => url.length > 0);
+  if (configured.length !== 1) {
+    throw new Error('PR workspace origin mismatch');
+  }
+  const remote = configured[0]!.toLowerCase().replace(/(?:\.git)?\/?$/, '');
   if (
     ![
       `https://${repository}`,
@@ -198,6 +221,16 @@ export function createGitHubPrExecutor(deps: GitHubPrExecutorDeps) {
           let owned: string | undefined;
           let cancellation: Promise<void> | undefined;
           let teardown: Promise<boolean> | undefined;
+          let teardownOutcome: Promise<boolean> | undefined;
+          const settleTeardown = () => {
+            if (!teardown) return Promise.resolve(true);
+            teardownOutcome ??= settleWithin(
+              teardown,
+              SPAWN_TEARDOWN_TIMEOUT_MS,
+              false,
+            );
+            return teardownOutcome;
+          };
           const cancel = () => {
             const id = owned ?? sessionId;
             if (!owned && !bridge.hasSessionOrPendingRegistration(id)) return;
@@ -327,8 +360,9 @@ export function createGitHubPrExecutor(deps: GitHubPrExecutorDeps) {
               }
               checkPolicy();
             } catch (cause) {
+              signal.removeEventListener('abort', cancel);
               primaryFailed = true;
-              const stopped = teardown ? await teardown : true;
+              const stopped = await settleTeardown();
               if (
                 !owned &&
                 cause instanceof BridgeTimeoutError &&
@@ -354,9 +388,16 @@ export function createGitHubPrExecutor(deps: GitHubPrExecutorDeps) {
                 primaryError = cause;
               }
             }
+            signal.removeEventListener('abort', cancel);
             try {
-              await cancellation;
-              const stopped = teardown ? await teardown : true;
+              if (cancellation) {
+                await settleWithin(
+                  cancellation,
+                  SESSION_CLOSE_TIMEOUT_MS,
+                  undefined,
+                );
+              }
+              const stopped = await settleTeardown();
               if (
                 owned ||
                 (!stopped && bridge.hasSessionOrPendingRegistration(sessionId))
@@ -373,7 +414,6 @@ export function createGitHubPrExecutor(deps: GitHubPrExecutorDeps) {
               }
             }
           } finally {
-            signal.removeEventListener('abort', cancel);
             try {
               await lease.dispose();
             } catch (error) {

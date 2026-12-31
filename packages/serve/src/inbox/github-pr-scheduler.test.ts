@@ -154,7 +154,7 @@ describe('GitHubPrScheduler', () => {
     );
     expect(signal.aborted).toBe(false);
     expect(scheduler.isCurrent(a.taskId)).toBe(false);
-    await session('late');
+    await expect(session('late')).rejects.toThrow('Task no longer current');
     expect(runs).toHaveLength(1);
     expect(scheduler.snapshot().tasks.map((t) => t.state)).toEqual([
       'running',
@@ -228,7 +228,9 @@ describe('GitHubPrScheduler', () => {
       if (reason === 'closed') {
         await count(4);
         expect(runs[3]!.args[0].taskId).not.toBe(runs[0]!.args[0].taskId);
-        await runs[0]!.args[2]('zombie');
+        await expect(runs[0]!.args[2]('zombie')).rejects.toThrow(
+          'Task no longer current',
+        );
         expect(scheduler.snapshot().tasks[4]?.sessionId).toBeUndefined();
       } else {
         await scheduler.dispose();
@@ -309,7 +311,7 @@ describe('GitHubPrScheduler', () => {
     expect(checked).toEqual(['prior']);
     expect(runs[1]!.args[0].taskId).not.toBe(old.taskId);
     await runs[1]!.args[2]('new');
-    await session('late');
+    await expect(session('late')).rejects.toThrow('Task no longer current');
     runs[0]!.finish();
     expect((await loadGitHubPrLedger(file)).tasks[0]).toMatchObject({
       state: 'running',

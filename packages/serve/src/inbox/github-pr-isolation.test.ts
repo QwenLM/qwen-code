@@ -23,9 +23,10 @@ import {
   fetchPrCommits,
   materializePrHead,
 } from './github-pr-isolation.js';
+import { checkReview } from './github-pr-review.js';
 
 it.skipIf(process.platform === 'win32')(
-  'pins diff prefixes and keeps quoted paths for review',
+  'pins diff prefixes, hunk shape and quoted paths for review',
   async () => {
     const root = await mkdtemp(join(tmpdir(), 'pr-diff-'));
     try {
@@ -43,24 +44,62 @@ it.skipIf(process.platform === 'win32')(
         ).trim();
       git('init', '--template=', '-q');
       await writeFile(join(root, 'quote"file.txt'), 'old\n');
+      await writeFile(join(root, 'z.txt'), 'old1\n\n\n\n\nold6\n');
       git('add', '-A');
       git('commit', '--no-gpg-sign', '-qm', 'base');
       const base = git('rev-parse', 'HEAD');
       await writeFile(join(root, 'quote"file.txt'), 'new\n');
+      await writeFile(join(root, 'z.txt'), 'new1\n\n\n\n\nnew6\n');
       git('add', '-A');
       git('commit', '--no-gpg-sign', '-qm', 'head');
       const head = git('rev-parse', 'HEAD');
       git('config', 'diff.noprefix', 'true');
       git('config', 'diff.srcPrefix', 'x/');
       git('config', 'diff.dstPrefix', 'y/');
-      const patch = await diffPatch(
-        root,
-        base,
-        head,
-        new AbortController().signal,
-      );
+      git('config', 'diff.mnemonicPrefix', 'true');
+      git('config', 'diff.interHunkContext', '5');
+      git('config', 'diff.suppressBlankEmpty', 'true');
+      git('config', 'core.quotePath', 'true');
+      const patch = (
+        await diffPatch(root, base, head, new AbortController().signal)
+      ).toString('utf8');
       expect(patch).toContain('+++ "b/quote\\"file.txt"');
       expect(patch).not.toContain('+++ "quote');
+      const z = patch.slice(patch.indexOf('diff --git a/z.txt'));
+      expect(z).not.toContain('\n\n');
+      expect(z.match(/^@@ /gm)).toHaveLength(2);
+      const run = {
+        action: 'review' as const,
+        repository: 'github.com/team/repo',
+        prNumber: 1,
+        sessionId: 'session',
+        modelServiceId: 'flash',
+        headSha: head,
+        baseSha: base,
+        baseRefName: 'main',
+        baseRefOid: base,
+        publish: false as const,
+      };
+      const review = {
+        headSha: head,
+        baseSha: base,
+        verdict: 'findings' as const,
+        summary: 'ok',
+        findings: [{ path: 'z.txt', line: 6, message: 'changed' }],
+      };
+      expect(checkReview(run, JSON.stringify(review), patch).checked).toBe(
+        true,
+      );
+      expect(() =>
+        checkReview(
+          run,
+          JSON.stringify({
+            ...review,
+            findings: [{ path: 'z.txt', line: 3, message: 'unchanged' }],
+          }),
+          patch,
+        ),
+      ).toThrow('invalid_report');
     } finally {
       await rm(root, { recursive: true, force: true });
     }

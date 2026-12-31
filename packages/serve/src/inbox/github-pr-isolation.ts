@@ -297,6 +297,10 @@ export async function diffPatch(
     [
       '-c',
       'core.quotePath=false',
+      '-c',
+      'diff.interHunkContext=0',
+      '-c',
+      'diff.suppressBlankEmpty=false',
       'diff',
       '--no-ext-diff',
       '--no-textconv',
