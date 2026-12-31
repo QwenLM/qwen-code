@@ -48,7 +48,7 @@ import type {
   DaemonWorkspaceGitDiffHunks,
   DaemonWorkspaceGitStatus,
 } from '@qwen-code/sdk/daemon';
-import { workspaceFilePath } from './managed-workspace-files.js';
+import { signature, workspaceFilePath } from './managed-workspace-files.js';
 
 const querySchema = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('status') }),
@@ -80,10 +80,18 @@ export type Result =
   | { operation: 'diff'; data: Public<DaemonWorkspaceGitDiff> }
   | { operation: 'diffFile'; data: Public<DaemonWorkspaceGitDiffHunks> }
   | { operation: 'log'; data: Public<DaemonGitLog> };
+export interface ReadWorkspaceGitOptions {
+  /** Safe only for read-only callers whose git invocations pass -c core.hooksPath=<devNull>. */
+  allowOverriddenHooksPath?: boolean;
+  /** Safe only for read-only callers whose git invocations disable lazy fetch and all protocols. */
+  allowOfflinePartialClone?: boolean;
+  verifyHeadAndIndex?: boolean;
+}
 export type GitReader = (
   repoRoot: string,
   query: Query,
   deadline?: number,
+  options?: ReadWorkspaceGitOptions,
 ) => Promise<Result>;
 
 type ReadFailure = 'timeout' | 'output_limit' | 'git_exit' | 'internal';
@@ -270,7 +278,7 @@ function reader(
 }
 
 async function stat(path: string) {
-  return lstat(path).catch((error: NodeJS.ErrnoException) => {
+  return lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
     return undefined;
   });
@@ -682,6 +690,7 @@ export async function checkedGitDirectory(
   root: string,
   deadline: number,
   signal?: AbortSignal,
+  options?: ReadWorkspaceGitOptions,
 ) {
   const marker = await stat(join(root, '.git'));
   if (!marker) throw new ReadError('workspace_git_not_repository');
@@ -693,10 +702,10 @@ export async function checkedGitDirectory(
   for (const key of keys) {
     if (
       /^(filter|include|includeif)\./i.test(key) ||
-      /^core\.(worktree|attributesfile|excludesfile|fsmonitor|hookspath)$/i.test(
-        key,
-      ) ||
-      /^(extensions\.partialclone|remote\..*\.promisor)$/is.test(key) ||
+      /^core\.(worktree|attributesfile|excludesfile|fsmonitor)$/i.test(key) ||
+      (!options?.allowOverriddenHooksPath && /^core\.hookspath$/i.test(key)) ||
+      (!options?.allowOfflinePartialClone &&
+        /^(extensions\.partialclone|remote\..*\.promisor)$/is.test(key)) ||
       /^diff\.(external|orderfile|.*\.(command|textconv))$/is.test(key) ||
       /^merge\..*\.driver$/is.test(key)
     )
@@ -709,84 +718,37 @@ export const readWorkspaceGit: GitReader = async (
   root,
   raw,
   suppliedDeadline,
+  options,
 ) => {
   let indexTemp: string | undefined;
   try {
     const query = querySchema.parse(raw);
-    const { operation } = query;
     if (!isAbsolute(root)) throw new ReadError('invalid_request');
-    if (operation === 'diffFile' && !(await canDiffFile(root, query.path)))
+    if (
+      query.operation === 'diffFile' &&
+      !(await canDiffFile(root, query.path))
+    )
       throw new ReadError('invalid_request');
     const deadline = Math.min(
       Date.now() + 25000,
       suppliedDeadline ?? Number.POSITIVE_INFINITY,
     );
-    const dir = await checkedGitDirectory(root, deadline);
+    const dir = await checkedGitDirectory(root, deadline, undefined, options);
     // git diff can rewrite stat-dirty index entries even with optional locks off.
     indexTemp = await mkdtemp(join(tmpdir(), 'qwen-git-read-'));
     const indexFile = join(indexTemp, 'index');
-    await copyIndex(dir, indexFile);
     const git = reader(root, deadline, { indexFile });
-    const [header, ...tokens] = records(
-      await git(
-        'status',
-        '--porcelain=v1',
-        '--branch',
-        '-z',
-        operation === 'status'
-          ? '--untracked-files=all'
-          : '--untracked-files=no',
-        '--ignore-submodules=all',
-        ...statusScope,
-      ),
-    );
-    const parsedBranch = parseStatusBranchLine(header ?? '');
-    const unborn = /^## (?:No commits yet|Initial commit) on ([\s\S]+)$/.exec(
-      header ?? '',
-    );
-    const branch = unborn
-      ? {
-          ...parsedBranch,
-          branch: unborn[1] ?? null,
-          hasHead: false,
-          detached: false,
-        }
-      : parsedBranch;
-    if (!branch.detached && !branch.branch) throw new ReadError();
-    if (operation === 'status') {
-      const name = branch.detached
-        ? (await git('rev-parse', '--short', 'HEAD')).trim()
-        : branch.branch;
-      if (!name || isJavaBlankBranch(name)) throw new ReadError();
-      return {
-        operation,
-        data: { ...branch, v: 2, branch: name, ...parseStatusEntries(tokens) },
-      };
-    }
-    if (operation === 'log')
-      return {
-        operation,
-        data: await history(git, branch.hasHead, query.skip, query.limit),
-      };
-    const transient = await Promise.all(
-      [
-        'MERGE_HEAD',
-        'CHERRY_PICK_HEAD',
-        'REVERT_HEAD',
-        'rebase-merge',
-        'rebase-apply',
-      ].map((name) => stat(join(dir, name))),
-    );
-    const available = branch.hasHead && !transient.some(Boolean);
-    if (operation === 'diff')
-      return {
-        operation,
-        data: await summary(root, git, available, deadline),
-      };
-    return {
-      operation,
-      data: await fileDiff(root, git, query.path, available),
-    };
+    const before = options?.verifyHeadAndIndex
+      ? await headAndIndexSnapshot(dir, git)
+      : undefined;
+    await copyIndex(dir, indexFile);
+    const result = await readGitData(root, dir, git, query, deadline);
+    if (
+      before !== undefined &&
+      before !== (await headAndIndexSnapshot(dir, git))
+    )
+      throw new ReadError();
+    return result;
   } catch (error) {
     if (error instanceof ReadError) throw error;
     if (error instanceof z.ZodError) throw new ReadError('invalid_request');
@@ -796,3 +758,86 @@ export const readWorkspaceGit: GitReader = async (
       await rm(indexTemp, { recursive: true, force: true }).catch(() => {});
   }
 };
+
+async function headAndIndexSnapshot(dir: string, git: Git) {
+  // A commit can advance a symbolic HEAD without rewriting the HEAD file.
+  // --revs-only returns an empty string for an unborn branch.
+  const commit = await git('rev-parse', '--revs-only', 'HEAD');
+  const files = await Promise.all(
+    ['HEAD', 'index', 'reftable/tables.list'].map((name) =>
+      stat(join(dir, name)),
+    ),
+  );
+  return JSON.stringify([
+    commit,
+    ...files.map((info) => info && signature(info)),
+  ]);
+}
+
+async function readGitData(
+  root: string,
+  dir: string,
+  git: Git,
+  query: Query,
+  deadline: number,
+): Promise<Result> {
+  const { operation } = query;
+  const [header, ...tokens] = records(
+    await git(
+      'status',
+      '--porcelain=v1',
+      '--branch',
+      '-z',
+      operation === 'status' ? '--untracked-files=all' : '--untracked-files=no',
+      '--ignore-submodules=all',
+      ...statusScope,
+    ),
+  );
+  const parsedBranch = parseStatusBranchLine(header ?? '');
+  const unborn = /^## (?:No commits yet|Initial commit) on ([\s\S]+)$/.exec(
+    header ?? '',
+  );
+  const branch = unborn
+    ? {
+        ...parsedBranch,
+        branch: unborn[1] ?? null,
+        hasHead: false,
+        detached: false,
+      }
+    : parsedBranch;
+  if (!branch.detached && !branch.branch) throw new ReadError();
+  if (operation === 'status') {
+    const name = branch.detached
+      ? (await git('rev-parse', '--short', 'HEAD')).trim()
+      : branch.branch;
+    if (!name || isJavaBlankBranch(name)) throw new ReadError();
+    return {
+      operation,
+      data: { ...branch, v: 2, branch: name, ...parseStatusEntries(tokens) },
+    };
+  }
+  if (operation === 'log')
+    return {
+      operation,
+      data: await history(git, branch.hasHead, query.skip, query.limit),
+    };
+  const transient = await Promise.all(
+    [
+      'MERGE_HEAD',
+      'CHERRY_PICK_HEAD',
+      'REVERT_HEAD',
+      'rebase-merge',
+      'rebase-apply',
+    ].map((name) => stat(join(dir, name))),
+  );
+  const available = branch.hasHead && !transient.some(Boolean);
+  if (operation === 'diff')
+    return {
+      operation,
+      data: await summary(root, git, available, deadline),
+    };
+  return {
+    operation,
+    data: await fileDiff(root, git, query.path, available),
+  };
+}
