@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonWorkspaceSkillStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
   DaemonCapabilities,
+  DaemonSkillFileWriteResult,
   DaemonSkillMutationResult,
   DaemonSkillSourceRefreshResult,
 } from '@qwen-code/sdk/daemon';
@@ -124,6 +125,15 @@ async function flush(): Promise<void> {
     await Promise.resolve();
     await Promise.resolve();
   });
+}
+async function startGuardedLeave() {
+  let pending!: Promise<unknown>;
+  await act(async () => {
+    pending = runNavigationWithGuardAsync(async () => 'continued').catch(
+      (error) => error,
+    );
+  });
+  return { pending };
 }
 let suspended = false;
 async function renderPage(onUseSkill = vi.fn()): Promise<void> {
@@ -336,12 +346,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
   });
   it('cancels a pending async guarded action when the user keeps editing', async () => {
     const editor = await openDirty('unsaved async change');
-    let pending!: Promise<unknown>;
-    await act(async () => {
-      pending = runNavigationWithGuardAsync(async () => 'continued').catch(
-        (error) => error,
-      );
-    });
+    const { pending } = await startGuardedLeave();
     expect(document.body.textContent).toContain('Discard unsaved changes?');
     await act(async () => findButton('Keep editing')!.click());
     expect(await pending).toMatchObject({ name: 'AbortError' });
@@ -358,13 +363,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
   });
   it('does not intercept navigation while adding a file with a clean buffer', async () => {
     mockSkillFiles();
-    let resolveWrite!: (value: {
-      skillName: string;
-      scope: 'workspace';
-      path: string;
-      size: number;
-      created: boolean;
-    }) => void;
+    let resolveWrite!: (value: DaemonSkillFileWriteResult) => void;
     skillsState.current.writeFile.mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -400,12 +399,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
   });
   it('cancels a pending leave when the selected skill disappears', async () => {
     await openDirty('unsaved selection');
-    let pending!: Promise<unknown>;
-    await act(async () => {
-      pending = runNavigationWithGuardAsync(async () => 'continued').catch(
-        (error) => error,
-      );
-    });
+    const { pending } = await startGuardedLeave();
     expect(document.body.textContent).toContain('Discard unsaved changes?');
     skillsState.current.skills = [];
     await renderPage();
@@ -414,12 +408,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
   });
   it('cancels a pending leave when a workspace switch resets the dialog', async () => {
     await openDirty('unsaved reset');
-    let pending!: Promise<unknown>;
-    await act(async () => {
-      pending = runNavigationWithGuardAsync(async () => 'continued').catch(
-        (error) => error,
-      );
-    });
+    const { pending } = await startGuardedLeave();
     expect(document.body.textContent).toContain('Discard unsaved changes?');
     const skills = skillsState.current.skills;
     skillsState.current.skills = [];

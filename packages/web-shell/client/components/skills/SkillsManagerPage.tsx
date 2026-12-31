@@ -461,6 +461,7 @@ export function SkillsManagerPage({
   useEffect(() => {
     setSkillSourceInfo(null);
     setRefreshOpen(false);
+    setDeleteOpen(false);
     setEditorDirty(false);
     setEditorBusy(false);
     clearPendingLeaveAction();

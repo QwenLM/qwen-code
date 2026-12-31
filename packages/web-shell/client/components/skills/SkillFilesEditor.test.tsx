@@ -100,7 +100,7 @@ const fileContent = (content = 'manifest', filePath = 'SKILL.md') => ({
 });
 const writeResult = (path: string, created = true) => ({
   skillName: 'demo-skill',
-  scope: 'workspace',
+  scope: 'workspace' as const,
   path,
   size: 0,
   created,
@@ -273,13 +273,7 @@ describe('SkillFilesEditor', () => {
     await flush();
     expect(editorTextarea()!.value).toBe('# Guide\n');
     await act(async () => {
-      resolveWrite({
-        skillName: 'demo-skill',
-        scope: 'workspace',
-        path: 'SKILL.md',
-        size: 60,
-        created: false,
-      });
+      resolveWrite(writeResult('SKILL.md', false));
     });
     await flush();
     expect(editorTextarea()!.value).toBe('# Guide\n');
@@ -324,7 +318,7 @@ describe('SkillFilesEditor', () => {
       container.querySelector('[data-skill-file-path="notes.md"]'),
     ).not.toBeNull();
   });
-  it('keeps the dirty draft when a failed list reload is retried', async () => {
+  it('replaces the draft when a failed refresh reload is retried', async () => {
     const listFiles = vi
       .fn()
       .mockResolvedValueOnce(filesResult())
@@ -337,8 +331,8 @@ describe('SkillFilesEditor', () => {
     expect(container.textContent).toContain('list failed');
     await act(async () => findButton('Try again', container)!.click());
     await flush();
-    expect(editorTextarea()!.value).toBe('typed draft');
-    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(editorTextarea()!.value).toBe('disk content');
+    expect(readFile).toHaveBeenCalledTimes(2);
   });
   it('renders bundled skills read-only with guarded tree navigation', async () => {
     const listFiles = vi.fn().mockResolvedValue(

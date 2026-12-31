@@ -220,6 +220,7 @@ export function SkillFilesEditor({
   const listSeqRef = useRef(0);
   const fileSeqRef = useRef(0);
   const refreshNonceRef = useRef(refreshNonce);
+  const pendingRefreshRef = useRef(false);
   const selectedPathRef = useRef<string | null>(null);
   selectedPathRef.current = selectedPath;
   const loadedContextRef = useRef<{
@@ -342,8 +343,10 @@ export function SkillFilesEditor({
 
   useEffect(() => {
     const seq = (listSeqRef.current += 1);
-    const refreshRequested = refreshNonce !== refreshNonceRef.current;
-    refreshNonceRef.current = refreshNonce;
+    if (refreshNonce !== refreshNonceRef.current) {
+      refreshNonceRef.current = refreshNonce;
+      pendingRefreshRef.current = true;
+    }
     const skillKey = `${skill.level}:${skill.name}`;
     const sameSkill =
       loadedContextRef.current?.skillKey === skillKey &&
@@ -359,6 +362,7 @@ export function SkillFilesEditor({
     setNewFilePath('');
     setNewFileError(null);
     if (!sameSkill) {
+      pendingRefreshRef.current = false;
       setSelectedPath(null);
       setSavedContent('');
       setDraftContent('');
@@ -371,6 +375,8 @@ export function SkillFilesEditor({
     void listFiles(skill.name, { level: skill.level })
       .then((result) => {
         if (seq !== listSeqRef.current) return;
+        const refreshPending = pendingRefreshRef.current;
+        pendingRefreshRef.current = false;
         setFiles(result.files);
         setWritable(result.writable);
         setScope(result.scope);
@@ -389,7 +395,7 @@ export function SkillFilesEditor({
         if (preferred) {
           const preserveDraft =
             sameSkill &&
-            !refreshRequested &&
+            !refreshPending &&
             isDirtyRef.current &&
             preferred.path === selectedPathRef.current;
           if (!preserveDraft) void loadFileContent(preferred);

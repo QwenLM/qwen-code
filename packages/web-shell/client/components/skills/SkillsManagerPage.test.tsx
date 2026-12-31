@@ -1105,4 +1105,22 @@ describe('SkillsManagerPage', () => {
       container.querySelector('[data-testid="skill-actions"]'),
     ).not.toBeNull();
   });
+  it('closes the delete confirmation when the selected skill disappears', async () => {
+    workspaceState.current.capabilities.features.push('workspace_skill_manage');
+    const skills = [
+      { ...disabledSkill, status: 'ok' as const, disabledReason: undefined },
+    ];
+    skillsState.current.skills = skills;
+    await renderPage();
+    await openSkill('review');
+    await selectSkillAction('Delete skill');
+    expect(document.body.textContent).toContain('Delete skill?');
+    skillsState.current.skills = [];
+    await renderPage();
+    skillsState.current.skills = skills;
+    await renderPage();
+    await openSkill('review');
+    expect(runButton()).not.toBeNull();
+    expect(document.body.textContent).not.toContain('Delete skill?');
+  });
 });
