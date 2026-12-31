@@ -65,7 +65,7 @@ public interface RuntimeBrokerOperations {
     public CompletionStage<RuntimeBindingRecord> warm(
             String harnessSessionId);
 
-    /** Whether this Session already holds a recently confirmed live binding. */
+    /** Whether this Session already holds a recently confirmed live binding, whose container was not deleted since. */
     default boolean isWarm(String harnessSessionId) {
         return false;
     }

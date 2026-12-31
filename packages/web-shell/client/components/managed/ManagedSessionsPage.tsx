@@ -1562,6 +1562,7 @@ function ManagedSessionsContent({
   // a screen-reader user confirms an approval whose arguments are missing.
   const argumentsCaveatId = useId();
   const answerNoticeId = useId();
+  const delegationNoticeId = useId();
   const approvals = useManagedActions(
     provider,
     sessionId,
@@ -1776,6 +1777,11 @@ function ManagedSessionsContent({
   // a screen-reader user can hear why the card is dead.
   const answerNoticeShown =
     approvals.answerError !== undefined || approvals.respondForbidden;
+
+  const delegationNoticeShown =
+    approvals.action !== undefined &&
+    approvals.action.kind !== 'question' &&
+    approvals.action.toolName === 'create_sub_session';
 
   useEffect(() => {
     const abort = new AbortController();
@@ -4213,6 +4219,14 @@ function ManagedSessionsContent({
                           {t('managed.question.tooLarge')}
                         </p>
                       )}
+                    {delegationNoticeShown && (
+                      <p
+                        id={delegationNoticeId}
+                        className="text-sm text-muted-foreground"
+                      >
+                        {t('managed.tasks.delegationApproval')}
+                      </p>
+                    )}
                     {approvals.action?.kind !== 'question' &&
                       pendingApproval?.rawInput === undefined && (
                         <p
@@ -4261,6 +4275,7 @@ function ManagedSessionsContent({
                     pendingApproval?.rawInput === undefined
                       ? argumentsCaveatId
                       : null,
+                    delegationNoticeShown ? delegationNoticeId : null,
                     answerNoticeShown ? answerNoticeId : null,
                   ]
                     .filter(Boolean)
@@ -5018,6 +5033,7 @@ function ManagedSessionsContent({
                 trigger: getShadowAwareActiveElement(pageRef.current),
               })
             }
+            onOpenTarget={openSession}
             cancel={taskCancel}
             canCancel={tasksEnabled && !!provider.tasks?.cancel}
             reader={

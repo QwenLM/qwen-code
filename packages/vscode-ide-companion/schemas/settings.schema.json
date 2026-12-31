@@ -6234,6 +6234,24 @@
             }
           }
         },
+        "swarmDreamConsolidation": {
+          "description": "Opt-in post-Swarm asynchronous Dream consolidation that distills verified Swarm findings into Git team memory (.qwen/team-memory/) inside an isolated Git worktree and merges back with --ff-only. Requires experimental.swarm and memory.enableTeamMemory. Disabled by default.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Automatically run asynchronous post-Swarm Dream consolidation into team memory when a Swarm stops.",
+              "type": "boolean",
+              "default": false
+            },
+            "maxEntries": {
+              "description": "Maximum number of distilled memory entries written per Swarm consolidation run. An integer from 1 through 50; an invalid bound disables consolidation.",
+              "type": "integer",
+              "default": 20,
+              "minimum": 1,
+              "maximum": 50
+            }
+          }
+        },
         "mcpEvents": {
           "description": "Let the model subscribe to events from MCP servers (SEP-3415) in the interactive terminal UI and in ACP sessions (daemon, Web Shell, IDE). Each subscription needs your approval, and arriving events start a turn. Needs a server connected with the 2026-07-28 protocol (\"versionNegotiation\": \"auto\").",
           "type": "boolean",

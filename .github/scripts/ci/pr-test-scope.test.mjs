@@ -573,7 +573,7 @@ describe('classifyPrTestScope', () => {
       },
     );
 
-    // generated-ui SKILL.md targets its 3 integration tests and keeps CI-meta
+    // generated-ui SKILL.md targets its readers and keeps CI-meta
     // tests for scripts/tests packaging assertions.
     assert.deepEqual(
       classifyPrTestScope(
@@ -584,6 +584,7 @@ describe('classifyPrTestScope', () => {
         run_ci_meta_tests: true,
         affected_workspaces: [],
         extra_tests: [
+          'integrations/generated-ui:src/app/surface.test.ts',
           'integrations/generated-ui:src/check.test.ts',
           'integrations/generated-ui:src/contracts.test.ts',
           'integrations/generated-ui:src/mcp.integration.test.ts',

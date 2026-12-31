@@ -146,6 +146,7 @@ export const TEST_READ_MARKDOWN_TARGETED_TESTS = {
     'integrations/generated-ui:src/contracts.test.ts',
   ],
   'integrations/generated-ui/skills/generated-ui/SKILL.md': [
+    'integrations/generated-ui:src/app/surface.test.ts',
     'integrations/generated-ui:src/check.test.ts',
     'integrations/generated-ui:src/contracts.test.ts',
     'integrations/generated-ui:src/mcp.integration.test.ts',

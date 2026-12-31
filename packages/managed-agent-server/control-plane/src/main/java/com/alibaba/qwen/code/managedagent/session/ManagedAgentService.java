@@ -57,6 +57,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchR
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTranscript;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellWorkspace;
+import com.alibaba.qwen.code.managedagent.model.DirectModelSelection;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
@@ -587,6 +588,26 @@ public class ManagedAgentService implements UserMessagePolicy {
                 harness.supportsReasoningEffort(), harness.supportsHostModelCatalog());
     }
 
+    /**
+     * Selects a model for {@code actorId} without a catalog check. For embedding hosts only: the caller vouches
+     * that this actor may use the model, and no other actor can start new work on the selection.
+     */
+    public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId, String sessionId,
+            String idempotencyKey, DirectModelSelection selection, long expectedRevision) {
+        requireModelActor(actorId);
+        validateIdempotencyKey(idempotencyKey);
+        String digest = digests.digest(Map.of("sessionId", sessionId, "directModel", selection.wireValue(),
+                "expectedRevision", expectedRevision));
+        return store.changeSessionModelDirectly(tenantId, actorId, sessionId, idempotencyKey, digest, selection,
+                expectedRevision, supportsDirectModel(selection));
+    }
+
+    private boolean supportsDirectModel(DirectModelSelection selection) {
+        return harness.supportsModelSelection() && harness.supportsHostModelCatalog()
+                && (selection.reasoningEffort() == null || harness.supportsReasoningEffort())
+                && (selection.reasoning() == null || harness.supportsModelReasoning());
+    }
+
     public WebShellSessionApproval queryWebShellSessionApproval(String tenantId, String actorId, String sessionId) {
         requireModelActor(actorId);
         SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
@@ -898,7 +919,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
                 metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
                 worktree, modelConfig, memoryStoreId, requestedToolProfile, sessionId, reasoningEffort,
-                askUserQuestionEnabled, environment, additionalInstructions, disabledSkillNames, null);
+                askUserQuestionEnabled, environment, additionalInstructions, disabledSkillNames, null, null);
     }
 
     /**
@@ -913,7 +934,27 @@ public class ManagedAgentService implements UserMessagePolicy {
                 ManagedExtensionProjection.recordKey(origin.sessionId(), ManagedDelegationRecords.KIND, origin.childRunId()),
                 "qwen-code", null, title, null, List.of(new InputBlock("input_text", prompt)),
                 new WorkspaceSelection(workspaceId, "."), approvalMode, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, origin);
+                null, null, null, null, null, null, null, null, origin);
+    }
+
+    /**
+     * The creation entry for embedding hosts that select the model themselves. {@code directModel} skips the
+     * catalogs, so the caller vouches that {@code actorId} may use the model. It cannot be combined with a
+     * model ID, a reasoning effort or a complete model configuration; null selects nothing.
+     */
+    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort,
+            Boolean askUserQuestionEnabled, JsonNode environment, JsonNode additionalInstructions,
+            JsonNode disabledSkillNames, DirectModelSelection directModel) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, sessionId, reasoningEffort,
+                askUserQuestionEnabled, environment, additionalInstructions, disabledSkillNames, directModel, null);
     }
 
     private CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
@@ -924,7 +965,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
             String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort,
             Boolean askUserQuestionEnabled, JsonNode environment, JsonNode additionalInstructions,
-            JsonNode disabledSkillNames, DelegationOrigin delegation) {
+            JsonNode disabledSkillNames, DirectModelSelection directModel, DelegationOrigin delegation) {
         validateIdempotencyKey(idempotencyKey);
         Map<String, String> shellEnvironment = SessionShellEnvironmentService.optional(environment, false);
         String hostInstructions = SessionHostInstructionsService.initial(additionalInstructions);
@@ -935,6 +976,10 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         validateMemoryBinding(actorId, memoryStoreId);
         requireRequestedToolProfile(agentId, requestedToolProfile);
+        if (directModel != null && (modelId != null || reasoningEffort != null || modelConfig != null)) {
+            throw new ManagedAgentException(400, "invalid_model_selection",
+                    "A direct model selection excludes every other model option.");
+        }
         if ((modelId != null || reasoningEffort != null) && modelConfig != null) {
             throw new ManagedAgentException(400, "invalid_model_config", "Choose either a model ID or a complete configuration.");
         }
@@ -980,6 +1025,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         if (reasoningEffort != null) {
             semantic.put("reasoningEffort", reasoningEffort);
+        }
+        if (directModel != null) {
+            semantic.put("directModel", directModel.wireValue());
         }
         if (modelConfig != null) {
             semantic.put("modelConfigDigest", modelConfig.digest());
@@ -1037,6 +1085,10 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (reasoningEffort != null && !harness.supportsReasoningEffort()) {
             throw new ManagedAgentException(409, "unsupported_feature",
                     "Initial reasoning effort selection is unavailable.");
+        }
+        if (directModel != null && !supportsDirectModel(directModel)) {
+            throw new ManagedAgentException(409, "unsupported_feature",
+                    "Direct model selection is unavailable.");
         }
         if (!additions.isEmpty() && !harness.supportsSessionSkills()) {
             throw new ManagedAgentException(409, "unsupported_feature",
@@ -1160,6 +1212,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .publicChildrenSupported(platformPins.isEmpty() && harness.supportsPublicChildAgents())
                     .sessionSkillsSupported(harness.supportsSessionSkills())
                     .modelId(modelId)
+                    .directModel(directModel)
                     .reasoningEffort(reasoningEffort)
                     .reasoningEffortSupported(harness.supportsReasoningEffort())
                     .hostModelCatalogSupported(harness.supportsHostModelCatalog())

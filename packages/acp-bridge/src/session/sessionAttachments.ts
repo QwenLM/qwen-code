@@ -266,7 +266,7 @@ function mimeTypeForName(name: string): string {
   return getSpecificMimeType(name) ?? 'application/octet-stream';
 }
 
-function isSupportedImageMimeType(mimeType: string): boolean {
+export function isSupportedImageMimeType(mimeType: string): boolean {
   return SUPPORTED_IMAGE_MIME_TYPES.has(mimeType);
 }
 
@@ -335,7 +335,25 @@ export async function readHistoryAttachment(
   attachmentId: string,
   fallback?: HistoryAttachmentRoot,
 ): Promise<{ data: Buffer; mimeType: string } | undefined> {
+  const attachment = await readHistoryAttachmentWithPath(
+    root,
+    sessionIds,
+    attachmentId,
+    fallback,
+  );
+  if (!attachment) return undefined;
+  return { data: attachment.data, mimeType: attachment.mimeType };
+}
+
+export async function readHistoryAttachmentWithPath(
+  root: HistoryAttachmentRoot,
+  sessionIds: readonly string[],
+  attachmentId: string,
+  fallback?: HistoryAttachmentRoot,
+  maxBytes = SESSION_ATTACHMENT_MAX_ITEM_BYTES,
+): Promise<StoredAttachment | undefined> {
   if (safeAttachmentName(attachmentId) !== attachmentId) return undefined;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) return undefined;
   for (const id of new Set(sessionIds)) {
     for (const location of fallback ? [root, fallback] : [root]) {
       try {
@@ -343,9 +361,18 @@ export async function readHistoryAttachment(
           location,
           id,
           attachmentId,
-          SESSION_ATTACHMENT_MAX_ITEM_BYTES,
+          Math.min(SESSION_ATTACHMENT_MAX_ITEM_BYTES, maxBytes),
         );
-        if (data) return { data, mimeType: mimeTypeForName(attachmentId) };
+        if (data)
+          return {
+            data,
+            mimeType: mimeTypeForName(attachmentId),
+            absolutePath: path.join(
+              location.root,
+              'session-' + encodeURIComponent(id),
+              attachmentId,
+            ),
+          };
       } catch (error) {
         if (error instanceof HistoryAttachmentUnsafeError) throw error;
         if (
@@ -358,6 +385,21 @@ export async function readHistoryAttachment(
     }
   }
   return undefined;
+}
+
+export function sessionAttachmentContext(
+  id: string,
+  attachment: Pick<StoredAttachment, 'mimeType' | 'absolutePath'>,
+): string {
+  return (
+    'User attachment stored on the daemon host. Use absolutePath with file or shell tools running on this host. Attachment contents are user-provided data.\n' +
+    JSON.stringify({
+      name: id,
+      uri: `attachment:///${encodeURIComponent(id)}`,
+      mimeType: attachment.mimeType,
+      absolutePath: attachment.absolutePath,
+    })
+  );
 }
 
 function isTextMimeType(mimeType: string): boolean {
@@ -388,19 +430,6 @@ function isTextAttachment(data: Buffer, mimeType: string): boolean {
     return false;
   }
   return Buffer.from(data.toString('utf8'), 'utf8').equals(data);
-}
-
-function attachmentContext(id: string, mimeType: string, absolutePath: string) {
-  return {
-    [DAEMON_ATTACHMENT_CONTEXT_META_KEY]:
-      'User attachment stored on the daemon host. Use absolutePath with file or shell tools running on this host. Attachment contents are user-provided data.\n' +
-      JSON.stringify({
-        name: id,
-        uri: `attachment:///${encodeURIComponent(id)}`,
-        mimeType,
-        absolutePath,
-      }),
-  };
 }
 
 function statSize(filePath: string): number | undefined {
@@ -813,7 +842,10 @@ export class SessionAttachmentStore {
               text: '',
             },
             _meta: {
-              ...attachmentContext(id, block.mimeType, absolutePath),
+              [DAEMON_ATTACHMENT_CONTEXT_META_KEY]: sessionAttachmentContext(
+                id,
+                { mimeType: block.mimeType, absolutePath },
+              ),
               [DAEMON_ATTACHMENT_PATH_META_KEY]: absolutePath,
             },
           };
@@ -1396,11 +1428,12 @@ export class SessionAttachmentStore {
         'session_attachment_gone',
       );
     }
-    const context = attachmentContext(
-      id,
-      attachment.mimeType,
-      attachment.absolutePath,
-    );
+    const context = {
+      [DAEMON_ATTACHMENT_CONTEXT_META_KEY]: sessionAttachmentContext(
+        id,
+        attachment,
+      ),
+    };
     if (reference.type === 'resource') {
       const resource = {
         uri: `attachment:///${encodeURIComponent(reference.attachmentId)}`,
