@@ -61,6 +61,7 @@ const admit = (callId: string, completion: ChildCompletion) =>
     envelope: {
       sourcePromptId: PROMPT_ID,
       targetWorkspaceId: 'workspace-b',
+      targetSessionId: null,
       name: null,
       prompt: 'Look at the build.',
     },
@@ -203,7 +204,7 @@ it('answers a sent call from its record and leaves a wait to its owner', async (
   expect(await answerCommittedTurnCalls(funnels())).toBe(2);
   const committed = await answers();
   expect(committed['starts']).toContain('its start is not confirmed yet');
-  expect(committed['refused']).toContain('No Session was started');
+  expect(committed['refused']).toContain('Nothing was started');
   expect(await answerResumedTurnCalls(funnels())).toBe(1);
   const resumed = await answers();
   expect(resumed['never']).toContain('The tool call never ran');
@@ -265,7 +266,7 @@ it('answers a wait whose delegation already ended by how it ended', async () => 
     toolProfile: true,
   });
   const all = await answers();
-  expect(all['refused']).toContain('No Session was started.');
+  expect(all['refused']).toContain('Nothing was started.');
   for (const callId of ['waits', 'settled'])
     expect(all[callId]).toContain(
       'settled (completed). Session target-session stays open',

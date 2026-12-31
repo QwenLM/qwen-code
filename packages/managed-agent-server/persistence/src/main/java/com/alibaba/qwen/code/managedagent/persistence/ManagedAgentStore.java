@@ -582,13 +582,13 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     @Override
     @Transactional
     public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId, String sessionId, String key, String digest, String modelId, long expectedRevision, boolean supported) {
-        return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported, null, false, false);
+        return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported, null, false, false, false);
     }
 
     @Override
     @Transactional
-    public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId, String sessionId, String key, String digest, String modelId, long expectedRevision, boolean supported, String reasoningEffort, boolean reasoningEffortSupported, boolean hostModelCatalogSupported) {
-        return sessionModels.fromCatalog(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported, reasoningEffort, reasoningEffortSupported, hostModelCatalogSupported);
+    public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId, String sessionId, String key, String digest, String modelId, long expectedRevision, boolean supported, String reasoningEffort, boolean reasoningEffortSupported, boolean hostModelCatalogSupported, boolean modelReasoningSupported) {
+        return sessionModels.fromCatalog(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported, reasoningEffort, reasoningEffortSupported, hostModelCatalogSupported, modelReasoningSupported);
     }
 
     @Override

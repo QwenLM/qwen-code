@@ -3,6 +3,8 @@ package com.alibaba.qwen.code.managedagent;
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedModelDiagnostics;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedModelHealthQueries;
+import com.alibaba.qwen.code.managedagent.repository.ManagedModelHealthStore.SessionStatisticsProjection;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -196,6 +198,62 @@ class ManagedModelHealthIntegrationTest {
         assertThat(body.path("routes")).hasSize(1);
         assertThat(body.path("routes").get(0).path("modelId").asText()).isEqualTo("model-inside-top-64");
         assertThat(body.path("routes").get(0).path("requests").asInt()).isEqualTo(64);
+    }
+
+    @Test
+    void excludesStatisticsOfRemovedWorkspacesFromVisibleHealthQueries() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String wsKept = "ws-kept-" + UUID.randomUUID();
+        String wsRemoved = "ws-removed-" + UUID.randomUUID();
+        long now = System.currentTimeMillis();
+        insertWorkspace(tenant, wsKept);
+        insertWorkspace(tenant, wsRemoved);
+        grantWorkspace(tenant, wsKept, "reader-a", "READER");
+        grantWorkspace(tenant, wsRemoved, "reader-a", "OWNER");
+
+        String keptSession = "sess-kept-" + UUID.randomUUID();
+        insertSession(tenant, keptSession, wsKept, 0, "reader-a", "ACTIVE", null);
+        insertStatsProjection(tenant, wsKept, keptSession, now - 20_000L,
+                "kept-model", "success", now - 20_000L, 1_000L, 300L, 700L, 100L, null, null);
+
+        String removedSession = "sess-removed-" + UUID.randomUUID();
+        insertSession(tenant, removedSession, wsRemoved, 0, "reader-a", "ACTIVE", null);
+        insertStatsProjection(tenant, wsRemoved, removedSession, now - 10_000L,
+                "removed-model", "success", now - 10_000L, 1_000L, 200L, 800L, 100L, null, null);
+
+        var queries = new ManagedModelHealthQueries(jdbc);
+        assertThat(queries.findRecentVisibleStatistics(tenant, "reader-a", null, 64))
+                .extracting(SessionStatisticsProjection::sessionId)
+                .containsExactlyInAnyOrder(keptSession, removedSession);
+        assertThat(queries.findRecentVisibleStatistics(tenant, "reader-a", wsRemoved, 64))
+                .extracting(SessionStatisticsProjection::sessionId)
+                .containsExactly(removedSession);
+        assertThat(queries.findRecentVisibleStatistics(tenant, "reader-a", null, 1))
+                .extracting(SessionStatisticsProjection::sessionId)
+                .containsExactly(removedSession);
+
+        jdbc.update("UPDATE ma_workspace SET state = 'REMOVED' WHERE tenant_id = ? AND workspace_id = ?",
+                tenant, wsRemoved);
+
+        assertThat(queries.findRecentVisibleStatistics(tenant, "reader-a", null, 64))
+                .extracting(SessionStatisticsProjection::sessionId)
+                .containsExactly(keptSession);
+        assertThat(queries.findRecentVisibleStatistics(tenant, "reader-a", null, 1))
+                .extracting(SessionStatisticsProjection::sessionId)
+                .containsExactly(keptSession);
+        assertThat(queries.findRecentVisibleStatistics(tenant, "reader-a", wsRemoved, 64)).isEmpty();
+        assertThat(queries.findRecentVisibleStatistics(tenant, "reader-a", wsKept, 1))
+                .extracting(SessionStatisticsProjection::sessionId)
+                .containsExactly(keptSession);
+
+        MvcResult res = mvc.perform(get("/v1/agents/model-health")
+                        .header(TENANT_HEADER, tenant)
+                        .principal(actor(tenant, "reader-a")))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode routes = JSON.readTree(res.getResponse().getContentAsString()).path("routes");
+        assertThat(routes).hasSize(1);
+        assertThat(routes.get(0).path("modelId").asText()).isEqualTo("kept-model");
     }
 
     @Test
