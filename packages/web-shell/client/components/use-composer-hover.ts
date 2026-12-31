@@ -23,7 +23,10 @@ export function useComposerHover(
   const [preview, setPreview] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const passive = useRef(false);
-  const cancel = useCallback(() => window.clearTimeout(timer.current), []);
+  const cancel = useCallback(() => {
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
+  }, []);
   const dismiss = useCallback(() => {
     cancel();
     setPreview(false);
@@ -79,7 +82,7 @@ export function useComposerHover(
     active,
     open: active || pinned,
     trigger: {
-      onPointerEnter(event: PointerEvent<HTMLButtonElement>) {
+      onPointerMove(event: PointerEvent<HTMLButtonElement>) {
         if (
           blocked ||
           pinned ||
@@ -89,21 +92,21 @@ export function useComposerHover(
         )
           return;
         cancel();
-        if (!active) {
-          const button = event.currentTarget;
-          timer.current = window.setTimeout(() => {
-            if (
-              !button.isConnected ||
-              button.disabled ||
-              !button.getClientRects().length
-            ) {
-              dismiss();
-              return;
-            }
-            passive.current = true;
-            setPreview(true);
-          }, 180);
-        }
+        if (active) return;
+        const button = event.currentTarget;
+        timer.current = window.setTimeout(() => {
+          timer.current = undefined;
+          if (
+            !button.isConnected ||
+            button.disabled ||
+            !button.getClientRects().length
+          ) {
+            dismiss();
+            return;
+          }
+          passive.current = true;
+          setPreview(true);
+        }, 180);
       },
       onPointerLeave: leave,
       onPointerDownCapture: cancel,
