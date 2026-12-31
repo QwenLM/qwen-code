@@ -11,6 +11,7 @@ import {
 } from './compute-nodes/PersonalWorkerCatalogProvider';
 import type { WorkerGatewayNode } from './compute-nodes/worker-gateway-client';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
+import { notifyManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -1081,8 +1082,16 @@ describe('Managed workspace navigation', () => {
           { workspaceId: 'a' },
           expect.anything(),
         );
-        expect(restored).toHaveBeenCalledWith('a');
-      } else await render({ revision: 1 });
+      } else {
+        await act(async () =>
+          notifyManagedWorkspaceRefresh(
+            provider.storageKey,
+            workspace.workspaceId,
+          ),
+        );
+        expect(restore).not.toHaveBeenCalled();
+      }
+      expect(restored).toHaveBeenCalledWith(workspace.workspaceId);
       expect(group('a').textContent).toContain('Project');
     },
   );

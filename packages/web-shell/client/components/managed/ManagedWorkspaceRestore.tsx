@@ -174,10 +174,9 @@ export function ManagedDirectoryImport({
         lookupError={
           handoff.kind === 'lookup-error' ? handoff.message : undefined
         }
-        storageRemoved={handoff.kind === 'storage-removed'}
-        preferredWorkspaceId={
+        storageConflict={
           handoff.kind === 'storage-removed'
-            ? handoff.removedWorkspaceId
+            ? { workspaceId: handoff.removedWorkspaceId }
             : undefined
         }
         fallbackFocusRef={fallbackFocusRef}
@@ -223,8 +222,7 @@ export function ManagedWorkspaceRestore({
   lookupError,
   onBack,
   onRetryLookup,
-  storageRemoved,
-  preferredWorkspaceId,
+  storageConflict,
   fallbackFocusRef,
   returnFocusTo,
 }: RestoreProps & {
@@ -233,8 +231,7 @@ export function ManagedWorkspaceRestore({
   lookupError?: string;
   onBack?: () => void;
   onRetryLookup?: () => Promise<void>;
-  storageRemoved?: boolean;
-  preferredWorkspaceId?: string;
+  storageConflict?: { workspaceId?: string };
   fallbackFocusRef?: { readonly current: HTMLElement | null };
   returnFocusTo?: HTMLElement | null;
 }) {
@@ -249,33 +246,38 @@ export function ManagedWorkspaceRestore({
   const [actionError, setActionError] = useState<string>();
   const [retryRevision, setRetryRevision] = useState(0);
   const lifetime = useRef<AbortController | undefined>(undefined);
-  const preferredApplied = useRef(false);
   const focusRestoreOnSelect = useRef(false);
   const restoreButtonRef = useRef<HTMLButtonElement>(null);
+  const hasStorageConflict = storageConflict !== undefined;
+  const conflictWorkspaceId = storageConflict?.workspaceId;
   useEffect(() => {
     const abort = new AbortController();
     lifetime.current = abort;
     setLoadError(undefined);
-    if (!match && !lookupError)
+    if (hasStorageConflict && !conflictWorkspaceId) {
+      setItems([]);
+    } else if (!match && !lookupError) {
       void binding.listRemovedWorkspaces!(
         {},
         { clientId, signal: abort.signal },
       ).then(
         ({ data }) => {
           if (abort.signal.aborted) return;
-          setItems(data);
-          if (preferredWorkspaceId && !preferredApplied.current) {
-            preferredApplied.current = true;
-            const found = data.find(
-              (item) => item.workspaceId === preferredWorkspaceId,
+          if (conflictWorkspaceId) {
+            const target = data.find(
+              (item) => item.workspaceId === conflictWorkspaceId,
             );
-            if (found) setSelected(found);
+            setItems(target ? [target] : []);
+            setSelected(target);
+          } else {
+            setItems(data);
           }
         },
         (err: unknown) => {
           if (!abort.signal.aborted) setLoadError(formatError(err));
         },
       );
+    }
     return () => abort.abort();
   }, [
     binding,
@@ -283,7 +285,8 @@ export function ManagedWorkspaceRestore({
     match,
     lookupError,
     retryRevision,
-    preferredWorkspaceId,
+    hasStorageConflict,
+    conflictWorkspaceId,
   ]);
 
   useEffect(() => {
@@ -363,6 +366,7 @@ export function ManagedWorkspaceRestore({
 
   const displayError = loadError ?? actionError ?? lookupError;
   const canRetryLookup = Boolean(lookupError || (!match && loadError));
+  const conflictTargetUnavailable = hasStorageConflict && items?.length === 0;
   const backButton = onBack ? (
     <Button type="button" variant="outline" disabled={pending} onClick={onBack}>
       {t('managed.workspaceBackToDirectory')}
@@ -389,12 +393,14 @@ export function ManagedWorkspaceRestore({
             )}
           </DialogTitle>
           <DialogDescription>
-            {selected
-              ? t('managed.workspaceRestoreConfirm')
-              : t('managed.workspaceRestoreChoose')}
+            {conflictTargetUnavailable
+              ? t('managed.workspaceStorageRestoreUnavailable')
+              : selected
+                ? t('managed.workspaceRestoreConfirm')
+                : t('managed.workspaceRestoreChoose')}
           </DialogDescription>
         </DialogHeader>
-        {storageRemoved && items?.length !== 0 && (
+        {hasStorageConflict && !conflictTargetUnavailable && (
           <p className="text-sm text-muted-foreground">
             {t('managed.workspaceStorageRemovedHint')}
           </p>
@@ -411,7 +417,9 @@ export function ManagedWorkspaceRestore({
             {!items && !displayError && (
               <p role="status">{t('managed.loading')}</p>
             )}
-            {items?.length === 0 && <p>{t('managed.workspaceRemovedEmpty')}</p>}
+            {!hasStorageConflict && items?.length === 0 && (
+              <p>{t('managed.workspaceRemovedEmpty')}</p>
+            )}
             {items?.map((item) => (
               <Button
                 key={item.workspaceId}

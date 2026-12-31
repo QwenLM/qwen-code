@@ -53,8 +53,7 @@ export interface LocalWorkspaceRestorePrompt {
     localPath: string;
     data: Array<{ workspaceId: string; displayName: string }>;
   };
-  readonly storageRemoved?: boolean;
-  readonly preferredWorkspaceId?: string;
+  readonly storageConflict?: { workspaceId?: string };
   readonly onRestored: (workspace: ManagedAgentWorkspace) => void;
   readonly onClose: () => void;
 }
@@ -176,26 +175,27 @@ export function useLocalWorkspaceManagedImport({
   catalogLoadedRef.current = managedCatalogLoaded;
   const inFlightRef = useRef(new Set<string>());
   const promptSeq = useRef(0);
+  const activeRestorePromptId = useRef<string | undefined>(undefined);
   const lifecycleAbortRef = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
     const controller = new AbortController();
-    const inFlight = inFlightRef.current;
     lifecycleAbortRef.current = controller;
+    inFlightRef.current = new Set();
+    activeRestorePromptId.current = undefined;
     setLinks(readStoredManagedImportLinks(storageKey));
     setSessionImportedIds(new Set());
     sessionImportCatalogRef.current = undefined;
-    setErrorsByPath({});
     setImportingPaths(new Set());
+    setErrorsByPath({});
     setRestorePrompt(undefined);
     return () => {
       controller.abort();
-      inFlight.clear();
       if (lifecycleAbortRef.current === controller) {
         lifecycleAbortRef.current = undefined;
       }
     };
-  }, [storageKey]);
+  }, [binding, storageKey]);
 
   useEffect(() => {
     setCanImportLocalDir(false);
@@ -378,11 +378,13 @@ export function useLocalWorkspaceManagedImport({
         return { status: 'reused', workspaceId: existingId };
       }
 
-      if (inFlightRef.current.has(normalized)) {
+      const inFlight = inFlightRef.current;
+      const signal = lifecycleAbortRef.current?.signal;
+      if (inFlight.has(normalized)) {
         return { status: 'failed', error: 'Import already in progress.' };
       }
 
-      inFlightRef.current.add(normalized);
+      inFlight.add(normalized);
       setImportingPaths((prev) => new Set(prev).add(normalized));
       setErrorsByPath((prev) => {
         if (!(normalized in prev)) return prev;
@@ -392,17 +394,10 @@ export function useLocalWorkspaceManagedImport({
       });
 
       const stableName = stableDisplayNameForLocalPath(normalized);
-      const abort = new AbortController();
-      const lifecycle = lifecycleAbortRef.current;
-      const onLifecycleAbort = () => abort.abort();
-      if (lifecycle?.signal.aborted) abort.abort();
-      else
-        lifecycle?.signal.addEventListener('abort', onLifecycleAbort, {
-          once: true,
-        });
 
       function completeImport(
         importedWorkspace: ManagedAgentWorkspace,
+        restored = false,
       ): LocalWorkspaceManagedImportResult {
         const link: StoredManagedImportLink = {
           workspaceId: importedWorkspace.workspaceId,
@@ -427,7 +422,10 @@ export function useLocalWorkspaceManagedImport({
         sessionImportCatalogRef.current = currentManaged;
         sessionImportedIdsRef.current = nextSessionIds;
         setSessionImportedIds(nextSessionIds);
-        notifyManagedWorkspaceRefresh(storageKey);
+        notifyManagedWorkspaceRefresh(
+          storageKey,
+          restored ? importedWorkspace.workspaceId : undefined,
+        );
 
         if (navigate) {
           onSelectManagedWorkspace(importedWorkspace.workspaceId);
@@ -448,7 +446,8 @@ export function useLocalWorkspaceManagedImport({
 
       let promptHoldsSlot = false;
       const releaseSlot = () => {
-        inFlightRef.current.delete(normalized);
+        inFlight.delete(normalized);
+        if (signal?.aborted) return;
         setImportingPaths((prev) => {
           const next = new Set(prev);
           next.delete(normalized);
@@ -462,7 +461,7 @@ export function useLocalWorkspaceManagedImport({
         if (binding.registration && registrationNode) {
           const checked = await binding.registration.checkDirectory(
             { nodeId: registrationNode.nodeId, path: normalized },
-            { clientId, signal: abort.signal },
+            { clientId, signal },
           );
           if (
             checked.nodeId !== registrationNode.nodeId ||
@@ -482,7 +481,7 @@ export function useLocalWorkspaceManagedImport({
               path: canonical,
               displayName: stableDisplayNameForLocalPath(canonical),
             },
-            { clientId, idempotencyKey, signal: abort.signal },
+            { clientId, idempotencyKey, signal },
           );
           for (
             let attempt = 0;
@@ -490,10 +489,10 @@ export function useLocalWorkspaceManagedImport({
             (operation.status === 'pending' || operation.status === 'running');
             attempt += 1
           ) {
-            await waitMs(REGISTRATION_POLL_INTERVAL_MS, abort.signal);
+            await waitMs(REGISTRATION_POLL_INTERVAL_MS, signal);
             operation = await binding.registration.query(
               operation.operationId,
-              { clientId, signal: abort.signal },
+              { clientId, signal },
             );
           }
           if (operation.status !== 'completed' || !operation.workspaceId) {
@@ -505,7 +504,7 @@ export function useLocalWorkspaceManagedImport({
           }
           importedWorkspace = await binding.get(operation.workspaceId, {
             clientId,
-            signal: abort.signal,
+            signal,
           });
         } else if (canImportLocalDir && binding.createWorkspace) {
           const canPromptRestore = Boolean(
@@ -519,27 +518,16 @@ export function useLocalWorkspaceManagedImport({
             'local',
           );
           const retryCreate = async () => {
-            const retryAbort = new AbortController();
-            const onRetryLifecycleAbort = () => retryAbort.abort();
-            if (lifecycle?.signal.aborted) retryAbort.abort();
-            else
-              lifecycle?.signal.addEventListener(
-                'abort',
-                onRetryLifecycleAbort,
-                { once: true },
-              );
-            inFlightRef.current.add(normalized);
-            setImportingPaths((prev) => new Set(prev).add(normalized));
             try {
               const created = await binding.createWorkspace!(
                 { displayName: stableName, localPath: normalized },
-                { clientId, idempotencyKey, signal: retryAbort.signal },
+                { clientId, idempotencyKey, signal },
               );
-              if (!retryAbort.signal.aborted) completeImport(created);
+              if (!signal?.aborted) completeImport(created);
             } catch (failure) {
               const message =
                 failure instanceof Error ? failure.message : String(failure);
-              if (!retryAbort.signal.aborted) {
+              if (!signal?.aborted) {
                 setErrorsByPath((prev) => ({ ...prev, [normalized]: message }));
                 if (onToast && translate) {
                   onToast(
@@ -552,49 +540,55 @@ export function useLocalWorkspaceManagedImport({
                 }
               }
             } finally {
-              lifecycle?.signal.removeEventListener(
-                'abort',
-                onRetryLifecycleAbort,
-              );
-              inFlightRef.current.delete(normalized);
-              setImportingPaths((prev) => {
-                const next = new Set(prev);
-                next.delete(normalized);
-                return next;
-              });
+              releaseSlot();
             }
           };
           const startRestorePrompt = (
             options: Pick<
               LocalWorkspaceRestorePrompt,
-              'match' | 'storageRemoved' | 'preferredWorkspaceId'
+              'match' | 'storageConflict'
             >,
             retryAfterRestore: boolean,
           ) => {
+            if (activeRestorePromptId.current) {
+              throw new Error('Import already in progress.');
+            }
+            const id = `rp-${++promptSeq.current}`;
+            activeRestorePromptId.current = id;
             promptHoldsSlot = true;
+            const dismissPrompt = () => {
+              if (signal?.aborted || activeRestorePromptId.current !== id) {
+                return false;
+              }
+              activeRestorePromptId.current = undefined;
+              setRestorePrompt(undefined);
+              return true;
+            };
             setRestorePrompt({
               ...options,
-              id: `rp-${++promptSeq.current}`,
+              id,
               binding: {
                 listRemovedWorkspaces: binding.listRemovedWorkspaces!,
                 restoreWorkspace: binding.restoreWorkspace!,
               },
               onRestored: (restored) => {
-                setRestorePrompt(undefined);
-                if (abort.signal.aborted) {
-                  releaseSlot();
-                  return;
-                }
+                if (!dismissPrompt()) return;
                 if (retryAfterRestore) {
+                  notifyManagedWorkspaceRefresh(
+                    storageKey,
+                    restored.workspaceId,
+                  );
                   void retryCreate();
                 } else {
-                  completeImport(restored);
-                  releaseSlot();
+                  try {
+                    completeImport(restored, true);
+                  } finally {
+                    releaseSlot();
+                  }
                 }
               },
               onClose: () => {
-                releaseSlot();
-                setRestorePrompt(undefined);
+                if (dismissPrompt()) releaseSlot();
               },
             });
           };
@@ -605,14 +599,14 @@ export function useLocalWorkspaceManagedImport({
               removed = (
                 await binding.listRemovedWorkspaces!(
                   { localPath: normalized },
-                  { clientId, signal: abort.signal },
+                  { clientId, signal },
                 )
               ).data;
             } catch {
-              if (abort.signal.aborted) {
-                return { status: 'failed', error: 'Import aborted.' };
-              }
+              // The create response can still report a removed storage owner.
             }
+            if (signal?.aborted)
+              return { status: 'failed', error: 'Import aborted.' };
             if (removed.length > 0) {
               startRestorePrompt(
                 { match: { localPath: normalized, data: removed } },
@@ -627,12 +621,12 @@ export function useLocalWorkspaceManagedImport({
                 displayName: stableName,
                 localPath: normalized,
               },
-              { clientId, idempotencyKey, signal: abort.signal },
+              { clientId, idempotencyKey, signal },
             );
           } catch (failure) {
             if (
               canPromptRestore &&
-              !abort.signal.aborted &&
+              !signal?.aborted &&
               typeof failure === 'object' &&
               failure !== null &&
               (failure as { code?: unknown }).code ===
@@ -642,9 +636,9 @@ export function useLocalWorkspaceManagedImport({
                 .removedWorkspaceId;
               startRestorePrompt(
                 {
-                  storageRemoved: true,
-                  preferredWorkspaceId:
-                    typeof rawId === 'string' ? rawId : undefined,
+                  storageConflict: {
+                    workspaceId: typeof rawId === 'string' ? rawId : undefined,
+                  },
                 },
                 true,
               );
@@ -658,17 +652,17 @@ export function useLocalWorkspaceManagedImport({
           );
         }
 
-        if (abort.signal.aborted) {
+        if (signal?.aborted) {
           return { status: 'failed', error: 'Import aborted.' };
         }
         return completeImport(importedWorkspace);
       } catch (failure) {
         const message =
           failure instanceof Error ? failure.message : String(failure);
-        if (!abort.signal.aborted) {
+        if (!signal?.aborted) {
           setErrorsByPath((prev) => ({ ...prev, [normalized]: message }));
         }
-        if (navigate && onToast && translate && !abort.signal.aborted) {
+        if (navigate && onToast && translate && !signal?.aborted) {
           onToast(
             translate('managedImport.toast.failed', {
               name: displayLabel,
@@ -679,7 +673,6 @@ export function useLocalWorkspaceManagedImport({
         }
         return { status: 'failed', error: message };
       } finally {
-        lifecycle?.signal.removeEventListener('abort', onLifecycleAbort);
         if (!promptHoldsSlot) {
           releaseSlot();
         }

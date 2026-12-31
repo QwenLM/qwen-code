@@ -58,6 +58,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     `The selected workspace (${v?.['name'] ?? ''}) is no longer available. Switched to the default workspace.`,
   'managed.workspaceStorageRemovedHint':
     'A removed workspace still uses this parent folder. Restore it before importing other folders from the same parent, or go back.',
+  'managed.workspaceStorageRestoreUnavailable':
+    'The workspace that blocked this import is unavailable to restore. Try importing the directory again.',
   'managed.workspaceRestore': 'Restore workspace',
   'managed.workspaceRestoreChoose': 'Choose a workspace to restore.',
   'managed.workspaceRestoreConfirm':
@@ -331,6 +333,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
     `選択したワークスペース（${v?.['name'] ?? ''}）は利用できなくなったため、デフォルトのワークスペースに切り替えました。`,
   'managed.workspaceStorageRemovedHint':
     '削除されたワークスペースがこの親フォルダーを使用しています。同じ親フォルダー内の別のフォルダーを読み込む前に、そのワークスペースを復元してください。',
+  'managed.workspaceStorageRestoreUnavailable':
+    'インポートを妨げていたワークスペースは復元できません。ディレクトリのインポートをやり直してください。',
   'managed.workspaceRestore': 'ワークスペースを復元',
   'managed.workspaceRestoreChoose':
     '復元するワークスペースを選択してください。',
@@ -610,6 +614,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
     `所选工作区（${v?.['name'] ?? ''}）已不可用，已切换到默认工作区。`,
   'managed.workspaceStorageRemovedHint':
     '某个已移除的工作区仍占用此父文件夹。请先恢复该工作区，再导入同一父文件夹下的其他目录，或返回修改路径。',
+  'managed.workspaceStorageRestoreUnavailable':
+    '此前阻止导入的工作区已无法恢复。请重试导入此目录。',
   'managed.workspaceRestore': '恢复工作区',
   'managed.workspaceRestoreChoose': '选择要恢复的工作区。',
   'managed.workspaceRestoreConfirm':
@@ -874,6 +880,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `所選工作區（${v?.['name'] ?? ''}）已不可用，已切換到預設工作區。`,
   'managed.workspaceStorageRemovedHint':
     '某個已移除的工作區仍佔用此父資料夾。請先還原該工作區，再匯入同一父資料夾下的其他目錄，或返回修改路徑。',
+  'managed.workspaceStorageRestoreUnavailable':
+    '先前阻止匯入的工作區已無法還原。請重新匯入此目錄。',
   'managed.workspaceRestore': '還原工作區',
   'managed.workspaceRestoreChoose': '選擇要還原的工作區。',
   'managed.workspaceRestoreConfirm':
@@ -1140,6 +1148,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     `Выбранное рабочее пространство (${v?.['name'] ?? ''}) больше недоступно. Выполнено переключение на рабочее пространство по умолчанию.`,
   'managed.workspaceStorageRemovedHint':
     'Удалённое рабочее пространство всё ещё использует эту родительскую папку. Сначала восстановите его, чтобы импортировать другие папки из того же родителя, или вернитесь назад.',
+  'managed.workspaceStorageRestoreUnavailable':
+    'Рабочая область, которая блокировала импорт, недоступна для восстановления. Повторите импорт каталога.',
   'managed.workspaceRestore': 'Восстановить рабочую область',
   'managed.workspaceRestoreChoose':
     'Выберите рабочую область для восстановления.',
@@ -1419,6 +1429,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
     `مساحة العمل المحددة (${v?.['name'] ?? ''}) لم تعد متاحة. تم التبديل إلى مساحة العمل الافتراضية.`,
   'managed.workspaceStorageRemovedHint':
     'ما زالت مساحة عمل محذوفة تستخدم هذا المجلد الأب. استعدها أولاً لاستيراد مجلدات أخرى من المجلد الأب نفسه، أو ارجع لتحديد مسار آخر.',
+  'managed.workspaceStorageRestoreUnavailable':
+    'مساحة العمل التي منعت الاستيراد غير متاحة للاستعادة. حاول استيراد المجلد مرة أخرى.',
   'managed.workspaceRestore': 'استعادة مساحة العمل',
   'managed.workspaceRestoreChoose': 'اختر مساحة العمل المراد استعادتها.',
   'managed.workspaceRestoreConfirm':

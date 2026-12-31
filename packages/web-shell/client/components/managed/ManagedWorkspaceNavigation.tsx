@@ -249,9 +249,10 @@ export function ManagedWorkspaceNavigation({
 
   useEffect(
     () =>
-      subscribeManagedWorkspaceRefresh(provider.storageKey, () =>
-        setExternalRevision((current) => current + 1),
-      ),
+      subscribeManagedWorkspaceRefresh(provider.storageKey, (restoredId) => {
+        setExternalRevision((current) => current + 1);
+        if (restoredId) callbacks.current.onWorkspaceRestored?.(restoredId);
+      }),
     [provider.storageKey],
   );
 

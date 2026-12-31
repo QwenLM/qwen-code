@@ -980,8 +980,7 @@ export function LocalWorkspaceManagedImportDialog({
           binding={controller.restorePrompt.binding}
           clientId={controller.clientId}
           match={controller.restorePrompt.match}
-          storageRemoved={controller.restorePrompt.storageRemoved}
-          preferredWorkspaceId={controller.restorePrompt.preferredWorkspaceId}
+          storageConflict={controller.restorePrompt.storageConflict}
           onRestored={controller.restorePrompt.onRestored}
           onClose={controller.restorePrompt.onClose}
         />

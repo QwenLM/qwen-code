@@ -431,6 +431,79 @@ it('guides sibling import to restore the storage-owning removed workspace withou
   }
 });
 
+it.each(['before lookup', 'during restore', 'missing ID'] as const)(
+  'keeps the conflict scoped when its workspace is unavailable %s',
+  async (scenario) => {
+    const localPath = '/Users/local/second';
+    const blocking = { workspaceId: 'original-id', displayName: 'Previous' };
+    const unrelated = { workspaceId: 'unrelated-id', displayName: 'Other' };
+    const listRemovedWorkspaces = vi
+      .fn()
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValueOnce({
+        data:
+          scenario === 'during restore' ? [blocking, unrelated] : [unrelated],
+      })
+      .mockResolvedValue({ data: [unrelated] });
+    const restoreWorkspace = vi
+      .fn()
+      .mockRejectedValue(new Error('Already restored'));
+    const onRestored = vi.fn();
+    const root = await mount(
+      <ManagedDirectoryImport
+        initialPath={localPath}
+        binding={{ listRemovedWorkspaces, restoreWorkspace }}
+        clientId="client-a"
+        canRestore
+        onClose={vi.fn()}
+        onRestored={onRestored}
+        onAdd={vi.fn().mockRejectedValue(
+          Object.assign(new Error('Storage owned by removed workspace'), {
+            code: 'workspace_storage_removed',
+            removedWorkspaceId:
+              scenario === 'missing ID' ? undefined : blocking.workspaceId,
+          }),
+        )}
+      />,
+    );
+    try {
+      await act(async () => {
+        document
+          .querySelector('[role="dialog"] form')!
+          .dispatchEvent(
+            new Event('submit', { bubbles: true, cancelable: true }),
+          );
+      });
+      if (scenario === 'during restore') {
+        await clickButton('Restore workspace');
+        expect(restoreWorkspace).toHaveBeenCalledWith(
+          { workspaceId: blocking.workspaceId },
+          expect.anything(),
+        );
+        expect(listRemovedWorkspaces).toHaveBeenCalledTimes(3);
+      }
+      if (scenario === 'missing ID') {
+        expect(listRemovedWorkspaces).toHaveBeenCalledTimes(1);
+      }
+      expect(document.body.textContent).not.toContain(unrelated.workspaceId);
+      expect(document.body.textContent).toContain(
+        'Try importing the directory again.',
+      );
+      expect(restoreWorkspace).toHaveBeenCalledTimes(
+        scenario === 'during restore' ? 1 : 0,
+      );
+      expect(onRestored).not.toHaveBeenCalled();
+      await clickButton('Back to directory path');
+      expect(
+        document.querySelector<HTMLInputElement>('[role="dialog"] form input')
+          ?.value,
+      ).toBe(localPath);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  },
+);
+
 it('returns from the storage-removed handoff to the typed path and shows ordinary create errors inline', async () => {
   const localPath = '/Users/local/second';
   const old = { workspaceId: 'original-id', displayName: 'Previous' };
@@ -449,6 +522,7 @@ it('returns from the storage-removed handoff to the typed path and shows ordinar
       .mockRejectedValueOnce(
         Object.assign(new Error('Storage owned by removed workspace'), {
           code: 'workspace_storage_removed',
+          removedWorkspaceId: old.workspaceId,
         }),
       )
       .mockRejectedValueOnce(new Error('Import denied by server'));
