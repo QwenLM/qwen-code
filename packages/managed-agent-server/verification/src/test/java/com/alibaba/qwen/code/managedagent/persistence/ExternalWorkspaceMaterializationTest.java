@@ -1615,6 +1615,23 @@ class ExternalWorkspaceMaterializationTest {
     }
 
     @Test
+    void deterministicMaterializeKeyConvergesDisplayNameForOwnerOnly() {
+        registrations.registerExternalStorage("tenant", "personal:storage", new ExternalStorageRegistration(
+                new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-root", 1),
+                new ExternalStorageRegistration.StorageAlias("personal", "/private/personal", "/private/personal",
+                        "session", "owner", true)));
+        store.materialize("tenant", "personal", "Initial", "owner", "pw-workspace-abc", null);
+        var replay = store.materialize("tenant", "personal", "Renamed", "owner", "pw-workspace-abc", null);
+        assertThat(replay.displayName()).isEqualTo("Renamed");
+        assertThat(jdbc.queryForObject("SELECT display_name FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'personal'", String.class))
+                .isEqualTo("Renamed");
+        conflict(() -> store.materialize("tenant", "personal", "Hijack", "stranger", "pw-workspace-abc", null), "idempotency_conflict");
+        assertThat(jdbc.queryForObject("SELECT display_name FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'personal'", String.class))
+                .isEqualTo("Renamed");
+        conflict(() -> store.materialize("tenant", "personal", "Other", "owner", "regular-key", null), "external_workspace_conflict");
+    }
+
+    @Test
     void refusesSharedForeignRevokedAndFencedExternalWorkspaces() {
         store.materialize("tenant", "workspace", "Shared", "owner", "shared", null);
         conflict(() -> store.manage("tenant", "workspace", "owner", "remove", null, "k"), "external_workspace_conflict");

@@ -1384,8 +1384,42 @@ export class WorkerService {
       }
       // Only an explicit registration can upgrade a pre-marker binding.
       if (!existing.markerId && markerId) {
-        const verified = { ...existing, markerId, updatedAt: this.#now() };
-        this.#store.upsertWorkspace(verified);
+        const verified = this.#store.runInTransaction(() => {
+          const current = this.#store.findWorkspaceById(
+            params.tenantId,
+            existing.workspaceId,
+          );
+          if (
+            !current ||
+            this.#store.removedWorkspaceRevision(
+              params.tenantId,
+              params.actorId,
+              existing.workspaceId,
+            ) !== null
+          ) {
+            return null;
+          }
+          if (current.markerId) {
+            if (current.markerId !== markerId) {
+              throw new GatewayError(
+                409,
+                'workspace_changed',
+                'Registered directory identity changed.',
+              );
+            }
+            return current;
+          }
+          const upgraded = { ...current, markerId, updatedAt: this.#now() };
+          this.#store.upsertWorkspace(upgraded);
+          return upgraded;
+        });
+        if (!verified) {
+          throw new GatewayError(
+            409,
+            'workspace_changed',
+            'Workspace binding changed during registration.',
+          );
+        }
         return this.#confirmWorkspaceBinding(verified);
       }
       return this.#confirmWorkspaceBinding(existing);
@@ -1415,15 +1449,11 @@ export class WorkerService {
       physicalKey,
       registrationRevision,
     );
-    // Materialize keeps caller-supplied keys to preserve per-request receipts.
-    const idempotencyKey =
-      registrationRevision === 1 &&
-      params.idempotencyKey &&
-      /^[A-Za-z0-9._:-]{1,116}$/.test(params.idempotencyKey.trim())
-        ? params.idempotencyKey.trim()
-        : `pw-reg-${workspaceId}`;
-    // Storage registration must converge across client keys after partial failure.
+    // Storage and materialize must converge across client keys after partial failure.
     const storageIdempotencyKey = `pw-storage-${sha256Hex(
+      `${params.tenantId}\0${physicalKey}\0${workspaceId}`,
+    ).slice(0, 32)}`;
+    const materializeIdempotencyKey = `pw-workspace-${sha256Hex(
       `${params.tenantId}\0${physicalKey}\0${workspaceId}`,
     ).slice(0, 32)}`;
 
@@ -1448,7 +1478,7 @@ export class WorkerService {
         registeredAliasId: workspaceId,
         displayName: cleanName,
         ownerActorId: params.actorId,
-        idempotencyKey: `${idempotencyKey}:workspace`,
+        idempotencyKey: materializeIdempotencyKey,
         requestId: newRequestId(),
       });
     }

@@ -224,6 +224,87 @@ describe('Worker Gateway workspace actions', () => {
     expect((await register()).status).toBe(409);
   });
 
+  it('preserves a concurrent rename when backfilling a legacy markerId', async () => {
+    const { gateway, register, id, setMarker } = await setup(undefined, null);
+    const originalFind = gateway.store.findWorkspaceByCanonicalRoot.bind(
+      gateway.store,
+    );
+    const spy = vi
+      .spyOn(gateway.store, 'findWorkspaceByCanonicalRoot')
+      .mockImplementationOnce((tenantId, actorId, nodeId, canonicalRoot) => {
+        const snapshot = originalFind(
+          tenantId,
+          actorId,
+          nodeId,
+          canonicalRoot,
+        )!;
+        gateway.workerService.manageWorkspace(
+          tenantId,
+          snapshot.actorId,
+          snapshot.workspaceId,
+          String(snapshot.registrationRevision),
+          'Concurrent Rename',
+        );
+        return snapshot;
+      });
+    setMarker('pinned');
+    try {
+      const response = await register();
+      expect(response.status).toBe(200);
+      expect(response.json).toMatchObject({
+        displayName: 'Concurrent Rename',
+        markerId: 'pinned',
+      });
+      const stored = gateway.store.findWorkspaceById('tenant-dir', id)!;
+      expect(stored.displayName).toBe('Concurrent Rename');
+      expect(stored.markerId).toBe('pinned');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not resurrect a legacy binding removed before markerId backfill', async () => {
+    const { gateway, register, id, setMarker } = await setup(undefined, null);
+    const originalFind = gateway.store.findWorkspaceByCanonicalRoot.bind(
+      gateway.store,
+    );
+    const spy = vi
+      .spyOn(gateway.store, 'findWorkspaceByCanonicalRoot')
+      .mockImplementationOnce((tenantId, actorId, nodeId, canonicalRoot) => {
+        const snapshot = originalFind(
+          tenantId,
+          actorId,
+          nodeId,
+          canonicalRoot,
+        )!;
+        gateway.workerService.manageWorkspace(
+          tenantId,
+          snapshot.actorId,
+          snapshot.workspaceId,
+          String(snapshot.registrationRevision),
+          null,
+        );
+        return snapshot;
+      });
+    setMarker('pinned');
+    try {
+      const response = await register();
+      expect(response.status).toBe(409);
+      expect((response.json['error'] as Record<string, unknown>)['code']).toBe(
+        'workspace_changed',
+      );
+      expect(gateway.store.findWorkspaceById('tenant-dir', id)).toBeNull();
+      expect(
+        gateway.store.removedWorkspaceRevision('tenant-dir', 'actor-dir', id),
+      ).toBe(1);
+      expect(
+        gateway.store.listWorkspacesByOwner('tenant-dir', 'actor-dir'),
+      ).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('rejects workers without Git support before relay', async () => {
     const { worker, url } = await setup(['files/1']);
     expect(

@@ -5,6 +5,7 @@
  */
 
 import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import {
@@ -661,5 +662,50 @@ describe('personal worker workspace Git', () => {
         JSON.stringify({ branch: 'main', changed: 3, diff: patch }),
       ),
     ).toBeLessThanOrEqual(256 * 1024);
+  });
+  it('refuses a forged index entry with .. path before any diff can read outside the root', async () => {
+    const secretName = 'secret-outside-repo.txt';
+    const secretText = 'SUPER_SECRET_TOKEN=sk-do-not-leak\n';
+    await writeFile(join(temp, secretName), secretText);
+    const baseBuf = Buffer.from('placeholder base content\n');
+    const blobSha = createHash('sha1')
+      .update(`blob ${baseBuf.length}\0`)
+      .update(baseBuf)
+      .digest();
+    execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: root,
+      input: baseBuf,
+      stdio: ['pipe', 'ignore', 'ignore'],
+    });
+
+    const pathBytes = Buffer.from(`../${secretName}`, 'utf8');
+    const pad = 8 - ((62 + pathBytes.length) % 8);
+    const entry = Buffer.alloc(62 + pathBytes.length + pad);
+    entry.writeUInt32BE(0o100644, 24);
+    blobSha.copy(entry, 40);
+    entry.writeUInt16BE(pathBytes.length, 60);
+    pathBytes.copy(entry, 62);
+    const header = Buffer.alloc(12);
+    header.write('DIRC', 0, 'ascii');
+    header.writeUInt32BE(2, 4);
+    header.writeUInt32BE(1, 8);
+    const body = Buffer.concat([header, entry]);
+    const trailer = createHash('sha1').update(body).digest();
+    const forgedIndex = join(temp, 'forged.index');
+    await writeFile(forgedIndex, Buffer.concat([body, trailer]));
+
+    const rawDiff = execFileSync('git', ['diff', '--no-color'], {
+      cwd: root,
+      env: { ...process.env, GIT_INDEX_FILE: forgedIndex },
+      encoding: 'utf8',
+    });
+    expect(rawDiff).toContain('SUPER_SECRET_TOKEN=sk-do-not-leak');
+
+    await copyFile(forgedIndex, join(root, '.git', 'index'));
+    const diff = await read('diff');
+    expect(diff.status).toBe(409);
+    expect(diff.body).not.toContain('SUPER_SECRET_TOKEN');
+    const status = await read('status');
+    expect(status.status).toBe(409);
   });
 });

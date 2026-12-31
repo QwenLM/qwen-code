@@ -10,7 +10,6 @@ import {
   lstat,
   mkdir,
   mkdtemp,
-  readFile,
   realpath,
   rm,
   symlink,
@@ -304,6 +303,32 @@ async function untrackedDiff(root: string, name: string, remaining: number) {
   }
 }
 
+async function readSmallFileSafe(
+  file: string,
+  maxBytes: number,
+  signal: AbortSignal,
+) {
+  let handle: Awaited<ReturnType<typeof openNoFollowWithParentIdentity>>;
+  try {
+    handle = await openNoFollowWithParentIdentity(file, { nonBlocking: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > maxBytes) throw new Error();
+    const bytes = Buffer.alloc(info.size);
+    signal.throwIfAborted();
+    if (info.size > 0 && (await handle.read(bytes)).bytesRead !== info.size) {
+      throw new Error();
+    }
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
 async function inspect(
   root: string,
   identity: Awaited<ReturnType<typeof workspaceIdentity>>,
@@ -331,8 +356,8 @@ async function inspect(
         await symlink(join(dir, optional), join(gitDir, optional));
       }
     }
-    const head = await readFile(join(dir, 'HEAD'));
-    if (head.length > 4096) throw new Error();
+    const head = await readSmallFileSafe(join(dir, 'HEAD'), 4096, signal);
+    if (!head) throw new Error();
     await writeFile(join(gitDir, 'HEAD'), head, { mode: 0o600 });
     const carried: string[] = [];
     for (const key of [
@@ -380,18 +405,14 @@ async function inspect(
         (carried.length ? '\n' : ''),
       { mode: 0o600 },
     );
-    let repoInfoAttributes = '';
-    try {
-      const attrInfo = await lstat(join(dir, 'info', 'attributes'));
-      if (attrInfo.isFile() && attrInfo.size <= 64 * 1024) {
-        repoInfoAttributes = await readFile(
-          join(dir, 'info', 'attributes'),
-          'utf8',
-        );
-      }
-    } catch {
-      // No info/attributes file in this checkout.
-    }
+    const infoAttributes = await readSmallFileSafe(
+      join(dir, 'info', 'attributes'),
+      64 * 1024,
+      signal,
+    );
+    const repoInfoAttributes = infoAttributes
+      ? infoAttributes.toString('utf8')
+      : '';
     await writeFile(
       join(gitDir, 'info', 'attributes'),
       `${repoInfoAttributes.endsWith('\n') || !repoInfoAttributes ? repoInfoAttributes : repoInfoAttributes + '\n'}* -filter\n`,
@@ -416,6 +437,7 @@ async function inspect(
             'diff.autoRefreshIndex=false',
             ...args,
             '--',
+            '.',
             ...EXCLUDE_PATHSPECS,
           ],
           {
@@ -427,6 +449,33 @@ async function inspect(
           },
         ),
       );
+    // Validate every index path before any status/diff can read worktree files.
+    const cachedPaths = new TextDecoder('utf8')
+      .decode(
+        await execGit(
+          [
+            `--git-dir=${gitDir}`,
+            '--work-tree=.',
+            '--no-pager',
+            '--no-optional-locks',
+            ...NO_EXEC_CONFIG,
+            'ls-files',
+            '--cached',
+            '-z',
+          ],
+          {
+            cwd: root,
+            maxBytes: MAX_STATUS_STDOUT_BYTES,
+            timeout: deadline - Date.now(),
+            signal,
+            env: gitReaderEnv({ GIT_INDEX_FILE: index }),
+          },
+        ),
+      )
+      .split('\0');
+    for (const entry of cachedPaths) {
+      if (entry && !isWorkspaceFilePath(entry)) throw new Error();
+    }
     const git = (...args: string[]) => runGit(MAX_BYTES, ...args);
     const [raw, untrackedListing] = await Promise.all([
       runGit(

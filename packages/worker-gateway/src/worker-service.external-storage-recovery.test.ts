@@ -189,4 +189,101 @@ describe('WorkerService external storage receipt recovery', () => {
       expect(key).toMatch(/^pw-storage-[0-9a-f]{32}$/);
     }
   });
+
+  it('derives materialize idempotency keys from the binding rather than caller keys', async () => {
+    const store = new SqliteGatewayStore(':memory:');
+    cleanups.push(() => store.close());
+    const relay = {
+      send: async (_t: string, _n: string, req: { body: string }) => ({
+        status: 200,
+        body: JSON.stringify({
+          allowed: true,
+          canonicalRoot: String(JSON.parse(req.body)['path']),
+          markerId: `m-${String(JSON.parse(req.body)['path'])}`,
+        }),
+      }),
+    } as unknown as RelayCoordinator;
+
+    const materializeKeys: string[] = [];
+    const materializeReceipts = new Map<string, string>();
+    const javaClient: JavaWorkspaceRegistrationClient = {
+      registerExternalStorage: async () => ({}),
+      materializeExternalWorkspace: async (input) => {
+        materializeKeys.push(input.idempotencyKey);
+        const prior = materializeReceipts.get(input.idempotencyKey);
+        if (prior !== undefined && prior !== input.registeredAliasId) {
+          throw new GatewayError(
+            409,
+            'idempotency_conflict',
+            'Materialize key reused for another workspace.',
+          );
+        }
+        materializeReceipts.set(input.idempotencyKey, input.registeredAliasId);
+        if (materializeKeys.length === 1) {
+          throw new Error('simulated response loss after materialize commit');
+        }
+        return { materialized: true };
+      },
+    };
+    const service = new WorkerService({
+      store,
+      relay,
+      hasActiveStream: () => true,
+      providerId: 'worker-gateway',
+      javaClient,
+    });
+    const token = service.createEnrollmentToken('tenant-1', 'alice', 'Node');
+    const { nodeId } = service.enrollWithToken({
+      enrollmentToken: token.enrollmentToken,
+      platform: 'darwin',
+    });
+    const base = {
+      tenantId: 'tenant-1',
+      actorId: 'alice',
+      nodeId,
+      path: '/Users/alice/projects/retry',
+    };
+
+    await expect(
+      service.registerWorkspace({ ...base, idempotencyKey: 'client-key-1' }),
+    ).rejects.toThrow('simulated response loss after materialize commit');
+    const rebound = await service.registerWorkspace({
+      ...base,
+      idempotencyKey: 'client-key-2',
+    });
+    expect(materializeKeys).toHaveLength(2);
+    expect(materializeKeys[0]).toBe(materializeKeys[1]);
+    expect(materializeKeys[0]).toBe(
+      `pw-workspace-${sha256Hex(`tenant-1\0${rebound.physicalKey}\0${rebound.workspaceId}`).slice(0, 32)}`,
+    );
+    expect(materializeKeys[0]).toMatch(/^pw-workspace-[0-9a-f]{32}$/);
+    expect(materializeReceipts.size).toBe(1);
+    expect(materializeReceipts.get(materializeKeys[0]!)).toBe(
+      rebound.workspaceId,
+    );
+
+    const otherPath = await service.registerWorkspace({
+      ...base,
+      path: '/Users/alice/projects/other',
+      idempotencyKey: 'client-key-1',
+    });
+    service.manageWorkspace(
+      'tenant-1',
+      'alice',
+      rebound.workspaceId,
+      '1',
+      null,
+    );
+    const nextRevision = await service.registerWorkspace({
+      ...base,
+      idempotencyKey: 'client-key-3',
+    });
+    expect(otherPath.physicalKey).not.toBe(rebound.physicalKey);
+    expect(nextRevision.registrationRevision).toBe(2);
+    expect(nextRevision.workspaceId).not.toBe(rebound.workspaceId);
+    expect(materializeKeys).toHaveLength(4);
+    expect(materializeKeys[2]).not.toBe(materializeKeys[0]);
+    expect(materializeKeys[3]).not.toBe(materializeKeys[0]);
+    expect(materializeKeys[2]).not.toBe(materializeKeys[3]);
+  });
 });
