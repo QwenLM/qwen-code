@@ -45,7 +45,9 @@ async function request(
   const response = await fetch(`/team/auth/${action}`, {
     method:
       action === 'status' ? 'GET' : action === 'password' ? 'PUT' : 'POST',
-    mode: 'same-origin',
+    // Keep the default fetch mode: under Referrer-Policy: no-referrer,
+    // WebKit sends Origin: null for mode: 'same-origin' but the real origin
+    // for default mode, and team auth rejects null origins.
     redirect: 'error',
     cache: 'no-store',
     signal,

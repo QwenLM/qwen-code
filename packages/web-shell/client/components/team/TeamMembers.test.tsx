@@ -287,4 +287,5 @@ it('discards old credentials on token change and retries in Chinese', async () =
   expect(request.mock.calls.at(-1)?.[1]?.headers).toEqual({
     Authorization: 'Bearer next',
   });
+  expect(request.mock.calls.at(-1)?.[1]).not.toHaveProperty('mode');
 });

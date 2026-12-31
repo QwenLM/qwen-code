@@ -74,7 +74,7 @@ function MembersPanel({ token, onUnauthorized }: Props) {
           },
           body: JSON.stringify(body),
           signal: controller.signal,
-          mode: 'same-origin',
+          // Default mode preserves the real Origin under WebKit's no-referrer rules.
           redirect: 'error',
           cache: 'no-store',
         });

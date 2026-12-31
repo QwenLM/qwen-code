@@ -200,12 +200,12 @@ it('retries status and never sends the bootstrap token on login', async () => {
     '/team/auth/login',
     expect.objectContaining({
       method: 'POST',
-      mode: 'same-origin',
       redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: user.username, password }),
     }),
   );
+  expect(fetchMock.mock.calls.at(-1)?.[1]).not.toHaveProperty('mode');
 });
 
 it.each([
