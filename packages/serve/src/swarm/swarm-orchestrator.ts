@@ -678,39 +678,36 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     role: SwarmMemberRole,
   ): Promise<void> {
     const ownerId = `swarm:${active.swarmId}:${memberName}:${randomUUID().slice(0, 8)}`;
-    if (
-      this.runtime.clientMcpSenderRegistry.hasFirstPartySession(
-        SWARM_MCP_SERVER_NAME,
-        sessionId,
-      )
-    ) {
+    const registry = this.runtime.clientMcpSenderRegistry;
+    if (registry.hasFirstPartySession(SWARM_MCP_SERVER_NAME, sessionId)) {
       throw new Error('Session already belongs to a Swarm.');
     }
 
-    this.runtime.clientMcpSenderRegistry.setSession(
-      SWARM_MCP_SERVER_NAME,
-      sessionId,
-      (payload) => {
-        if (active.disposed) throw new Error('Swarm has stopped.');
-        return this.mcpServer.handleMessage(payload, {
-          swarmId: active.swarmId,
-          sessionId,
-          memberName,
-          role,
-        });
-      },
-      ownerId,
-      undefined,
-      undefined,
-      { firstParty: true },
-    );
-
-    const config: ClientMcpOverWsRuntimeConfig = {
-      type: 'sdk',
-      [CLIENT_MCP_OVER_WS_CONFIG_FLAG]: true,
-    };
-
+    const release = registry.reserveScope(SWARM_MCP_SERVER_NAME, sessionId);
     try {
+      registry.setSession(
+        SWARM_MCP_SERVER_NAME,
+        sessionId,
+        (payload) => {
+          if (active.disposed) throw new Error('Swarm has stopped.');
+          return this.mcpServer.handleMessage(payload, {
+            swarmId: active.swarmId,
+            sessionId,
+            memberName,
+            role,
+          });
+        },
+        ownerId,
+        undefined,
+        undefined,
+        { firstParty: true },
+      );
+
+      const config: ClientMcpOverWsRuntimeConfig = {
+        type: 'sdk',
+        [CLIENT_MCP_OVER_WS_CONFIG_FLAG]: true,
+      };
+
       const result = await this.runtime.bridge.addSessionRuntimeMcpServer(
         sessionId,
         SWARM_MCP_SERVER_NAME,
@@ -725,12 +722,10 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       }
       active.mcpOwners.set(sessionId, ownerId);
     } catch (error) {
-      this.runtime.clientMcpSenderRegistry.deleteSession(
-        SWARM_MCP_SERVER_NAME,
-        sessionId,
-        ownerId,
-      );
+      registry.deleteSession(SWARM_MCP_SERVER_NAME, sessionId, ownerId);
       throw error;
+    } finally {
+      release();
     }
   }
 
@@ -741,12 +736,15 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     const ownerId = active.mcpOwners.get(sessionId);
     if (!ownerId) return;
     active.mcpOwners.delete(sessionId);
-    const removed = this.runtime.clientMcpSenderRegistry.deleteSession(
+    const registry = this.runtime.clientMcpSenderRegistry;
+    const removed = registry.deleteSession(
       SWARM_MCP_SERVER_NAME,
       sessionId,
       ownerId,
     );
     if (!removed) return;
+    const release = registry.tryReserveScope(SWARM_MCP_SERVER_NAME, sessionId);
+    if (!release) return;
     try {
       await this.runtime.bridge.removeSessionRuntimeMcpServer(
         sessionId,
@@ -758,6 +756,8 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       if (!(error instanceof SessionNotFoundError)) {
         // Best-effort detach on teardown
       }
+    } finally {
+      release();
     }
   }
 
