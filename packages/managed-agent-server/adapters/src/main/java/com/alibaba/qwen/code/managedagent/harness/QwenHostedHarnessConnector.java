@@ -1654,7 +1654,14 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     @Override
     public void rename(String tenantId, String sessionId, String title, long revision) {
-        HarnessSessionRef ref = attachment(tenantId, sessionId, false);
+        SessionRecord session = requirePlacedSession(tenantId, sessionId);
+        // The first attachment belongs to the Turn: a load before its create finds no journal to open, and from
+        // another replica it can fail that create.
+        if (session.harnessBootId() == null && !attachments.containsKey(attachmentKey(tenantId, sessionId))) {
+            return;
+        }
+        requireShellApproval(session);
+        HarnessSessionRef ref = checkedAttachment(tenantId, sessionId, false);
         client().updateSessionTitle(ref, title, revision);
     }
 

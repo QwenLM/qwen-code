@@ -681,7 +681,9 @@ the transaction commits, the request sends one best-effort journal notification
 carrying the committed revision, so the Harness watermark orders concurrent and
 late notifications and a lost reply is replayed without another write. It reaches
 only a Harness that currently holds the Session: without one it is skipped, and
-the rename never asks a Harness to claim the Session. A failed notification
+the rename never asks a Harness to claim the Session. It is also skipped while
+the Session's first attachment is not finished, because that attachment belongs
+to the first Turn. A failed notification
 (Harness unavailable, generation mismatch, sealed journal, transport error) is
 logged and never fails the rename. After a failed or skipped notification the
 journal copy lags until a later rename reaches the Harness, the same divergence
