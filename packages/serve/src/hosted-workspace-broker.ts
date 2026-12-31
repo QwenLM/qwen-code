@@ -5,10 +5,9 @@
  */
 
 import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
-import {
-  parseManagedDeliveryEntry,
-  type ManagedDeliveryEntry,
-} from '@qwen-code/qwen-code-core/managed-runtime/managed-delivery-entry.js';
+import type { StagedDeliveries } from './hosted-staged-delivery-reader.js';
+import { workerLabels } from './hosted-worker-environment.js';
+import { parseManagedDeliveryEntry } from '@qwen-code/qwen-code-core/managed-runtime/managed-delivery-entry.js';
 import {
   parseManagedRuntimeProviderResult,
   type DeliverableFileChunkOperation,
@@ -143,6 +142,19 @@ export function isBrokerContention(cause: unknown): boolean {
     cause.status === 503 &&
     (cause.code === 'tenant_guard_contended' ||
       cause.code === 'runtime_reconcile_in_progress')
+  );
+}
+
+/**
+ * Whether the provider confirmed that the Runtime of this request is gone for
+ * good, so that nothing of it runs any more. Without the confirmation the same
+ * code only means that the Worker is lost, and it may still run.
+ */
+export function isRuntimeTerminated(cause: unknown): boolean {
+  return (
+    cause instanceof HostedWorkspaceBrokerRejection &&
+    cause.code === 'runtime_broker_runtime_lost' &&
+    cause.details?.['terminated'] === true
   );
 }
 
@@ -347,6 +359,8 @@ export class HostedWorkspaceBroker {
   private capabilityResolution?: Promise<void>;
   provisionerKind?: string;
   mcpParkable = false;
+  /** The external Worker declared that it supervises background work. */
+  backgroundWork = false;
   private readonly identity: {
     harnessSessionId: string;
     runtimeSessionId: string;
@@ -456,11 +470,15 @@ export class HostedWorkspaceBroker {
   /** The binding the latest warm selected; each warm replaces it. */
   warmedRuntime?: { initialBindingId: string; initialGeneration: string };
 
+  workerEnvironment?: ReturnType<typeof workerLabels>;
+
   async warm(): Promise<void> {
     this.warmedRuntime = undefined;
+    this.workerEnvironment = undefined;
     const response = await this.harnessRequest('/runtimes:warm', {});
     if (response['runtime'] === undefined) return;
     this.readRuntime(response);
+    this.workerEnvironment = workerLabels(response['workerEnvironment']);
     this.warmedRuntime = {
       initialBindingId: this.runtime!.bindingId,
       initialGeneration: this.runtime!.generation,
@@ -604,6 +622,7 @@ export class HostedWorkspaceBroker {
       throw new Error('Runtime did not acquire the Session.');
     this.readRuntime(response);
     this.mcpParkable = response['mcpParkable'] === true;
+    this.backgroundWork = response['backgroundWork'] === true;
     this.leaseAcquired = true;
   }
 
@@ -647,6 +666,12 @@ export class HostedWorkspaceBroker {
         !/^[1-9][0-9]{0,18}$/u.test(workspaceGeneration)
       )
         throw new Error('Runtime Broker binding is invalid.');
+      if (
+        this.runtime?.bindingId !== binding['bindingId'] ||
+        this.runtime.generation !== generation ||
+        this.runtime.workspaceGeneration !== workspaceGeneration
+      )
+        this.workerEnvironment = undefined;
       this.runtime = {
         bindingId: binding['bindingId'],
         generation,
@@ -729,7 +754,7 @@ export class HostedWorkspaceBroker {
   async listStagedDeliveries(writer: {
     readonly writerId: string;
     readonly writerGeneration: number;
-  }): Promise<ManagedDeliveryEntry[]> {
+  }): Promise<StagedDeliveries> {
     const response = await this.request(
       `/harness-sessions/${encodeURIComponent(this.key.sessionId)}/staged-deliveries/list`,
       {
@@ -740,10 +765,16 @@ export class HostedWorkspaceBroker {
       16 * 1024 * 1024,
     );
     const entries = response['entries'];
-    if (!Array.isArray(entries)) {
+    // An older Broker never gives a background run up.
+    const givenUp = response['givenUp'] ?? [];
+    if (
+      !Array.isArray(entries) ||
+      !Array.isArray(givenUp) ||
+      !givenUp.every((id) => typeof id === 'string')
+    ) {
       throw new Error('Runtime Broker staged deliveries response is invalid.');
     }
-    return entries.map(parseManagedDeliveryEntry);
+    return { entries: entries.map(parseManagedDeliveryEntry), givenUp };
   }
 
   async acknowledgeStagedDeliveries(
@@ -932,6 +963,8 @@ export class HostedWorkspaceBroker {
     let startUncertain = false;
     let startAttempts = 0;
     let preparedObservations = 0;
+    let resumable = false;
+    let resumedAt = 0;
     const definiteStartFailure = (failure: unknown): boolean =>
       failure instanceof HostedWorkspaceBrokerRejection &&
       ([400, 401, 403, 404, 409].includes(failure.status) ||
@@ -968,7 +1001,18 @@ export class HostedWorkspaceBroker {
             {},
             BROKER_CLAIM_WAIT_MS,
           );
+        } else if (resumable) {
+          // The Broker that started the command is gone. Only this grant lets
+          // another one move the output; it never starts the command again.
+          resumedAt = Date.now();
+          response = await this.claimRequest(
+            `${path}:start`,
+            { payloadJson, publicationId, publicationToken },
+            BROKER_CLAIM_WAIT_MS,
+            cancellationSent ? undefined : signal,
+          );
         }
+        resumable = false;
         response ??= await this.pollExecution(
           path,
           BROKER_CLAIM_WAIT_MS,
@@ -1036,6 +1080,8 @@ export class HostedWorkspaceBroker {
         )
       )
         throw new Error('Tool v3 execution outcome is unknown.');
+      resumable =
+        response['resumable'] === true && Date.now() - resumedAt >= 2_000;
       response = undefined;
       await delay(100);
     }

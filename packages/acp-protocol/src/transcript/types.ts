@@ -67,11 +67,13 @@ export interface ProjectedChatRecord {
     | 'chat_compression'
     | 'slash_command'
     | 'session_approval_mode'
+    | 'session_model'
     | 'custom_title';
   cwd: string;
   version: string;
   gitBranch?: string;
   promptId?: string;
+  daemonPromptId?: string;
   model?: string;
   isSidechain?: boolean;
   agentId?: string;

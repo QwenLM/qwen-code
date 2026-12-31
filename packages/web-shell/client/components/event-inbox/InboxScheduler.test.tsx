@@ -18,6 +18,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { InboxScheduler } from './InboxScheduler';
+import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 import {
   caseWakeKey,
   clearCaseWake,
@@ -25,146 +26,867 @@ import {
   partitionSnoozedCases,
   readCaseWakeMap,
 } from './inbox-case-wake';
+import {
+  button,
+  chooseModel,
+  decision,
+  deferred,
+  makeCase,
+  makeClient,
+  makeSettingsDirty,
+  openCase,
+  renderScheduler,
+  settings,
+  view,
+} from './InboxScheduler.test-helpers';
 
 afterEach(cleanup);
-const settings: Sdk.DaemonInboxAgentSettings = {
-  mode: 'off',
-  workspaceIds: ['alpha'],
-  instructions: 'persisted',
-  session: {
-    strategy: 'prefer_existing',
-    allowCreate: false,
-    useWorktree: true,
-    archive: 'never',
-    archiveDelayMinutes: 30,
-  },
-  limits: {
-    maxConcurrentTasks: 3,
-    maxTasksPerWorkspace: 2,
-    maxConcurrentDecisions: 2,
-    maxModelCallsPerHour: 60,
-    maxNewSessionsPerDay: 10,
-    maxAttemptsPerCase: 2,
-  },
-  knowledge: [],
-  policies: [],
-};
-const view: Sdk.DaemonInboxAgentSettingsView = {
-  revision: 1,
-  workspaceIds: ['alpha', 'beta'],
-  modelServiceIds: ['model1'],
-  settings,
-};
-const decision = {
-  id: 'd1',
-  caseRevision: 1,
-  settingsRevision: 1,
-  action: 'resume_session' as const,
-  reason: 'Inspect failing job',
-  expectedOutcome: 'Green CI',
-  targetSessionId: 's1',
-};
-function makeCase(
-  over: Partial<Sdk.DaemonInboxCase> = {},
-): Sdk.DaemonInboxCase {
-  return {
-    id: 'case-1',
-    correlationKey: 'pr:1',
-    workspaceId: 'alpha',
-    eventRefs: [{ id: 'e1', version: 'v1' }],
-    sessionId: 's1',
-    policyIds: ['p1'],
-    state: 'awaiting_user',
-    title: 'PR maintenance',
-    summary: 'CI failed',
-    revision: 1,
-    attempts: 0,
-    createdAt: 1,
-    updatedAt: 2,
-    decision,
-    ...over,
-  };
-}
-function makeClient(
-  cases: Sdk.DaemonInboxCase[],
-  details: Record<string, Sdk.DaemonInboxCaseDetail>,
-  over: Record<string, unknown> = {},
-) {
-  const getInboxAgentSettings = vi.fn().mockResolvedValue(view);
-  const getInboxAgentStatus = vi.fn().mockResolvedValue({
-    mode: 'off',
-    queued: 0,
-    running: 0,
-    callsLastHour: 0,
-    createdLastDay: 0,
-  });
-  const listInboxCases = vi.fn().mockResolvedValue({ items: cases });
-  const getInboxCase = vi.fn((id: string) => {
-    const detail = details[id];
-    return detail
-      ? Promise.resolve(detail)
-      : Promise.reject(Object.assign(new Error('missing'), { status: 404 }));
-  });
-  const decideInboxCase = vi
-    .fn()
-    .mockImplementation((id: string) =>
-      Promise.resolve(details[id]?.case ?? makeCase({ id })),
-    );
-  const previewInboxAgent = vi.fn().mockResolvedValue({ matches: [] });
-  const updateInboxAgentSettings = vi.fn().mockResolvedValue(view);
-  return {
-    client: {
-      getInboxAgentSettings,
-      getInboxAgentStatus,
-      listInboxCases,
-      getInboxCase,
-      decideInboxCase,
-      previewInboxAgent,
-      updateInboxAgentSettings,
-      ...over,
-    } as unknown as Sdk.DaemonClient,
-    getInboxAgentSettings,
-    getInboxCase,
-    listInboxCases,
-    decideInboxCase,
-    previewInboxAgent,
-    updateInboxAgentSettings,
-  };
-}
-function renderScheduler(
-  client: Sdk.DaemonClient,
-  events?: Sdk.DaemonInboxEvent[],
-) {
-  render(
-    <I18nProvider language="en">
-      <InboxScheduler
-        client={client}
-        open
-        onOpen={vi.fn()}
-        onEvents={vi.fn()}
-        events={events}
-      />
-    </I18nProvider>,
-  );
-}
-const button = (name: string) =>
-  screen.getByRole('button', { name }) as HTMLButtonElement;
-async function openCase(title: string) {
-  fireEvent.click(
-    await screen.findByRole('button', { name: new RegExp(title) }),
-  );
-}
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
 
 describe('InboxScheduler', () => {
+  it('loads direct model settings without rendering the case list or fetching cases', async () => {
+    const { client, getInboxAgentSettings, listInboxCases } = makeClient([]);
+    const pending = deferred<Sdk.DaemonInboxAgentSettingsView>();
+    getInboxAgentSettings.mockReturnValueOnce(pending.promise);
+    const onOpen = vi.fn();
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler client={client} open start="settings" onOpen={onOpen} />
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(true));
+    expect(screen.queryByTestId('event-inbox-scheduler-list')).toBeNull();
+    expect(listInboxCases).not.toHaveBeenCalled();
+    await act(async () => pending.resolve(view));
+    expect(
+      await screen.findByTestId('inbox-scheduler-settings-panel'),
+    ).toBeTruthy();
+    expect(screen.queryByTestId('event-inbox-scheduler-list')).toBeNull();
+    expect(listInboxCases).not.toHaveBeenCalled();
+  });
+
+  it('keeps a direct settings request failure out of the case list', async () => {
+    const { client, getInboxAgentSettings, listInboxCases } = makeClient([]);
+    getInboxAgentSettings.mockRejectedValueOnce(
+      Object.assign(new Error('missing'), { status: 404 }),
+    );
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open
+          start="settings"
+          onOpen={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByTestId('event-inbox-scheduler-list')).toBeNull();
+    expect(listInboxCases).not.toHaveBeenCalled();
+  });
+
+  it('keeps the saved notice when a post-save settings refresh fails', async () => {
+    const { client, updateInboxAgentSettings, listInboxCases } = makeClient([]);
+    const refresh = deferred<never>();
+    listInboxCases.mockReturnValueOnce(refresh.promise);
+    updateInboxAgentSettings.mockResolvedValueOnce({ ...view, revision: 2 });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open
+          start="settings"
+          onOpen={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await screen.findByRole('button', {
+      name: 'Save settings',
+      exact: true,
+    });
+    makeSettingsDirty();
+    const save = button('Save settings');
+    save.focus();
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() => expect(listInboxCases).toHaveBeenCalledTimes(1));
+    const panel = screen.getByTestId('inbox-scheduler-settings-panel');
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+    await act(async () => refresh.reject(new Error('offline')));
+    expect(panel.querySelector('fieldset')?.disabled).toBe(false);
+    expect(screen.getByText('Settings saved')).toBeTruthy();
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+  });
+
+  it('restores focus after save and clears the saved notice without scrolling', async () => {
+    const { client, updateInboxAgentSettings } = makeClient([]);
+    updateInboxAgentSettings.mockResolvedValueOnce({ ...view, revision: 2 });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open
+          start="settings"
+          onOpen={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await screen.findByRole('button', {
+      name: 'Save settings',
+      exact: true,
+    });
+    makeSettingsDirty();
+    const save = button('Save settings');
+    save.focus();
+    fireEvent.click(save);
+    await screen.findByText('Settings saved');
+    const panel = screen.getByTestId('inbox-scheduler-settings-panel');
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+    panel.scrollTop = 120;
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'edited again' },
+    });
+    expect(screen.queryByText('Settings saved')).toBeNull();
+    expect(panel.scrollTop).toBe(120);
+  });
+
+  it('keeps save confirmation and reports a failed In progress refresh with retry', async () => {
+    const running = makeCase({
+      id: 'running',
+      state: 'running',
+      title: 'Running task',
+    });
+    const { client, listInboxCases, updateInboxAgentSettings } = makeClient([
+      running,
+    ]);
+    const refresh = deferred<never>();
+    updateInboxAgentSettings.mockResolvedValueOnce({ ...view, revision: 2 });
+    renderScheduler(client);
+    await waitFor(() => expect(button('In progress').disabled).toBe(false));
+    fireEvent.click(button('In progress'));
+    expect(await screen.findByText('Running task')).toBeTruthy();
+    fireEvent.click(button('Settings'));
+    const callsBeforeSave = listInboxCases.mock.calls.length;
+    listInboxCases.mockReturnValueOnce(refresh.promise);
+    makeSettingsDirty();
+    const save = button('Save settings');
+    save.focus();
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(listInboxCases.mock.calls.length).toBeGreaterThan(callsBeforeSave),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByTestId('inbox-scheduler-header'),
+      ),
+    );
+    await act(async () => refresh.reject(new Error('offline')));
+    await waitFor(() => expect(button('Refresh').disabled).toBe(false));
+    expect(screen.getByText('Settings saved')).toBeTruthy();
+    expect(
+      screen.getByText('Request failed. Refresh to check the current state.'),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByTestId('event-inbox-scheduler-list')
+        .contains(screen.getByTestId('event-inbox-scheduler-list-retry')),
+    ).toBe(false);
+    expect(screen.queryByText('Running task')).toBeNull();
+    const callsBeforeRetry = listInboxCases.mock.calls.length;
+    listInboxCases.mockResolvedValueOnce({ items: [running] });
+    fireEvent.click(screen.getByTestId('event-inbox-scheduler-list-retry'));
+    expect(await screen.findByText('Running task')).toBeTruthy();
+    expect(listInboxCases.mock.calls.length).toBe(callsBeforeRetry + 1);
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+    expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
+    expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a list error when pausing from a direct settings entry fails to refresh', async () => {
+    const running = makeCase({
+      id: 'running',
+      state: 'running',
+      title: 'Running task',
+    });
+    const {
+      client,
+      getInboxAgentSettings,
+      listInboxCases,
+      updateInboxAgentSettings,
+    } = makeClient([running]);
+    getInboxAgentSettings.mockResolvedValue({
+      ...view,
+      settings: { ...settings, mode: 'assist' },
+    });
+    updateInboxAgentSettings.mockResolvedValue({ ...view, revision: 2 });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open
+          start="settings"
+          onOpen={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(button('In progress').disabled).toBe(false));
+    fireEvent.click(button('In progress'));
+    expect(await screen.findByText('Running task')).toBeTruthy();
+    await waitFor(() => expect(button('Pause').disabled).toBe(false));
+    const calls = listInboxCases.mock.calls.length;
+    listInboxCases.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Pause'));
+    await waitFor(() =>
+      expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() =>
+      expect(listInboxCases.mock.calls.length).toBeGreaterThan(calls),
+    );
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText('Settings saved')).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
+  });
+
+  it('clears a list error when switching to a snapshot-backed decision view', async () => {
+    const running = makeCase({
+      id: 'running',
+      state: 'running',
+      title: 'Running task',
+    });
+    const { client, listInboxCases, updateInboxAgentSettings } = makeClient([
+      running,
+    ]);
+    const snapshot = {
+      cases: [],
+      available: true,
+      refresh: vi.fn(),
+      revalidate: vi.fn(),
+    };
+    updateInboxAgentSettings.mockResolvedValueOnce({ ...view, revision: 2 });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={snapshot}
+          open
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(button('In progress').disabled).toBe(false));
+    fireEvent.click(button('In progress'));
+    expect(await screen.findByText('Running task')).toBeTruthy();
+    fireEvent.click(button('Settings'));
+    makeSettingsDirty();
+    listInboxCases.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Save settings'));
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    fireEvent.click(button('Needs my decision'));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          'Request failed. Refresh to check the current state.',
+        ),
+      ).toBeNull(),
+    );
+    expect(snapshot.revalidate).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets the decision snapshot own the list error across an off to assist save', async () => {
+    const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
+    const {
+      client,
+      getInboxAgentSettings,
+      listInboxCases,
+      updateInboxAgentSettings,
+    } = makeClient([]);
+    getInboxAgentSettings.mockResolvedValue({
+      ...view,
+      settings: { ...settings, mode: 'off' },
+    });
+    updateInboxAgentSettings.mockResolvedValueOnce({
+      ...view,
+      revision: 2,
+      settings: { ...settings, mode: 'assist' },
+    });
+    const refresh = vi.fn();
+    const revalidate = vi.fn();
+    const onOpen = vi.fn();
+    const onEvents = vi.fn();
+    const snapshot = (
+      over: Partial<InboxDecisionSnapshot> = {},
+    ): InboxDecisionSnapshot => ({
+      cases: [],
+      available: false,
+      reason: 'off',
+      refresh,
+      revalidate,
+      ...over,
+    });
+    const renderSchedulerWith = (decisions: InboxDecisionSnapshot) => (
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={decisions}
+          open
+          onOpen={onOpen}
+          onEvents={onEvents}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(renderSchedulerWith(snapshot()));
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    fireEvent.click(
+      await screen.findByRole('radio', { name: 'Require confirmation' }),
+    );
+    chooseModel('Decision model', 'model1');
+    listInboxCases.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Save settings'));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    rerender(renderSchedulerWith(snapshot({ reason: 'failed' })));
+    expect(await screen.findByText("Couldn't load decisions.")).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-retry')).toBeTruthy();
+    expect(
+      screen
+        .getByTestId('event-inbox-scheduler-list')
+        .contains(screen.getByTestId('event-inbox-scheduler-retry')),
+    ).toBe(false);
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+    fireEvent.click(screen.getByTestId('event-inbox-scheduler-retry'));
+    expect(revalidate).toHaveBeenCalledTimes(1);
+    rerender(renderSchedulerWith(snapshot({ reason: 'off' })));
+    expect(await screen.findByText('Decisions are unavailable.')).toBeTruthy();
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('event-inbox-scheduler-list-retry'),
+      ).toBeNull();
+      expect(
+        screen.queryByText(
+          'Request failed. Refresh to check the current state.',
+        ),
+      ).toBeNull();
+    });
+    rerender(
+      renderSchedulerWith(
+        snapshot({ cases: [awaiting], available: true, reason: undefined }),
+      ),
+    );
+    expect(
+      await screen.findByRole('button', { name: /Awaiting case/ }),
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+  });
+
+  it('keeps an independent status failure retry while the decision snapshot is available', async () => {
+    const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
+    const { client, getInboxAgentStatus, updateInboxAgentSettings } =
+      makeClient([awaiting]);
+    updateInboxAgentSettings.mockResolvedValueOnce({
+      ...view,
+      revision: 2,
+      settings: { ...settings, mode: 'assist' },
+    });
+    const snapshot = {
+      cases: [awaiting],
+      available: true,
+      refresh: vi.fn(),
+      revalidate: vi.fn(),
+    };
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={snapshot}
+          open
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() =>
+      expect(button('Needs my decision').disabled).toBe(false),
+    );
+    fireEvent.click(button('Settings'));
+    makeSettingsDirty();
+    getInboxAgentStatus.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Save settings'));
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
+    expect(screen.queryByTestId('event-inbox-scheduler-retry')).toBeNull();
+  });
+
+  it('keeps one snapshot retry when status and snapshot refresh both fail and recovers on retry', async () => {
+    const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
+    const { client, getInboxAgentStatus, updateInboxAgentSettings } =
+      makeClient([]);
+    updateInboxAgentSettings.mockResolvedValueOnce({
+      ...view,
+      revision: 2,
+      settings: { ...settings, mode: 'assist' },
+    });
+    const refresh = vi.fn();
+    const revalidate = vi.fn();
+    const onOpen = vi.fn();
+    const onEvents = vi.fn();
+    const snapshot = (
+      over: Partial<InboxDecisionSnapshot> = {},
+    ): InboxDecisionSnapshot => ({
+      cases: [],
+      available: true,
+      refresh,
+      revalidate,
+      ...over,
+    });
+    const renderSchedulerWith = (decisions: InboxDecisionSnapshot) => (
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={decisions}
+          open
+          onOpen={onOpen}
+          onEvents={onEvents}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(renderSchedulerWith(snapshot()));
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    makeSettingsDirty();
+    getInboxAgentStatus.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Save settings'));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    rerender(renderSchedulerWith(snapshot({ reason: 'failed' })));
+    expect(await screen.findByText("Couldn't load decisions.")).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-retry')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
+    expect(screen.getByText('Settings saved')).toBeTruthy();
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+    const statusCalls = getInboxAgentStatus.mock.calls.length;
+    fireEvent.click(screen.getByTestId('event-inbox-scheduler-retry'));
+    await waitFor(() =>
+      expect(getInboxAgentStatus).toHaveBeenCalledTimes(statusCalls + 1),
+    );
+    await waitFor(() => expect(revalidate).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('inbox-scheduler-status').textContent).toContain(
+      'Queued 0',
+    );
+    rerender(renderSchedulerWith(snapshot({ cases: [awaiting] })));
+    expect(
+      await screen.findByRole('button', { name: /Awaiting case/ }),
+    ).toBeTruthy();
+    expect(screen.getByText('Settings saved')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByText("Couldn't load decisions.")).toBeNull();
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+  });
+
+  it('clears a failed refresh notice when the snapshot retry recovers', async () => {
+    const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
+    const { client, getInboxAgentStatus } = makeClient([]);
+    const refresh = vi.fn();
+    const revalidate = vi.fn();
+    const onOpen = vi.fn();
+    const onEvents = vi.fn();
+    const snapshot = (
+      over: Partial<InboxDecisionSnapshot> = {},
+    ): InboxDecisionSnapshot => ({
+      cases: [],
+      available: true,
+      reason: 'failed',
+      refresh,
+      revalidate,
+      ...over,
+    });
+    const renderSchedulerWith = (decisions: InboxDecisionSnapshot) => (
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={decisions}
+          open
+          onOpen={onOpen}
+          onEvents={onEvents}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(renderSchedulerWith(snapshot()));
+    await waitFor(() => expect(button('Refresh').disabled).toBe(false));
+    getInboxAgentStatus.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Refresh'));
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-retry')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('event-inbox-scheduler-retry'));
+    await waitFor(() => expect(revalidate).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('inbox-scheduler-status').textContent).toContain(
+      'Queued 0',
+    );
+    rerender(
+      renderSchedulerWith(snapshot({ cases: [awaiting], reason: undefined })),
+    );
+    expect(
+      await screen.findByRole('button', { name: /Awaiting case/ }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+    expect(screen.queryByText("Couldn't load decisions.")).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it('clears a failed In progress notice when switching back to a healthy decision snapshot', async () => {
+    const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
+    const { client, listInboxCases } = makeClient([]);
+    const snapshot = {
+      cases: [awaiting],
+      available: true,
+      refresh: vi.fn(),
+      revalidate: vi.fn(),
+    };
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={snapshot}
+          open
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(button('In progress').disabled).toBe(false));
+    listInboxCases.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('In progress'));
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    fireEvent.click(button('Needs my decision'));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          'Request failed. Refresh to check the current state.',
+        ),
+      ).toBeNull(),
+    );
+    expect(screen.getByRole('button', { name: /Awaiting case/ })).toBeTruthy();
+    expect(snapshot.revalidate).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears a fallback page when the decision snapshot becomes available', async () => {
+    const returning = makeCase({ id: 'returning', title: 'Returning case' });
+    const { client } = makeClient([returning]);
+    const refresh = vi.fn();
+    const revalidate = vi.fn();
+    const onOpen = vi.fn();
+    const onEvents = vi.fn();
+    const snapshot = (
+      over: Partial<InboxDecisionSnapshot> = {},
+    ): InboxDecisionSnapshot => ({
+      cases: [],
+      available: false,
+      reason: 'off',
+      refresh,
+      revalidate,
+      ...over,
+    });
+    const renderSchedulerWith = (decisions: InboxDecisionSnapshot) => (
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={decisions}
+          open
+          onOpen={onOpen}
+          onEvents={onEvents}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(renderSchedulerWith(snapshot()));
+    expect(
+      await screen.findByRole('button', { name: /Returning case/ }),
+    ).toBeTruthy();
+    rerender(
+      renderSchedulerWith(snapshot({ available: true, reason: undefined })),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: /Returning case/ }),
+      ).toBeNull(),
+    );
+    rerender(
+      renderSchedulerWith(snapshot({ available: true, reason: 'failed' })),
+    );
+    expect(await screen.findByText("Couldn't load decisions.")).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-retry')).toBeTruthy();
+  });
+
+  it('reports one request failure when initial status and decision list both fail', async () => {
+    const { client, getInboxAgentStatus, listInboxCases } = makeClient([]);
+    getInboxAgentStatus.mockRejectedValue(new Error('offline'));
+    listInboxCases.mockRejectedValue(new Error('offline'));
+    renderScheduler(client);
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toHaveLength(1);
+    expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
+  });
+
+  it('clears a detail-scoped error after closing and successfully reopening the case', async () => {
+    const item = makeCase();
+    const detail: Sdk.DaemonInboxCaseDetail = { case: item, history: [] };
+    const { client, getInboxCase, updateInboxAgentSettings } = makeClient(
+      [item],
+      { [item.id]: detail },
+    );
+    updateInboxAgentSettings.mockResolvedValueOnce({
+      ...view,
+      revision: 2,
+      settings: { ...settings, mode: 'assist' },
+    });
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    makeSettingsDirty();
+    getInboxCase.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Save settings'));
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    await waitFor(() => {
+      expect(
+        screen.queryByText(
+          'Request failed. Refresh to check the current state.',
+        ),
+      ).toBeNull();
+      expect(
+        screen.queryByTestId('event-inbox-scheduler-list-retry'),
+      ).toBeNull();
+    });
+    await openCase('PR maintenance');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /^back$/i })).toBeTruthy(),
+    );
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+    expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
+  });
+
+  it('clears a detail error when the case is reloaded successfully', async () => {
+    const item = makeCase();
+    const detail: Sdk.DaemonInboxCaseDetail = { case: item, history: [] };
+    const { client, getInboxCase, updateInboxAgentSettings } = makeClient(
+      [item],
+      { [item.id]: detail },
+    );
+    updateInboxAgentSettings.mockResolvedValueOnce({
+      ...view,
+      revision: 2,
+      settings: { ...settings, mode: 'assist' },
+    });
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    makeSettingsDirty();
+    getInboxCase.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Save settings'));
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
+    await openCase('PR maintenance');
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          'Request failed. Refresh to check the current state.',
+        ),
+      ).toBeNull(),
+    );
+    expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
+  });
+
+  it('ignores a late detail failure after closing the case with Back', async () => {
+    const item = makeCase();
+    const detail: Sdk.DaemonInboxCaseDetail = { case: item, history: [] };
+    const { client, getInboxCase, updateInboxAgentSettings } = makeClient(
+      [item],
+      { [item.id]: detail },
+    );
+    updateInboxAgentSettings.mockResolvedValueOnce({
+      ...view,
+      revision: 2,
+      settings: { ...settings, mode: 'assist' },
+    });
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    makeSettingsDirty();
+    const pending = deferred<Sdk.DaemonInboxCaseDetail>();
+    getInboxCase.mockReturnValueOnce(pending.promise);
+    fireEvent.click(button('Save settings'));
+    await waitFor(() => expect(getInboxCase).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull(),
+    );
+    await act(async () => {
+      pending.reject(new Error('offline'));
+    });
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+    expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
+  });
+
+  it('ignores late detail failures from open and re-check after closing the detail', async () => {
+    const done = makeCase({
+      id: 'done',
+      title: 'Done PR',
+      decision: { ...decision, id: 'dec-done' },
+    });
+    const other = makeCase({
+      id: 'other',
+      correlationKey: 'pr:other',
+      title: 'Other PR',
+    });
+    const doneDetail: Sdk.DaemonInboxCaseDetail = {
+      case: done,
+      history: [
+        {
+          at: 1,
+          state: 'awaiting_user',
+          reason: 'receipt_unknown',
+          decisionId: 'dec-done',
+        },
+      ],
+    };
+    const { client, getInboxCase } = makeClient([done, other], {
+      [done.id]: doneDetail,
+      [other.id]: { case: other, history: [] },
+    });
+    renderScheduler(client);
+    await openCase('Done PR');
+    await screen.findByTestId('inbox-case-outcome-card');
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    const recheckPending = deferred<Sdk.DaemonInboxCaseDetail>();
+    getInboxCase.mockReturnValueOnce(recheckPending.promise);
+    fireEvent.click(screen.getByRole('button', { name: 'Re-check status' }));
+    await waitFor(() => expect(getInboxCase).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull(),
+    );
+    await act(async () => {
+      recheckPending.reject(new Error('offline'));
+    });
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+    await openCase('Done PR');
+    await screen.findByTestId('inbox-case-outcome-card');
+    const openPending = deferred<Sdk.DaemonInboxCaseDetail>();
+    getInboxCase.mockReturnValueOnce(openPending.promise);
+    await openCase('Other PR');
+    await waitFor(() => expect(getInboxCase).toHaveBeenCalledTimes(4));
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull(),
+    );
+    await act(async () => {
+      openPending.reject(new Error('offline'));
+    });
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+  });
+
+  it('keeps an independent status error when closing the detail', async () => {
+    const item = makeCase();
+    const detail: Sdk.DaemonInboxCaseDetail = { case: item, history: [] };
+    const { client, getInboxAgentStatus, updateInboxAgentSettings } =
+      makeClient([item], { [item.id]: detail });
+    updateInboxAgentSettings.mockResolvedValueOnce({
+      ...view,
+      revision: 2,
+      settings: { ...settings, mode: 'assist' },
+    });
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    makeSettingsDirty();
+    getInboxAgentStatus.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Save settings'));
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    expect(
+      screen.getByText('Request failed. Refresh to check the current state.'),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
+  });
+
   it('does not show another bucket page after the decision snapshot becomes unavailable', async () => {
     const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
     const deferredCase = makeCase({
@@ -583,8 +1305,74 @@ describe('InboxScheduler', () => {
       target: { value: 'draft' },
     });
     expect(button('Pause').disabled).toBe(true);
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
     fireEvent.click(button('Needs my decision'));
+    expect(
+      (screen.getByLabelText('Instructions') as HTMLTextAreaElement).value,
+    ).toBe('draft');
+    fireEvent.click(button('Needs my decision'));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    confirm.mockRestore();
     expect(button('Pause').disabled).toBe(false);
+  });
+
+  it('pauses with unavailable models and saved pools intact', async () => {
+    const unavailableModels = {
+      mode: 'automatic' as const,
+      executionModelServiceId: 'removed-session',
+    };
+    const pools = [
+      {
+        id: 'pool',
+        name: 'Pool',
+        purpose: 'maintenance',
+        costTier: 'flash' as const,
+        members: [
+          {
+            modelServiceId: 'model1',
+            reasoningEffort: 'high' as const,
+            enabled: true,
+          },
+        ],
+      },
+    ];
+    const assist = {
+      ...view,
+      settings: {
+        ...settings,
+        mode: 'assist' as const,
+        modelServiceId: 'model1',
+        modelPools: pools,
+      },
+      unavailableModels,
+    };
+    const { client, getInboxAgentSettings, updateInboxAgentSettings } =
+      makeClient([], {});
+    getInboxAgentSettings.mockResolvedValue(assist);
+    updateInboxAgentSettings.mockResolvedValue({ ...assist, revision: 2 });
+    renderScheduler(client);
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    expect(button('Pause').disabled).toBe(false);
+    fireEvent.click(button('Pause'));
+    await waitFor(() =>
+      expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1),
+    );
+    expect(updateInboxAgentSettings).toHaveBeenCalledWith(
+      {
+        revision: 1,
+        settings: {
+          ...settings,
+          mode: 'off',
+          modelServiceId: 'model1',
+          modelPools: pools,
+          executionModelServiceId: 'removed-session',
+        },
+      },
+      expect.any(AbortSignal),
+    );
   });
 
   it('keeps the open case detail after saving settings', async () => {
@@ -603,6 +1391,9 @@ describe('InboxScheduler', () => {
     expect(await screen.findByText(/kept-detail/)).toBeTruthy();
     expect(getInboxCase).toHaveBeenCalledTimes(1);
     fireEvent.click(button('Settings'));
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'Review changes' },
+    });
     fireEvent.click(button('Save settings'));
     await waitFor(() =>
       expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1),
@@ -710,8 +1501,15 @@ describe('InboxScheduler', () => {
       Object.assign(new Error('missing'), { status: 404 }),
     );
     fireEvent.click(button('Settings'));
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'Review changes' },
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
     fireEvent.click(button('Save settings'));
     expect(await screen.findByText(/Changed elsewhere/)).toBeTruthy();
+    expect(confirm).toHaveBeenCalledOnce();
+    confirm.mockRestore();
+    expect(getInboxAgentSettings).toHaveBeenCalledTimes(2);
     expect(screen.queryByText(/Request failed/)).toBeNull();
     expect(getInboxCase).toHaveBeenCalledTimes(1);
     fireEvent.click(button('Refresh'));

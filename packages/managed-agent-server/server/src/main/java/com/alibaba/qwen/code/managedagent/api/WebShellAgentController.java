@@ -302,12 +302,14 @@ public class WebShellAgentController {
                 ? service.createSession(tenant.tenantId(), tenant.requireActorId(),
                         request.idempotencyKey(), request.agentId(), null,
                         request.title(), null, request.input(),
-                        SessionModelConfig.parse(request.modelConfig()), request.memoryStoreId())
+                        SessionModelConfig.parse(request.modelConfig()), request.memoryStoreId(),
+                        request.askUserQuestionEnabled())
                 : service.createWorkspaceSession(tenant.tenantId(), tenant.requireActorId(), request.idempotencyKey(),
                         request.agentId(), null, request.title(), null, request.input(), selection,
                         request.approvalMode(), request.planMode(), request.skills(), request.modelId(), request.extensionPins(), worktree,
                         SessionModelConfig.parse(request.modelConfig()),
-                        request.memoryStoreId(), request.toolProfile(), null, request.reasoningEffort()));
+                        request.memoryStoreId(), request.toolProfile(), null, request.reasoningEffort(),
+                        request.askUserQuestionEnabled(), null, null, null));
         return ResponseEntity.accepted().body(admission);
     }
 
@@ -316,7 +318,7 @@ public class WebShellAgentController {
             @Valid @RequestBody WebShellSessionOptionsRequest request) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(service.queryWebShellSessionOptions(tenant.tenantId(),
-                        tenant.requireActorId(), request.agentId()));
+                        tenant.requireActorId(), request.agentId(), request.workspaceId()));
     }
 
     @PostMapping("/turns/submit")

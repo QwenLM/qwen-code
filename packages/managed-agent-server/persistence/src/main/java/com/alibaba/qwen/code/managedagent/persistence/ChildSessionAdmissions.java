@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ChildActorId;
@@ -249,6 +250,7 @@ final class ChildSessionAdmissions {
                         + " context_revision, workspace_config_ref,"
                         + " workspace_policy_ref, tool_profile,"
                         + " creator_actor_key, owner_actor_key, owner_only, approval_mode,"
+                        + " is_ask_user_question_enabled,"
                         + " parent_session_id, root_session_id,"
                         + " parent_child_run_id, child_depth)"
                         + " SELECT tenant_id, ?, agent_id,"
@@ -261,6 +263,7 @@ final class ChildSessionAdmissions {
                         + " workspace_config_ref, workspace_policy_ref, "
                         + (toolProfile == null ? "tool_profile" : "?")
                         + ", creator_actor_key, COALESCE(owner_actor_key, creator_actor_key), owner_only, approval_mode,"
+                        + " is_ask_user_question_enabled,"
                         + " ?, ?, ?, ?"
                         + " FROM ma_session"
                         + " WHERE tenant_id = ? AND session_id = ?",
@@ -279,13 +282,38 @@ final class ChildSessionAdmissions {
         }
         if (snapshot != null) {
             String mode = snapshot.path("approvalMode").asText();
+            String childModelId = snapshot.path("modelId").asText();
+            Long childContextWindow = null;
+            String childReasoningEfforts = null;
+            int childHostCatalog = 0;
+            String childReasoningEffort = null;
+            String childReasoning = null;
+            if (parent.modelConfigDigest() == null) {
+                TurnModelSelection source = sourceModel(tenantId, parentSessionId,
+                        snapshot.path("sourcePromptId").asText());
+                var origin = snapshot.path("modelRoute").path("origin");
+                String sourceModelId = origin.isMissingNode() ? childModelId : origin.path("modelId").asText();
+                if (source != null && sourceModelId.equals(source.modelId())) {
+                    if (origin.isMissingNode()) {
+                        childContextWindow = source.contextWindowSize();
+                        childReasoningEfforts = ManagedModelCatalogStore.encodeReasoningEfforts(source.reasoningEfforts());
+                        childHostCatalog = source.hostCatalog() ? 1 : 0;
+                    }
+                    // The child's provider pin was captured with the source Turn's effort and declaration applied.
+                    childReasoningEffort = source.reasoningEffort();
+                    childReasoning = ManagedModelCatalogStore.encodeReasoning(source.reasoning());
+                }
+            }
             jdbc.update("UPDATE ma_session SET public_child_agents_version=1, external_package_child_proof_json=?,"
                             + " approval_mode=?, selected_approval_mode=?,"
-                            + " approval_revision=?, permission_rules_json=?, model_id=?, model_revision=1"
+                            + " approval_revision=?, permission_rules_json=?, model_id=?, model_revision=1,"
+                            + " model_context_window=?, model_reasoning_efforts=?, is_host_catalog_model=?,"
+                            + " reasoning_effort=?, model_reasoning=?"
                             + " WHERE tenant_id=? AND session_id=?",
                     external ? externalPackageProof.toJson() : null, mode, inheritedRules == null ? null : mode,
                     inheritedRules == null ? 0 : 1, inheritedRules,
-                    snapshot.path("modelId").asText(), tenantId, sessionId);
+                    childModelId, childContextWindow, childReasoningEfforts, childHostCatalog, childReasoningEffort,
+                    childReasoning, tenantId, sessionId);
         }
         if (turnId != null) {
             sessionCommands.insertTurn(tenantId, sessionId, turnId, promptId, input,
@@ -380,6 +408,24 @@ final class ChildSessionAdmissions {
                     "The child run's Workspace is not ready to bind a child Session.");
         }
         return JdbcChildWorkspaceStore.workspaceMode(requests.getFirst());
+    }
+
+    /** The model that the launching Turn runs on, or null for a Turn without a selection. */
+    private TurnModelSelection sourceModel(String tenantId, String sessionId, String promptId) {
+        var turns = jdbc.query("SELECT " + ManagedModelCatalogStore.SELECTION_COLUMNS + " FROM ma_turn"
+                + " WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?",
+                (row, index) -> ManagedModelCatalogStore.readSelection(row), tenantId, sessionId, promptId);
+        if (!turns.isEmpty()) {
+            return turns.getFirst();
+        }
+        // A Turn that the Harness started itself has no row here.
+        var bound = JdbcWakeModelStore.find(jdbc, tenantId, sessionId, promptId);
+        if (bound != null) {
+            return bound.selection();
+        }
+        return jdbc.query("SELECT " + ManagedModelCatalogStore.SELECTION_COLUMNS + " FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ?",
+                (row, index) -> ManagedModelCatalogStore.readSelection(row), tenantId, sessionId).getFirst();
     }
 
     private String requireExternalLaunchPolicy(SessionRecord parent, StoreModels.SessionLineage lineage, JsonNode snapshot) {

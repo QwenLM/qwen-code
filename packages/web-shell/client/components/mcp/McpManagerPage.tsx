@@ -354,7 +354,15 @@ export function McpManagerPage({
         ? 'progress'
         : 'info';
   const [loadErrorsByServer, setLoadErrorsByServer] = useState<
-    Record<string, { tools?: string; resources?: string }>
+    Record<
+      string,
+      {
+        tools?: string;
+        resources?: string;
+        toolsUnavailable?: string;
+        resourcesUnavailable?: string;
+      }
+    >
   >({});
   const hasInitializedDiscovery = useRef(false);
   const mountedRef = useRef(true);
@@ -535,20 +543,54 @@ export function McpManagerPage({
         if (toolsResult.value.runtimeEpoch !== runtimeStatus.runtimeEpoch) {
           throw new Error(t('mcp.discovery.timeout'));
         }
-        setToolsByServer((current) => ({
-          ...current,
-          [server.name]: toolsResult.value,
-        }));
-        setLoadErrorsByServer((current) => ({
-          ...current,
-          [server.name]: { ...current[server.name], tools: undefined },
-        }));
+        if (toolsResult.value.initialized === false) {
+          const detail =
+            toolsResult.value.errors?.[0]?.hint ||
+            toolsResult.value.errors?.[0]?.error ||
+            t('mcp.loadingTools');
+          setToolsByServer((current) => {
+            if (
+              !(server.name in current) ||
+              current[server.name]?.runtimeEpoch === runtimeStatus.runtimeEpoch
+            ) {
+              return current;
+            }
+            const next = { ...current };
+            delete next[server.name];
+            return next;
+          });
+          setLoadErrorsByServer((current) => ({
+            ...current,
+            [server.name]: {
+              ...current[server.name],
+              tools: undefined,
+              toolsUnavailable: detail,
+            },
+          }));
+        } else {
+          setToolsByServer((current) => ({
+            ...current,
+            [server.name]: toolsResult.value,
+          }));
+          setLoadErrorsByServer((current) => ({
+            ...current,
+            [server.name]: {
+              ...current[server.name],
+              tools: undefined,
+              toolsUnavailable: undefined,
+            },
+          }));
+        }
       } else {
         failures.push(toolsResult.reason);
         const error = extractErrorDetail(toolsResult.reason);
         setLoadErrorsByServer((current) => ({
           ...current,
-          [server.name]: { ...current[server.name], tools: error },
+          [server.name]: {
+            ...current[server.name],
+            tools: error,
+            toolsUnavailable: undefined,
+          },
         }));
       }
       if (
@@ -559,20 +601,54 @@ export function McpManagerPage({
         if (resources.runtimeEpoch !== runtimeStatus.runtimeEpoch) {
           throw new Error(t('mcp.discovery.timeout'));
         }
-        setResourcesByServer((current) => ({
-          ...current,
-          [server.name]: resources,
-        }));
-        setLoadErrorsByServer((current) => ({
-          ...current,
-          [server.name]: { ...current[server.name], resources: undefined },
-        }));
+        if (resources.initialized === false) {
+          const detail =
+            resources.errors?.[0]?.hint ||
+            resources.errors?.[0]?.error ||
+            t('mcp.resourcesUnavailable');
+          setResourcesByServer((current) => {
+            if (
+              !(server.name in current) ||
+              current[server.name]?.runtimeEpoch === runtimeStatus.runtimeEpoch
+            ) {
+              return current;
+            }
+            const next = { ...current };
+            delete next[server.name];
+            return next;
+          });
+          setLoadErrorsByServer((current) => ({
+            ...current,
+            [server.name]: {
+              ...current[server.name],
+              resources: undefined,
+              resourcesUnavailable: detail,
+            },
+          }));
+        } else {
+          setResourcesByServer((current) => ({
+            ...current,
+            [server.name]: resources,
+          }));
+          setLoadErrorsByServer((current) => ({
+            ...current,
+            [server.name]: {
+              ...current[server.name],
+              resources: undefined,
+              resourcesUnavailable: undefined,
+            },
+          }));
+        }
       } else if (resourcesResult.status === 'rejected') {
         failures.push(resourcesResult.reason);
         const error = extractErrorDetail(resourcesResult.reason);
         setLoadErrorsByServer((current) => ({
           ...current,
-          [server.name]: { ...current[server.name], resources: error },
+          [server.name]: {
+            ...current[server.name],
+            resources: error,
+            resourcesUnavailable: undefined,
+          },
         }));
       } else {
         setResourcesByServer((current) => {
@@ -583,7 +659,11 @@ export function McpManagerPage({
         });
         setLoadErrorsByServer((current) => ({
           ...current,
-          [server.name]: { ...current[server.name], resources: undefined },
+          [server.name]: {
+            ...current[server.name],
+            resources: undefined,
+            resourcesUnavailable: undefined,
+          },
         }));
       }
       if (failures.length > 0) {
@@ -1500,50 +1580,63 @@ export function McpManagerPage({
                     <AlertTitle>{t('mcp.loadingTools')}</AlertTitle>
                     <AlertDescription>{loadErrors.tools}</AlertDescription>
                   </Alert>
-                ) : tools.length ? (
-                  <div className="grid gap-3 md:grid-cols-2">
-                    {tools.map((tool) => (
-                      <Card
-                        key={tool.name}
-                        size="sm"
-                        role="button"
-                        tabIndex={0}
-                        className="cursor-pointer transition-colors hover:bg-accent/50"
-                        onClick={() => setSelectedToolName(tool.name)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter' || event.key === ' ') {
-                            event.preventDefault();
-                            setSelectedToolName(tool.name);
-                          }
-                        }}
-                      >
-                        <CardHeader>
-                          <CardTitle className="break-words">
-                            {tool.name}
-                          </CardTitle>
-                          <CardDescription className="line-clamp-2 text-xs">
-                            {tool.description || t('mcp.noDescription')}
-                          </CardDescription>
-                          {!tool.isValid ? (
-                            <CardAction>
-                              <Badge variant="destructive">
-                                {t('mcp.status.blocked')}
-                              </Badge>
-                            </CardAction>
-                          ) : null}
-                        </CardHeader>
-                      </Card>
-                    ))}
-                  </div>
                 ) : (
-                  <Empty className="rounded-xl border border-dashed">
-                    <EmptyHeader>
-                      <EmptyMedia variant="icon">
-                        <WrenchIcon />
-                      </EmptyMedia>
-                      <EmptyTitle>{t('mcp.emptyTools')}</EmptyTitle>
-                    </EmptyHeader>
-                  </Empty>
+                  <div className="grid gap-3">
+                    {loadErrors?.toolsUnavailable ? (
+                      <Alert>
+                        <AlertCircleIcon />
+                        <AlertTitle>{t('mcp.loadingTools')}</AlertTitle>
+                        <AlertDescription>
+                          {loadErrors.toolsUnavailable}
+                        </AlertDescription>
+                      </Alert>
+                    ) : null}
+                    {tools.length ? (
+                      <div className="grid gap-3 md:grid-cols-2">
+                        {tools.map((tool) => (
+                          <Card
+                            key={tool.name}
+                            size="sm"
+                            role="button"
+                            tabIndex={0}
+                            className="cursor-pointer transition-colors hover:bg-accent/50"
+                            onClick={() => setSelectedToolName(tool.name)}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault();
+                                setSelectedToolName(tool.name);
+                              }
+                            }}
+                          >
+                            <CardHeader>
+                              <CardTitle className="break-words">
+                                {tool.name}
+                              </CardTitle>
+                              <CardDescription className="line-clamp-2 text-xs">
+                                {tool.description || t('mcp.noDescription')}
+                              </CardDescription>
+                              {!tool.isValid ? (
+                                <CardAction>
+                                  <Badge variant="destructive">
+                                    {t('mcp.status.blocked')}
+                                  </Badge>
+                                </CardAction>
+                              ) : null}
+                            </CardHeader>
+                          </Card>
+                        ))}
+                      </div>
+                    ) : !loadErrors?.toolsUnavailable ? (
+                      <Empty className="rounded-xl border border-dashed">
+                        <EmptyHeader>
+                          <EmptyMedia variant="icon">
+                            <WrenchIcon />
+                          </EmptyMedia>
+                          <EmptyTitle>{t('mcp.emptyTools')}</EmptyTitle>
+                        </EmptyHeader>
+                      </Empty>
+                    ) : null}
+                  </div>
                 )}
               </TabsContent>
               <TabsContent value="resources" className="pt-4">
@@ -1553,43 +1646,58 @@ export function McpManagerPage({
                     <AlertTitle>{t('mcp.resourcesUnavailable')}</AlertTitle>
                     <AlertDescription>{loadErrors.resources}</AlertDescription>
                   </Alert>
-                ) : resources.length ? (
-                  <div className="grid gap-3 md:grid-cols-2">
-                    {resources.map((resource) => (
-                      <Card
-                        key={resource.uri}
-                        size="sm"
-                        role="button"
-                        tabIndex={0}
-                        className="cursor-pointer transition-colors hover:bg-accent/50"
-                        onClick={() => setSelectedResourceUri(resource.uri)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter' || event.key === ' ') {
-                            event.preventDefault();
-                            setSelectedResourceUri(resource.uri);
-                          }
-                        }}
-                      >
-                        <CardHeader>
-                          <CardTitle className="break-words">
-                            {resource.title || resource.name || resource.uri}
-                          </CardTitle>
-                          <CardDescription className="break-all">
-                            {resource.uri}
-                          </CardDescription>
-                        </CardHeader>
-                      </Card>
-                    ))}
-                  </div>
                 ) : (
-                  <Empty className="rounded-xl border border-dashed">
-                    <EmptyHeader>
-                      <EmptyMedia variant="icon">
-                        <DatabaseIcon />
-                      </EmptyMedia>
-                      <EmptyTitle>{t('mcp.noResources')}</EmptyTitle>
-                    </EmptyHeader>
-                  </Empty>
+                  <div className="grid gap-3">
+                    {loadErrors?.resourcesUnavailable ? (
+                      <Alert>
+                        <AlertCircleIcon />
+                        <AlertTitle>{t('mcp.resourcesUnavailable')}</AlertTitle>
+                        <AlertDescription>
+                          {loadErrors.resourcesUnavailable}
+                        </AlertDescription>
+                      </Alert>
+                    ) : null}
+                    {resources.length ? (
+                      <div className="grid gap-3 md:grid-cols-2">
+                        {resources.map((resource) => (
+                          <Card
+                            key={resource.uri}
+                            size="sm"
+                            role="button"
+                            tabIndex={0}
+                            className="cursor-pointer transition-colors hover:bg-accent/50"
+                            onClick={() => setSelectedResourceUri(resource.uri)}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault();
+                                setSelectedResourceUri(resource.uri);
+                              }
+                            }}
+                          >
+                            <CardHeader>
+                              <CardTitle className="break-words">
+                                {resource.title ||
+                                  resource.name ||
+                                  resource.uri}
+                              </CardTitle>
+                              <CardDescription className="break-all">
+                                {resource.uri}
+                              </CardDescription>
+                            </CardHeader>
+                          </Card>
+                        ))}
+                      </div>
+                    ) : !loadErrors?.resourcesUnavailable ? (
+                      <Empty className="rounded-xl border border-dashed">
+                        <EmptyHeader>
+                          <EmptyMedia variant="icon">
+                            <DatabaseIcon />
+                          </EmptyMedia>
+                          <EmptyTitle>{t('mcp.noResources')}</EmptyTitle>
+                        </EmptyHeader>
+                      </Empty>
+                    ) : null}
+                  </div>
                 )}
               </TabsContent>
             </Tabs>

@@ -19,9 +19,9 @@
  *                    A background event-stream subscription holds the concurrency
  *                    slot until the turn finishes (or `stop()` aborts it), so the
  *                    per-caller cap stays meaningful for fire-and-forget runs.
- *                    Live Voice launchers additionally deliver a completion
- *                    notification to the parent session, triggering an automatic
- *                    follow-up turn. Other callers retain fire-and-forget behavior.
+ *                    Launches that report back (`notifyOnCompletion`, another
+ *                    workspace or daemon, a follow-up, Live Voice) also deliver
+ *                    the result to the parent session in an automatic turn.
  *  - `'first-turn'`— subscribe to the sub-session's event stream, accumulate its
  *                    `agent_message_chunk` text until `turn_complete`/`turn_error`
  *                    (correlated on `promptId`), and return it. `sendPrompt`'s
@@ -48,6 +48,7 @@ import {
 } from './prompt-terminal-ledger.js';
 import {
   buildSentCompletionPair,
+  confirmedFirstTurnStatus,
   linkedCompletionNotification,
   readLinkedCompletionResult,
   sentCompletionResultBudget,
@@ -99,11 +100,17 @@ import {
   readsInheritedSubSessionPolicy,
   resolveConfirmedModelChannel,
 } from './session-model-policy.js';
-import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
+import type {
+  OutgoingSubSessionTaskState,
+  QuerySubSessionsParams,
+  SubSessionQueryResult,
+  SubSessionQueryTask,
+  SubSessionTaskOutcome,
+} from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   isSessionStartupConfigError,
-  parseSessionStartupConfig,
+  SessionStartupConfigError,
   type SessionStartupConfig,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import {
@@ -134,10 +141,17 @@ import {
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
 import { createSessionSourceRegistrar } from './create-sub-session-source.js';
 import {
+  confirmRequestedReasoningEffortApplied,
+  readCallerSelection,
+  requireLinkedRequestedReasoningEffort,
+  withRequestedSubSessionSelection,
+} from './create-sub-session-selection.js';
+import {
   resolveLinkedWorkspace,
   streamLinkedLaunch,
   type DaemonLinkError,
 } from './daemon-link-client.js';
+import { observeFirstTurnRecord } from './first-turn-record-observation.js';
 import {
   readDaemonLinks as readDaemonLinkFile,
   type DaemonLink,
@@ -303,9 +317,9 @@ export interface SubSessionLauncher {
    */
   listOutgoing(callerSessionId: string): OutgoingSubSessionTask[];
   queryOutgoing(
-    info: { callerSessionId: string } & SubSessionQuery,
+    info: Omit<QuerySubSessionsParams, 'requestId'>,
     signal: AbortSignal,
-  ): Promise<Record<string, unknown>>;
+  ): Promise<SubSessionQueryResult>;
   /** Stop accepting new sub-sessions (daemon shutdown). Idempotent. Aborts
    * synchronously; the returned promise settles once in-flight drains and
    * result persistence have finished. Graceful shutdown awaits it. */
@@ -748,45 +762,26 @@ function delegatedApprovalMode(
   return ApprovalMode.DEFAULT;
 }
 
-async function readCallerSelection(
+async function readApprovalMode(
   bridge: AcpSessionBridge,
   sessionId: string,
+  opts?: { allowIdleEviction?: boolean },
 ) {
-  const { state } = await bridge.getSessionContextStatus(sessionId);
-  const selected = (id: string) => {
-    const option = state.configOptions?.find(
-      (item) =>
-        item && typeof item === 'object' && 'id' in item && item.id === id,
-    );
-    return option && typeof option === 'object' && 'currentValue' in option
-      ? option.currentValue
-      : undefined;
-  };
-  const modelServiceId = selected('model');
-  if (
-    modelServiceId === undefined ||
-    modelServiceId === null ||
-    (typeof modelServiceId === 'string' && !modelServiceId.trim())
-  ) {
-    return undefined;
-  }
-  return parseSessionStartupConfig({
-    modelServiceId,
-    reasoningEffort: selected('reasoning_effort'),
-  });
-}
-
-async function readApprovalMode(bridge: AcpSessionBridge, sessionId: string) {
-  const assertCurrent = bridge.captureSessionApprovalModeGuard(sessionId);
+  const assertCurrent = bridge.captureSessionApprovalModeGuard(sessionId, opts);
   const status = await bridge.getSessionContextStatus(sessionId);
-  assertCurrent();
-  const { modes } = status.state;
-  const modeId =
-    typeof modes === 'object' && modes && 'currentModeId' in modes
-      ? modes.currentModeId
+  const modes = status.state.modes as
+    | { currentModeId?: unknown; _meta?: Record<string, unknown> }
+    | undefined;
+  const mode = APPROVAL_MODES.find((id) => id === modes?.currentModeId);
+  const selected = modes?._meta?.['planExecutionMode'];
+  const planExecutionMode =
+    mode === ApprovalMode.PLAN
+      ? APPROVAL_MODES.find((id) => id !== ApprovalMode.PLAN && id === selected)
       : undefined;
+  // An unrecognized currentModeId skips observed validation; callers reject undefined mode.
+  assertCurrent(mode && { mode, planExecutionMode });
   return {
-    mode: APPROVAL_MODES.find((mode) => mode === modeId),
+    mode,
     assertCurrent,
     canAcceptBackgroundNotifications:
       status.canAcceptBackgroundNotifications === true,
@@ -2091,6 +2086,8 @@ export function createSubSessionLauncher(
     // The caller's tool never saw a person's launch, so the daemon reports
     // its completion even for a new session in this workspace.
     const byPerson = byPersonLocal || remote?.byPerson === true;
+    const plan = info.approvedPlan;
+    plan?.assertCurrent();
     if (stopAc.signal.aborted) {
       throw new Error(
         'The daemon is shutting down; cannot create a sub-session.',
@@ -2125,6 +2122,9 @@ export function createSubSessionLauncher(
       inheritedAutomaticMemory =
         callerSnapshot?.automaticMemoryOptOut === true ? 'off' : undefined;
       standalone = isReservedStandaloneSessionSourceType(caller.sourceType);
+      if (plan && (standalone || isolatedWorkspace)) {
+        throw new Error('Plan implementation requires a local workspace.');
+      }
       standaloneService = standalone
         ? getStandaloneSessionService?.()
         : undefined;
@@ -2183,7 +2183,13 @@ export function createSubSessionLauncher(
           : 'This workspace uses consensus approvals and does not support tool follow-ups. Open the destination session and send the message there.',
       );
     }
-    const reportsBack = notifySentCompletion || remote || reusing || byPerson;
+    const reportsBack =
+      !plan &&
+      (notifySentCompletion ||
+        info.notifyOnCompletion ||
+        remote ||
+        reusing ||
+        byPerson);
     const report =
       info.completion === 'sent' && reportsBack
         ? (remote?.report ?? localReport)
@@ -2200,10 +2206,14 @@ export function createSubSessionLauncher(
         : undefined;
     const localToolFollowUp = reusing && !byPerson && !remote;
     const reportsLocalCompletion =
-      (reusing || byPerson) && !remote && info.completion === 'sent';
+      (reusing || byPerson || info.notifyOnCompletion) &&
+      !remote &&
+      info.completion === 'sent';
     const localCallerApproval =
       localToolFollowUp || reportsLocalCompletion
-        ? await readApprovalMode(bridge, info.callerSessionId)
+        ? await readApprovalMode(bridge, info.callerSessionId, {
+            allowIdleEviction: true,
+          })
         : undefined;
     if (
       reportsLocalCompletion &&
@@ -2284,7 +2294,8 @@ export function createSubSessionLauncher(
     let onPromptDispatched: (() => void) | undefined;
     const named = remote !== undefined || assertLocalCurrent !== undefined;
     const guardedSent =
-      info.completion === 'sent' && (named || info.isolation === 'worktree');
+      info.completion === 'sent' &&
+      (named || !!plan || info.isolation === 'worktree');
     let worktree: BridgeSession['worktree'];
     let worktreeAllowedRoots: string[] | undefined;
     const failedSpawnTeardowns: Array<Promise<boolean>> = [];
@@ -2353,11 +2364,11 @@ export function createSubSessionLauncher(
         }
       } else if (standalone) {
         const callerStartupConfig = await readLocalCallerSelection();
-        const selection = info.model
-          ? { modelServiceId: info.model }
-          : callerStartupConfig
-            ? { startupConfig: callerStartupConfig }
-            : {};
+        const selection = withRequestedSubSessionSelection(
+          callerStartupConfig,
+          info.model,
+          info.reasoningEffort,
+        );
         const created = await standaloneService!.createChildWithInitialPrompt(
           {
             sessionId: randomUUID(),
@@ -2604,9 +2615,10 @@ export function createSubSessionLauncher(
             throw new Error('Target workspace is no longer available.');
         }
         const callerStartupConfig = await readLocalCallerSelection();
-        const startupConfig = policyResolution
+        const resolvedStartupConfig = policyResolution
           ? await policyResolution.finalize({
               callerStartupConfig,
+              modelOnly: info.reasoningEffort !== undefined,
               readCallerEffort:
                 !reusing && !info.model && !isScheduledTaskRunSource(info)
                   ? remote
@@ -2616,9 +2628,22 @@ export function createSubSessionLauncher(
                   : undefined,
             })
           : callerStartupConfig;
+        const selection = withRequestedSubSessionSelection(
+          resolvedStartupConfig,
+          info.model,
+          info.reasoningEffort,
+        );
+        const startupConfig = selection.startupConfig;
         const spawning = bridge.spawnOrAttach({
           workspaceCwd: boundWorkspace,
+          ...(plan ? { approvalMode: plan.mode } : {}),
+          ...(plan && plan.cwd !== boundWorkspace
+            ? { initialCwd: { path: plan.cwd, allowedRoots: [plan.cwd] } }
+            : {}),
           ...(startupConfig ? { startupConfig } : {}),
+          ...(selection.modelServiceId
+            ? { modelServiceId: selection.modelServiceId }
+            : {}),
           ...wtInit.buildWorktreeSpawnFields(
             worktree,
             worktreeAllowedRoots,
@@ -2632,9 +2657,6 @@ export function createSubSessionLauncher(
             info.sourceType ||
             (byPerson ? WORKSPACE_SEND_SOURCE_TYPE : SUB_SESSION_SOURCE_TYPE),
           ...(info.sourceId ? { sourceId: info.sourceId } : {}),
-          ...(info.model && !startupConfig
-            ? { modelServiceId: info.model }
-            : {}),
           ...(inheritedAutomaticMemory
             ? { automaticMemory: inheritedAutomaticMemory }
             : {}),
@@ -2660,10 +2682,18 @@ export function createSubSessionLauncher(
           sub.startupConfigApplied?.modelServiceId !==
             startupConfig.modelServiceId
         ) {
-          throw new Error(
-            'The sub-session did not confirm the inherited model.',
+          throw new SessionStartupConfigError(
+            'startup_config_rejected',
+            info.model
+              ? 'The sub-session did not confirm the requested model.'
+              : 'The sub-session did not confirm the inherited model.',
           );
         }
+        confirmRequestedReasoningEffortApplied(
+          info.reasoningEffort,
+          startupConfig,
+          sub.startupConfigApplied?.reasoningEffort,
+        );
         if (attachWorktree) {
           assertTargetReady = await attachWorktree(sub);
         }
@@ -2674,7 +2704,8 @@ export function createSubSessionLauncher(
       // Without the marker on disk, a restart would let the child delegate
       // again and lose where it came from.
       if (
-        (remote?.link ||
+        (plan ||
+          remote?.link ||
           (maxDepth > 1 && !byPerson && !isScheduledTaskRunSource(info))) &&
         !reusing &&
         sub.parentSessionPersisted !== true
@@ -2718,7 +2749,25 @@ export function createSubSessionLauncher(
             approvalModeBeforeStart?: ApprovalMode;
           }
         | undefined;
-      if (remote || localToolFollowUp) {
+      if (plan) {
+        const child = await readApprovalMode(bridge, sessionId);
+        dispatchApproval = {
+          expectedApprovalMode: plan.mode,
+          assertCanDispatch() {
+            plan.assertCurrent();
+            child.assertCurrent();
+            if (
+              child.mode !== plan.mode ||
+              bridge.getSessionExecutionSnapshot(sessionId).effectiveCwd !==
+                plan.cwd
+            ) {
+              throw new Error(
+                'Sub-session permissions or working directory differ from the approved plan.',
+              );
+            }
+          },
+        };
+      } else if (remote || localToolFollowUp) {
         let childApproval = await readApprovalMode(bridge, sessionId);
         const originalMode = childApproval.mode;
         if (originalMode === undefined) {
@@ -2767,8 +2816,8 @@ export function createSubSessionLauncher(
             ? { approvalModeBeforeStart: originalMode }
             : {}),
         };
-        dispatchApproval.assertCanDispatch();
       }
+      dispatchApproval?.assertCanDispatch();
 
       if (!reusing) {
         try {
@@ -3294,11 +3343,8 @@ export function createSubSessionLauncher(
           ]);
           trackBackgroundWork(
             (async () => {
-              let status: Exclude<OutgoingSubSessionStatus, 'running'> =
-                'failed';
-              let result: string | undefined;
-              try {
-                const completion = await Promise.race([
+              await observeFirstTurnRecord({
+                observe: () =>
                   awaitFirstTurn(
                     bridge,
                     sessionId,
@@ -3312,24 +3358,22 @@ export function createSubSessionLauncher(
                       pendingPermissionIds,
                     },
                   ),
-                  turnError,
-                ]);
-                status = sentCompletionStatus(completion.stopReason);
-                result = completion.result;
-              } catch {
-                if (followSignal.aborted) status = 'cancelled';
-              } finally {
-                // A failed dispatch settles the record while its stream is open.
-                followAc.abort();
-                listed.settled(
-                  status,
-                  result,
-                  undefined,
-                  captureDeliveryMetadata,
-                );
-                releaseListed();
-                if (slotFollowsTurn) releaseOnce();
-              }
+                firstTurn,
+                turnError,
+                followSignal,
+                settle: (status, result, lostContact) => {
+                  // A failed dispatch settles the record while its stream is open.
+                  followAc.abort();
+                  listed.settled(
+                    status,
+                    result,
+                    lostContact,
+                    captureDeliveryMetadata,
+                  );
+                  releaseListed();
+                  if (slotFollowsTurn) releaseOnce();
+                },
+              });
             })(),
           );
         }
@@ -3830,7 +3874,7 @@ export function createSubSessionLauncher(
     task: OutgoingSubSessionTask,
     parentSessionId: string,
     memoryResult: string | undefined,
-  ): Promise<Record<string, unknown>> => {
+  ): Promise<SubSessionTaskOutcome> => {
     const pendingFinalization = finalizations.get(task);
     let delivery = deliverySummaries.get(task);
     if (pendingFinalization) {
@@ -3911,10 +3955,14 @@ export function createSubSessionLauncher(
         isVisibleOutgoing(task, trusted),
       );
       const ids = taskIds ?? [...new Set(visible.map((task) => task.id))];
-      const tasks: Array<Record<string, unknown>> = [];
+      const tasks: SubSessionQueryTask[] = [];
       const pending = new Map<
         number,
-        { task: OutgoingSubSessionTask; memoryResult: string | undefined }
+        {
+          task: OutgoingSubSessionTask;
+          state: { taskId: string } & OutgoingSubSessionTaskState;
+          memoryResult: string | undefined;
+        }
       >();
       let running = 0;
       let settleable = 0;
@@ -3932,9 +3980,10 @@ export function createSubSessionLauncher(
         const { id, byPerson: _byPerson, ...metadata } = task;
         settleable += 1;
         if (task.status === 'running') running += 1;
-        tasks.push({ taskId: id, ...metadata });
+        const state = { taskId: id, ...metadata };
+        tasks.push(state);
         if (taskIds && task.status !== 'running') {
-          pending.set(index, { task, memoryResult: results.get(task) });
+          pending.set(index, { task, state, memoryResult: results.get(task) });
         }
       });
       // An unavailable id is terminal but never settles, so `any` counts only
@@ -3946,10 +3995,7 @@ export function createSubSessionLauncher(
     };
     const resolveSnapshot = async (
       base: ReturnType<typeof snapshotBase>,
-    ): Promise<{
-      tasks: Array<Record<string, unknown>>;
-      timedOut: boolean;
-    }> => {
+    ): Promise<SubSessionQueryResult> => {
       const { tasks, timedOut, pending } = base;
       if (pending.size === 0) return { tasks, timedOut };
       const resolved = [...tasks];
@@ -3960,7 +4006,7 @@ export function createSubSessionLauncher(
             key,
             entry.memoryResult,
           );
-          resolved[index] = { ...tasks[index], ...fields };
+          resolved[index] = { ...entry.state, ...fields };
         }),
       );
       return { tasks: resolved, timedOut };
@@ -3983,10 +4029,7 @@ export function createSubSessionLauncher(
         heldVisible.filter((other) => other.id === task.id).length === 1,
     );
     for (const task of held) pinned.set(task, (pinned.get(task) ?? 0) + 1);
-    return new Promise<{
-      tasks: Array<Record<string, unknown>>;
-      timedOut: boolean;
-    }>((resolve, reject) => {
+    return new Promise<SubSessionQueryResult>((resolve, reject) => {
       const listeners = waiters.get(key) ?? new Set<() => void>();
       const cleanup = () => {
         clearTimeout(timer);
@@ -4278,7 +4321,9 @@ export function createSubSessionLauncher(
     const isLocal = target.launcher === launcher;
     const callerApproval =
       !isLocal || requiresYolo || requiresAutoMode
-        ? await readApprovalMode(bridge, info.callerSessionId)
+        ? await readApprovalMode(bridge, info.callerSessionId, {
+            allowIdleEviction: true,
+          })
         : undefined;
     if (requiresYolo && callerApproval?.mode !== ApprovalMode.YOLO) {
       throw new Error('A named workspace requires one-time approval.');
@@ -4432,7 +4477,10 @@ export function createSubSessionLauncher(
         'A sub-session on another daemon reports back only to a session that records its chat. Use first-turn to wait for the result.',
       );
     }
-    const remoteCapabilities: { callerReasoningEffort?: boolean } = {};
+    const remoteCapabilities: {
+      callerReasoningEffort?: boolean;
+      requestedReasoningEffort?: boolean;
+    } = {};
     const binding = await resolveLinkedWorkspace(
       link,
       target.workspace,
@@ -4448,6 +4496,11 @@ export function createSubSessionLauncher(
     ) {
       throw new Error('The workspace target changed. Request approval again.');
     }
+    requireLinkedRequestedReasoningEffort(
+      target.daemon,
+      local.reasoningEffort,
+      remoteCapabilities.requestedReasoningEffort,
+    );
     // Counted as if they ran here, so a link adds no launch capacity.
     const key = callerSessionId;
     if ((inflight.get(key) ?? 0) >= maxConcurrentPerCaller) {
@@ -4492,7 +4545,9 @@ export function createSubSessionLauncher(
     const sourceTitle = name || subSessionName(basename(binding.workspaceCwd));
     const label = name || subSessionName(local.prompt);
     const callerReasoningEffort =
-      local.model?.trim() || !remoteCapabilities.callerReasoningEffort
+      local.model?.trim() ||
+      local.reasoningEffort !== undefined ||
+      !remoteCapabilities.callerReasoningEffort
         ? undefined
         : await readCallerReasoningEffort(bridge, callerSessionId);
     // A person on this daemon has no extra privileges on the linked daemon.
@@ -4507,6 +4562,9 @@ export function createSubSessionLauncher(
       ...(title ? { callerTitle: title } : {}),
       ...(name ? { name } : {}),
       ...(local.model ? { model: local.model } : {}),
+      ...(local.reasoningEffort
+        ? { reasoningEffort: local.reasoningEffort }
+        : {}),
       ...(callerReasoningEffort !== undefined ? { callerReasoningEffort } : {}),
     };
 
@@ -4520,6 +4578,7 @@ export function createSubSessionLauncher(
       let linkedResult: string | undefined;
       let deliveredStatus: FinalStatus | undefined;
       let settledStatus: FinalStatus | undefined;
+      let settledLostContact = false;
       let firstTurnTimer: ReturnType<typeof setTimeout> | undefined;
       const unlistedRead = !sent && !record ? new AbortController() : undefined;
       const answer = (result: LaunchResult | Error) => {
@@ -4663,8 +4722,11 @@ export function createSubSessionLauncher(
             case 'first_turn':
               if (sessionId === undefined || sent || firstTurnSeen) return;
               firstTurnSeen = true;
-              // Protocol v1 sends only the status after a first-turn timeout.
-              if (event.stopReason !== 'timeout') {
+              // A later v1 settled event confirms status only. It cannot
+              // turn a partial first-turn reply into a complete result.
+              settledStatus =
+                confirmedFirstTurnStatus(event.stopReason) ?? settledStatus;
+              if (sentCompletionStatus(event.stopReason) === 'completed') {
                 linkedResult = truncateUtf16(event.result, MAX_RESULT_CHARS);
               }
               answer({
@@ -4682,6 +4744,7 @@ export function createSubSessionLauncher(
               return;
             case 'settled':
               settledStatus = event.status;
+              settledLostContact = event.lostContact === true;
               return;
             default:
               return;
@@ -4696,7 +4759,11 @@ export function createSubSessionLauncher(
             const ended = `Daemon "${link.name}" ended the launch without a result.`;
             answer(new Error(ended));
             if (sent) deliver(undefined, ended);
-            record?.settled(settledStatus ?? 'failed', linkedResult);
+            record?.settled(
+              settledStatus ?? 'failed',
+              linkedResult,
+              settledLostContact,
+            );
           },
           (error: unknown) => {
             const message =
@@ -4709,8 +4776,9 @@ export function createSubSessionLauncher(
                   : '';
             answer(new Error(`${message}${note}`));
             if (sessionId === undefined) return;
-            if (deliveredStatus !== undefined) {
-              record?.settled(deliveredStatus, linkedResult);
+            const priorStatus = deliveredStatus ?? settledStatus;
+            if (priorStatus !== undefined) {
+              record?.settled(priorStatus, linkedResult);
               return;
             }
             if (sent) deliver(undefined, `${message}${note}`);

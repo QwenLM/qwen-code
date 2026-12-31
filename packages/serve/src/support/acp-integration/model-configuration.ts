@@ -728,15 +728,28 @@ export function restoreFixedReasoningSelection(
     return false;
   // Auth already loaded explicit preferences. Leave them intact.
   const selection = sessionSelection ?? settings.merged.model?.reasoningEffort;
-  if (!sessionSelection && selection !== REASONING_EFFORT_NONE) return true;
+  const systemDisabled = isSystemReasoningPolicyDisabled(config, settings);
+  if (
+    !sessionSelection &&
+    selection !== REASONING_EFFORT_NONE &&
+    !systemDisabled
+  )
+    return true;
+  const defaultReasoning = getDefaultReasoningConfig(config, settings);
+  const systemEnabled = isSystemReasoningPolicyEnabled(config, settings);
+  const canDisable =
+    !generation.thinkingMandatory && resolved?.canDisable !== false;
+  if (systemDisabled && !canDisable) return true;
+  const effectiveDefaultReasoning =
+    defaultReasoning === false && systemEnabled ? {} : defaultReasoning;
   const off =
-    selection === REASONING_EFFORT_NONE &&
-    !generation.thinkingMandatory &&
-    resolved?.canDisable !== false;
+    canDisable &&
+    !systemEnabled &&
+    (selection === REASONING_EFFORT_NONE || systemDisabled);
   applyReasoningSelection(
     config,
     off ? REASONING_EFFORT_NONE : REASONING_EFFORT_DEFAULT,
-    getDefaultReasoningConfig(config, settings),
+    effectiveDefaultReasoning,
   );
   return true;
 }

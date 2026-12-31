@@ -13,10 +13,8 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { DaemonProductSessionContext } from '../../daemon/session/types';
 import { derivePrAttention } from '../../utils/prAttention';
-import {
-  deriveSessionStacks,
-  type SessionStackInfo,
-} from '../sidebar/session-stack';
+import { isDelivery, type SessionStackInfo } from '../sidebar/session-stack';
+import { deriveSidebarStacks } from '../sidebar/session-stack-map';
 
 export type SessionCardStatus =
   | 'needsApproval'
@@ -113,7 +111,7 @@ export interface SessionCard {
   stack?: SessionStackInfo;
   /** Stack-wide blocker/downstream counts derived from the full card set. */
   stackImpact?: SessionStackImpact;
-  hasActivePrompt: boolean;
+  hasActivePrompt: boolean | undefined;
   hasRunningBackgroundTasks: boolean;
   pendingPromptCount: number;
   /** True when the session is loaded in daemon memory (holds RAM / ACP slot). */
@@ -188,7 +186,7 @@ export function getStackMemberLabel(
   if (prs) {
     for (let i = prs.length - 1; i >= 0; i -= 1) {
       const pr = prs[i]!;
-      if (pr.source === 'review') continue;
+      if (!isDelivery(pr)) continue;
       return `#${pr.number}`;
     }
   }
@@ -413,7 +411,7 @@ export function isCancellableCard(
     card.status === 'running' ||
     card.status === 'needsApproval' ||
     card.status === 'askUserQuestion' ||
-    card.hasActivePrompt
+    card.hasActivePrompt === true
   );
 }
 
@@ -582,7 +580,11 @@ export function deriveSessionCards(
   const statusByIdentity = new Map(
     statusSessions.map((session) => [getSessionIdentity(session), session]),
   );
-  const stacks = deriveSessionStacks(sessions);
+  const { stacksByIdentity } = deriveSidebarStacks(
+    sessions,
+    [],
+    getSessionIdentity,
+  );
   const cards = sessions.map((session): SessionCard => {
     const statusSession = statusByIdentity.get(getSessionIdentity(session));
     const needsApproval =
@@ -592,12 +594,11 @@ export function deriveSessionCards(
       !needsApproval && session.isWaitingForUserQuestion === true;
     const hasTurnError =
       !needsApproval && !askUserQuestion && session.hasTurnError === true;
-    // Additive, not `??`: the persisted catalog projection pins an explicit
-    // `hasActivePrompt: false`, so a nullish fallback could never let a fresher
-    // status report upgrade a stale summary (same reason `needsApproval` ORs).
-    const hasActivePrompt =
-      session.hasActivePrompt === true ||
-      statusSession?.hasActivePrompt === true;
+    // Either source can confirm a running prompt. Without a status report,
+    // preserve a missing catalog flag so details don't claim the chat is idle.
+    const hasActivePrompt = statusSession
+      ? session.hasActivePrompt === true || statusSession.hasActivePrompt
+      : session.hasActivePrompt;
     const isRunning =
       !needsApproval &&
       !askUserQuestion &&
@@ -643,9 +644,7 @@ export function deriveSessionCards(
       ...(session.parentSessionId
         ? { parentSessionId: session.parentSessionId }
         : {}),
-      ...(stacks.has(session.sessionId)
-        ? { stack: stacks.get(session.sessionId)! }
-        : {}),
+      stack: stacksByIdentity.get(getSessionIdentity(session)),
       hasActivePrompt,
       hasRunningBackgroundTasks: session.hasRunningBackgroundTasks === true,
       pendingPromptCount,

@@ -12,6 +12,7 @@ import {
   staticSidebarSessionCatalogQuery,
 } from './test/sidebarHarness';
 import { WebShellNavigationBoundary } from './navigation';
+import type { EventInboxPanelProps } from './components/event-inbox/EventInboxPanel';
 
 const testState = vi.hoisted(() => ({
   streamingState: 'idle' as const,
@@ -354,6 +355,16 @@ vi.mock('./components/SessionOverviewPanel', () => ({
   SessionOverviewPanel: renderSessionsOverview,
 }));
 
+vi.mock('./components/event-inbox/EventInboxPanel', () => ({
+  EventInboxPanel: ({ onSettingsDirtyChange }: EventInboxPanelProps) => {
+    useEffect(() => {
+      onSettingsDirtyChange?.(true);
+      return () => onSettingsDirtyChange?.(false);
+    }, [onSettingsDirtyChange]);
+    return <div data-testid="dirty-inbox" />;
+  },
+}));
+
 const { App } = await import('./App');
 
 installSidebarDomShims();
@@ -522,6 +533,49 @@ describe('App embedded footer normalization', () => {
 });
 
 describe('App custom left-sidebar entries and main-area views', () => {
+  it('keeps dirty Inbox settings when cancelling a custom panel switch', async () => {
+    window.history.replaceState(null, '', '/event-inbox');
+    const onClick = vi.fn();
+    renderRoutedApp({
+      primaryNav: {
+        items: ['eventInbox'],
+        customItems: [
+          {
+            id: 'reports',
+            label: 'Reports',
+            icon: <span>R</span>,
+            renderContent: () => <div>Reports</div>,
+            onClick,
+          },
+        ],
+      },
+    });
+    await flushSidebar();
+    const inbox = () => container.querySelector('[data-testid="dirty-inbox"]');
+    expect(inbox()).not.toBeNull();
+    const reports = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-custom-item="reports"]',
+    )!;
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    try {
+      act(() => clickSidebarElement(reports));
+      await flushSidebar();
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(inbox()).not.toBeNull();
+      expect(onClick).not.toHaveBeenCalled();
+      act(() => clickSidebarElement(reports));
+      await flushSidebar();
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(inbox()).toBeNull();
+      expect(onClick).toHaveBeenCalledOnce();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
   it('auto-enables rail layout for primaryNav.customItems, mounts renderContent in main area, and closes via context.close(), Escape, and Home', async () => {
     const onSelect = vi.fn();
     const sidebarConfig = {
@@ -1121,5 +1175,152 @@ describe('App custom left-sidebar entries and main-area views', () => {
     expect(onActiveChange).toHaveBeenCalledWith(null);
     expect(container.querySelector('[data-testid="shared-host"]')).toBeNull();
     expect(unmountSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies welcomeLayout="bottom-composer" on the root element and omits it by default', async () => {
+    renderApp({});
+    await flushSidebar();
+    const defaultRoot = container.querySelector('[data-web-shell-root]');
+    expect(
+      defaultRoot?.getAttribute('data-web-shell-welcome-layout'),
+    ).toBeNull();
+
+    renderApp({ welcomeLayout: 'bottom-composer' });
+    await flushSidebar();
+    const bottomRoot = container.querySelector('[data-web-shell-root]');
+    expect(bottomRoot?.getAttribute('data-web-shell-welcome-layout')).toBe(
+      'bottom-composer',
+    );
+  });
+
+  it('supports custom new-task label/icon, hiding session action controls, and top collapse toggle with footer disabled', async () => {
+    renderApp({
+      sidebar: {
+        hideProjectHeader: true,
+        hideSessionActionControls: true,
+        showTopCollapseToggle: true,
+        footer: false,
+        primaryNav: {
+          items: ['newTask'],
+          newTaskLabel: 'New conversation',
+          newTaskIcon: 'plus',
+        },
+      },
+    });
+    await flushSidebar();
+
+    const newTaskBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="New conversation"]',
+    );
+    expect(newTaskBtn).not.toBeNull();
+    expect(newTaskBtn?.textContent).toContain('New conversation');
+    expect(newTaskBtn?.querySelector('svg.lucide-plus')).not.toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Select sessions"]'),
+    ).toBeNull();
+
+    const topCollapseBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-top-collapse]',
+    );
+    expect(topCollapseBtn).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-sidebar-collapse]'),
+    ).toBeNull();
+
+    act(() => {
+      clickSidebarElement(topCollapseBtn!);
+    });
+    await flushSidebar();
+
+    // Even with footer disabled, collapsing keeps an expand control reachable.
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-collapse]',
+    );
+    expect(expandBtn).not.toBeNull();
+    expect(expandBtn?.getAttribute('aria-label')).toBe('Expand');
+
+    act(() => {
+      clickSidebarElement(expandBtn!);
+    });
+    await flushSidebar();
+
+    expect(
+      container.querySelector('[data-web-shell-sidebar-top-collapse]'),
+    ).not.toBeNull();
+  });
+
+  it('keeps an expand affordance when a visible footer omits the collapse item', async () => {
+    renderApp({
+      sidebar: {
+        hideProjectHeader: true,
+        showTopCollapseToggle: true,
+        footer: { items: [] },
+      },
+    });
+    await flushSidebar();
+
+    const topCollapseBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-top-collapse]',
+    );
+    expect(topCollapseBtn).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-sidebar-collapse]'),
+    ).toBeNull();
+
+    act(() => {
+      clickSidebarElement(topCollapseBtn!);
+    });
+    await flushSidebar();
+
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-collapse]',
+    );
+    expect(expandBtn).not.toBeNull();
+    expect(expandBtn?.getAttribute('aria-label')).toBe('Expand');
+
+    act(() => {
+      clickSidebarElement(expandBtn!);
+    });
+    await flushSidebar();
+
+    expect(
+      container.querySelector('[data-web-shell-sidebar-top-collapse]'),
+    ).not.toBeNull();
+  });
+
+  it('renders the top collapse toggle when the brand header is hidden', async () => {
+    renderApp({
+      sidebar: {
+        branding: false,
+        showTopCollapseToggle: true,
+        footer: false,
+      },
+    });
+    await flushSidebar();
+
+    const topCollapseBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-top-collapse]',
+    );
+    expect(topCollapseBtn).not.toBeNull();
+
+    act(() => {
+      clickSidebarElement(topCollapseBtn!);
+    });
+    await flushSidebar();
+
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-collapse]',
+    );
+    expect(expandBtn).not.toBeNull();
+    expect(expandBtn?.getAttribute('aria-label')).toBe('Expand');
+
+    act(() => {
+      clickSidebarElement(expandBtn!);
+    });
+    await flushSidebar();
+
+    expect(
+      container.querySelector('[data-web-shell-sidebar-top-collapse]'),
+    ).not.toBeNull();
   });
 });

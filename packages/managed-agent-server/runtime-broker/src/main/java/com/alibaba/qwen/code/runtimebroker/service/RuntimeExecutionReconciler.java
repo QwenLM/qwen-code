@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.evidenceUnavailable;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.MAX_CAS_ATTEMPTS;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isDetachedCapture;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapFailure;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.notFound;
@@ -84,7 +85,11 @@ final class RuntimeExecutionReconciler {
 
     CompletionStage<ToolExecutionRecord> measuredResult(ToolExecutionRecord original, int attempt) {
         if (!original.isSettled() || !RuntimeToolMeasurements.selected(original.getReference())
-                || original.getResult().containsKey(RuntimeToolMeasurements.FIELD) || attempt >= 100) {
+                || original.getResult() == null
+                || original.getResult().containsKey(RuntimeToolMeasurements.FIELD)
+                || RuntimeToolMeasurements.locallySettledWithoutDiagnostics(
+                        original.getReference(), original.getResult())
+                || attempt >= 100) {
             return CompletableFuture.completedFuture(original);
         }
         requireOpen(closed);
@@ -146,8 +151,15 @@ final class RuntimeExecutionReconciler {
 
     CompletionStage<Map<String, Object>> acknowledgeMeasured(SessionContext context, ToolExecutionRecord original,
             Map<String, Object> receipt) {
-        return measuredResult(original, 0).thenCompose(record -> transport.acknowledgeV4(context.lease(), context.session(),
-                record.getReference(), record.getResult(), receipt)).thenApply(ignored -> Map.of("state", "settled"));
+        return measuredResult(original, 0).thenCompose(record -> {
+            if (RuntimeToolMeasurements.locallySettledWithoutDiagnostics(
+                    record.getReference(), record.getResult())) {
+                return CompletableFuture.completedFuture(Map.of("state", "settled"));
+            }
+            return transport.acknowledgeV4(context.lease(), context.session(),
+                    record.getReference(), record.getResult(), receipt)
+                    .thenApply(ignored -> Map.of("state", "settled"));
+        });
     }
 
     /**
@@ -210,6 +222,17 @@ final class RuntimeExecutionReconciler {
             return CompletableFuture.completedFuture(notUnknown(unknown,
                     null));
         }
+        return safeStage(() -> reconcileUnknown(harnessSessionId, runtimeSessionId, unknown, cooled))
+                .whenComplete((ignored, error) -> {
+                    if (error != null) {
+                        bindingRegistry.workerFailed(unknown.getBindingId());
+                    }
+                });
+    }
+
+    private CompletionStage<ExecutionReconciliation> reconcileUnknown(
+            String harnessSessionId, String runtimeSessionId,
+            ToolExecutionRecord unknown, boolean cooled) {
         if (isPublicationV3(unknown.getReference())
                 && publicationVerifier != null) {
             Map<String, Object> durable = publicationVerifier.finished(unknown);
@@ -238,6 +261,18 @@ final class RuntimeExecutionReconciler {
                     });
         }
         return reconcileInContext(context, unknown, false, cooled);
+    }
+
+    /** Adoption may have checked while the tool was still running. */
+    CompletionStage<ToolExecutionRecord> observeForeign(SessionContext context, ToolExecutionRecord current) {
+        if (!executionState.heldElsewhere(current)) {
+            return CompletableFuture.completedFuture(current);
+        }
+        return reconcileInContext(context, current, true, true)
+                .thenApply(ExecutionReconciliation::getRecord)
+                .toCompletableFuture()
+                // Bound this poll without abandoning the shared Worker lookup.
+                .completeOnTimeout(current, 2, TimeUnit.SECONDS);
     }
 
     CompletionStage<ExecutionReconciliation> reconcileInContext(
@@ -356,6 +391,7 @@ final class RuntimeExecutionReconciler {
                 requireOpen(closed);
             }
             if (error != null) {
+                bindingRegistry.workerFailed(unknown.getBindingId());
                 if (takeover && !(unwrap(error) instanceof Error)) {
                     return new ExecutionReconciliation(unknown,
                             ExecutionReconciliation.Outcome.UNRESOLVED, null);
@@ -480,7 +516,8 @@ final class RuntimeExecutionReconciler {
         Map<String, Object> result = status.result();
         // A worker's settled envelope only identifies local bytes. Only a
         // durable Broker publication or a no-start receipt can settle this lane.
-        if (drainProofLane && !externalShellNoStartAnswer(result)) {
+        // The start of a background process has no output of its own.
+        if (drainProofLane && !externalShellNoStartAnswer(result) && !isDetachedCapture(result)) {
             if (takeover) {
                 return new ExecutionReconciliation(unknown,
                         ExecutionReconciliation.Outcome.UNRESOLVED, null);

@@ -89,5 +89,12 @@ describe('applySessionPrUnbind', () => {
     });
     expect(match.removed?.number).toBe(10);
     expect(match.next.map((pr) => pr.number)).toEqual([20]);
+
+    const variantMatch = applySessionPrUnbind(existing, {
+      number: 10,
+      url: 'https://github.com/Owner/Repo/pull/10/files',
+    });
+    expect(variantMatch.removed?.number).toBe(10);
+    expect(variantMatch.next.map((pr) => pr.number)).toEqual([20]);
   });
 });

@@ -919,7 +919,7 @@ function isForeignLibcPackage(entry, musl = hostUsesMusl()) {
  * In the esbuild single-file bundle @opentui/core's package-relative asset
  * fallback (`new URL('./assets/…', import.meta.url)`) points into `dist/`
  * and misses, so code-block syntax highlighting degrades to single color.
- * The runtime (`packages/cli/src/ui/opentui/opentui-assets.ts`) therefore
+ * The runtime (`packages/cli/src/ui/opentui/opentui-assets-init.ts`) therefore
  * points `OTUI_ASSET_ROOT` at `dist/opentui-assets/` — but only when the tree
  * there is complete, because @opentui/core throws on any missing key under a
  * configured root (including the native library). This copier writes the
@@ -1192,6 +1192,7 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   );
   if (existsSync(localesDir)) {
     const destLocalesDir = join(distDir, 'locales');
+    fs.rmSync(destLocalesDir, { recursive: true, force: true });
     copyRecursiveSync(localesDir, destLocalesDir);
     console.log('Copied builtin locales to dist/locales/');
   } else {
@@ -1217,6 +1218,7 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   );
   if (existsSync(extensionExamplesDir)) {
     const destExtensionExamplesDir = join(distDir, 'examples');
+    fs.rmSync(destExtensionExamplesDir, { recursive: true, force: true });
     copyRecursiveSync(extensionExamplesDir, destExtensionExamplesDir);
     console.log('Copied extension examples to dist/examples/');
   } else {

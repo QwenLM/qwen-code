@@ -67,6 +67,8 @@ public interface ManagedAgentSettings {
     public ToolPublication getToolPublication();
     /** Null means session-resource OSS externalization and journal compaction are disabled. */
     public default SessionResources getSessionResources() { return null; }
+    /** Null means cloud-native JSONL Session import is disabled. */
+    public default SessionImport getSessionImport() { return null; }
     public Artifacts getArtifacts();
     /** Null means default deliverable settings apply. */
     public default Deliverables getDeliverables() { return null; }
@@ -82,12 +84,19 @@ public interface ManagedAgentSettings {
     public List<String> getDefinitionModels();
     public List<? extends ModelOption> getModelCatalog();
     public default List<String> getModelConfigBaseUrls() { return List.of(); }
+    /** The environment variable names a host may set for Shell children; empty turns the feature off. */
+    public default List<String> getShellEnvironmentKeys() { return List.of(); }
+    /** Whether a host may set additional instructions for a Session or one Turn. */
+    public default boolean isHostInstructionsEnabled() { return false; }
+
+    public default boolean isSkillDisablingEnabled() { return false; }
     public default boolean isMemoryEnabled() { return false; }
     public default boolean isSideQueriesEnabled() { return false; }
     public interface ModelOption {
         public String getModelId();
         public String getLabel();
         public default List<String> getReasoningEfforts() { return List.of(); }
+        public default Long getContextWindowSize() { return null; }
     }
     public interface Harness {
         public Duration getApprovalTimeout();
@@ -95,6 +104,8 @@ public interface ManagedAgentSettings {
         public boolean isWorkspaceFilesEnabled();
         public boolean isWorkspaceChildAgentsEnabled();
         public default boolean isExternalWorkspacePackageChildAgentsEnabled() { return false; }
+        /** Lets a Session hand a task to a Session of another Workspace. */
+        public default boolean isCrossWorkspaceDelegationEnabled() { return false; }
         public boolean isWorkspaceShellEnabled();
         /**
          * Explicit switch for the external foreground-Shell profile. The full
@@ -111,8 +122,9 @@ public interface ManagedAgentSettings {
         public Duration getConnectTimeout();
         public Duration getRequestTimeout();
         public Duration getTurnDeadline();
+        public static final Duration DEFAULT_CLAIM_DEADLINE = Duration.ofSeconds(120);
         public default Duration getClaimDeadline() {
-            return Duration.ofSeconds(120);
+            return DEFAULT_CLAIM_DEADLINE;
         }
     }
     public interface SessionStore {
@@ -124,6 +136,8 @@ public interface ManagedAgentSettings {
         public boolean isAllowInsecureHttp();
     }
     public interface ClientFiles {
+        public static final int MAX_PAYLOAD_BYTES = 16_777_215;
+
         public boolean isEnabled();
         public int getQueueDepth();
         public Duration getRequestTtl();
@@ -159,6 +173,31 @@ public interface ManagedAgentSettings {
         public int getPackMaxTransactions();
         public Duration getDeletionGrace();
     }
+    public interface SessionImport {
+        public static final long MAX_IMPORT_BYTES_CAP = 1024L * 1024L * 1024L;
+        public static final int MAX_HOT_JOURNAL_BYTES_CAP = 32 * 1024 * 1024;
+        public static final int MAX_HOT_JOURNAL_TURNS_CAP = 2_000;
+        public static final int MAX_RECORDS_CAP = 500_000;
+        public static final int MAX_LINE_BYTES_CAP = 16 * 1024 * 1024;
+
+        public boolean isEnabled();
+        public long getMaxImportBytes();
+        public long getSinglePutMaxBytes();
+        public Duration getUploadTtl();
+        public Duration getPresignTtl();
+        public Duration getSourcePresignTtl();
+        public int getPartSizeBytes();
+        public int getHotJournalMaxBytes();
+        public int getHotJournalMaxTurns();
+        public int getMaxRecords();
+        public int getMaxLineBytes();
+        public int getMaxConcurrentPerTenant();
+        public int getMaxAttempts();
+        public Duration getLeaseDuration();
+        public Duration getRetryDelay();
+        public Duration getStagingGcInterval();
+        public String getOssKeyPrefix();
+    }
     public interface ManagedExtensions {
         public boolean isEnabled();
         public String getMode();
@@ -182,6 +221,7 @@ public interface ManagedAgentSettings {
         public default List<String> getSubagentApprovalModeAllowedActors() { return List.of(); }
         public default List<String> getSubagentApprovalModeAllowedSources() { return List.of(); }
         public default String getSubagentApprovalModeMax() { return "default"; }
+        public default String getPlatformPackagesFile() { return ""; }
         public String getArtifactDirectory();
         public List<String> getAllowedActors();
     }
@@ -305,6 +345,9 @@ public interface ManagedAgentSettings {
         public default int getLocalWarmPoolSize() {
             return 0;
         }
+        public default boolean isPhysicalWorkerPoolEnabled() {
+            return false;
+        }
         public boolean isTrustedLocalRebootRecovery();
         public boolean isOperatorRecoveryEnabled();
         public boolean isVerifiedWorkspaceRecoveryEnabled();
@@ -340,6 +383,8 @@ public interface ManagedAgentSettings {
         public int getMaxSlotsPerTick();
         public int getConcurrency();
         public int getScannerThreads();
+        public int getScannerQueueCapacity();
+        public int getScannerPagesPerScan();
     }
     public interface Channels {
         public boolean isEnabled();

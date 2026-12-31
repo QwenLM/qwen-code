@@ -213,6 +213,9 @@ export const RU_PART4: Record<
   'queue.insertTip': 'Вставить в текущий ход',
   'queue.insertCommandDisabled': 'Команды нельзя вставить в середине хода',
   'queue.sendNow': 'Отправить сейчас',
+  'queue.sendingNow': 'Отправка...',
+  'queue.sendNowPending':
+    'Запрос на немедленную отправку принят — ожидание завершения текущего шага.',
   'queue.sendAll': 'Отправить все',
   'queue.thisTurn': 'Этот ход',
   'queue.midTurnCount': (v) => `В очереди на этот ход: ${v?.count}`,
@@ -487,11 +490,11 @@ export const RU_PART4: Record<
   'localCommand.prsUnsupported':
     'Этот демон не поддерживает список запросов на слияние.',
   'prCommand.usage':
-    'Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
+    'Использование: /pr [номер|url|~номер|unbind <номер|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.noneBound': 'К этой сессии не привязан ни один PR.',
   'prCommand.boundList': (v) => `Привязанные PR: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
+    'Недопустимая ссылка на PR. Использование: /pr [номер|url|~номер|unbind <номер|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.resolveFailed': (v) =>
     `Не удалось определить PR #${v?.number ?? ''} через gh. Укажите полный URL PR.`,
   'prCommand.ghUnavailable':

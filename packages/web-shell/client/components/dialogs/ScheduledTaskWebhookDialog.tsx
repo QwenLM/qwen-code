@@ -69,6 +69,7 @@ export interface ScheduledTaskWebhookDialogProps {
   onClose: () => void;
   onChanged: () => void;
   onOpenSession?: (sessionId: string) => void;
+  modalRestoreFocusRef?: React.RefObject<HTMLElement | null>;
 }
 
 interface WebhookCopyButtonProps
@@ -220,6 +221,7 @@ export function ScheduledTaskWebhookDialog({
   onClose,
   onChanged,
   onOpenSession,
+  modalRestoreFocusRef,
 }: ScheduledTaskWebhookDialogProps) {
   const { t } = useI18n();
   const [tab, setTab] = useState<'config' | 'deliveries'>('config');
@@ -620,6 +622,7 @@ export function ScheduledTaskWebhookDialog({
       onClose={onClose}
       dismissible={!busy}
       aria-busy={busy}
+      modalRestoreFocusRef={modalRestoreFocusRef}
       title={`${t('scheduledTasks.webhook.dialogTitle')} · ${taskLabel}`}
       subtitle={t('scheduledTasks.webhook.dialogSubtitle')}
       size="lg"

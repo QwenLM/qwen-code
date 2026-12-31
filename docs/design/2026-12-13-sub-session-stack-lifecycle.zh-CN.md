@@ -13,7 +13,7 @@ PR B 的目标分支就是 PR A 的 head 分支。Web Shell 单独展示每个 P
 有两类事件会静默破坏 Stack：
 
 1. 上游 PR 合入。下游 PR 的目标分支不再承载这份工作。
-2. 上游 PR 收到新提交。下游的基线提交落后于上游 head。
+2. 上游 PR 观测到的 head 与下游记录的创建基线不同；仅凭快照无法确定祖先关系。
 
 这两类事件人都看不到。而不做检查就 rebase 的 Agent，还可能 force-push
 覆盖掉评审中的工作。
@@ -69,12 +69,16 @@ target 自身。按顺序应用三档证据：
    若某会话在 target 所基于的分支上有一个已合入 PR，同时在另一分支上有更新的
    open PR，这条边仍归它所有，且生命周期按真正命名这条边的绑定来判定。
    两个 PR URL 必须解析到同一个仓库。仓库键取自 `/pull/<n>` URL 的
-   `origin/owner/repo`，并接受尾随的 `/files`、`/commits` 子路径。两条选取规则
-   都与 `session-stack.ts` 一致，因此标记与同步卡片对「是否存在栈」判断相同。
-   两个仓库里同名的分支绝不会跨仓匹配。
+   `host/owner/repo`，HTTP 与 HTTPS 写法视为同一仓库，接受尾随的 `/files`、
+   `/commits` 子路径并拒绝畸形后缀。两条选取规则共用同一仓库键与 URL 写法规则，
+   因此同工作区的 PR 绑定解析一致。两个仓库里同名的分支绝不会跨仓匹配。
 2. **Git 基线。** target 的 `worktree.baseBranch` 或 `branch.baseBranch`
    等于候选的 `worktree.branch` 或 `branch.name`。
-3. **显式依赖。** `dependsOnSessionIds` 包含候选会话 id。
+3. **显式依赖。** `dependsOnSessionIds` 包含候选会话 id。去重并剔除自身后
+   仅声明一个同工作区上游时，该上游的唯一交付绑定在排除 review/verify 且
+   有效仓库与所有下游交付一致时提供阻塞。多上游或缺失兄弟不暴露 PR 或会话阻塞。
+   纯依赖边绝不触发 stale、改目标或同步提示。终态 PR、旧状态与仓库规则见
+   [Web Shell：单一会话依赖（A1）](web-shell-stack-a1.zh-CN.md)。
 
 分支比较的两侧都会去掉开头的 `origin/`，因此从远端跟踪 ref 记录的基线与上游的
 短头分支命名同一分支。只去掉该前缀：本地分支名正当地含有斜杠（`feat/lower`）。
@@ -86,13 +90,14 @@ target 自身。按顺序应用三档证据：
 
 ### 防环
 
-`collectStackDownstream` 用 visited 集合走锚点自身的上游链，遇到重复即停，
-随后跳过集合中的每个会话。因此环依赖（A 依赖 B、B 依赖 A）不会让两个会话
-同时互为上游和下游。
+`collectStackDownstream` 在侧栏为展示而断环之前，遍历锚点所在工作区内所有
+PR、Git 和显式依赖边。所有可达的上游均从同步队列排除。即使多种证据混合
+成环，结果也不受会话 ID 排序影响。
 
 ## 生命周期状态
 
-`deriveStackLifecycle` 返回一个状态。下表顺序即优先级顺序。
+`deriveStackLifecycle` 返回一个状态。下表顺序即优先级顺序。分支边两端
+已经绑定但缺少状态的旧 PR 均按 `open` 处理。
 
 | 状态                       | 证据                                                                                                                                                                                             |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -107,10 +112,13 @@ target 自身。按顺序应用三档证据：
 - **不伪造 stale。** id 缺失或格式非法一律得到 `unknown`。接受的 id 形态是
   7 到 64 位小写十六进制。一个 id 是另一个的前缀即视为同一提交，因为 Git
   接受缩写 id。
-- **阻塞项始终可见。** `blockedReasons` 在任何状态下都会填充。因此 stale
-  判定下面板仍会列出上游阻塞项。
-- **每个可执行状态都要求下游在途。** 「在途」指下游有 `open` PR，或没有 PR
-  但检出仍基于上游分支。已合入或已关闭的下游已经结束，因此绝不会得到 stale
+- **阻塞项始终可见。** `blockedReasons` 在任何状态下都会填充。PR 活动仅在
+  绑定为 open 或缺少状态的旧绑定时贡献阻塞；已合入或已关闭的 PR 不会贡献旧的
+  检查或评审阻塞。因此 stale 判定下面板仍会列出上游阻塞项。
+- **每个可执行状态都要求下游在途。** 「在途」指下游有 `open` PR（或缺少状态
+  的旧绑定），或没有 PR 但检出仍基于上游分支。在纯依赖边上，已声明的上游其
+  唯一交付贡献阻塞时，即使下游没有 PR 或分支关系也可得到 `upstream-blocked`；
+  该状态不提供同步操作。已合入或已关闭的下游已经结束，因此绝不会得到 stale
   警告或又一次同步邀约，只保留非动作态判定（`up-to-date` 或 `unknown`）。
   同理，下游 PR 一旦改以别的分支为基线，换基请求即视为已完成。
 
@@ -121,7 +129,7 @@ target 自身。按顺序应用三档证据：
 值。只有工作树创建或 reset 会重写基线。确认后的同步会 rebase 检出，但不重写该
 sidecar，因此 `upstream-updated-stale` 是相对创建基线的，可能在一次成功 rebase
 之后仍然存在。发送即清除会在 agent 的 rebase 失败时
-掩盖真正落后的基线，所以该信号保留到记录的基线前进为止。
+掩盖真正 stale 的基线，所以该信号保留到记录的基线前进为止。
 
 ## 同步 Prompt
 
@@ -132,8 +140,13 @@ Prompt 在所有界面语言下都是英文。命令、ref 与停止条件必须
 读起来一致。它会写明上游会话、PR 编号、分支与提交 id，然后给出五个有序步骤：
 
 1. 跑 `git status`。工作区脏就停下并汇报。
-2. 跑 `git fetch origin`。
-3. rebase 到已合入的基线并 retarget PR，或 rebase 到上游 head。
+2. 跑 `git fetch origin`。stale 提示给出安全分支名时，使用
+   `git fetch origin refs/heads/<branch>`，避免取到同名标签的提交。
+   fetch 失败即停下并汇报。
+3. 上游已合入时，rebase 到已合入的基线并 retarget PR；上游处于 stale 状态时，
+   先确认不是浅克隆；prompt 给出分支时，核对 `FETCH_HEAD` 与观测到的上游提交
+   解析为同一 commit id（失败或不一致即停止），再确认上游提交还不是 `HEAD`
+   的祖先，只有退出码 1 才允许 rebase 到该已验证提交。
 4. 对改动文件跑定向验证。
 5. 汇报结果。未经人明确批准不得 force-push，不得跳过冲突检查；
    出现冲突就停下并列出冲突文件。
@@ -146,8 +159,9 @@ ref 多一条规则。Git 允许 ref 名里出现 `$`、`;`、`(` 等字符，�
 「读上游 PR #N 的目标分支」。超长 ref 同样丢弃：截断它会指向另一个错误的 ref。
 
 head ref 被丢弃时只去掉分支从句，绝不改用上游**当前**的检出——它可能已经离开
-这条边所依赖的分支。此时落后步骤读作「Rebase this branch so it includes
-upstream commit `<sha>`」，sha 仍来自命名该边的绑定。已合入绑定的 `baseRefName`
+这条边所依赖的分支。此时该 stale 步骤会先检查浅克隆、核对具名 fetch 分支 tip
+与观测 head 一致，并实时检查祖先关系，再决定是否 rebase 到已验证的
+upstream commit `<sha>`；sha 仍来自命名该边的绑定。已合入绑定的 `baseRefName`
 不可用时同样丢弃基线从句，退回「读上游 PR #N 的目标分支」，绝不借用上游记录的
 `baseBranch`。记录的基线或检出可能带
 远端前缀，因此 prompt 先剥掉前导 `origin/` 再补自己的，绝不会写成
@@ -216,7 +230,7 @@ ref 守卫加禁用按钮阻止发送过程中的重入。成功展示「同步�
 
 ## 本地化
 
-新文案放在 `session-stack-lifecycle-messages.ts`，覆盖 en、zh-CN、zh-TW、
+新文案放在 `session-stack-lifecycle-messages.ts`，覆盖 en、ja、zh-CN、zh-TW、
 ru、ar。导出渲染器构建用 transcript stub 替换该模块。阻塞项标签复用既有 key。
 
 stub 把全部新文案挡在文档 bundle 之外：`dist/transcript.js` 里没有任何语言的
@@ -260,7 +274,7 @@ stub 把全部新文案挡在文档 bundle 之外：`dist/transcript.js` 里没�
   与清洗。
 - 组件单测：可见性、确认门、重入、失败与重试、取消、紧凑模式、阻塞面板。
 - `SessionPrHeaderStatus` 回调门的接线测试。
-- 五个已发布 locale 的目录对齐，且 transcript stub 为空。
+- 六个已发布 locale 的目录对齐，且 transcript stub 为空。
 - 构建、类型检查、lint、格式与 TS 文件体积棘轮。
 - 真实 `qwen serve` 加两个 worktree 会话，用浏览器驱动，覆盖上游合入与
   head 前进两种场景。

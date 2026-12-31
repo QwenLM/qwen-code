@@ -26,6 +26,8 @@ System-policy-locked effort fields, standalone conversations, managed execution-
 - `SessionStartupConfig` itself stays creation-only and unchanged; standalone sessions, explicit non-persisting draft `startupConfig`, and callers that omit `persistReasoningPreference` keep non-persisting behavior.
 - Explicit `persist: true` continues to enforce strict persistence (rolling back and throwing on failure) while writing to `model.preferences[routeKey].reasoning` when a model route key is available (falling back to legacy `model.reasoningEffort` otherwise). Legacy `persistIfUnset: true` remains supported for existing callers. All persistence flags (`persist`, `persistIfUnset`, `persistModelPreference`) are ignored on untrusted workspaces and SSH workspaces.
 
+Workspace daemon sessions also record the session's explicit choice in the latest `session_model` record as `reasoningEffort`: a tier or `none` is stored, while resetting to `default` removes the field. Changing only the tier updates that record. Cold load and resume reconcile the recorded selection against the restored model before publishing controls, preserving disabled-thinking restrictions and restoring request-level model fields on `/clear`. Older recordings without the field follow existing defaults. As with model recording, unavailable transcript recording leaves changes live only.
+
 ## Validation
 
 1. Start two workspace sessions on model A. Pick `high` via the picker or `/effort high` in session 1 and confirm `model.preferences[routeA].reasoning.effort` becomes `high`. Pick `low` in session 2 and confirm session 1 keeps `high`, session 2 uses `low`, and a newly created session on model A starts on `low`.

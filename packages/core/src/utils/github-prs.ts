@@ -16,6 +16,16 @@ import { findGitRoot } from './gitUtils.js';
 import { gitEnv, gitRemoteEnv } from './git-branches.js';
 import { createDebugLogger } from './debugLogger.js';
 import {
+  commentNodes,
+  type GitHubPrAttentionReview,
+  hasControlChar,
+  HEAD_SHA_PATTERN,
+  newestReviewRequestEvent,
+  parseAttentionReview,
+  PR_ATTENTION_COMMENT_QUERY_FIELDS,
+  PR_WATCH_ATTENTION_FINGERPRINT_FIELDS,
+} from './github-prs-attention.js';
+import {
   extractCommentExcerpt,
   parseSandboxedVerificationFromComments,
   sanitizeBoundedText,
@@ -1735,7 +1745,6 @@ function isOptionalString(value: unknown): boolean {
   return value === undefined || value === null || typeof value === 'string';
 }
 
-const HEAD_SHA_PATTERN = /^[a-f0-9]{40}$/i;
 const SAFE_OWNER_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ACTIONS_JOB_PATH_PATTERN =
   /^\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/([1-9]\d*)\/job\/([1-9]\d*)$/;
@@ -3479,6 +3488,8 @@ export function buildGitHubPullRequestWatchFingerprint(
     comments?: unknown;
     reviews?: unknown;
     reviewThreads?: unknown;
+    reviewRequests?: unknown;
+    timelineItems?: unknown;
     mergeQueueRemovals?: { filteredCount?: unknown } | null;
     commits?: {
       nodes?: Array<{
@@ -3536,6 +3547,9 @@ export function buildGitHubPullRequestWatchFingerprint(
     connectionTotalCount(pr.reviews),
     newestEditedTimestamp(pr.reviews),
     connectionTotalCount(pr.reviewThreads),
+    connectionTotalCount(pr.reviewRequests),
+    connectionTotalCount(pr.timelineItems),
+    newestReviewRequestEvent(pr.timelineItems),
   ].join(' ');
   const inFlight =
     state === 'open' &&
@@ -3574,7 +3588,8 @@ function fingerprintBatchQuery(
   }
   reviewThreads {
     totalCount
-  }${mergeQueueField}
+  }
+${PR_WATCH_ATTENTION_FINGERPRINT_FIELDS}${mergeQueueField}
   commits(last: 1) {
     nodes {
       commit {
@@ -4043,11 +4058,13 @@ export async function fetchGitHubPullRequestFiles(
 // `reviewThreads(last: 100)` with each thread's first comment review state
 // and author counts unresolved submitted inline threads, and
 // `latestOpinionatedReviews(last: 20)` reads active approving and
-// changes-requested reviewer logins (~555 max GraphQL nodes instead of
-// 10,100). Raw comment bodies are processed in memory
-// only — never returned verbatim — to derive a bounded sanitized `excerpt` for
-// the winning latest comment and a closed-enum `verification` summary.
+// changes-requested reviewer logins. Only the final reply ID and state are
+// sampled in addition to the first comment. Raw comment bodies are processed
+// in memory only — never returned verbatim — to derive a bounded sanitized
+// `excerpt` for the winning latest comment and a closed-enum `verification` summary.
 const GH_PR_COMMENT_ACTIVITY_FIELDS = `      reviewDecision
+      headRefOid
+${PR_ATTENTION_COMMENT_QUERY_FIELDS}
       comments(last: 15) {
         nodes { id createdAt updatedAt body author { login } }
       }
@@ -4060,16 +4077,21 @@ const GH_PR_COMMENT_ACTIVITY_FIELDS = `      reviewDecision
         }
       }
       latestOpinionatedReviews(last: 20) {
+        pageInfo { hasPreviousPage }
         nodes {
+          id
           state
           submittedAt
+          commit { oid }
           author { login }
         }
       }
       reviewThreads(last: 100) {
         pageInfo { hasPreviousPage }
         nodes {
+          id
           isResolved
+          latest: comments(last: 1) { nodes { id state } }
           comments(first: 1) {
             nodes {
               author { login }
@@ -4092,6 +4114,7 @@ ${GH_PR_COMMENT_ACTIVITY_FIELDS}
 }`;
 
 export interface GitHubPullRequestCommentActivity {
+  attentionReview?: GitHubPrAttentionReview;
   /** GitHub's review decision for the PR; `null` when reported as no decision. */
   reviewDecision?: GitHubPullRequestReviewDecision | null;
   latestComment?: SessionPrCommentActivity;
@@ -4122,13 +4145,6 @@ export type FetchGitHubPullRequestCommentActivityResult =
   | ({ kind: 'ok' } & GitHubPullRequestCommentActivity)
   | { kind: 'cli_unavailable'; binary?: string }
   | { kind: 'failed'; message: string; binary?: string };
-
-function hasControlChar(value: string): boolean {
-  return Array.from(value).some((character) => {
-    const code = character.charCodeAt(0);
-    return code <= 31 || code === 127;
-  });
-}
 
 interface CommentCandidateEntry {
   comment: SessionPrCommentActivity;
@@ -4172,12 +4188,6 @@ function commentCandidate(
     },
     ...(rawBody !== undefined ? { rawBody } : {}),
   };
-}
-
-function commentNodes(value: unknown): unknown[] {
-  if (value === null || typeof value !== 'object') return [];
-  const nodes = (value as Record<string, unknown>)['nodes'];
-  return Array.isArray(nodes) ? nodes : [];
 }
 
 /** Parse one GraphQL pullRequest node into bounded comment/thread/approver metadata. */
@@ -4292,7 +4302,9 @@ function parseGhPrCommentActivityRecord(
     ? mapReviewDecision(record['reviewDecision'])
     : undefined;
 
+  const attentionReview = parseAttentionReview(record);
   return {
+    ...(attentionReview ? { attentionReview } : {}),
     ...(reviewDecision !== undefined ? { reviewDecision } : {}),
     ...(latestComment ? { latestComment } : {}),
     ...(recentComments.length > 0 ? { recentComments } : {}),

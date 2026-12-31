@@ -61,6 +61,22 @@ approve.**
   Harness repository, and CI blocks PRs that change it without updating
   `harness-source.json`. For an urgent fix, a maintainer adds the
   `harness-edit-approved` label and re-runs `Lint & Static`.
+- Keep the two `qwen --acp` children in step. `packages/serve` and
+  `packages/acp-bridge` drive both the 0.x child (`packages/cli`,
+  `packages/core`) and the new one (`packages/qwen`). When you change behavior
+  in any of these packages or in `packages/acp-protocol`, look for its
+  counterpart in `packages/qwen`: ACP methods, notifications, `_meta` keys,
+  permissions, settings, session data, and `serve` options.
+  - **Counterpart exists:** update it and its tests in the same PR. If you
+    cannot, for example because the fix belongs in the upstream Harness
+    repository, give the reason and link a follow-up under **Risk & Scope**.
+  - **No counterpart yet:** implement it or record the gap. List missing ACP
+    messages and optional handshake capabilities in
+    `packages/qwen/e2e/conformance-child.ts` and other gaps under
+    **Risk & Scope**. Make sure the daemon degrades cleanly when the child
+    lacks the feature.
+  - **Not affected** (0.x TUI only, or daemon-only logic that both children
+    share): no change needed.
 
 ## Common Commands
 
@@ -182,6 +198,29 @@ npm run preflight  # Full check: clean → install → format → lint → build
   `noUnusedLocals`, `verbatimModuleSyntax`
 - **Formatting**: Prettier — single quotes, semicolons, trailing commas,
   2-space indent, 80-char width
+- **License headers (newly created files only)**: Add the standard Qwen
+  Apache-2.0 header to newly created original JS/TS source and test files
+  (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`; excluding
+  `.d.ts`, `*.generated.*`, `__snapshots__/`, `fixtures/`, and `testdata/`):
+
+  ```ts
+  /**
+   * @license
+   * Copyright 2026 Qwen Team
+   * SPDX-License-Identifier: Apache-2.0
+   */
+  ```
+
+  Do not copy `Copyright ... Google LLC` onto newly created original files.
+  Leave existing modified files untouched (do not backfill or rewrite legacy
+  headers). Preserve original attribution on third-party ports
+  (`Portions Copyright`, `Adapted from`, `Derived from`, `Ported from`, or
+  `SPDX-FileCopyrightText`). Follow the local license and comment conventions of
+  Java, non-JS/TS, and independently licensed or synced subtrees
+  (`packages/sdk-java/`, `packages/managed-agent-server/`,
+  `packages/cua-driver/`, `packages/harness/`); in particular, do not use JS
+  Javadoc-style `/** @license ... */` headers in Java files.
+
 - **Linting**: No `any` types, consistent type imports, no relative imports
   between packages
 - **Core imports in cli**: production code in `packages/cli/src` imports core values from the module that defines them (`@qwen-code/qwen-code-core/utils/debugLogger.js`), not the package root, which evaluates all of core in every test that reaches the file. Type-only imports are exempt. Files that predate the rule are allowlisted in `eslint.legacy-core-barrel-imports.mjs`; drop an entry when you move its file off the root, never add one.
@@ -312,6 +351,13 @@ things a reviewer of _this_ codebase must check — not general advice.
   [provider listing policy](CONTRIBUTING.md#adding-a-provider-preset-or-documentation).
   A maintainer must confirm eligibility and vetting before approval, including
   for docs-only PRs. Generic protocol documentation can follow normal review.
+- **Check parallel implementation families outside the diff.** When changing a
+  guard, error mapping, protocol field, or lifecycle path in one member of a
+  family, check its twins even when untouched in the diff: ink ↔ OpenTUI;
+  0.x ACP child (`packages/cli`, `packages/core`) ↔ new child (`packages/qwen`),
+  including whether a gap is recorded; REST ↔ ACP HTTP ↔ ACP WebSocket ↔ SDK;
+  TypeScript ↔ Java record readers and writers; local ↔ hosted session store;
+  launch ↔ resume ↔ takeover; and each Hook event and Hook type.
 
 ## GitHub Operations
 

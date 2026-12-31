@@ -5,32 +5,21 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
+import type {
+  SessionTurnStatusParams,
+  SessionTurnStatusResult,
+  TurnResultErrorPayload,
+  TurnResultRecordPayload,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
-const TURN_STATUS_SCHEMA_VERSION = 1;
+const TURN_STATUS_SCHEMA_VERSION = 1 as const;
 const MAX_LEDGER_ENTRIES_PER_SESSION = 64;
 const MAX_TEXT_CHARS = 16_384;
 
-export interface TurnResultError {
-  message: string;
-  code?: string | number;
-}
-
-export interface TurnResultRecord {
-  promptId: string;
-  state: 'completed' | 'cancelled' | 'error';
-  stopReason?: string;
-  error?: TurnResultError;
-  startedAt?: number;
-  cancelledAt?: number;
-  cancelReason?: 'user';
-  endedAt: number;
-  promptText?: string;
-  promptTextTruncated?: boolean;
-  resultText?: string;
-  resultTruncated?: boolean;
-  originatorClientId?: string;
-}
+export type TurnResultError = TurnResultErrorPayload;
+export type TurnResultRecord = TurnResultRecordPayload;
 
 /**
  * Bounded per-session ledger of settled turns observed by `QwenAcpServer`.
@@ -71,6 +60,21 @@ export class SessionTurnLedger {
     return null;
   }
 
+  truncateFrom(sessionId: string, promptId: string): void {
+    const entries = this.bySession.get(sessionId);
+    if (!entries || entries.length === 0) return;
+    const index = entries.findIndex((item) => item.promptId === promptId);
+    if (index < 0) {
+      this.bySession.delete(sessionId);
+      return;
+    }
+    if (index === 0) {
+      this.bySession.delete(sessionId);
+    } else {
+      entries.splice(index);
+    }
+  }
+
   clearSession(sessionId: string): void {
     this.bySession.delete(sessionId);
   }
@@ -91,14 +95,15 @@ export interface SessionTurnStatusHost {
 }
 
 export async function handleSessionTurnStatus(
-  params: Record<string, unknown>,
+  params: SessionTurnStatusParams,
   host: SessionTurnStatusHost,
-): Promise<Record<string, unknown>> {
-  const rawSessionId = params['sessionId'];
+): Promise<SessionTurnStatusResult> {
+  const raw = asWireRecord(params);
+  const rawSessionId = raw['sessionId'];
   if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
-  const rawPromptId = params['promptId'];
+  const rawPromptId = raw['promptId'];
   if (
     rawPromptId !== undefined &&
     (typeof rawPromptId !== 'string' || rawPromptId.length === 0)

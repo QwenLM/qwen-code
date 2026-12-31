@@ -45,17 +45,32 @@ Shell profile 中的原生 `read_file`、`write_file`、`edit` 和 `glob` 使用
 
 manifest 的 invocation digest 遵循原执行协议。仅持久记录为 `runtimeProtocol: 3` 且 `dispatchMode: deferred` 时使用原始裸 `inputDigest`；摘要缺失或格式无效时阻塞清理。该记录的 `argsDigest` 对完整请求求摘要，不能替代输入摘要。Deferred v3/O2 与 H3 start invocation 继续比较原 `argsDigest`，后台 process hold 不能替代 start invocation 的身份。不能只按字段是否存在选择摘要，也不能通过剥掉 hash 前缀猜测。
 
-worker 已停止不能证明缺失输出已发布。未知输出继续阻塞；禁止重跑 Shell、新建 capture 或 Monitor rebuild 来补造完成。已知 capture 失败保留为失败，不改成成功输出。
+worker 已停止不能证明缺失输出已发布。除[已放弃的调用](#已放弃的调用)外，未知输出继续阻塞；禁止重跑 Shell、新建 capture 或 Monitor rebuild 来补造完成。已知 capture 失败保留为失败，不改成成功输出。
 
 ## MCP 切片
 
-生命周期 Hook 前核对所有已启动 configure、raw operation、tool invocation 和旧 Hook。仅有支持证据的未 dispatch intent 可以记为 `not_started_proven`。已启动效果未知时，即使 worker 已死也继续阻塞。
+生命周期 Hook 前核对所有已启动 configure、raw operation、tool invocation 和旧 Hook。仅有支持证据的未 dispatch intent 可以记为 `not_started_proven`。已启动效果未知时，即使 worker 已死也继续阻塞；只有工具调用在 Broker 中的执行记录适用[已放弃的调用](#已放弃的调用)的规则。
 
 原 worker 存活时：通过 recovery acquire 恢复原 owner；使用 configuration 的稳定 H1 release ID；持久化 `drained`；释放原 Broker RuntimeSession；持久化 `released`。先释放 owner 会使后续 H1 status/release 失去执行条件。覆盖全部 configuration revision，以及与 Hooks 共享的 owner，包括没有 MCP configuration 的 Hook-only owner。
 
 原 worker 可证明已停止时，已知业务/Hook 效果与可信匹配 stop proof 可证明本地连接结束，释放精确 owner。保留证据来源，不伪造 H1 release ACK，也不宣称远端 Session 删除。只要本地 transport 已关闭，HTTP DELETE 超时不妨碍本地清理。endpoint、secret、连接 recipe 不进入公开 receipt。普通 MCP worker replacement 的现有限制保持不变。
 
 匹配的 NOT_FOUND 观察允许停止清理路径在 LOST binding 仍有持久 owner 时等待原 worker 的 stop receipt，但它本身不能释放 owner。先持久化该 receipt，才将 binding 转入 DRAINING 或释放 owner；状态转换和每个停止后 owner 的释放都在 Broker 事务内独立校验当前生命周期 claim。已 dispatch 且结果未知的执行仍在 stop/release 前阻塞。MCP 资源阶段的 `workspace_close_identity_unverified` 可以进入这条核验证据的恢复路径；执行、授权和 claim 错误保留原错误码，Shell 身份错误也保持拒绝。重试可以复用原 receipt，但不能创建 worker、重放效果或补造 H1 ACK。
+
+## 已放弃的调用
+
+当调用的结果永远无法观察到时，Broker 会放弃它，记为 `ABANDONED`。它的结果和输出已经彻底丢失，等待它们的关闭操作永远无法完成。因此，只要能证明该调用启动的任何内容都不会再写 Workspace，关闭就接受它。证明有两种：
+
+- 调用随丢失的 Runtime 一起被放弃，并且该 Runtime 的绑定还有停止证据。
+- 调用由原地重启的 Worker 放弃。Worker 只有在确认旧进程及其命令都已消失之后才会这样做。绑定仍可使用，也没有停止证据。此时调用保存的是该 Worker 的证据 ID，与绑定的丢失证据不同，因此不需要新增列就能区分这两种情况。
+
+凡是原来要求调用已结算的步骤，都会对每个调用做这项检查，并在最终事务内再检查一次。被接受的调用不需要输出回执，也不需要结果来源。它保持 `ABANDONED`，结果仍为未知，也不会写入任何内容来代替它的输出。
+
+以下情况仍会阻塞关闭：`UNKNOWN` 的调用、只凭丢失证据放弃的调用，以及找不到绑定的调用。同一 Session 中已结算的调用照旧校验。
+
+同一规则也适用于后台 Shell 和 Monitor 运行。它们的进程有自己的行；当该行凭上述两种证明之一被放弃时，该运行不需要退出证据，也不需要最终的输出 manifest。它的记录仍必须说明运行已经结束；只有没有启动回执的记录按原样接受，因为它无法给出结束状态。其他运行仍需要其进程的退出证据。见[外部 Worker 上的后台工作](2026-12-30-managed-external-background-work.zh-CN.md)。
+
+该规则只读取已保存的证据，与 provider 无关。因此它也适用于同时有丢失证据和停止证据的本地 Runtime，例如经过核实的宿主机重启之后。
 
 ## 涉及组件
 

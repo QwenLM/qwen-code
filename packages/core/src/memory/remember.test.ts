@@ -805,25 +805,66 @@ describe('remember memory helper', () => {
     );
   });
 
-  it('remember agent always receives the full protocol even when all indexes are empty', async () => {
+  it('remember agent always receives the full write protocol even when all indexes are empty', async () => {
     agentWrites([projMem('user.md')], 'Saved.');
 
     await run('Remember this fact.', undefined, { clean: true });
 
     const { systemPrompt } = forkParams();
-    // Full-protocol markers must be present (the only prompt path)
+    // Full write-protocol markers must be present
     expect(systemPrompt).toContain('category:');
     expect(systemPrompt).toContain('keywords:');
     expect(systemPrompt).toContain('usage_scenarios:');
     expect(systemPrompt).toContain('## Existing keyword vocabulary');
     expect(systemPrompt).toContain('## Types of memory');
-    expect(systemPrompt).toContain('## What NOT to save in memory');
-    expect(systemPrompt).toContain('## When to access memories');
-    expect(systemPrompt).toContain('## Before recommending from memory');
+    expect(systemPrompt).toContain('## Memory categories');
+    expect(systemPrompt).toContain('## How to save memories');
     // Condensed-only markers must NOT appear
     expect(systemPrompt).not.toContain('## Memory types');
     expect(systemPrompt).not.toContain('## Do not save');
   });
+
+  it.each([
+    [undefined, true],
+    [undefined, false],
+    ['project', false],
+    ['user', true],
+  ] as const)(
+    'omits refusal, recall, and persistence-alternative sections from the remember prompt (scope=%s, clean=%s)',
+    async (scope, clean) => {
+      agentWrites(
+        [scope === 'user' ? userMem('note.md') : projMem('note.md')],
+        'Saved.',
+      );
+
+      await run('Remember this temporary diagnostic note.', scope, {
+        clean,
+      });
+
+      const { systemPrompt } = forkParams();
+      expect(systemPrompt).toContain('This is an explicit add request.');
+      expect(systemPrompt).toContain('Do not create or edit MEMORY.md.');
+      expect(systemPrompt).toContain('pinned/');
+      expect(systemPrompt).toContain('## Types of memory');
+      expect(systemPrompt).toContain('## Memory categories');
+      expect(systemPrompt).toContain('## How to save memories');
+
+      expect(systemPrompt).not.toContain('## What NOT to save in memory');
+      expect(systemPrompt).not.toContain(
+        'These exclusions apply even when the user explicitly asks you to save',
+      );
+      expect(systemPrompt).not.toContain(
+        'ask what was *surprising* or *non-obvious*',
+      );
+      expect(systemPrompt).not.toContain('## When to access memories');
+      expect(systemPrompt).not.toContain('## Before recommending from memory');
+      expect(systemPrompt).not.toContain(
+        '## Memory and other forms of persistence',
+      );
+      expect(systemPrompt).not.toContain('use a Plan rather than saving');
+      expect(systemPrompt).not.toContain('use tasks instead of saving');
+    },
+  );
 
   it('denies direct writes to project and user MEMORY.md indexes', async () => {
     const touched = projMem('note.md');

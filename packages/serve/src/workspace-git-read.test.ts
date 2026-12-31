@@ -398,6 +398,48 @@ it('ignores ambient Git settings and rejects local and worktree executable confi
   expect(existsSync(join(root, 'marker'))).toBe(false);
 });
 
+it('permits overridden hooksPath and offline partial clone only when opted in, still rejecting unsafe config', async () => {
+  write('a', 'one\n');
+  commit();
+  git('config', '--local', 'core.hooksPath', '.husky/_');
+  git('config', '--local', 'extensions.partialClone', 'origin');
+  git('config', '--local', 'remote.origin.promisor', 'true');
+
+  await expect(read({ operation: 'status' })).rejects.toMatchObject({
+    code: 'workspace_git_unavailable',
+  });
+
+  const optedIn = await readWorkspaceGit(
+    root,
+    { operation: 'status' },
+    undefined,
+    {
+      allowOverriddenHooksPath: true,
+      allowOfflinePartialClone: true,
+    },
+  );
+  expect(optedIn.operation).toBe('status');
+  expect(optedIn.data).toMatchObject({ v: 2, branch: 'main' });
+
+  for (const [key, value] of [
+    ['core.fsmonitor', 'touch marker'],
+    ['filter.test.clean', 'touch marker'],
+    ['include.path', 'other'],
+    ['diff.external', 'touch marker'],
+    ['core.worktree', root],
+  ]) {
+    git('config', '--local', key, value);
+    await expect(
+      readWorkspaceGit(root, { operation: 'status' }, undefined, {
+        allowOverriddenHooksPath: true,
+        allowOfflinePartialClone: true,
+      }),
+    ).rejects.toMatchObject({ code: 'workspace_git_unavailable' });
+    git('config', '--local', '--unset', key);
+  }
+  expect(existsSync(join(root, 'marker'))).toBe(false);
+});
+
 it.each([
   ['merge', 'side'],
   ['cherry-pick', 'side'],
@@ -472,6 +514,7 @@ it('hides paths outside the shared path grammar from diff rows while preserving 
   write('back\\slash.txt', 'hello\nworld\n');
   write('line\nbreak', 'hello\n');
   write('.qwen-managed-extra', 'internal\n');
+  expect(await read({ operation: 'status' })).toMatchObject({ untracked: 2 });
   const diff = await read({ operation: 'diff' });
   expect(diff).toMatchObject({
     available: true,
@@ -652,6 +695,26 @@ it('keeps index bytes and mtime unchanged on stat-dirty tracked files', async ()
   expect(readFileSync(indexPath)).toEqual(beforeBytes);
 });
 
+it('counts embedded repositories as hidden and keeps siblings readable', async () => {
+  commit();
+  git('init', '-q', 'group/child');
+  write('group/child/private', 'nested only');
+  write('group/user.txt', 'visible\n');
+  expect(await read({ operation: 'status' })).toMatchObject({ untracked: 2 });
+  expect(await read({ operation: 'diff' })).toMatchObject({
+    filesCount: 2,
+    hiddenCount: 1,
+    linesAdded: 1,
+    files: [{ path: 'group/user.txt' }],
+  });
+  await expect(
+    read({ operation: 'diffFile', path: 'group/child/private' }),
+  ).rejects.toMatchObject({ code: 'invalid_request' });
+  expect(
+    await read({ operation: 'diffFile', path: 'group/user.txt' }),
+  ).toMatchObject({ hunks: [{ lines: ['+visible'] }] });
+});
+
 it('hides nested managed-prefixed directories from diff rows consistently with diffFile rejection', async () => {
   mkdirSync(join(root, 'sub/.qwen-managed-worktrees'), { recursive: true });
   write('sub/.qwen-managed-worktrees/nested', 'before');
@@ -659,6 +722,7 @@ it('hides nested managed-prefixed directories from diff rows consistently with d
   commit();
   write('sub/.qwen-managed-worktrees/nested', 'after');
   write('sub/ok', 'after');
+  expect(await read({ operation: 'status' })).toMatchObject({ unstaged: 1 });
   const diff = await read({ operation: 'diff' });
   expect(diff).toMatchObject({
     filesCount: 2,

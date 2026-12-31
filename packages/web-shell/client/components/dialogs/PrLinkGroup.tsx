@@ -24,21 +24,29 @@ import {
   type OpenPrConsoleHandler,
 } from '../SessionPrBadge';
 import type { Row } from './AutofixPrWatchesDialog';
+import {
+  mergeStackActivityHistory,
+  type StackConflictActivity,
+} from '../autofixPr/watch-stack-conflict';
 import styles from './AutofixPrWatchesDialog.module.css';
 
 type Load = NonNullable<ReturnType<typeof useWorkspaceActions>['listPrLinks']>;
 type RawSnapshot = Awaited<ReturnType<Load>>;
-type Snapshot = RawSnapshot & { cwd: string };
 type RawLink = RawSnapshot['links'][number];
+type Link = RawLink & {
+  observedActivity?: RawLink['activity'];
+  activityHistory?: StackConflictActivity[];
+};
+type Snapshot = Omit<RawSnapshot, 'links'> & { cwd: string; links: Link[] };
 interface PendingRequest {
   refresh: ReadonlyMap<string, unknown>;
   promise: Promise<RawSnapshot>;
 }
-interface Group {
+export interface PrGroup {
   key: string;
   url: string;
   rows: Row[];
-  links: Array<RawLink & { cwd: string }>;
+  links: Array<Link & { cwd: string }>;
   channels: Set<string>;
 }
 
@@ -53,29 +61,66 @@ function rawLinkKey(link: RawLink): string {
   return `${link.kind}\0${link.sessionId}\0${link.url}`;
 }
 
+function historyOf(link: Link): StackConflictActivity[] {
+  return (
+    link.activityHistory ??
+    (link.observedActivity
+      ? [link.observedActivity]
+      : link.activity
+        ? [link.activity]
+        : [])
+  );
+}
+
 function mergePartialLinks(
-  previous: readonly RawLink[],
+  previous: readonly Link[],
   incoming: readonly RawLink[],
-): RawLink[] {
-  const merged = new Map<string, RawLink>();
+  preserveBindings = true,
+): Link[] {
+  const merged = new Map<string, Link>();
   for (const link of incoming) {
-    merged.set(rawLinkKey(link), link);
+    merged.set(rawLinkKey(link), {
+      ...link,
+      ...(link.activity
+        ? { activityHistory: mergeStackActivityHistory([link.activity]) }
+        : {}),
+    });
   }
   for (const link of previous) {
+    if (!preserveBindings && link.kind !== 'verify') continue;
     const key = rawLinkKey(link);
     const fresh = merged.get(key);
     if (!fresh) {
-      merged.set(key, link);
+      merged.set(key, {
+        ...link,
+        activityHistory: mergeStackActivityHistory(historyOf(link)),
+      });
       continue;
     }
     const activity = mergePrActivitySnapshots([fresh.activity, link.activity]);
+    // Stack advice needs an intact observation even across partial refreshes.
+    const previousActivity = link.observedActivity ?? link.activity;
+    const observedActivity =
+      parseObservedAt(fresh.activity?.observedAt) >=
+      parseObservedAt(previousActivity?.observedAt)
+        ? fresh.activity
+        : previousActivity;
     merged.set(key, {
       ...link,
       ...fresh,
+      observedActivity,
+      activityHistory: mergeStackActivityHistory(
+        historyOf(link),
+        fresh.activity,
+      ),
       ...(activity ? { activity } : {}),
     });
   }
   return [...merged.values()];
+}
+
+function linksArePartial(snapshot: RawSnapshot): boolean {
+  return snapshot.bindingsPartial === true || snapshot.linksPartial === true;
 }
 
 function buildSnapshot(
@@ -83,12 +128,30 @@ function buildSnapshot(
   cwd: string,
   previous: Snapshot | undefined,
 ): Snapshot {
+  const previousByKey = new Map(
+    (previous?.links ?? []).map((link) => [rawLinkKey(link), link]),
+  );
+  const links = snapshot.links.map((link) => {
+    const prior = previousByKey.get(rawLinkKey(link));
+    const activityHistory = mergeStackActivityHistory(
+      prior ? historyOf(prior) : undefined,
+      link.activity,
+    );
+    return activityHistory.length > 0 ? { ...link, activityHistory } : link;
+  });
   return {
     ...snapshot,
     links:
-      snapshot.bindingsPartial === true && previous
-        ? mergePartialLinks(previous.links, snapshot.links)
-        : snapshot.links,
+      linksArePartial(snapshot) && previous
+        ? mergePartialLinks(
+            previous.links,
+            snapshot.links,
+            !(
+              snapshot.linksPartial === true &&
+              snapshot.bindingsPartial === false
+            ),
+          )
+        : links,
     cwd,
   };
 }
@@ -172,7 +235,7 @@ export function usePrGroups(
           loading.delete(id);
           if (snapshot) {
             snapshots.set(id, buildSnapshot(snapshot, cwd, snapshots.get(id)));
-            if (snapshot.bindingsPartial === true) {
+            if (linksArePartial(snapshot)) {
               failed.add(id);
             } else {
               failed.delete(id);
@@ -234,8 +297,8 @@ export function usePrGroups(
     [scope, result, sameScopeResult],
   );
   const grouped = useMemo(() => {
-    const byKey = new Map<string, Group>();
-    const group = (rawKey: string, url: string): Group => {
+    const byKey = new Map<string, PrGroup>();
+    const group = (rawKey: string, url: string): PrGroup => {
       const key = canonicalKey(rawKey);
       let entry = byKey.get(key);
       if (!entry) {
@@ -319,7 +382,7 @@ export function PrLinkGroup({
   onOpenSession,
   onOpenPrConsole,
 }: {
-  group: Group;
+  group: PrGroup;
   onOpenSession: (id: string, cwd: string) => void;
   onOpenPrConsole?: OpenPrConsoleHandler;
 }) {

@@ -94,7 +94,8 @@ final class AgentEventJournal {
                         + " LEFT JOIN ma_event_stream es ON es.tenant_id = s.tenant_id"
                         + " AND es.session_id = s.session_id AND es.stream_kind = 'SESSION'"
                         + " AND es.stream_id = ''"
-                        + " WHERE s.session_kind = 'PUBLIC' AND s.tenant_id = ? AND s.session_id = ?",
+                        + " WHERE s.session_kind = 'PUBLIC' AND s.status <> 'IMPORTING'"
+                        + " AND s.tenant_id = ? AND s.session_id = ?",
                 (result, row) -> {
                     if (result.getObject("last_sequence") == null
                             || result.getObject("replay_floor_sequence") == null) {

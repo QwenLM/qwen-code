@@ -12,6 +12,7 @@ import {
   type ShardBroadcastTarget,
 } from './channel-broadcast.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
+import { requestChild } from './request-child.js';
 import { SERVE_CONTROL_EXT_METHODS } from '../status.js';
 
 function makeTarget(
@@ -33,7 +34,8 @@ function makeContext(
     boundWorkspace: '/ws',
     liveChannels: () => targets,
     withWorkspaceControl: async (_channel, fn) => fn(),
-    invokeChannel: (target) => target.connection.extMethod('', {}),
+    invokeChannel: (target, method, params) =>
+      requestChild(target.connection, method, params),
     onWarning: () => {},
     ...overrides,
   };
@@ -50,7 +52,7 @@ describe('shard broadcast result merging', () => {
       primary,
       { sessionsRefreshed: ['a1', 'a2'] },
       SERVE_CONTROL_EXT_METHODS.workspaceReload,
-      {},
+      { cwd: '/ws' },
       1000,
     )) as { sessionsRefreshed: string[] };
     // The numeric merge skips arrays, so a hand-listed key set that omits this
@@ -134,7 +136,7 @@ describe('shard broadcast result merging', () => {
         reason: 'all',
       },
       SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
-      {},
+      { cwd: '/ws' },
       1000,
     )) as { sessionsFailed: number; configsFailed: number };
     // Without the increment the coordinator sees a fully applied refresh and
@@ -166,7 +168,7 @@ describe('shard broadcast result merging', () => {
         reason: 'unexpected',
       },
       SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
-      {},
+      { cwd: '/ws' },
       1000,
     )) as {
       sessionsRefreshed: number;
@@ -263,5 +265,54 @@ describe('shard broadcast result merging', () => {
       false,
     );
     expect(warnings.some((w) => w.includes('reload failed'))).toBe(true);
+  });
+
+  it('validates fulfilled sibling acknowledgements on compiledIndexReload and retires mismatches or refusals', async () => {
+    const primary = makeTarget('primary', async () => ({}));
+    const okSibling = makeTarget('sibling-ok', async () => ({
+      accepted: true,
+      rev: 'revA',
+    }));
+    const retireOk = vi.fn(async () => {});
+    const okResult = await fanOutWorkspaceCommandToShards(
+      makeContext([primary, okSibling], { retireUnacknowledged: retireOk }),
+      primary,
+      { accepted: true, rev: 'revA' },
+      SERVE_CONTROL_EXT_METHODS.compiledIndexReload,
+      { compiledIndexPath: '/store/compiled-index.revA.json' },
+      1000,
+    );
+    expect(okResult).toEqual({ accepted: true, rev: 'revA' });
+    expect(retireOk).not.toHaveBeenCalled();
+
+    for (const [label, badResponse, expectedWarning] of [
+      ['rev mismatch', { accepted: true, rev: 'revB' }, 'revB instead of revA'],
+      ['not accepted', { accepted: false }, 'did not accept'],
+    ] as const) {
+      const badSibling = makeTarget(`sibling-${label}`, async () => ({
+        ...badResponse,
+      }));
+      const retired: string[] = [];
+      const warnings: string[] = [];
+      const err = await fanOutWorkspaceCommandToShards(
+        makeContext([primary, badSibling], {
+          onWarning: (msg) => warnings.push(msg),
+          retireUnacknowledged: async (target) => {
+            retired.push(target.id);
+          },
+        }),
+        primary,
+        { accepted: true, rev: 'revA' },
+        SERVE_CONTROL_EXT_METHODS.compiledIndexReload,
+        { compiledIndexPath: '/store/compiled-index.revA.json' },
+        1000,
+      ).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(WorkspaceChangePartiallyAppliedError);
+      expect((err as WorkspaceChangePartiallyAppliedError).kind).toBe(
+        'compiledIndexReload',
+      );
+      expect(retired).toEqual([badSibling.id]);
+      expect(warnings.some((w) => w.includes(expectedWarning))).toBe(true);
+    }
   });
 });

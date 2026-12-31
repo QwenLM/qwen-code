@@ -76,6 +76,43 @@ describe('isShellCommandReadOnlyAST', () => {
     }
   });
 
+  it.each([
+    'ls\n\\rm -rf src',
+    'ls -la | cat\n\\rm -rf src\nls',
+    'ls # note\n\\rm -rf src',
+    'echo a \\\r\nrm -rf src',
+    'ls <<\\\r\n\r\nrm -rf src\n',
+    'echo "$ $(rm -rf src)"',
+    'echo "costs $\n$(rm -rf src)"',
+    "cat <<'E'# $(rm -rf src)\nE",
+    "cat <<'E' \\ # $(rm -rf src)\nE",
+    'find . `` -delete',
+    'find . ` `-delete',
+    'sort a `` -o b',
+    'find . -delete<<E\nE',
+    'ls;find . -delete<<-E\nE\n',
+    "ls &&\n  sort a -ob<<'E'\nE",
+  ])('does not trust a tree that hides a command: %j', async (command) => {
+    expect(await classifyShellCommandSafety(command)).toBe('unknown');
+  });
+
+  it('keeps ordinary multi-line reads read-only', async () => {
+    await expectReadOnly(
+      true,
+      'ls\ncat a\n\ngit status',
+      'grep -n \\\n  foo \\\n  a.txt\nls',
+      'echo "one\n\\two\n$HOME"\nls',
+      "grep -e 'a\n\\b' a.txt",
+      "cat <<'E'\nuse \\rm # x\nE\nls",
+      'cat<<E\na\nE',
+      'cat a<<-E\na\nE\nls',
+      "grep -n '```' a.md",
+      'ls |\n  sort',
+      'ls &&\n  cat a',
+      'echo "$HOME costs 5 $"',
+    );
+  });
+
   it('keeps literal twins of issue #8582 read-only', async () => {
     await expectReadOnly(
       true,
@@ -140,6 +177,24 @@ describe('isShellCommandReadOnlyAST', () => {
       const target = JSON.stringify(createRepo());
       await expectInDir(cwd, `cd ${target} && git status`, false);
       await expectInDir(cwd, `git status && cd ${target}`, true);
+    });
+
+    it('accepts a cd into the directory the command already runs in', async () => {
+      const cwd = createRepo();
+      const other = JSON.stringify(createRepo());
+      for (const target of ['.', cwd, `"${cwd}"`, `${cwd}/`]) {
+        await expectInDir(cwd, `cd ${target} && git status`, true);
+        await expectInDir(
+          cwd,
+          `cd ${other} && cd ${target} && git status`,
+          false,
+        );
+      }
+      for (const target of ['sub', '..', '-', '$PWD', '', `-P ${cwd}`]) {
+        await expectInDir(cwd, `cd ${target} && git status`, false);
+      }
+      gitConfig(cwd, 'core.fsmonitor', 'example-fsmonitor');
+      await expectInDir(cwd, 'cd . && git status', false);
     });
   });
 

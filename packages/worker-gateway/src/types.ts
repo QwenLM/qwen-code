@@ -20,6 +20,7 @@ export type RelayKind =
   | 'PROBE_DIR'
   | 'LIST_DIR'
   | 'REGISTER_STORAGE'
+  | 'WORKSPACE_GIT'
   | 'PROVISION'
   | 'OBSERVE'
   | 'RUNTIME_HTTP';
@@ -68,7 +69,18 @@ export interface WorkerNodeRecord {
   readonly updatedAt: number;
 }
 
+export interface WorkerResourceSnapshot {
+  readonly sampledAt: string;
+  readonly arch?: string;
+  readonly cpuCount?: number;
+  readonly cpuPercent?: number;
+  readonly totalMemoryBytes?: number;
+  readonly availableMemoryBytes?: number;
+  readonly singleRootFreeBytes?: number;
+}
+
 export interface PublicWorkerNode {
+  readonly resources?: WorkerResourceSnapshot;
   readonly nodeId: string;
   readonly displayName: string;
   readonly status: WorkerNodeStatus;
@@ -107,6 +119,8 @@ export interface PersonalWorkspaceRecord {
   readonly storageRef: string;
   readonly displayName: string;
   readonly isolationClass: WorkspaceIsolationClass;
+  /** Live management response only, when Serve owns Java capability sync. */
+  readonly foregroundShellSupported?: boolean;
   readonly markerId: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -158,6 +172,7 @@ export interface DirectoryProbeResult {
   readonly isDirectory: boolean;
   readonly allowed: boolean;
   readonly canonicalPath?: string;
+  readonly diskFreeBytes?: number;
   readonly reason?: string;
 }
 
@@ -232,4 +247,5 @@ export interface WorkerGatewayConfig {
   readonly maxPayloadBytes?: number;
   readonly sweepIntervalMs?: number;
   readonly now?: () => number;
+  readonly monotonic?: () => number;
 }

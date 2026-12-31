@@ -65,6 +65,8 @@ import {
   type DaemonUnrecognizedDiagnostic,
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
+import { createReplayToolTiming } from './replay-tool-timing.js';
+import { parseSwarmUpdatedEvent } from './actions-swarm.js';
 import {
   prefetchHistoryPage,
   readHistoryPage,
@@ -133,6 +135,8 @@ import {
   isSessionArchivedHttpError,
   isWorkspaceChangedHttpError,
 } from './httpErrors.js';
+import * as retainedState from './retained-worktree-state.js';
+import { isQueuedOnlyTerminalEvent } from './queued-terminal.js';
 import {
   parseTranscriptTooLargeError,
   retainTranscriptTooLarge,
@@ -812,6 +816,11 @@ function projectSubagentToolUpdate(
         ...(taskDescription ? { taskDescription } : {}),
         ...(status ? { status } : {}),
         ...(isTaskExecutionMode(executionMode) ? { executionMode } : {}),
+        ...(rawOutput['executor'] === 'acp' ||
+        rawOutput['executor'] === 'codex' ||
+        rawOutput['executor'] === 'in-process'
+          ? { executor: rawOutput['executor'] }
+          : {}),
         ...(typeof rawOutput['subagentSessionReady'] === 'boolean'
           ? { subagentSessionReady: rawOutput['subagentSessionReady'] }
           : {}),
@@ -1915,6 +1924,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       const replayOpts = {
         ...eventOptionsRef.current,
         suppressOwnUserEcho: false,
+        replayToolTiming: createReplayToolTiming(),
       };
       const uiEvents: DaemonUiEvent[] = [];
       const encounteredRecordIds = new Set<string>();
@@ -1945,18 +1955,22 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             dismissNotice,
             { hideHistoryTruncation: true, suppressSideEffects: true },
           );
-          const projected =
-            subagentTranscriptModeRef.current === 'summary'
+          const queuedOnlyTerminal = isQueuedOnlyTerminalEvent(event);
+          const projected = queuedOnlyTerminal
+            ? []
+            : subagentTranscriptModeRef.current === 'summary'
               ? projectMainTranscriptEvents(normalized)
               : normalized;
           for (const uiEvent of projected) appendFreshEvent(uiEvent);
-          if (event.type === 'turn_complete') {
-            const stopReason =
-              (event.data as DaemonTurnCompleteData | undefined)?.stopReason ??
-              'end_turn';
-            appendFreshEvent(assistantDoneFromTurnEvent(event, stopReason));
-          } else if (event.type === 'turn_error') {
-            appendFreshEvent(assistantDoneFromTurnEvent(event, 'error'));
+          if (!queuedOnlyTerminal) {
+            if (event.type === 'turn_complete') {
+              const stopReason =
+                (event.data as DaemonTurnCompleteData | undefined)
+                  ?.stopReason ?? 'end_turn';
+              appendFreshEvent(assistantDoneFromTurnEvent(event, stopReason));
+            } else if (event.type === 'turn_error') {
+              appendFreshEvent(assistantDoneFromTurnEvent(event, 'error'));
+            }
           }
         } catch (error) {
           console.warn(
@@ -2356,6 +2370,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         skipMetadataRefresh = false;
         let metadataApplied = false;
         let loadingRequestedSession = false;
+        const retained = retainedState.createRetainedWorktreeTracker(
+          pendingSessionLoadIdRef,
+          sessionRef,
+          setConnection,
+        );
         let generatedUiRestoreTarget:
           | { scopeId: string; sessionId: string }
           | undefined;
@@ -2441,6 +2460,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 ...current,
                 status: 'connecting',
                 worktreeRestoreCode: undefined,
+                retainedWorktree: undefined,
                 error: undefined,
                 errorStatus: resolveConnectionErrorStatus(
                   undefined,
@@ -2846,6 +2866,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               const standaloneAdapter = standalone
                 ? sessionAdapterRef.current
                 : undefined;
+              retained.track(effectSessionContext, targetSessionId);
               if (workspaceAdapter && effectWorkspaceCwd) {
                 nextSession = await workspaceAdapter.load(
                   client,
@@ -2889,6 +2910,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   requestClientId,
                 );
               }
+              retained.clear();
               if (
                 standaloneAdapter ||
                 (workspaceAdapter && effectWorkspaceCwd)
@@ -3472,6 +3494,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             const replayOpts = {
               ...eventOptionsRef.current,
               suppressOwnUserEcho: false,
+              replayToolTiming: createReplayToolTiming(),
             };
             const sourceEvents =
               repairingEpisode && repairSuffix && markerStillVisible
@@ -3525,28 +3548,34 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       repairingEpisode !== undefined && !isNewRepairEvent,
                   },
                 );
-                const projectedEvents =
-                  subagentTranscriptModeRef.current === 'summary'
+                const queuedOnlyTerminal =
+                  isQueuedOnlyTerminalEvent(replayEvent);
+                const projectedEvents = queuedOnlyTerminal
+                  ? []
+                  : subagentTranscriptModeRef.current === 'summary'
                     ? projectMainTranscriptEvents(transcriptEvents)
                     : transcriptEvents;
                 const groupEvents = [...projectedEvents];
-                if (replayEvent.type === 'turn_complete') {
-                  const stopReason =
-                    (replayEvent.data as DaemonTurnCompleteData | undefined)
-                      ?.stopReason ?? 'end_turn';
-                  groupEvents.push(
-                    assistantDoneFromTurnEvent(replayEvent, stopReason),
-                  );
-                } else if (replayEvent.type === 'turn_error') {
-                  groupEvents.push(
-                    assistantDoneFromTurnEvent(replayEvent, 'error'),
-                  );
+                if (!isQueuedOnlyTerminalEvent(replayEvent)) {
+                  if (replayEvent.type === 'turn_complete') {
+                    const stopReason =
+                      (replayEvent.data as DaemonTurnCompleteData | undefined)
+                        ?.stopReason ?? 'end_turn';
+                    groupEvents.push(
+                      assistantDoneFromTurnEvent(replayEvent, stopReason),
+                    );
+                  } else if (replayEvent.type === 'turn_error') {
+                    groupEvents.push(
+                      assistantDoneFromTurnEvent(replayEvent, 'error'),
+                    );
+                  }
                 }
                 notificationReplayEvents.push(replayEvent);
                 eventGroups.push({
                   transcript: groupEvents,
-                  sideEffects:
-                    repairingEpisode === undefined
+                  sideEffects: queuedOnlyTerminal
+                    ? []
+                    : repairingEpisode === undefined
                       ? projectedEvents
                       : isNewRepairEvent
                         ? replayUiEvents
@@ -3827,7 +3856,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   .get(replaySettlement.sessionId)
                   ?.has(replaySettlement.promptId)
               ) {
-                publishPromptSettlement({ ...replaySettlement, replay: true });
+                publishPromptSettlement({
+                  ...replaySettlement,
+                  replay: true,
+                  ...(isQueuedOnlyTerminalEvent(replayEvent)
+                    ? { queued: true }
+                    : {}),
+                });
               }
             }
             if (sessionRef.current === activeSession) {
@@ -4109,7 +4144,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 sessionRecoveryGenerationRef.current.get(activeSession) ===
                   recoveryGeneration;
               const nextContext =
-                configSnapshotCurrent && context
+                configSnapshotCurrent && context && !context.unavailable
                   ? context
                   : (current.context ??
                     (context?.recovery
@@ -4128,13 +4163,18 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               return {
                 ...current,
                 // Empty snapshots are authoritative too, unless a newer
-                // command list has already arrived on the stream.
+                // command list has already arrived on the stream or the engine
+                // marked the status method unavailable (`-32601`).
                 commands:
-                  commandsCurrent && supportedCommands !== undefined
+                  commandsCurrent &&
+                  supportedCommands !== undefined &&
+                  !supportedCommands.unavailable
                     ? commands
                     : current.commands,
                 skills:
-                  commandsCurrent && supportedCommands !== undefined
+                  commandsCurrent &&
+                  supportedCommands !== undefined &&
+                  !supportedCommands.unavailable
                     ? skills
                     : current.skills,
                 models:
@@ -4155,15 +4195,19 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     ? getPlanExecutionMode(context)
                     : current.planExecutionMode,
                 ...(configSnapshotCurrent && context !== undefined
-                  ? isFreshEmptySession
-                    ? mapWorkflowMode(context.state.configOptions ?? [])
-                    : {
-                        ...mapWorkflowMode(context.state.configOptions ?? []),
-                        workflowModeStatus: 'syncing' as const,
-                      }
+                  ? context.unavailable
+                    ? current.workflowModeStatus === 'syncing'
+                      ? { workflowModeStatus: 'unknown' as const }
+                      : {}
+                    : isFreshEmptySession
+                      ? mapWorkflowMode(context.state.configOptions ?? [])
+                      : {
+                          ...mapWorkflowMode(context.state.configOptions ?? []),
+                          workflowModeStatus: 'syncing' as const,
+                        }
                   : {}),
                 reasoning:
-                  modelCurrent && context !== undefined
+                  modelCurrent && context !== undefined && !context.unavailable
                     ? mapSessionContextReasoning(context)
                     : current.reasoning,
                 contextSummaryCount:
@@ -4554,6 +4598,20 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 invalidateGeneratedUi(activeSession, 'rewound');
                 clearSidechannelFollowupSuggestion(followupScope);
               }
+              const swarmUpdated = parseSwarmUpdatedEvent(
+                event,
+                activeSession.sessionId,
+              );
+              if (swarmUpdated.matched) {
+                if (swarmUpdated.signal) {
+                  setConnection((current) =>
+                    sessionRef.current === activeSession
+                      ? { ...current, swarmUpdate: swarmUpdated.signal }
+                      : current,
+                  );
+                }
+                continue;
+              }
 
               const followupSuggestion =
                 parseSidechannelFollowupSuggestion(event);
@@ -4613,6 +4671,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 (!localPrompt ||
                   (localPrompt.promptId !== undefined &&
                     eventPromptId(event) !== localPrompt.promptId));
+              const queuedOnlyTerminal = isQueuedOnlyTerminalEvent(event);
               const normalizedUiEvents = normalizeAndFilterEvent(
                 event,
                 activeSession.clientId,
@@ -4628,12 +4687,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   }
                 },
               );
-              const uiEvents = filterDaemonUiEventsForTranscript(
-                event,
-                normalizedUiEvents,
-                addNotice,
-                dismissNotice,
-              );
+              const uiEvents = queuedOnlyTerminal
+                ? []
+                : filterDaemonUiEventsForTranscript(
+                    event,
+                    normalizedUiEvents,
+                    addNotice,
+                    dismissNotice,
+                  );
               // A `/send` message is recorded here without a turn here, so it
               // never says this session is working.
               const turnEvents = uiEvents.filter((e) => !isSentMessageEvent(e));
@@ -4700,8 +4761,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               if (
                 generatedUiPolicyChanged ||
                 (recoveryEventCurrent &&
-                  (event.type === 'turn_complete' ||
-                    event.type === 'turn_error' ||
+                  ((!queuedOnlyTerminal &&
+                    (event.type === 'turn_complete' ||
+                      event.type === 'turn_error')) ||
                     // A rewind can drop the interrupted turn itself.
                     event.type === 'session_rewound' ||
                     uiEvents.some((item) => item.type === 'prompt.cancelled')))
@@ -4738,10 +4800,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     const next =
                       policyConfigCurrent?.() && isConfigOwner()
                         ? updated?.sessionId === activeSession.sessionId
-                          ? applyConfigOptions(
-                              current,
-                              updated.state.configOptions ?? [],
-                            )
+                          ? updated.unavailable
+                            ? current.workflowModeStatus === 'syncing'
+                              ? {
+                                  ...current,
+                                  workflowModeStatus: 'unknown' as const,
+                                }
+                              : current
+                            : applyConfigOptions(
+                                current,
+                                updated.state.configOptions ?? [],
+                              )
                           : configReadSettled
                             ? {
                                 ...current,
@@ -4750,6 +4819,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                             : current
                         : current;
                     return updated?.sessionId === activeSession.sessionId &&
+                      !updated.unavailable &&
                       generation ===
                         sessionRecoveryGenerationRef.current.get(activeSession)
                       ? {
@@ -4842,6 +4912,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               let restoredPromptSettled = false;
               if (
                 !activePromptSettled &&
+                !queuedOnlyTerminal &&
                 !ignoreStaleTerminal &&
                 // A background execution's own terminal is not authoritative
                 // for a restored FOREGROUND prompt; the live-state authority
@@ -4907,6 +4978,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 if (
                   event.type === 'prompt_cancelled' &&
                   uiEvent.type === 'prompt.cancelled' &&
+                  !queuedOnlyTerminal &&
                   (restoredActivePrompt ||
                     uiEvent.originatorClientId !== activeSession.clientId)
                 ) {
@@ -4957,6 +5029,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               // idle between sparse tool/thinking updates.
               const isObserver =
                 !activePromptSettled &&
+                !queuedOnlyTerminal &&
                 !restoredPromptSettled &&
                 !hasSessionActivePrompt();
               if (isObserver) {
@@ -5038,11 +5111,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   event,
                 );
                 if (settlement && !repairTargetsTerminal) {
-                  publishPromptSettlement(
-                    replayingEvents
-                      ? { ...settlement, replay: true }
-                      : settlement,
-                  );
+                  publishPromptSettlement({
+                    ...settlement,
+                    ...(queuedOnlyTerminal ? { queued: true } : {}),
+                    ...(replayingEvents ? { replay: true } : {}),
+                  });
                 }
               }
               if (repairTargetsTerminal && pendingRepair) {
@@ -5405,6 +5478,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               pendingLoad.sessionContext,
               activeSessionContextRef.current,
             );
+          const retainedOutcome = retained.resolve(
+            error,
+            pendingLoadContextMatches,
+            pendingLoad?.sessionId,
+          );
+          if (retainedOutcome === 'stale') return;
           const restoreRetryDelayMs = getRestoreInProgressRetryDelayMs(error);
           const pendingLoadMatches =
             pendingLoadContextMatches &&
@@ -5493,7 +5572,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             if (pendingLoad.timeout !== undefined) {
               clearTimeout(pendingLoad.timeout);
             }
-            pendingLoad.reject(error);
+            pendingLoad.reject(retained.formatRejection(error));
+          }
+          if (retainedOutcome === 'park') {
+            retained.park(
+              runnerSession,
+              preservingTranscriptDuringLoad,
+              capabilities,
+              message,
+              errorStatus,
+            );
+            return;
           }
           if (
             capacityRejected ||
@@ -6504,6 +6593,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         const replayOpts = {
           ...eventOptionsRef.current,
           suppressOwnUserEcho: false,
+          replayToolTiming: createReplayToolTiming(),
         };
         const nextBeforeRecordId = page.events
           .map(getPersistedReplayRecordId)
@@ -7167,6 +7257,9 @@ function settleActivePromptFromTurnEvent(
   if (event.type !== 'turn_complete' && event.type !== 'turn_error') {
     return false;
   }
+  const queuedOnly = isQueuedOnlyTerminalEvent(event);
+  const transcriptAlreadyApplied =
+    opts.transcriptAlreadyApplied === true || queuedOnly;
   const promptId = (event.data as { promptId?: string } | null | undefined)
     ?.promptId;
   if (!promptId) return false;
@@ -7179,7 +7272,7 @@ function settleActivePromptFromTurnEvent(
     // Keep continuation terminals until the ACK identifies their owner; a
     // later queued turn can finish before that ACK too.
     active.replayedTurnEvents?.set(promptId, event);
-    if (!opts.requireBoundPromptId) {
+    if (!opts.requireBoundPromptId && !queuedOnly) {
       store.dispatch(
         assistantDoneFromTurnEvent(
           event,
@@ -7196,13 +7289,13 @@ function settleActivePromptFromTurnEvent(
     return false;
   }
 
-  if (!opts.transcriptAlreadyApplied) {
+  if (!transcriptAlreadyApplied) {
     clearPassiveAssistantDoneTimer(passiveAssistantDoneTimerRef);
   }
   try {
     const result = matchTurnEvent(event, promptId);
     if (!result) return false;
-    if (!opts.transcriptAlreadyApplied) {
+    if (!transcriptAlreadyApplied) {
       store.dispatch(assistantDoneFromTurnEvent(event, result.stopReason));
       setPromptStatus('idle');
     }
@@ -7217,7 +7310,7 @@ function settleActivePromptFromTurnEvent(
       });
     }
   } catch (error) {
-    if (!opts.transcriptAlreadyApplied) {
+    if (!transcriptAlreadyApplied) {
       store.dispatch(assistantDoneFromTurnEvent(event, 'error'));
       setPromptStatus('idle');
     }
@@ -7242,7 +7335,11 @@ function isPromptLifecycleTurnEvent(event: DaemonEvent): boolean {
 function normalizeAndFilterEvent(
   event: DaemonEvent,
   clientId: string | undefined,
-  opts: { suppressOwnUserEcho: boolean; includeRawEvent: boolean },
+  opts: {
+    suppressOwnUserEcho: boolean;
+    includeRawEvent: boolean;
+    replayToolTiming?: ReturnType<typeof createReplayToolTiming>;
+  },
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
   behavior: { updateConnection?: boolean; suppressLog?: boolean } = {},
 ): DaemonUiEvent[] {
@@ -7257,6 +7354,7 @@ function normalizeAndFilterEvent(
     suppressOwnUserEcho: opts.suppressOwnUserEcho,
     includeRawEvent: opts.includeRawEvent,
   });
+  opts.replayToolTiming?.(event, normalized);
   const goalStatusEvent = normalizeGoalStatusEvent(event);
   if (isPromptLifecycleTurnEvent(event)) {
     const cancellation = normalized.filter(

@@ -28,6 +28,7 @@ import {
   managedLocalStandaloneArtifactName,
   runManagedLocalServe,
 } from './managed-local-serve.js';
+import { resetServeHost, setServeHost } from './host.js';
 import type { ManagedLocalState } from './managed-local-state.js';
 import type { ManagedLocalRuntimeSource } from './managed-local-runtime.js';
 import { WorktreeRetentionFlushError } from './server/workspace-shutdown.js';
@@ -43,6 +44,7 @@ const mocks = vi.hoisted(() => ({
   execve: vi.fn(),
   execTrackedGh: vi.fn(),
   terminateGh: vi.fn(),
+  writeStderr: vi.fn(),
 }));
 
 vi.mock('node:child_process', async (importOriginal) => ({
@@ -85,34 +87,23 @@ vi.mock('./managed-local-models.js', () => ({
 vi.mock('./managed-local-gateway.js', () => ({
   startManagedLocalGateway: mocks.startGateway,
 }));
-vi.mock('./run-qwen-serve.js', async () => {
-  const { existsSync, realpathSync } = await import('node:fs');
-  const nodePath = await import('node:path');
-  const { WorkspaceDirectoryUnavailableError } = await import(
-    './serve-option-validation.js'
-  );
-  return {
-    prewarmServeRuntimeModules: vi.fn(),
-    runQwenServe: mocks.startWeb,
-    validateAndCanonicalizeWorkspaceInput: (raw: string) => {
-      if (!nodePath.isAbsolute(raw)) {
-        throw new Error(`Invalid --workspace "${raw}"`);
-      }
-      if (!existsSync(raw)) {
-        throw new WorkspaceDirectoryUnavailableError(
-          `Invalid --workspace "${raw}": directory does not exist.`,
-        );
-      }
-      return realpathSync.native(raw);
-    },
-  };
-});
+vi.mock('./run-qwen-serve.js', () => ({
+  prewarmServeRuntimeModules: vi.fn(),
+  runQwenServe: mocks.startWeb,
+}));
 vi.mock('./web-shell-resolver.js', () => ({
   resolveWebShellDir: () => '/package/web-shell',
 }));
 vi.mock('./support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
-  writeStderrLine: vi.fn(),
+  writeStderrLine: mocks.writeStderr,
+  writeStderrLineSafe: (line: string) => {
+    try {
+      mocks.writeStderr(line);
+    } catch {
+      // Mirror the production safe writer when stderr is closed.
+    }
+  },
 }));
 
 function sampleState(): ManagedLocalState {
@@ -265,6 +256,7 @@ describe('runManagedLocalServe update restart wiring', () => {
     } else {
       Reflect.deleteProperty(process, 'execve');
     }
+    resetServeHost();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
@@ -299,7 +291,7 @@ describe('runManagedLocalServe update restart wiring', () => {
       daemonUpdateManualOnlyInstructions?: (v: string) => readonly string[];
     };
     expect(serveDeps.restartForUpdate).toBeTypeOf('function');
-    expect(serveDeps.daemonUpdateManualOnlyInstructions).toBeUndefined();
+    expect(serveDeps.daemonUpdateManualOnlyInstructions).toBeTypeOf('function');
 
     // Child processes never received the scrubbed MySQL env var.
     for (const call of mocks.spawn.mock.calls) {
@@ -463,6 +455,89 @@ describe('runManagedLocalServe update restart wiring', () => {
     },
   );
 
+  it('recovers once before state opens and logs the original preflight failure', async () => {
+    const start = async (fails: boolean, stderrThrows = false) => {
+      const started = new Date(Date.now() - 30 * 60_000).toISOString();
+      vi.stubEnv(
+        DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
+        formatExecveProcessStartedAt(process.pid, started),
+      );
+      vi.stubEnv('QWEN_MANAGED_UPDATE_RECOVERY', 'a'.repeat(64));
+      vi.stubEnv('QWEN_CODE_STARTUP_VERSION', '9.9.9');
+      const recover = vi.fn(async () => ({
+        file: '/previous/bin/node',
+        args: ['/previous/bin/node', '/previous/lib/cli-entry.js'],
+      }));
+      setServeHost({
+        getVersion: async () => '1.0.0',
+        selfUpdate: {
+          recoverManagedUpdate: recover,
+          checkForUpdatesDetailed: vi.fn(),
+          describeUpdateCheckFailure: () => '',
+          getInstallationInfo: vi.fn(),
+          formatUpdateInstructions: vi.fn(),
+          prepareStandaloneUpdate: vi.fn(),
+          stageManagedNpmUpdate: vi.fn(),
+          ensureManagedNpmVersionLease: async () => null,
+          pruneManagedNpmVersions: vi.fn(),
+        },
+      });
+      mocks.resolveRuntime.mockRejectedValueOnce(
+        new Error('runtime preflight broke'),
+      );
+      if (stderrThrows) {
+        const closedStderr = () => {
+          throw Object.assign(new Error('EPIPE'), { code: 'EPIPE' });
+        };
+        mocks.writeStderr
+          .mockImplementationOnce(closedStderr)
+          .mockImplementationOnce(closedStderr);
+      }
+      if (fails) recover.mockRejectedValueOnce(new Error('rollback blocked'));
+      else mocks.execve.mockReturnValue(undefined as never);
+      await expect(
+        runManagedLocalServe(
+          { port: 0, hostname: '127.0.0.1', dataDirectory: dataDir },
+          { updateRestartArgv: ['serve', '--managed', '--port', '0'] },
+        ),
+      ).rejects.toThrow(fails ? 'rollback blocked' : 'runtime preflight broke');
+      expect(mocks.openState).not.toHaveBeenCalled();
+      expect(recover).toHaveBeenCalledWith('a'.repeat(64));
+      expect(process.env['QWEN_MANAGED_UPDATE_RECOVERY']).toBeUndefined();
+      expect(mocks.writeStderr).toHaveBeenCalledWith(
+        'Managed runtime preflight error: runtime preflight broke',
+      );
+      if (fails) {
+        expect(mocks.execve).not.toHaveBeenCalled();
+        return;
+      }
+      expect(mocks.execve).toHaveBeenCalledTimes(1);
+      const [launcher, args, env] = mocks.execve.mock.calls[0] as [
+        string,
+        string[],
+        NodeJS.ProcessEnv,
+      ];
+      expect(launcher).toBe('/previous/bin/node');
+      expect(args).toEqual([
+        '/previous/bin/node',
+        '/previous/lib/cli-entry.js',
+        'serve',
+        '--managed',
+        '--port',
+        '0',
+      ]);
+      expect(env[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV]).toBe(
+        `${process.pid}:${started}`,
+      );
+      expect(env['QWEN_CODE_STARTUP_VERSION']).toBeUndefined();
+    };
+    await start(false);
+    vi.clearAllMocks();
+    await start(true);
+    vi.clearAllMocks();
+    await start(false, true);
+  });
+
   it.each([false, true] as const)(
     'requires manual update when an installed runtime relies on a bundled Java runtime (managedOnly=%s)',
     async (managedOnly) => {
@@ -484,7 +559,6 @@ describe('runManagedLocalServe update restart wiring', () => {
           ],
         },
       );
-
       const updateDeps = (
         managedOnly
           ? mocks.startGateway.mock.calls[0]![0]
@@ -510,12 +584,14 @@ describe('runManagedLocalServe update restart wiring', () => {
     },
   );
 
-  it('keeps automatic updates available for a fallback cached runtime with system Java', async () => {
+  it('keeps managed updates available for a fallback cached runtime with system Java', async () => {
     mocks.resolveRuntime.mockResolvedValue({
       java: '/usr/bin/java',
       serverJar: '/opt/server.jar',
       cliEntry: launcherFile,
       source: 'fallback' satisfies ManagedLocalRuntimeSource,
+      serverSha256: 'a'.repeat(64),
+      protocolVersion: 1,
     });
     const handle = await runManagedLocalServe(
       {
@@ -530,10 +606,14 @@ describe('runManagedLocalServe update restart wiring', () => {
     );
     const gatewayOptions = mocks.startGateway.mock.calls[0]![0] as {
       daemonUpdateManualOnlyInstructions?: unknown;
+      managedUpdate?: unknown;
       restartForUpdate?: unknown;
     };
     expect(gatewayOptions.restartForUpdate).toBeTypeOf('function');
-    expect(gatewayOptions.daemonUpdateManualOnlyInstructions).toBeUndefined();
+    expect(gatewayOptions.managedUpdate).toBeDefined();
+    expect(gatewayOptions.daemonUpdateManualOnlyInstructions).toBeTypeOf(
+      'function',
+    );
     await handle.close();
     expect(await handle.finished).toBe(0);
   });
@@ -606,7 +686,7 @@ describe('runManagedLocalServe update restart wiring', () => {
       daemonUpdateManualOnlyInstructions?: (v: string) => readonly string[];
     };
     expect(gwOpts.restartForUpdate).toBeTypeOf('function');
-    expect(gwOpts.daemonUpdateManualOnlyInstructions).toBeUndefined();
+    expect(gwOpts.daemonUpdateManualOnlyInstructions).toBeTypeOf('function');
 
     writeDaemonToken(4174, process.pid, 'saved-token', discoveryDir);
     expect(readDaemonToken(4174, process.pid, discoveryDir)).toBe(
@@ -700,6 +780,76 @@ describe('runManagedLocalServe update restart wiring', () => {
         execArgs.slice(workspaceIndex, workspaceIndex + workspaceArgs.length),
       ).toEqual(workspaceArgs);
       expect(frontDoorClose).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['%71wen_managed_agent', undefined, true],
+    ['qwen_managed_agent_dev', undefined, false],
+    ['qwen_managed_agent', '1', false],
+  ] as const)(
+    'checks shared MySQL before opening state: %s, consent=%s',
+    async (catalog, consent, blocked) => {
+      vi.stubEnv('QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB', consent);
+      mocks.resolveRuntime.mockResolvedValue({
+        requiresIsolatedDatabase: true,
+      });
+      mocks.openState.mockRejectedValueOnce(new Error('reached state'));
+      await expect(
+        runManagedLocalServe({
+          port: 0,
+          dataDirectory: dataDir,
+          databaseUrl: `jdbc:mysql://localhost/${catalog}`,
+          databaseUsername: 'test',
+          databasePassword: 'test',
+        }),
+      ).rejects.toThrow(
+        blocked ? 'QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB' : 'reached state',
+      );
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['direct', 'nested', 'stable', 'unmarked'])(
+    'checks the bootstrap rather than the selected CLI (%s)',
+    async (mode) => {
+      const entry =
+        '/home/test/.qwen/updates/npm/abc/versions/0.33.1/node_modules/@qwen-code/qwen-code/';
+      let bootstrap: string | undefined = `${entry}cli-entry.js`;
+      if (mode === 'nested')
+        bootstrap = bootstrap.replace(
+          'abc/versions/0.33.1',
+          'def/versions/0.32.0',
+        );
+      if (mode === 'stable') bootstrap = launcherFile;
+      if (mode === 'unmarked') bootstrap = undefined;
+      vi.stubEnv('QWEN_CODE_CLI', bootstrap);
+      const fixed = mode !== 'stable';
+      mocks.resolveRuntime.mockResolvedValue({
+        java: '/usr/bin/java',
+        serverJar: '/opt/server.jar',
+        cliEntry: `${entry}cli.js`,
+        source: 'installed',
+      });
+      const handle = await runManagedLocalServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          dataDirectory: dataDir,
+          managedOnly: true,
+        },
+        { updateRestartArgv: ['serve', '--managed', '--managed-only'] },
+      );
+      try {
+        const instructions =
+          mocks.startGateway.mock.calls[0]![0]
+            .daemonUpdateManualOnlyInstructions;
+        if (fixed)
+          expect(instructions('0.33.1')[0]).toContain('startup script');
+        else expect(instructions('0.33.1')[0]).not.toContain('startup script');
+      } finally {
+        await handle.close();
+      }
     },
   );
 

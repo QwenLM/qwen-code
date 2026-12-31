@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import type {
   Config,
   MCPServerConfig,
@@ -12,7 +12,9 @@ import type {
 } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { isGatedMcpScope } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { hashMcpServerConfig } from '@qwen-code/qwen-code-core/mcp/configHash.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
+import { t } from '../../i18n/index.js';
 import { McpApprovalChoice } from '../components/mcp/MCPServerApprovalDialog.js';
 import { appEvents, AppEvent } from '../../utils/events.js';
 
@@ -23,6 +25,15 @@ export interface PendingMcpServer {
   summary: string;
   /** Human-readable origin of the config (e.g. `.mcp.json`), for the dialog. */
   source: string;
+  rejectionSaveError?: string;
+}
+
+function skippedMcpServerKey(
+  root: string,
+  name: string,
+  config: MCPServerConfig,
+): string {
+  return JSON.stringify([root, name, hashMcpServerConfig(config)]);
 }
 
 /** Where a gated server's config came from, for display in the approval dialog. */
@@ -75,6 +86,7 @@ function summarize(config: MCPServerConfig): string {
  */
 export const useMcpApproval = (config: Config) => {
   const [queue, setQueue] = useState<PendingMcpServer[]>([]);
+  const skippedServers = useRef(new Set<string>());
 
   // Recompute the pending-approval queue from the authoritative sources (the
   // live server map + persisted approvals). Reused for both the initial mount
@@ -87,6 +99,10 @@ export const useMcpApproval = (config: Config) => {
     return Object.entries(servers)
       .filter(([, c]) => isGatedMcpScope(c.scope))
       .filter(([name, c]) => approvals.getState(root, name, c) === 'pending')
+      .filter(
+        ([name, c]) =>
+          !skippedServers.current.has(skippedMcpServerKey(root, name, c)),
+      )
       .map(([name, c]) => ({
         name,
         config: c,
@@ -133,12 +149,20 @@ export const useMcpApproval = (config: Config) => {
 
   const handleMcpApprovalSelect = useCallback(
     async (choice: McpApprovalChoice) => {
-      const approvals = loadMcpApprovals();
-      const root = config.getWorkingDir();
       const current = queue[0];
       if (!current) {
         return;
       }
+      const root = config.getWorkingDir();
+      if (choice === McpApprovalChoice.SKIP_FOR_SESSION) {
+        if (!current.rejectionSaveError) return;
+        skippedServers.current.add(
+          skippedMcpServerKey(root, current.name, current.config),
+        );
+        setQueue((q) => q.filter((server) => server !== current));
+        return;
+      }
+      const approvals = loadMcpApprovals();
       if (choice === McpApprovalChoice.APPROVE_ALL) {
         for (const server of queue) {
           await approvals.setState(
@@ -161,12 +185,23 @@ export const useMcpApproval = (config: Config) => {
         );
         reconnect(current.name);
       } else {
-        await approvals.setState(
+        const saved = await approvals.setState(
           root,
           current.name,
           current.config,
           'rejected',
         );
+        if (saved === false) {
+          const rejectionSaveError = t(
+            'Could not save the rejection. Check the approvals file and try again.',
+          );
+          setQueue((q) =>
+            q.map((server) =>
+              server === current ? { ...server, rejectionSaveError } : server,
+            ),
+          );
+          return;
+        }
       }
       setQueue((q) => q.slice(1));
     },

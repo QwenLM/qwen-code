@@ -37,7 +37,7 @@ const LOCALIZED_CREDENTIAL_CATALOGS: Record<string, Record<string, unknown>> = {
 
 describe('managed GitHub credential message catalogs', () => {
   it('ships every credential key in all six locales with non-English copy', () => {
-    expect(CREDENTIAL_KEYS).toHaveLength(19);
+    expect(CREDENTIAL_KEYS).toHaveLength(21);
     for (const [language, catalog] of Object.entries(
       LOCALIZED_CREDENTIAL_CATALOGS,
     )) {

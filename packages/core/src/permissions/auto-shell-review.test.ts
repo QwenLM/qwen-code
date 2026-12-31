@@ -113,6 +113,7 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
 
   it.each([
     'git status',
+    'cd "src dir" && rg marker',
     'git log --grep=reset',
     'git push origin feature',
     'git commit -m "feat: support --amend flag in parser"',
@@ -397,6 +398,30 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     expect(hasExecutableGitAmend(inputs)).toBe(true);
   });
 
+  it('applies both deterministic guards to a command the tree hides', async () => {
+    const reset = await collectShellCommandHeads('ls\n\\git reset --hard');
+    expect(checkExecutableDestructiveCommand(reset, '')).toMatchObject({
+      blocked: true,
+    });
+    const amend = await collectShellCommandHeads(
+      'echo "$ $(git commit --amend)"',
+    );
+    expect(hasExecutableGitAmend(amend)).toBe(true);
+  });
+
+  it.each([
+    'git commit -m "$(cat <<\'EOF\'\nfix: x\n\n\\rm # y\nEOF\n)"',
+    'for f in a b; do\n  # note\n  echo "$f"\ndone',
+    'if [ -f a ]; then\n  cat a\nelse\n  ls\nfi',
+    'files=(\n  a\n  b\n)\nls "${files[@]}"',
+    'build() {\n  npm run build \\\n    --silent\n}\nbuild',
+    "python3 - <<'PY'\nprint('a')\nPY",
+    'while read -r l; do\n  echo "$l"\ndone < a.txt',
+    '(cd a &&\n  ls)\nX=1 npm test 2>&1 | tail -5',
+  ])('reads an ordinary multi-line command: %j', async (command) => {
+    expect((await collectShellCommandHeads(command)).parseFailed).toBe(false);
+  });
+
   it('collects interpreter input redirected to a compound statement', async () => {
     const shell = await collectShellCommandHeads(
       "{ printf ready; python3; } <<'FIXTURE'\nprint(1)\nFIXTURE",
@@ -604,6 +629,25 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     ).toEqual({ shouldReview: true, reason: 'protected_path' });
   });
 
+  it.each([
+    'cd ~/.ssh && rg --hidden .',
+    'cd "$HOME/.ssh" && rg --hidden .',
+    'cd "$TARGET" && grep -r marker',
+    'cd ~/.qwen/projects && rg .',
+    'cd ~/.ssh && grep -r marker',
+    'pushd ~/.ssh && rg marker',
+    'bash -c "cd ~/.ssh && rg marker"',
+    'cd ~/.qwen && cd projects && rg marker',
+  ])(
+    'reviews implicit search roots even under explicit allow: %s',
+    async (command) => {
+      expect(await review(command, { explicitAllow: true })).toEqual({
+        shouldReview: true,
+        reason: 'protected_path',
+      });
+    },
+  );
+
   it.each(['rg marker ~/.ssh', 'cat ~/.git-credentials'])(
     'reviews recognized sensitive reads: %s',
     async (command) => {
@@ -640,6 +684,12 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
 
   it.each([
     ['head -c 64 "$HOME/.npmrc"', true],
+    ['cat ~/.env', true],
+    ['cat ~/.qwen/.env', true],
+    ['cat ~/.qwen/settings.json', true],
+    ['cat ~/.qwen/projects/example/chats/session.jsonl', true],
+    ['cat /proc/self/environ', true],
+    ['cat ~/reports/settings.json', false],
     ['tail -n 1 "${HOME}/.npmrc"', true],
     ['head -c 64 "$HOME/notes.txt"', false],
     ['grep -e "$HOME/.npmrc" notes.txt', false],

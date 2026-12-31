@@ -28,16 +28,27 @@ import {
   SessionTranscriptTooLargeError,
 } from './session-transcript-reader.js';
 import {
+  getHarnessArchiveDir,
+  getHarnessDirForState,
   getHarnessProjectDir,
   isLegacyChatsDirPath,
   isRegularTranscriptFileSync,
   readHarnessTranscriptFullAsync,
   readHarnessTranscriptMetaAsync,
   readHarnessTranscriptMetaSync,
-  resolveActiveTranscriptPathSync,
+  resolveTranscriptPathForStateSync,
+  statRegularTranscriptFileSync,
 } from './harness-transcript-io.js';
 
-export { getHarnessProjectDir, isRegularTranscriptFileSync };
+export {
+  getHarnessArchiveDir,
+  getHarnessDirForState,
+  getHarnessProjectDir,
+  isLegacyChatsDirPath,
+  isRegularTranscriptFileSync,
+  readHarnessTranscriptMetaAsync,
+  readHarnessTranscriptMetaSync,
+};
 
 export type ProjectMembershipCheck = (
   sessionId: string,
@@ -58,9 +69,10 @@ export interface HarnessServiceHost {
 export function harnessSessionPath(
   host: Pick<HarnessServiceHost, 'runtimeBaseDir' | 'projectRoot'>,
   sessionId: string,
+  state: SessionArchiveState = 'active',
 ): string {
   return path.join(
-    getHarnessProjectDir(host.runtimeBaseDir, host.projectRoot),
+    getHarnessDirForState(host.runtimeBaseDir, host.projectRoot, state),
     `${sessionId}.jsonl`,
   );
 }
@@ -70,9 +82,8 @@ export function hasHarnessSessionFile(
   sessionId: string,
   state: SessionArchiveState = 'active',
 ): boolean {
-  return (
-    state === 'active' &&
-    isRegularTranscriptFileSync(harnessSessionPath(host, sessionId))
+  return isRegularTranscriptFileSync(
+    harnessSessionPath(host, sessionId, state),
   );
 }
 
@@ -82,14 +93,21 @@ export function resolveReadPath(
   sessionId: string,
   state: SessionArchiveState,
 ): { readonly filePath: string; readonly isHarnessLocation: boolean } {
-  if (state === 'active') {
-    return resolveActiveTranscriptPathSync(
-      host.chatsDir,
-      getHarnessProjectDir(host.runtimeBaseDir, host.projectRoot),
-      sessionId,
-    );
-  }
-  return { filePath: legacyFilePath, isHarnessLocation: false };
+  return resolveTranscriptPathForStateSync(
+    path.dirname(legacyFilePath),
+    getHarnessDirForState(host.runtimeBaseDir, host.projectRoot, state),
+    sessionId,
+  );
+}
+
+export function buildHarnessTitleEntry(
+  sessionId: string,
+  title: string,
+  titleSource: TitleSource,
+): Record<string, string> {
+  return titleSource === 'auto'
+    ? { type: 'ai-title', sessionId, aiTitle: title }
+    : { type: 'custom-title', sessionId, customTitle: title };
 }
 
 export async function buildListItem(
@@ -100,6 +118,7 @@ export async function buildListItem(
     signal?: AbortSignal;
     scratchBuffer?: Buffer;
     throwOnReadError?: boolean;
+    isArchived?: boolean;
   },
 ): Promise<SessionListItem | null> {
   const meta = await readHarnessTranscriptMetaAsync(filePath, options);
@@ -122,7 +141,7 @@ export async function buildListItem(
     filePath,
     ...(meta.title ? { customTitle: meta.title } : {}),
     ...(meta.titleSource ? { titleSource: meta.titleSource } : {}),
-    isArchived: false,
+    isArchived: options?.isArchived === true,
   };
 }
 
@@ -173,14 +192,15 @@ export async function readProjectHead(
   };
 }
 
-export async function readActiveHarnessHead(
+export async function readHarnessHead(
   host: Pick<
     HarnessServiceHost,
     'runtimeBaseDir' | 'projectRoot' | 'belongsToProject'
   >,
   sessionId: string,
+  state: SessionArchiveState = 'active',
 ): Promise<ChatRecord | undefined> {
-  const harnessPath = harnessSessionPath(host, sessionId);
+  const harnessPath = harnessSessionPath(host, sessionId, state);
   if (!isRegularTranscriptFileSync(harnessPath)) return undefined;
   return (await readProjectHead(host, sessionId, harnessPath)).record;
 }
@@ -419,12 +439,14 @@ export async function readCatalogItem(
   isMissingErr: (err: unknown) => boolean,
   signal?: AbortSignal,
   scratchBuffer?: Buffer,
+  isArchived = false,
 ): Promise<SessionListItem | null | undefined> {
   try {
     return await buildListItem(host, filePath, mtime, {
       signal,
       scratchBuffer,
       throwOnReadError: true,
+      isArchived,
     });
   } catch (error) {
     signal?.throwIfAborted();
@@ -439,11 +461,15 @@ export async function getListItem(
   >,
   filePath: string,
   sessionId: string,
+  isArchived = false,
 ): Promise<SessionListItem | undefined> {
   try {
     const stats = await fs.promises.lstat(filePath);
     if (!stats.isFile() || stats.isSymbolicLink()) return undefined;
-    return (await buildListItem(host, filePath, stats.mtimeMs)) ?? undefined;
+    return (
+      (await buildListItem(host, filePath, stats.mtimeMs, { isArchived })) ??
+      undefined
+    );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     host.warn(`getSessionListItem: failed to read ${sessionId}: ${error}`);
@@ -602,6 +628,7 @@ export async function findSessionIdIgnoringCaseWithHarness(params: {
   activeChatsDir: string;
   archivedChatsDir: string;
   harnessDir: string;
+  harnessArchiveDir?: string;
   pattern: RegExp;
   locate: (candidateSessionId: string) => Promise<SessionLocation>;
   resolveAliased: (
@@ -618,6 +645,7 @@ export async function findSessionIdIgnoringCaseWithHarness(params: {
     activeChatsDir,
     archivedChatsDir,
     harnessDir,
+    harnessArchiveDir,
     pattern,
     locate,
     resolveAliased,
@@ -630,6 +658,7 @@ export async function findSessionIdIgnoringCaseWithHarness(params: {
     locate,
     undefined,
     harnessDir,
+    harnessArchiveDir,
   );
   if (cachedLookup.kind === 'resolved') {
     return cachedLookup.sessionId;
@@ -644,6 +673,15 @@ export async function findSessionIdIgnoringCaseWithHarness(params: {
     { dir: activeChatsDir, state: 'active' },
     { dir: archivedChatsDir, state: 'archived' },
     { dir: harnessDir, state: 'active', onlyIfDirExists: true },
+    ...(harnessArchiveDir
+      ? [
+          {
+            dir: harnessArchiveDir,
+            state: 'archived' as const,
+            onlyIfDirExists: true,
+          },
+        ]
+      : []),
   ];
   for (const { dir, state, onlyIfDirExists } of dirsToScan) {
     if (onlyIfDirExists) {
@@ -716,6 +754,201 @@ export async function findSessionIdIgnoringCaseWithHarness(params: {
   );
 }
 
+function isRealDirectorySync(dirPath: string): boolean {
+  try {
+    const st = fs.lstatSync(dirPath);
+    return Boolean(
+      st && typeof st.isDirectory === 'function' && st.isDirectory(),
+    );
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ENAMETOOLONG') {
+      return false;
+    }
+    throw error;
+  }
+}
+
+export async function collectTitlesByPrefix(
+  host: Pick<HarnessServiceHost, 'belongsToProject' | 'truncatePrompt'>,
+  harnessDir: string,
+  normalizedPrefix: string,
+  pattern: RegExp,
+  maxFiles: number,
+  seenLowerIds: Set<string>,
+): Promise<{ titles: string[]; processed: number }> {
+  const titles: string[] = [];
+  if (!isRealDirectorySync(harnessDir)) return { titles, processed: 0 };
+
+  let fileNames: string[];
+  try {
+    fileNames = fs.readdirSync(harnessDir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR')
+      return { titles, processed: 0 };
+    throw error;
+  }
+  let processed = 0;
+  for (const name of fileNames) {
+    if (!pattern.test(name)) continue;
+    if (processed >= maxFiles) break;
+    processed++;
+    const filePath = path.join(harnessDir, name);
+    if (!statRegularTranscriptFileSync(filePath)) continue;
+    const meta = await readHarnessTranscriptMetaAsync(filePath);
+    const expectedId = name.slice(0, -'.jsonl'.length).toLowerCase();
+    if (
+      !meta ||
+      !meta.sessionId ||
+      !meta.cwd ||
+      meta.sessionId.toLowerCase() !== expectedId
+    ) {
+      continue;
+    }
+    if (!(await host.belongsToProject(meta.sessionId, meta.cwd))) continue;
+    seenLowerIds.add(expectedId);
+    const rawDisplay = meta.title ?? meta.firstPrompt ?? meta.lastPrompt;
+    if (!rawDisplay) continue;
+    const displayName = meta.title
+      ? meta.title
+      : host.truncatePrompt(rawDisplay);
+    if (displayName.toLowerCase().trim().startsWith(normalizedPrefix)) {
+      titles.push(displayName);
+    }
+  }
+  return { titles, processed };
+}
+
+export async function findHarnessSessionsByTitle(
+  host: Pick<HarnessServiceHost, 'belongsToProject' | 'truncatePrompt'>,
+  harnessDir: string,
+  normalizedTitle: string,
+  pattern: RegExp,
+  maxFiles: number,
+  seenLowerIds: Set<string>,
+  signal?: AbortSignal,
+): Promise<{ matches: SessionListItem[]; processed: number }> {
+  const matches: SessionListItem[] = [];
+  if (!isRealDirectorySync(harnessDir)) return { matches, processed: 0 };
+
+  let fileNames: string[];
+  try {
+    fileNames = fs.readdirSync(harnessDir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { matches, processed: 0 };
+    }
+    throw error;
+  }
+
+  const files: Array<{ name: string; mtime: number; filePath: string }> = [];
+  for (const name of fileNames) {
+    if (!pattern.test(name)) continue;
+    const filePath = path.join(harnessDir, name);
+    const stats = statRegularTranscriptFileSync(filePath);
+    if (!stats) continue;
+    files.push({ name, mtime: stats.mtimeMs, filePath });
+  }
+  files.sort((a, b) => b.mtime - a.mtime || a.name.localeCompare(b.name));
+
+  let processed = 0;
+  for (const file of files) {
+    signal?.throwIfAborted();
+    if (processed >= maxFiles) break;
+    processed++;
+    const meta = await readHarnessTranscriptMetaAsync(file.filePath, {
+      signal,
+    });
+    signal?.throwIfAborted();
+    const expectedId = file.name.slice(0, -'.jsonl'.length).toLowerCase();
+    if (
+      !meta ||
+      !meta.sessionId ||
+      !meta.cwd ||
+      meta.sessionId.toLowerCase() !== expectedId
+    ) {
+      continue;
+    }
+    if (!(await host.belongsToProject(meta.sessionId, meta.cwd, signal))) {
+      continue;
+    }
+    seenLowerIds.add(expectedId);
+    if (meta.title?.toLowerCase().trim() !== normalizedTitle) continue;
+    const rawPrompt = meta.firstPrompt ?? meta.lastPrompt ?? '';
+    matches.push({
+      sessionId: meta.sessionId,
+      cwd: meta.cwd,
+      startTime: meta.startTime ?? new Date(file.mtime).toISOString(),
+      mtime: file.mtime,
+      prompt: rawPrompt ? host.truncatePrompt(rawPrompt) : '',
+      ...(meta.gitBranch ? { gitBranch: meta.gitBranch } : {}),
+      filePath: file.filePath,
+      customTitle: meta.title,
+      ...(meta.titleSource ? { titleSource: meta.titleSource } : {}),
+    });
+  }
+  return { matches, processed };
+}
+
+export async function countHarnessSessionsInDir(
+  host: Pick<HarnessServiceHost, 'belongsToProject'>,
+  harnessDir: string,
+  pattern: RegExp,
+  maxFiles: number,
+  seenLowerIds: Set<string>,
+): Promise<{ count: number; truncated: boolean; processed: number }> {
+  if (!isRealDirectorySync(harnessDir)) {
+    return { count: 0, truncated: false, processed: 0 };
+  }
+
+  let fileNames: string[];
+  try {
+    fileNames = fs.readdirSync(harnessDir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { count: 0, truncated: false, processed: 0 };
+    }
+    throw error;
+  }
+  let count = 0;
+  let processed = 0;
+  let truncated = false;
+  for (const name of fileNames) {
+    if (!pattern.test(name)) continue;
+    if (processed >= maxFiles) {
+      truncated = true;
+      break;
+    }
+    processed++;
+    const filePath = path.join(harnessDir, name);
+    try {
+      if (!statRegularTranscriptFileSync(filePath)) continue;
+      const meta = await readHarnessTranscriptMetaAsync(filePath);
+      const expectedId = name.slice(0, -'.jsonl'.length).toLowerCase();
+      if (
+        !meta ||
+        !meta.sessionId ||
+        !meta.cwd ||
+        meta.sessionId.toLowerCase() !== expectedId
+      ) {
+        continue;
+      }
+      if (!(await host.belongsToProject(meta.sessionId, meta.cwd))) continue;
+      if (!seenLowerIds.has(expectedId)) {
+        seenLowerIds.add(expectedId);
+        count++;
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      truncated = true;
+    }
+  }
+  return { count, truncated, processed };
+}
+
 export async function loadSession(
   host: Pick<
     HarnessServiceHost,
@@ -723,8 +956,9 @@ export async function loadSession(
   >,
   sessionId: string,
   maxBytes?: number,
+  state: SessionArchiveState = 'active',
 ): Promise<{ handled: boolean; data: ResumedSessionData | undefined }> {
-  const harnessPath = harnessSessionPath(host, sessionId);
+  const harnessPath = harnessSessionPath(host, sessionId, state);
   if (!isRegularTranscriptFileSync(harnessPath)) {
     return { handled: false, data: undefined };
   }
