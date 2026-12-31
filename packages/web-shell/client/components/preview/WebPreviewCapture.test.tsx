@@ -165,6 +165,31 @@ it('restores crop-local annotations and clamps typed bounds on the current canva
   }
 });
 
+it('measures the shared viewport after permission UI resizes it', async () => {
+  const d = dialog();
+  try {
+    const bounds = vi
+      .spyOn(iframe, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 0, 100, 110));
+    d.grabFrame.mockImplementation(async () => {
+      bounds.mockReturnValue(new DOMRect(0, 0, 100, 80));
+      return d.bitmap;
+    });
+    d.track.stop.mockImplementation(() => {
+      bounds.mockReturnValue(new DOMRect(0, 0, 100, 110));
+    });
+    await d.click('Capture preview');
+    await d.click(/Share this tab/);
+    d.region(10, 20, 40, 40);
+    await d.click('Crop');
+    await d.click('Set as before');
+    await d.click('Compare current result');
+    expect(screen.getByRole('slider')).toBeTruthy();
+  } finally {
+    d.dispose();
+  }
+});
+
 it.each(['same', 'zoom', 'pixels', 'scroll'])(
   'recaptures a reviewed region after reload: %s',
   async (change) => {

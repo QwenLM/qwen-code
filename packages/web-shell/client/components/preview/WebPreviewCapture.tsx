@@ -56,6 +56,7 @@ class PickerDenied extends DOMException {}
 export async function capturePreviewFrame(
   frame: HTMLIFrameElement,
   signal: AbortSignal,
+  onSample?: () => void,
 ) {
   const { CropTarget, ImageCapture } = platform;
   if (!CropTarget || !ImageCapture) throw new Error();
@@ -95,6 +96,8 @@ export async function capturePreviewFrame(
     const sample = () =>
       capture.grabFrame().then((bitmap) => {
         if (cancelled) bitmap.close();
+        // Measure with the browser sharing bar still present, before track.stop().
+        else onSample?.();
         return bitmap;
       });
     try {
@@ -224,6 +227,7 @@ function CaptureDialog({
       ]);
     };
     const start = measure();
+    let sampled: string | undefined;
     setCrop(undefined);
     setBoxes([]);
     setRect(empty);
@@ -237,15 +241,17 @@ function CaptureDialog({
       const result =
         source instanceof File
           ? await createImageBitmap(source)
-          : await capturePreviewFrame(source, controller.signal);
+          : await capturePreviewFrame(source, controller.signal, () => {
+              sampled = measure();
+            });
       if (controller.signal.aborted) return result.close();
       if (result.width * result.height > 32_000_000) {
         result.close();
         throw new Error();
       }
       const signature =
-        start && start === measure() && source === frame.current
-          ? JSON.stringify([start, result.width, result.height])
+        sampled && source === frame.current
+          ? JSON.stringify([start, sampled, result.width, result.height])
           : undefined;
       if (region && signature === region.geometry) {
         const { x, y, w, h } = region.crop;
