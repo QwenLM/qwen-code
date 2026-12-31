@@ -267,6 +267,9 @@ test('keeps a live preview and its viewport across turns', async ({ page }) => {
   await input.fill('still mounted');
   await second.click();
   await expect(frames).toHaveCount(1);
+  await expect(
+    page.getByRole('tab', { name: 'Updated webpage', exact: true }),
+  ).toBeVisible();
   await expect(input).toHaveValue('still mounted');
   await expect(frames).toHaveCSS('width', '390px');
   await page.reload();

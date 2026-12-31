@@ -47,6 +47,18 @@ export const inboxSettingsMessages = {
     pools: 'Model pools',
     poolHint:
       'Use at most one maintenance pool per cost tier and one development pool. Not all models support the requested reasoning effort.',
+    maintenancePreference:
+      'Matching confirmed preferences set the maintenance tier. Conflicting preferences or a missing or duplicate target pool pause routing.',
+    flashDefault: 'Without a match, Flash is the default.',
+    highDefault:
+      'Without a match, High is the default because it is the only maintenance pool.',
+    samePoolOnly: 'Fallback stays in the same pool. No automatic upgrade.',
+    draftOrder:
+      'Draft order only. Model health at runtime can change the selection.',
+    firstCandidate: 'First candidate',
+    backupCandidate: 'Backup candidate',
+    fallbackDisabled: 'Fallback disabled',
+    memberDisabled: 'Disabled',
     pool: 'Pool',
     poolId: 'Pool ID',
     poolName: 'Pool name',
@@ -158,6 +170,16 @@ export const inboxSettingsMessages = {
     maintenance: '维护',
     development: '开发',
     costTier: '成本档位',
+    maintenancePreference:
+      '维护任务优先按匹配的已确认偏好选档。偏好冲突、目标池缺失或重复时暂停路由。',
+    flashDefault: '无匹配偏好时默认选 Flash。',
+    highDefault: '当前仅有 High 维护池，无匹配偏好时默认选 High。',
+    samePoolOnly: '仅在池内回退，不自动跨池升级。',
+    draftOrder: '仅显示草稿顺序，运行时模型健康状况可能影响选择。',
+    firstCandidate: '首个候选',
+    backupCandidate: '备用候选',
+    fallbackDisabled: '回退已关闭',
+    memberDisabled: '已禁用',
     member: '成员',
     memberModel: '成员模型',
     effort: '请求的推理档位',
@@ -262,6 +284,16 @@ export const inboxSettingsMessages = {
     maintenance: '維護',
     development: '開發',
     costTier: '成本等級',
+    maintenancePreference:
+      '維護工作優先依符合的已確認偏好選擇等級。偏好衝突、目標池缺失或重複時暫停路由。',
+    flashDefault: '沒有符合的偏好時預設選用 Flash。',
+    highDefault: '目前只有 High 維護池，沒有符合的偏好時預設選用 High。',
+    samePoolOnly: '僅在池內切換備援，不自動跨池升級。',
+    draftOrder: '僅顯示草稿順序，執行時模型健康狀況可能影響選擇。',
+    firstCandidate: '首個候選',
+    backupCandidate: '備用候選',
+    fallbackDisabled: '備援已關閉',
+    memberDisabled: '已停用',
     member: '成員',
     memberModel: '成員模型',
     effort: '要求的推理等級',
@@ -367,6 +399,19 @@ export const inboxSettingsMessages = {
     maintenance: 'Сопровождение',
     development: 'Разработка',
     costTier: 'Категория стоимости',
+    maintenancePreference:
+      'Для обслуживания уровень задают подходящие подтверждённые предпочтения. При их конфликте, отсутствии или дублировании целевого пула маршрутизация приостанавливается.',
+    flashDefault: 'Без совпадений по умолчанию выбран Flash.',
+    highDefault:
+      'Без совпадений по умолчанию выбран High — единственный пул обслуживания.',
+    samePoolOnly:
+      'Замена только внутри пула, без автоматического повышения уровня.',
+    draftOrder:
+      'Порядок в черновике. На выбор влияет состояние моделей при запуске.',
+    firstCandidate: 'Первый кандидат',
+    backupCandidate: 'Запасной кандидат',
+    fallbackDisabled: 'Резервное переключение отключено',
+    memberDisabled: 'Отключён',
     member: 'Участник',
     memberModel: 'Модель участника',
     effort: 'Уровень рассуждения (запрос)',
@@ -472,6 +517,18 @@ export const inboxSettingsMessages = {
     maintenance: 'الصيانة',
     development: 'التطوير',
     costTier: 'فئة التكلفة',
+    maintenancePreference:
+      'تحدد التفضيلات المؤكدة المطابقة فئة الصيانة. يتوقف التوجيه عند تعارضها أو غياب المجموعة المستهدفة أو تكرارها.',
+    flashDefault: 'عند عدم التطابق، تكون Flash الفئة الافتراضية.',
+    highDefault:
+      'عند عدم التطابق، تكون High الفئة الافتراضية لأنها مجموعة الصيانة الوحيدة.',
+    samePoolOnly: 'البدائل ضمن المجموعة نفسها فقط، بلا ترقية تلقائية.',
+    draftOrder:
+      'هذا ترتيب المسودة فقط. قد تؤثر حالة النماذج وقت التشغيل في الاختيار.',
+    firstCandidate: 'المرشح الأول',
+    backupCandidate: 'مرشح احتياطي',
+    fallbackDisabled: 'الانتقال إلى بديل معطّل',
+    memberDisabled: 'معطّل',
     member: 'العضو',
     memberModel: 'نموذج العضو',
     effort: 'مستوى الاستدلال المطلوب',
@@ -577,6 +634,18 @@ export const inboxSettingsMessages = {
     maintenance: '保守',
     development: '開発',
     costTier: 'コスト区分',
+    maintenancePreference:
+      '保守では一致する確認済みの設定で階層を決めます。設定の競合、対象プールの欠落や重複があるとルーティングを一時停止します。',
+    flashDefault: '一致する設定がなければ既定は Flash です。',
+    highDefault:
+      '保守プールが High のみのため、一致する設定がなければ既定は High です。',
+    samePoolOnly: '代替は同じプール内に限り、自動昇格はしません。',
+    draftOrder:
+      '下書きの順序です。実行時のモデルの状態によって選択は変わります。',
+    firstCandidate: '第1候補',
+    backupCandidate: '予備候補',
+    fallbackDisabled: 'フォールバック無効',
+    memberDisabled: '無効',
     member: 'メンバー',
     memberModel: 'メンバーのモデル',
     effort: '要求する推論レベル',
