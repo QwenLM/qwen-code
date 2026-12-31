@@ -81,14 +81,24 @@ export class QwenAcpAppFramework extends AcpAppFramework {
             headless: true,
             loadEnvironment: false,
           });
-          const lookup = createModelLookup({ ...merged });
-          const { providers } = parseCustomProviderSettings(lookup.providers);
-          const availableModelKeys = new Set(
-            providers.flatMap(({ providerId, models }) =>
-              [...models.keys()].map((modelId) => `${providerId}/${modelId}`),
-            ),
-          );
-          return { ...lookup, availableModelKeys };
+          const { providers } = parseCustomProviderSettings(merged.providers);
+          const providersForLookup = { ...merged.providers };
+          const availableModelKeys = new Set<string>();
+          for (const { providerId, models } of providers) {
+            // Built-in models can be available without being listed in settings.
+            const modelIds = [...models.keys()];
+            providersForLookup[providerId] = {
+              ...providersForLookup[providerId]!,
+              models: modelIds.map((model) => ({ model })),
+            };
+            for (const modelId of modelIds) {
+              availableModelKeys.add(`${providerId}/${modelId}`);
+            }
+          }
+          return {
+            ...createModelLookup({ ...merged, providers: providersForLookup }),
+            availableModelKeys,
+          };
         },
       },
     );

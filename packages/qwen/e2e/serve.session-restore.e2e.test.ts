@@ -329,6 +329,68 @@ describe('qwen serve with a session that 0.x recorded', () => {
     },
   );
 
+  it('continues on a built-in Alibaba model at the recorded endpoint', async () => {
+    const sandbox = await newSandbox();
+    const [alibaba, other] = await Promise.all([
+      startFakeModel([reply('Alibaba answer')]),
+      startFakeModel([reply('other answer')]),
+    ]);
+    onTestFinished(async () => {
+      await Promise.all([alibaba.close(), other.close()]);
+    });
+    await sandbox.writeUserSettings({
+      providers: {
+        alibaba: { baseUrl: alibaba.baseUrl, apiKey: 'test' },
+        other: { baseUrl: other.baseUrl, apiKey: 'test', model: 'other-model' },
+      },
+      model: { name: 'other/other-model' },
+    });
+    const id = await sandbox.seedLegacySession('text');
+    const file = path.join(legacyChatsDir(sandbox), `${id}.jsonl`);
+    const last = readFileSync(file, 'utf8').trim().split('\n').at(-1)!;
+    const { uuid: parentUuid } = JSON.parse(last) as { uuid: string };
+    appendFileSync(
+      file,
+      JSON.stringify({
+        uuid: randomUUID(),
+        parentUuid,
+        sessionId: id,
+        cwd: sandbox.project,
+        type: 'system',
+        subtype: 'session_model',
+        systemPayload: {
+          modelId: 'qwen3.8-max',
+          authType: 'openai',
+          baseUrl: alibaba.baseUrl,
+        },
+      }) + '\n',
+    );
+
+    const serve = await startServe(sandbox);
+    const session = `${serve.url}/session/${id}`;
+    const loaded = await until('POST /session/:id/load', async () => {
+      const res = await request(`${session}/load`, 'POST', {});
+      return res.status === 503 ? undefined : res;
+    });
+    expect(loaded.status).toBe(200);
+    expect(await loaded.json()).toMatchObject({
+      state: { models: { currentModelId: 'alibaba/qwen3.8-max' } },
+    });
+
+    const prompted = await request(`${session}/prompt`, 'POST', {
+      prompt: [{ type: 'text', text: 'next question' }],
+    });
+    expect(prompted.status).toBe(202);
+    const sent = await until(
+      'the next model request',
+      () => alibaba.requests[0] ?? other.requests[0],
+    );
+    expect(alibaba.requests).toContain(sent);
+    expect(other.requests).toHaveLength(0);
+    expect(sent.model).toBe('qwen3.8-max');
+    expect(JSON.stringify(sent.messages)).toContain('FIRST-REPLY');
+  });
+
   it('continues it with its context, model and approval mode', async () => {
     const sandbox = await newSandbox();
     const marker = path.join(sandbox.project, 'ran-without-asking');

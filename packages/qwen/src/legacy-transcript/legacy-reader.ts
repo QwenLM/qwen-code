@@ -385,11 +385,17 @@ export function readLegacySession(
         }
       } else {
         const sessionModelId =
-          rec.type === 'assistant' && typeof rec.sessionModelId === 'string'
-            ? rec.sessionModelId.trim()
+          rec.type === 'assistant' && typeof merged.sessionModelId === 'string'
+            ? merged.sessionModelId.trim()
             : '';
+        const requestedModel =
+          rec.type === 'assistant' && rec.model
+            ? executionContext?.modelId
+            : undefined;
         const modelId =
-          sessionModelId || (rec.model ?? rec.executionContext?.modelId);
+          sessionModelId ||
+          requestedModel ||
+          (rec.model ?? rec.executionContext?.modelId);
         if (modelId) {
           latestModel = {
             modelId,

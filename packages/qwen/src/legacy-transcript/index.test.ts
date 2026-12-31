@@ -556,21 +556,35 @@ describe('prepareLegacyTranscripts & on-demand catalog', () => {
       expect(fs.readFileSync(dstPath, 'utf8')).toBe(converted);
     });
 
-    it('uses the session model recorded on a reply served by a fallback', () => {
-      const fallbackReply = { ...turn[1]!, sessionModelId: 'primary-model' };
-      const { dstPath } = writeSession(projectCwd, [turn[0]!, fallbackReply]);
+    it.each([
+      { source: 'the user snapshot', replySessionModel: undefined },
+      { source: 'the assistant record', replySessionModel: 'primary-model' },
+    ])(
+      'uses the session model from $source after a fallback reply',
+      ({ replySessionModel }) => {
+        const { dstPath } = writeSession(projectCwd, [
+          {
+            ...turn[0]!,
+            executionContext: {
+              modelId: replySessionModel ? 'prior-model' : 'primary-model',
+              authType: 'openai',
+            },
+          },
+          { ...turn[1]!, sessionModelId: replySessionModel },
+        ]);
 
-      materializeLegacySessionById(id, {
-        cwd: projectCwd,
-        env: env(),
-        argv: [],
-        resolveModelId: ({ modelId }) => `openai/${modelId}`,
-      });
+        materializeLegacySessionById(id, {
+          cwd: projectCwd,
+          env: env(),
+          argv: [],
+          resolveModelId: ({ modelId }) => `openai/${modelId}`,
+        });
 
-      expect(fs.readFileSync(dstPath, 'utf8')).toMatch(
-        /"type":"runtime-config",.*"model":"openai\/primary-model"/,
-      );
-    });
+        expect(fs.readFileSync(dstPath, 'utf8')).toMatch(
+          /"type":"runtime-config",.*"model":"openai\/primary-model"/,
+        );
+      },
+    );
 
     it('keeps the recorded id of a model no provider has', () => {
       const { dstPath } = writeSession(projectCwd, turn);
