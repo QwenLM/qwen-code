@@ -148,6 +148,7 @@ export function createHostedHarnessContract(
       'permission-rules/1',
       'live-approval-selection/1',
       'agent-definition-approval-selection/1',
+      'external-shell-approval-selection/1',
       'plan-mode/1',
       'input-attachments/1',
       'session-skills/1',

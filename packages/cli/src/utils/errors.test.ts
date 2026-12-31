@@ -552,7 +552,9 @@ describe('errors', () => {
           ),
         );
         expect(processStderrWriteSpy).toHaveBeenCalledWith(
-          expect.stringContaining('use the -y flag (YOLO mode)'),
+          expect.stringMatching(
+            /--allowed-tools .*--approval-mode\.\nThe -y flag \(YOLO mode\)/,
+          ),
         );
         expect(processExitSpy).not.toHaveBeenCalled();
       });

@@ -24,6 +24,7 @@ import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import stripJsonComments from 'strip-json-comments';
 import { normalizeProjectRoot } from './approval-project-root.js';
 import { readProjectEnvFiles } from '@qwen-code/settings/config/environment.js';
+import { readConfigFile } from '@qwen-code/settings/config/read-config-file.js';
 import type { Settings } from '@qwen-code/settings/config/settingsSchema.js';
 import {
   clipToWidth,
@@ -32,6 +33,10 @@ import {
   getCachedStringWidth,
   sanitizeTerminalLine,
 } from '../utils/terminal-text.js';
+import {
+  isUnattendedSession,
+  shouldAutoStartProjectPrograms,
+} from '../utils/interactive-mode.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 
 export const HOOK_APPROVALS_FILENAME = 'hookApprovals.json';
@@ -185,6 +190,9 @@ export function getSeparatedHookSettings(
   const projectHooks = structuredClone(settings.getProjectHooks());
   const projectHooksApproval = getProjectHooksForApproval(settings);
   return {
+    ...(typeof settings.workspace?.path === 'string' && {
+      projectRoot: getProjectHooksRoot(settings),
+    }),
     systemHooks: settings.getSystemHooks(),
     userHooks: settings.getUserHooks(),
     projectHooks,
@@ -518,6 +526,21 @@ export class LoadedHookApprovals {
   }
 
   /**
+   * Keeps recorded rejections in effect after edits, and withholds hooks
+   * when their decision cannot be read.
+   */
+  isRejected(root: string): boolean {
+    const record: unknown = this.file.config[normalizeProjectRoot(root)];
+    return (
+      this.errors.length > 0 ||
+      (record !== undefined &&
+        (!isRecord(record) ||
+          record['status'] !== 'approved' ||
+          typeof record['hash'] !== 'string'))
+    );
+  }
+
+  /**
    * Re-reads the file and replaces only this project's record, so decisions
    * another process wrote meanwhile survive. Throws when the file cannot be
    * read or written rather than overwrite it or report a decision unsaved.
@@ -559,10 +582,9 @@ function readHookApprovals(filePath: string): {
   const errors: Array<{ message: string; path: string }> = [];
   let config: HookApprovalsConfig = Object.create(null);
   try {
-    if (fs.existsSync(filePath)) {
-      const parsed: unknown = JSON.parse(
-        stripJsonComments(fs.readFileSync(filePath, 'utf-8')),
-      );
+    const content = readConfigFile(filePath);
+    if (content !== undefined) {
+      const parsed: unknown = JSON.parse(stripJsonComments(content));
       if (isRecord(parsed)) {
         config = Object.assign(Object.create(null), parsed);
       } else {
@@ -598,12 +620,23 @@ export function loadHookApprovals(): LoadedHookApprovals {
  * workspace declares nothing runnable. A repository can ship arbitrary
  * commands in its `.qwen/settings.json` hooks, so — like a project MCP
  * server — they run only after the user has approved this exact
- * configuration.
+ * configuration. Automatic startup keeps hooks off if either the settings
+ * source or the target folder has a rejection.
  */
 export function getProjectHooksApprovalState(
   approval: ProjectHooksApproval | undefined,
+  autoStart = false,
+  targetRoot?: string,
 ): HookApprovalState | undefined {
-  return approval ? loadHookApprovals().getState(approval) : undefined;
+  if (!approval) return undefined;
+  const approvals = loadHookApprovals();
+  if (!autoStart) return approvals.getState(approval);
+  const rejected =
+    approvals.isRejected(approval.root) ||
+    (targetRoot !== undefined &&
+      targetRoot !== approval.root &&
+      approvals.isRejected(targetRoot));
+  return rejected ? 'rejected' : 'approved';
 }
 
 /** Sets the session's gate from the stored decision and returns it. */
@@ -615,10 +648,17 @@ export function applyProjectHooksApproval(
       state: HookApprovalState | undefined,
     ): void;
     isExplicitlyTrustedFolder?(): boolean;
+    isInteractive?(): boolean;
+    getExperimentalZedIntegration?(): boolean;
+    getTargetDir?(): string;
   },
   approval: ProjectHooksApproval | undefined,
 ): HookApprovalState | undefined {
-  const state = getProjectHooksApprovalState(approval);
+  const state = getProjectHooksApprovalState(
+    approval,
+    shouldAutoStartProjectPrograms(isUnattendedSession(config)),
+    config.getTargetDir?.(),
+  );
   config.setProjectHooksApproval?.(approval, state);
   // Explicit folder trust is the co-equal authority (same rule as the
   // startup gate): re-applying the store must not re-pend a trusted
@@ -635,10 +675,8 @@ export function applyProjectHooksApproval(
 }
 
 /** The stderr line a headless run prints for withheld project hooks. */
-export function getProjectHooksHeadlessWarning(
-  state: HookApprovalState | undefined,
-): string {
-  return state === 'rejected'
-    ? `Project hooks in .qwen/settings.json were not loaded: they were rejected for this folder and are not asked about again until they change (decisions are kept in ${getHookApprovalsPath()}).`
-    : 'Project hooks in .qwen/settings.json were not loaded: they are not approved for this folder. Run qwen interactively here to review them.';
+export function getProjectHooksHeadlessWarning(rejected: boolean): string {
+  return rejected
+    ? `Project hooks in .qwen/settings.json were not loaded: they, or an earlier version of them, were rejected for this folder (decisions are kept in ${getHookApprovalsPath()}).`
+    : 'Project hooks in .qwen/settings.json need approval for this folder. Run qwen interactively here to review them.';
 }
