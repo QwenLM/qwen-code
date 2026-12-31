@@ -35,7 +35,6 @@ import {
   nextBooleanSettingValue,
   setPendingSettingValueAny,
   saveModifiedSettings,
-  getDisplayValue,
   isDefaultValue,
   requiresRestart,
   getRestartRequiredFromModified,
@@ -43,6 +42,7 @@ import {
   getNestedValue,
   validateSettingValue,
 } from '../../config/settingsUtils.js';
+import { getDisplayValue } from '../utils/settings-display-value.js';
 import {
   isNumericSettingType,
   TOGGLE_TYPES,
@@ -189,13 +189,18 @@ export function nextToggleValue(
         type?: SettingsType;
         options?: ReadonlyArray<{ value: SettingsValue }>;
         default?: SettingsValue;
+        unsetToggleValue?: boolean;
       }
     | undefined,
   currentValue: SettingsValue,
 ): SettingsValue | undefined {
   if (!definition || !TOGGLE_TYPES.has(definition.type)) return undefined;
   if (definition.type === 'boolean') {
-    return nextBooleanSettingValue(currentValue, definition.default);
+    return nextBooleanSettingValue(
+      currentValue,
+      definition.default,
+      definition.unsetToggleValue,
+    );
   }
   if (definition.type === 'enum' && definition.options) {
     const options = definition.options;
@@ -827,7 +832,7 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
           return (
             <box key={tab} marginRight={2}>
               <text
-                fg={isActive ? '#000000' : C.dim}
+                fg={isActive ? C.hover : C.dim}
                 bg={isActive ? C.accent : undefined}
                 attributes={isActive ? 1 : undefined}
               >

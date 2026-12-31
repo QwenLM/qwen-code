@@ -5,6 +5,7 @@
  */
 
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
+import { setLanguageAsync } from '../../i18n/index.js';
 import { MessageType } from '../types.js';
 import { extensionsCommand } from './extensionsCommand.js';
 import { type CommandContext } from './types.js';
@@ -13,26 +14,23 @@ import {
   it,
   expect,
   vi,
+  afterEach,
   beforeEach,
   type MockedFunction,
 } from 'vitest';
 
-import {
-  ExtensionManager,
-  parseInstallSource,
-} from '@qwen-code/qwen-code-core';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { parseInstallSource } from '@qwen-code/qwen-code-core/extension/marketplace.js';
 
 const mockOpenBrowserSecurely = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    openBrowserSecurely: mockOpenBrowserSecurely,
-    parseInstallSource: vi.fn(),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/secure-browser-launcher.js', () => ({
+  openBrowserSecurely: mockOpenBrowserSecurely,
+}));
+
+vi.mock('@qwen-code/qwen-code-core/extension/marketplace.js', () => ({
+  parseInstallSource: vi.fn(),
+}));
 
 const mockGetExtensions = vi.fn();
 const mockGetLoadedExtensions = vi.fn();
@@ -161,6 +159,151 @@ describe('extensionsCommand', () => {
         dialog: 'extensions_manage',
       });
     });
+  });
+
+  describe('list subcommand display name disambiguation', () => {
+    afterEach(async () => {
+      await setLanguageAsync('en');
+    });
+
+    it('appends manifest name when extensions share a localized displayName', async () => {
+      const sharedDisplayName = { en: 'Order Helper', zh: '订单助手' };
+      mockGetExtensions.mockReturnValue([
+        {
+          name: 'order-tools',
+          isActive: true,
+          config: {
+            name: 'order-tools',
+            version: '1.0.0',
+            _rawLocalizable: { displayName: sharedDisplayName },
+          },
+        },
+        {
+          name: 'another-order',
+          isActive: true,
+          config: {
+            name: 'another-order',
+            version: '1.0.0',
+            _rawLocalizable: { displayName: sharedDisplayName },
+          },
+        },
+      ]);
+      const list = extensionsCommand.subCommands!.find(
+        (command) => command.name === 'list',
+      )!;
+
+      await setLanguageAsync('en');
+      const enResult = await list.action!(mockContext, '');
+      expect(enResult).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining(
+          '- [✓] **Order Helper** (order-tools)',
+        ),
+      });
+      expect(enResult).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining(
+          '- [✓] **Order Helper** (another-order)',
+        ),
+      });
+
+      await setLanguageAsync('zh');
+      const zhResult = await list.action!(mockContext, '');
+      expect(zhResult).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining('- [✓] **订单助手** (order-tools)'),
+      });
+      expect(zhResult).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining('- [✓] **订单助手** (another-order)'),
+      });
+    });
+
+    it('omits manifest name suffix when displayName is absent or matches name, and preserves status, capabilities, and description', async () => {
+      mockGetExtensions.mockReturnValue([
+        {
+          name: 'plain-ext',
+          isActive: true,
+        },
+        {
+          name: 'same-label',
+          displayName: 'same-label',
+          isActive: false,
+        },
+        {
+          name: 'order-tools',
+          displayName: 'Order Helper',
+          config: {
+            name: 'order-tools',
+            version: '1.0.0',
+            description: 'Manages order workflows',
+          },
+          isActive: false,
+          mcpServers: { orders: {} },
+        },
+      ]);
+      const list = extensionsCommand.subCommands!.find(
+        (command) => command.name === 'list',
+      )!;
+      const result = await list.action!(mockContext, '');
+
+      expect(result).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining('- [✓] **plain-ext**\n'),
+      });
+      expect(result).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining('- [✗] **same-label**\n'),
+      });
+      expect(result).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining(
+          '- [✗] **Order Helper** (order-tools) [1 MCP server]\n  Manages order workflows\n',
+        ),
+      });
+    });
+  });
+
+  describe('list subcommand capability counts', () => {
+    afterEach(async () => {
+      await setLanguageAsync('en');
+    });
+
+    it.each([
+      ['en', 1, '1 MCP server, 1 skill, 1 command'],
+      ['en', 2, '2 MCP servers, 2 skills, 2 commands'],
+      ['ru', 1, '1 MCP-сервер, 1 навык, 1 команда'],
+      ['ru', 2, '2 MCP-сервера, 2 навыка, 2 команды'],
+      ['ru', 11, '11 MCP-серверов, 11 навыков, 11 команд'],
+      ['ru', 21, '21 MCP-сервер, 21 навык, 21 команда'],
+    ] as const)(
+      'formats %s capability counts of %i',
+      async (language, count, expected) => {
+        await setLanguageAsync(language);
+        const capabilities = Array.from({ length: count }, (_, i) => [
+          `cap-${i}`,
+          {},
+        ]);
+        mockGetExtensions.mockReturnValue([
+          {
+            name: 'test-extension',
+            isActive: true,
+            mcpServers: Object.fromEntries(capabilities),
+            skills: capabilities,
+            commands: capabilities,
+          },
+        ]);
+        const list = extensionsCommand.subCommands!.find(
+          (command) => command.name === 'list',
+        )!;
+        const result = await list.action!(mockContext, '');
+
+        expect(result).toMatchObject({
+          type: 'message',
+          content: expect.stringContaining(`**test-extension** [${expected}]`),
+        });
+      },
+    );
   });
 
   describe('install', () => {

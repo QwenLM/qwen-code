@@ -28,6 +28,10 @@ export default defineConfig({
     },
     include: ['test/**/*.test.ts'],
     exclude: ['node_modules/', 'dist/'],
+    reporters: ['default', 'junit'],
+    outputFile: {
+      junit: 'junit.xml',
+    },
     retry: 2,
     fileParallelism: true,
     poolOptions: {
@@ -58,7 +62,7 @@ export default defineConfig({
       ),
       '@qwen-code/acp-bridge/transcriptReplay': path.resolve(
         __dirname,
-        '../acp-bridge/src/transcript-replay.ts',
+        '../acp-bridge/src/replay/transcript-replay.ts',
       ),
     },
   },

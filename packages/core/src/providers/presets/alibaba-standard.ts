@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { AuthType } from '../../core/contentGenerator.js';
+import { AuthType } from '../../utils/auth-type.js';
 import type { ProviderConfig } from '../types.js';
 
 export const alibabaStandardProvider: ProviderConfig = {
@@ -155,6 +155,19 @@ export const alibabaStandardProvider: ProviderConfig = {
       },
       contextWindowSize: 1000000,
       modalities: { image: true },
+    },
+    {
+      id: 'qwen4-max',
+      contextWindowSize: 1000000,
+      capabilities: {
+        reasoning: {
+          thinking: true,
+          efforts: ['low', 'high', 'xhigh'],
+          defaultEffort: 'high',
+          disableField: 'reasoning_effort',
+        },
+      },
+      modalities: { image: true, video: true },
     },
     {
       id: 'qwen3.8-max',

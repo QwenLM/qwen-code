@@ -1,5 +1,7 @@
 # Git pull with a dirty working tree
 
+[English](git-pull-dirty-worktree.md) | [简体中文](git-pull-dirty-worktree.zh-CN.md)
+
 ## Goal
 
 Let the Web Shell "Update Project" action succeed when the workspace has
@@ -74,10 +76,52 @@ turns a recovered state into an unclassified error.
 
 The stash entry is identified by provenance and SHA, never by position:
 the listing is compared before and after the push and the entry chosen is
-the new one carrying the auto-stash message (a terminal push landing in
-between sits above it and is left alone; if that re-listing fails, the
-refusal points at the entry by its message); the restore is `git stash
-apply <sha>`; the drop names the slot resolved right before it and then
+the new one whose subject ends with the auto-stash label plus a
+per-request nonce — so a concurrent request's entry can never be adopted
+even when this request's own push was a no-op, and multiple candidates
+fail closed (a terminal push landing in between sits above it and is left
+alone; if that re-listing fails, the refusal points at the entry by its
+labelled subject).
+
+Use `git -c stash.index=false stash apply --quiet <sha>` for the working tree.
+Disabling `--index` avoids an internal reset that overwrites the pull's
+`ORIG_HEAD` and appends a reset to the HEAD reflog. The `--quiet` flag
+keeps a large status listing from overflowing the output buffer before
+the index is restored. If Git reports a conflict silently, read the
+unmerged paths from the index for the recovery message.
+
+If the stash contains staged edits, first lock the index and refuse to
+restore if a hook or another process has staged changes since the stash.
+Use `git merge-tree --write-tree` with the stash base (`<sha>^1`), updated
+HEAD and saved index (`<sha>^2`) to compute the expected tree. If Git
+rejects `--merge-base`, use `git read-tree -i -m --trivial --aggressive`
+on the private index with the same three inputs. This accepts deletions
+when the other side left the file unchanged and refuses merges that
+require combining edits within a file.
+
+Recheck for an operation in progress before applying the stash. A merge
+resolved to HEAD can still be awaiting a commit. After a clean apply,
+`git read-tree -i -m <tree>` loads the merged tree into the locked index
+without touching the working files. If Git writes conflicts instead,
+preserve the unmerged entries so Commit All refuses to stage conflict
+markers. On failure, keep the stash and report its SHA.
+
+Suppose you staged `ONLY IN INDEX` in `draft.txt`, restored just the
+working file to its original contents, and upstream changed the same line
+to `UPSTREAM`. In this index-only conflict, `git ls-files -u` can be empty
+and `git stash apply <sha>` can succeed while the index and working file
+both still contain `UPSTREAM`. Before dropping the stash, inspect the saved
+file using the SHA from the warning and the path relative to the repository
+root.
+
+```sh
+git show '<sha>^2:draft.txt'
+```
+
+This reads the original index from the stash's second parent (`^2`) and
+prints `ONLY IN INDEX` without changing the index, working tree or stash.
+
+After a successful restore, the drop uses the freshly resolved slot and
 checks the SHA git reports as dropped — git has no identity-addressed
 drop — and if the slots shifted under it, the other entry is `git stash
 store`d back and ours is reported as kept; should even that store fail,
@@ -89,8 +133,17 @@ terminal relying on `git stash pop` order should read `git stash list`
 first.
 
 A plain pull — no option — runs the exact git invocation it always has;
-the only response-level change is that its `output` is now path-redacted
-like every other response. The three options are mutually exclusive:
+its `output` is now path-redacted like every other response. The shared
+route classifier also matches `would lose untracked` (the
+directory-collision refusal; see the
+[checkout dirty-worktree design](2026-11-15-web-shell-git-checkout-dirty-worktree.md)),
+so that shape answers `409 dirty_working_tree` on plain pull too, where
+it previously fell through to an unclassified 500 — when the refusal
+line lands inside the route's 512-character client-message bound: the
+loose keyword branches read the bounded slice, and a plain pull's fetch
+summary on a many-ref update can push the refusal past it (that corner
+stays an unclassified 500, as for the file-collision keywords). The
+three options are mutually exclusive:
 `stash`+`force` and `fetchOnly` combined with either are refused as 400s
 rather than silently dropping one of them.
 
@@ -99,7 +152,7 @@ rather than silently dropping one of them.
 These are the boundaries of the feature; each is a decision, not an
 omission:
 
-- **Ambient git configuration is honored, not overridden.** The pull is
+- **The pull honors ambient Git configuration.** The pull is
   the same `git pull` the terminal runs, so `pull.rebase`, `pull.ff`,
   `merge.ff`, autostash and signing settings apply exactly as they do
   there. A host whose policy makes a diverged plain pull fatal gets the
@@ -118,9 +171,13 @@ omission:
   applying or dropping someone else's entry. Nothing is lost in any
   interleaving.
 - **Failures are classified by what the core did, not by matching git's
-  text.** The new codes come from `GitPullFailure`; the pre-existing
-  regex classification in the route is unchanged and still covers the
-  plain pull.
+  text.** The new codes come from `GitPullFailure`; the regex
+  classification in the route is shared with the checkout routes and
+  still covers the plain pull. It gained the `would lose untracked`
+  alternation for the directory-collision refusal (see the
+  [checkout dirty-worktree design](2026-11-15-web-shell-git-checkout-dirty-worktree.md));
+  the stash and force flows type their update failures before the
+  classifier, so their responses are unchanged by it.
 
 ## UI
 

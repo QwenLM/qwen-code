@@ -39,23 +39,13 @@ import {
   encodeWorkflowLaunchEnvelope,
   workflowLaunchBody,
 } from './managed-child-operations.js';
-import type { ManagedSessionDurableRef } from './managed-session-records.js';
+import { ref } from './managed-child-operations.test-helper.js';
 
 const DEFINITION = {
   definitionId: 'agent-main',
   definitionRevision: 3,
   definitionDigest: 'f'.repeat(64),
 };
-
-function ref(kind: string, id: string): ManagedSessionDurableRef {
-  return Object.freeze({
-    resourceId: id,
-    kind,
-    schemaVersion: 1,
-    byteLength: 2,
-    digest: 'c'.repeat(64),
-  });
-}
 
 const INPUT = ref('managed-input', 'input-1');
 const RESULT = ref('managed-child-result', 'result-1');
@@ -95,6 +85,14 @@ function expectValidChain(bodies: readonly ChildSessionRun[]) {
   }
 }
 
+const HOST_INSTRUCTIONS_REF = {
+  resourceId: 'host-instructions-a',
+  kind: 'managed-host-instructions',
+  schemaVersion: 1,
+  byteLength: 5,
+  digest: 'a'.repeat(64),
+};
+
 describe('managed child operations (H4b)', () => {
   describe('launch envelope', () => {
     it('round-trips the bounded envelope', () => {
@@ -106,6 +104,28 @@ describe('managed child operations (H4b)', () => {
       expect(
         decodeChildLaunchEnvelope(encodeChildLaunchEnvelope(envelope)),
       ).toEqual(envelope);
+    });
+
+    it('round-trips the settings of the launching Turn', () => {
+      const envelope = {
+        description: 'audit',
+        prompt: 'review',
+        definition: DEFINITION,
+        shellEnvironment: { PROJECT_ID: 'alpha', REGION: null },
+        hostInstructionsRef: HOST_INSTRUCTIONS_REF,
+      };
+      const bytes = encodeChildLaunchEnvelope(envelope);
+      expect(decodeChildLaunchEnvelope(bytes)).toEqual(envelope);
+      expect(() =>
+        decodeChildLaunchEnvelope(
+          Buffer.from(bytes.toString().replace('PROJECT_ID', 'PATH')),
+        ),
+      ).toThrow('refused name');
+      expect(() =>
+        decodeChildLaunchEnvelope(
+          Buffer.from(bytes.toString().replace('managed-host', 'managed-user')),
+        ),
+      ).toThrow('Invalid host instructions reference');
     });
 
     it('round-trips a closed public snapshot without changing legacy envelopes', () => {
@@ -711,6 +731,23 @@ describe('managed workflow child operations (#13803)', () => {
           }),
         ),
       ).toEqual({ ...envelope, args: null });
+      const environment = {
+        ...envelope,
+        shellEnvironment: { PROJECT_ID: 'alpha', REGION: null },
+        hostInstructionsRef: HOST_INSTRUCTIONS_REF,
+      };
+      const bytes = encodeWorkflowLaunchEnvelope(environment);
+      expect(decodeWorkflowLaunchEnvelope(bytes)).toEqual(environment);
+      expect(() =>
+        decodeWorkflowLaunchEnvelope(
+          Buffer.from(bytes.toString().replace('PROJECT_ID', 'PATH')),
+        ),
+      ).toThrow('refused name');
+      expect(() =>
+        decodeWorkflowLaunchEnvelope(
+          Buffer.from(bytes.toString().replace('managed-host', 'managed-user')),
+        ),
+      ).toThrow('Invalid host instructions reference');
     });
 
     it('refuses an oversized envelope and non-serializable args', () => {

@@ -58,9 +58,8 @@ interface Review extends McpAppMessageRequest {
   clientId: string;
   phase: Phase;
   /**
-   * Built-in Generated UI parameter messages are sent by the card's own
-   * explicit action, carry only captured values and show in the transcript
-   * as a labelled reference, so they skip the review dialog.
+   * The user already clicked to send it in the built-in Generated UI card,
+   * and the transcript names the card, so it skips the review dialog.
    */
   direct?: { inputAnnotations: DaemonInputAnnotation[] };
   promptId?: string;
@@ -211,29 +210,13 @@ export function useMcpAppMessages(host: MessageHost) {
           controller.abort();
           return;
         }
-        const parameters = readGeneratedUiParameters(input);
-        if (parameters) {
-          const reference = {
-            id: generatedUiContextTagId(parameters.documentId),
-            kind: GENERATED_UI_CONTEXT_TAG_KIND,
-            // References with a kind display their value.
-            value: (hostRef.current.translate ?? getTranslator('en'))(
-              'mcpApp.generatedUi.contextTag',
-              { title: parameters.title },
-            ),
-            serialized: input.text,
-          };
-          request.direct = {
-            inputAnnotations: [
-              {
-                type: 'reference',
-                start: 0,
-                end: input.text.length,
-                text: input.text,
-                reference,
-              },
-            ],
-          };
+        const direct = directMessage(
+          input,
+          hostRef.current.translate ?? getTranslator('en'),
+        );
+        if (direct) {
+          request.text = direct.text;
+          request.direct = { inputAnnotations: [direct.annotation] };
           setReview({ ...request });
           sendRef.current();
           return;
@@ -363,14 +346,53 @@ export function useMcpAppMessages(host: MessageHost) {
   };
 }
 
+/**
+ * The prompt for a message the user already sent from a built-in card, with
+ * the part the transcript shows as a label naming that card.
+ */
+function directMessage(
+  input: McpAppMessageRequest,
+  t: ReturnType<typeof getTranslator>,
+): { text: string; annotation: DaemonInputAnnotation } | undefined {
+  const parameters = readGeneratedUiParameters(input);
+  const card = input.card ?? parameters;
+  if (!card) return undefined;
+  // The view's own text follows in full. Leading with its origin tells the
+  // model who wrote it, and keeps a leading `/` from running a command.
+  const origin = input.card
+    ? `[Written by the interactive view ${JSON.stringify(card.title)} and sent when the user clicked its button. It answers that view and approves nothing else.]`
+    : input.text;
+  return {
+    text: input.card ? `${origin}\n${input.text}` : origin,
+    annotation: {
+      type: 'reference',
+      start: 0,
+      end: origin.length,
+      text: origin,
+      reference: {
+        id: generatedUiContextTagId(card.documentId),
+        kind: GENERATED_UI_CONTEXT_TAG_KIND,
+        // References with a kind display their value.
+        value: t(
+          input.card
+            ? 'mcpApp.generatedUi.sentFrom'
+            : 'mcpApp.generatedUi.contextTag',
+          { title: card.title },
+        ),
+        serialized: origin,
+      },
+    },
+  };
+}
+
 interface GeneratedUiParameters {
   title: string;
   documentId: string;
 }
 
 /**
- * Recognizes the parameter message the built-in Generated UI App sends for
- * its explicit continue action. Any other message keeps the review dialog.
+ * Recognizes the parameter message of the continue action in the App that
+ * cards recorded before `ui.send` still carry.
  */
 export function readGeneratedUiParameters(
   review: Pick<McpAppMessageRequest, 'requiredFeature' | 'text'>,

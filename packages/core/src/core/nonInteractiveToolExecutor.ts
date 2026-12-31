@@ -16,6 +16,7 @@ import {
   type ToolCallsUpdateHandler,
   type CompletedToolCall,
 } from './coreToolScheduler.js';
+import { flushDeferredRecordingBarrier } from '../services/chat-recording-async-init.js';
 
 export interface ExecuteToolCallOptions {
   modToolCall?: ModToolCall;
@@ -24,6 +25,7 @@ export interface ExecuteToolCallOptions {
   onAllToolCallsComplete?: AllToolCallsCompleteHandler;
   onToolCallsUpdate?: ToolCallsUpdateHandler;
   onToolResultFullTurnModel?: (model: string) => boolean;
+  isFinished?: () => boolean;
   /** Direct calls record by default; aggregate callers can defer recording. */
   recordToolResult?: boolean;
   runtimeView?: RuntimeContentGeneratorView;
@@ -38,8 +40,10 @@ export async function executeToolCall(
   abortSignal: AbortSignal,
   options: ExecuteToolCallOptions = {},
 ): Promise<ToolCallResponseInfo> {
+  await flushDeferredRecordingBarrier(config.getChatRecordingService());
   const execution =
-    options.modToolCall && (await modToolRequest(config, toolCallRequest));
+    options.modToolCall &&
+    (await modToolRequest(config, toolCallRequest, options.modToolCall.hears));
   if (execution && options.modToolCall) {
     const { response, completed } = await executeModTool(
       toolCallRequest,
@@ -75,6 +79,7 @@ export async function executeToolCall(
   return new Promise<ToolCallResponseInfo>((resolve, reject) => {
     new CoreToolScheduler({
       config,
+      isFinished: options.isFinished,
       modToolCheck: options.modToolCheck,
       chatRecordingService:
         options.recordToolResult === false

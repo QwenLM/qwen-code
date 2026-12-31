@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { AuthType } from '../../core/contentGenerator.js';
+import { AuthType } from '../../utils/auth-type.js';
 import type { ProviderConfig, ModelSpec } from '../types.js';
 
 // ---------------------------------------------------------------------------
@@ -34,6 +34,19 @@ export const QWENCLOUD_MODELS: ModelSpec[] = [
         thinking: true,
         efforts: ['low', 'medium', 'xhigh'],
         defaultEffort: 'xhigh',
+        disableField: 'reasoning_effort',
+      },
+    },
+    modalities: { image: true, video: true },
+  },
+  {
+    id: 'qwen4-max',
+    contextWindowSize: 1000000,
+    capabilities: {
+      reasoning: {
+        thinking: true,
+        efforts: ['low', 'high', 'xhigh'],
+        defaultEffort: 'high',
         disableField: 'reasoning_effort',
       },
     },

@@ -18,11 +18,14 @@ import type {
   BackgroundResponseContext,
   BackgroundOutputDelivery,
   BackgroundOutputPacket,
+  BackgroundOutputTarget,
   ChannelOutputSegmentContext,
   ChannelOutputSegmentEndReason,
   ChannelPermissionRequestContext,
+  ChannelResponseOutcome,
   ChannelTaskLifecycleEvent,
   ChannelUserInputRequestContext,
+  ChannelWorkflowOrigin,
   Envelope,
   SessionTarget,
 } from '@qwen-code/channel-base';
@@ -223,16 +226,33 @@ vi.mock('@qwen-code/channel-base', async () => {
       }
       protected async resolveBackgroundResponseDelivery(
         sessionId: string,
-      ): Promise<{ target: SessionTarget; sourceLabel?: string } | undefined> {
+        workflowOrigin?: ChannelWorkflowOrigin,
+      ): Promise<BackgroundOutputTarget | undefined> {
         return (
           real.ChannelBase.prototype as unknown as {
             resolveBackgroundResponseDelivery(
               sessionId: string,
-            ): Promise<
-              { target: SessionTarget; sourceLabel?: string } | undefined
-            >;
+              workflowOrigin?: ChannelWorkflowOrigin,
+            ): Promise<BackgroundOutputTarget | undefined>;
           }
-        ).resolveBackgroundResponseDelivery.call(this, sessionId);
+        ).resolveBackgroundResponseDelivery.call(
+          this,
+          sessionId,
+          workflowOrigin,
+        );
+      }
+      protected workflowTarget(
+        sessionId: string,
+        origin: ChannelWorkflowOrigin,
+      ): SessionTarget | undefined {
+        return (
+          real.ChannelBase.prototype as unknown as {
+            workflowTarget(
+              sessionId: string,
+              origin: ChannelWorkflowOrigin,
+            ): SessionTarget | undefined;
+          }
+        ).workflowTarget.call(this, sessionId, origin);
       }
       protected async deliverBackgroundResponseToTarget(
         sessionId: string,
@@ -305,6 +325,7 @@ vi.mock('@qwen-code/channel-base', async () => {
     // a stub would let a mid-surrogate cut -- or a UTF-16 budget overshoot --
     // ship green.
     truncateUtf16Units: real.truncateUtf16Units,
+    formatChannelRecommendedLabel: real.formatChannelRecommendedLabel,
     isTerminalTaskLifecycleType: real.isTerminalTaskLifecycleType,
     parseChannelOutputMode: real.parseChannelOutputMode,
     BackgroundOutputCoordinator: real.BackgroundOutputCoordinator,
@@ -536,12 +557,20 @@ describe('turn-scoped output modes', () => {
     'keeps only the last assistant reply in a %s follow-up turn',
     async (kind) => {
       const { channel, create, stream } = createOutputChannel('per_turn');
+      const launch = {
+        channelName: 'test-dingtalk',
+        chatId: 'cidLaunchGroup==',
+        senderId: 'launch-owner',
+        isGroup: true,
+        userInitiated: true as const,
+      };
       const context = {
         taskId: 'task-1',
         turnId: 'turn-1',
         kind,
         status: 'completed',
         turnComplete: false,
+        ...(kind === 'workflow' ? { channelWorkflowOrigin: launch } : {}),
       };
       await channel.dispatchBackgroundResponse(
         'session-1',
@@ -559,6 +588,10 @@ describe('turn-scoped output modes', () => {
         turnComplete: true,
       });
       expect(create).toHaveBeenCalledOnce();
+      expect(create.mock.calls[0]![0].target).toEqual({
+        chatId: kind === 'workflow' ? launch.chatId : 'cidGroup==',
+        isGroup: true,
+      });
       expect(create.mock.calls[0]![0].cardParamMap).toEqual(
         expect.objectContaining({
           content:
@@ -615,6 +648,17 @@ describe('turn-scoped output modes', () => {
           status,
           turnComplete: true,
           label: 'Worker',
+          ...(kind === 'workflow'
+            ? {
+                channelWorkflowOrigin: {
+                  channelName: 'test-dingtalk',
+                  chatId: 'cidGroup==',
+                  senderId: 'owner-1',
+                  isGroup: true,
+                  userInitiated: true,
+                },
+              }
+            : {}),
         },
       );
       expect(create).toHaveBeenCalledExactlyOnceWith(
@@ -684,7 +728,7 @@ describe('turn-scoped output modes', () => {
     await new Promise((resolve) => setImmediate(resolve));
     channel.disconnect();
     await channel.waitForDisconnect();
-    expect(label).toHaveBeenCalledWith('session-1');
+    expect(label).toHaveBeenCalledWith('session-1', undefined);
     expect(create).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         cardParamMap: expect.objectContaining({
@@ -1979,6 +2023,7 @@ function getCompleteHook(
   text: string,
   sessionId: string,
   segment?: ChannelOutputSegmentContext,
+  outcome?: ChannelResponseOutcome,
 ) => Promise<void> {
   const fn = (channel as unknown as Record<string, unknown>)[
     'onResponseComplete'
@@ -1987,6 +2032,7 @@ function getCompleteHook(
     text: string,
     sessionId: string,
     segment?: ChannelOutputSegmentContext,
+    outcome?: ChannelResponseOutcome,
   ) => Promise<void>;
   return fn.bind(channel);
 }
@@ -2082,10 +2128,17 @@ function seedSessionTarget(
 ): void {
   (
     channel as unknown as {
-      router: { getTarget(sessionId: string): SessionTarget | undefined };
+      router: {
+        getTarget(sessionId: string): SessionTarget | undefined;
+        getSession(channelName: string): string | undefined;
+        isSessionLive(sessionId: string): boolean;
+      };
     }
   ).router = {
     getTarget: (id: string) => (id === sessionId ? target : undefined),
+    getSession: (channelName: string) =>
+      channelName === target.channelName ? sessionId : undefined,
+    isSessionLive: (id: string) => id === sessionId,
   };
 }
 
@@ -4256,6 +4309,24 @@ describe('DingtalkChannel status cards', () => {
       String((fetchSpy.mock.calls[0]![1] as RequestInit).body),
     ) as { markdown: { text: string } };
     expect(fallbackBody.markdown.text).toBe('second');
+
+    await getCompleteHook(channel)(
+      'cid-1',
+      'Reached the tool-call cap',
+      'session-1',
+      {
+        ...segment,
+        segmentId: 'capped-segment',
+      },
+      { type: 'failed', error: new Error('Reached the tool-call cap') },
+    );
+    expect(closeOutput).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(
+      JSON.parse(String((fetchSpy.mock.calls[1]![1] as RequestInit).body)),
+    ).toMatchObject({
+      markdown: { text: 'Reached the tool-call cap' },
+    });
   });
 
   it('falls back to the reply delivery with the projected text when no presenter exists', async () => {
@@ -13681,6 +13752,82 @@ describe('DingtalkChannel proactive send', () => {
   it('opts into proactive send', () => {
     expect(createChannel().supportsProactiveSend()).toBe(true);
   });
+
+  it.each([
+    ['per_turn', false],
+    ['per_task', false],
+    ['per_response', true],
+  ] as const)(
+    'delivers unattended direct workflow files proactively in %s mode',
+    async (outputMode, withCard) => {
+      const file = createTempFile();
+      try {
+        const channel = createChannel({
+          cwd: file.dir,
+          outputMode,
+          interactiveCards: withCard ? {} : undefined,
+        });
+        const origin = {
+          ...directTarget,
+          channelName: 'test-dingtalk',
+          senderId: 'webhook:report',
+        };
+        seedSessionTarget(channel, 'session-1', origin);
+        const { directSendCalls } = stubProactiveFetch(
+          () => new Response(JSON.stringify({ processQueryKey: 'send-1' })),
+        );
+        const create = vi
+          .spyOn(DingtalkInteractiveCardClient.prototype, 'createAndDeliver')
+          .mockResolvedValue(undefined);
+
+        await channel.dispatchBackgroundResponse(
+          'session-1',
+          `Report ready.\n[FILE: ${file.path}]`,
+          {
+            taskId: 'workflow-1',
+            turnId: 'notification-1',
+            kind: 'workflow',
+            status: 'completed',
+            turnComplete: true,
+            channelWorkflowOrigin: origin,
+          },
+        );
+
+        const calls = directSendCalls();
+        expect(calls).toHaveLength(withCard ? 1 : 2);
+        expect(
+          JSON.parse(String((calls[0]![1] as RequestInit).body)),
+        ).toMatchObject({
+          userIds: [origin.chatId],
+          msgKey: 'sampleFile',
+        });
+        expect(msgParamOf(calls[0]!)).toMatchObject({ fileName: 'report.txt' });
+        if (withCard) {
+          expect(create).toHaveBeenCalledWith(
+            expect.objectContaining({
+              target: { chatId: origin.chatId, isGroup: false },
+              cardParamMap: expect.objectContaining({
+                content: expect.stringContaining('Report ready.'),
+              }),
+            }),
+          );
+        } else {
+          expect(
+            JSON.parse(String((calls[1]![1] as RequestInit).body)),
+          ).toMatchObject({
+            userIds: [origin.chatId],
+            msgKey: 'sampleMarkdown',
+          });
+          expect(msgParamOf(calls[1]!).text).toContain('Report ready.');
+          expect(msgParamOf(calls[1]!).text).not.toContain(
+            'File delivery failed',
+          );
+        }
+      } finally {
+        rmSync(file.dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('accepts direct-message targets only for webhooks', () => {
     const channel = proactive(createChannel());

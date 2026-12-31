@@ -24,7 +24,10 @@
 import { render } from 'ink-testing-library';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { SettingsDialog } from './SettingsDialog.js';
-import { LoadedSettings, SettingScope } from '../../config/settings.js';
+import {
+  LoadedSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { VimModeProvider } from '../contexts/VimModeContext.js';
 import { KeypressProvider } from '../contexts/KeypressContext.js';
 import { act } from 'react';
@@ -33,8 +36,12 @@ import {
   getSettingDefinition,
   saveModifiedSettings,
   TEST_ONLY,
-} from '../../config/settingsUtils.js';
-import { OUTPUT_LANGUAGE_AUTO } from '../../i18n/languageUtils.js';
+} from '@qwen-code/settings/config/settingsUtils.js';
+import {
+  OUTPUT_LANGUAGE_AUTO,
+  persistWorkspaceOutputLanguage,
+  writeOutputLanguageAndRegisterPath,
+} from '@qwen-code/serve/support/i18n/languageUtils.js';
 
 // Mock the VimModeContext
 const mockToggleVimEnabled = vi.fn();
@@ -100,14 +107,19 @@ const createMockSettings = (
     new Set(),
   );
 
-vi.mock('../../config/settingsSchema.js', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('../../config/settingsSchema.js')>();
-  return {
-    ...original,
-    getSettingsSchema: vi.fn(original.getSettingsSchema),
-  };
-});
+vi.mock(
+  '@qwen-code/settings/config/settingsSchema.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/settings/config/settingsSchema.js')
+      >();
+    return {
+      ...original,
+      getSettingsSchema: vi.fn(original.getSettingsSchema),
+    };
+  },
+);
 
 vi.mock('../contexts/VimModeContext.js', async () => {
   const actual = await vi.importActual('../contexts/VimModeContext.js');
@@ -130,19 +142,24 @@ vi.mock('../contexts/VimModeContext.js', async () => {
   };
 });
 
-vi.mock('../../config/settingsUtils.js', async () => {
-  const actual = await vi.importActual('../../config/settingsUtils.js');
+vi.mock('@qwen-code/settings/config/settingsUtils.js', async () => {
+  const actual = await vi.importActual(
+    '@qwen-code/settings/config/settingsUtils.js',
+  );
   return {
     ...actual,
     saveModifiedSettings: vi.fn(),
   };
 });
 
-vi.mock('../../i18n/languageUtils.js', async () => {
-  const actual = await vi.importActual('../../i18n/languageUtils.js');
+vi.mock('@qwen-code/serve/support/i18n/languageUtils.js', async () => {
+  const actual = await vi.importActual(
+    '@qwen-code/serve/support/i18n/languageUtils.js',
+  );
   return {
     ...actual,
     updateOutputLanguageFile: vi.fn(),
+    persistWorkspaceOutputLanguage: vi.fn(),
     writeOutputLanguageAndRegisterPath: vi.fn(),
   };
 });
@@ -255,6 +272,22 @@ describe('SettingsDialog', () => {
       expect(output).toContain('Enter to select');
     });
 
+    it('keeps the existing eight-item list limit on tall terminals', () => {
+      const { lastFrame } = render(
+        <KeypressProvider kittyProtocolEnabled={false}>
+          <SettingsDialog
+            settings={createMockSettings()}
+            onSelect={vi.fn()}
+            availableTerminalHeight={100}
+          />
+        </KeypressProvider>,
+      );
+      const ninthLabel = getSettingDefinition(getDialogSettingKeys()[8])?.label;
+      expect(ninthLabel).toBeTruthy();
+      expect(lastFrame()).not.toContain(ninthLabel);
+      expect((lastFrame() ?? '').split('\n').length).toBeLessThan(32);
+    });
+
     it('should show settings list with default values', () => {
       const settings = createMockSettings();
       const onSelect = vi.fn();
@@ -268,21 +301,6 @@ describe('SettingsDialog', () => {
       const output = lastFrame();
       // Should show some default settings
       expect(output).toContain('●'); // Active indicator
-    });
-
-    it('should highlight first setting by default', () => {
-      const settings = createMockSettings();
-      const onSelect = vi.fn();
-
-      const { lastFrame } = render(
-        <KeypressProvider kittyProtocolEnabled={false}>
-          <SettingsDialog settings={settings} onSelect={onSelect} />
-        </KeypressProvider>,
-      );
-
-      const output = lastFrame();
-      // First item should be highlighted with green color and active indicator
-      expect(output).toContain('●');
     });
   });
 
@@ -785,25 +803,6 @@ describe('SettingsDialog', () => {
 
       unmount();
     });
-
-    it('should handle vim mode setting specially', async () => {
-      const settings = createMockSettings();
-      const onSelect = vi.fn();
-
-      const { stdin, unmount } = render(
-        <KeypressProvider kittyProtocolEnabled={false}>
-          <SettingsDialog settings={settings} onSelect={onSelect} />
-        </KeypressProvider>,
-      );
-
-      // Navigate to vim mode setting and toggle it
-      // This would require knowing the exact position, so we'll just test that the mock is called
-      stdin.write(TerminalKeys.ENTER as string); // Enter key
-      await wait();
-
-      // The mock should potentially be called if vim mode was toggled
-      unmount();
-    });
   });
 
   describe('Scope Selection', () => {
@@ -824,31 +823,6 @@ describe('SettingsDialog', () => {
       // Select different scope (numbers 1-3 typically available)
       stdin.write('2'); // Select second scope option
       await wait();
-
-      unmount();
-    });
-
-    it('should reset to settings focus when scope is selected', async () => {
-      const settings = createMockSettings();
-      const onSelect = vi.fn();
-
-      const { lastFrame, unmount } = render(
-        <KeypressProvider kittyProtocolEnabled={false}>
-          <SettingsDialog settings={settings} onSelect={onSelect} />
-        </KeypressProvider>,
-      );
-
-      // Wait for initial render
-      await waitFor(() => {
-        expect(lastFrame()).toContain('Tool Approval Mode');
-      });
-
-      // The UI should show settings mode is active (scope is in separate view)
-      expect(lastFrame()).toContain('●\uFE0E Tool Approval Mode'); // Settings section active
-      expect(lastFrame()).not.toContain('Apply To'); // Scope is in a separate view
-
-      // This test validates the initial state - scope selection is now
-      // accessed via Tab key, not shown alongside settings
 
       unmount();
     });
@@ -1160,63 +1134,83 @@ describe('SettingsDialog', () => {
   });
 
   describe('Output Language', () => {
-    it('treats empty output language as auto', async () => {
-      const settings = createMockSettings({
-        general: { outputLanguage: 'en' },
-      });
-
-      const { stdin, unmount, lastFrame } = render(
-        <KeypressProvider kittyProtocolEnabled={false}>
-          <SettingsDialog settings={settings} onSelect={() => {}} />
-        </KeypressProvider>,
-      );
-
-      await waitFor(() => {
-        expect(lastFrame()).toContain('Settings');
-      });
-
-      // Navigate to the output language setting, start editing, then commit empty.
-      // Avoid hard-coding the item index because schema-driven ordering can differ by platform.
-      const outputLanguageIndex = getDialogSettingKeys().indexOf(
-        'general.outputLanguage',
-      );
-      expect(outputLanguageIndex).toBeGreaterThanOrEqual(0);
-
-      const press = async (key: string) => {
-        act(() => {
-          stdin.write(key);
+    it.each(['user', 'workspace'])(
+      'treats empty output language as auto in %s scope',
+      async (scope) => {
+        const settings = createMockSettings({
+          general: { outputLanguage: 'en' },
         });
-        await wait();
-      };
 
-      for (let i = 0; i < outputLanguageIndex; i++) {
-        await press(TerminalKeys.DOWN_ARROW as string);
-      }
-      await press(TerminalKeys.ENTER as string);
-      await press(TerminalKeys.ENTER as string);
+        const { stdin, unmount, lastFrame } = render(
+          <KeypressProvider kittyProtocolEnabled={false}>
+            <SettingsDialog settings={settings} onSelect={() => {}} />
+          </KeypressProvider>,
+        );
 
-      // Empty input should set 'auto' in settings (rule file is updated on restart)
-      await waitFor(() => {
+        await waitFor(() => {
+          expect(lastFrame()).toContain('Settings');
+        });
+
+        // Navigate to the output language setting, start editing, then commit empty.
+        // Avoid hard-coding the item index because schema-driven ordering can differ by platform.
+        const outputLanguageIndex = getDialogSettingKeys().indexOf(
+          'general.outputLanguage',
+        );
+        expect(outputLanguageIndex).toBeGreaterThanOrEqual(0);
+
+        const press = async (key: string) => {
+          act(() => {
+            stdin.write(key);
+          });
+          await wait();
+        };
+
+        if (scope === 'workspace') {
+          await press(TerminalKeys.TAB);
+          await press('2');
+        }
+        for (let i = 0; i < outputLanguageIndex; i++) {
+          await press(TerminalKeys.DOWN_ARROW as string);
+        }
+        await press(TerminalKeys.ENTER as string);
+        await press(TerminalKeys.ENTER as string);
+
+        if (scope === 'workspace') {
+          expect(persistWorkspaceOutputLanguage).toHaveBeenCalledWith(
+            process.cwd(),
+            'auto',
+            expect.any(Function),
+          );
+          expect(writeOutputLanguageAndRegisterPath).not.toHaveBeenCalled();
+          unmount();
+          return;
+        }
+        expect(writeOutputLanguageAndRegisterPath).toHaveBeenCalledWith(
+          'auto',
+          undefined,
+        );
+        await waitFor(() => {
+          const outputLanguageCall = vi
+            .mocked(saveModifiedSettings)
+            .mock.calls.find((call) =>
+              (call[0] as Set<string>).has('general.outputLanguage'),
+            );
+          expect(outputLanguageCall).toBeTruthy();
+        });
+
         const outputLanguageCall = vi
           .mocked(saveModifiedSettings)
           .mock.calls.find((call) =>
             (call[0] as Set<string>).has('general.outputLanguage'),
           );
-        expect(outputLanguageCall).toBeTruthy();
-      });
+        // Should save 'auto' to settings
+        expect(outputLanguageCall?.[1]).toMatchObject({
+          general: { outputLanguage: OUTPUT_LANGUAGE_AUTO },
+        });
 
-      const outputLanguageCall = vi
-        .mocked(saveModifiedSettings)
-        .mock.calls.find((call) =>
-          (call[0] as Set<string>).has('general.outputLanguage'),
-        );
-      // Should save 'auto' to settings
-      expect(outputLanguageCall?.[1]).toMatchObject({
-        general: { outputLanguage: OUTPUT_LANGUAGE_AUTO },
-      });
-
-      unmount();
-    });
+        unmount();
+      },
+    );
   });
 
   describe('Keyboard Shortcuts Edge Cases', () => {
@@ -1274,25 +1268,6 @@ describe('SettingsDialog', () => {
       await wait();
 
       // Should reset the current setting to its default value
-      unmount();
-    });
-
-    it('should handle navigation when only one setting exists', async () => {
-      const settings = createMockSettings();
-      const onSelect = vi.fn();
-
-      const { stdin, unmount } = render(
-        <KeypressProvider kittyProtocolEnabled={false}>
-          <SettingsDialog settings={settings} onSelect={onSelect} />
-        </KeypressProvider>,
-      );
-
-      // Try to navigate when potentially at bounds
-      stdin.write(TerminalKeys.DOWN_ARROW as string);
-      await wait();
-      stdin.write(TerminalKeys.UP_ARROW as string);
-      await wait();
-
       unmount();
     });
 

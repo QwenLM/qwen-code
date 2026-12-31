@@ -15,10 +15,15 @@ import type {
 } from '@google/genai';
 import { FinishReason } from '@google/genai';
 import { QwenContentGenerator } from './qwenContentGenerator.js';
-import { SharedTokenManager } from './sharedTokenManager.js';
+import {
+  SharedTokenManager,
+  TokenError,
+  TokenManagerError,
+} from './sharedTokenManager.js';
 import type { Config } from '../config/config.js';
 import { AuthType } from '../core/contentGenerator.js';
 import { collect, userText } from '../test-utils/model-fixtures.js';
+import { retryContext } from '../utils/retryContext.js';
 
 // Mock OpenAI client to avoid real network calls
 vi.mock('openai', () => ({
@@ -104,7 +109,8 @@ vi.mock('../core/openaiContentGenerator/pipeline.js', () => ({
 }));
 
 // Mock SharedTokenManager
-vi.mock('./sharedTokenManager.js', () => ({
+vi.mock('./sharedTokenManager.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./sharedTokenManager.js')>()),
   SharedTokenManager: class {
     private static instance: unknown = null;
     private mockCredentials: QwenCredentials | null = null;
@@ -503,11 +509,19 @@ describe('QwenContentGenerator', () => {
       expect(mockQwenClient.refreshAccessToken).toHaveBeenCalled();
     });
 
-    it('should handle token refresh failure', async () => {
-      const message = `${TOKEN_FAILURE}. Please re-authenticate.`;
-      tokenManagerMock().setMockError(new Error(message));
-      await expect(generate()).rejects.toThrow(message);
-      tokenManagerMock().setMockError(null);
+    it('reports a network failure without asking for a new login', async () => {
+      const cause = new TokenManagerError(TokenError.NETWORK_ERROR, 'offline');
+      tokenManagerMock().setMockError(cause);
+      try {
+        const result = generate();
+        await expect(result).rejects.toMatchObject({
+          cause,
+          message: expect.stringMatching(/network/i),
+        });
+        await expect(result).rejects.not.toThrow(/expired|re-authenticate/i);
+      } finally {
+        tokenManagerMock().setMockError(null);
+      }
     });
 
     it('should update endpoint when token is refreshed', async () => {
@@ -616,6 +630,34 @@ describe('QwenContentGenerator', () => {
       expect(mockGenerateContent).toHaveBeenCalledTimes(2);
       expect(mockQwenClient.refreshAccessToken).toHaveBeenCalled();
       restore();
+    });
+
+    it('returns the first auth error for a single attempt', async () => {
+      const authError = { status: 401, message: 'Unauthorized' };
+      const mockGenerateContent = vi
+        .fn()
+        .mockRejectedValueOnce(authError)
+        .mockResolvedValueOnce(createMockResponse('Success after retry'));
+      const restore = patchParent('generateContent', mockGenerateContent);
+      mockToken();
+
+      try {
+        await expect(
+          retryContext.run(
+            {
+              attempt: 1,
+              retryTotalDelayMs: 0,
+              requestSetupMs: 0,
+              singleAttempt: true,
+            },
+            generate,
+          ),
+        ).rejects.toBe(authError);
+        expect(mockGenerateContent).toHaveBeenCalledTimes(1);
+        expect(mockQwenClient.refreshAccessToken).not.toHaveBeenCalled();
+      } finally {
+        restore();
+      }
     });
 
     it('should not retry non-authentication errors', async () => {

@@ -122,6 +122,27 @@ describe('event-adapter (ServerGeminiStreamEvent -> neutral)', () => {
     ).toEqual([{ type: 'tool-end', id: 'c1', success: true, summary: 'ok' }]);
   });
 
+  it('maps tool_call_confirmation with confirmType when present', () => {
+    const map = createEventMapper();
+    expect(
+      map({
+        type: 'tool_call_confirmation',
+        value: {
+          request: { callId: 'c3', name: 'mcp__fs__write_file' },
+          details: { title: 'Confirm MCP', type: 'mcp' },
+        },
+      } as unknown as AnyEv),
+    ).toEqual([
+      {
+        type: 'confirm',
+        id: 'c3',
+        tool: 'mcp__fs__write_file',
+        title: 'Confirm MCP',
+        confirmType: 'mcp',
+      },
+    ]);
+  });
+
   it('carries FileDiff resultDisplay as a structured diff payload', () => {
     const map = createEventMapper();
     const fileDiff = '@@ -1,1 +1,1 @@\n-old\n+new';
@@ -278,6 +299,42 @@ describe('event-adapter (ServerGeminiStreamEvent -> neutral)', () => {
         text: '⚠  Response stopped due to image safety violations.',
       });
     });
+
+    it('prefers the provider refusal message', () => {
+      const map = createEventMapper();
+      const out = map({
+        type: 'finished',
+        value: {
+          reason: 'SAFETY',
+          finishMessage: 'Response refused due to cyber-related safety policy.',
+        },
+      } as unknown as AnyEv);
+      expect(out).toContainEqual({
+        type: 'info',
+        text: '⚠  Response refused due to cyber-related safety policy.',
+      });
+    });
+
+    it('keeps the curated notice when a non-safety reason carries provider text', () => {
+      const map = createEventMapper();
+      const out = map({
+        type: 'finished',
+        value: {
+          reason: 'MAX_TOKENS',
+          finishMessage: 'Provider-authored stop detail.',
+        },
+      } as unknown as AnyEv);
+      expect(out).toContainEqual({
+        type: 'info',
+        text: '⚠  Response truncated due to token limits.',
+      });
+      expect(
+        out.some(
+          (item) =>
+            item.type === 'info' && item.text.includes('Provider-authored'),
+        ),
+      ).toBe(false);
+    });
   });
 
   describe('error events', () => {
@@ -360,6 +417,29 @@ describe('event-adapter (ServerGeminiStreamEvent -> neutral)', () => {
       expect((out[1] as { text: string }).text).toContain(
         '\n⚠️ screenshots dropped',
       );
+    });
+
+    it('labels repetitive-tool-calls recovery compaction triggers (#20673)', () => {
+      const map = createEventMapper({ getModelName: () => 'm' });
+      const out = map({
+        type: 'chat_compressed',
+        value: {
+          originalTokenCount: 300,
+          newTokenCount: 120,
+          originalTokenCountIsEstimated: true,
+          newTokenCountIsEstimated: true,
+          triggerReason: 'repetitive_tool_calls',
+        },
+      } as unknown as AnyEv);
+      expect(out).toEqual([
+        { type: 'retry-countdown-clear' },
+        {
+          type: 'info',
+          text: expect.stringContaining(
+            'was rejected for repetitive tool calls by m and was automatically compacted to recover',
+          ),
+        },
+      ]);
     });
 
     it('maps retry with retryInfo to a structured countdown event', () => {

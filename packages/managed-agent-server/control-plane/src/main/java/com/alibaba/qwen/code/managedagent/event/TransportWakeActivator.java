@@ -2,7 +2,9 @@ package com.alibaba.qwen.code.managedagent.event;
 
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelope;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelopes;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.TransportConsumerStore;
 import com.alibaba.qwen.code.managedagent.repository.TransportConsumerStore.WakeFence;
 import org.slf4j.Logger;
@@ -58,6 +60,8 @@ public class TransportWakeActivator implements Closeable {
         SETTLED,
         /** A live writer holds the Session; its own wake pump runs the input. */
         OWNED,
+        /** A clean suspension's stamp shows nothing due now; the backstop owns the next attempt. */
+        NOT_DUE,
         /** This Harness cannot load Sessions now. */
         UNAVAILABLE,
         /** Redelivered, duplicated or older than an already-claimed wake. */
@@ -72,8 +76,6 @@ public class TransportWakeActivator implements Closeable {
     public enum LoadOutcome {
         /** This node loaded the Session. */
         ACTIVATED,
-        /** This node already holds an attachment for the Session. */
-        ALREADY_ATTACHED,
         /** The load failed and SQL now shows another live writer. */
         FENCED,
         /** The load failed otherwise; SQL scan or source-ledger recovery applies. */
@@ -84,6 +86,7 @@ public class TransportWakeActivator implements Closeable {
     private final HarnessConnector harness;
     private final Consumer<String> activated;
     private final Executor loads;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     /**
      * @param activated told the session id of every Session this node
@@ -106,6 +109,10 @@ public class TransportWakeActivator implements Closeable {
         this.harness = harness;
         this.activated = activated;
         this.loads = loads;
+    }
+
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     /** Stops the load pool; a load in flight finishes or times out. */
@@ -139,6 +146,9 @@ public class TransportWakeActivator implements Closeable {
         if (fence.liveWriter()) {
             return Outcome.OWNED;
         }
+        if (fence.backstopOwned()) {
+            return Outcome.NOT_DUE;
+        }
         if (!harness.isAvailable()) {
             return Outcome.UNAVAILABLE;
         }
@@ -148,7 +158,9 @@ public class TransportWakeActivator implements Closeable {
             return Outcome.DUPLICATE;
         }
         try {
-            loads.execute(() -> load(envelope));
+            loads.execute(tracer.wrap(() -> {
+                load(envelope);
+            }));
             return Outcome.SCHEDULED;
         } catch (RejectedExecutionException full) {
             LOG.warn("transport wake load pool is full; the wake is left to"
@@ -163,12 +175,13 @@ public class TransportWakeActivator implements Closeable {
         String tenantId = envelope.tenantId();
         String sessionId = envelope.sessionId();
         try {
-            if (!harness.activateForWake(tenantId, sessionId)) {
-                LOG.debug("transport wake found the Session already attached"
-                        + " tenant={} session={} sequence={}", tenantId,
-                        sessionId, envelope.sequence());
-                return LoadOutcome.ALREADY_ATTACHED;
-            }
+            // Passive, as the backstop scan loads: a wake never drives a
+            // crashed Session's Runtime recovery or its foreground Turn
+            // (docs/design/2026-11-19-managed-control-plane-wake.md §4.2).
+            HarnessClaimWait.awaiting(() -> {
+                harness.recoverForWake(tenantId, sessionId);
+                return null;
+            });
             activated.accept(sessionId);
             return LoadOutcome.ACTIVATED;
         } catch (RuntimeException failure) {

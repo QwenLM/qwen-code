@@ -81,4 +81,24 @@ describe('InteractiveSession.start source pins (#13552)', () => {
     expect(source).toContain('this.closed = true;');
     expect(source).toContain('Session closed while waiting for text:');
   });
+
+  it('pins TMPDIR in the isolated env', () => {
+    // Isolated sessions need the run's temp directory. Check its assignment
+    // comes before the child env is built from baseEnv.
+    const forwardAt = source.search(
+      /if \(\s*options\?\.inheritEnv === false &&\s*process\.env\['TMPDIR'\] !== undefined\s*\) \{\s*baseEnv\['TMPDIR'\] = process\.env\['TMPDIR'\];/,
+    );
+    const envBuiltAt = source.indexOf('const env = {');
+    expect(forwardAt).toBeGreaterThan(-1);
+    expect(envBuiltAt).toBeGreaterThan(forwardAt);
+  });
+
+  it('defaults QWEN_USAGE_STATISTICS_ENABLED=false before merging caller env', () => {
+    const optOutAt = source.indexOf(
+      "baseEnv['QWEN_USAGE_STATISTICS_ENABLED'] = 'false';",
+    );
+    const envBuiltAt = source.indexOf('const env = {');
+    expect(optOutAt).toBeGreaterThan(-1);
+    expect(envBuiltAt).toBeGreaterThan(optOutAt);
+  });
 });

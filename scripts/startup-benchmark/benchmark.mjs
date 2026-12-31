@@ -27,8 +27,10 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import {
   CREDENTIAL_SOURCES,
+  RENDERERS,
   makeRunEnvironment,
   quantiles,
+  resolveLaunchCommand,
   runHeadless,
   runInteractive,
   startModelServer,
@@ -38,6 +40,9 @@ const { values: options } = parseArgs({
   options: {
     base: { type: 'string' },
     head: { type: 'string' },
+    'base-runtime': { type: 'string' },
+    'head-runtime': { type: 'string' },
+    renderer: { type: 'string' },
     pairs: { type: 'string', default: '20' },
     warmup: { type: 'string', default: '2' },
     mode: { type: 'string', default: 'both' },
@@ -50,10 +55,11 @@ const { values: options } = parseArgs({
 if (
   !options.base ||
   !options.head ||
-  !CREDENTIAL_SOURCES.includes(options.credentials)
+  !CREDENTIAL_SOURCES.includes(options.credentials) ||
+  (options.renderer !== undefined && !RENDERERS.includes(options.renderer))
 ) {
   console.error(
-    'Usage: benchmark.mjs --base <cli-entry.js> --head <cli-entry.js> [--pairs N] [--mode interactive|headless|both] [--cold] [--silent-terminal] [--credentials shell|settings|dotenv] [--json file]',
+    'Usage: benchmark.mjs --base <script|executable> --head <script|executable> [--base-runtime <bin>] [--head-runtime <bin>] [--renderer ink|opentui] [--pairs N] [--mode interactive|headless|both] [--cold] [--silent-terminal] [--credentials shell|settings|dotenv] [--json file]',
   );
   process.exit(2);
 }
@@ -61,6 +67,14 @@ if (
 const builds = {
   base: path.resolve(options.base),
   head: path.resolve(options.head),
+};
+const runtimes = {
+  base: options['base-runtime'],
+  head: options['head-runtime'],
+};
+const launch = {
+  base: resolveLaunchCommand(builds.base, { runtime: runtimes.base }),
+  head: resolveLaunchCommand(builds.head, { runtime: runtimes.head }),
 };
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-startup-bench-'));
 const cacheDirs = {
@@ -77,14 +91,17 @@ async function runOnce(build, mode) {
     modelServer,
     tmpDir: options.cold ? undefined : cacheDirs[build],
     credentials: options.credentials,
+    renderer: options.renderer,
+    cold: options.cold,
   });
+  const target = launch[build];
   const args = [
-    builds[build],
+    ...target.args,
     ...(mode === 'headless' ? ['-p', 'say hi'] : []),
   ];
   if (mode === 'interactive') {
     return runInteractive({
-      command: process.execPath,
+      command: target.command,
       args,
       cwd: run.cwd,
       env: run.env,
@@ -92,7 +109,7 @@ async function runOnce(build, mode) {
     });
   }
   const r = await runHeadless({
-    command: process.execPath,
+    command: target.command,
     args,
     cwd: run.cwd,
     env: run.env,
@@ -152,12 +169,12 @@ for (const mode of modes) {
     `\n${mode} (${options.pairs} pairs, credentials: ${options.credentials})`,
   );
   console.log(
-    'metric            base p50/p75        head p50/p75        paired Δ   head won',
+    'metric            base p50/p75/p95          head p50/p75/p95          paired Δ   head won',
   );
   for (const metric of metrics[mode]) {
     const r = report[mode][metric];
     console.log(
-      `${metric.padEnd(16)}  ${`${fmt(r.base.p50, metric)} / ${fmt(r.base.p75, metric)}`.padEnd(18)}  ${`${fmt(r.head.p50, metric)} / ${fmt(r.head.p75, metric)}`.padEnd(18)}  ${fmt(r.pairedMedianDelta, metric).padStart(8)}   ${r.headWins}/${options.pairs}`,
+      `${metric.padEnd(16)}  ${`${fmt(r.base.p50, metric)} / ${fmt(r.base.p75, metric)} / ${fmt(r.base.p95, metric)}`.padEnd(24)}  ${`${fmt(r.head.p50, metric)} / ${fmt(r.head.p75, metric)} / ${fmt(r.head.p95, metric)}`.padEnd(24)}  ${fmt(r.pairedMedianDelta, metric).padStart(8)}   ${r.headWins}/${options.pairs}`,
     );
   }
   if (report[mode].screenChanged) {
@@ -169,5 +186,5 @@ for (const mode of modes) {
 if (options.json)
   fs.writeFileSync(
     options.json,
-    JSON.stringify({ builds, options, report }, null, 2),
+    JSON.stringify({ builds, runtimes, launch, options, report }, null, 2),
   );

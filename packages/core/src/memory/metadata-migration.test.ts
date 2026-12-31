@@ -972,6 +972,9 @@ describe('memory metadata migration', () => {
 
     expect(result.committed).toBe(1);
     expect(systemPrompt).toContain('at most 64 characters');
+    expect(systemPrompt).toContain(
+      'Keep description to a single line of at most 512 characters',
+    );
   });
 
   it('rebuilds vocabulary after every successful file', async () => {
@@ -1575,6 +1578,34 @@ describe('memory metadata migration', () => {
       'utf-8',
     );
     expect(updated).toContain('name: Migrated memory');
+  });
+
+  it('does not surface the raw mode token when a migration is cancelled', async () => {
+    // The abort rethrow at the candidate loop only lets a message escape
+    // when the caller's signal is aborted, so the mock has to abort during
+    // the agent call and the test must not inject its own generateMetadata.
+    await write('project/legacy.md', legacyContent());
+    const controller = new AbortController();
+    vi.mocked(runForkedAgent).mockImplementationOnce(async () => {
+      controller.abort();
+      return {
+        status: 'cancelled',
+        terminateReason: 'CANCELLED',
+        filesTouched: [],
+      };
+    });
+
+    await expect(
+      runMemoryMetadataMigration({
+        config: {
+          getMemoryAgentTimeoutMinutes: () => undefined,
+        } as unknown as Config,
+        projectRoot,
+        root: memoryRoot,
+        scope: 'project',
+        abortSignal: controller.signal,
+      }),
+    ).rejects.toThrow('Metadata migration agent failed');
   });
 
   it('caps the content handed to the agent, not just the reported char count', async () => {

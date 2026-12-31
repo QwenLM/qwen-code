@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DaemonChannelStartupRequest,
   DaemonChannelUpsertRequest,
@@ -13,6 +13,7 @@ import type {
 import { useDaemonWorkspace } from '../DaemonWorkspaceProvider.js';
 import type {
   DaemonChannelPairingActions,
+  DaemonChannelQrLoginHandlers,
   DaemonChannelsResource,
   DaemonResourceOptions,
 } from '../types.js';
@@ -24,6 +25,13 @@ interface WorkspaceChannelsResource extends DaemonChannelsResource {
 
 interface DaemonChannelsOptions extends DaemonResourceOptions {
   workspaceCwd?: string;
+  /**
+   * This tab's daemon-registered client id. QR-login routes use it to attribute
+   * a login to the tab that created it, so a peer tab neither reattaches nor
+   * cancels it. Omitted when no session is attached, which keeps the previous
+   * id-less behaviour rather than sending an id the daemon would reject.
+   */
+  clientId?: string;
 }
 
 export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
@@ -32,7 +40,11 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
     client,
     workspaceCwd: providerWorkspaceCwd,
   } = useDaemonWorkspace();
-  const { workspaceCwd: requestedWorkspaceCwd, ...resourceOptions } = options;
+  const {
+    workspaceCwd: requestedWorkspaceCwd,
+    clientId,
+    ...resourceOptions
+  } = options;
   const workspaceCwd = requestedWorkspaceCwd ?? providerWorkspaceCwd;
   const usesProviderWorkspace = workspaceCwd === providerWorkspaceCwd;
   const workspaceClient = useMemo(
@@ -44,21 +56,33 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
   );
   const enabled =
     resourceOptions.enabled !== false && workspaceCwd !== undefined;
+  const [errorWorkspaces] = useState(() => new WeakMap<Error, string>());
+  const loadSeqRef = useRef(0);
   const load = useCallback(async (): Promise<WorkspaceChannelsResource> => {
     if (!workspaceCwd) {
       throw new Error('Channel management requires a workspace.');
     }
-    const data = workspaceClient
-      ? await Promise.all([
-          workspaceClient.workspaceChannelTypes(),
-          workspaceClient.workspaceChannels(),
-        ]).then(([catalog, snapshot]) => ({ catalog, snapshot }))
-      : await actions.loadChannels();
-    return {
-      ...data,
-      workspaceCwd,
-    };
-  }, [actions, workspaceClient, workspaceCwd]);
+    const seq = ++loadSeqRef.current;
+    try {
+      const data = workspaceClient
+        ? await Promise.all([
+            workspaceClient.workspaceChannelTypes(),
+            workspaceClient.workspaceChannels(),
+          ]).then(([catalog, snapshot]) => ({ catalog, snapshot }))
+        : await actions.loadChannels();
+      return {
+        ...data,
+        workspaceCwd,
+      };
+    } catch (error) {
+      const normalized =
+        error instanceof Error ? error : new Error(String(error));
+      if (seq === loadSeqRef.current) {
+        errorWorkspaces.set(normalized, workspaceCwd);
+      }
+      throw normalized;
+    }
+  }, [actions, errorWorkspaces, workspaceClient, workspaceCwd]);
   const resource = useDaemonResource(load, {
     ...resourceOptions,
     autoLoad: false,
@@ -171,12 +195,38 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
     [actions.channelPairing, workspaceClient],
   );
 
+  const qrLogin = useMemo<DaemonChannelQrLoginHandlers>(() => {
+    return workspaceClient
+      ? {
+          start: (name) =>
+            workspaceClient.startWorkspaceChannelQrLogin(name, { clientId }),
+          state: (loginId) =>
+            workspaceClient.workspaceChannelQrLogin(loginId, { clientId }),
+          cancel: (loginId) =>
+            workspaceClient.cancelWorkspaceChannelQrLogin(loginId, {
+              clientId,
+            }),
+          release: (loginId) =>
+            actions.channelQrLogin.release(loginId, clientId, workspaceCwd),
+        }
+      : {
+          start: (name) => actions.channelQrLogin.start(name, clientId),
+          state: (loginId) => actions.channelQrLogin.state(loginId, clientId),
+          cancel: (loginId) => actions.channelQrLogin.cancel(loginId, clientId),
+          release: (loginId) =>
+            actions.channelQrLogin.release(loginId, clientId, workspaceCwd),
+        };
+  }, [actions.channelQrLogin, workspaceClient, clientId, workspaceCwd]);
+
   return {
     data: current
       ? { catalog: current.catalog, snapshot: current.snapshot }
       : undefined,
     loading: resource.loading,
-    error: resource.error,
+    error:
+      resource.error && errorWorkspaces.get(resource.error) === workspaceCwd
+        ? resource.error
+        : undefined,
     reload,
     catalog: current?.catalog ?? [],
     snapshot: current?.snapshot,
@@ -188,5 +238,6 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
     stop,
     restart,
     pairing,
+    qrLogin,
   };
 }

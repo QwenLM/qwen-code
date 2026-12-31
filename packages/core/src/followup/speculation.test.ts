@@ -12,8 +12,10 @@ import {
   startSpeculation,
   type SpeculationState,
 } from './speculation.js';
-import type { Content } from '@google/genai';
+import type { Content, Part } from '@google/genai';
 import { ApprovalMode, type Config } from '../config/config.js';
+import * as agentLoop from '../core/agent-loop.js';
+import type { ToolInvocationGuard } from '../core/tool-invocation-guard.js';
 import type { CacheSafeParams } from '../agents/forkedAgent.js';
 import type { LlmClient } from '../core/client.js';
 import type { ToolResultBoundaryObservation } from '../tools/tool-result-boundary-diagnostics.js';
@@ -24,6 +26,7 @@ import {
   fnResponse,
   modelText,
 } from '../test-utils/model-fixtures.js';
+import { OverlayFs } from './overlayFs.js';
 
 const forkedAgentMocks = vi.hoisted(() => ({
   getCacheSafeParams: vi.fn<
@@ -57,6 +60,10 @@ vi.mock('../agents/forkedAgent.js', () => ({
   createForkedChat: forkedAgentMocks.createForkedChat.mockImplementation(
     () => ({
       sendMessageStream: forkedAgentMocks.sendMessageStream,
+      // The Turn's error path calls this before yielding an Error event; a
+      // real LlmChat has it. Without it the error path throws a TypeError and
+      // masks whether throwErrors is set.
+      maybeIncludeSchemaDepthContext: async () => {},
     }),
   ),
   runForkedAgent: forkedAgentMocks.runForkedAgent,
@@ -72,6 +79,23 @@ vi.mock('../agents/forkedAgent.js', () => ({
 afterEach(() => {
   vi.clearAllMocks();
 });
+
+// A response chunk as a real GenerateContentResponse exposes it: the
+// functionCalls getter is derived from the candidate parts, so a fixture
+// cannot disagree with itself. The Turn reads functionCalls; the raw-chunk
+// round reads the parts.
+function responseChunk(parts: Part[]) {
+  const functionCalls = parts
+    .filter((p) => p.functionCall)
+    .map((p) => p.functionCall!);
+  return {
+    type: 'chunk',
+    value: {
+      candidates: [{ content: { parts } }],
+      ...(functionCalls.length > 0 ? { functionCalls } : {}),
+    },
+  };
+}
 
 describe('startSpeculation', () => {
   it('rejects tool sandbox sessions before starting host speculation', async () => {
@@ -98,6 +122,22 @@ describe('startSpeculation', () => {
     expect(forkedAgentMocks.runForkedAgent).not.toHaveBeenCalled();
   });
 
+  it('returns an aborted state without starting when the parent signal is already aborted', async () => {
+    const config = {
+      getSessionId: vi.fn().mockReturnValue('spec-session'),
+    } as unknown as Config;
+    forkedAgentMocks.getCacheSafeParams.mockReturnValueOnce(
+      {} as CacheSafeParams,
+    );
+
+    await expect(
+      startSpeculation(config, 'read a.ts', AbortSignal.abort()),
+    ).resolves.toMatchObject({ status: 'aborted' });
+
+    expect(forkedAgentMocks.createForkedChat).not.toHaveBeenCalled();
+    expect(forkedAgentMocks.runForkedAgent).not.toHaveBeenCalled();
+  });
+
   it('stops before executing a permission-deferred tool', async () => {
     const ensureTool = vi.fn();
     const toolRegistry = {
@@ -118,24 +158,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    fnCall(
-                      'read_file',
-                      { path: '.env' },
-                      'call-permission-deferred',
-                    ),
-                  ],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: '.env' }, 'call-permission-deferred'),
+        ]);
       }
     });
 
@@ -177,24 +202,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    fnCall(
-                      'read_file',
-                      { path: 'a.ts' },
-                      'call-speculation-guard',
-                    ),
-                  ],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: 'a.ts' }, 'call-speculation-guard'),
+        ]);
       }
     });
 
@@ -246,24 +256,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    fnCall(
-                      'read_file',
-                      { path: 'a.ts' },
-                      'call-speculation-guard-allow',
-                    ),
-                  ],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: 'a.ts' }, 'call-speculation-guard-allow'),
+        ]);
       }
     });
 
@@ -318,24 +313,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    fnCall(
-                      'read_file',
-                      { path: 'a.ts' },
-                      'call-speculation-reject',
-                    ),
-                  ],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: 'a.ts' }, 'call-speculation-reject'),
+        ]);
       }
     });
 
@@ -400,24 +380,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    fnCall(
-                      'read_file',
-                      { path: 'a.ts' },
-                      'call-speculation-metadata',
-                    ),
-                  ],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: 'a.ts' }, 'call-speculation-metadata'),
+        ]);
       }
     });
 
@@ -461,18 +426,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [fnCall('read_file', { path: 'a.ts' }, 'call_123')],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: 'a.ts' }, 'call_123'),
+        ]);
       }
     });
 
@@ -515,38 +471,26 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    {
-                      functionCall: {
-                        ...(callId ? { id: callId } : {}),
-                        name: 'read_file',
-                        args: { path: 'a.ts' },
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
+        yield responseChunk([
+          {
+            functionCall: {
+              ...(callId ? { id: callId } : {}),
+              name: 'read_file',
+              args: { path: 'a.ts' },
+            },
           },
-        };
+        ]);
       }
     });
 
     const state = await startSpeculation(config, 'run command');
     await vi.waitFor(() => expect(state.status).toBe('completed'));
 
+    // An id-less call gets a generated id, and its response carries it.
+    const sentId = state.messages[1].parts?.[0].functionCall?.id;
+    expect(sentId).toEqual(callId ?? expect.any(String));
     const response = state.messages[2].parts?.[0].functionResponse;
-    if (callId) {
-      expect(response?.id).toBe(callId);
-    } else {
-      expect(response).not.toHaveProperty('id');
-    }
+    expect(response?.id).toBe(sentId);
     expect(response?.response).toEqual({
       error: 'Command timed out.\npartial output',
     });
@@ -583,20 +527,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    fnCall('read_file', { path: 'a.ts' }, 'call_error_raw'),
-                  ],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: 'a.ts' }, 'call_error_raw'),
+        ]);
       }
     });
 
@@ -640,24 +573,15 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: ['one', 'two'].map((id) => ({
-                    functionCall: {
-                      id,
-                      name: 'read_file',
-                      args: { path: `${id}.ts` },
-                    },
-                  })),
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk(
+          ['one', 'two'].map((id) => ({
+            functionCall: {
+              id,
+              name: 'read_file',
+              args: { path: `${id}.ts` },
+            },
+          })),
+        );
       }
     });
 
@@ -702,20 +626,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    fnCall('read_file', { path: 'image.png' }, 'call-image'),
-                  ],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: 'image.png' }, 'call-image'),
+        ]);
       }
     });
 
@@ -747,12 +660,7 @@ describe('startSpeculation', () => {
       })
       .mockReturnValueOnce(null);
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
-      yield {
-        type: 'chunk',
-        value: {
-          candidates: [{ content: { parts: [{ text: 'done' }] } }],
-        },
-      };
+      yield responseChunk([{ text: 'done' }]);
     });
 
     const state = await startSpeculation(config, 'do something');
@@ -805,18 +713,7 @@ describe.each([
       });
 
       forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [{ text: 'done' }],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([{ text: 'done' }]);
       });
 
       const state = await startSpeculation(config, 'do something');
@@ -935,4 +832,456 @@ describe('acceptSpeculation', () => {
     // not emit their injection events a second time.
     expect(markToolResultsInjected).toHaveBeenCalledWith(result.messages);
   });
+});
+
+describe('speculation model round on the shared agent loop', () => {
+  // Each scenario is the model's rounds as chunk parts; the mock exposes them
+  // as a real response does (functionCalls derived from the parts).
+  async function runScenario(rounds: Array<{ parts: Part[] }>) {
+    forkedAgentMocks.sendMessageStream.mockReset();
+    forkedAgentMocks.runForkedAgent.mockResolvedValue({
+      jsonResult: { suggestion: '' },
+    });
+    const execute = vi.fn().mockResolvedValue({
+      llmContent: 'file contents',
+      returnDisplay: 'file contents',
+    });
+    const toolRegistry = {
+      isPermissionDeferred: vi.fn().mockReturnValue(false),
+      ensureTool: vi.fn().mockResolvedValue({
+        build: vi.fn().mockReturnValue({
+          params: { path: 'a.ts' },
+          execute,
+        }),
+      }),
+    };
+    const config = {
+      getApprovalMode: vi.fn().mockReturnValue(ApprovalMode.DEFAULT),
+      getCwd: vi.fn().mockReturnValue(process.cwd()),
+      getFastModel: vi.fn().mockReturnValue(undefined),
+      getSessionId: vi.fn().mockReturnValue('spec-session'),
+      getTargetDir: vi.fn().mockReturnValue('/spec/cwd'),
+      getToolRegistry: vi.fn().mockReturnValue(toolRegistry),
+    } as unknown as Config;
+    forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
+      const round = forkedAgentMocks.sendMessageStream.mock.calls.length;
+      const chunk = rounds[round - 1];
+      if (!chunk) return;
+      yield responseChunk(chunk.parts);
+    });
+
+    const state = await startSpeculation(config, 'read a.ts');
+    await vi.waitFor(() => expect(state.status).toBe('completed'));
+    const snapshot = {
+      messages: state.messages,
+      status: state.status,
+      toolUseCount: state.toolUseCount,
+      executeCalls: execute.mock.calls.length,
+    };
+    await abortSpeculation(state);
+    return snapshot;
+  }
+
+  const call = (id: string) => ({
+    parts: [fnCall('read_file', { path: 'a.ts' }, id)],
+  });
+  const text = (value: string) => ({ parts: [{ text: value }] });
+  const summary = (messages: Content[]) =>
+    messages.map((m) => [
+      m.role,
+      ...(m.parts ?? []).map((p) =>
+        p.functionCall
+          ? `call ${p.functionCall.name} ${p.functionCall.id} ${JSON.stringify(p.functionCall.args)}`
+          : p.functionResponse
+            ? `response ${p.functionResponse.name} ${p.functionResponse.id}`
+            : `text ${p.text}`,
+      ),
+    ]);
+
+  it.each([
+    {
+      name: 'text-only completion',
+      rounds: [text('done')],
+      expectedExecuteCalls: 0,
+      expectedMessages: [
+        ['user', 'text read a.ts'],
+        ['model', 'text done'],
+      ],
+    },
+    {
+      name: 'one tool call then completion',
+      rounds: [call('call-parity'), text('done')],
+      expectedExecuteCalls: 1,
+      expectedMessages: [
+        ['user', 'text read a.ts'],
+        ['model', 'call read_file call-parity {"path":"a.ts"}'],
+        ['user', 'response read_file call-parity'],
+        ['model', 'text done'],
+      ],
+    },
+    {
+      name: 'two tool calls keep their order',
+      rounds: [
+        {
+          parts: [
+            fnCall('read_file', { path: 'a.ts' }, 'call-1'),
+            fnCall('read_file', { path: 'b.ts' }, 'call-2'),
+          ],
+        },
+        text('done'),
+      ],
+      expectedExecuteCalls: 2,
+      expectedMessages: [
+        ['user', 'text read a.ts'],
+        [
+          'model',
+          'call read_file call-1 {"path":"a.ts"}',
+          'call read_file call-2 {"path":"b.ts"}',
+        ],
+        ['user', 'response read_file call-1', 'response read_file call-2'],
+        ['model', 'text done'],
+      ],
+    },
+    {
+      name: 'a thought part is dropped',
+      rounds: [
+        { parts: [{ text: 'reasoning', thought: true }, { text: 'done' }] },
+      ],
+      expectedExecuteCalls: 0,
+      expectedMessages: [
+        ['user', 'text read a.ts'],
+        ['model', 'text done'],
+      ],
+    },
+  ])(
+    'runs the round on the shared loop: $name',
+    async ({ rounds, expectedExecuteCalls, expectedMessages }) => {
+      const spy = vi.spyOn(agentLoop, 'runModelRound');
+      try {
+        const run = await runScenario(rounds);
+        expect(spy).toHaveBeenCalledTimes(rounds.length);
+        expect(run.status).toBe('completed');
+        expect(run.executeCalls).toBe(expectedExecuteCalls);
+        expect(run.toolUseCount).toBe(expectedExecuteCalls);
+        expect(summary(run.messages)).toEqual(expectedMessages);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+});
+
+describe('speculation partial-batch boundary hand-back', () => {
+  // A batch that bails mid-way keeps the executed responses and strips the
+  // unexecuted calls from the model message by order, not by name (the
+  // coverage item #17324 names).
+  type Scenario = {
+    parts: Part[];
+    isPermissionDeferred?: (name: string) => boolean;
+    guard?: ToolInvocationGuard;
+  };
+
+  async function runPartialBatch(scenario: Scenario) {
+    forkedAgentMocks.sendMessageStream.mockReset();
+    forkedAgentMocks.runForkedAgent.mockResolvedValue({
+      jsonResult: { suggestion: '' },
+    });
+    const execute = vi.fn().mockResolvedValue({
+      llmContent: 'file contents',
+      returnDisplay: 'file contents',
+    });
+    const toolRegistry = {
+      isPermissionDeferred: vi.fn(
+        scenario.isPermissionDeferred ?? (() => false),
+      ),
+      ensureTool: vi.fn().mockResolvedValue({
+        build: vi.fn().mockReturnValue({ params: { path: 'a.ts' }, execute }),
+      }),
+    };
+    const config = {
+      getApprovalMode: vi.fn().mockReturnValue(ApprovalMode.DEFAULT),
+      getCwd: vi.fn().mockReturnValue(process.cwd()),
+      getFastModel: vi.fn().mockReturnValue(undefined),
+      getSessionId: vi.fn().mockReturnValue('spec-session'),
+      getTargetDir: vi.fn().mockReturnValue('/spec/cwd'),
+      getToolRegistry: vi.fn().mockReturnValue(toolRegistry),
+      getToolInvocationGuard: vi.fn().mockReturnValue(scenario.guard),
+    } as unknown as Config;
+    forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
+      if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
+        yield responseChunk(scenario.parts);
+      }
+    });
+
+    const state = await startSpeculation(config, 'read a.ts');
+    await vi.waitFor(() => expect(state.status).toBe('boundary'));
+    const snapshot = {
+      messages: state.messages,
+      boundaryDetail: state.boundary?.detail,
+      executeCalls: execute.mock.calls.length,
+    };
+    await abortSpeculation(state);
+    return snapshot;
+  }
+
+  function expectPartialHandBack(
+    snapshot: Awaited<ReturnType<typeof runPartialBatch>>,
+    kept: { callId: string; text?: string },
+  ) {
+    expect(snapshot.boundaryDetail).toBe('speculation_boundary');
+    expect(snapshot.executeCalls).toBe(1);
+    expect(snapshot.messages).toHaveLength(3);
+    const modelMessage = snapshot.messages[1];
+    expect(modelMessage.role).toBe('model');
+    const keptCalls = (modelMessage.parts ?? []).filter((p) => p.functionCall);
+    expect(keptCalls).toHaveLength(1);
+    expect(keptCalls[0].functionCall?.id).toBe(kept.callId);
+    expect(keptCalls[0].functionCall?.args).toEqual({ path: 'a.ts' });
+    const keptTexts = (modelMessage.parts ?? [])
+      .filter((p) => p.text !== undefined)
+      .map((p) => p.text);
+    expect(keptTexts).toEqual(kept.text === undefined ? [] : [kept.text]);
+    const resultMessage = snapshot.messages[2];
+    expect(resultMessage.role).toBe('user');
+    expect(resultMessage.parts).toHaveLength(1);
+    expect(resultMessage.parts?.[0].functionResponse).toMatchObject({
+      id: kept.callId,
+      name: 'read_file',
+    });
+  }
+
+  const scenarios: Array<{
+    name: string;
+    make: () => Scenario;
+    kept: { callId: string; text?: string };
+  }> = [
+    {
+      name: 'a permission-deferred second call bails after the first executes',
+      make: () => ({
+        parts: [
+          { text: 'Reading both files.' },
+          fnCall('read_file', { path: 'a.ts' }, 'call-kept'),
+          fnCall('write_file', { path: 'b.ts' }, 'call-stripped'),
+        ],
+        isPermissionDeferred: (name) => name === 'write_file',
+      }),
+      kept: { callId: 'call-kept', text: 'Reading both files.' },
+    },
+    {
+      name: 'a guard denial on the second same-named call keeps the first by order',
+      make: () => ({
+        parts: [
+          fnCall('read_file', { path: 'a.ts' }, 'call-dup-1'),
+          fnCall('read_file', { path: 'b.ts' }, 'call-dup-2'),
+        ],
+        guard: vi
+          .fn<ToolInvocationGuard>()
+          .mockResolvedValueOnce({ allowed: true })
+          .mockResolvedValue({
+            allowed: false,
+            reason: 'host policy denied',
+          }),
+      }),
+      kept: { callId: 'call-dup-1' },
+    },
+  ];
+
+  it.each(scenarios)(
+    'hands back the partial batch: $name',
+    async ({ make, kept }) => {
+      expectPartialHandBack(await runPartialBatch(make()), kept);
+    },
+  );
+});
+
+describe('speculation shared-round event semantics', () => {
+  const chunk = responseChunk;
+
+  async function runEventRound(
+    events: Array<Record<string, unknown>>,
+    throws?: Error,
+  ) {
+    forkedAgentMocks.sendMessageStream.mockReset();
+    forkedAgentMocks.runForkedAgent.mockResolvedValue({
+      jsonResult: { suggestion: '' },
+    });
+    const execute = vi.fn().mockResolvedValue({
+      llmContent: 'file contents',
+      returnDisplay: 'file contents',
+    });
+    const toolRegistry = {
+      isPermissionDeferred: vi.fn().mockReturnValue(false),
+      ensureTool: vi.fn().mockResolvedValue({
+        build: vi.fn().mockReturnValue({ params: { path: 'a.ts' }, execute }),
+      }),
+    };
+    const config = {
+      getApprovalMode: vi.fn().mockReturnValue(ApprovalMode.DEFAULT),
+      getCwd: vi.fn().mockReturnValue(process.cwd()),
+      getFastModel: vi.fn().mockReturnValue(undefined),
+      getSessionId: vi.fn().mockReturnValue('spec-session'),
+      getTargetDir: vi.fn().mockReturnValue('/spec/cwd'),
+      getToolRegistry: vi.fn().mockReturnValue(toolRegistry),
+    } as unknown as Config;
+    forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
+      if (forkedAgentMocks.sendMessageStream.mock.calls.length !== 1) return;
+      if (throws) throw throws;
+      for (const event of events) yield event;
+    });
+
+    const cleanupSpy = vi.spyOn(OverlayFs.prototype, 'cleanup');
+    const state = await startSpeculation(config, 'read a.ts');
+    await vi.waitFor(() =>
+      expect(['completed', 'aborted', 'boundary']).toContain(state.status),
+    );
+    const snapshot = {
+      messages: state.messages,
+      status: state.status,
+      toolUseCount: state.toolUseCount,
+      requests: forkedAgentMocks.sendMessageStream.mock.calls.map((call) => ({
+        message: call[1]?.message as Part[] | undefined,
+        abortSignal: call[1]?.config?.abortSignal as AbortSignal | undefined,
+        promptId: call[2] as string | undefined,
+      })),
+      stateSignal: state.abortController?.signal,
+      // Captured before abortSpeculation, which cleans up unconditionally.
+      overlayCleanups: cleanupSpy.mock.calls.length,
+    };
+    cleanupSpy.mockRestore();
+    await abortSpeculation(state);
+    return snapshot;
+  }
+
+  const modelTexts = (messages: Content[]) =>
+    (messages.find((m) => m.role === 'model')?.parts ?? [])
+      .filter((p) => p.text !== undefined)
+      .map((p) => p.text);
+
+  it('a continuation retry keeps the text it appends to', async () => {
+    const run = await runEventRound([
+      chunk([{ text: 'The answer is ' }]),
+      { type: 'retry', isContinuation: true },
+      chunk([{ text: '42.' }]),
+    ]);
+    expect(run.status).toBe('completed');
+    expect(modelTexts(run.messages)).toEqual(['The answer is ', '42.']);
+  });
+
+  const restarts = [
+    { name: 'a fresh retry', event: { type: 'retry', isContinuation: false } },
+    { name: 'an un-flagged retry', event: { type: 'retry' } },
+    {
+      name: 'a model fallback',
+      event: {
+        type: 'model_fallback',
+        info: {
+          fromModel: 'm1',
+          toModel: 'm2',
+          statusCode: 429,
+          fallbackIndex: 1,
+        },
+      },
+    },
+  ];
+
+  it.each(restarts)('$name drops the abandoned text', async ({ event }) => {
+    const run = await runEventRound([
+      chunk([{ text: 'abandoned' }]),
+      event,
+      chunk([{ text: 'kept' }]),
+    ]);
+    expect(run.status).toBe('completed');
+    expect(modelTexts(run.messages)).toEqual(['kept']);
+  });
+
+  it('a failed request aborts and cleans the overlay', async () => {
+    const run = await runEventRound([], new Error('429 quota exhausted'));
+    expect(run.status).toBe('aborted');
+    // The catch's cleanup ran before abortSpeculation's unconditional one.
+    expect(run.overlayCleanups).toBeGreaterThanOrEqual(1);
+  });
+
+  it('a name-less function call is dropped, not sent to the gate', async () => {
+    const run = await runEventRound([
+      chunk([{ functionCall: { args: { path: 'a.ts' } } }]),
+    ]);
+    expect(run.status).toBe('completed');
+    expect(run.toolUseCount).toBe(0);
+  });
+
+  const modelCalls = (messages: Content[]) =>
+    (messages.find((m) => m.role === 'model')?.parts ?? [])
+      .filter((p) => p.functionCall)
+      .map((p) => p.functionCall!);
+  const responseIds = (messages: Content[]) =>
+    messages
+      .filter((m) => m.role === 'user')
+      .flatMap((m) => m.parts ?? [])
+      .filter((p) => p.functionResponse)
+      .map((p) => p.functionResponse!.id);
+
+  it('the rounds send the suggestion then the tool results, under the speculation prompt id', async () => {
+    const run = await runEventRound([
+      chunk([fnCall('read_file', { path: 'a.ts' }, 'call-req')]),
+    ]);
+    expect(run.requests.length).toBeGreaterThanOrEqual(2);
+    expect(run.requests[0].promptId).toBe('speculation');
+    expect(run.requests[1].promptId).toBe('speculation');
+    // Round 1 carries the suggestion's parts.
+    expect(run.requests[0].message?.some((p) => p.text === 'read a.ts')).toBe(
+      true,
+    );
+    // Round 2 carries the call's functionResponse, not the original prompt.
+    expect(run.requests[1].message?.some((p) => p.functionResponse)).toBe(true);
+    expect(run.requests[1].message?.some((p) => p.text === 'read a.ts')).toBe(
+      false,
+    );
+  });
+
+  it('the round sends the run abort signal in the request', async () => {
+    const run = await runEventRound([chunk([{ text: 'done' }])]);
+    expect(run.requests[0].abortSignal).toBe(run.stateSignal);
+    // abortSpeculation ran, so the very signal the request carries is aborted.
+    expect(run.requests[0].abortSignal?.aborted).toBe(true);
+  });
+
+  it('an id-less named call gains a generated id that its response carries', async () => {
+    const run = await runEventRound([
+      chunk([{ functionCall: { name: 'read_file', args: { path: 'a.ts' } } }]),
+    ]);
+    expect(run.status).toBe('completed');
+    const calls = modelCalls(run.messages);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].id).toBeTruthy();
+    expect(responseIds(run.messages)).toEqual([calls[0].id]);
+  });
+
+  it('a chunk with two text parts becomes one text part', async () => {
+    const run = await runEventRound([chunk([{ text: 'a' }, { text: 'b' }])]);
+    expect(run.status).toBe('completed');
+    expect(modelTexts(run.messages)).toEqual(['ab']);
+  });
+
+  it('a thought part never reaches the model message', async () => {
+    const run = await runEventRound([
+      chunk([{ text: 'reasoning', thought: true }, { text: 'done' }]),
+    ]);
+    expect(run.status).toBe('completed');
+    expect(modelTexts(run.messages)).toEqual(['done']);
+  });
+
+  it.each(restarts)(
+    '$name drops an abandoned call, not only text',
+    async ({ event }) => {
+      const run = await runEventRound([
+        chunk([fnCall('read_file', { path: 'a.ts' }, 'call-abandoned')]),
+        event,
+        chunk([fnCall('read_file', { path: 'b.ts' }, 'call-kept')]),
+      ]);
+      expect(run.status).toBe('completed');
+      expect(modelCalls(run.messages).map((c) => c.id)).toEqual(['call-kept']);
+      expect(run.toolUseCount).toBe(1);
+      expect(responseIds(run.messages)).toEqual(['call-kept']);
+    },
+  );
 });

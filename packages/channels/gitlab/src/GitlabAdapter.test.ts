@@ -11,9 +11,10 @@ import type {
 
 vi.mock('@gitbeaker/rest', () => ({
   Gitlab: vi.fn(),
+  Users: vi.fn(),
 }));
 
-import { Gitlab } from '@gitbeaker/rest';
+import { Gitlab, Users } from '@gitbeaker/rest';
 import { GitlabChannel } from './GitlabAdapter.js';
 
 function makeConfig(
@@ -121,6 +122,7 @@ function createMockApi() {
         username: 'test-bot',
         name: 'Test Bot',
       }),
+      show: vi.fn().mockResolvedValue({ bot: false }),
     },
     TodoLists: {
       all: vi.fn().mockResolvedValue([]),
@@ -165,6 +167,7 @@ describe('GitlabChannel', () => {
 
     mockApi = createMockApi();
     vi.mocked(Gitlab).mockImplementation(() => mockApi as never);
+    vi.mocked(Users).mockImplementation(() => mockApi.Users as never);
 
     channel = new TestableGitlabChannel(
       'test-gitlab',
@@ -248,6 +251,71 @@ describe('GitlabChannel', () => {
       expect(groupGate.isAllowed('alice')).toBe(true);
       expect(groupGate.isAllowed('bob')).toBe(false);
       expect(ch.config.groups['*']?.allowedUsers).toEqual(['alice']);
+      ch.disconnect();
+    });
+
+    it('matches a mixed-case project path case-insensitively for the sender policy', async () => {
+      // GitLab routing is case-insensitive but path_with_namespace preserves
+      // case (e.g. CalcProgrammer1/OpenRGB). A lower-case chatId must still
+      // resolve the mixed-case group's sender allowlist instead of falling
+      // back to the open default.
+      const config = makeConfig({
+        groupPolicy: 'allowlist',
+        groups: {
+          'CalcProgrammer1/OpenRGB': {
+            senders: 'allowlist',
+            allowedUsers: ['Alice'],
+          },
+        },
+      });
+      const ch = new TestableGitlabChannel('test-gl', config, makeBridge());
+      await ch.connect();
+
+      const groupGate = (
+        ch as unknown as {
+          senderGateFor(target: { isGroup: boolean; chatId: string }): {
+            isAllowed: (senderId: string) => boolean;
+          };
+        }
+      ).senderGateFor({ isGroup: true, chatId: 'calcprogrammer1/openrgb' });
+      expect(groupGate.isAllowed('alice')).toBe(true);
+      expect(groupGate.isAllowed('bob')).toBe(false);
+      ch.disconnect();
+    });
+
+    it('admits a mixed-case project path through the allowlist case-insensitively', async () => {
+      // The allowlist admission path (GroupGate) resolves the group through the
+      // same normalizer; a lower-case chatId must admit the mixed-case key.
+      const config = makeConfig({
+        groupPolicy: 'allowlist',
+        groups: { 'CalcProgrammer1/OpenRGB': { requireMention: false } },
+      });
+      const ch = new TestableGitlabChannel('test-gl', config, makeBridge());
+      await ch.connect();
+
+      const gate = (
+        ch as unknown as {
+          groupGate: {
+            check(
+              envelope: Envelope,
+              options?: { createPairingRequest?: boolean },
+            ): { allowed: boolean; reason?: string };
+          };
+        }
+      ).groupGate;
+      const envelope = {
+        channelName: 'test-gl',
+        senderId: 'alice',
+        senderName: 'alice',
+        chatId: 'calcprogrammer1/openrgb',
+        text: 'hello',
+        isGroup: true,
+        isMentioned: true,
+        isReplyToBot: false,
+      } as Envelope;
+      expect(
+        gate.check(envelope, { createPairingRequest: false }).allowed,
+      ).toBe(true);
       ch.disconnect();
     });
 
@@ -456,6 +524,134 @@ describe('GitlabChannel', () => {
       await pollOnce();
 
       expect(channel.inboundEnvelopes[0]!.text).toContain('Please fix this');
+      expect(channel.inboundEnvelopes[0]!.inputSource).toBe('automated');
+      expect(mockApi.Users.show).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['project_123_bot_4ffca233d8298ea1', 'mentioned', true],
+      ['group_123_bot_4ffca233d8298ea1', 'directly_addressed', true],
+      ['release-agent', 'mentioned', true],
+      ['project_123_bot_4ffca233d8298ea1', 'mentioned', false],
+      ['alice', 'directly_addressed', false],
+      ['project_123_bot_workflows', 'mentioned', null],
+    ])(
+      'uses the user profile for %s (%s, bot: %s)',
+      async (username, action, bot) => {
+        await initWithoutLoop();
+        mockApi.TodoLists.all.mockResolvedValueOnce([
+          makeTodo({ action_name: action, author: { id: 10, username } }),
+        ]);
+        mockApi.Users.show.mockResolvedValueOnce({ bot });
+
+        await pollOnce();
+
+        expect(mockApi.Users.show).toHaveBeenCalledExactlyOnceWith(10);
+        expect(channel.inboundEnvelopes).toHaveLength(1);
+        expect(channel.inboundEnvelopes[0]?.inputSource).toBe(
+          bot ? 'automated' : undefined,
+        );
+      },
+    );
+
+    it('uses a bot flag already provided with the Todo author', async () => {
+      await initWithoutLoop();
+      mockApi.TodoLists.all.mockResolvedValueOnce([
+        makeTodo({ author: { id: 10, username: 'release-agent', bot: true } }),
+      ]);
+
+      await pollOnce();
+
+      expect(mockApi.Users.show).not.toHaveBeenCalled();
+      expect(channel.inboundEnvelopes[0]?.inputSource).toBe('automated');
+    });
+
+    it.each([
+      'project_123_bot_4ffca233d8298ea1',
+      'group_123_bot_4ffca233d8298ea13ffca233d8298ea2',
+    ])(
+      'keeps generated account %s automated when the profile is unavailable',
+      async (username) => {
+        await initWithoutLoop();
+        mockApi.Users.show.mockRejectedValueOnce(
+          new Error('profile unavailable'),
+        );
+        mockApi.TodoLists.all.mockResolvedValueOnce([
+          makeTodo({ author: { id: 10, username } }),
+        ]);
+
+        await pollOnce();
+
+        expect(mockApi.Users.show).toHaveBeenCalledExactlyOnceWith(10);
+        expect(channel.inboundEnvelopes[0]?.inputSource).toBe('automated');
+      },
+    );
+
+    it('reuses a known author profile on later polls', async () => {
+      await initWithoutLoop();
+      mockApi.Users.show.mockResolvedValueOnce({ bot: true });
+      mockApi.TodoLists.all
+        .mockResolvedValueOnce([makeTodo({ id: 100 })])
+        .mockResolvedValueOnce([makeTodo({ id: 101 })]);
+
+      await pollOnce();
+      await pollOnce();
+
+      expect(mockApi.Users.show).toHaveBeenCalledExactlyOnceWith(10);
+      expect(channel.inboundEnvelopes.map((item) => item.inputSource)).toEqual([
+        'automated',
+        'automated',
+      ]);
+    });
+
+    it('delivers a mention when the author lookup fails and can retry that lookup later', async () => {
+      await initWithoutLoop();
+      mockApi.Users.show
+        .mockRejectedValueOnce(new Error('profile unavailable'))
+        .mockResolvedValueOnce({ bot: true });
+      mockApi.TodoLists.all
+        .mockResolvedValueOnce([makeTodo({ id: 100 })])
+        .mockResolvedValueOnce([makeTodo({ id: 101 })])
+        .mockResolvedValueOnce([makeTodo({ id: 102 })]);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      try {
+        await pollOnce();
+        await pollOnce();
+        expect(mockApi.Users.show).toHaveBeenCalledExactlyOnceWith(10);
+        clock.mockReturnValue(now + 31_000);
+        await pollOnce();
+        expect(mockApi.Users.show).toHaveBeenCalledTimes(2);
+        expect(
+          channel.inboundEnvelopes.map((item) => item.inputSource),
+        ).toEqual([undefined, undefined, 'automated']);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it('keeps a confirmed human classification if a later profile request fails', async () => {
+      await initWithoutLoop();
+      mockApi.Users.show
+        .mockResolvedValueOnce({ bot: false })
+        .mockRejectedValueOnce(new Error('profile unavailable'));
+      const author = { id: 10, username: 'project_123_bot_4ffca233d8298ea1' };
+      mockApi.TodoLists.all
+        .mockResolvedValueOnce([makeTodo({ id: 100, author })])
+        .mockResolvedValueOnce([makeTodo({ id: 101, author })]);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      try {
+        await pollOnce();
+        clock.mockReturnValue(now + 10 * 60_000 + 1);
+        await pollOnce();
+        expect(mockApi.Users.show).toHaveBeenCalledTimes(2);
+        expect(
+          channel.inboundEnvelopes.map((item) => item.inputSource),
+        ).toEqual([undefined, undefined]);
+      } finally {
+        clock.mockRestore();
+      }
     });
 
     it('skips todo authored by bot', async () => {
@@ -506,6 +702,7 @@ describe('GitlabChannel', () => {
 
       expect(channel.inboundEnvelopes).toHaveLength(1);
       expect(channel.inboundEnvelopes[0]!.text).toContain('please fix this');
+      expect(channel.inboundEnvelopes[0]!.inputSource).toBeUndefined();
     });
 
     it('marks todo as done after successful processing', async () => {

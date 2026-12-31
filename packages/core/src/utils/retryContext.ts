@@ -35,6 +35,24 @@ export interface RetryAttemptContext {
    * immediately before `await fn()` to avoid measurement drift across layers.
    */
   readonly requestSetupMs: number;
+  /** Mod completion attempt. The wire also rejects redirects and keeps the call's request fields. */
+  readonly singleAttempt?: boolean;
+  /**
+   * Caller-owned bounded retry budget. Provider SDKs must not layer their own
+   * retries on top of it when this is set.
+   */
+  readonly boundedRetries?: boolean;
+  /** Workspace generation's required-thinking policy for Chat Completions. */
+  readonly requiredThinking?: 'retry' | 'preserve-disable';
 }
 
 export const retryContext = new AsyncLocalStorage<RetryAttemptContext>();
+
+/**
+ * Whether provider SDK calls must disable their built-in retry loops because
+ * the caller already manages a single-attempt or bounded retry budget.
+ */
+export function shouldDisableProviderRetries(): boolean {
+  const store = retryContext.getStore();
+  return Boolean(store?.singleAttempt || store?.boundedRetries);
+}

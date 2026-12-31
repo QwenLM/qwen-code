@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => ({
   stderr: vi.fn((_line: string) => {}),
   stdout: vi.fn((_line: string) => {}),
 }));
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mocks.stderr,
   writeStdoutLine: mocks.stdout,
   writeStderrLineSafe: () => {},
@@ -56,6 +56,8 @@ const COMMANDS = [
   'sync',
   'reply',
   'rerun',
+  'round-begin',
+  'round-finish',
   'schedule',
   'fix-start',
   'fix-end',
@@ -65,7 +67,16 @@ const COMMANDS = [
 
 describe('nextStep', () => {
   // Every code of every helper: its step, then the helpers that differ.
-  const ROUND = ['snapshot', 'ci-log', 'push', 'sync', 'reply', 'rerun'];
+  const ROUND = [
+    'snapshot',
+    'ci-log',
+    'push',
+    'sync',
+    'reply',
+    'rerun',
+    'round-begin',
+    'round-finish',
+  ];
   const SPEC: Record<
     RefusalCode,
     [RefusalNext, Array<[string[], RefusalNext]>]
@@ -88,7 +99,7 @@ describe('nextStep', () => {
       'report',
       [
         [['sync'], 'discard'],
-        [['push'], 'needs_human'],
+        [['push', 'round-finish'], 'needs_human'],
       ],
     ],
     no_failed_job: ['rerun', []],
@@ -99,7 +110,7 @@ describe('nextStep', () => {
     failed: [
       'report',
       [
-        [['push', 'rerun'], 'needs_human'],
+        [['push', 'rerun', 'round-finish'], 'needs_human'],
         [['reply'], 'retry'],
       ],
     ],
@@ -197,6 +208,16 @@ describe('refusalOf', () => {
       ),
     );
     expect(message).toBe('hook:\n\tfatal red evil zero\n');
+  });
+
+  it('maps real gh 401/Bad credentials failures to actionable gh auth login guidance', () => {
+    const err = Object.assign(new Error('gh: Bad credentials (HTTP 401)'), {
+      stderr: 'gh: Bad credentials (HTTP 401)',
+    });
+    const res = refusalOf('snapshot', err);
+    expect(res.refused).toBe('failed');
+    expect(res.message).toContain('gh auth login');
+    expect(res.message).toContain('HTTP 401');
   });
 
   it('drops terminal controls, and fits the message as JSON, not as text', () => {
@@ -460,6 +481,8 @@ describe('the autofix-pr command', () => {
     [['sync', '7'], 'not_prepared', 'end_task'],
     [['reply', '7', 'plan.json'], 'not_prepared', 'end_task'],
     [['rerun', '7', '1'], 'not_prepared', 'end_task'],
+    [['round-begin', '7'], 'not_prepared', 'end_task'],
+    [['round-finish', '7', 'plan.json'], 'not_prepared', 'end_task'],
     [['schedule', '7'], 'not_prepared', 'report'],
     [['fix-start', '7', '--attempt', '0123456789ab'], 'not_prepared', 'report'],
     [['fix-end', '7', '--attempt', '0123456789ab'], 'not_prepared', 'report'],

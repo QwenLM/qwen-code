@@ -6,7 +6,6 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
-import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
@@ -57,7 +56,6 @@ import java.security.Principal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -73,8 +71,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.LongStream;
 
-import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.camel;
-import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
+import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.servedEvent;
+import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.sessionLedger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
@@ -172,7 +170,6 @@ class HostedWorkflowRelayFaultGatesIT {
     private HostedSessionRelayForwardingProxy storeProxy;
     private HostedSessionRelayForwardingProxy publicProxy;
     private int port;
-    private int harnessPort;
     private int brokerPort;
     private Path casesRoot;
 
@@ -871,7 +868,7 @@ class HostedWorkflowRelayFaultGatesIT {
         List<String> bodies = jdbc.queryForList(
                 "SELECT CAST(res.inline_bytes AS CHAR) FROM"
                         + " ma_session_record r JOIN ma_resource res ON"
-                        + " res.session_scope_key = r.session_scope_key"
+                        + " res.tenant_id = r.tenant_id AND res.session_id = r.session_id"
                         + " AND res.resource_id = r.record_resource_id"
                         + " WHERE r.tenant_id = ? AND r.session_id = ?"
                         + " AND r.domain = 'child_run'",
@@ -948,9 +945,7 @@ class HostedWorkflowRelayFaultGatesIT {
     }
 
     private String turnStatus(String session, String turn) {
-        return jdbc.queryForObject("SELECT status FROM ma_turn WHERE"
-                + " tenant_id = ? AND session_id = ? AND turn_id = ?",
-                String.class, tenant, session, turn);
+        return HostedGateTestSupport.turnStatus(jdbc, tenant, session, turn);
     }
 
     /** A POST commit of the lead's `child_run` record at `revision`. */
@@ -1119,18 +1114,7 @@ class HostedWorkflowRelayFaultGatesIT {
 
     /** The Session stream's committed public events, in sequence. */
     private List<Map<String, Object>> ledger(String session) {
-        return jdbc.queryForList(
-                "SELECT schema_version, projection_version, sequence_id,"
-                        + " CAST(event_id AS CHAR) AS event_id,"
-                        + " CAST(session_id AS CHAR) AS session_id,"
-                        + " CAST(turn_id AS CHAR) AS turn_id,"
-                        + " CAST(item_id AS CHAR) AS item_id,"
-                        + " CAST(content_part_id AS CHAR) AS content_part_id,"
-                        + " event_type, gmt_create, data_json, is_terminal"
-                        + " FROM ma_public_event WHERE tenant_id = ? AND"
-                        + " session_id = ? AND stream_kind = 'SESSION' AND"
-                        + " stream_id = X'' ORDER BY sequence_id",
-                tenant, session);
+        return sessionLedger(jdbc, tenant, session);
     }
 
     /** One ledger row exactly as the surface serves it (snake_case and
@@ -1138,30 +1122,7 @@ class HostedWorkflowRelayFaultGatesIT {
      * omitted). */
     private JsonNode served(Map<String, Object> row, String surface)
             throws IOException {
-        boolean web = "webshell".equals(surface);
-        long created = ((Number) row.get("gmt_create")).longValue();
-        Map<String, Object> fields = new LinkedHashMap<>();
-        fields.put("schema_version", row.get("schema_version"));
-        fields.put("projection_version", row.get("projection_version"));
-        fields.put("sequence", row.get("sequence_id"));
-        fields.put("event_id", row.get("event_id"));
-        fields.put("session_id", row.get("session_id"));
-        fields.put("turn_id", row.get("turn_id"));
-        fields.put("item_id", row.get("item_id"));
-        fields.put("content_part_id", row.get("content_part_id"));
-        fields.put("type", row.get("event_type"));
-        fields.put("created_at", web ? created : created / 1000);
-        fields.put("data", json.readTree(row.get("data_json").toString()));
-        Object terminal = row.get("is_terminal");
-        fields.put("terminal", terminal instanceof Boolean flag ? flag
-                : ((Number) terminal).intValue() != 0);
-        ObjectNode node = json.createObjectNode();
-        fields.forEach((key, value) -> {
-            if (value != null) {
-                node.set(web ? camel(key) : key, json.valueToTree(value));
-            }
-        });
-        return json.readTree(json.writeValueAsString(node));
+        return servedEvent(row, surface);
     }
 
     private void awaitTerminal(String session, String turn) {
@@ -1389,10 +1350,7 @@ class HostedWorkflowRelayFaultGatesIT {
                     temporary.resolve("workspace-" + i));
             Files.createDirectory(workspace.resolve("child"));
         }
-        // Spring and the embedded broker bind ephemeral ports read back
-        // after boot; the Harness port is picked ahead because Spring's
-        // connector is configured with it.
-        harnessPort = reservePort();
+        // Spring binds an ephemeral port read back after boot.
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         modelThreads = Executors.newCachedThreadPool();
         model.setExecutor(modelThreads);
@@ -1417,8 +1375,7 @@ class HostedWorkflowRelayFaultGatesIT {
                 casesRoot.resolve("public-proxy.log"));
         startSpring(cli, node, caseCount, letter);
         port = spring.getWebServer().getPort();
-        brokerPort = spring.getBean(EmbeddedRuntimeBroker.class).getBaseUri()
-                .getPort();
+        brokerPort = port;
         storeProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
         publicProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
         startHarness();
@@ -1476,16 +1433,15 @@ class HostedWorkflowRelayFaultGatesIT {
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url="
                         + storeProxy.baseUrl(),
+                "--qwen.managed-agent.session-store.binding-key="
+                        + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.session-store.writer-lease-duration=15s",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                "--qwen.managed-agent.harness.base-url="
-                        + "http://127.0.0.1:" + harnessPort,
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=0",
                 "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                 "--qwen.managed-agent.runtime-broker.durable-local-process=false",
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -1548,10 +1504,10 @@ class HostedWorkflowRelayFaultGatesIT {
                         Map.of("openai", List.of(Map.of("id", "fg10-fixture",
                                 "envKey", "OPENAI_API_KEY", "baseUrl",
                                 modelUrl))))));
+        Path healthFile = home.resolve("hosted-harness-health.json");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--hostname", "127.0.0.1", "--port",
-                Integer.toString(harnessPort), "--require-auth", "--no-web",
+                "--require-auth", "--no-web",
                 "--workspace", temporary.resolve("harness-decoy").toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:"
                         + brokerPort,
@@ -1569,10 +1525,14 @@ class HostedWorkflowRelayFaultGatesIT {
                 "USERPROFILE", home.toString(),
                 "QWEN_HOME", config.toString(),
                 "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
                 "OPENAI_API_KEY", "fake-local-key",
                 "OPENAI_BASE_URL", modelUrl,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL",
+                "http://127.0.0.1:" + port);
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
@@ -1583,26 +1543,8 @@ class HostedWorkflowRelayFaultGatesIT {
                     temporary.resolve(name + ".json").toString());
         }
         harness = builder.start();
-        waiting().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
-            if (!harness.isAlive()) {
-                throw new IllegalStateException(
-                        "Hosted Harness exited: "
-                                + Files.readString(harnessLog));
-            }
-            int status;
-            try {
-                HttpResponse<String> ready = http.send(
-                        HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
-                                + harnessPort + "/health"))
-                                .header("authorization", "Bearer " + TOKEN)
-                                .build(),
-                        HttpResponse.BodyHandlers.ofString());
-                status = ready.statusCode();
-            } catch (IOException ignored) {
-                status = -1;
-            }
-            assertThat(status).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private JsonNode request(String method, String path, Object body,

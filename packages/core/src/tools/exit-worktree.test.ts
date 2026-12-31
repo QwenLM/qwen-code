@@ -355,6 +355,111 @@ describe('ExitWorktreeTool', () => {
       await expect(fs.access(wtPath)).resolves.toBeUndefined();
     });
 
+    it('removes a worktree switched to a user branch whose commits survive (R8-2)', async () => {
+      // A named creation owns the slug ref; the agent then switches to a
+      // user branch and commits there. Removal deletes the directory and
+      // the slug ref (still at base, merged) — never feat/x — so it must
+      // not refuse on feat/x's unmerged commits.
+      const service = new GitWorktreeService(repoRoot);
+      const base = execFileSync('git', ['rev-parse', 'HEAD'], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+      }).trim();
+      const created = await service.createUserWorktree('switched', 'main');
+      expect(created.success).toBe(true);
+      const wtPath = created.worktree!.path;
+      await writeWorktreeSessionMarker(wtPath, 'session-creator');
+      await writeWorktreeSession(
+        new SessionService(repoRoot).getWorktreeSessionPath('session-creator'),
+        {
+          slug: 'switched',
+          worktreePath: wtPath,
+          worktreeBranch: worktreeBranchForSlug('switched'),
+          originalCwd: repoRoot,
+          originalBranch: 'main',
+          originalHeadCommit: base,
+          worktreeBase: base,
+        },
+      );
+      execFileSync('git', ['switch', '-c', 'feat/x'], { cwd: wtPath });
+      await fs.writeFile(path.join(wtPath, 'new.txt'), 'work\n');
+      execFileSync('git', ['add', '.'], { cwd: wtPath });
+      execFileSync('git', ['commit', '-q', '-m', 'work', '--no-verify'], {
+        cwd: wtPath,
+      });
+      const result = await exitWith(
+        {
+          getTargetDir: () => repoRoot,
+          getSessionId: () => 'session-creator',
+          getSessionService: () => new SessionService(repoRoot),
+        } as unknown as Config,
+        { name: 'switched', action: 'remove', discard_changes: true },
+      );
+      expect(result.error).toBeUndefined();
+      await expect(fs.access(wtPath)).rejects.toBeDefined();
+      const branches = listBranches(repoRoot);
+      expect(branches).toContain('feat/x');
+      expect(branches).not.toContain(worktreeBranchForSlug('switched'));
+    });
+
+    it('judges unmerged commits against worktreeBase, not originalHeadCommit (R5-4)', async () => {
+      // The branch-route shape: a detached worktree created at a sibling
+      // checkout's HEAD records originalHeadCommit = repo top HEAD. With
+      // no commits of its own it is clean at its CREATION base; judging
+      // against originalHeadCommit would read the sibling's commit as
+      // unmerged work and refuse removal of a clean worktree forever.
+      const service = new GitWorktreeService(repoRoot);
+      const rootHead = execFileSync('git', ['rev-parse', 'HEAD'], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+      }).trim();
+      const sibling = await service.createUserWorktree('sibling', 'main', {
+        detached: true,
+      });
+      expect(sibling.success).toBe(true);
+      const siblingPath = sibling.worktree!.path;
+      await fs.writeFile(path.join(siblingPath, 'ahead.txt'), 'ahead\n');
+      execFileSync('git', ['add', 'ahead.txt'], { cwd: siblingPath });
+      execFileSync('git', ['commit', '-qm', 'sibling work', '--no-verify'], {
+        cwd: siblingPath,
+      });
+      const siblingHead = execFileSync('git', ['rev-parse', 'HEAD'], {
+        cwd: siblingPath,
+        encoding: 'utf8',
+      }).trim();
+      expect(siblingHead).not.toBe(rootHead);
+      const created = await service.createUserWorktree('task', siblingHead, {
+        detached: true,
+      });
+      expect(created.success).toBe(true);
+      const wtPath = created.worktree!.path;
+      await writeWorktreeSessionMarker(wtPath, 'session-creator');
+      await writeWorktreeSession(
+        new SessionService(repoRoot).getWorktreeSessionPath('session-creator'),
+        {
+          slug: 'task',
+          worktreePath: wtPath,
+          worktreeBranch: '',
+          originalCwd: repoRoot,
+          originalBranch: 'main',
+          originalHeadCommit: rootHead,
+          worktreeBase: siblingHead,
+        },
+      );
+
+      const result = await exitWith(
+        {
+          getTargetDir: () => repoRoot,
+          getSessionId: () => 'session-creator',
+          getSessionService: () => new SessionService(repoRoot),
+        } as unknown as Config,
+        { name: 'task', action: 'remove' },
+      );
+
+      expect(result.error).toBeUndefined();
+      await expect(fs.access(wtPath)).rejects.toBeDefined();
+    });
+
     it('keeps the marker owner stable across legacy writer calls', async () => {
       const wtPath = await provisionWorktree('roundtrip');
       await expect(
@@ -477,6 +582,83 @@ describe('ExitWorktreeTool', () => {
       expect(result.error).toBeUndefined();
       await expect(fs.access(worktreePath)).rejects.toBeDefined();
       expect(await readWorktreeSession(sidecarPath)).toBeNull();
+    });
+  });
+
+  describe('custom worktree.root resolution and guards (R2-6)', () => {
+    let baseDir: string;
+
+    beforeEach(async () => {
+      baseDir = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'exit-wt-custom-')),
+      );
+    });
+
+    afterEach(async () => {
+      await fs.rm(baseDir, { recursive: true, force: true });
+    });
+
+    function makeCustomConfig(
+      targetDir: string,
+      worktreeRoot?: string,
+    ): Config {
+      return {
+        getTargetDir: vi.fn(() => targetDir),
+        getSessionId: vi.fn(() => 'session-r2-6'),
+        getWorktreeSymlinkDirectories: vi.fn(() => []),
+        getWorktreeRoot: vi.fn(() => worktreeRoot),
+      } as unknown as Config;
+    }
+
+    it('resolves custom worktree.root from cwd without a sidecar on keep', async () => {
+      const repoDir = path.join(baseDir, 'repo');
+      await fs.mkdir(repoDir, { recursive: true });
+      await initRepo(repoDir);
+      const svc = new GitWorktreeService(repoDir, {
+        worktreeRoot: 'worktrees',
+      });
+      const created = await svc.createUserWorktree('feat-cwd', 'main');
+      expect(created.success).toBe(true);
+
+      const nested = path.join(created.worktree!.path, 'sub');
+      await fs.mkdir(nested, { recursive: true });
+
+      const result = await new ExitWorktreeTool(
+        makeCustomConfig(nested, 'worktrees'),
+      )
+        .build({ name: 'feat-cwd', action: 'keep' })
+        .execute(new AbortController().signal);
+      expect(result.error).toBeUndefined();
+      expect(String(result.llmContent)).toContain(created.worktree!.path);
+    });
+
+    it('does not misidentify a standalone repo at <parent>/worktrees/<name> whose .git is a directory', async () => {
+      // Parent also holds a `.git` directory so only the linked-worktree
+      // `.git` file check separates a standalone repo from a managed worktree.
+      await fs.mkdir(path.join(baseDir, '.git'), { recursive: true });
+      const standalone = path.join(baseDir, 'worktrees', 'my-app');
+      await fs.mkdir(standalone, { recursive: true });
+      await initRepo(standalone);
+
+      const result = await new ExitWorktreeTool(
+        makeCustomConfig(standalone, 'worktrees'),
+      )
+        .build({ name: 'my-app', action: 'keep' })
+        .execute(new AbortController().signal);
+      expect(result.error?.message).toMatch(/not found/i);
+    });
+
+    it('rejects an invalid worktree.root setting cleanly', async () => {
+      const repoDir = path.join(baseDir, 'repo');
+      await fs.mkdir(repoDir, { recursive: true });
+      await initRepo(repoDir);
+
+      const result = await new ExitWorktreeTool(
+        makeCustomConfig(repoDir, '../escape'),
+      )
+        .build({ name: 'any-slug', action: 'keep' })
+        .execute(new AbortController().signal);
+      expect(result.error?.message).toContain('Invalid worktree.root setting');
     });
   });
 });

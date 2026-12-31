@@ -157,9 +157,13 @@ Response format:
 The capital of France is Paris.
 ```
 
+The run prints each reply as soon as its turn ends. Most runs have one turn. A run that waits for background work, or works on a [Goal](./goals.md), can have several, and prints the replies one after the other. With [`--json-schema`](./structured-output.md), only the validated value is printed.
+
+After printing the last reply, the CLI may still wait for managed memory work before exiting. See [Managed Memory Completion](#managed-memory-completion).
+
 ### JSON Output
 
-Returns structured data as a JSON array. All messages are buffered and output together when the session completes. This format is ideal for programmatic processing and automation scripts.
+Returns structured data as a JSON array. All messages are buffered and output together with the terminal result. This format is ideal for programmatic processing and automation scripts.
 
 The JSON output is an array of message objects. The output includes multiple message types: system messages (session initialization), assistant messages (AI responses), and result messages (execution summary).
 
@@ -169,7 +173,7 @@ The JSON output is an array of message objects. The output includes multiple mes
 qwen -p "What is the capital of France?" --output-format json
 ```
 
-Output (at end of execution):
+Output (with the terminal result):
 
 ```json
 [
@@ -206,6 +210,7 @@ Output (at end of execution):
     "uuid": "...",
     "session_id": "...",
     "is_error": false,
+    "terminal_reason": "completed",
     "duration_ms": 1234,
     "result": "The capital of France is Paris.",
     "usage": {...}
@@ -226,8 +231,17 @@ Output (streaming as events occur):
 ```json
 {"type":"system","subtype":"session_start","uuid":"...","session_id":"..."}
 {"type":"assistant","uuid":"...","session_id":"...","message":{...}}
-{"type":"result","subtype":"success","uuid":"...","session_id":"..."}
+{"type":"result","subtype":"success","uuid":"...","session_id":"...","is_error":false,"terminal_reason":"completed"}
 ```
+
+#### Terminal Reasons (`terminal_reason`)
+
+JSON and stream-JSON `result` messages include an optional `terminal_reason` string identifying why the turn ended. It can be absent, for example on results from older CLIs; callers should tolerate missing or unfamiliar values.
+
+- **Non-error completions (`is_error: false`):** `completed`, `model_refusal`, `hook_stopped`, `tool_ended_turn`, `session_token_limit`, `user_prompt_blocked`
+- **Error terminations (`is_error: true`):** `max_tokens`, `max_turns`, `loop_detected`, `prompt_too_long`, `api_error`, `budget_exceeded`, `cancelled`, `structured_output_missing`, `execution_error`
+
+For one-shot runs, an unrecovered output limit on the final foreground answer sets `terminal_reason` to `max_tokens` and `is_error` to `true`. A content-filtered response uses `model_refusal` and keeps `is_error` set to `false`.
 
 When combined with `--include-partial-messages`, additional stream events are emitted in real-time (message_start, content_block_delta, etc.) for real-time UI updates.
 
@@ -235,13 +249,61 @@ For JSON and stream-JSON output, textual `tool_result.content` values are
 bounded to 65,536 UTF-8 bytes after JSON string serialization. Oversized
 values are emitted as deterministic head/tail previews. The same bound applies
 to persistent stream-JSON sessions, SDK transports, subagent tool results, and
-Dual Output. Text mode still prints only the final response, while retaining
-only the bounded preview internally. This limit does not cap an entire JSON
-session, JSONL event, tool input, or partial message.
+Dual Output. Text mode prints no tool results, and retains only the bounded
+preview internally. This limit does not cap an entire JSON session, JSONL
+event, tool input, or partial message.
 
 ```bash
 qwen -p "Write a Python script" --output-format stream-json --include-partial-messages
 ```
+
+### The last message is the result
+
+Once a one-shot run has started, its JSON or stream-JSON output ends with its `result`, also when the run does not finish. Errors during startup, such as an invalid setting, are only on stderr. The turn limit has the subtype `error_max_turns`; an exceeded run budget and an interruption (Ctrl-C or SIGTERM) have `error_during_execution`. The reason is also on stderr, and the [exit code](../support/troubleshooting.md#exit-codes) tells these endings apart.
+
+Read the output to the end, because a `result` can also appear earlier: for a subagent that failed or, in stream-JSON output, for a message that a `SessionStart` hook put before the prompt. Only the last one is the result of the run. A signal that arrives after it was written, while the run waits for [memory work](#managed-memory-completion), changes only the exit code.
+
+If the model returned no text at all, the run says so on stderr. The exit code stays `0`, because the work may have been done with tools.
+
+### Truncated responses
+
+A one-shot headless run exits with code `1` if its final answer is cut off
+by the model’s output token limit and automatic recovery does not complete
+the answer. In text mode, the CLI reports
+`Response truncated due to token limits.` on stderr. Any partial answer
+from the final foreground turn goes to stdout. A cut-off reply to a
+background task is not printed and does not change the exit code. With
+`--json-schema`, stdout stays empty in text mode. JSON and stream-JSON report the same
+message in a terminal `result` with `is_error: true` and
+`subtype: error_during_execution`. A successfully recovered answer exits
+with code `0`.
+
+In a reusable stream-JSON session, truncation emits one error result for the
+affected user request or resumed turn. The session can still process the next
+input message.
+
+### Background Work
+
+A one-shot run does not end while work that it started is still going on. When such work ends after the model has answered, the model gets a notice and one more turn. In text output its reply is printed after the earlier ones; in JSON and stream-JSON output the last reply is the `result`.
+
+- **Background agents and workflows** are waited for until they are done.
+- **Background shell commands** are waited for until they exit, for at most 10 minutes each. Only time in which the run has nothing else to do counts: not while the model answers or uses a tool, while a background agent or workflow works, or while a scheduled task is still to come. A command that reaches the limit is stopped and stderr names it; the exit code does not change. The model is told to stop servers and watchers before it answers.
+
+A command started while processing a `SessionStart` message keeps running for the prompt that follows, and the run waits for it after the model answers. If the prompt returns locally or the hook message fails, the run stops the remaining commands and reports their final status before the result.
+
+In JSON and stream-JSON output, each background agent and command has a `task_started` and a `task_notification` system message. A command that the model stops itself starts no further turn.
+
+To limit the whole run, use `--max-wall-time`. When the run is cancelled, reaches a limit or ends with a `structured_output` call, it stops its background work at once.
+
+### Managed Memory Completion
+
+Pending managed memory work does not delay the terminal `result` message in JSON or stream-JSON output. After writing its terminal output (a result message in JSON formats, or the last reply or error in text output), the CLI normally waits for tracked extraction, dreaming, and scheduled skill-review tasks before finishing the invocation. A one-shot process may therefore remain running after its output is written. In a reusable stream-JSON session, the next serialized turn can also wait for those tasks while stdin remains open.
+
+Normal EOF in `--input-format stream-json` releases the session's memory-wait grace signal: a wait already underway in the current turn stops waiting (its task stays tracked), and the remaining turns complete without a memory bound. When that work settles, the final retained-memory drain gets one fresh 5000 ms grace period; on expiry the CLI stops waiting for memory without cancelling foreground work or changing an already emitted result. The grace period is not measured from EOF and is not consumed by foreground work — a foreground turn still completes even if it runs past any fixed interval. This is not a 5-second limit on the whole shutdown: foreground work, output flushing, recording, and other cleanup can take longer. One-shot invocations have no session EOF moment. Their failure and cancellation terminals each get a 5000 ms window; a successful one-shot instead waits for the memory writes its turn started and is bounded only by the run's own abort, matching the base behavior. Sessions whose stdin remains open wait within their turns under the session's grace signal.
+
+Cancellation and run-budget aborts stop this wait, including when they arrive after terminal output has been written; session-turn-cap exits also do not wait. Stopping the wait does not cancel the underlying memory tasks. In a reusable session, unfinished tasks remain tracked for a later wait while the process is alive. This is best-effort completion: process exit may abandon unfinished memory updates, and they are not automatically resumed in a later process. Neither receiving a result nor reaching the EOF deadline guarantees that all memory writes have completed. No replacement result is emitted if one was already written, so consumers should also check the invocation outcome or process exit status. Independently scheduled memory metadata migration is outside this tracked task list and is cancelled when the invocation's `Config` shuts down.
+
+The result's `usage` in both JSON formats, and `stats` in successful JSON output, capture telemetry while the result is prepared and emitted. They can include managed-memory usage already recorded, but omit usage recorded afterward. Finishing pending memory work does not update the emitted result. These totals therefore do not guarantee complete token or API accounting for the invocation; an earlier result does not reduce actual model usage or cost.
 
 ### Input Format
 
@@ -250,7 +312,7 @@ The `--input-format` parameter controls how Qwen Code consumes input from standa
 - **`text`** (default): Standard text input from stdin or command-line arguments
 - **`stream-json`**: JSON message protocol via stdin for bidirectional communication
 
-> **Note:** Stream-json input mode is currently under construction and is intended for SDK integration. It requires `--output-format stream-json` to be set.
+> **Note:** Stream-json input mode is currently under construction and is intended for SDK integration. It requires `--output-format stream-json` to be set. Send an `initialize` control request before the first message to receive `can_use_tool` requests for calls that need approval. Without it, such calls are declined, as in a `qwen -p` run.
 
 ### File Redirection
 
@@ -278,28 +340,37 @@ qwen -p "Write code" --output-format stream-json --include-partial-messages | jq
 
 Key command-line options for headless usage:
 
-| Option                       | Description                                                                                                                                                                                                                                                                                                                                                                                                                                             | Example                                                                  |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `--prompt`, `-p`             | Run in headless mode                                                                                                                                                                                                                                                                                                                                                                                                                                    | `qwen -p "query"`                                                        |
-| `--output-format`, `-o`      | Specify output format (text, json, stream-json)                                                                                                                                                                                                                                                                                                                                                                                                         | `qwen -p "query" --output-format json`                                   |
-| `--input-format`             | Specify input format (text, stream-json)                                                                                                                                                                                                                                                                                                                                                                                                                | `qwen --input-format text --output-format stream-json`                   |
-| `--include-partial-messages` | Include partial messages in stream-json output                                                                                                                                                                                                                                                                                                                                                                                                          | `qwen -p "query" --output-format stream-json --include-partial-messages` |
-| `--system-prompt`            | Override the main session system prompt for this run                                                                                                                                                                                                                                                                                                                                                                                                    | `qwen -p "query" --system-prompt "You are a terse reviewer."`            |
-| `--append-system-prompt`     | Append extra instructions to the main session system prompt for this run                                                                                                                                                                                                                                                                                                                                                                                | `qwen -p "query" --append-system-prompt "Focus on concrete findings."`   |
-| `--output-style`             | Output style for this run (`Concise`, `Proactive`, `Explanatory`, `Learning`, a custom style's name, or `default` for none); overrides `general.outputStyle`                                                                                                                                                                                                                                                                                            | `qwen -p "query" --output-style Concise`                                 |
-| `--debug`, `-d`              | Enable debug mode                                                                                                                                                                                                                                                                                                                                                                                                                                       | `qwen -p "query" --debug`                                                |
-| `--safe-mode`                | Disable all customizations — context files, hooks, extensions, skills, MCP servers, custom subagents (only built-in subagents load), permission rules, settings-sourced approval mode overrides, memory features, cross-session messaging, and sandbox settings — to isolate problems; the CLI flags `--yolo` and `--approval-mode` still take effect. See [Troubleshooting](../support/troubleshooting). Also settable via `QWEN_CODE_SAFE_MODE=true`. | `qwen -p "query" --safe-mode`                                            |
-| `--model`, `-m`              | Model to use for this run                                                                                                                                                                                                                                                                                                                                                                                                                               | `qwen -p "query" --model qwen3-coder-plus`                               |
-| `--include-directories`      | Include additional directories                                                                                                                                                                                                                                                                                                                                                                                                                          | `qwen -p "query" --include-directories src,docs`                         |
-| `--yolo`, `-y`               | Auto-approve all actions                                                                                                                                                                                                                                                                                                                                                                                                                                | `qwen -p "query" --yolo`                                                 |
-| `--approval-mode`            | Set approval mode (`plan`, `default`, `auto-edit`, `auto`, `yolo`)                                                                                                                                                                                                                                                                                                                                                                                      | `qwen -p "query" --approval-mode auto-edit`                              |
-| `--continue`                 | Resume the most recent session for this project                                                                                                                                                                                                                                                                                                                                                                                                         | `qwen --continue -p "Pick up where we left off"`                         |
-| `--resume [sessionId]`       | Resume a specific session (or choose interactively)                                                                                                                                                                                                                                                                                                                                                                                                     | `qwen --resume 123e... -p "Finish the refactor"`                         |
-| `--max-session-turns`        | Cap the number of user/model/tool turns in the run                                                                                                                                                                                                                                                                                                                                                                                                      | `qwen -p "..." --max-session-turns 30`                                   |
-| `--max-wall-time`            | Wall-clock budget; accepts `90` (s), `30s`, `5m`, `1h`, `1.5h`                                                                                                                                                                                                                                                                                                                                                                                          | `qwen -p "..." --max-wall-time 10m`                                      |
-| `--max-tool-calls`           | Cumulative tool-call budget for the run                                                                                                                                                                                                                                                                                                                                                                                                                 | `qwen -p "..." --max-tool-calls 50`                                      |
+| Option                       | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Example                                                                  |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| `--prompt`, `-p`             | Run in headless mode                                                                                                                                                                                                                                                                                                                                                                                                                                         | `qwen -p "query"`                                                        |
+| `--output-format`, `-o`      | Specify output format (text, json, stream-json)                                                                                                                                                                                                                                                                                                                                                                                                              | `qwen -p "query" --output-format json`                                   |
+| `--input-format`             | Specify input format (text, stream-json)                                                                                                                                                                                                                                                                                                                                                                                                                     | `qwen --input-format text --output-format stream-json`                   |
+| `--include-partial-messages` | Include partial messages in stream-json output                                                                                                                                                                                                                                                                                                                                                                                                               | `qwen -p "query" --output-format stream-json --include-partial-messages` |
+| `--system-prompt`            | Override the main session system prompt for this run                                                                                                                                                                                                                                                                                                                                                                                                         | `qwen -p "query" --system-prompt "You are a terse reviewer."`            |
+| `--append-system-prompt`     | Append extra instructions to the main session system prompt for this run                                                                                                                                                                                                                                                                                                                                                                                     | `qwen -p "query" --append-system-prompt "Focus on concrete findings."`   |
+| `--output-style`             | Output style for this run (`Concise`, `Proactive`, `Explanatory`, `Learning`, a custom style's name, or `default` for none); overrides `general.outputStyle`                                                                                                                                                                                                                                                                                                 | `qwen -p "query" --output-style Concise`                                 |
+| `--debug`, `-d`              | Enable debug mode                                                                                                                                                                                                                                                                                                                                                                                                                                            | `qwen -p "query" --debug`                                                |
+| `--safe-mode`                | Disable all customizations — context files, hooks, extensions, skills, MCP servers, custom subagents (only built-in subagents load), permission rules, settings-sourced approval mode overrides, memory features, cross-session messaging, LSP, and sandbox settings — to isolate problems; the CLI flags `--yolo` and `--approval-mode` still take effect. See [Troubleshooting](../support/troubleshooting). Also settable via `QWEN_CODE_SAFE_MODE=true`. | `qwen -p "query" --safe-mode`                                            |
+| `--model`, `-m`              | Model to use for this run                                                                                                                                                                                                                                                                                                                                                                                                                                    | `qwen -p "query" --model qwen3-coder-plus`                               |
+| `--include-directories`      | Include additional directories                                                                                                                                                                                                                                                                                                                                                                                                                               | `qwen -p "query" --include-directories src,docs`                         |
+| `--yolo`, `-y`               | Auto-approve all actions                                                                                                                                                                                                                                                                                                                                                                                                                                     | `qwen -p "query" --yolo`                                                 |
+| `--approval-mode`            | Set approval mode (`plan`, `default`, `auto-edit`, `auto`, `yolo`)                                                                                                                                                                                                                                                                                                                                                                                           | `qwen -p "query" --approval-mode auto-edit`                              |
+| `--continue`                 | Resume the most recent session for this project                                                                                                                                                                                                                                                                                                                                                                                                              | `qwen --continue -p "Pick up where we left off"`                         |
+| `--resume [sessionId]`       | Resume a specific session (or choose interactively)                                                                                                                                                                                                                                                                                                                                                                                                          | `qwen --resume 123e... -p "Finish the refactor"`                         |
+| `--max-session-turns`        | Cap the number of user/model/tool turns in the run                                                                                                                                                                                                                                                                                                                                                                                                           | `qwen -p "..." --max-session-turns 30`                                   |
+| `--max-wall-time`            | Wall-clock budget; accepts `90` (s), `30s`, `5m`, `1h`, `1.5h`                                                                                                                                                                                                                                                                                                                                                                                               | `qwen -p "..." --max-wall-time 10m`                                      |
+| `--max-tool-calls`           | Cumulative tool-call budget for the run                                                                                                                                                                                                                                                                                                                                                                                                                      | `qwen -p "..." --max-tool-calls 50`                                      |
 
 For complete details on all available configuration options, settings files, and environment variables, see the [Configuration Guide](../configuration/settings).
+
+### Tool approval in one-shot runs
+
+A `qwen -p` run without `--input-format stream-json` has nobody to ask, so a call that needs approval is declined. Allow such calls with rules in [`permissions.allow`](../configuration/settings.md#permissions) or `--allowed-tools`.
+
+- **Subagents** start without a rule and always use the mode of the run, whatever their definition names. Each call of an in-process subagent is checked like a call of the main agent, while an external executor handles its own tool approvals. A definition with an external `executor`, `mcpServers` or `hooks` starts programs, so it needs a rule such as `Agent(name)`. Creating a Git worktree with `isolation: worktree` or launching in another worktree with `working_dir` also needs approval.
+- **Skills** load without a rule if they have neither `allowedTools` nor `hooks`. Others need a rule such as `Skill(name)`, and so do custom commands and MCP prompts that the model calls.
+- **Auto-Edit** approves file edits only. Web fetches and searches, reading files outside the workspace, scheduled tasks and messages to other agents need a rule, as in Ask Permissions.
+- In **Auto**, the classifier judges the calls that need a rule here, and in **YOLO** they are approved.
 
 ### Tool schemas in small context windows
 

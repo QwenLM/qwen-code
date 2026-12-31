@@ -6,7 +6,11 @@
 
 import { useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useI18n } from '../../i18n';
-import { formatMegaTokens } from '../../utils/formatTokenCount';
+import {
+  cacheReadPercent,
+  clampCacheReadRate,
+  formatMegaTokens,
+} from '../../utils/formatTokenCount';
 import styles from './TokenHeatmap.module.css';
 
 const MS_PER_DAY = 86_400_000;
@@ -15,8 +19,8 @@ const LEVEL_COUNT = 4;
 
 interface HeatmapDay {
   tokens: number;
-  /** cachedTokens / inputTokens for that day, 0..1. */
-  cacheReadRate: number;
+  /** cachedTokens / inputTokens for that day, 0..1, or null when unknown. */
+  cacheReadRate: number | null;
 }
 
 interface TokenHeatmapProps {
@@ -29,7 +33,7 @@ interface TokenHeatmapProps {
 interface Cell {
   dateKey: string;
   tokens: number;
-  cacheReadRate: number;
+  cacheReadRate: number | null;
   level: number;
   isToday: boolean;
   /** 0 = Monday … 6 = Sunday. */
@@ -122,7 +126,10 @@ function buildModel(
     rawCells.push({
       dateKey: key,
       tokens,
-      cacheReadRate: cell?.cacheReadRate ?? 0,
+      cacheReadRate:
+        cell?.cacheReadRate == null
+          ? null
+          : clampCacheReadRate(cell.cacheReadRate),
       isToday: key === todayKey,
       weekday: i % 7,
       week: Math.floor(i / 7),
@@ -183,7 +190,11 @@ export function TokenHeatmap({ heatmap, days }: TokenHeatmapProps) {
     if (!cell || !wrap) return;
     const date = cell.dataset['date'] ?? '';
     const tokens = Number(cell.dataset['tokens'] ?? '0');
-    const cache = Number(cell.dataset['cache'] ?? '0');
+    const rawCache = cell.dataset['cache'];
+    const cache =
+      rawCache === undefined || rawCache === ''
+        ? undefined
+        : cacheReadPercent(Number(rawCache));
     const cellRect = cell.getBoundingClientRect();
     const wrapRect = wrap.getBoundingClientRect();
     setTooltip({
@@ -192,7 +203,7 @@ export function TokenHeatmap({ heatmap, days }: TokenHeatmapProps) {
       text: t('daemon.usage.cellTokens', {
         date,
         tokens: formatMegaTokens(tokens),
-        cache: Math.round(cache * 100),
+        ...(cache === undefined ? {} : { cache }),
       }),
     });
   };

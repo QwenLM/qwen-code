@@ -7,6 +7,10 @@
 export function isImageGenerationCapable(model: {
   supportsImageGeneration?: boolean;
   imageOnly?: boolean;
+  videoOnly?: boolean;
 }): boolean {
-  return model.supportsImageGeneration === true || model.imageOnly === true;
+  return (
+    !model.videoOnly &&
+    (model.supportsImageGeneration === true || model.imageOnly === true)
+  );
 }

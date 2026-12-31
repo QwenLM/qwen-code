@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  existsSync,
   symlinkSync,
   mkdirSync,
   mkdtempSync,
@@ -24,15 +25,20 @@ const ghMock = vi.hoisted(() => ({
   // remote serves the head repository.
   matched: vi.fn((): string[] => ['origin']),
 }));
-vi.mock('../review/lib/remote-match.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../review/lib/remote-match.js')>()),
-  matchRemotes: () => ({ matched: ghMock.matched() }),
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/remote-match.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/commands/review/lib/remote-match.js')
+    >()),
+    matchRemotes: () => ({ matched: ghMock.matched() }),
+  }),
+);
 vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../review/lib/gh.js')>()),
   gh: ghMock.gh,
   setGhHost: () => {},
-  ensureAuthenticated: () => {},
+  ensureLocalAuth: () => {},
 }));
 
 import { leaseRejected, remoteHeadMoved, runPush } from './push.js';
@@ -158,9 +164,13 @@ describe('runPush (real git, bare remote)', () => {
     rmSync(base, { recursive: true, force: true });
   });
 
-  it('pushes a fast-forward of the known head and records it', () => {
+  it('pushes a fast-forward of the known head and records lastPush only when --snapshot-round matches the active snapshot', () => {
+    writeFileSync(
+      paths.snapshotPath,
+      JSON.stringify({ headSha: featSha, roundId: 'round-push-1', events: [] }),
+    );
     const fix = commitIn(paths.worktreePath, 'fix.txt');
-    expect(runPush(7)).toEqual({
+    expect(runPush(7, undefined, 'round-push-1')).toEqual({
       pushed: true,
       sha: fix,
       pushes: 1,
@@ -171,12 +181,139 @@ describe('runPush (real git, bare remote)', () => {
       lastKnownHeadSha: fix,
       pushedShas: [fix],
       pushCount: 1,
+      lastPush: { sha: fix, snapshotRoundId: 'round-push-1' },
     });
-    // The second push builds on the first.
+    // Omitting --snapshot-round still pushes but withholds lastPush (fail-closed).
     const again = commitIn(paths.worktreePath, 'fix2.txt');
     expect(runPush(7)).toMatchObject({ pushed: true, sha: again, pushes: 2 });
     expect(state().pushedShas).toEqual([fix, again]);
+    expect(state().lastPush).toBeUndefined();
+
+    // Passing round-1 after round-2 already replaced snapshot.json before push
+    // starts also withholds lastPush so neither round can mis-authorize resolution.
+    writeFileSync(
+      paths.snapshotPath,
+      JSON.stringify({ headSha: again, roundId: 'round-push-2', events: [] }),
+    );
+    const third = commitIn(paths.worktreePath, 'fix3.txt');
+    expect(runPush(7, undefined, 'round-push-1')).toMatchObject({
+      pushed: true,
+      sha: third,
+      pushes: 3,
+    });
+    expect(state().lastPush).toBeUndefined();
+    expect(() => runPush(7, undefined, '--bad')).toThrow(
+      /--snapshot-round must be a valid round id/,
+    );
   });
+
+  it('binds lastPush to the initiating --snapshot-round even if snapshot.json is replaced during a pre-push hook', () => {
+    writeFileSync(
+      paths.snapshotPath,
+      JSON.stringify({ headSha: featSha, roundId: 'round-1', events: [] }),
+    );
+    const hooksDir = join(base, 'hooks');
+    mkdirSync(hooksDir, { recursive: true });
+    const hook = join(hooksDir, 'pre-push');
+    // Simulate a second `snapshot` replacing snapshot.json with `round-2`
+    // while round 1's real `git push` is paused inside the pre-push hook.
+    writeFileSync(
+      hook,
+      `#!/bin/sh\nprintf '%s' '{"headSha":"${featSha}","roundId":"round-2","events":[]}' > ${JSON.stringify(paths.snapshotPath)}\n`,
+    );
+    chmodSync(hook, 0o755);
+    run(repo, 'config', 'core.hooksPath', hooksDir);
+
+    const fix = commitIn(paths.worktreePath, 'hook-race.txt');
+    expect(runPush(7, undefined, 'round-1')).toMatchObject({
+      pushed: true,
+      sha: fix,
+    });
+    // Push receipt stays bound to round-1 so round-2 (now in snapshot.json) cannot resolve threads.
+    expect(state().lastPush).toEqual({
+      sha: fix,
+      snapshotRoundId: 'round-1',
+    });
+  });
+
+  it('caps a slow pre-push hook by the call deadline a composite passes, and pushes it with time to spare', () => {
+    const hooksDir = join(base, 'slow-hooks');
+    mkdirSync(hooksDir, { recursive: true });
+    const hook = join(hooksDir, 'pre-push');
+    // The hook leaves a trace, so "never started" is distinguishable from
+    // "started and killed": both answer `budget` and leave the remote unmoved.
+    const ran = join(base, 'hook-ran');
+    writeFileSync(hook, `#!/bin/sh\necho ran >> ${ran}\nsleep 4\n`);
+    chmodSync(hook, 0o755);
+    run(repo, 'config', 'core.hooksPath', hooksDir);
+    const fix = commitIn(paths.worktreePath, 'slow-hook.txt');
+    const hookRan = () => existsSync(ran);
+
+    // A composite shares one call with other stages: the push gets what the
+    // call has left, not its own nine minutes. Killing it is `budget`, not
+    // `push_failed`: the round retries in a fresh call instead of answering
+    // `needs_human` and discarding the fix. The remote is not asked again
+    // here, so the answer costs no further git timeout past the cap.
+    const startedAt = Date.now();
+    expect(runPush(7, undefined, undefined, Date.now() + 1_500)).toMatchObject({
+      pushed: false,
+      action: 'budget',
+    });
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeLessThan(3_500);
+    expect(remoteFeat()).toBe(featSha);
+    expect(hookRan()).toBe(true);
+
+    // Below the smallest timeout the push would be given, it is not started
+    // at all: it would overrun the call's cap.
+    rmSync(ran, { force: true });
+    expect(runPush(7, undefined, undefined, Date.now() + 500)).toMatchObject({
+      pushed: false,
+      action: 'budget',
+    });
+    expect(remoteFeat()).toBe(featSha);
+    expect(hookRan()).toBe(false);
+
+    // Control: with time to spare the same hook runs and the push lands, so
+    // the arms above are the deadline's doing and not a broken hook path.
+    const roomy = runPush(7, undefined, undefined, Date.now() + 60_000);
+    expect(roomy).toMatchObject({ pushed: true, sha: fix });
+    expect(remoteFeat()).toBe(fix);
+  }, 30_000);
+
+  it('records a deadline-killed push as pushed when the remote already took the ref', () => {
+    // `post-receive` runs on the bare remote AFTER `refs/heads/feat` has been
+    // updated: blocking there simulates the deadline killing `git push` after
+    // the remote accepted the commit. The short `ls-remote` landed check must
+    // still see it and write `lastKnownHeadSha` / `pushedShas` / `lastPush`.
+    const postReceive = join(remote, 'hooks', 'post-receive');
+    writeFileSync(postReceive, '#!/bin/sh\nsleep 4\n');
+    chmodSync(postReceive, 0o755);
+    writeFileSync(
+      paths.snapshotPath,
+      JSON.stringify({ headSha: featSha, roundId: 'round-landed', events: [] }),
+    );
+    const fix = commitIn(paths.worktreePath, 'landed-before-kill.txt');
+
+    const startedAt = Date.now();
+    const outcome = runPush(7, undefined, 'round-landed', Date.now() + 1_500);
+    const elapsed = Date.now() - startedAt;
+
+    expect(elapsed).toBeLessThan(3_500);
+    expect(outcome).toEqual({
+      pushed: true,
+      sha: fix,
+      pushes: 1,
+      maxPushes: MAX_PUSHES,
+    });
+    expect(remoteFeat()).toBe(fix);
+    expect(state()).toMatchObject({
+      lastKnownHeadSha: fix,
+      pushedShas: [fix],
+      pushCount: 1,
+      lastPush: { sha: fix, snapshotRoundId: 'round-landed' },
+    });
+  }, 30_000);
 
   it('has nothing to push while HEAD is the PR head, and asks GitHub nothing', () => {
     expect(runPush(7)).toEqual({

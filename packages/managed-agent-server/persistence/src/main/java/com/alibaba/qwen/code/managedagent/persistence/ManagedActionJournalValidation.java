@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedUserQuestions;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
@@ -11,6 +12,8 @@ import java.util.Set;
 import java.util.function.Function;
 
 final class ManagedActionJournalValidation {
+    static final int MAX_ACTION_JSON_BYTES = 16_777_215;
+
     private ManagedActionJournalValidation() { }
 
     static void validateQuestionResources(String sessionId, JsonNode options, Function<String, StoredResource> resources) {
@@ -61,6 +64,8 @@ final class ManagedActionJournalValidation {
         StoredResource resource = resources.apply(ref.path("resourceId").asText());
         require(
                 resource != null
+                        && resource.bytes() != null
+                        && resource.bytes().length <= MAX_ACTION_JSON_BYTES
                         && kind.equals(resource.kind())
                         && resource.schemaVersion() == 1
                         && resource.byteLength() == ref.path("byteLength").asLong()
@@ -87,8 +92,10 @@ final class ManagedActionJournalValidation {
     }
 
     static JsonNode read(String value) {
-        JsonNode result = com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.parse(value);
-        require(result != null);
+        require(value != null && value.getBytes(StandardCharsets.UTF_8).length <= MAX_ACTION_JSON_BYTES);
+        JsonNode result = ManagedExtensionRecordStore.parse(value);
+        require(result != null
+                && result.toString().getBytes(StandardCharsets.UTF_8).length <= MAX_ACTION_JSON_BYTES);
         return result;
     }
 

@@ -1,8 +1,10 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { openSidebarSettings } from './utils/sidebar';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
+  turnCompleteEvent,
   type DaemonRequestRecord,
   type MockDaemonController,
   type WebShellDaemonScenario,
@@ -143,7 +145,12 @@ for (const target of ['draft', 'session'] as const) {
         expect.objectContaining({
           method: 'POST',
           path: `/session/${sessionId}/model`,
-          body: { modelId },
+          // #16738 made desktop subscription activation opt out of
+          // persisting the activated model as the workspace default.
+          body: {
+            modelId,
+            _meta: { 'qwen.session.modelPersistDefault': false },
+          },
         }),
       ]);
       expect(scenario.currentModel).toBe(modelId);
@@ -174,7 +181,7 @@ for (const target of ['draft', 'session'] as const) {
   });
 }
 
-test('hides the empty no-workspace group while keeping New session available @smoke', async ({
+test('hides the empty no-workspace group while keeping New session available', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -191,7 +198,8 @@ test('hides the empty no-workspace group while keeping New session available @sm
 
   await expect(page.getByTestId('standalone-active-group')).toHaveCount(0);
   await clickNewTask(page);
-  await expect(page.locator('[data-web-shell-composer-submit]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer-editor]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer-submit]')).toBeHidden();
   await selectNoWorkspaceTarget(page);
   await fillComposer(page, 'Start the first standalone conversation');
   await page.locator('[data-web-shell-composer-submit]').click();
@@ -210,6 +218,84 @@ function standaloneCreates(
     (request) =>
       request.method === 'POST' && request.path === '/standalone/sessions',
   );
+}
+
+for (const entry of ['composer', 'sidebar'] as const) {
+  test(`lists a new standalone session before its first turn finishes from the ${entry}`, async ({
+    page,
+  }, testInfo) => {
+    const scenario = createWebShellDaemonScenario({
+      capabilities: { features: standaloneFeatures },
+      standaloneSessions: [
+        standaloneSummary(
+          '11111111-1111-4111-8111-111111111111',
+          'Existing conversation',
+        ),
+      ],
+    });
+    const daemon = await installScenario(page, scenario, testInfo);
+    await page.goto('/');
+    const group = page.getByTestId('standalone-active-group');
+    await expect(
+      group.getByText('Existing conversation', { exact: true }),
+    ).toBeVisible();
+
+    if (entry === 'composer') {
+      await selectNoWorkspaceTarget(page);
+    } else {
+      await group
+        .getByRole('button', { name: 'No-workspace sessions', exact: true })
+        .hover();
+      await group
+        .getByRole('button', { name: 'New session', exact: true })
+        .click();
+    }
+    expect(standaloneCreates(daemon)).toHaveLength(0);
+    await expect(group.locator('[data-web-shell-session-title]')).toHaveCount(
+      1,
+    );
+
+    await fillComposer(page, 'Start a standalone conversation');
+    await page.locator('[data-web-shell-composer-submit]').click();
+    const create = await waitForRequest(
+      daemon,
+      (request) =>
+        request.method === 'POST' && request.path === '/standalone/sessions',
+    );
+    const sessionId = String(requestBody(create)['sessionId']);
+    await daemon.sse.waitForConnection(sessionId);
+    await daemon.sendEvent(replayCompleteEvent({ sessionId }));
+    await waitForRequest(
+      daemon,
+      (request) => request.path === `/session/${sessionId}/prompt`,
+    );
+    await expect(
+      page.locator('[data-web-shell-composer-submit]'),
+    ).toBeVisible();
+    await expect(
+      page.locator('[data-web-shell-composer-submit]'),
+    ).toHaveAccessibleName('esc to cancel');
+    await expect(
+      group.locator('[data-web-shell-session-title]', {
+        hasText: 'Standalone 2',
+      }),
+    ).toBeVisible();
+
+    scenario.standaloneSessions.find(
+      (session) => session.sessionId === sessionId,
+    )!.displayName = 'Completed conversation';
+    await daemon.sendEvent(
+      turnCompleteEvent('prompt-e2e', { id: 1, sessionId }),
+    );
+    await expect(
+      group.locator('[data-web-shell-session-title]', {
+        hasText: 'Completed conversation',
+      }),
+    ).toBeVisible();
+    await expect(group.locator('[data-web-shell-session-title]')).toHaveCount(
+      2,
+    );
+  });
 }
 
 test('the composer no-workspace target creates an exact standalone session @smoke', async ({
@@ -252,10 +338,27 @@ test('the sidebar New session keeps the primary workspace route on a capable dae
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
     capabilities: { features: standaloneFeatures },
+    standaloneSessions: [
+      standaloneSummary(
+        '11111111-1111-4111-8111-111111111111',
+        'Existing standalone conversation',
+      ),
+    ],
   });
   const daemon = await installScenario(page, scenario, testInfo);
 
   await gotoNewTask(page);
+  await expect(
+    page
+      .getByTestId('standalone-active-group')
+      .getByText('Existing standalone conversation', {
+        exact: true,
+      }),
+  ).toBeVisible();
+  const standaloneReadsBeforeCreate = daemon.requests.filter(
+    (request) =>
+      request.method === 'GET' && request.path === '/standalone/sessions',
+  ).length;
   await fillComposer(page, 'Start a workspace conversation');
   await page.locator('[data-web-shell-composer-submit]').click();
 
@@ -265,9 +368,27 @@ test('the sidebar New session keeps the primary workspace route on a capable dae
   );
   expect(requestBody(create)['cwd']).toBe(scenario.workspaceCwd);
   expect(standaloneCreates(daemon)).toEqual([]);
+
+  const sessionId = scenario.sessionId;
+  await daemon.sse.waitForConnection(sessionId);
+  await daemon.sendEvent(replayCompleteEvent({ sessionId }));
+  await waitForRequest(
+    daemon,
+    (request) => request.path === `/session/${sessionId}/prompt`,
+  );
+  await expect(page.locator('[data-web-shell-composer-submit]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-composer-submit]'),
+  ).toHaveAccessibleName('esc to cancel');
+  expect(
+    daemon.requests.filter(
+      (request) =>
+        request.method === 'GET' && request.path === '/standalone/sessions',
+    ),
+  ).toHaveLength(standaloneReadsBeforeCreate);
 });
 
-test('keeps workspace navigation reachable inside a standalone chat @smoke', async ({
+test('keeps workspace navigation reachable inside a standalone chat', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -295,7 +416,10 @@ test('keeps workspace navigation reachable inside a standalone chat @smoke', asy
   await workspaceRow.hover();
   await workspaceRow
     .locator('..')
-    .getByRole('button', { name: 'New session', exact: true })
+    .getByRole('button', {
+      name: `New session: ${WORKSPACE_CWD.split('/').at(-1)}`,
+      exact: true,
+    })
     .click();
 
   await fillComposer(page, 'Back to the workspace');
@@ -308,7 +432,7 @@ test('keeps workspace navigation reachable inside a standalone chat @smoke', asy
   expect(requestBody(create)['cwd']).toBe(WORKSPACE_CWD);
 });
 
-test('hides the standalone entry point without the capability @smoke', async ({
+test('hides the standalone entry point without the capability', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -333,51 +457,96 @@ test('hides the standalone entry point without the capability @smoke', async ({
   expect(standaloneCreates(daemon)).toEqual([]);
 });
 
-test('an uncertain standalone create stays recoverable and is never retried @smoke', async ({
-  page,
-}, testInfo) => {
-  const scenario = createWebShellDaemonScenario({
-    capabilities: { features: standaloneFeatures },
-    standaloneCreateError: {
-      status: 500,
-      code: 'standalone_creation_outcome_unknown',
-      message: 'creation outcome is unknown',
-    },
+for (const isArchived of [false, true]) {
+  test(`an uncertain ${isArchived ? 'archived ' : ''}standalone create stays recoverable and is never retried`, async ({
+    page,
+  }, testInfo) => {
+    const scenario = createWebShellDaemonScenario({
+      capabilities: { features: standaloneFeatures },
+      standaloneCreateError: {
+        status: 500,
+        code: 'standalone_creation_outcome_unknown',
+        message: 'creation outcome is unknown',
+      },
+    });
+    const daemon = await installScenario(page, scenario, testInfo);
+
+    await gotoNewStandaloneChat(page);
+    await fillComposer(page, 'Do not duplicate this conversation');
+    await page.locator('[data-web-shell-composer-submit]').click();
+
+    await expect(page.getByText('Creation may have succeeded')).toBeVisible();
+    expect(
+      daemon.requests.filter(
+        (request) =>
+          request.method === 'POST' && request.path === '/standalone/sessions',
+      ),
+    ).toHaveLength(1);
+    expect(daemon.requests).not.toContainEqual(
+      expect.objectContaining({ method: 'POST', path: '/session' }),
+    );
+
+    await expect(
+      page.locator('[data-web-shell-composer-submit]'),
+    ).toBeDisabled();
+    // The composer picker is not offered while the outcome is unknown, and a
+    // plain new task is blocked by the recovery guard, so neither path may
+    // start a second create.
+    await expect(page.locator('button[aria-label="Workspace"]')).toHaveCount(0);
+    await clickNewTask(page);
+    expect(
+      daemon.requests.filter(
+        (request) =>
+          request.method === 'POST' && request.path === '/standalone/sessions',
+      ),
+    ).toHaveLength(1);
+
+    const group = page.getByTestId('standalone-active-group');
+    await expect(group.locator('[data-web-shell-session-title]')).toHaveCount(
+      0,
+    );
+    const sessionId = String(
+      requestBody(standaloneCreates(daemon)[0])['sessionId'],
+    );
+    scenario.standaloneSessions.push({
+      ...standaloneSummary(sessionId, 'Recovered conversation'),
+      isArchived,
+    });
+    await page
+      .getByRole('button', { name: 'Check status', exact: true })
+      .click();
+    if (isArchived) {
+      await expect(group.locator('[data-web-shell-session-title]')).toHaveCount(
+        0,
+      );
+      expect(standaloneCreates(daemon)).toHaveLength(1);
+      await page
+        .getByRole('button', { name: 'Unarchive', exact: true })
+        .click();
+      const unarchive = await waitForRequest(
+        daemon,
+        (request) =>
+          request.method === 'POST' &&
+          request.path === '/standalone/sessions/unarchive',
+      );
+      expect(requestBody(unarchive)).toEqual({ sessionIds: [sessionId] });
+    }
+    await expect(
+      group.locator('[data-web-shell-session-title]', {
+        hasText: 'Recovered conversation',
+      }),
+    ).toBeVisible();
+    expect(standaloneCreates(daemon)).toHaveLength(1);
   });
-  const daemon = await installScenario(page, scenario, testInfo);
+}
 
-  await gotoNewStandaloneChat(page);
-  await fillComposer(page, 'Do not duplicate this conversation');
-  await page.locator('[data-web-shell-composer-submit]').click();
-
-  await expect(page.getByText('Creation may have succeeded')).toBeVisible();
-  expect(
-    daemon.requests.filter(
-      (request) =>
-        request.method === 'POST' && request.path === '/standalone/sessions',
-    ),
-  ).toHaveLength(1);
-  expect(daemon.requests).not.toContainEqual(
-    expect.objectContaining({ method: 'POST', path: '/session' }),
-  );
-
-  await expect(page.locator('[data-web-shell-composer-submit]')).toBeDisabled();
-  // The composer picker is not offered while the outcome is unknown, and a
-  // plain new task is blocked by the recovery guard, so neither path may
-  // start a second create.
-  await expect(page.locator('button[aria-label="Workspace"]')).toHaveCount(0);
-  await clickNewTask(page);
-  expect(
-    daemon.requests.filter(
-      (request) =>
-        request.method === 'POST' && request.path === '/standalone/sessions',
-    ),
-  ).toHaveLength(1);
-});
-
-test('no-workspace sessions remain visible beside collapsed Workspaces and persist independently @smoke', async ({
+test('no-workspace sessions remain visible beside collapsed Workspaces and persist independently', async ({
   page,
 }, testInfo) => {
+  // Four full app boots against the Vite dev server (initial load plus three
+  // reloads) can exceed the default 60s timeout on a loaded CI host even when
+  // every assertion passes.
+  test.setTimeout(120_000);
   const sessionId = '33333333-3333-4333-8333-333333333333';
   const scenario = createWebShellDaemonScenario({
     capabilities: {
@@ -390,7 +559,7 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   await installScenario(page, scenario, testInfo);
   await page.goto('/');
 
-  const sidebar = page.getByRole('complementary');
+  const sidebar = page.getByRole('complementary', { includeHidden: true });
   const projects = sidebar
     .getByRole('button', {
       name: 'Workspaces',
@@ -402,6 +571,7 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   const toggle = group.getByRole('button', {
     name: 'No-workspace sessions',
     exact: true,
+    includeHidden: true,
   });
   const row = group.getByText('Independent conversation', { exact: true });
   await expect(row).toBeVisible();
@@ -414,11 +584,13 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   await expect(row).toBeVisible();
 
   await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'false');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(row).toHaveCount(0);
   await projects.click();
+  await expect(projects).toHaveAttribute('aria-expanded', 'true');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'true');
@@ -427,10 +599,18 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   await sidebar
     .getByRole('button', { name: 'Search sessions', exact: true })
     .click();
-  await sidebar
-    .getByRole('textbox', { name: 'Search sessions', exact: true })
+  const searchDialog = page.getByRole('dialog', {
+    name: 'Command palette',
+    exact: true,
+  });
+  await searchDialog
+    .getByRole('textbox', { name: 'Command palette', exact: true })
     .fill('Independent');
-  await expect(row).toBeVisible();
+  const searchResult = searchDialog
+    .getByRole('option')
+    .filter({ hasText: 'Independent' });
+  await expect(searchResult).toBeVisible();
+  await expect(row).toHaveCount(0);
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   expect(
     await page.evaluate(() =>
@@ -439,7 +619,7 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
       ),
     ),
   ).toBe('false');
-  await row.click();
+  await searchResult.click();
   await expect(page).toHaveURL(
     new URL(
       `/session/${sessionId}?context=standalone`,
@@ -448,7 +628,7 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   );
 });
 
-test('no-workspace category matches peer header geometry and expansion affordances @smoke', async ({
+test('no-workspace category matches peer header geometry and expansion affordances', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -528,7 +708,7 @@ test('no-workspace category matches peer header geometry and expansion affordanc
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 });
 
-test('standalone Recents keeps lifecycle actions on exact standalone routes @smoke', async ({
+test('standalone Recents keeps lifecycle actions on exact standalone routes', async ({
   page,
 }, testInfo) => {
   const currentSessionId = '11111111-1111-4111-8111-111111111111';
@@ -582,8 +762,7 @@ test('standalone Recents keeps lifecycle actions on exact standalone routes @smo
   await expect(
     page.getByText('Renamed conversation', { exact: true }),
   ).toHaveCount(0);
-  await page.getByRole('button', { name: 'More', exact: true }).click();
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await openSidebarSettings(page);
   await page
     .getByRole('navigation', { name: 'Settings' })
     .getByRole('button', { name: 'Archived conversations', exact: true })

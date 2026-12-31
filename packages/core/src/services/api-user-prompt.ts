@@ -11,18 +11,22 @@ import {
   isSystemReminderContent,
   SYSTEM_REMINDER_OPEN,
   SYSTEM_REMINDER_CLOSE,
+  TASK_NOTIFICATION_CLOSE,
+  TASK_NOTIFICATION_OPEN,
 } from '../core/environmentContext.js';
 import { isClearedMediaPlaceholder } from './microcompaction/microcompact.js';
 
-// Envelope the background registries wrap a notification's `modelText` in
-// (agents, monitors, shells, workflows, the dropped-notification tally).
-// Same shape `turn-interruption.ts` keys on; see that file for the envelope's
-// trust model (role-gated, emitter escaping not uniform).
-const TASK_NOTIFICATION_OPEN = '<task-notification>';
-const TASK_NOTIFICATION_CLOSE = '</task-notification>';
-
 function isWrappedText(text: string, open: string, close: string): boolean {
   return text.startsWith(open) && text.trimEnd().endsWith(close);
+}
+
+/**
+ * Whether `text` is a whole delivered `<task-notification>` envelope. A
+ * mid-turn drain merges such a part into a genuine user message, so callers
+ * that must keep the entry still need to recognize the envelope part itself.
+ */
+export function isTaskNotificationEnvelope(text: string): boolean {
+  return isWrappedText(text, TASK_NOTIFICATION_OPEN, TASK_NOTIFICATION_CLOSE);
 }
 
 /**
@@ -36,18 +40,16 @@ function isWrappedText(text: string, open: string, close: string): boolean {
  * requiring bare envelopes only would miss every notification delivered while
  * plan mode / an output style / an active todo chain had a reminder attached.
  *
- * `excludeTextPart`'s any-part semantics cannot substitute here: a mid-turn
- * notification drain merges envelope parts into a GENUINE user message, and
- * that mixed entry must keep its rewind ordinal.
+ * Every part has to match: a mid-turn notification drain merges envelope parts
+ * into a GENUINE user message, and that mixed entry must keep its rewind
+ * ordinal.
  */
-function isDeliveredNotificationTurn(content: Content): boolean {
+export function isDeliveredNotificationTurn(content: Content): boolean {
   let sawEnvelope = false;
   for (const part of content.parts ?? []) {
     if (part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true) continue;
     if (!('text' in part) || typeof part.text !== 'string') return false;
-    if (
-      isWrappedText(part.text, TASK_NOTIFICATION_OPEN, TASK_NOTIFICATION_CLOSE)
-    ) {
+    if (isTaskNotificationEnvelope(part.text)) {
       sawEnvelope = true;
     } else if (
       !isWrappedText(part.text, SYSTEM_REMINDER_OPEN, SYSTEM_REMINDER_CLOSE)
@@ -96,15 +98,6 @@ export interface ApiUserPromptOptions {
    * the prompt-identity anchoring tracked in #9437 is the intended fix.
    */
   excludeClearedMediaPlaceholders?: boolean;
-
-  /**
-   * Exclude entries carrying a text part this predicate accepts.
-   *
-   * ACP rewind passes its todo-stop-guard classifier: the guard's synthetic
-   * continuation prompts are injected as user entries but are not turns a
-   * client can rewind to, so counting them would shift every ordinal.
-   */
-  excludeTextPart?: (text: string) => boolean;
 
   /**
    * Exclude delivered background-notification turns: user entries whose text
@@ -162,19 +155,6 @@ export function isApiUserPrompt(
   if (
     options?.excludeTaskNotifications &&
     isDeliveredNotificationTurn(content)
-  ) {
-    return false;
-  }
-
-  const excludeTextPart = options?.excludeTextPart;
-  if (
-    excludeTextPart &&
-    content.parts.some(
-      (part) =>
-        'text' in part &&
-        typeof part.text === 'string' &&
-        excludeTextPart(part.text),
-    )
   ) {
     return false;
   }

@@ -29,6 +29,22 @@ const runtime = resolveE2eCliCommand(renderer);
 const json = (file: string, value: unknown) =>
   writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
 const until = createUntil(15_000);
+/**
+ * Measure the Sources dialog's border after layout, since Ink constrains the
+ * dialog width independently of the terminal. Both renderers keep input padding
+ * column-exact inside that border; only whitespace outside it stays tolerant.
+ * The value arm must be column-exact: a `[ \t]*` there absorbs the phantom
+ * column an unguarded empty caret segment mounts. Reverting the guards shifts
+ * `source-undo` from `bZ` to ` bZ` — a leading empty `before` node costs a
+ * column, while a trailing empty `after` node collapses to zero. Values are
+ * the plain ASCII this scenario types.
+ */
+const sourceRow = (value: string, frame: string) => {
+  const border = /^[ \t]*┌(─+)┐[ \t]*$/m.exec(frame);
+  expect(border, 'Sources dialog border must be visible').not.toBeNull();
+  const padding = border![1].length - 3 - value.length;
+  return new RegExp(`^[ \\t]*│ > ${value} {${padding}}│[ \\t]*$`, 'm');
+};
 type Policy = {
   name: string;
   defaultActivation: string;
@@ -65,6 +81,19 @@ it(`acquires a real source through Discover and cold reload on ${runtime}+${rend
   const exits: unknown[] = [];
   const sessions: InteractiveSession[] = [];
   const cleanupErrors: string[] = [];
+  const sourceStates: Record<string, Record<string, string | null>> = {};
+  const sourceState = () =>
+    Object.fromEntries(
+      Object.entries({
+        registry,
+        state,
+        preferences,
+        enablement: join(home, 'extensions', 'extension-enablement.json'),
+      }).map(([name, file]) => [
+        name,
+        existsSync(file) ? readFileSync(file, 'utf8') : null,
+      ]),
+    );
   let session: InteractiveSession | undefined;
   let server: Awaited<ReturnType<typeof startFakeOpenAIServer>> | undefined;
   let failure: unknown;
@@ -166,6 +195,7 @@ it(`acquires a real source through Discover and cold reload on ${runtime}+${rend
     json(join(scratch, 'system.json'), { $version: 4 });
     json(join(scratch, 'defaults.json'), { $version: 4 });
     json(join(home, 'settings.json'), {
+      $version: 4,
       security: {
         auth: { selectedType: 'openai' },
         folderTrust: { enabled: true },
@@ -173,6 +203,29 @@ it(`acquires a real source through Discover and cold reload on ${runtime}+${rend
       general: { enableAutoUpdate: false, showSessionRecap: false },
       ui: { enableFollowupSuggestions: false },
       memory: E2E_MEMORY_SETTINGS_DEFAULTS,
+      model: {
+        generationConfig: {
+          modalities: { image: false, audio: false, video: false, pdf: false },
+        },
+      },
+      fastModel: 'qwen-extension-e2e',
+      compactionModel: 'qwen-extension-e2e',
+      modelProviders: {
+        openai: [
+          {
+            id: 'qwen-extension-e2e',
+            envKey: 'OPENAI_API_KEY',
+            generationConfig: {
+              modalities: {
+                image: false,
+                audio: false,
+                video: false,
+                pdf: false,
+              },
+            },
+          },
+        ],
+      },
     });
     server = await startFakeOpenAIServer(() => ({
       content: 'UNEXPECTED_ACQUISITION_HTTP',
@@ -219,17 +272,109 @@ it(`acquires a real source through Discover and cold reload on ${runtime}+${rend
       });
       sessions.push(session);
       await screen(`startup-${sessions.length}`, ['Type your message']);
+      await submit('/model');
+      await screen(`native-config-${sessions.length}`, [
+        'Select Model',
+        'Modality:',
+        'text-only',
+      ]);
+      expect(frames[`native-config-${sessions.length}`]).toMatch(
+        /›[^\n]*qwen-extension-e2e[^\n]*\(Runtime\)/,
+      );
+      await key('\x1b');
     };
     await start();
+    sourceStates['startup'] = sourceState();
     await submit('/extensions manage');
     await screen('installed-empty', ['Installed', 'Discover', 'Sources']);
     await key('\t');
     await screen('discover-empty', ['No extensions discovered.']);
     await key('\t');
     await screen('sources-empty', ['No marketplaces added yet.']);
+    await until(() => {
+      const current = sourceState();
+      return current['state'] !== null && current['enablement'] !== null;
+    }, 'initial extension authority');
+    sourceStates['pre-add'] = sourceState();
+    expect(JSON.parse(sourceStates['pre-add']['state']!)).toMatchObject({
+      version: 2,
+      generation: 0,
+      extensions: {},
+    });
+    expect(JSON.parse(sourceStates['pre-add']['state']!).extensions).toEqual(
+      {},
+    );
+    expect(JSON.parse(sourceStates['pre-add']['enablement']!)).toEqual({});
+    for (const name of ['registry', 'preferences']) {
+      expect(sourceStates['pre-add'][name]).toBe(sourceStates['startup'][name]);
+    }
     await key('\x1b[B');
     await key('\r');
     await screen('source-input', [
+      'Add Marketplace',
+      'Enter marketplace source (Claude format):',
+    ]);
+    for (const sequence of ['a', 'b', 'c', '\x1b[D', '\x0b', 'Z'])
+      await key(sequence);
+    await session!.idle(150, 2000);
+    await screen('source-kill-right', ['Add Marketplace', 'abZ']);
+    expect(frames['source-kill-right']).toMatch(
+      sourceRow('abZ', frames['source-kill-right']),
+    );
+    for (const sequence of ['\x01', '\x1b[C', '\x15', 'Q']) await key(sequence);
+    await session!.idle(150, 2000);
+    await screen('source-kill-left', ['Add Marketplace', 'QbZ']);
+    expect(frames['source-kill-left']).toMatch(
+      sourceRow('QbZ', frames['source-kill-left']),
+    );
+    for (const [label, sequence, expected] of [
+      ['source-undo', '\x1a', 'bZ'],
+      ['source-redo', '\x1b[27;6;122~', 'QbZ'],
+      ['source-history-branch', '\x1aR', 'RbZ'],
+      ['source-no-stale-redo', '\x1b[27;6;122~', 'RbZ'],
+    ] as const) {
+      await key(sequence);
+      await session!.idle(150, 2000);
+      await until(async () => {
+        frames[label] = await session!.viewport();
+        return (
+          frames[label].includes('Add Marketplace') &&
+          sourceRow(expected, frames[label]).test(frames[label])
+        );
+      }, label);
+      expect(server!.requests).toHaveLength(0);
+    }
+    await key('\x03');
+    await until(async () => {
+      frames['source-clear-empty'] = await session!.viewport();
+      return (
+        frames['source-clear-empty'].includes('Add Marketplace') &&
+        frames['source-clear-empty'].includes('Press Ctrl+C again to exit.') &&
+        sourceRow('', frames['source-clear-empty']).test(
+          frames['source-clear-empty'],
+        )
+      );
+    }, 'source-clear-empty');
+    expect(session!.exitResult()).toBeUndefined();
+    expect(server!.requests).toHaveLength(0);
+    await key('\x1a');
+    await until(async () => {
+      frames['source-clear-undo'] = await session!.viewport();
+      return (
+        frames['source-clear-undo'].includes('Add Marketplace') &&
+        sourceRow('RbZ', frames['source-clear-undo']).test(
+          frames['source-clear-undo'],
+        )
+      );
+    }, 'source-clear-undo');
+    expect(session!.exitResult()).toBeUndefined();
+    expect(server!.requests).toHaveLength(0);
+    await key('\x1b');
+    await screen('source-add-cancelled', ['No marketplaces added yet.']);
+    sourceStates['post-cancel'] = sourceState();
+    expect(sourceStates['post-cancel']).toEqual(sourceStates['pre-add']);
+    await key('\r');
+    await screen('source-input-reopened', [
       'Add Marketplace',
       'Enter marketplace source (Claude format):',
     ]);
@@ -325,10 +470,14 @@ it(`acquires a real source through Discover and cold reload on ${runtime}+${rend
       json(join(evidence, 'requests.json'), server?.requests ?? []),
     );
     await preserve(() => json(join(evidence, 'frames.json'), frames));
+    await preserve(() =>
+      json(join(evidence, 'source-edit-states.json'), sourceStates),
+    );
     const exitBeforeClose = session?.exitResult();
     for (const active of sessions) await preserve(() => active.close());
     await preserve(() => server?.close());
     for (const [name, file] of Object.entries({
+      'native-settings.json': join(home, 'settings.json'),
       'marketplace.json': join(market, '.claude-plugin', 'marketplace.json'),
       'trusted-folders.json': trust,
       'marketplaces.json': registry,

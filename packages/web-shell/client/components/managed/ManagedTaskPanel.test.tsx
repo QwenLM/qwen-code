@@ -91,6 +91,17 @@ describe('ManagedTaskPanel', () => {
     return found!;
   }
 
+  it('names a delegation in the list and in its details', async () => {
+    const delegation = { ...task, kind: 'session_delegation' as const };
+    tasks.page = { data: [delegation], hasMore: false };
+    await render();
+    expect(container.textContent).toContain('Workspace delegation');
+    tasks.task = delegation;
+    tasks.selectedId = delegation.taskId;
+    await render();
+    expect(container.textContent).toContain('Workspace delegation');
+  });
+
   it('keeps a stop request separate from termination and uses the full active child count', async () => {
     const child = {
       ...task,
@@ -118,6 +129,28 @@ describe('ManagedTaskPanel', () => {
     ).toBe(false);
     await act(async () => button('View child Session').click());
     expect(onOpenChild).toHaveBeenCalledWith('child-1');
+  });
+
+  it('hides the stop-requested notice once a task reaches a terminal state', async () => {
+    for (const state of ['completed', 'failed', 'cancelled'] as const) {
+      const settled = {
+        ...task,
+        taskId: `task_${state}`,
+        state,
+        stopRequested: true,
+        settledAt: 1_700_000_010_000,
+      };
+      tasks.page = { data: [settled], hasMore: false };
+      tasks.task = settled;
+      tasks.selectedId = settled.taskId;
+      await render();
+      expect(container.textContent).not.toContain(
+        'Stop requested. Waiting for the task to end.',
+      );
+      expect(
+        container.querySelector(`[data-status="${state}"]`),
+      ).not.toBeNull();
+    }
   });
 
   it('lists every task kind with its label and offers cancel only where the task advertises it', async () => {

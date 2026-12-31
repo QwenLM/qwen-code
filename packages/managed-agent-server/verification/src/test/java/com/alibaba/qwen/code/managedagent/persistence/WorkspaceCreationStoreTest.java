@@ -1,7 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
-import com.alibaba.qwen.code.managedagent.contracts.persistence.WorkspaceCsiRegistration;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
@@ -22,7 +21,7 @@ import javax.sql.DataSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.util.List;
 import java.util.UUID;
@@ -43,27 +42,32 @@ class WorkspaceCreationStoreTest {
     protected DataSource source;
     protected ManagedAgentProperties properties;
     protected WorkspaceStorageGuard guard;
-    protected ManagedWorkspaceRegistry registry;
+    protected JdbcManagedWorkspaceRegistry registry;
 
     protected DataSource dataSource() {
-        return new DriverManagerDataSource("jdbc:h2:mem:create-" + UUID.randomUUID()
-                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        var source = new DriverManagerDataSource("jdbc:h2:mem:create-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=10000", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @BeforeEach
     void setUp() throws Exception {
         source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         properties = new ManagedAgentProperties();
         properties.getRuntimeBroker().setWorkspaceCreationRoot(Files.createDirectory(temp.resolve("created")).toRealPath().toString());
         properties.getRuntimeBroker().setStateDirectory(Files.createDirectory(temp.resolve("runtime")).toRealPath().toString());
         properties.getRuntimeBroker().setVerifiedWorkspaceRecoveryEnabled(true);
-        registry = new ManagedWorkspaceRegistry(jdbc);
+        registry = new JdbcManagedWorkspaceRegistry(jdbc);
         guard = new WorkspaceStorageGuard(jdbc, new DataSourceTransactionManager(source), properties,
-                path -> new StorageIdentityReader.Identity(path.toString(), "test-host", "device",
-                        Files.readAttributes(path, BasicFileAttributes.class).fileKey().toString(),
-                        "2026-10-15T00:00:00.123456789Z"));
+                path -> {
+                    var attributes = Files.readAttributes(path, "unix:dev,ino");
+                    return new StorageIdentityReader.Identity(path.toString(), "a".repeat(64),
+                            Long.toUnsignedString(((Number) attributes.get("dev")).longValue()),
+                            Long.toUnsignedString(((Number) attributes.get("ino")).longValue()),
+                            "2026-10-15T00:00:00.123456789Z");
+                });
     }
 
     protected WorkspaceCreationStore store(WorkspaceStorageGuard storage) {
@@ -121,7 +125,7 @@ class WorkspaceCreationStoreTest {
     @Test
     void replayDoesNotRestoreRevokedAccessOrReRegisterHeldStorage() {
         var created = store(guard).create("tenant", "actor", "Held", "held");
-        jdbc.update("UPDATE ma_storage_owner SET holder_key = 'already-held'");
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = 'already-held'");
         assertThat(store(guard).create("tenant", "actor", "Held", "held")).isEqualTo(created);
         assertThatThrownBy(() -> store(guard).create("tenant", "actor", "Different", "held"))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("idempotency_conflict"));
@@ -154,8 +158,17 @@ class WorkspaceCreationStoreTest {
     }
 
     @Test
+    void createsWorkspaceWithCodePointBoundaryDisplayName() {
+        String emojiName = "a".repeat(127) + "😀";
+        assertThat(emojiName.length()).isEqualTo(129);
+        var created = store(guard).create("tenant", "actor", emojiName, "emoji-name");
+        assertThat(created.displayName()).isEqualTo(emojiName);
+        assertThat(store(guard).create("tenant", "actor", emojiName, "emoji-name")).isEqualTo(created);
+    }
+
+    @Test
     void validatesNamesAndDisabledConfiguration() {
-        for (String name : List.of(" ", "a\nb", "x".repeat(129))) {
+        for (String name : List.of(" ", "a\nb", "x".repeat(129), "a".repeat(128) + "😀")) {
             assertThatThrownBy(() -> store(guard).create("tenant", "actor", name, UUID.randomUUID().toString()))
                     .isInstanceOf(ManagedAgentException.class);
         }
@@ -227,16 +240,16 @@ class WorkspaceCreationStoreTest {
         Path project = Files.createDirectory(root.resolve("existing-project"));
         Files.writeString(project.resolve("README.md"), "existing project");
         var before = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
-        jdbc.update("UPDATE ma_storage_owner SET holder_key = 'existing-runtime'");
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = 'existing-runtime'");
         var created = store(guard).create("tenant", "actor", "Project", "selected",
                 parent.workspaceId(), "./existing-project/");
         assertThat(created.defaultCwdRelative()).isEqualTo("existing-project");
         assertThat(storage(created.workspaceId())).isEqualTo(storage(parent.workspaceId()));
         assertThat(Files.readString(project.resolve("README.md"))).isEqualTo("existing project");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage_owner", Integer.class)).isEqualTo(1);
-        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).containsEntry("holder_key", "existing-runtime")
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).containsEntry("holder_id", "existing-runtime")
                 .containsEntry("mount_registration_id", before.get("mount_registration_id"));
-        assertThat(new ManagedWorkspaceRegistry(jdbc).findReadable("tenant", "actor", created.workspaceId())
+        assertThat(new JdbcManagedWorkspaceRegistry(jdbc).findReadable("tenant", "actor", created.workspaceId())
                 .defaultCwdRelative()).isEqualTo("existing-project");
         assertThat(store(guard).create("tenant", "actor", "Project", "selected", parent.workspaceId(),
                 "existing-project")).isEqualTo(created);
@@ -318,8 +331,8 @@ class WorkspaceCreationStoreTest {
     void localDirectorySelectionRefusesRemoteStorageEvenIfGeneralVerificationSucceeds() {
         var parent = store(guard).create("tenant", "actor", "Projects", "remote-parent");
         assertThat(parent.canSelectDirectory()).isTrue();
-        jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL' WHERE alias_key = ?",
-                WorkspaceCsiRegistration.aliasKey("tenant", storage(parent.workspaceId())));
+        jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL' WHERE tenant_id = ? AND storage_id = ?",
+                "tenant", storage(parent.workspaceId()));
         assertThat(registry.findReadable("tenant", "actor", parent.workspaceId()).canSelectDirectory()).isFalse();
         assertThat(registry.listReadable("tenant", "actor", null, 10))
                 .allSatisfy(item -> assertThat(item.canSelectDirectory()).isFalse());
@@ -365,7 +378,7 @@ class WorkspaceCreationStoreTest {
         Files.createDirectory(root.resolve("project"));
         var barrier = new CyclicBarrier(2);
         try (var pool = Executors.newFixedThreadPool(2)) {
-            java.util.concurrent.Callable<ManagedWorkspaceRegistry.WorkspaceSummary> action = () -> {
+            java.util.concurrent.Callable<JdbcManagedWorkspaceRegistry.WorkspaceSummary> action = () -> {
                 barrier.await();
                 return store(guard).create("tenant", "actor", "Project", "concurrent-project",
                         parent.workspaceId(), "project");
@@ -388,7 +401,7 @@ class WorkspaceCreationStoreTest {
         return project.toRealPath();
     }
 
-    private ManagedWorkspaceRegistry.WorkspaceSummary importProject(Path project, String key) {
+    private JdbcManagedWorkspaceRegistry.WorkspaceSummary importProject(Path project, String key) {
         return store(guard).create("tenant", "actor", project.getFileName().toString(), key, null, null, project.toString());
     }
 
@@ -428,17 +441,85 @@ class WorkspaceCreationStoreTest {
     }
 
     @Test
+    void importsPlainDirectoryBesidePrivateStateWithoutRegisteringItsParent() throws Exception {
+        properties.getRuntimeBroker().setLocalDirectoryImportEnabled(true);
+        Path project = Files.createDirectory(temp.resolve("Work")).toRealPath();
+        var created = importProject(project, "work");
+        String storage = storage(created.workspaceId());
+        assertThat(created.defaultCwdRelative()).isEqualTo(".");
+        assertThat(new WorkspaceCreationRoots(jdbc, properties).resolve("tenant", storage, false)).isEqualTo(project);
+        guard.verify(new ContextBinding("tenant", created.workspaceId(), 1, storage, ".", "config", 1));
+        assertThat(importProject(project, "work")).isEqualTo(created);
+        assertThatThrownBy(() -> importProject(project.getParent(), "parent"))
+                .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+        for (boolean gitFile : List.of(false, true)) {
+            Path worktree = Files.createDirectory(temp.resolve("git-worktree-" + gitFile)).toRealPath();
+            if (gitFile) {
+                Files.writeString(worktree.resolve(".git"), "gitdir: /elsewhere\n");
+            } else {
+                Files.createDirectory(worktree.resolve(".git"));
+            }
+            assertThatThrownBy(() -> importProject(worktree, "worktree-" + gitFile))
+                    .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+            Path child = Files.createDirectory(worktree.resolve("sub")).toRealPath();
+            assertThatThrownBy(() -> importProject(child, "worktree-child-" + gitFile))
+                    .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+        }
+    }
+
+    @Test
+    void importsWritableProjectBesidePrivateStateInsideReadOnlyParent() throws Exception {
+        properties.getRuntimeBroker().setLocalDirectoryImportEnabled(true);
+        Path parent = Files.createDirectory(temp.resolve("parent")).toRealPath();
+        Path project = Files.createDirectory(parent.resolve("Work")).toRealPath();
+        Path second = Files.createDirectory(parent.resolve("Work2")).toRealPath();
+        Path readOnlyProject = Files.createDirectory(parent.resolve("ReadOnlyWork")).toRealPath();
+        Path privateRuntime = Files.createDirectory(parent.resolve("runtime"));
+        Path privateCreated = Files.createDirectory(parent.resolve("created"));
+        properties.getRuntimeBroker().setStateDirectory(privateRuntime.toString());
+        properties.getRuntimeBroker().setWorkspaceCreationRoot(privateCreated.toString());
+        Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(parent));
+            var created = importProject(project, "work");
+            assertThat(created.defaultCwdRelative()).isEqualTo(".");
+            assertThat(new WorkspaceCreationRoots(jdbc, properties)
+                    .resolve("tenant", storage(created.workspaceId()), false)).isEqualTo(project);
+
+            Path otherState = Files.createDirectory(temp.resolve("other-state")).toRealPath();
+            Path otherCreated = Files.createDirectory(temp.resolve("other-created")).toRealPath();
+            properties.getRuntimeBroker().setStateDirectory(otherState.toString());
+            properties.getRuntimeBroker().setWorkspaceCreationRoot(otherCreated.toString());
+            assertThatThrownBy(() -> importProject(second, "public-parent"))
+                    .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+
+            properties.getRuntimeBroker().setStateDirectory(privateRuntime.toString());
+            properties.getRuntimeBroker().setWorkspaceCreationRoot(privateCreated.toString());
+            Files.setPosixFilePermissions(readOnlyProject, PosixFilePermissions.fromString("r-xr-xr-x"));
+            try {
+                org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(readOnlyProject));
+                assertThatThrownBy(() -> importProject(readOnlyProject, "readonly-project"))
+                        .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+            } finally {
+                Files.setPosixFilePermissions(readOnlyProject, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+        } finally {
+            Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+    }
+
+    @Test
     void importsASecondProjectWithoutRegisteringHeldParentAgain() throws Exception {
         Path first = localProject("first");
         Path second = localProject("second");
         var original = importProject(first, "first");
         var before = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
-        jdbc.update("UPDATE ma_storage_owner SET holder_key = 'running-runtime'");
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = 'running-runtime'");
         var next = importProject(second, "second");
         assertThat(next.defaultCwdRelative()).isEqualTo("second");
         assertThat(storage(next.workspaceId())).isEqualTo(storage(original.workspaceId()));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage", Integer.class)).isEqualTo(1);
-        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).containsEntry("holder_key", "running-runtime")
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).containsEntry("holder_id", "running-runtime")
                 .containsEntry("mount_registration_id", before.get("mount_registration_id"));
     }
 
@@ -512,7 +593,7 @@ class WorkspaceCreationStoreTest {
         assertThatThrownBy(() -> store(interrupted).create("tenant", "actor", "first", "pending", null, null, first.toString()))
                 .isInstanceOf(IllegalStateException.class);
         var completed = importProject(second, "completed");
-        jdbc.update("UPDATE ma_storage_owner SET holder_key = 'running-runtime'");
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = 'running-runtime'");
         var retried = importProject(first, "pending");
         assertThat(storage(retried.workspaceId())).isEqualTo(storage(completed.workspaceId()));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage_owner", Integer.class)).isEqualTo(1);
@@ -524,7 +605,7 @@ class WorkspaceCreationStoreTest {
         Path project = localProject("project");
         var barrier = new CyclicBarrier(2);
         try (var pool = Executors.newFixedThreadPool(2)) {
-            java.util.concurrent.Callable<ManagedWorkspaceRegistry.WorkspaceSummary> action = () -> {
+            java.util.concurrent.Callable<JdbcManagedWorkspaceRegistry.WorkspaceSummary> action = () -> {
                 barrier.await();
                 return importProject(project, "concurrent-import");
             };

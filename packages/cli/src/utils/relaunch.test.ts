@@ -17,6 +17,7 @@ import {
 import { EventEmitter } from 'node:events';
 import {
   RELAUNCH_EXIT_CODE,
+  UPDATE_COMPLETE_EXIT_CODE,
   UPDATE_ON_EXIT_MESSAGE,
   UPDATE_RELAUNCH_EXIT_CODE,
 } from './processUtils.js';
@@ -29,6 +30,7 @@ import {
   resetEnvironmentTrackingForTesting,
 } from '../config/environment.js';
 import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from '../config/shared-env-keys.js';
+import { CHECKED_NODE_VERSION_ENV } from './env-provenance.js';
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -166,6 +168,7 @@ describe('relaunchAppInChildProcess', () => {
 
     process.env = { ...originalEnv };
     delete process.env['QWEN_CODE_NO_RELAUNCH'];
+    delete process.env[CHECKED_NODE_VERSION_ENV];
 
     process.execArgv = [...originalExecArgv];
     process.argv = [...originalArgv];
@@ -212,13 +215,18 @@ describe('relaunchAppInChildProcess', () => {
     process.execve = execveSpy;
     const child = createMockChildProcess(0, false);
     mockedSpawn.mockReturnValue(child);
-    const onUpdateRelaunch = vi.fn().mockResolvedValue(44);
+    const onUpdateRelaunch = vi
+      .fn()
+      .mockResolvedValue(UPDATE_COMPLETE_EXIT_CODE);
     const promise = relaunchAppInChildProcess(
       ['--max-old-space-size=4096'],
       [],
       {
         interpreter: { command: '/installed/private/bun', runtime: 'bun' },
-        childEnv: { QWEN_CODE_NPM_RUNTIME_CONTEXT: 'private-context' },
+        childEnv: {
+          QWEN_CODE_NPM_RUNTIME_CONTEXT: 'private-context',
+          [CHECKED_NODE_VERSION_ENV]: 'stale-version',
+        },
         replaceProcess: true,
         onUpdateRelaunch,
       },
@@ -232,6 +240,7 @@ describe('relaunchAppInChildProcess', () => {
         env: expect.objectContaining({
           QWEN_CODE_NO_RELAUNCH: 'true',
           QWEN_CODE_NPM_RUNTIME_CONTEXT: 'private-context',
+          [CHECKED_NODE_VERSION_ENV]: process.versions.node,
           QWEN_CODE_RELAUNCH_SUPERVISED: '1',
         }),
       }),
@@ -241,7 +250,7 @@ describe('relaunchAppInChildProcess', () => {
     child.emit('close', 0);
     await expect(promise).rejects.toThrow('PROCESS_EXIT_CALLED');
     expect(onUpdateRelaunch).toHaveBeenCalledExactlyOnceWith(false);
-    expect(processExitSpy).toHaveBeenCalledWith(44);
+    expect(processExitSpy).toHaveBeenCalledWith(UPDATE_COMPLETE_EXIT_CODE);
   });
 
   it.each([
@@ -322,7 +331,10 @@ describe('relaunchAppInChildProcess', () => {
       ['--max-old-space-size=4096'],
       ['--debug'],
       {
-        childEnv: { QWEN_TEST_CHILD: '1' },
+        childEnv: {
+          QWEN_TEST_CHILD: '1',
+          [CHECKED_NODE_VERSION_ENV]: 'stale-version',
+        },
         replaceProcess: true,
       },
     );
@@ -341,6 +353,7 @@ describe('relaunchAppInChildProcess', () => {
       expect.objectContaining({
         QWEN_CODE_NO_RELAUNCH: 'true',
         QWEN_TEST_CHILD: '1',
+        [CHECKED_NODE_VERSION_ENV]: process.versions.node,
       }),
     );
     // A replaced process has no supervisor to follow.
@@ -372,6 +385,7 @@ describe('relaunchAppInChildProcess', () => {
     // Child-only state stays out of the continuing process's environment,
     // which every tool subprocess inherits.
     expect(process.env['QWEN_TEST_CHILD']).toBeUndefined();
+    expect(process.env[CHECKED_NODE_VERSION_ENV]).toBeUndefined();
   });
 
   it('still replaces the process when the environment changed since boot', async () => {
@@ -464,6 +478,10 @@ describe('relaunchAppInChildProcess', () => {
         '/app/cli.js',
         '--acp',
       ]);
+      expect(
+        mockedSpawn.mock.calls[0][2]?.env?.[CHECKED_NODE_VERSION_ENV],
+      ).toBe(process.versions.node);
+      expect(process.env[CHECKED_NODE_VERSION_ENV]).toBeUndefined();
       child.emit('close', 0);
       await expect(promise).rejects.toThrow('PROCESS_EXIT_CALLED');
     });
@@ -719,7 +737,9 @@ describe('relaunchAppInChildProcess', () => {
     it('installs a requested automatic update only after a clean child exit', async () => {
       process.argv = ['/usr/bin/node', '/app/cli.js'];
 
-      const onUpdateRelaunch = vi.fn().mockResolvedValue(44);
+      const onUpdateRelaunch = vi
+        .fn()
+        .mockResolvedValue(UPDATE_COMPLETE_EXIT_CODE);
       const mockChild = createMockChildProcess(0, false);
       mockedSpawn.mockReturnValue(mockChild);
 
@@ -734,13 +754,15 @@ describe('relaunchAppInChildProcess', () => {
       await expect(promise).rejects.toThrow('PROCESS_EXIT_CALLED');
 
       expect(onUpdateRelaunch).toHaveBeenCalledWith(false);
-      expect(processExitSpy).toHaveBeenCalledWith(44);
+      expect(processExitSpy).toHaveBeenCalledWith(UPDATE_COMPLETE_EXIT_CODE);
     });
 
     it('does not carry an update request across relaunches', async () => {
       process.argv = ['/usr/bin/node', '/app/cli.js'];
 
-      const onUpdateRelaunch = vi.fn().mockResolvedValue(44);
+      const onUpdateRelaunch = vi
+        .fn()
+        .mockResolvedValue(UPDATE_COMPLETE_EXIT_CODE);
       const firstChild = createMockChildProcess(0, false);
       const secondChild = createMockChildProcess(0, false);
       mockedSpawn

@@ -5,10 +5,8 @@
  */
 
 import type { Config } from '@qwen-code/qwen-code-core';
-import {
-  getErrorMessage,
-  getMCPServerPrompts,
-} from '@qwen-code/qwen-code-core';
+import { getMCPServerPrompts } from '@qwen-code/qwen-code-core/prompts/mcp-prompts.js';
+import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import type {
   CommandContext,
   SlashCommand,

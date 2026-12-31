@@ -11,12 +11,14 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTask;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTaskEvent;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTaskPage;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ChildTaskDetails;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskPage;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
 import com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore.CursorPositions;
 import com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore.EventPage;
 import com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore.TaskEvent;
+import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -37,13 +39,16 @@ public class ManagedTaskService {
     private final ManagedAgentService sessions;
     private final ManagedExtensionRecordStore records;
     private final ManagedTaskEventStore events;
+    private final SessionDelegationStore delegations;
 
     public ManagedTaskService(ManagedAgentService sessions,
             ManagedExtensionRecordStore records,
-            ManagedTaskEventStore events) {
+            ManagedTaskEventStore events,
+            SessionDelegationStore delegations) {
         this.sessions = sessions;
         this.records = records;
         this.events = events;
+        this.delegations = delegations;
     }
 
     public PublicList<PublicTask> listPublicTasks(String tenantId,
@@ -179,7 +184,7 @@ public class ManagedTaskService {
             position = events.positions(tenantId, sessionId, taskId)
                     .expiredThrough();
         } else {
-            position = com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore.decodeCursor(tenantId, sessionId, taskId, after);
+            position = ManagedTaskEventStore.decodeCursor(tenantId, sessionId, taskId, after);
         }
         EventPage page = events.read(tenantId, sessionId, taskId, position,
                 limit);
@@ -199,11 +204,11 @@ public class ManagedTaskService {
         }
         String nextCursor;
         if (page.events().isEmpty()) {
-            nextCursor = com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore.encodeCursor(tenantId, sessionId, taskId,
+            nextCursor = ManagedTaskEventStore.encodeCursor(tenantId, sessionId, taskId,
                     Math.max(position, floor));
         } else {
             TaskEvent last = page.events().get(page.events().size() - 1);
-            nextCursor = com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore.encodeCursor(tenantId, sessionId, taskId,
+            nextCursor = ManagedTaskEventStore.encodeCursor(tenantId, sessionId, taskId,
                     last.sequence());
         }
         return new ResolvedPage(page, nextCursor);
@@ -226,12 +231,13 @@ public class ManagedTaskService {
                 task.taskId());
         var child = records.childTaskDetails(tenantId, sessionId, task);
         return new PublicTask(task.taskId(), "agent.task", sessionId,
-                task.kind(), view.state(), view.definitionRevision(),
+                task.kind(), state(tenantId, view, child), view.definitionRevision(),
                 view.runtimeState(), view.createdAt(), view.startedAt(),
                 view.settledAt(), outputCursor(tenantId, sessionId, task.taskId(), positions),
                 positions.artifactRefs(),
                 actions(task, view, sessionActive),
-                child.sessionId(), child.stopRequested(), child.approvalMode());
+                child.sessionId(), child.stopRequested(), child.approvalMode(),
+                child.targetWorkspaceId(), child.targetSessionId(), child.targetTurnId());
     }
 
     private WebShellTask webShellTask(String tenantId, String sessionId,
@@ -241,12 +247,21 @@ public class ManagedTaskService {
                 task.taskId());
         var child = records.childTaskDetails(tenantId, sessionId, task);
         return new WebShellTask(task.taskId(), sessionId, task.kind(),
-                view.state(), view.definitionRevision(), view.runtimeState(),
+                state(tenantId, view, child), view.definitionRevision(), view.runtimeState(),
                 view.createdAt(), view.startedAt(), view.settledAt(),
                 outputCursor(tenantId, sessionId, task.taskId(), positions),
                 positions.artifactRefs(),
                 actions(task, view, sessionActive),
-                child.sessionId(), child.stopRequested(), child.approvalMode());
+                child.sessionId(), child.stopRequested(), child.approvalMode(),
+                child.targetWorkspaceId(), child.targetSessionId(), child.targetTurnId());
+    }
+
+    // The Action is on the target Session, so the delegating Session's journal
+    // never learns of it: a running delegation is found waiting when it is read.
+    private String state(String tenantId, TaskProjection view, ChildTaskDetails child) {
+        return child.targetTurnId() != null && "running".equals(view.state())
+                && delegations.awaitsAnswer(tenantId, child.targetSessionId(), child.targetTurnId())
+                ? "waiting" : view.state();
     }
 
     /** The task's own actions, and none in a Session that is not active:
@@ -262,7 +277,7 @@ public class ManagedTaskService {
     private static String outputCursor(String tenantId, String sessionId, String taskId,
             CursorPositions positions) {
         return positions.lastSequence() == 0 ? null
-                : com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore.encodeCursor(tenantId, sessionId, taskId,
+                : ManagedTaskEventStore.encodeCursor(tenantId, sessionId, taskId,
                         positions.lastSequence());
     }
 
@@ -270,7 +285,7 @@ public class ManagedTaskService {
             String taskId, TaskEvent event) {
         return new PublicTaskEvent(event.schemaVersion(),
                 event.projectionVersion(), taskId, sessionId, event.type(),
-                com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore.encodeCursor(tenantId, sessionId, taskId, event.sequence()),
+                ManagedTaskEventStore.encodeCursor(tenantId, sessionId, taskId, event.sequence()),
                 event.occurredAt(), event.state(), event.runtimeState(),
                 event.text(), event.truncated(), event.artifactId());
     }
@@ -279,7 +294,7 @@ public class ManagedTaskService {
             String taskId, TaskEvent event) {
         return new WebShellTaskEvent(event.schemaVersion(),
                 event.projectionVersion(), taskId, sessionId, event.type(),
-                com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore.encodeCursor(tenantId, sessionId, taskId, event.sequence()),
+                ManagedTaskEventStore.encodeCursor(tenantId, sessionId, taskId, event.sequence()),
                 event.occurredAt(), event.state(), event.runtimeState(),
                 event.text(), event.truncated(), event.artifactId());
     }

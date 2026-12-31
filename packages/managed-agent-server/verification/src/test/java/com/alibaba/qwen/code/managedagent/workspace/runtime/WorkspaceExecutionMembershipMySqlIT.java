@@ -8,23 +8,21 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationComma
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
-import com.alibaba.qwen.code.managedagent.persistence.ChildWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcChildWorkspaceStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedWorkspaceRegistry;
-import com.alibaba.qwen.code.managedagent.persistence.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceOperatorRecoveryStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRecoveryContract.Fixture;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
-import com.alibaba.qwen.code.runtimebroker.RuntimeRequestKeys;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
-import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +33,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.DefaultTransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
@@ -62,7 +61,7 @@ class WorkspaceExecutionMembershipMySqlIT {
     private DataSource source;
     private ManagedSchemaJdbcTemplate jdbc;
     private ManagedAgentStore store;
-    private WorkspaceExecutionStore authority;
+    private JdbcWorkspaceExecutionStore authority;
     private String schema;
     @TempDir
     private Path temp;
@@ -74,7 +73,7 @@ class WorkspaceExecutionMembershipMySqlIT {
         ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         store = VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(), ignored -> {},
-                new ManagedWorkspaceRegistry(jdbc), new ManagedAgentProperties(), new SdkHarnessRules());
+                new JdbcManagedWorkspaceRegistry(jdbc), new ManagedAgentProperties(), new SdkHarnessRules());
         authority = authority(new DataSourceTransactionManager(source));
         schema = jdbc.queryForObject("SELECT DATABASE()", String.class);
     }
@@ -87,13 +86,18 @@ class WorkspaceExecutionMembershipMySqlIT {
     }
 
     @Test
+    void lateMountOperationsCannotChangeSuccessorMembership() {
+        WorkspaceRecoveryContract.verifyMountFence(source, jdbc, store, authority);
+    }
+
+    @Test
     void heldTenantGuardDoesNotBlockMembershipOrRewind() throws Exception {
         var fixture = new Fixture(source, jdbc, store);
         var runtime = fixture.runtime("held-guard");
         try (var pool = Executors.newSingleThreadExecutor(); var blocker = lock(
-                "SELECT tenant_id FROM ma_tenant_guard WHERE tenant_key = ?"
-                        + " AND guard_domain = 'runtime_placement' FOR UPDATE",
-                RuntimeRequestKeys.valueKey(fixture.tenant))) {
+                "SELECT tenant_id FROM ma_tenant_guard WHERE tenant_id = ?"
+                        + " AND guard_domain = 'placement' FOR UPDATE",
+                fixture.tenant)) {
             try {
                 pool.submit(() -> {
                     authority.claim(fixture.session.workspace(), runtime.session());
@@ -153,16 +157,92 @@ class WorkspaceExecutionMembershipMySqlIT {
     }
 
     @Test
-    void operatorPreparationLocksTheDirectoryBeforeTheBinding() throws Exception {
+    void confinedHandbackClearsTheCanonicalStorageIdExactlyOnce() throws Exception {
         var fixture = new Fixture(source, jdbc, store);
-        var runtime = fixture.runtime("operator");
-        authority.claim(fixture.session.workspace(), runtime.session());
+        var runtime = fixture.runtime("confined-handback");
+        var workspace = fixture.session.workspace();
+        authority.claim(workspace, runtime.session());
+        assertThat(authority.hasHolder(runtime.binding())).isTrue();
+        checkMembers(fixture);
+
+        var releasing = fixture.bindings.beginSessionRelease(fixture.sessions, fixture.executions, runtime.session());
+        assertThat(releasing.getState()).isEqualTo(RuntimeSessionRecord.State.RELEASING);
+        authority.releaseConfined(workspace, releasing, runtime.binding());
+        authority.releaseConfined(workspace, releasing, runtime.binding());
+
+        assertThat(authority.hasHolder(runtime.binding())).isFalse();
+        checkMembers(fixture);
+    }
+
+    private ToolExecutionRecord claimDispatch(Fixture fixture, WorkspaceRecoveryContract.Runtime runtime) {
         var prepared = fixture.executions.findOrCreate(ToolExecutionRecord.prepared(UUID.randomUUID().toString(),
                 UUID.randomUUID().toString(), runtime.binding().getBindingId(), runtime.binding().getGeneration(),
                 fixture.session.sessionId(), runtime.session().getRuntimeSessionId(), "turn", "call", "digest",
                 Map.of("sessionId", runtime.session().getRuntimeSessionId(), "promptId", "turn", "callId", "call",
                         "argsDigest", "digest", "runtimeProtocol", 3, "inputDigest", "digest", "dispatchMode", "deferred")));
-        var dispatch = fixture.executions.claimDispatch(prepared.getExecutionCallId(), "dispatcher", Duration.ofMinutes(1));
+        return fixture.executions.claimDispatch(prepared.getExecutionCallId(), "dispatcher", Duration.ofMinutes(1));
+    }
+
+    @Test
+    void dispatchWaitsForStorageWithoutBlockingRewindOnTheSameSession() throws Exception {
+        var fixture = new Fixture(source, jdbc, store);
+        var runtime = fixture.runtime("rewind");
+        var workspace = fixture.session.workspace();
+        authority.claim(workspace, runtime.session());
+        var claim = claimDispatch(fixture, runtime);
+        var transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var dispatch = transaction.execute(status -> {
+                // Hold the same storage locks as beginRewind before its session update.
+                assertThat(authority.isHeld(workspace, runtime.session())).isTrue();
+                var waiting = pool.submit(() -> fixture.bindings.authorizeDispatch(fixture.sessions, fixture.executions,
+                        claim, "dispatcher", claim.getDispatchGeneration()));
+                try {
+                    MySqlLockProbe.awaitLockWaits(jdbc, schema, 1, "dispatch waiting for storage");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(interrupted);
+                }
+                authority.beginRewind(workspace, runtime.session());
+                authority.endRewind(workspace, runtime.session());
+                return waiting;
+            });
+            assertThat(dispatch.get(5, TimeUnit.SECONDS).getState()).isEqualTo(ToolExecutionRecord.State.EXECUTING);
+        }
+        assertThat(authority.hasPendingRewind(runtime.session())).isFalse();
+    }
+
+    @Test
+    void controlWaitingForStorageLeavesTheBindingFreeForOperatorRecovery() throws Exception {
+        var fixture = new Fixture(source, jdbc, store);
+        var runtime = fixture.runtime("control");
+        String id = runtime.binding().getBindingId();
+        try (var pool = Executors.newSingleThreadExecutor(); var recovery = lock(
+                "SELECT physical_id FROM ma_storage WHERE tenant_id = ? FOR UPDATE", fixture.tenant)) {
+            var control = pool.submit(() -> fixture.bindings.beginControlDispatch(runtime.binding()));
+            try (var statement = recovery.prepareStatement("SELECT binding_id FROM ma_runtime_binding WHERE binding_id = ? FOR UPDATE")) {
+                MySqlLockProbe.awaitLockWaits(jdbc, schema, 1, "control waiting for storage");
+                statement.setString(1, id);
+                try (var rows = statement.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                }
+            } finally {
+                recovery.rollback();
+            }
+            var release = control.get(5, TimeUnit.SECONDS);
+            String registrations = "SELECT COUNT(*) FROM ma_operation_work WHERE state = 'CONTROL_DISPATCH' AND target_id = ?";
+            assertThat(jdbc.queryForObject(registrations, Integer.class, id)).isOne();
+            release.run();
+            assertThat(jdbc.queryForObject(registrations, Integer.class, id)).isZero();
+        }
+    }
+
+    @Test
+    void operatorPreparationLocksTheDirectoryBeforeTheBinding() throws Exception {
+        var fixture = new Fixture(source, jdbc, store);
+        var runtime = fixture.runtime("operator");
+        authority.claim(fixture.session.workspace(), runtime.session());
+        var dispatch = claimDispatch(fixture, runtime);
         assertThat(fixture.executions.compareAndSet(dispatch,
                 dispatch.withResult(Map.of("executionStatus", "success", "responseParts", List.of(),
                         "capture", Map.of("captureStatus", "partial", "captureReason", "producer_lost")), 1, Instant.now()),
@@ -214,7 +294,7 @@ class WorkspaceExecutionMembershipMySqlIT {
         guard.register(tenant, "storage", UUID.randomUUID().toString());
         var fixture = new Fixture(source, jdbc, store, tenant, "workspace", "storage");
         var runtime = fixture.runtime("physical");
-        var children = new ChildWorkspaceStore(jdbc, new DataSourceTransactionManager(source));
+        var children = new JdbcChildWorkspaceStore(jdbc, new DataSourceTransactionManager(source));
         var child = children.claim(children.admit(tenant, fixture.session.sessionId(), UUID.randomUUID().toString(),
                 fixture.session.workspace(), System.currentTimeMillis()), "maintenance", System.currentTimeMillis(), 60_000);
         java.util.concurrent.Callable<String> physical = () -> {
@@ -358,15 +438,15 @@ class WorkspaceExecutionMembershipMySqlIT {
     }
 
     private String neighbor(Fixture fixture) {
-        return new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(source))
+        return new TransactionTemplate(new DataSourceTransactionManager(source))
                 .execute(status -> store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
                         .tenantId(fixture.tenant).actorId("actor").idempotencyKey(UUID.randomUUID().toString())
                         .requestDigest("sha256:" + "b".repeat(64)).agentId("qwen-code")
                         .selection(new WorkspaceSelection("workspace", ".")).build()).sessionId());
     }
 
-    private WorkspaceExecutionStore authority(DataSourceTransactionManager manager) {
-        return VerificationFixtures.configure(new WorkspaceExecutionStore(jdbc, manager));
+    private JdbcWorkspaceExecutionStore authority(DataSourceTransactionManager manager) {
+        return VerificationFixtures.configure(new JdbcWorkspaceExecutionStore(jdbc, manager));
     }
 
     private Connection lock(String sql, String value) throws Exception {
@@ -387,12 +467,12 @@ class WorkspaceExecutionMembershipMySqlIT {
     }
 
     private void checkMembers(Fixture fixture) {
-        String key = jdbc.queryForObject("SELECT physical_key FROM ma_storage WHERE alias_key = ?", String.class,
-                JdbcRuntimeBindingRepository.storageAliasKey(fixture.tenant, fixture.session.workspace().getStorageId()));
-        long members = jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_session WHERE execution_storage_key = ?", Long.class, key);
-        assertThat(jdbc.queryForObject("SELECT member_count FROM ma_storage_owner WHERE storage_key = ?", Long.class, key))
+        String key = jdbc.queryForObject("SELECT physical_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ?", String.class,
+                fixture.tenant, fixture.session.workspace().getStorageId());
+        long members = jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_session WHERE execution_storage_id = ?", Long.class, key);
+        assertThat(jdbc.queryForObject("SELECT member_count FROM ma_storage_owner WHERE physical_id = ?", Long.class, key))
                 .isEqualTo(members);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_session WHERE execution_storage_key IS NULL"
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_session WHERE execution_storage_id IS NULL"
                 + " AND is_rewind_pending = TRUE", Long.class)).isZero();
     }
 

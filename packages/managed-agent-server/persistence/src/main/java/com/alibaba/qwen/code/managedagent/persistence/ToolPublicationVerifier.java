@@ -6,6 +6,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -27,7 +28,7 @@ public final class ToolPublicationVerifier implements AutoCloseable {
         executor = new ThreadPoolExecutor(concurrency, concurrency, 0, TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(concurrency), Thread.ofPlatform()
                         .name("managed-tool-verification-", 0).factory());
-        data.setVerificationWakeup(this::wake);
+        data.attachVerifier(this::wake);
     }
 
     @Scheduled(fixedDelay = 1000, scheduler = "managedToolVerificationScheduler")
@@ -43,7 +44,7 @@ public final class ToolPublicationVerifier implements AutoCloseable {
                         slots.release();
                     }
                 });
-            } catch (java.util.concurrent.RejectedExecutionException error) {
+            } catch (RejectedExecutionException error) {
                 slots.release();
                 if (!closed) {
                     throw error;
@@ -64,7 +65,7 @@ public final class ToolPublicationVerifier implements AutoCloseable {
     @Override
     public void close() {
         closed = true;
-        data.setVerificationWakeup(() -> {});
+        data.detachVerifier();
         executor.shutdownNow();
     }
 }

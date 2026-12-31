@@ -64,6 +64,11 @@ import {
   compareActiveThenTerminal,
   entryId,
 } from '../../hooks/useBackgroundTaskView.js';
+import {
+  videoDiagnostic,
+  videoOperationLabel,
+  videoOutputLabel,
+} from '../../utils/video-task-labels.js';
 import { localizeToolDisplayName, t } from '../../../i18n/index.js';
 import {
   ancestorChain,
@@ -195,6 +200,7 @@ function statusPresentation(status: EntryStatus): StatusPresentation | null {
 }
 
 function isStoppableEntry(entry: DialogEntry): boolean {
+  if (entry.kind === 'video') return false;
   return (
     entry.status === 'running' ||
     (entry.kind === 'workflow' && isActiveWorkflowStatus(entry.status))
@@ -250,7 +256,7 @@ function rowLabel(entry: DialogEntry, userBlocking: boolean): string {
       // explicitly opened the dialog to see.
       return `${SHELL_ROW_PREFIX} ${entry.command}`;
     case 'monitor':
-      return `[monitor] ${entry.description}`;
+      return `[${entry.source ? 'mcp events' : 'monitor'}] ${entry.description}`;
     case 'workflow': {
       const label = entry.meta?.name ?? entry.runId;
       const phase = entry.currentPhase ? ` · ${entry.currentPhase}` : '';
@@ -263,6 +269,8 @@ function rowLabel(entry: DialogEntry, userBlocking: boolean): string {
         : '';
       return `[workflow] ${label}${phase}${counts}${approval}`;
     }
+    case 'video':
+      return `[${t('video')}] ${videoOperationLabel(entry.operation)} · ${t(entry.phase)} · ${entry.taskId}`;
     case 'dream':
       return formatDreamRowLabel(entry);
     default: {
@@ -493,6 +501,24 @@ const DetailBody: React.FC<{
           maxHeight={maxHeight}
           maxWidth={maxWidth}
         />
+      );
+    case 'video':
+      return (
+        <Box flexDirection="column">
+          <Text>{rowLabel(entry, false)}</Text>
+          {entry.outputs.map((item) => (
+            <Text key={item.role}>
+              {videoOutputLabel(item.role)} ·{' '}
+              {item.workspacePath ?? t(item.state)}
+            </Text>
+          ))}
+          {entry.error && (
+            <Text>
+              {sanitizeMultilineForDisplay(videoDiagnostic(entry.error))}
+            </Text>
+          )}
+          {entry.canRetry && <Text>/tasks retry {entry.taskId}</Text>}
+        </Box>
       );
     case 'dream':
       return (
@@ -1090,7 +1116,7 @@ const MonitorDetailBody: React.FC<{
   maxHeight: number;
   maxWidth: number;
 }> = ({ entry, maxHeight, maxWidth }) => {
-  const title = `${t('Monitor')} › ${entry.description}`;
+  const title = `${entry.source ? 'MCP events' : t('Monitor')} › ${entry.description}`;
 
   const presentation = statusPresentation(entry.status);
   const dimSubtitleParts: string[] = [elapsedFor(entry)];
@@ -1661,11 +1687,9 @@ export const BackgroundTasksDialog: React.FC<BackgroundTasksDialogProps> = ({
     }
     const seen = initialDetailStatusRef.current;
     if (seen && seen.entryId !== selectedEntryId) {
-      // Selection is index-based while the roster re-sorts on every
-      // status change, so a *different* entry can move into the pinned
-      // index while the viewed entry is still alive in the list.
-      // Re-anchor the selection to its new position; only exit when the
-      // entry is genuinely gone.
+      // The provider preserves selection by identity across roster updates.
+      // Defensively restore the viewed entry if another action changed the
+      // selection while detail was open; only exit when the entry is gone.
       const driftedIndex = entries.findIndex(
         (candidate) => entryId(candidate) === seen.entryId,
       );

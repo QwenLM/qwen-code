@@ -44,6 +44,7 @@ import static org.mockito.Mockito.mock;
         "spring.datasource.password=",
         "qwen.managed-agent.harness.enabled=false",
         "qwen.managed-agent.session-store.enabled=true",
+        "qwen.managed-agent.client-files.enabled=true",
         "qwen.managed-agent.tool-publication.entry-concurrency=4"
 })
 @Import(SurfaceRegistryGateTest.ExtraControllers.class)
@@ -77,6 +78,8 @@ class SurfaceRegistryGateTest {
         assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_FILES_QUERY.ruleClass())
                 .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_FILES);
         assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_FILES_READ.ruleClass())
+                .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_FILES);
+        assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_FILES_SAVE.ruleClass())
                 .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_FILES);
         assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_FILES_UPLOAD.ruleClass())
                 .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_FILES);
@@ -175,6 +178,33 @@ class SurfaceRegistryGateTest {
                     mock(ToolPublicationStore.class),
                     mock(ToolPublicationDataStore.class),
                     mock(ToolPublicationAdmissionStore.class), properties);
+        }
+
+        // The channel adapter controller is conditional on
+        // qwen.managed-agent.channels.enabled, which requires an isolated
+        // internal listener this boot does not provision; registering the
+        // controller mounts the same handler mapping without the deployment.
+        @Bean
+        ManagedChannelAdapterController surfaceGateChannelAdapter() {
+            return new ManagedChannelAdapterController(
+                    mock(com.alibaba.qwen.code.managedagent.channel
+                            .ManagedChannelService.class),
+                    mock(com.alibaba.qwen.code.managedagent.channel
+                            .ManagedPrWatchService.class));
+        }
+
+        @Bean
+        TerminalTicketController surfaceGateTerminalTicket() {
+            return new TerminalTicketController(
+                    mock(com.alibaba.qwen.code.managedagent.workspace.runtime
+                            .WorkspaceTerminalRelayService.class),
+                    mock(TerminalTicketStore.class));
+        }
+
+        @Bean
+        UserShellController surfaceGateUserShell() {
+            return new UserShellController(
+                    mock(com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceUserShellService.class));
         }
     }
 }

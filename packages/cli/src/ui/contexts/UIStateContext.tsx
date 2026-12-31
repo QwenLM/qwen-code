@@ -11,7 +11,6 @@ import type {
   ThoughtSummary,
   ShellConfirmationRequest,
   ConfirmationRequest,
-  LoopDetectionConfirmationRequest,
   HistoryItemWithoutId,
   StreamingState,
   SettingInputRequest,
@@ -67,6 +66,7 @@ export interface UIState {
   isStatusLineDialogOpen: boolean;
   statusLineSettingsVersion?: number;
   statusLineConfigOverride?: StatusLinePresetConfig;
+  statusLinePreviewConfig?: StatusLinePresetConfig;
   isMemoryDialogOpen: boolean;
   isSkillReviewDialogOpen: boolean;
   /** Pending auto-skills awaiting confirmation, plus their owning task id. */
@@ -78,6 +78,7 @@ export interface UIState {
   isVisionModelMode: boolean;
   isCompactionModelMode: boolean;
   isImageModelMode: boolean;
+  isVideoModelMode?: boolean;
   modelDialogPersistScope: 'workspace' | 'user' | undefined;
   isTrustDialogOpen: boolean;
   activeArenaDialog: ArenaDialogType;
@@ -101,9 +102,9 @@ export interface UIState {
   providerUpdateRequest: ProviderUpdateRequest | undefined;
   settingInputRequests: SettingInputRequest[];
   pluginChoiceRequests: PluginChoiceRequest[];
-  loopDetectionConfirmationRequest: LoopDetectionConfirmationRequest | null;
   memoryFileCount: number;
   streamingState: StreamingState;
+  commandCancellationBlocked: boolean;
   initError: string | null;
   pendingLlmHistoryItems: HistoryItemWithoutId[];
   thought: ThoughtSummary | null;
@@ -131,7 +132,7 @@ export interface UIState {
   ctrlDPressedOnce: boolean;
   showEscapePrompt: boolean;
   elapsedTime: number;
-  currentLoadingPhrase: string;
+  currentLoadingPhrase: string | undefined;
   historyRemountKey: number;
   messageQueue: string[];
   showAutoAcceptIndicator: ApprovalMode;
@@ -166,6 +167,7 @@ export interface UIState {
     originalCwd: string;
     originalBranch: string;
     originalHeadCommit: string;
+    worktreeBase?: string;
   } | null;
   /** Visibility of WorktreeExitDialog (only shown when activeWorktree != null). */
   showWorktreeExitDialog: boolean;
@@ -233,7 +235,8 @@ export interface UIState {
   // Rewind selector
   isRewindSelectorOpen: boolean;
   rewindEscPending: boolean;
-  // Diff dialog
+  // Artifact and diff dialogs
+  isArtifactsDialogOpen: boolean;
   isDiffDialogOpen: boolean;
 }
 

@@ -14,7 +14,6 @@ import {
 } from 'react';
 import {
   CheckCircle2Icon,
-  ChevronDownIcon,
   ExpandIcon,
   KeyRoundIcon,
   ShrinkIcon,
@@ -37,11 +36,8 @@ import { extractErrorDetail } from '../../utils/errorDetail';
 import { workspaceLabel } from '../../utils/workspace';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import { Button } from '../ui/button';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '../ui/collapsible';
+import { ChannelDraftPreview } from './ChannelDraftPreview';
+import { ChannelEditorPanel } from './ChannelEditorPanel';
 import {
   Dialog,
   DialogContent,
@@ -67,6 +63,9 @@ import { Spinner } from '../ui/spinner';
 import { Switch } from '../ui/switch';
 import styles from './ChannelEditorDialog.module.css';
 import { ChannelPairingRequests } from './ChannelPairingRequests';
+import { ChannelQrLogin } from './ChannelQrLogin';
+import type { DaemonChannelQrLoginHandlers } from '../../daemon/workspace/types';
+import { WeixinLoginPanel, type WeixinLoginApi } from './WeixinLoginPanel';
 import {
   buildChannelUpsertRequest,
   createChannelEditorDraft,
@@ -74,6 +73,7 @@ import {
   hasDescriptorGroupPolicy,
   hasDescriptorPrivatePolicy,
   configuredPrivatePolicy,
+  GROUP_ONLY_FIELD_KEYS,
   PRIVATE_ONLY_FIELD_KEYS,
   invalidRepositoryGroupEntries,
   isRepoFilterActive,
@@ -90,6 +90,7 @@ import {
   type ChannelGroupSenders,
 } from './channel-editor-state';
 import {
+  isPrivateOnlyChannelType,
   isRepositoryOnlyChannelType,
   PLATFORM_MARKS,
 } from './channel-platform';
@@ -99,14 +100,35 @@ const FIELD_LABEL_KEYS: Record<string, Record<string, string>> = {
     clientId: 'channels.editor.field.dingtalk.clientId',
     clientSecret: 'channels.editor.field.dingtalk.clientSecret',
   },
+  'dingtalk-webhook': {
+    webhookUrl: 'channels.editor.field.webhook.webhookUrl',
+    signingSecret: 'channels.editor.field.webhook.signingSecret',
+  },
+  weixin: {
+    groupPolicy: 'channels.editor.field.weixin.groupPolicy',
+    allowedUsers: 'channels.editor.field.weixin.allowedUsers',
+  },
   wecom: {
     botId: 'channels.editor.field.wecom.botId',
     secret: 'channels.editor.field.wecom.secret',
     wsUrl: 'channels.editor.field.wecom.wsUrl',
   },
+  'wecom-webhook': {
+    webhookUrl: 'channels.editor.field.webhook.webhookUrl',
+  },
   feishu: {
     clientId: 'channels.editor.field.feishu.clientId',
     clientSecret: 'channels.editor.field.feishu.clientSecret',
+  },
+  'feishu-webhook': {
+    webhookUrl: 'channels.editor.field.webhook.webhookUrl',
+    signingSecret: 'channels.editor.field.webhook.signingSecret',
+  },
+  'generic-webhook': {
+    webhookUrl: 'channels.editor.field.genericWebhook.webhookUrl',
+    bearerToken: 'channels.editor.field.genericWebhook.bearerToken',
+    allowPrivateNetwork:
+      'channels.editor.field.genericWebhook.allowPrivateNetwork',
   },
   dws: {
     privatePolicy: 'channels.editor.field.dws.privatePolicy',
@@ -122,8 +144,10 @@ const FIELD_LABEL_KEYS: Record<string, Record<string, string>> = {
     repoFilter: 'channels.editor.field.github.repoFilter',
     deliverToBoundSessions:
       'channels.editor.field.github.deliverToBoundSessions',
+    requireBoundWatch: 'channels.editor.field.github.requireBoundWatch',
+    prCommentWatch: 'channels.editor.field.github.prCommentWatch',
+    trustedCiBotLogin: 'channels.editor.field.github.trustedCiBotLogin',
     prWatchEvents: 'channels.editor.field.github.prWatchEvents',
-    prWatchLimit: 'channels.editor.field.github.prWatchLimit',
     boundSessionActions: 'channels.editor.field.github.boundSessionActions',
   },
   gitlab: {
@@ -132,6 +156,29 @@ const FIELD_LABEL_KEYS: Record<string, Record<string, string>> = {
     groupPolicy: 'channels.editor.field.gitlab.groupPolicy',
     action_prompt_template:
       'channels.editor.field.gitlab.action_prompt_template',
+  },
+  email: {
+    address: 'channels.editor.field.email.address',
+    imapHost: 'channels.editor.field.email.imapHost',
+    imapUser: 'channels.editor.field.email.imapUser',
+    imapPassword: 'channels.editor.field.email.imapPassword',
+    smtpHost: 'channels.editor.field.email.smtpHost',
+    smtpUser: 'channels.editor.field.email.smtpUser',
+    smtpPassword: 'channels.editor.field.email.smtpPassword',
+    folder: 'channels.editor.field.email.folder',
+    imapPort: 'channels.editor.field.email.imapPort',
+    smtpPort: 'channels.editor.field.email.smtpPort',
+    imapSecure: 'channels.editor.field.email.imapSecure',
+    smtpSecure: 'channels.editor.field.email.smtpSecure',
+    proactiveRecipients: 'channels.editor.field.email.proactiveRecipients',
+    pollInterval: 'channels.editor.field.email.pollInterval',
+    maxMessageBytes: 'channels.editor.field.email.maxMessageBytes',
+    maxAttachmentBytes: 'channels.editor.field.email.maxAttachmentBytes',
+    maxTextLength: 'channels.editor.field.email.maxTextLength',
+    // The shared hints say "stable user IDs ... without pairing", but the
+    // Email adapter only accepts bare mailbox addresses and rejects pairing.
+    allowedUsers: 'channels.editor.field.email.allowedUsers',
+    operators: 'channels.editor.field.email.operators',
   },
 };
 
@@ -152,8 +199,10 @@ const SHARED_SESSION_FIELD_KEYS = new Set([
 // something with bound delivery enabled.
 const BOUND_SESSION_FIELD_KEYS = new Set([
   'deliverToBoundSessions',
+  'requireBoundWatch',
+  'prCommentWatch',
+  'trustedCiBotLogin',
   'prWatchEvents',
-  'prWatchLimit',
   'boundSessionActions',
 ]);
 
@@ -172,9 +221,27 @@ const SHARED_FIELD_LABEL_KEYS: Record<string, string> = {
 const FIELD_PLACEHOLDER_KEYS: Record<string, string> = {
   'github.baseUrl': 'https://ghe.example.com/api/v3',
   'github.repoFilter': 'owner/repo, owner/repo',
+  'email.allowedUsers': 'you@example.com, colleague@example.com',
+  'email.operators': 'you@example.com',
+  // The id shape, not a WeChat handle: an operator who reads "user ID" and
+  // types their WeChat name gets a silently inert allowlist entry.
+  'weixin.allowedUsers': 'oAbCd…@im.wechat',
 };
 
-const CONNECTION_FIELD_KEYS = new Set(['baseUrl', 'wsUrl', 'pollInterval']);
+// Email's endpoint and TLS keys are declared by no other channel, so listing
+// them here moves only Email's fields: they decide where the mailbox
+// credentials are sent, which is Connection rather than Credentials.
+const CONNECTION_FIELD_KEYS = new Set([
+  'baseUrl',
+  'wsUrl',
+  'pollInterval',
+  'imapHost',
+  'imapPort',
+  'imapSecure',
+  'smtpHost',
+  'smtpPort',
+  'smtpSecure',
+]);
 /**
  * Rarely changed tuning, collapsed into one disclosure panel. Primary
  * endpoints stay out: `wsUrl` (WeCom) and `baseUrl` (GitHub Enterprise /
@@ -186,12 +253,21 @@ const CONNECTION_FIELD_KEYS = new Set(['baseUrl', 'wsUrl', 'pollInterval']);
  * panel, quietly undoing the slim default view.
  */
 const ADVANCED_FIELD_KEYS = new Set([
+  'allowPrivateNetwork',
   'pollInterval',
   'reasonFilter',
   'messageRoutes',
   'defaultMessageRoute',
   'multiSession',
   'instructions',
+  // Email tuning: the polled mailbox folder (defaults to INBOX) and the size
+  // caps are rarely changed, not credentials. `folder` is a plain string, so
+  // unlike an enum it is not pre-filled on a fresh draft and does not auto-open
+  // this panel.
+  'folder',
+  'maxMessageBytes',
+  'maxAttachmentBytes',
+  'maxTextLength',
 ]);
 
 /** Every repository starts fully inheriting; nothing is materialized. */
@@ -217,6 +293,7 @@ export interface ChannelEditorDialogProps {
   workspaces: readonly DaemonWorkspaceCapability[];
   workspaceCwd: string;
   workspaceLoading?: boolean;
+  workspaceBusy?: boolean;
   onWorkspaceChange: (workspaceCwd: string) => void;
   onOpenChange: (open: boolean) => void;
   onSave: (
@@ -224,6 +301,7 @@ export interface ChannelEditorDialogProps {
     request: DaemonChannelUpsertRequest,
   ) => Promise<unknown>;
   onReload: () => Promise<unknown>;
+  qrLoginActions?: DaemonChannelQrLoginHandlers;
   listPairingRequests: (
     name: string,
   ) => Promise<DaemonChannelPairingRequestsSnapshot>;
@@ -238,6 +316,12 @@ export interface ChannelEditorDialogProps {
     name: string,
     request: DaemonChannelPairingRevocationRequest,
   ) => Promise<DaemonChannelPairingRevocationResult>;
+  /**
+   * WeChat login is process-global rather than workspace-scoped, so it arrives
+   * as its own injected API instead of riding the channel management client.
+   * Absent when the host cannot supply it; the panel then does not render.
+   */
+  weixinLogin?: WeixinLoginApi;
 }
 
 function configuredAllowedUsers(instance?: DaemonChannelInstanceSnapshot) {
@@ -329,14 +413,17 @@ export function ChannelEditorDialog({
   workspaces,
   workspaceCwd,
   workspaceLoading = false,
+  workspaceBusy = false,
   onWorkspaceChange,
   onOpenChange,
   onSave,
   onReload,
+  qrLoginActions,
   listPairingRequests,
   approvePairingRequest,
   listPairingApprovals,
   revokePairingApproval,
+  weixinLogin,
 }: ChannelEditorDialogProps) {
   const { t } = useI18n();
   const formId = useId();
@@ -347,12 +434,16 @@ export function ChannelEditorDialog({
   const [submitError, setSubmitError] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [reloading, setReloading] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const [sessionOpen, setSessionOpen] = useState(Boolean(instance));
+  const [boundOpen, setBoundOpen] = useState(Boolean(instance));
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [scrollToErrorKey, setScrollToErrorKey] = useState<string>();
   const dismissedRef = useRef(false);
   /** The token draft as it stood before local gh auth overrode it. */
   const tokenBeforeLocalGh = useRef<ChannelSecretDraft | undefined>(undefined);
+  const scopeBeforeMultiSession = useRef<string | undefined>(undefined);
   const accessFields = descriptor.fields.filter(
     (field) =>
       SHARED_ACCESS_FIELD_KEYS.has(field.key) &&
@@ -395,20 +486,44 @@ export function ChannelEditorDialog({
     if (!open) return;
     dismissedRef.current = false;
     tokenBeforeLocalGh.current = undefined;
+    scopeBeforeMultiSession.current = undefined;
     const fresh = createChannelEditorDraft(descriptor, instance);
     setDraft(fresh);
+    setSessionOpen(
+      Boolean(instance) ||
+        descriptor.fields.some(
+          (field) =>
+            SHARED_SESSION_FIELD_KEYS.has(field.key) &&
+            field.required &&
+            !fresh.values[field.key],
+        ),
+    );
+    setBoundOpen(
+      Boolean(instance) ||
+        descriptor.fields.some(
+          (field) => BOUND_SESSION_FIELD_KEYS.has(field.key) && field.required,
+        ),
+    );
     // Configured tuning must not hide behind a collapsed panel on open.
     setAdvancedOpen(
       descriptor.fields.some(
         (field) =>
           ADVANCED_FIELD_KEYS.has(field.key) &&
-          isAdvancedFieldConfigured(field, fresh.values[field.key]),
+          (field.required ||
+            isAdvancedFieldConfigured(field, fresh.values[field.key])),
       ),
     );
     setErrors({});
     setSubmitError(undefined);
     setFullscreen(false);
   }, [descriptor, instance, open]);
+
+  useEffect(
+    () => () => {
+      dismissedRef.current = true;
+    },
+    [],
+  );
 
   useEffect(() => {
     setErrors({});
@@ -417,15 +532,19 @@ export function ChannelEditorDialog({
 
   useEffect(() => {
     if (!scrollToErrorKey) return;
-    // Runs after the forced-open panel content mounts (submit sets both in
-    // one batch); the id is the same one FieldShell renders, so the scroll
-    // lands on the erroring control. The optional call keeps jsdom (no
-    // scrollIntoView) from throwing.
-    document
-      .getElementById(`${formId}-${scrollToErrorKey}`)
-      ?.scrollIntoView?.({ block: 'center' });
+    const id = `${formId}-${scrollToErrorKey}`;
+    const field = Array.from(
+      formRef.current?.querySelectorAll<HTMLElement>(
+        '[id], [data-error-for]',
+      ) ?? [],
+    ).find((element) => element.id === id || element.dataset.errorFor === id);
+    const target =
+      field?.querySelector<HTMLElement>('input:enabled, [role="radio"]') ??
+      field;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: 'center' });
     setScrollToErrorKey(undefined);
-  }, [advancedOpen, scrollToErrorKey, formId]);
+  }, [scrollToErrorKey, formId]);
 
   const isFieldVisible = (field: DaemonChannelConfigFieldDescriptor) => {
     // A stored default route must stay repairable even with no routes left.
@@ -488,25 +607,46 @@ export function ChannelEditorDialog({
     if (code === 'invalidGroupId')
       return t('channels.editor.validation.invalidGroupId');
     if (code === 'invalidRepoId')
-      return t('channels.editor.validation.invalidRepoId');
+      return t(
+        descriptor.type === 'gitlab'
+          ? 'channels.editor.validation.invalidProjectPath'
+          : 'channels.editor.validation.invalidRepoId',
+      );
     if (code === 'repoFilterRequired')
       return t('channels.editor.validation.repoFilterRequired');
     if (code === 'conflictingRepoAliases')
-      return t('channels.editor.validation.conflictingRepoAliases');
+      return t(
+        descriptor.type === 'gitlab'
+          ? 'channels.editor.validation.conflictingProjectAliases'
+          : 'channels.editor.validation.conflictingRepoAliases',
+      );
     if (code === 'invalidOption')
       return t('channels.editor.validation.invalidOption');
-    if (code === 'requiresBoundDelivery')
-      return t('channels.editor.validation.requiresBoundDelivery');
+    if (code === 'requiresUserScope')
+      return t('channels.editor.validation.requiresUserScope');
+    if (code === 'requiresBoundDeliveryForActions')
+      return t('channels.editor.validation.requiresBoundDeliveryForActions');
+    if (code === 'requiresBoundDeliveryForWatchGate')
+      return t('channels.editor.validation.requiresBoundDeliveryForWatchGate');
     if (code === 'number') return t('channels.editor.validation.number');
     if (code === 'outOfRange') {
       const numberField = field && field.kind === 'number' ? field : undefined;
       // Only name the bounds the descriptor actually declares: a field with a
-      // maximum and no exclusiveMinimum has no floor, and inventing "greater
-      // than 0" would state a constraint the validator does not enforce.
+      // maximum and no lower bound has no floor, and inventing "greater than
+      // 0" would state a constraint the validator does not enforce.
+      const exclusive = numberField?.exclusiveMinimum;
+      const inclusive = numberField?.minimum;
+      // Name whichever floor the validator actually enforces at the margin.
+      // On a tie the exclusive bound is stricter, since it also rejects equality.
+      const floorIsInclusive =
+        inclusive !== undefined &&
+        (exclusive === undefined || inclusive > exclusive);
       return t('channels.editor.validation.outOfRange', {
-        ...(numberField?.exclusiveMinimum !== undefined
-          ? { min: numberField.exclusiveMinimum }
-          : {}),
+        ...(floorIsInclusive
+          ? { minInclusive: inclusive }
+          : exclusive !== undefined
+            ? { min: exclusive }
+            : {}),
         ...(numberField?.maximum !== undefined
           ? { max: numberField.maximum }
           : {}),
@@ -531,13 +671,13 @@ export function ChannelEditorDialog({
   // without surfacing an error the operator never submitted. Submit stays the
   // only population site; deriving through validateChannelEditorDraft keeps
   // the daemon precedence that the parity table pins.
-  const refreshErrors = (values: ChannelEditorDraft['values']) =>
+  const refreshErrors = (overrides: Partial<ChannelEditorDraft>) =>
     setErrors((current) => {
       const shown = Object.keys(current);
       if (shown.length === 0) return current;
       const validation = validateChannelEditorDraft(
         descriptor,
-        { ...draft, values },
+        { ...draft, ...overrides },
         existingNames,
         instance,
       );
@@ -558,6 +698,14 @@ export function ChannelEditorDialog({
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (
+      saving ||
+      reloading ||
+      workspaceLoading ||
+      workspaceBusy ||
+      !expectedRevision
+    )
+      return;
     const validation = validateChannelEditorDraft(
       descriptor,
       draft,
@@ -568,11 +716,14 @@ export function ChannelEditorDialog({
       // An error below the fold or on a collapsed field would otherwise be
       // invisible: open the advanced panel when needed and bring the first
       // erroring field — advanced or not — into view.
-      const advancedErrorKey = Object.keys(validation).find((key) =>
-        ADVANCED_FIELD_KEYS.has(key),
-      );
+      const keys = Object.keys(validation);
+      const advancedErrorKey = keys.find((key) => ADVANCED_FIELD_KEYS.has(key));
       if (advancedErrorKey) setAdvancedOpen(true);
-      setScrollToErrorKey(advancedErrorKey ?? Object.keys(validation)[0]);
+      if (boundSessionFields.some((field) => keys.includes(field.key)))
+        setBoundOpen(true);
+      if (sessionFields.some((field) => keys.includes(field.key)))
+        setSessionOpen(true);
+      setScrollToErrorKey(advancedErrorKey ?? keys[0]);
       setErrors(
         Object.fromEntries(
           Object.entries(validation).map(([key, code]) => [
@@ -600,7 +751,10 @@ export function ChannelEditorDialog({
       );
       if (!dismissedRef.current) onOpenChange(false);
     } catch (error) {
-      setSubmitError(extractErrorDetail(error));
+      if (!dismissedRef.current) {
+        setSubmitError(extractErrorDetail(error));
+        setScrollToErrorKey('submitError');
+      }
     } finally {
       setSaving(false);
     }
@@ -610,7 +764,7 @@ export function ChannelEditorDialog({
     setReloading(true);
     try {
       await onReload();
-      onOpenChange(false);
+      if (!dismissedRef.current) onOpenChange(false);
     } catch (error) {
       setSubmitError(extractErrorDetail(error));
     } finally {
@@ -664,6 +818,11 @@ export function ChannelEditorDialog({
               {operations.map((operation) => (
                 <Button
                   key={operation}
+                  data-error-for={
+                    error && !showInput && operation === 'replace'
+                      ? id
+                      : undefined
+                  }
                   type="button"
                   size="xs"
                   variant={
@@ -671,18 +830,25 @@ export function ChannelEditorDialog({
                   }
                   disabled={lockedByLocalGh}
                   aria-pressed={secret.operation === operation}
-                  onClick={() =>
+                  onClick={() => {
+                    const nextSecret =
+                      operation === 'replace'
+                        ? { operation, value: '' }
+                        : { operation };
+                    refreshErrors({
+                      secrets: {
+                        ...draft.secrets,
+                        [field.key]: nextSecret,
+                      },
+                    });
                     setDraft((current) => ({
                       ...current,
                       secrets: {
                         ...current.secrets,
-                        [field.key]:
-                          operation === 'replace'
-                            ? { operation, value: '' }
-                            : { operation },
+                        [field.key]: nextSecret,
                       },
-                    }))
-                  }
+                    }));
+                  }}
                 >
                   {t(`channels.editor.secret.${operation}`)}
                 </Button>
@@ -701,18 +867,19 @@ export function ChannelEditorDialog({
             placeholder={t('channels.editor.secret.placeholder', {
               label: fieldLabel(field),
             })}
-            onChange={(event) =>
+            onChange={(event) => {
+              const nextSecret = {
+                operation: 'replace' as const,
+                value: event.target.value,
+              };
+              refreshErrors({
+                secrets: { ...draft.secrets, [field.key]: nextSecret },
+              });
               setDraft((current) => ({
                 ...current,
-                secrets: {
-                  ...current.secrets,
-                  [field.key]: {
-                    operation: 'replace',
-                    value: event.target.value,
-                  },
-                },
-              }))
-            }
+                secrets: { ...current.secrets, [field.key]: nextSecret },
+              }));
+            }}
           />
         ) : null}
         {secret.operation === 'clear' ? (
@@ -729,12 +896,33 @@ export function ChannelEditorDialog({
     const value = draft.values[field.key];
     const error = errors[field.key];
     const update = (next: string | boolean) => {
-      if (field.key === 'repoFilterMode' || field.key === 'repoFilter') {
-        // Both remedies retire a shown error: switching to off hides the
-        // list, and typing a valid entry satisfies the instruction. Submit
-        // stays the only site that populates errors.
-        refreshErrors({ ...draft.values, [field.key]: next });
+      let restoredScope: string | undefined;
+      if (field.key === 'multiSession') {
+        if (next === true) {
+          const currentScope = draft.values['sessionScope'];
+          scopeBeforeMultiSession.current =
+            currentScope !== 'user' &&
+            typeof currentScope === 'string' &&
+            currentScope
+              ? currentScope
+              : undefined;
+        } else if (
+          draft.values['sessionScope'] === 'user' &&
+          scopeBeforeMultiSession.current
+        ) {
+          restoredScope = scopeBeforeMultiSession.current;
+        }
+        if (next === false) scopeBeforeMultiSession.current = undefined;
       }
+      const nextValues = {
+        ...draft.values,
+        [field.key]: next,
+        ...(field.key === 'multiSession' && next === true
+          ? { sessionScope: 'user' }
+          : {}),
+        ...(restoredScope ? { sessionScope: restoredScope } : {}),
+      };
+      refreshErrors({ values: nextValues });
       setDraft((current) => ({
         ...current,
         values: {
@@ -743,6 +931,7 @@ export function ChannelEditorDialog({
           ...(field.key === 'multiSession' && next === true
             ? { sessionScope: 'user' }
             : {}),
+          ...(restoredScope ? { sessionScope: restoredScope } : {}),
         },
       }));
     };
@@ -750,19 +939,22 @@ export function ChannelEditorDialog({
       const isLocalGhSwitch =
         field.key === 'useLocalGh' &&
         isRepositoryOnlyChannelType(descriptor.type);
+      // Same prerequisite gate as prWatchEvents: name it at the field
+      // instead of letting the daemon reject the whole draft after submit.
+      // A stored true stays switchable OFF while gated, so turning delivery
+      // off never strands the operator with a flag they cannot clear.
+      const gateField =
+        field.key === 'requireBoundWatch' && descriptor.type === 'github';
+      const gatedBoundWatch =
+        gateField && draft.values['deliverToBoundSessions'] !== true;
       const updateSwitch = (checked: boolean) => {
-        if (field.key === 'deliverToBoundSessions') {
-          // Both directions re-derive shown errors: on retires the dependency
-          // instruction, off keeps a shown one instead of dropping it silently.
-          refreshErrors({
-            ...draft.values,
-            deliverToBoundSessions: checked,
-          });
-        }
         if (!isLocalGhSwitch) {
           update(checked);
           return;
         }
+        refreshErrors({
+          values: { ...draft.values, [field.key]: checked },
+        });
         // Read both outside the updater: it runs lazily during the next
         // render, by which point the ref below has already been reassigned.
         const tokenBeforeToggle = draft.secrets['token'];
@@ -802,12 +994,24 @@ export function ChannelEditorDialog({
           label={fieldLabel(field)}
           required={field.required}
           description={fieldDescription(field)}
+          hint={
+            gatedBoundWatch
+              ? t('channels.editor.field.github.requireBoundWatch.disabledHint')
+              : undefined
+          }
+          // Keep the live region mounted from first render (keyed off the
+          // field, not the gated state): a region that enters the DOM already
+          // filled is never announced when the hint appears.
+          hintId={gateField ? `${id}-disabled-hint` : undefined}
           error={error}
         >
           <Switch
             id={id}
             checked={value === true}
+            aria-invalid={Boolean(error)}
             aria-required={field.required}
+            disabled={gatedBoundWatch && value !== true}
+            aria-describedby={gateField ? `${id}-disabled-hint` : undefined}
             onCheckedChange={updateSwitch}
           />
         </FieldShell>
@@ -874,11 +1078,6 @@ export function ChannelEditorDialog({
             .filter((entry) => next.has(entry.toLowerCase())),
           ...stored.filter((entry) => next.has(entry.toLowerCase())),
         ].join(', ');
-        // Unticking is a remedy too: re-derive so a satisfied instruction
-        // retires without waiting for a second Save.
-        if (watchField) {
-          refreshErrors({ ...draft.values, [field.key]: joined });
-        }
         update(joined);
       };
       return (
@@ -1035,6 +1234,7 @@ export function ChannelEditorDialog({
         );
       };
       const recordKeys = Object.keys(record);
+      const errorId = error ? `${formId}-error-${field.key}` : undefined;
       return (
         <FieldShell
           key={field.key}
@@ -1050,9 +1250,13 @@ export function ChannelEditorDialog({
               : undefined
           }
           hintId={gated ? `${id}-disabled-hint` : undefined}
-          error={error}
         >
           <div className={styles.recordFields}>
+            {error ? (
+              <p id={errorId} role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            ) : null}
             {recordKeys.length === 0 ? (
               <p className={styles.recordEmpty}>
                 {translateWithFallback(
@@ -1088,6 +1292,8 @@ export function ChannelEditorDialog({
                   ) : null}
                   <Textarea
                     id={`${id}-${key}`}
+                    data-error-for={error ? id : undefined}
+                    aria-describedby={errorId}
                     value={record[key] ?? ''}
                     onChange={(event) => setEntry(key, event.target.value)}
                   />
@@ -1103,7 +1309,7 @@ export function ChannelEditorDialog({
                 <SelectTrigger
                   id={id}
                   className="w-full"
-                  aria-describedby={gated ? `${id}-disabled-hint` : undefined}
+                  aria-describedby={gated ? `${id}-disabled-hint` : errorId}
                 >
                   <SelectValue
                     placeholder={translateWithFallback(
@@ -1188,22 +1394,29 @@ export function ChannelEditorDialog({
     repositoryId: string,
     patch: Partial<ChannelGroupOverrideDraft>,
   ) => {
-    setDraft((current) => {
-      const existing =
-        current.groupOverrides[repositoryId] ?? EMPTY_GROUP_OVERRIDE;
-      return {
-        ...current,
-        groupOverrides: {
-          ...current.groupOverrides,
-          [repositoryId]: { ...existing, ...patch },
-        },
-      };
-    });
+    const existing = draft.groupOverrides[repositoryId] ?? EMPTY_GROUP_OVERRIDE;
+    const nextGroupOverrides = {
+      ...draft.groupOverrides,
+      [repositoryId]: { ...existing, ...patch },
+    };
+    refreshErrors({ groupOverrides: nextGroupOverrides });
+    setDraft((current) => ({
+      ...current,
+      groupOverrides: nextGroupOverrides,
+    }));
   };
 
   const renderRepositoryOverrides = () => {
-    const repositories = repositoryAllowlistIds(draft.allowedGroupIds);
+    const repositories = repositoryAllowlistIds(
+      draft.allowedGroupIds,
+      descriptor.type,
+    );
     if (repositories.length === 0) return null;
+    // Speakers are GitHub logins or GitLab usernames; only the copy differs.
+    const speakerCopyKey =
+      descriptor.type === 'gitlab'
+        ? 'channels.editor.field.gitlab.repositorySpeakers'
+        : 'channels.editor.field.github.repositorySpeakers';
     const groups = instance?.config['groups'];
     // Fold the stored keys the same way the save path does, so a mixed-case
     // stored repository still finds its own row.
@@ -1341,8 +1554,8 @@ export function ChannelEditorDialog({
                   label={t('channels.editor.field.github.repositorySpeakers')}
                   description={t(
                     ownsSpeakerList
-                      ? 'channels.editor.field.github.repositorySpeakers.description'
-                      : 'channels.editor.field.github.repositorySpeakers.inherited',
+                      ? `${speakerCopyKey}.description`
+                      : `${speakerCopyKey}.inherited`,
                   )}
                 >
                   <Input
@@ -1416,7 +1629,7 @@ export function ChannelEditorDialog({
         className={
           fullscreen
             ? 'flex h-[calc(100vh-2rem)] max-w-[calc(100vw-2rem)] flex-col p-5 sm:max-w-[calc(100vw-2rem)]'
-            : 'max-w-[calc(100%-2rem)] p-5 sm:max-w-xl'
+            : 'flex max-w-[calc(100%-2rem)] flex-col p-5 sm:max-w-xl'
         }
       >
         <DialogHeader>
@@ -1432,14 +1645,21 @@ export function ChannelEditorDialog({
                   instance
                     ? 'channels.editor.editTitle'
                     : 'channels.editor.addTitle',
-                  { platform: descriptor.displayName },
+                  {
+                    platform:
+                      descriptor.type === 'generic-webhook'
+                        ? t('channels.platform.name.generic-webhook')
+                        : descriptor.displayName,
+                  },
                 )}
               </DialogTitle>
               <DialogDescription className="mt-1">
                 {t(
-                  instance
-                    ? 'channels.editor.editDescription'
-                    : 'channels.editor.addDescription',
+                  descriptor.outboundOnly
+                    ? 'channels.statusDescription.outbound'
+                    : instance
+                      ? 'channels.editor.editDescription'
+                      : 'channels.editor.addDescription',
                 )}
               </DialogDescription>
             </div>
@@ -1462,6 +1682,7 @@ export function ChannelEditorDialog({
           </div>
         </DialogHeader>
         <form
+          ref={formRef}
           className={
             fullscreen ? `${styles.form} ${styles.formFullscreen}` : styles.form
           }
@@ -1475,12 +1696,18 @@ export function ChannelEditorDialog({
             }
           >
             {submitError ? (
-              <Alert variant="destructive">
+              <Alert
+                id={`${formId}-submitError`}
+                tabIndex={-1}
+                variant="destructive"
+              >
                 <KeyRoundIcon />
                 <AlertTitle>{t('channels.editor.saveError')}</AlertTitle>
-                <AlertDescription>{submitError}</AlertDescription>
+                <AlertDescription className="wrap-anywhere">
+                  {submitError}
+                </AlertDescription>
                 <Button
-                  className="mt-2 w-fit"
+                  className="col-start-2 mt-2 w-fit"
                   type="button"
                   size="sm"
                   variant="outline"
@@ -1510,12 +1737,11 @@ export function ChannelEditorDialog({
                   aria-invalid={Boolean(errors['name'])}
                   aria-required
                   placeholder={t('channels.editor.instanceNamePlaceholder')}
-                  onChange={(event) =>
-                    setDraft((current) => ({
-                      ...current,
-                      name: event.target.value,
-                    }))
-                  }
+                  onChange={(event) => {
+                    const nextName = event.target.value;
+                    refreshErrors({ name: nextName });
+                    setDraft((current) => ({ ...current, name: nextName }));
+                  }}
                 />
               </FieldShell>
               <FieldShell
@@ -1558,6 +1784,15 @@ export function ChannelEditorDialog({
               </FieldShell>
             </section>
 
+            {descriptor.type === 'weixin' && weixinLogin ? (
+              <section className={styles.section}>
+                <h3 className={styles.sectionHeading}>
+                  {t('channels.editor.section.credentials')}
+                </h3>
+                <WeixinLoginPanel api={weixinLogin} />
+              </section>
+            ) : null}
+
             {(['credentials', 'connection'] as const).map((section) => {
               const sectionFields = credentialFields.filter(
                 (field) =>
@@ -1582,45 +1817,54 @@ export function ChannelEditorDialog({
               );
             })}
 
-            {boundSessionFields.length > 0 ? (
-              <section className={styles.settingsPanel}>
-                <div className={styles.settingsPanelHeader}>
-                  <h3 className={styles.settingsPanelTitle}>
-                    {t('channels.editor.section.boundSessions')}
-                  </h3>
-                  <p className={styles.settingsPanelDescription}>
-                    {t('channels.editor.section.boundSessions.description')}
-                  </p>
-                </div>
+            {!descriptor.outboundOnly && boundSessionFields.length > 0 ? (
+              <ChannelEditorPanel
+                title={t('channels.editor.section.boundSessions')}
+                open={boundOpen}
+                onOpenChange={setBoundOpen}
+                keepMounted
+              >
+                <p className={styles.settingsPanelDescription}>
+                  {t('channels.editor.section.boundSessions.description')}
+                </p>
                 {boundSessionFields.map(renderField)}
-              </section>
+              </ChannelEditorPanel>
             ) : null}
 
-            {sessionFields.length > 0 ? (
-              <section className={styles.settingsPanel}>
-                <h3 className={styles.settingsPanelTitle}>
-                  {t('channels.editor.section.session')}
-                </h3>
+            {!descriptor.outboundOnly && sessionFields.length > 0 ? (
+              <ChannelEditorPanel
+                title={t('channels.editor.section.session')}
+                open={sessionOpen}
+                onOpenChange={setSessionOpen}
+                keepMounted
+              >
                 {sessionScopeField ? (
                   <div className={styles.sessionScopeField}>
                     <span className={styles.sessionScopeLabel}>
                       {t('channels.editor.session.isolation')}
                     </span>
                     <RadioGroup
+                      id={`${formId}-sessionScope`}
                       className={styles.sessionScopeControl}
                       value={String(draft.values[sessionScopeField.key] ?? '')}
                       aria-label={t('channels.editor.session.isolation')}
                       aria-invalid={Boolean(errors[sessionScopeField.key])}
                       aria-required={sessionScopeField.required}
-                      onValueChange={(value) =>
+                      onValueChange={(value) => {
+                        refreshErrors({
+                          values: {
+                            ...draft.values,
+                            [sessionScopeField.key]: value,
+                          },
+                        });
                         setDraft((current) => ({
                           ...current,
                           values: {
                             ...current.values,
                             [sessionScopeField.key]: value,
                           },
-                        }))
-                      }
+                        }));
+                      }}
                     >
                       {sessionScopeOptions.map((option) => (
                         <Label
@@ -1664,13 +1908,20 @@ export function ChannelEditorDialog({
                   </div>
                 ) : null}
                 {remainingSessionFields.map(renderField)}
-              </section>
+              </ChannelEditorPanel>
             ) : null}
 
             {(() => {
+              if (descriptor.outboundOnly) return null;
               const repositoryOnly = isRepositoryOnlyChannelType(
                 descriptor.type,
               );
+              // GitLab allowlists nested project paths; GitHub lists owner/repo.
+              const repositoryAllowlistKey =
+                descriptor.type === 'gitlab'
+                  ? 'channels.editor.field.gitlab.allowedRepos'
+                  : 'channels.editor.field.github.allowedRepos';
+              const privateOnly = isPrivateOnlyChannelType(descriptor.type);
               const descriptorPolicy = hasDescriptorPrivatePolicy(descriptor);
               const effectivePolicy = repositoryOnly
                 ? ''
@@ -1680,9 +1931,17 @@ export function ChannelEditorDialog({
               const showRadioGroup = !descriptorPolicy && !repositoryOnly;
               const descriptorGroupPolicy =
                 hasDescriptorGroupPolicy(descriptor);
-              const effectiveGroupPolicy = descriptorGroupPolicy
-                ? String(draft.values['groupPolicy'] ?? '')
-                : String(instance?.config.groupPolicy ?? '');
+              // Mirror of the repository-only branch above. The draft skip is
+              // what normally keeps this empty: it omits groupPolicy from
+              // draft.values, so the descriptor arm below reads ''. This
+              // ternary is the guard for the other arm — if the descriptor ever
+              // lacked the injected field, the fallback would read the STORED
+              // config, and a stored 'pairing' must not resurrect the panel.
+              const effectiveGroupPolicy = privateOnly
+                ? ''
+                : descriptorGroupPolicy
+                  ? String(draft.values['groupPolicy'] ?? '')
+                  : String(instance?.config.groupPolicy ?? '');
               const showPairing =
                 effectivePolicy === 'pairing' ||
                 effectiveGroupPolicy === 'pairing';
@@ -1690,6 +1949,7 @@ export function ChannelEditorDialog({
                 (field) =>
                   field.key !== 'operators' &&
                   !(repositoryOnly && PRIVATE_ONLY_FIELD_KEYS.has(field.key)) &&
+                  !(privateOnly && GROUP_ONLY_FIELD_KEYS.has(field.key)) &&
                   (field.key !== 'allowedUsers' ||
                     effectivePolicy === 'allowlist' ||
                     effectivePolicy === 'pairing'),
@@ -1725,21 +1985,24 @@ export function ChannelEditorDialog({
                   {showRadioGroup ? (
                     <>
                       <RadioGroup
+                        id={`${formId}-privatePolicy`}
                         className={styles.policyGrid}
                         value={draft.privatePolicy}
                         aria-invalid={Boolean(errors['privatePolicy'])}
-                        onValueChange={(value) =>
+                        onValueChange={(value) => {
+                          const nextPolicy =
+                            value === 'disabled' ||
+                            value === 'allowlist' ||
+                            value === 'pairing' ||
+                            value === 'open'
+                              ? value
+                              : '';
+                          refreshErrors({ privatePolicy: nextPolicy });
                           setDraft((current) => ({
                             ...current,
-                            privatePolicy:
-                              value === 'disabled' ||
-                              value === 'allowlist' ||
-                              value === 'pairing' ||
-                              value === 'open'
-                                ? value
-                                : '',
-                          }))
-                        }
+                            privatePolicy: nextPolicy,
+                          }));
+                        }}
                       >
                         {(
                           ['disabled', 'allowlist', 'pairing', 'open'] as const
@@ -1776,12 +2039,12 @@ export function ChannelEditorDialog({
                       id={`${formId}-allowedGroupIds`}
                       label={t(
                         repositoryOnly
-                          ? 'channels.editor.field.github.allowedRepos'
+                          ? repositoryAllowlistKey
                           : 'channels.editor.field.shared.allowedGroupIds',
                       )}
                       description={t(
                         repositoryOnly
-                          ? 'channels.editor.field.github.allowedRepos.description'
+                          ? `${repositoryAllowlistKey}.description`
                           : 'channels.editor.field.shared.allowedGroupIds.description',
                       )}
                       error={errors['allowedGroupIds']}
@@ -1792,15 +2055,19 @@ export function ChannelEditorDialog({
                         aria-invalid={Boolean(errors['allowedGroupIds'])}
                         placeholder={t(
                           repositoryOnly
-                            ? 'channels.editor.field.github.allowedRepos.placeholder'
+                            ? `${repositoryAllowlistKey}.placeholder`
                             : 'channels.editor.field.shared.allowedGroupIds.placeholder',
                         )}
-                        onChange={(event) =>
+                        onChange={(event) => {
+                          const nextAllowedGroupIds = event.target.value;
+                          refreshErrors({
+                            allowedGroupIds: nextAllowedGroupIds,
+                          });
                           setDraft((current) => ({
                             ...current,
-                            allowedGroupIds: event.target.value,
-                          }))
-                        }
+                            allowedGroupIds: nextAllowedGroupIds,
+                          }));
+                        }}
                       />
                     </FieldShell>
                   ) : null}
@@ -1820,12 +2087,14 @@ export function ChannelEditorDialog({
                     >
                       <Select
                         value={effectiveGroupSenders}
-                        onValueChange={(value) =>
+                        onValueChange={(value) => {
+                          const nextGroupSenders = value as ChannelGroupSenders;
+                          refreshErrors({ groupSenders: nextGroupSenders });
                           setDraft((current) => ({
                             ...current,
-                            groupSenders: value as ChannelGroupSenders,
-                          }))
-                        }
+                            groupSenders: nextGroupSenders,
+                          }));
+                        }}
                       >
                         <SelectTrigger
                           id={`${formId}-groupSenders`}
@@ -1871,6 +2140,21 @@ export function ChannelEditorDialog({
                     </FieldShell>
                   ) : null}
                   {operatorsField ? renderField(operatorsField) : null}
+                  {descriptor.supportsQrLogin && instance && qrLoginActions ? (
+                    <ChannelQrLogin
+                      channelName={instance.name}
+                      actions={qrLoginActions}
+                      onBound={() => {
+                        // The draft was seeded from the pre-bind instance, so
+                        // saving it would submit the old empty credentials and
+                        // clear the binding just made. Close instead of leaving
+                        // a stale draft over a changed store.
+                        void onReload();
+                        onOpenChange(false);
+                      }}
+                    />
+                  ) : null}
+
                   {showPairing ? (
                     instance &&
                     ((!repositoryOnly &&
@@ -1903,40 +2187,32 @@ export function ChannelEditorDialog({
             })()}
 
             {advancedFields.length > 0 ? (
-              <Collapsible
+              <ChannelEditorPanel
+                title={t('channels.editor.section.advanced')}
                 open={advancedOpen}
                 onOpenChange={setAdvancedOpen}
-                className={styles.settingsPanel}
+                badge={
+                  advancedConfiguredCount > 0
+                    ? t('channels.editor.section.advanced.configuredCount', {
+                        count: advancedConfiguredCount,
+                      })
+                    : undefined
+                }
               >
-                {/* Heading outside the trigger: ARIA makes a button's
-                    descendants presentational, so a span-in-button title
-                    would be invisible to heading navigation. */}
-                <h3 className={styles.settingsPanelTitle}>
-                  <CollapsibleTrigger className={styles.advancedTrigger}>
-                    <ChevronDownIcon
-                      size={15}
-                      className={styles.advancedChevron}
-                      aria-hidden="true"
-                    />
-                    <span>{t('channels.editor.section.advanced')}</span>
-                    {!advancedOpen && advancedConfiguredCount > 0 ? (
-                      <span className={styles.advancedBadge}>
-                        {t('channels.editor.section.advanced.configuredCount', {
-                          count: advancedConfiguredCount,
-                        })}
-                      </span>
-                    ) : null}
-                  </CollapsibleTrigger>
-                </h3>
-                <CollapsibleContent className={styles.advancedContent}>
-                  <p className={styles.settingsPanelDescription}>
-                    {t('channels.editor.section.advanced.description')}
-                  </p>
-                  {advancedFields.filter(isFieldVisible).map(renderField)}
-                </CollapsibleContent>
-              </Collapsible>
+                <p className={styles.settingsPanelDescription}>
+                  {t(
+                    descriptor.type === 'generic-webhook'
+                      ? 'channels.editor.field.genericWebhook.networkDescription'
+                      : 'channels.editor.section.advanced.description',
+                  )}
+                </p>
+                {advancedFields.filter(isFieldVisible).map(renderField)}
+              </ChannelEditorPanel>
             ) : null}
           </div>
+          {instance && !descriptor.outboundOnly ? (
+            <ChannelDraftPreview descriptor={descriptor} draft={draft} />
+          ) : null}
           <DialogFooter className="mt-4">
             <Button
               type="button"
@@ -1951,7 +2227,11 @@ export function ChannelEditorDialog({
             <Button
               type="submit"
               disabled={
-                saving || reloading || workspaceLoading || !expectedRevision
+                saving ||
+                reloading ||
+                workspaceLoading ||
+                workspaceBusy ||
+                !expectedRevision
               }
             >
               {saving ? <Spinner /> : null}

@@ -44,10 +44,6 @@ describe('looksLikeDiagramOrArt', () => {
       expect(looksLikeDiagramOrArt('这是一个中文句子')).toBe(true);
       expect(looksLikeDiagramOrArt('初始化项目上下文')).toBe(true);
     });
-
-    it('returns false for lines with low CJK ratio', () => {
-      expect(looksLikeDiagramOrArt('testing 测试 testing')).toBe(false);
-    });
   });
 
   describe('regular code', () => {

@@ -19,15 +19,18 @@ public final class LoadHarnessSession {
     private int lifecycleProtocolVersion = 1;
     private Map<String, Object> agentDefinition;
     private String modelConfigDigest;
+    private String memoryStoreId;
     private Map<String, Object> sessionSkillsRef;
     private Map<String, Object> initialSelection;
     private List<Map<String, Object>> mcpServers;
     private Map<String, Object> hookCatalog;
     private int publicChildAgentsVersion;
+    private boolean externalPackageChildren;
     private Map<String, Object> publicChildModelRoute;
     private Map<String, Object> publicChildExtensionAgent;
     private boolean stopMessages;
     private boolean foregroundOnly;
+    private boolean askUserQuestionEnabled = true;
     private String recoveryCleanupPromptId;
     private String cancellationPromptId;
 
@@ -85,6 +88,11 @@ public final class LoadHarnessSession {
         return this;
     }
 
+    public LoadHarnessSession withExternalPackageChildren(boolean value) {
+        this.externalPackageChildren = value;
+        return this;
+    }
+
     public LoadHarnessSession withHarnessPlacement(HostedHarnessPlacement value) {
         this.harnessPlacement = value;
         return this;
@@ -92,6 +100,14 @@ public final class LoadHarnessSession {
 
     public LoadHarnessSession withAgentDefinition(Map<String, Object> value) {
         this.agentDefinition = value == null ? null : Map.copyOf(value);
+        return this;
+    }
+
+    public LoadHarnessSession withMemoryStoreId(String value) {
+        if (value != null && (managedSessionStore == null || !value.matches("[A-Za-z0-9_-]{1,128}"))) {
+            throw new IllegalArgumentException("Invalid personal memory binding");
+        }
+        this.memoryStoreId = value;
         return this;
     }
 
@@ -140,6 +156,7 @@ public final class LoadHarnessSession {
         copy.harnessPlacement = harnessPlacement;
         copy.agentDefinition = agentDefinition;
         copy.modelConfigDigest = modelConfigDigest;
+        copy.memoryStoreId = memoryStoreId;
         copy.sessionSkillsRef = sessionSkillsRef;
         copy.initialSelection = initialSelection;
         copy.mcpServers = mcpServers;
@@ -150,9 +167,11 @@ public final class LoadHarnessSession {
         copy.childSnapshots = value && snapshots;
         copy.stopMessages = stopMessages;
         copy.foregroundOnly = foregroundOnly;
+        copy.askUserQuestionEnabled = askUserQuestionEnabled;
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -166,6 +185,7 @@ public final class LoadHarnessSession {
         copy.harnessPlacement = harnessPlacement;
         copy.agentDefinition = agentDefinition;
         copy.modelConfigDigest = modelConfigDigest;
+        copy.memoryStoreId = memoryStoreId;
         copy.sessionSkillsRef = sessionSkillsRef;
         copy.initialSelection = initialSelection;
         copy.mcpServers = mcpServers;
@@ -176,9 +196,40 @@ public final class LoadHarnessSession {
         copy.childSnapshots = childSnapshots;
         copy.stopMessages = stopMessages;
         copy.foregroundOnly = value;
+        copy.askUserQuestionEnabled = askUserQuestionEnabled;
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
+        copy.publicChildModelRoute = publicChildModelRoute;
+        copy.publicChildExtensionAgent = publicChildExtensionAgent;
+        return copy;
+    }
+
+    /** Restates the immutable per-Session ask_user_question opt-out on attachment. */
+    public LoadHarnessSession withAskUserQuestionEnabled(boolean value) {
+        LoadHarnessSession copy = new LoadHarnessSession(harnessSessionId, managedSessionStore,
+                passiveManagedRuntimeRecovery, toolProfile, driveRuntimeRecovery, cancellationTakeover,
+                suppressChildAgents);
+        copy.harnessPlacement = harnessPlacement;
+        copy.agentDefinition = agentDefinition;
+        copy.modelConfigDigest = modelConfigDigest;
+        copy.memoryStoreId = memoryStoreId;
+        copy.sessionSkillsRef = sessionSkillsRef;
+        copy.initialSelection = initialSelection;
+        copy.mcpServers = mcpServers;
+        copy.hookCatalog = hookCatalog;
+        copy.lifecycleAuthority = lifecycleAuthority;
+        copy.lifecycleProtocolVersion = lifecycleProtocolVersion;
+        copy.childWorkspaces = childWorkspaces;
+        copy.childSnapshots = childSnapshots;
+        copy.stopMessages = stopMessages;
+        copy.foregroundOnly = foregroundOnly;
+        copy.askUserQuestionEnabled = value;
+        copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
+        copy.cancellationPromptId = cancellationPromptId;
+        copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -204,6 +255,7 @@ public final class LoadHarnessSession {
         copy.harnessPlacement = harnessPlacement;
         copy.agentDefinition = agentDefinition;
         copy.modelConfigDigest = modelConfigDigest;
+        copy.memoryStoreId = memoryStoreId;
         copy.sessionSkillsRef = sessionSkillsRef;
         copy.initialSelection = initialSelection;
         copy.mcpServers = mcpServers;
@@ -214,9 +266,11 @@ public final class LoadHarnessSession {
         copy.childSnapshots = childSnapshots;
         copy.stopMessages = stopMessages;
         copy.foregroundOnly = foregroundOnly;
+        copy.askUserQuestionEnabled = askUserQuestionEnabled;
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -231,6 +285,7 @@ public final class LoadHarnessSession {
         copy.harnessPlacement = harnessPlacement;
         copy.agentDefinition = agentDefinition;
         copy.modelConfigDigest = modelConfigDigest;
+        copy.memoryStoreId = memoryStoreId;
         copy.sessionSkillsRef = sessionSkillsRef;
         copy.initialSelection = initialSelection;
         copy.mcpServers = mcpServers;
@@ -241,9 +296,11 @@ public final class LoadHarnessSession {
         copy.childSnapshots = childSnapshots;
         copy.stopMessages = true;
         copy.foregroundOnly = foregroundOnly;
+        copy.askUserQuestionEnabled = askUserQuestionEnabled;
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -345,6 +402,9 @@ public final class LoadHarnessSession {
         if (publicChildAgentsVersion != 0) {
             result.put("publicChildAgentsVersion", publicChildAgentsVersion);
         }
+        if (externalPackageChildren) {
+            result.put("externalPackageChildren", true);
+        }
         if (suppressChildAgents) {
             result.put("suppressChildAgents", true);
         }
@@ -365,6 +425,9 @@ public final class LoadHarnessSession {
         }
         if (modelConfigDigest != null) {
             result.put("modelConfigDigest", modelConfigDigest);
+        }
+        if (memoryStoreId != null) {
+            result.put("memoryStoreId", memoryStoreId);
         }
         if (initialSelection != null) {
             result.put("initialSelection", initialSelection);
@@ -389,6 +452,9 @@ public final class LoadHarnessSession {
         }
         if (childSnapshots) {
             result.put("childSnapshots", true);
+        }
+        if (!askUserQuestionEnabled) {
+            result.put("askUserQuestionEnabled", false);
         }
         return result;
     }

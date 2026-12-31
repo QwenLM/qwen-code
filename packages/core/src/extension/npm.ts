@@ -8,7 +8,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import * as tar from 'tar';
 import type { ExtensionInstallMetadata } from '../config/config.js';
-import { ExtensionUpdateState } from './extensionManager.js';
+import { ExtensionUpdateState } from './extension-update-state.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { redactUrlCredentials } from './redaction.js';
 import { clientForUrl } from './http-client.js';
@@ -538,9 +538,12 @@ export async function downloadFromNpmRegistry(
   signal?: AbortSignal,
   archiveSafety: TarArchiveSafetyOptions = {},
 ): Promise<NpmDownloadResult> {
-  const { name, version: requestedVersion } = parseNpmPackageSource(
+  const { name, version: sourceVersion } = parseNpmPackageSource(
     installMetadata.source,
   );
+  // A declaration pins the resolved release, even if its original source
+  // used a floating dist-tag. Updates explicitly clear the old releaseTag.
+  const requestedVersion = installMetadata.releaseTag ?? sourceVersion;
   const scope = name.startsWith('@') ? name.split('/')[0] : undefined;
   const configuredRegistryUrl = resolveNpmRegistry(scope, undefined);
   const registryUrl = installMetadata.registryUrl || configuredRegistryUrl;

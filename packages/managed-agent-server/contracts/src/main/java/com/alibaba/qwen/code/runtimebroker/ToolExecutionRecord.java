@@ -1,7 +1,10 @@
 package com.alibaba.qwen.code.runtimebroker;
 
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONWriter;
 import com.alibaba.qwen.code.runtimebroker.protocol.ProviderRuntimeProtocol;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -11,8 +14,23 @@ import java.util.Set;
 
 /** Durable identity, ownership, and result for one Tool execution. */
 public final class ToolExecutionRecord {
+    public static final int MAX_JSON_BYTES = 16_777_215;
     private static final Set<String> EXECUTION_STATUSES = Set.of(
             "not_started", "success", "error", "cancelled");
+
+    public static String encodeJsonWithinLimit(Map<String, Object> value, String fieldName) {
+        if (value == null) {
+            return null;
+        }
+        BrokerValues.requireJsonUtf8BytesWithinLimit(value, MAX_JSON_BYTES, true, fieldName);
+        String encoded = JSON.toJSONString(value, JSONWriter.Feature.WriteNulls,
+                JSONWriter.Feature.WriteBigDecimalAsPlain);
+        if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_JSON_BYTES) {
+            throw new IllegalArgumentException(
+                    fieldName + " exceeds " + MAX_JSON_BYTES + " UTF-8 bytes");
+        }
+        return encoded;
+    }
 
     /**
      * Whether the original Runtime can still answer for this execution after
@@ -108,21 +126,39 @@ public final class ToolExecutionRecord {
             Instant dispatchLeaseUntil, long dispatchGeneration, long version,
             Instant settledAt, Instant abandonedAt, String lossEvidenceId,
             Long authorizedDispatchGeneration, Long authorizedBindingVersion) {
-        this.executionCallId = BrokerValues.requireId(executionCallId,
+        this(executionCallId, idempotencyKey, bindingId, runtimeGeneration,
+                harnessSessionId, runtimeSessionId, turnId, toolCallId,
+                requestDigest, reference, state, executionStatus, result,
+                lastSequence, cancelRequested, dispatchOwner, dispatchLeaseUntil,
+                dispatchGeneration, version, settledAt, abandonedAt, lossEvidenceId,
+                authorizedDispatchGeneration, authorizedBindingVersion, true, true);
+    }
+
+    private ToolExecutionRecord(String executionCallId, String idempotencyKey,
+            String bindingId, long runtimeGeneration,
+            String harnessSessionId, String runtimeSessionId, String turnId,
+            String toolCallId, String requestDigest, Map<String, Object> reference,
+            State state, String executionStatus, Map<String, Object> result,
+            long lastSequence, boolean cancelRequested, String dispatchOwner,
+            Instant dispatchLeaseUntil, long dispatchGeneration, long version,
+            Instant settledAt, Instant abandonedAt, String lossEvidenceId,
+            Long authorizedDispatchGeneration, Long authorizedBindingVersion,
+            boolean validateReference, boolean validateResult) {
+        this.executionCallId = BrokerValues.requireChildRunId(executionCallId,
                 "executionCallId");
         this.idempotencyKey = BrokerValues.requireId(idempotencyKey,
                 "idempotencyKey");
-        this.bindingId = BrokerValues.requireId(bindingId, "bindingId");
+        this.bindingId = BrokerValues.requireBindingId(bindingId, "bindingId");
         if (runtimeGeneration <= 0) {
             throw new IllegalArgumentException(
                     "runtimeGeneration must be positive");
         }
-        this.harnessSessionId = BrokerValues.requireId(harnessSessionId,
+        this.harnessSessionId = BrokerValues.requireHarnessSessionId(harnessSessionId,
                 "harnessSessionId");
-        this.runtimeSessionId = BrokerValues.requireId(runtimeSessionId,
+        this.runtimeSessionId = BrokerValues.requireRuntimeSessionId(runtimeSessionId,
                 "runtimeSessionId");
         this.turnId = BrokerValues.requireId(turnId, "turnId");
-        this.toolCallId = BrokerValues.requireId(toolCallId, "toolCallId");
+        this.toolCallId = BrokerValues.requireToolCallId(toolCallId, "toolCallId");
         this.requestDigest = BrokerValues.requireId(requestDigest,
                 "requestDigest");
         if (reference == null || state == null) {
@@ -178,11 +214,24 @@ public final class ToolExecutionRecord {
                     "non-settled execution must not have a result");
         }
         this.runtimeGeneration = runtimeGeneration;
-        this.reference = BrokerValues.immutableMap(reference);
+        if (validateReference) {
+            this.reference = BrokerValues.immutableMap(reference);
+            BrokerValues.requireJsonUtf8BytesWithinLimit(
+                    this.reference, MAX_JSON_BYTES, true, "reference");
+        } else {
+            this.reference = reference;
+        }
         this.state = state;
         this.executionStatus = executionStatus;
-        this.result = result == null ? null
-                : BrokerValues.immutableMap(result);
+        if (result == null) {
+            this.result = null;
+        } else if (validateResult) {
+            this.result = BrokerValues.immutableMap(result);
+            BrokerValues.requireJsonUtf8BytesWithinLimit(
+                    this.result, MAX_JSON_BYTES, true, "result");
+        } else {
+            this.result = result;
+        }
         this.lastSequence = lastSequence;
         this.cancelRequested = cancelRequested;
         this.dispatchOwner = dispatchOwner;
@@ -346,7 +395,25 @@ public final class ToolExecutionRecord {
                 null, null, lastSequence, cancelRequested, dispatchOwner,
                 dispatchLeaseUntil, dispatchGeneration, version, null,
                 time, binding.getLossEvidence().evidenceId(),
-                authorizedDispatchGeneration, authorizedBindingVersion);
+                authorizedDispatchGeneration, authorizedBindingVersion,
+                false, false);
+    }
+
+    /**
+     * Gives up an unknown outcome on evidence of the same Runtime generation: the process that ran the call and
+     * everything it started are gone, and the current process refuses the call.
+     */
+    public ToolExecutionRecord abandonFenced(String evidenceId, Instant time) {
+        if (state != State.UNKNOWN) {
+            throw new IllegalArgumentException("Only an UNKNOWN execution can be abandoned on a fence");
+        }
+        return new ToolExecutionRecord(executionCallId, idempotencyKey,
+                bindingId, runtimeGeneration, harnessSessionId, runtimeSessionId,
+                turnId, toolCallId, requestDigest, reference, State.ABANDONED,
+                null, null, lastSequence, cancelRequested, dispatchOwner,
+                dispatchLeaseUntil, dispatchGeneration, version, null,
+                time, evidenceId, authorizedDispatchGeneration, authorizedBindingVersion,
+                false, false);
     }
 
     public boolean isSettled() {
@@ -377,7 +444,7 @@ public final class ToolExecutionRecord {
                 turnId, toolCallId, requestDigest, reference, State.EXECUTING,
                 null, null, lastSequence, false, dispatchOwner, dispatchLeaseUntil,
                 dispatchGeneration, version, null, null, null,
-                dispatchGeneration, bindingVersion);
+                dispatchGeneration, bindingVersion, false, false);
     }
 
     public boolean sameAuthorization(ToolExecutionRecord other) {
@@ -410,6 +477,23 @@ public final class ToolExecutionRecord {
         return copy(State.SETTLED, (String) status, nextResult, sequence,
                 cancelRequested, dispatchOwner, dispatchLeaseUntil,
                 dispatchGeneration, version, completionTime);
+    }
+
+    public ToolExecutionRecord withMeasurements(RuntimeToolMeasurements.Metadata metadata) {
+        if (!isSettled() || !RuntimeToolMeasurements.selected(reference) || result == null) {
+            throw new IllegalStateException(
+                    "Only a measured settled execution accepts observations");
+        }
+        if (result.containsKey(RuntimeToolMeasurements.FIELD)) {
+            if (!BrokerValues.sameJsonMap(RuntimeToolMeasurements.metadata(result).wireValue(),
+                    metadata.wireValue())) {
+                throw new IllegalArgumentException("Measured result metadata conflicts");
+            }
+            return this;
+        }
+        Map<String, Object> enriched = new LinkedHashMap<>(result);
+        enriched.put(RuntimeToolMeasurements.FIELD, metadata.wireValue());
+        return withResult(enriched, lastSequence, settledAt);
     }
 
     public static Map<String, Object> cancelledBeforeV3Start() {
@@ -512,12 +596,14 @@ public final class ToolExecutionRecord {
             Map<String, Object> nextResult, long sequence, boolean requested,
             String owner, Instant leaseUntil, long nextDispatchGeneration,
             long nextVersion, Instant completionTime) {
+        boolean validateResult = nextResult != null && nextResult != this.result;
         return new ToolExecutionRecord(executionCallId, idempotencyKey,
                 bindingId, runtimeGeneration, harnessSessionId,
                 runtimeSessionId, turnId, toolCallId, requestDigest,
                 reference, nextState, nextStatus, nextResult, sequence,
                 requested, owner, leaseUntil, nextDispatchGeneration,
                 nextVersion, completionTime, abandonedAt, lossEvidenceId,
-                authorizedDispatchGeneration, authorizedBindingVersion);
+                authorizedDispatchGeneration, authorizedBindingVersion,
+                false, validateResult);
     }
 }

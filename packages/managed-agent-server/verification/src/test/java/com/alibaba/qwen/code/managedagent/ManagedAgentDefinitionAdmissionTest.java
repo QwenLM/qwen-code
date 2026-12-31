@@ -9,9 +9,9 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.UnavailableHarnessConnector;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentDefinitionStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -75,9 +75,9 @@ class ManagedAgentDefinitionAdmissionTest {
     @Autowired
     private ManagedAgentStore store;
     @Autowired
-    private ManagedWorkspaceRegistry registry;
+    private JdbcManagedWorkspaceRegistry registry;
     @Autowired
-    private ManagedAgentDefinitionStore definitions;
+    private JdbcManagedAgentDefinitionStore definitions;
     @Autowired
     @Qualifier("managedAgentTransactionManager")
     private PlatformTransactionManager transactionManager;
@@ -104,7 +104,9 @@ class ManagedAgentDefinitionAdmissionTest {
                 .build()).sessionId());
         var before = selected.requireSession(tenant, id);
         var admitted = transactions.execute(status -> selected.requireMcpManagement(tenant, "second", id, "operation"));
-        assertThat(admitted).isEqualTo(before);
+        // Message materialization refreshes lastActivity asynchronously.
+        assertThat(admitted).usingRecursiveComparison()
+                .ignoringFields("lastActivity").isEqualTo(before);
         assertThatThrownBy(() -> transactions.execute(status -> selected.requireMcpManagement(tenant, "reader", id, null)))
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode()).isEqualTo("session_operation_forbidden"));
@@ -112,12 +114,18 @@ class ManagedAgentDefinitionAdmissionTest {
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode()).isEqualTo("session_not_found"));
         jdbc.update("UPDATE ma_session SET is_plan_enabled=TRUE, selected_approval_mode='default', approval_revision=1 WHERE tenant_id=? AND session_id=?", tenant, id);
-        assertThatThrownBy(() -> transactions.execute(status -> selected.requireMcpManagement(tenant, "actor", id, "operation")))
-                .isInstanceOfSatisfying(ManagedAgentException.class,
-                        error -> assertThat(error.getCode()).isEqualTo("unsupported_feature"));
-        jdbc.update("UPDATE ma_session SET is_plan_enabled=FALSE WHERE tenant_id=? AND session_id=?", tenant, id);
+        var planAdmitted = transactions.execute(status -> selected.requireMcpManagement(tenant, "actor", id, "operation"));
+        assertThat(planAdmitted).isNotNull();
+        assertThat(jdbc.queryForObject("SELECT is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
+                Boolean.class, tenant, id)).isTrue();
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status, gmt_create, gmt_modified)"
                 + " VALUES (?, ?, 'turn', 'prompt', '[]', 'digest', 'RUNNING', 1, 1)", tenant, id);
+        var planReadable = transactions.execute(status -> selected.requireMcpManagement(tenant, "actor", id, null));
+        assertThat(planReadable).isNotNull();
+        assertThatThrownBy(() -> transactions.execute(status -> selected.requireMcpManagement(tenant, "actor", id, "operation")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("turn_active"));
+        jdbc.update("UPDATE ma_session SET is_plan_enabled=FALSE WHERE tenant_id=? AND session_id=?", tenant, id);
         var readable = transactions.execute(status -> selected.requireMcpManagement(tenant, "actor", id, null));
         assertThat(readable).isNotNull();
         assertThatThrownBy(() -> transactions.execute(status -> selected.requireMcpManagement(tenant, "actor", id, "operation")))
@@ -133,7 +141,7 @@ class ManagedAgentDefinitionAdmissionTest {
     }
 
     @Test
-    void ordinaryShellPinsMcpWithoutAdvertisingOrAcceptingPlan() throws Exception {
+    void ordinaryShellPinsMcpWithPlanModeSupported() throws Exception {
         String tenant = tenant();
         register(tenant, "ws-a", "storage-a");
         grant(tenant, "ws-a", "actor", true);
@@ -148,10 +156,10 @@ class ManagedAgentDefinitionAdmissionTest {
         properties.setDefinitionToolProfiles(List.of("hosted-workspace-shell/1"));
         var selected = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, mapper, Clock.systemUTC(), ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules(), definitions, null);
         String agent = definition.get("id").asText();
-        assertThat(selected.workspaceSessionOptions(tenant, agent).planModeSupported()).isFalse();
+        assertThat(selected.workspaceSessionOptions(tenant, agent).planModeSupported()).isTrue();
         var transactions = new TransactionTemplate(transactionManager);
         var workspace = new WorkspaceSelection("ws-a", ".");
-        assertThatThrownBy(() -> transactions.execute(status -> selected.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+        String planSessionId = transactions.execute(status -> selected.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
                 .tenantId(tenant)
                 .actorId("actor")
                 .idempotencyKey("plan")
@@ -161,22 +169,14 @@ class ManagedAgentDefinitionAdmissionTest {
                 .approvalSelectionSupported(true)
                 .requestedPlanMode(true)
                 .planModeSupported(true)
-                .build())))
-                .isInstanceOfSatisfying(ManagedAgentException.class,
-                        error -> assertThat(error.getCode()).isEqualTo("unsupported_feature"));
-        String id = transactions.execute(status -> selected.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
-                .tenantId(tenant)
-                .actorId("actor")
-                .idempotencyKey("ordinary")
-                .requestDigest("ordinary-digest")
-                .agentId(agent)
-                .selection(workspace)
                 .build()).sessionId());
-        var session = selected.requireSession(tenant, id);
-        assertThat(session.toolProfile()).isEqualTo("hosted-workspace-shell/1");
-        assertThat(session.agentDefinitionDigest()).isEqualTo(definition.get("digest").asText());
-        assertThat(selected.hasMcpServers(session)).isTrue();
-        assertThat(selected.supportsPlanMode(session)).isFalse();
+        var planSession = selected.requireSession(tenant, planSessionId);
+        assertThat(planSession.toolProfile()).isEqualTo("hosted-workspace-shell/1");
+        assertThat(planSession.agentDefinitionDigest()).isEqualTo(definition.get("digest").asText());
+        assertThat(selected.hasMcpServers(planSession)).isTrue();
+        assertThat(selected.supportsPlanMode(planSession)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
+                Boolean.class, tenant, planSessionId)).isTrue();
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -604,7 +604,7 @@ class ManagedAgentDefinitionAdmissionTest {
                                 + "\",\"input\":[]}"))
                 .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString());
         var session = store.requireSession(tenant, receipt.get("id").asText());
-        var definitions = new com.alibaba.qwen.code.managedagent.persistence.ManagedAgentDefinitionStore(jdbc, new RequestDigests());
+        var definitions = new JdbcManagedAgentDefinitionStore(jdbc, new RequestDigests());
         assertThat(definitions.pinnedContent(session).get("instructions"))
                 .isEqualTo("Review in Chinese.");
         var resources = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc);
@@ -757,7 +757,7 @@ class ManagedAgentDefinitionAdmissionTest {
     }
 
     private static String tenant() {
-        return "tenant-" + UUID.randomUUID();
+        return UUID.randomUUID().toString();
     }
 
     private static AuthenticatedTenantActor actor(String tenant,

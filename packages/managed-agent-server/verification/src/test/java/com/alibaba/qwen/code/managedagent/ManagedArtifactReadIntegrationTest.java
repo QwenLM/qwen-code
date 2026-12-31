@@ -10,7 +10,8 @@ import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.artifact.ManagedArtifactService;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ManagedArtifactPolicy;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedArtifactReader;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationArtifactReader;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MockMvc;
@@ -117,7 +118,8 @@ class ManagedArtifactReadIntegrationTest {
                                 fixture.results(),
                                 reader,
                                 fixture.policy(),
-                                fixture.properties()));
+                                fixture.properties(),
+                                new JdbcManagedWorkspaceRegistry(fixture.jdbc())));
         var route =
                 ROOT
                         + "/artifacts/"
@@ -139,6 +141,9 @@ class ManagedArtifactReadIntegrationTest {
             Thread.sleep(100);
             release.countDown();
             assertThat(first.get(3, TimeUnit.SECONDS).getResponse().getStatus()).isEqualTo(503);
+            // Keep the follow-up focused on the released permit instead of racing
+            // the tight timeout used to force the first read to fail.
+            fixture.properties().getArtifacts().setReadTimeout(Duration.ofSeconds(5));
             mvc.perform(asReader(get(route)).header("Range", "bytes=0-2"))
                     .andExpect(status().isPartialContent())
                     .andExpect(content().string("abc"));
@@ -184,7 +189,8 @@ class ManagedArtifactReadIntegrationTest {
                                 fixture.results(),
                                 fixture.reader(),
                                 policy,
-                                fixture.properties()));
+                                fixture.properties(),
+                                new JdbcManagedWorkspaceRegistry(fixture.jdbc())));
         var route =
                 ROOT
                         + "/artifacts/"
@@ -220,7 +226,8 @@ class ManagedArtifactReadIntegrationTest {
                                 fixture.results(),
                                 fixture.reader(),
                                 policy,
-                                fixture.properties()));
+                                fixture.properties(),
+                                new JdbcManagedWorkspaceRegistry(fixture.jdbc())));
         var route =
                 ROOT
                         + "/artifacts/"
@@ -261,7 +268,8 @@ class ManagedArtifactReadIntegrationTest {
                 .setReadRevalidationInterval(java.time.Duration.ZERO);
         var service =
                 new ManagedArtifactService(
-                        sessions, fixture.results(), reader, policy, fixture.properties());
+                        sessions, fixture.results(), reader, policy, fixture.properties(),
+                        new JdbcManagedWorkspaceRegistry(fixture.jdbc()));
         Throwable failure =
                 org.assertj.core.api.Assertions.catchThrowable(
                         () ->
@@ -283,7 +291,7 @@ class ManagedArtifactReadIntegrationTest {
         if (deleteSession) {
             assertThat(fixture.jdbc().queryForObject(
                     "SELECT status FROM ma_session"
-                            + " WHERE session_id = X'73657373696f6e2d31'",
+                            + " WHERE session_id = 'session-1'",
                     String.class)).isEqualTo("DELETING");
         } else {
             assertThat(permission).isFalse();
@@ -310,7 +318,8 @@ class ManagedArtifactReadIntegrationTest {
                 .setReadRevalidationInterval(java.time.Duration.ofSeconds(60));
         var service =
                 new ManagedArtifactService(
-                        sessions, fixture.results(), reader, policy, fixture.properties());
+                        sessions, fixture.results(), reader, policy, fixture.properties(),
+                        new JdbcManagedWorkspaceRegistry(fixture.jdbc()));
         Throwable failure =
                 org.assertj.core.api.Assertions.catchThrowable(
                         () ->
@@ -330,7 +339,7 @@ class ManagedArtifactReadIntegrationTest {
         // mid-stream, and the window is what let the stream complete.
         assertThat(fixture.jdbc().queryForObject(
                 "SELECT status FROM ma_session"
-                        + " WHERE session_id = X'73657373696f6e2d31'",
+                        + " WHERE session_id = 'session-1'",
                 String.class)).isEqualTo("DELETING");
     }
 
@@ -352,7 +361,8 @@ class ManagedArtifactReadIntegrationTest {
                 .setReadRevalidationInterval(java.time.Duration.ofSeconds(60));
         var service =
                 new ManagedArtifactService(
-                        sessions, fixture.results(), reader, policy, fixture.properties());
+                        sessions, fixture.results(), reader, policy, fixture.properties(),
+                        new JdbcManagedWorkspaceRegistry(fixture.jdbc()));
         service.content(
                 new TenantContext("tenant-1", "reader"),
                 "session-1",
@@ -394,7 +404,8 @@ class ManagedArtifactReadIntegrationTest {
                 .setReadRevalidationInterval(java.time.Duration.ofMillis(3000));
         var service =
                 new ManagedArtifactService(
-                        sessions, fixture.results(), reader, policy, fixture.properties());
+                        sessions, fixture.results(), reader, policy, fixture.properties(),
+                        new JdbcManagedWorkspaceRegistry(fixture.jdbc()));
         Throwable failure =
                 org.assertj.core.api.Assertions.catchThrowable(
                         () ->
@@ -503,7 +514,7 @@ class ManagedArtifactReadIntegrationTest {
         var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory();
         beans.addBean("publication", data);
         var reader =
-                new ManagedArtifactReader(
+                new ToolPublicationArtifactReader(
                         beans.getBeanProvider(
                                 com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore
                                         .class));
@@ -530,7 +541,8 @@ class ManagedArtifactReadIntegrationTest {
                 };
         var service =
                 new ManagedArtifactService(
-                        sessions, fixture.results(), reader, policy, fixture.properties());
+                        sessions, fixture.results(), reader, policy, fixture.properties(),
+                        new JdbcManagedWorkspaceRegistry(fixture.jdbc()));
         var first = service.page(new TenantContext("tenant-1", "reader"), "session-1", null, 100);
         assertThat(first.data()).hasSize(2);
         assertThat(decisions.get()).isEqualTo(1);
@@ -631,7 +643,7 @@ class ManagedArtifactReadIntegrationTest {
         };
     }
 
-    private static ManagedArtifactReader oneBytePerReadReader(
+    private static ToolPublicationArtifactReader oneBytePerReadReader(
             ToolPublicationStoreTest.ApiFixture fixture, long perReadDelayMillis) {
         var reader = spy(fixture.reader());
         doAnswer(

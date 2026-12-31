@@ -4,11 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  CompressionStatus,
-  type ChatCompressionInfo,
-  type LlmClient,
-} from '@qwen-code/qwen-code-core';
+import type { ChatCompressionInfo, LlmClient } from '@qwen-code/qwen-code-core';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { compressFastCommand } from './compressFastCommand.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';

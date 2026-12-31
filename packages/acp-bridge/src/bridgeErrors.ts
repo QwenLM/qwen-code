@@ -24,7 +24,7 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
-import { MAX_WORKSPACE_PATH_LENGTH } from './workspacePaths.js';
+import { MAX_WORKSPACE_PATH_LENGTH } from './utils/workspacePaths.js';
 
 export const NOT_CURRENTLY_GENERATING_CANCEL_MESSAGE =
   'Not currently generating' as const;
@@ -305,6 +305,34 @@ export class TotalSessionLimitExceededError extends Error {
     super(`Total session limit reached (${limit})`);
     this.name = 'TotalSessionLimitExceededError';
     this.limit = limit;
+  }
+}
+
+/**
+ * Thrown by the daemon's fresh-session admission when its load monitor
+ * reports sustained host saturation or daemon event-loop starvation. The
+ * HTTP route maps this to 503 with a `Retry-After` hint. Only NEW children
+ * are refused — live sessions and the control plane stay open. Distinct
+ * error type so routes can branch without text-matching.
+ */
+export class SystemOverloadedError extends Error {
+  readonly reason: 'cpu_load' | 'event_loop_lag' | 'observation_gap';
+  readonly loadRatio: number;
+  readonly eventLoopLagP99Ms: number;
+  constructor(
+    reason: 'cpu_load' | 'event_loop_lag' | 'observation_gap',
+    loadRatio: number,
+    eventLoopLagP99Ms: number,
+  ) {
+    super(
+      `System overloaded (${reason}: load ratio ${loadRatio.toFixed(2)}, ` +
+        `event-loop p99 ${Math.round(eventLoopLagP99Ms)} ms); ` +
+        'new sessions are paused until load subsides',
+    );
+    this.name = 'SystemOverloadedError';
+    this.reason = reason;
+    this.loadRatio = loadRatio;
+    this.eventLoopLagP99Ms = eventLoopLagP99Ms;
   }
 }
 
@@ -803,10 +831,32 @@ export class InvalidRewindTargetError extends Error {
 
 export class BranchWhilePromptActiveError extends Error {
   readonly sessionId: string;
-  constructor(sessionId: string) {
-    super(`Cannot branch session ${sessionId}: a prompt is currently active`);
+  constructor(sessionId: string, sideRequest = false) {
+    super(
+      sideRequest
+        ? `Cannot branch session ${sessionId}: a side request (for example a running shell command) is currently active`
+        : `Cannot branch session ${sessionId}: a prompt is currently active`,
+    );
     this.name = 'BranchWhilePromptActiveError';
     this.sessionId = sessionId;
+  }
+
+  static forState(
+    sessionId: string,
+    state: {
+      checkoutSideRequestCount: number;
+      pendingPromptCount: number;
+      promptActive: boolean;
+      backgroundTurn?: unknown;
+    },
+  ): BranchWhilePromptActiveError {
+    return new BranchWhilePromptActiveError(
+      sessionId,
+      state.checkoutSideRequestCount > 0 &&
+        state.pendingPromptCount === 0 &&
+        !state.promptActive &&
+        !state.backgroundTurn,
+    );
   }
 }
 
@@ -829,11 +879,22 @@ export class CdWhilePromptActiveError extends Error {
  * closed for its duration; the session id in the message is the superseded
  * one.
  */
+export class SessionCwdChangedError extends Error {
+  readonly sessionId: string;
+  constructor(sessionId: string) {
+    super(
+      `Session ${sessionId} changed directory while the shell command was preparing; retry the command`,
+    );
+    this.name = 'SessionCwdChangedError';
+    this.sessionId = sessionId;
+  }
+}
+
 export class SessionResetPendingError extends Error {
   readonly sessionId: string;
   constructor(sessionId: string) {
     super(
-      `Session ${sessionId} is mid worktree reset; prompt admission is closed until the reset completes`,
+      `Session ${sessionId} is mid worktree operation; prompt admission is closed until the operation completes`,
     );
     this.name = 'SessionResetPendingError';
     this.sessionId = sessionId;

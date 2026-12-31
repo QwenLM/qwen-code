@@ -2,6 +2,10 @@
 
 This guide covers setting up a Qwen Code channel on DingTalk (钉钉).
 
+To send notifications or scheduled results to a custom group robot without an
+application bot, use [DingTalk Webhook Sending](./dingtalk-webhook). The setup
+below is for the application bot's conversational integration.
+
 ## Prerequisites
 
 - A DingTalk organization account
@@ -139,8 +143,6 @@ Interactive status cards provide the native card presentation. When status cards
 The setting applies to DingTalk conversation replies and their associated background follow-ups. It does not merge unrelated tasks in the same conversation. Channel loops and webhook runs retain their existing presentation.
 
 `per_task` waits for Agent, background shell, monitor, and workflow work linked to that prompt, including work started by their notification turns. Paused tasks and long-running monitors keep it open until they finish or you cancel. Future scheduled runs and independently managed daemon child sessions are separate work and are not included in this task boundary.
-
-If Todo Stop Guard yields to a message queued in the same session, the waiting `per_task` request ends as cancelled so the queued message can start. Its retained reply is not delivered as a successful task result. Associated background work remains available to the session.
 
 Standalone background turns that are interrupted, or have not ended after ten minutes, may deliver a result marked as partial. This does not reopen a completed main card.
 

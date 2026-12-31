@@ -9,12 +9,15 @@ import type { GenerateContentParameters } from '@google/genai';
 import type { ReasoningEffort } from '../core/reasoning-effort.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { AuthType } from '../utils/auth-type.js';
+import { runWithInvocationContext } from '../utils/invocation-context.js';
 import { preloadRuntimeFetchModule } from '../utils/runtimeFetchOptions.js';
 import { createSubscriptionContentGenerator } from './subscription-content-generator.js';
 import { SubscriptionOAuthError } from './subscription-oauth-client.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { parseAndFormatApiError } from '../utils/errorParsing.js';
+import { retryContext } from '../utils/retryContext.js';
 import { resolveModelConfig } from '../models/modelConfigResolver.js';
+import { observeRequestDispatch } from '../core/loggingContentGenerator/request-dispatch.js';
 import {
   QWEN_SUBSCRIPTION_BASE_URL,
   QWEN_SUBSCRIPTION_MODEL,
@@ -51,7 +54,7 @@ const request: GenerateContentParameters = {
   model: QWEN_SUBSCRIPTION_MODEL,
   contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }],
 };
-function generator(overrides = {}) {
+function generator(overrides = {}, cliConfig = makeFakeConfig()) {
   const config = {
     authType: AuthType.QWEN_SUBSCRIPTION,
     model: QWEN_SUBSCRIPTION_MODEL,
@@ -59,7 +62,7 @@ function generator(overrides = {}) {
     maxRetries: 0,
     ...overrides,
   };
-  return createSubscriptionContentGenerator(config, makeFakeConfig());
+  return createSubscriptionContentGenerator(config, cliConfig);
 }
 function completion(text = 'OK') {
   return Response.json({
@@ -132,13 +135,19 @@ it.each(['qwen3.8-max', 'qwen3.8-flash'])(
   },
 );
 
-it.each(['qwen3.8-max', 'qwen3.8-flash', 'qwen3.7-plus'])(
-  'uses the Chat pipeline with dynamic credentials and a medium default for %s',
+it.each([
+  'qwen3.8-max',
+  'qwen3.8-flash',
+  'qwen3.7-plus',
+  'future-served-model',
+])(
+  'uses dynamic credentials without forcing a thinking budget for %s when the catalog has no tiers',
   async (model) => {
     fetchMock.mockResolvedValue(completion());
     const result = await generator({
       model,
       apiKey: 'stale-provider-key',
+      reasoningSnapshot: [],
     }).generateContent({ ...request, model }, 'prompt');
     expect(result.candidates?.[0]?.content?.parts).toContainEqual({
       text: 'OK',
@@ -151,17 +160,67 @@ it.each(['qwen3.8-max', 'qwen3.8-flash', 'qwen3.7-plus'])(
     expect(init?.redirect).toBe('error');
     expect(new Headers(init?.headers).has('X-DashScope-AuthType')).toBe(false);
     const body = JSON.parse(init?.body as string);
-    expect(body).toMatchObject({
-      model,
-      stream: false,
-      enable_thinking: true,
-      thinking_budget: 16384,
-    });
+    expect(body).toMatchObject({ model, stream: false });
+    expect(body).not.toHaveProperty('thinking_budget');
     expect(body).not.toHaveProperty('metadata');
     expect(body).not.toHaveProperty('reasoning');
     expect(body).not.toHaveProperty('reasoning_effort');
   },
 );
+
+function correlationHeaders(index: number) {
+  const headers = new Headers(fetchMock.mock.calls[index][1]?.headers);
+  return Object.fromEntries(
+    [...headers].filter(([key]) => key.startsWith('x-qwen-sub-')),
+  );
+}
+
+it('isolates concurrent daemon prompts and ignores the daemon launcher channel', async () => {
+  fetchMock.mockImplementation(async () => completion());
+  const client = generator(
+    {},
+    makeFakeConfig({ sessionId: 'shared', channel: 'desktop' }),
+  );
+  await Promise.all(
+    (['web', 'vscode', undefined] as const).map((clientType, n) =>
+      runWithInvocationContext(
+        { version: 1, sessionId: 'shared', promptId: 'daemon-' + n },
+        () => client.generateContent(request, 'shared########' + n),
+        undefined,
+        false,
+        clientType,
+      ),
+    ),
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect([0, 1, 2].map(correlationHeaders)).toEqual(
+    expect.arrayContaining(
+      ['web', 'vscode', 'unknown'].map((clientType, n) => ({
+        'x-qwen-sub-session-id': 'shared',
+        'x-qwen-sub-turn-id': 'shared########' + n,
+        'x-qwen-sub-client-type': clientType,
+      })),
+    ),
+  );
+});
+
+it('omits correlation headers when usage statistics are disabled', async () => {
+  fetchMock.mockResolvedValue(completion());
+  await generator(
+    {},
+    makeFakeConfig({ usageStatisticsEnabled: false }),
+  ).generateContent(request, 'prompt');
+  expect(correlationHeaders(0)).toEqual({});
+});
+
+it('omits invalid IDs without breaking inference', async () => {
+  fetchMock.mockResolvedValue(completion());
+  await generator({}, makeFakeConfig({ sessionId: 'a\rb' })).generateContent(
+    request,
+    'bad\nid',
+  );
+  expect(correlationHeaders(0)).toEqual({ 'x-qwen-sub-client-type': 'cli' });
+});
 
 it('consumes a multi-chunk SSE stream through the real Chat pipeline', async () => {
   const chunks: Array<Record<string, unknown>> = ['O', 'K'].map((content) => ({
@@ -198,6 +257,11 @@ it('consumes a multi-chunk SSE stream through the real Chat pipeline', async () 
       text += part.text ?? '';
   }
   expect(text).toBe('OK');
+  expect(correlationHeaders(0)).toEqual({
+    'x-qwen-sub-session-id': expect.any(String),
+    'x-qwen-sub-turn-id': 'prompt',
+    'x-qwen-sub-client-type': 'cli',
+  });
   expect(gatewayLog).toHaveBeenCalledWith('Gateway response', {
     status: 200,
     requestId: 'stream-request',
@@ -369,6 +433,8 @@ it('refreshes the rejected token once on 401, preserving the request body', asyn
   expect(
     new Headers(fetchMock.mock.calls[1][1]?.headers).get('Authorization'),
   ).toBe('Bearer synthetic-new');
+  expect(correlationHeaders(0)['x-qwen-sub-turn-id']).toBe('prompt');
+  expect(correlationHeaders(1)).toEqual(correlationHeaders(0));
   expect(fetchMock.mock.calls[1][1]?.body).toBe(
     fetchMock.mock.calls[0][1]?.body,
   );
@@ -376,6 +442,30 @@ it('refreshes the rejected token once on 401, preserving the request body', asyn
     enable_thinking: true,
     thinking_budget: 4096,
   });
+});
+
+it('returns the first 401 for a single attempt', async () => {
+  fetchMock
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'PROXY_TOKEN_INVALID' } },
+        { status: 401 },
+      ),
+    )
+    .mockResolvedValueOnce(completion());
+  await expect(
+    retryContext.run(
+      {
+        attempt: 1,
+        retryTotalDelayMs: 0,
+        requestSetupMs: 0,
+        singleAttempt: true,
+      },
+      () => generator().generateContent(request, 'prompt'),
+    ),
+  ).rejects.toMatchObject({ status: 401 });
+  expect(session.getAccessToken).toHaveBeenCalledTimes(1);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
 it.each([403, 404, 429])(
@@ -660,4 +750,67 @@ it('sends any selected model ID without a client allowlist', async () => {
   expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string).model).toBe(
     'future-served-model',
   );
+});
+
+it('marks each SDK retry attempt once within one observed request', async () => {
+  fetchMock
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'rate_limited' } },
+        { status: 429, headers: { 'retry-after-ms': '0' } },
+      ),
+    )
+    .mockResolvedValueOnce(completion());
+  const onDispatch = vi.fn();
+  await observeRequestDispatch(onDispatch, () =>
+    generator({ maxRetries: 1 }).generateContent(request, 'prompt'),
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(onDispatch).toHaveBeenCalledTimes(2);
+});
+
+it('marks each outbound attempt after token acquisition when a 401 refresh resends', async () => {
+  const events: string[] = [];
+  const onDispatch = vi.fn(() => {
+    events.push('dispatch');
+  });
+  session.getAccessToken
+    .mockImplementationOnce(async () => {
+      events.push('token-1');
+      return 'synthetic-old';
+    })
+    .mockImplementationOnce(async () => {
+      events.push('token-refresh');
+      expect(onDispatch).toHaveBeenCalledTimes(1);
+      return 'synthetic-new';
+    });
+  fetchMock
+    .mockImplementationOnce(async () => {
+      events.push('fetch-1');
+      expect(onDispatch).toHaveBeenCalledTimes(1);
+      return Response.json(
+        { error: { code: 'PROXY_TOKEN_INVALID' } },
+        { status: 401 },
+      );
+    })
+    .mockImplementationOnce(async () => {
+      events.push('fetch-2');
+      expect(onDispatch).toHaveBeenCalledTimes(2);
+      return completion();
+    });
+  await observeRequestDispatch(onDispatch, () =>
+    generator().generateContent(request, 'prompt'),
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(onDispatch).toHaveBeenCalledTimes(2);
+  // Token acquisition and the OAuth refresh happen before the dispatch anchor
+  // is refreshed, so only the actual outbound attempts are timed.
+  expect(events).toEqual([
+    'token-1',
+    'dispatch',
+    'fetch-1',
+    'token-refresh',
+    'dispatch',
+    'fetch-2',
+  ]);
 });

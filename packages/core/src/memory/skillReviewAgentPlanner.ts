@@ -7,7 +7,8 @@
 import type { Content } from '@google/genai';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { deriveConfig, type Config } from '../config/config.js';
+import { deriveConfig } from '../config/config-derive.js';
+import type { Config } from '../config/config.js';
 import type {
   PermissionManager,
   ToolRegistrationStatus,
@@ -17,6 +18,7 @@ import type {
   PermissionDecision,
 } from '../permissions/types.js';
 import { runForkedAgent } from '../agents/forkedAgent.js';
+import { terminateReasonMessage } from '../agents/runtime/terminate-reason.js';
 import { buildFunctionResponseParts } from '../tools/agent/fork-subagent.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
@@ -473,9 +475,13 @@ export async function runSkillReviewByAgent(params: {
   });
 
   if (result.status !== 'completed') {
+    // No cancelled arm: this planner passes no abortSignal, so
+    // runForkedAgent cannot resolve 'cancelled' here.
     throw new Error(
-      result.terminateReason ||
+      terminateReasonMessage(
+        result.terminateReason,
         'Skill review agent did not complete successfully',
+      ),
     );
   }
 

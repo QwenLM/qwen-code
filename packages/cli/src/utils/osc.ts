@@ -122,7 +122,7 @@ export function osc(...parts: Array<string | number>): string {
  * single source of truth for this helper — core-side emitters need it too —
  * so this package's existing importers keep resolving unchanged.
  */
-export { wrapForMultiplexer } from '@qwen-code/qwen-code-core';
+export { wrapForMultiplexer } from '@qwen-code/qwen-code-core/utils/osc8.js';
 
 // ── Encoding helpers ───────────────────────────────────────────────
 

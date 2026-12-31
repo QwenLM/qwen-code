@@ -1,16 +1,25 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.memory.MemoryRepository;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedDelegationRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.session.ReplayCursorExpired;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore.CreationDeadlockException;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
+import com.alibaba.qwen.code.managedagent.contracts.session.TurnOverrides;
+import com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitCapabilities;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
@@ -23,6 +32,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.SessionCapabilities;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.UserShellCommandResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellContentPart;
@@ -32,6 +42,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellItem;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellPage;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSession;
@@ -39,42 +50,62 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApprova
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionCapabilities;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptions;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionPr;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchHit;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchMatch;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchResponse;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTranscript;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellWorkspace;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemPartRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.MessageHandoffPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationCommand;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchHit;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchMatch;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionPrStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.SessionWorktreeService;
-import com.alibaba.qwen.code.runtimebroker.CsiFilesRetirementProfile;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.SessionListPlacement;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.SessionListPlacement.LocalHints;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Clock;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -82,14 +113,27 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Service
-public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy {
+public class ManagedAgentService implements UserMessagePolicy {
     private final ManagedUserMessagePolicy inputPolicy;
     private final HarnessRules harnessRules;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
 
     private static final Logger LOG = LoggerFactory.getLogger(ManagedAgentService.class);
     private static final String CREATE = "CREATE_SESSION";
@@ -97,19 +141,17 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
     private static final String CANCEL = "CANCEL_TURN";
     private static final String RENAME = "RENAME_SESSION";
     private static final String UNARCHIVE = "UNARCHIVE_SESSION";
+    private static final int UNBOUND_CREATE_ATTEMPTS = 3;
+    private static final long UNBOUND_CREATE_RETRY_BACKOFF_MS = 25L;
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile(
             "^[\\x21-\\x7e]{1,128}$");
+    // The Session ID is also the Hosted Harness Session ID, so it must be one the Harness accepts.
+    private static final Pattern SESSION_ID = Pattern.compile(
+            "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$");
     // A Turn cursor is the creation time and ID of the last Turn of a page.
     private static final Pattern TURN_CURSOR = Pattern.compile(
             "^(0|[1-9][0-9]{0,18}):([A-Za-z0-9_-]{1,64})$");
     private static final int TURN_ID_MAX_LENGTH = 64;
-    /**
-     * How long a rename waits for a delivery the background coordinator
-     * claimed first. The coordinator scans {@code RENAME} rows a request has
-     * just admitted, so its claim can beat this request's own without any
-     * concurrent caller.
-     */
-    private static final java.time.Duration RENAME_CLAIM_SETTLE = java.time.Duration.ofSeconds(2);
     // Catch-up reads of a stream use pages of this size.
     static final int STREAM_PAGE = 100;
     // "text" is the spelling that clients used before the contract.
@@ -124,15 +166,108 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
     private final HarnessConnector harness;
     private RuntimeWarmer runtimeWarmer;
     private SessionWorktreeService sessionWorktrees;
-    private org.springframework.beans.factory.ObjectProvider<SessionRecoveryService> recoveryServices;
-    private java.util.function.Supplier<java.time.Duration> renameLeaseDuration = () -> java.time.Duration.ofSeconds(60);
-    private Clock renameClock = Clock.systemUTC();
+    @Autowired(required = false)
+    private WorkspaceGitCapabilities gitCapabilities;
+    private ManagedSessionPrStore sessionPrStore;
+    private ExtensionPackages extensionPackages;
+
+    @Autowired(required = false)
+    public void setExtensionPackages(@Lazy
+            ExtensionPackages value) {
+        this.extensionPackages = value;
+    }
+    private ObjectProvider<SessionRecoveryService> recoveryServices;
+    private WorkerEnvironmentRouting workerEnvironments;
 
     @Autowired
-    void configureRenameDelivery(ManagedAgentSettings properties, @Qualifier("managedAgentClock") Clock clock) {
-        renameLeaseDuration = properties.getDispatch()::getLeaseDuration;
-        renameClock = clock;
+    void setWorkerEnvironments(WorkerEnvironmentRouting environments) {
+        workerEnvironments = environments;
     }
+    private boolean externalFilesConfiguration;
+
+    private BooleanSupplier sideQueriesEnabled = () -> false;
+    private BooleanSupplier webTerminalEnabled = () -> false;
+    private BooleanSupplier externalWebTerminalEnabled = () -> false;
+    private BooleanSupplier externalUserShellEnabled = () -> false;
+    private Predicate<SessionRecord> localTerminalPlacementCapable = session -> false;
+    private Function<SessionRecord, WorkspaceRuntimeResolver.ExternalTerminalHints>
+            externalTerminalHints = session -> new WorkspaceRuntimeResolver.ExternalTerminalHints(false, false);
+    private Predicate<SessionRecord> externalBindingPlacement = session -> false;
+    private volatile com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort opsAuditPort;
+
+    @Autowired(required = false)
+    public void configureOpsAuditPort(
+            com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort opsAuditPort) {
+        this.opsAuditPort = opsAuditPort;
+    }
+
+    @Autowired
+    void configureSideQueries(ManagedAgentSettings properties) {
+        sideQueriesEnabled = () -> properties.isSideQueriesEnabled() && properties.getSessionStore().isEnabled()
+                && harness.supportsSideQueries();
+    }
+
+    private BooleanSupplier componentTimingsEnabled = () -> false;
+
+    @Autowired
+    void configureComponentTimings(ManagedAgentSettings properties) {
+        componentTimingsEnabled = properties::isSessionComponentTimingsEnabled;
+    }
+
+    @Autowired
+    void configureTerminal(ManagedAgentSettings properties) {
+        webTerminalEnabled = () -> properties.getRuntimeBroker().isWebTerminal();
+        externalWebTerminalEnabled = () -> properties.getRuntimeBroker().isExternalWorkspaceEnabled()
+                && properties.getRuntimeBroker().isExternalWebTerminal();
+        externalUserShellEnabled = () -> properties.getRuntimeBroker().isExternalUserShell();
+    }
+
+    @Autowired(required = false)
+    void configureTerminalPlacement(
+            ObjectProvider<
+                    WorkspaceRuntimeResolver> resolvers) {
+        var resolver = resolvers.getIfAvailable();
+        if (resolver != null) {
+            localTerminalPlacementCapable = resolver::localTerminalCapable;
+            externalTerminalHints = resolver::externalTerminalHints;
+            externalBindingPlacement = session -> session.workspace() != null
+                    && resolver.isExternalBinding(session.workspace());
+        }
+    }
+
+    private boolean supportsSideQueries(SessionRecord session) {
+        return session.deletedAt() == null && "ACTIVE".equals(session.status())
+                && session.modelConfigDigest() != null
+                && sideQueriesEnabled.getAsBoolean();
+    }
+
+    private BooleanSupplier clientFilesEnabled = () -> false;
+
+    @Autowired
+    void configureClientFiles(ManagedAgentSettings properties) {
+        clientFilesEnabled = () -> properties.getClientFiles().isEnabled()
+                && harness.supportsClientFiles();
+    }
+
+    private boolean supportsClientFiles(SessionRecord session) {
+        return session.deletedAt() == null && "ACTIVE".equals(session.status())
+                && clientFilesEnabled.getAsBoolean()
+                // Ask the same question the register route answers: a
+                // foregroundOnly or profile-less Session is always refused, so
+                // the capability must not advertise it there.
+                && harness.supportsClientFiles(session);
+    }
+
+    @Autowired
+    void configureExternalFiles(ManagedAgentSettings properties) {
+        externalFilesConfiguration = RuntimeProviderKinds.EXTERNAL_WORKSPACE
+                .equals(properties.getRuntimeBroker().getProvisioner());
+        externalWorkspaceEnabled = properties.getRuntimeBroker().isExternalWorkspaceEnabled();
+        externalExecutionConfiguration = properties.isExternalWorkspaceExecutionConfigured();
+    }
+
+    private boolean externalWorkspaceEnabled;
+    private boolean externalExecutionConfiguration;
 
     @Autowired(required = false)
     void setRuntimeWarmer(RuntimeWarmer runtimeWarmer) {
@@ -144,17 +279,29 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         this.sessionWorktrees = value;
     }
 
+    @Autowired(required = false)
+    public void setSessionPrStore(ManagedSessionPrStore value) {
+        this.sessionPrStore = value;
+    }
+
     @Autowired
-    void setRecoveryServices(org.springframework.beans.factory.ObjectProvider<SessionRecoveryService> recoveryServices) {
+    void setRecoveryServices(ObjectProvider<SessionRecoveryService> recoveryServices) {
         this.recoveryServices = recoveryServices;
     }
 
     private boolean supportsClose(SessionRecord session) {
-        if (CsiFilesRetirementProfile.PROFILE.equals(session.toolProfile())) {
-            return false;
-        }
-        return session.workspace() == null || RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())
-                && harness.supportsLifecycle(session.toolProfile());
+        return supportsClose(session, null);
+    }
+
+    private boolean supportsClose(SessionRecord session, LocalHints local) {
+        return session.workspace() == null || lifecycleClose(session,
+                local == null ? RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())
+                        : local.close());
+    }
+
+    private boolean lifecycleClose(SessionRecord session, boolean placementClose) {
+        return placementClose && (WorkspaceToolProfiles.isExternal(session.toolProfile())
+                ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()));
     }
 
     private boolean hasActions(SessionRecord session) {
@@ -195,6 +342,9 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         this.inputPolicy = new ManagedUserMessagePolicy(store, digests, harness, workspaces);
     }
 
+    @Autowired(required = false)
+    private MemoryRepository memory;
+
     public CommandAdmission createSession(String tenantId,
             String idempotencyKey, String agentId, String agentRevision,
             String title, Map<String, Object> metadata,
@@ -213,8 +363,40 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
     public CommandAdmission createSession(String tenantId, String actorId,
             String idempotencyKey, String agentId, String agentRevision,
             String title, Map<String, Object> metadata, List<InputBlock> blocks,
-            com.alibaba.qwen.code.managedagent.model.SessionModelConfig modelConfig) {
+            SessionModelConfig modelConfig) {
+        return createSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, modelConfig, null);
+    }
+
+    public CommandAdmission createSession(String tenantId, String actorId,
+            String idempotencyKey, String agentId, String agentRevision,
+            String title, Map<String, Object> metadata, List<InputBlock> blocks,
+            SessionModelConfig modelConfig, String memoryStoreId) {
+        return createSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, modelConfig, memoryStoreId, null);
+    }
+
+    public CommandAdmission createSession(String tenantId, String actorId,
+            String idempotencyKey, String agentId, String agentRevision,
+            String title, Map<String, Object> metadata, List<InputBlock> blocks,
+            SessionModelConfig modelConfig, String memoryStoreId,
+            Boolean askUserQuestionEnabled) {
+        return createSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, modelConfig, memoryStoreId, askUserQuestionEnabled, null);
+    }
+
+    public CommandAdmission createSession(String tenantId, String actorId,
+            String idempotencyKey, String agentId, String agentRevision,
+            String title, Map<String, Object> metadata, List<InputBlock> blocks,
+            SessionModelConfig modelConfig, String memoryStoreId,
+            Boolean askUserQuestionEnabled, JsonNode additionalInstructions) {
         validateIdempotencyKey(idempotencyKey);
+        String hostInstructions = SessionHostInstructionsService.initial(additionalInstructions);
+        validateMemoryBinding(actorId, memoryStoreId);
+        var recorded = store.findCommand(tenantId, CREATE, idempotencyKey).orElse(null);
+        if (recorded != null) {
+            requireReceiptVisibility(recorded, actorId);
+        }
         List<Map<String, Object>> input = inputPolicy.input(blocks, false);
         String effectiveTitle = metadataTitle(title, metadata);
         Map<String, Object> semantic = new LinkedHashMap<>();
@@ -227,35 +409,97 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         if (modelConfig != null) {
             semantic.put("modelConfigDigest", modelConfig.digest());
         }
+        if (memoryStoreId != null) {
+            semantic.put("memoryStoreId", memoryStoreId);
+        }
+        if (askUserQuestionEnabled != null) {
+            semantic.put("askUserQuestionEnabled", askUserQuestionEnabled);
+        }
+        if (hostInstructions != null) {
+            semantic.put("hostInstructions", hostInstructions);
+        }
         String requestDigest = digests.digest(semantic);
         // Replay before the harness gate: re-serving an already-recorded
         // command admits nothing new and must not 503 during a harness
         // outage.
-        Admission replay = replay(tenantId, CREATE, idempotencyKey,
-                requestDigest);
-        if (replay != null) {
+        if (recorded != null) {
+            Admission replay = store.replayCommand(tenantId, CREATE, idempotencyKey, requestDigest);
             dispatch(tenantId, replay);
             return response(replay);
         }
+        if (hasPlatformPackages()) {
+            throw platformPackagesUnsupported();
+        }
+        requireAskUserQuestionControl(askUserQuestionEnabled);
+        requireMemoryConfiguration(memoryStoreId);
         requireModelConfiguration(modelConfig);
+        requireHostInstructionsSupport(hostInstructions);
         if (!input.isEmpty()) {
             requireHarness();
         }
         String payloadDigest = input.isEmpty() ? null
                 : harnessRules.payloadDigest(input);
+        boolean questionsEnabled = !Boolean.FALSE.equals(askUserQuestionEnabled);
         Admission admission;
-        try {
-            admission = modelConfig == null ? store.insertSessionCommand(tenantId, actorId, CREATE,
-                    idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest)
-                    : store.insertSessionCommand(tenantId, actorId, CREATE,
-                    idempotencyKey, requestDigest, agentId, agentRevision,
-                    effectiveTitle, input, payloadDigest, modelConfig);
-        } catch (DuplicateKeyException error) {
-            admission = store.replayCommand(tenantId, CREATE,
-                    idempotencyKey, requestDigest);
+        for (int attempt = 1; ; attempt++) {
+            try {
+                admission = !questionsEnabled || hostInstructions != null ? store.insertSessionCommand(tenantId,
+                        actorId, CREATE, idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input,
+                        payloadDigest, modelConfig, memoryStoreId, questionsEnabled, hostInstructions)
+                        : memoryStoreId != null ? store.insertSessionCommand(tenantId, actorId, CREATE,
+                                idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest,
+                                modelConfig, memoryStoreId)
+                        : modelConfig == null ? store.insertSessionCommand(tenantId, actorId, CREATE,
+                                idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest)
+                        : store.insertSessionCommand(tenantId, actorId, CREATE,
+                                idempotencyKey, requestDigest, agentId, agentRevision,
+                                effectiveTitle, input, payloadDigest, modelConfig);
+                break;
+            } catch (DuplicateKeyException error) {
+                admission = replayVisibleCommand(tenantId, actorId, CREATE, idempotencyKey, requestDigest);
+                break;
+            } catch (CreationDeadlockException error) {
+                if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                    throw error;
+                }
+                // A committed winner can be replayed without repeating the insert.
+                Admission replay = replayCommittedCreation(tenantId, actorId, idempotencyKey, requestDigest);
+                if (replay != null) {
+                    admission = replay;
+                    break;
+                }
+                if (attempt == UNBOUND_CREATE_ATTEMPTS) {
+                    throw error;
+                }
+                pauseBeforeCreateRetry(attempt, error);
+                replay = replayCommittedCreation(tenantId, actorId, idempotencyKey, requestDigest);
+                if (replay != null) {
+                    admission = replay;
+                    break;
+                }
+            }
         }
         dispatch(tenantId, admission);
         return response(admission);
+    }
+
+    private Admission replayCommittedCreation(String tenantId, String actorId,
+            String idempotencyKey, String requestDigest) {
+        var committed = store.findCommand(tenantId, CREATE, idempotencyKey).orElse(null);
+        if (committed == null) {
+            return null;
+        }
+        requireReceiptVisibility(committed, actorId);
+        return store.replayCommand(tenantId, CREATE, idempotencyKey, requestDigest);
+    }
+
+    private static void pauseBeforeCreateRetry(int attempt, CreationDeadlockException error) {
+        try {
+            Thread.sleep(UNBOUND_CREATE_RETRY_BACKOFF_MS << (attempt - 1));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw error;
+        }
     }
 
     public CommandAdmission createWorkspaceSession(String tenantId,
@@ -270,42 +514,77 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
             String tenantId, String actorId, String agentId) {
         requireModelActor(actorId);
         var options = store.workspaceSessionOptions(tenantId, agentId);
-        if ("qwen-code".equals(agentId) && store.workspaceShellEnabled() && harness.supportsApprovalSelection()) {
-            return new WebShellSessionOptions(options.approvalMode(), List.of("default", "auto-edit", "yolo"),
-                    harness.supportsPlanMode(), harness.supportsInputAttachments(), harness.supportsSessionSkills(),
-                    store.workspaceFilesEnabled() && !store.modelOptions().isEmpty() && harness.supportsModelSelection());
+        List<WebShellModelOption> catalog = store.modelOptions(
+                tenantId, actorId, harness.supportsHostModelCatalog());
+        if (externalFilesConfiguration && !externalExecutionConfiguration) {
+            boolean modelSelection = (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
+                    && !catalog.isEmpty() && harness.supportsModelSelection();
+            return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
+                    false, false, harness.supportsSessionSkills(), modelSelection,
+                    modelSelection && harness.supportsReasoningEffort(),
+                    modelSelection ? catalog : List.of());
         }
+        if ("qwen-code".equals(agentId) && store.workspaceShellEnabled() && harness.supportsApprovalSelection()) {
+            List<String> available = WorkspaceToolProfiles.creationApprovalModes(
+                    WorkspaceToolProfiles.SHELL, false, options.approvalMode(), true);
+            boolean modelSelection = store.workspaceFilesEnabled() && !catalog.isEmpty()
+                    && harness.supportsModelSelection();
+            return new WebShellSessionOptions(options.approvalMode(), available,
+                    harness.supportsPlanMode(), harness.supportsInputAttachments(), harness.supportsSessionSkills(),
+                    modelSelection, modelSelection && harness.supportsReasoningEffort(),
+                    modelSelection ? catalog : List.of());
+        }
+        boolean modelSelection = store.workspaceFilesEnabled()
+                && !catalog.isEmpty() && harness.supportsModelSelection();
         return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
                 harness.supportsPlanMode() && harness.supportsAgentDefinitionApprovalSelection()
                         && options.planModeSupported(),
                 harness.supportsInputAttachments(), harness.supportsSessionSkills(),
-                "qwen-code".equals(agentId) && store.workspaceFilesEnabled() && !store.modelOptions().isEmpty() && harness.supportsModelSelection());
+                modelSelection, modelSelection && harness.supportsReasoningEffort(),
+                modelSelection ? catalog : List.of());
     }
 
     public WebShellSessionModels queryWebShellSessionModels(String tenantId, String actorId,
             String sessionId) {
         requireModelActor(actorId);
         SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        List<WebShellModelOption> catalog = store.modelOptions(
+                tenantId, actorId, harness.supportsHostModelCatalog());
         boolean supported = session.modelConfigDigest() == null && session.workspace() != null && store.workspaceFilesEnabled()
-                && !store.modelOptions().isEmpty() && harness.supportsModelSelection();
-        return new WebShellSessionModels(store.modelOptions(),
+                && !catalog.isEmpty() && harness.supportsModelSelection();
+        return new WebShellSessionModels(catalog,
                 store.findModelSelections(tenantId, List.of(sessionId)).getOrDefault(sessionId,
-                        new WebShellModelSelection(null, 0)), supported);
+                        new WebShellModelSelection(null, 0)), supported,
+                supported && harness.supportsReasoningEffort());
     }
 
     public WebShellModelChangeResult changeWebShellSessionModel(String tenantId, String actorId,
             String sessionId, String key, String modelId, long expectedRevision) {
+        return changeWebShellSessionModel(tenantId, actorId, sessionId, key, modelId, expectedRevision, null);
+    }
+
+    public WebShellModelChangeResult changeWebShellSessionModel(String tenantId, String actorId,
+            String sessionId, String key, String modelId, long expectedRevision, String reasoningEffort) {
         requireModelActor(actorId);
         validateIdempotencyKey(key);
-        String digest = digests.digest(Map.of("sessionId", sessionId, "modelId", modelId,
+        if (reasoningEffort != null && !SessionModelConfig.isValidReasoningEffort(reasoningEffort)) {
+            throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
+        }
+        Map<String, Object> semantic = new LinkedHashMap<>(Map.of("sessionId", sessionId, "modelId", modelId,
                 "expectedRevision", expectedRevision));
+        if (reasoningEffort != null) {
+            semantic.put("reasoningEffort", reasoningEffort);
+        }
+        String digest = digests.digest(semantic);
         return store.changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId,
-                expectedRevision, harness.supportsModelSelection());
+                expectedRevision, harness.supportsModelSelection(), reasoningEffort,
+                harness.supportsReasoningEffort(), harness.supportsHostModelCatalog());
     }
 
     public WebShellSessionApproval queryWebShellSessionApproval(String tenantId, String actorId, String sessionId) {
         requireModelActor(actorId);
-        var summary = getWebShellSession(tenantId, actorId, sessionId);
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        var summary = webShellSession(session, actorId);
         if (summary.workspace() == null) {
             throw new ManagedAgentException(400,
                     "unsupported_feature", "Approval selection requires a Workspace Session");
@@ -314,9 +593,8 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         var selected = store.findApprovalSelections(tenantId, List.of(sessionId)).getOrDefault(sessionId,
                 new WebShellApprovalSelection(summary.approvalMode(), summary.approvalRevision() == null ? 0 : summary.approvalRevision(), summary.planMode()));
         return new WebShellSessionApproval(selected.mode(), selected.revision(),
-                supported ? harness.supportsAutoApproval() || "auto".equals(selected.mode())
-                        ? List.of("default", "auto", "auto-edit", "yolo") : List.of("default", "auto-edit", "yolo")
-                        : selected.mode() == null ? List.of() : List.of(selected.mode()), supported,
+                WorkspaceToolProfiles.sessionApprovalModes(session.toolProfile(), supported,
+                        harness.supportsAutoApproval(), selected.mode()), supported,
                 selected.planMode(), summary.planModeSupported(), supported && harness.supportsLiveApprovalSelection(),
                 supported && harness.supportsPermissionRules(), selected.permissionRules());
     }
@@ -362,9 +640,118 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         }
     }
 
-    private void requireModelConfiguration(com.alibaba.qwen.code.managedagent.model.SessionModelConfig configuration) {
-        if (configuration != null && !harness.supportsModelConfiguration()) {
-            throw new ManagedAgentException(409, "unsupported_feature", "Session model configuration is unavailable.");
+    private static void validateMemoryBinding(String actorId, String memoryStoreId) {
+        if (memoryStoreId != null) {
+            requireModelActor(actorId);
+            if (memoryStoreId.isBlank() || memoryStoreId.length() > 512) {
+                throw new ManagedAgentException(400, "invalid_memory_store", "The memory Store ID is invalid.");
+            }
+        }
+    }
+
+    private void requireMemoryConfiguration(String memoryStoreId) {
+        if (memoryStoreId != null) {
+            if (memory == null) {
+                throw new ManagedAgentException(409, "memory_disabled", "Managed memory is disabled.");
+            }
+            memory.requireEnabled();
+            if (!harness.supportsPersonalMemory()) {
+                throw new ManagedAgentException(409, "unsupported_feature", "The Hosted Harness does not support personal memory.");
+            }
+        }
+    }
+
+    private void requireReceiptVisibility(StoreModels.CommandRecord command, String actorId) {
+        ManagedWorkspaceRegistry.requireSessionVisibility(
+                store.requireSession(command.tenantId(), command.sessionId()), actorId, workspaces);
+    }
+
+    private Admission replayVisibleCommand(String tenantId, String actorId, String operation,
+            String idempotencyKey, String requestDigest) {
+        store.findCommand(tenantId, operation, idempotencyKey)
+                .ifPresent(command -> requireReceiptVisibility(command, actorId));
+        return store.replayCommand(tenantId, operation, idempotencyKey, requestDigest);
+    }
+
+    private void requireModelConfiguration(SessionModelConfig configuration) {
+        if (configuration != null) {
+            if (!harness.supportsModelConfiguration()) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "Session model configuration is unavailable.");
+            }
+            if (configuration.reasoningEffort() != null && !harness.supportsReasoningEffort()) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "Session reasoning effort configuration is unavailable.");
+            }
+        }
+    }
+
+    /**
+     * A requested profile is an external-profile selector, not a general
+     * override: only the built-in Agent on an external deployment may ask for
+     * one, and only a profile this control plane has negotiated. Everything
+     * else stays on the profile the deployment already selects.
+     */
+    private void requireRequestedToolProfile(String agentId, String profile) {
+        if (profile == null) {
+            return;
+        }
+        if (!(WorkspaceToolProfiles.isExternal(profile)
+                || externalExecutionConfiguration && WorkspaceToolProfiles.SHELL.equals(profile)) || !"qwen-code".equals(agentId)) {
+            throw new ManagedAgentException(400, "invalid_tool_profile",
+                    "Only negotiated external Workspace profiles may be requested, for the built-in Agent.");
+        }
+    }
+
+    private boolean hasPlatformPackages() {
+        return extensionPackages != null && extensionPackages.hasPlatformPackages();
+    }
+
+    private static ManagedAgentException platformPackagesUnsupported() {
+        return new ManagedAgentException(409, "platform_packages_unsupported",
+                "This deployment requires its own packages in every Session, and this Session cannot run them.");
+    }
+
+    private boolean runsExtensions(String profile) {
+        return profile != null && (WorkspaceToolProfiles.isPublicShell(profile) || WorkspaceToolProfiles.MCP.equals(profile))
+                && harness.supportsLifecycle(profile);
+    }
+
+    private ManagedWorkspaceRegistry.WorkspaceSummary creationWorkspace(String tenantId, String actorId, WorkspaceSelection selection) {
+        var workspace = selection == null ? workspaces.readableDefault(tenantId, actorId)
+                : workspaces.findReadable(tenantId, actorId, selection.workspaceId());
+        if (workspace == null) {
+            if (selection == null) {
+                throw new ManagedAgentException(400, "workspace_required", "Select a Workspace.");
+            }
+            throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
+        }
+        if (!workspace.canCreateSession()) {
+            throw new ManagedAgentException(403, "workspace_forbidden", "Workspace cannot be used.");
+        }
+        return workspace;
+    }
+
+    /**
+     * The live-availability half of the profile negotiation, deliberately
+     * separated from the shape check above: a recorded create must replay
+     * even while the daemon's capability probe is failing, so this 409 check
+     * runs after the replay lookup.
+     */
+    private void requireToolProfileAvailability(String profile) {
+        if (profile == null) {
+            return;
+        }
+        if ((!externalFilesConfiguration && !externalWorkspaceEnabled) || !harness.supportsLifecycle(profile)) {
+            throw new ManagedAgentException(409, "unsupported_feature",
+                    "The requested Hosted Workspace tool profile is unavailable.");
+        }
+    }
+
+    private void requireAskUserQuestionControl(Boolean askUserQuestionEnabled) {
+        if (Boolean.FALSE.equals(askUserQuestionEnabled) && !harness.supportsAskUserQuestionControl()) {
+            throw new ManagedAgentException(409, "unsupported_feature",
+                    "Disabling ask_user_question is unavailable on the current Hosted Harness.");
         }
     }
 
@@ -407,7 +794,7 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
             String agentRevision, String title, Map<String, Object> metadata,
             List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
             List<Map<String, Object>> skills, String modelId,
-            List<com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin> extensionPins) {
+            List<ManagedExtensionPackages.Pin> extensionPins) {
         return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision,
                 title, metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins, null);
     }
@@ -417,7 +804,7 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
             String agentRevision, String title, Map<String, Object> metadata,
             List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
             List<Map<String, Object>> skills, String modelId,
-            List<com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin> extensionPins,
+            List<ManagedExtensionPackages.Pin> extensionPins,
             SessionWorktreeService.Request worktree) {
         return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
                 metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins, worktree, null);
@@ -427,11 +814,128 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
             String agentId, String agentRevision, String title, Map<String, Object> metadata,
             List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
             List<Map<String, Object>> skills, String modelId,
-            List<com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin> extensionPins,
-            SessionWorktreeService.Request worktree, com.alibaba.qwen.code.managedagent.model.SessionModelConfig modelConfig) {
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title, metadata,
+                blocks, selection, approvalMode, planMode, skills, modelId, extensionPins, worktree, modelConfig, null);
+    }
+
+    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title, metadata,
+                blocks, selection, approvalMode, planMode, skills, modelId, extensionPins, worktree, modelConfig,
+                memoryStoreId, null);
+    }
+
+    /**
+     * The creation entry that carries a requested tool profile. Null keeps
+     * the profile the deployment already selects; only an explicitly
+     * configured external profile may be requested, and the pin is recorded
+     * with the Session so later Turns cannot re-derive it.
+     */
+    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, null);
+    }
+
+    /**
+     * The creation entry that carries a caller-supplied Session ID. Null lets
+     * admission generate one; otherwise the ID must be a lowercase RFC 4122
+     * UUID of version 1-5 that no Session in any tenant already uses.
+     */
+    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile, String sessionId) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, sessionId, null);
+    }
+
+    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, sessionId, reasoningEffort,
+                null, null, null);
+    }
+
+    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort,
+            Boolean askUserQuestionEnabled, JsonNode environment, JsonNode additionalInstructions) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, sessionId, reasoningEffort,
+                askUserQuestionEnabled, environment, additionalInstructions, null);
+    }
+
+    /**
+     * Creates the target Session of a delegation (#22906): an ordinary Session
+     * of the destination Workspace, created by the person who delegates. It
+     * takes nothing from the delegating Session but the title, the prompt and
+     * the approval mode, and its transaction records the delegation's answer.
+     */
+    public CommandAdmission createDelegatedSession(String tenantId, String actorId, DelegationOrigin origin,
+            String workspaceId, String title, String prompt, String approvalMode) {
+        return createWorkspaceSession(tenantId, actorId,
+                ManagedExtensionProjection.recordKey(origin.sessionId(), ManagedDelegationRecords.KIND, origin.childRunId()),
+                "qwen-code", null, title, null, List.of(new InputBlock("input_text", prompt)),
+                new WorkspaceSelection(workspaceId, "."), approvalMode, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, origin);
+    }
+
+    private CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort,
+            Boolean askUserQuestionEnabled, JsonNode environment, JsonNode additionalInstructions,
+            DelegationOrigin delegation) {
         validateIdempotencyKey(idempotencyKey);
-        if (modelId != null && modelConfig != null) {
+        Map<String, String> shellEnvironment = SessionShellEnvironmentService.optional(environment, false);
+        String hostInstructions = SessionHostInstructionsService.initial(additionalInstructions);
+        if (sessionId != null && !SESSION_ID.matcher(sessionId).matches()) {
+            throw new ManagedAgentException(400, "invalid_session_id",
+                    "The Session ID must be a lowercase RFC 4122 UUID of version 1-5.");
+        }
+        validateMemoryBinding(actorId, memoryStoreId);
+        requireRequestedToolProfile(agentId, requestedToolProfile);
+        if ((modelId != null || reasoningEffort != null) && modelConfig != null) {
             throw new ManagedAgentException(400, "invalid_model_config", "Choose either a model ID or a complete configuration.");
+        }
+        if (reasoningEffort != null && modelId == null) {
+            throw new ManagedAgentException(400, "invalid_reasoning_effort",
+                    "Reasoning effort requires selecting a catalog model.");
+        }
+        if (reasoningEffort != null && !SessionModelConfig.isValidReasoningEffort(reasoningEffort)) {
+            throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
         }
         var additions = AgentDefinitionExtensions.sessionSkills(skills);
         if (actorId == null || actorId.isEmpty()) {
@@ -454,6 +958,9 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         if (approvalMode != null) {
             semantic.put("approvalMode", approvalMode);
         }
+        if (requestedToolProfile != null) {
+            semantic.put("toolProfile", requestedToolProfile);
+        }
         if (planMode != null) {
             semantic.put("planMode", planMode);
         }
@@ -463,14 +970,32 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         if (modelId != null) {
             semantic.put("modelId", modelId);
         }
+        if (reasoningEffort != null) {
+            semantic.put("reasoningEffort", reasoningEffort);
+        }
         if (modelConfig != null) {
             semantic.put("modelConfigDigest", modelConfig.digest());
+        }
+        if (memoryStoreId != null) {
+            semantic.put("memoryStoreId", memoryStoreId);
         }
         if (extensionPins != null) {
             semantic.put("extensionPins", extensionPins);
         }
         if (worktree != null) {
             semantic.put("worktree", worktree.baseRef() == null ? Map.of() : Map.of("baseRef", worktree.baseRef()));
+        }
+        if (sessionId != null) {
+            semantic.put("sessionId", sessionId);
+        }
+        if (askUserQuestionEnabled != null) {
+            semantic.put("askUserQuestionEnabled", askUserQuestionEnabled);
+        }
+        if (shellEnvironment != null) {
+            semantic.put("shellEnvironment", shellEnvironment);
+        }
+        if (hostInstructions != null) {
+            semantic.put("hostInstructions", hostInstructions);
         }
         String requestDigest = digests.digest(semantic);
         String payloadDigest = input.isEmpty() ? null
@@ -483,14 +1008,74 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
             dispatch(tenantId, recorded.get(), true);
             return response(recorded.get());
         }
+        requireAskUserQuestionControl(askUserQuestionEnabled);
+        requireToolProfileAvailability(requestedToolProfile);
+        requireMemoryConfiguration(memoryStoreId);
         requireModelConfiguration(modelConfig);
-        if (modelId != null && (!"qwen-code".equals(agentId) || !harness.supportsModelSelection())) {
+        if (externalFilesConfiguration && !workspaces.externalFilesAvailable() && !externalExecutionConfiguration
+                && !((!"qwen-code".equals(agentId)
+                        || requestedToolProfile == null
+                        || WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile))
+                        && workspaces.externalShellAvailable())) {
+            throw new ManagedAgentException(409, "workspace_unavailable", "External Workspace creation is unavailable.");
+        }
+        if (modelId != null && !harness.supportsModelSelection()) {
             throw new ManagedAgentException(409, "unsupported_feature",
-                    "Initial model selection is unavailable for this Agent.");
+                    "Initial model selection is unavailable.");
+        }
+        if (reasoningEffort != null && !harness.supportsReasoningEffort()) {
+            throw new ManagedAgentException(409, "unsupported_feature",
+                    "Initial reasoning effort selection is unavailable.");
         }
         if (!additions.isEmpty() && !harness.supportsSessionSkills()) {
             throw new ManagedAgentException(409, "unsupported_feature",
                     "The Hosted Harness does not support Session Skills.");
+        }
+        requireShellEnvironmentSupport(shellEnvironment);
+        requireHostInstructionsSupport(hostInstructions);
+        // Defaults are a bonus for extension-capable creations only: when the
+        // resolved profile, lifecycle negotiation or import readiness cannot
+        // admit pins, skip discovery and keep the legacy creation behavior
+        // instead of importing packages a later gate would refuse.
+        if (!WorkspaceToolProfiles.isExternal(requestedToolProfile)
+                && extensionPins == null && additions.isEmpty() && extensionPackages != null && extensionPackages.hasSkillCatalog()
+                && harness.supportsSessionExtensions()
+                && (input.isEmpty() || harness.isWorkspaceFilesAvailable())
+                && (worktree == null || sessionWorktrees != null)) {
+            var workspace = creationWorkspace(tenantId, actorId, selection);
+            if (runsExtensions(store.creationToolProfile(tenantId, actorId, agentId, agentRevision, workspace.workspaceId()))
+                    && extensionPackages.defaultImportsSupported(tenantId, actorId, workspace.workspaceId())) {
+                var pins = extensionPackages.defaultSkillPins(tenantId, actorId, workspace.workspaceId(), idempotencyKey);
+                if (!pins.isEmpty()) {
+                    extensionPins = pins;
+                    // Admitted defaults bind the resolved Workspace explicitly;
+                    // an empty catalog keeps the omitted selection and its
+                    // default tenant-scan lock order (see the lock inventory).
+                    if (selection == null) {
+                        selection = new WorkspaceSelection(workspace.workspaceId(), ".");
+                    }
+                }
+            }
+        }
+        List<ManagedExtensionPackages.Pin> platformPins = List.of();
+        if (hasPlatformPackages()) {
+            var workspace = creationWorkspace(tenantId, actorId, selection);
+            if (!harness.supportsSessionExtensions() || !runsExtensions(WorkspaceToolProfiles.isExternal(requestedToolProfile)
+                    ? requestedToolProfile
+                    : store.creationToolProfile(tenantId, actorId, agentId, agentRevision, workspace.workspaceId()))) {
+                throw platformPackagesUnsupported();
+            }
+            platformPins = extensionPackages.platformPins(tenantId, workspace.workspaceId(), idempotencyKey);
+            var platformIds = platformPins.stream().map(ManagedExtensionPackages.Pin::extensionId).collect(Collectors.toSet());
+            var callerPins = extensionPins == null ? List.<ManagedExtensionPackages.Pin>of() : extensionPins;
+            if (callerPins.stream().anyMatch(pin -> pin != null && platformIds.contains(pin.extensionId()))) {
+                throw new ManagedAgentException(409, "platform_package_conflict",
+                        "The deployment already supplies this extension package.");
+            }
+            extensionPins = Stream.concat(platformPins.stream(), callerPins.stream()).toList();
+            if (selection == null) {
+                selection = new WorkspaceSelection(workspace.workspaceId(), ".");
+            }
         }
         if (extensionPins != null && !harness.supportsSessionExtensions()) {
             throw new ManagedAgentException(409, "unsupported_feature", "The Hosted Harness does not support extension packages.");
@@ -502,17 +1087,48 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         }
         Admission admission;
         Set<String> extensionLifecycleProfiles = extensionPins == null ? Set.of()
-                : java.util.stream.Stream.of(WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.MCP)
-                        .filter(harness::supportsLifecycle).collect(java.util.stream.Collectors.toSet());
+                : Stream.of(WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.SHELL_V3, WorkspaceToolProfiles.SHELL_V4, WorkspaceToolProfiles.MCP)
+                        .filter(harness::supportsLifecycle).collect(Collectors.toSet());
         if (worktree != null && sessionWorktrees == null) {
             throw new ManagedAgentException(409, "worktree_unavailable", "Session worktrees are unavailable.");
         }
         SessionWorktreeStore.Plan worktreePlan = worktree == null ? null
                 : sessionWorktrees.preflight(tenantId, actorId, selection, worktree);
+        ExtensionPackages.Selection extensionSelection = null;
+        if (extensionPins != null) {
+            if (extensionPackages == null) {
+                throw new ManagedAgentException(409, "unsupported_feature", "Extension packages are unavailable.");
+            }
+            var selectedWorkspace = selection == null ? workspaces.readableDefault(tenantId, actorId)
+                    : workspaces.findReadable(tenantId, actorId, selection.workspaceId());
+            if (selectedWorkspace == null) {
+                throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
+            }
+            extensionSelection = extensionPackages.authorizeSelection(tenantId, actorId, selectedWorkspace.workspaceId(),
+                    extensionPins, platformPins);
+            if (!harness.supportsSkillAllowedTools()
+                    && extensionPackages.requiresSkillAllowedToolsCapability(
+                            tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "The Hosted Harness does not support Skill allowedTools.");
+            }
+            if (!harness.supportsMcpTrust()
+                    && extensionPackages.requiresMcpTrustCapability(
+                            tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "The Hosted Harness does not support extension MCP trust.");
+            }
+            if (!harness.supportsSubagentApprovalMode()
+                    && extensionPackages.requiresSubagentApprovalModeCapability(
+                            tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "The Hosted Harness does not support extension subagent approvalMode.");
+            }
+        }
         boolean approvalSelectionSupported = harness.supportsApprovalSelection()
                 && ("qwen-code".equals(agentId) || harness.supportsAgentDefinitionApprovalSelection());
         try {
-            admission = store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+            SessionCreationCommand creationCommand = SessionCreationCommand.builder()
                     .tenantId(tenantId)
                     .actorId(actorId)
                     .idempotencyKey(idempotencyKey)
@@ -528,23 +1144,59 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
                     .requestedPlanMode(planMode)
                     .planModeSupported(harness.supportsPlanMode())
                     .skills(additions)
-                    .publicChildrenSupported(harness.supportsPublicChildAgents())
+                    // Some children start without their parent's packages, so platform Hooks would not run in them.
+                    .publicChildrenSupported(platformPins.isEmpty() && harness.supportsPublicChildAgents())
+                    .sessionSkillsSupported(harness.supportsSessionSkills())
                     .modelId(modelId)
+                    .reasoningEffort(reasoningEffort)
+                    .reasoningEffortSupported(harness.supportsReasoningEffort())
+                    .hostModelCatalogSupported(harness.supportsHostModelCatalog())
                     .extensionPins(extensionPins)
+                    .extensionSelection(extensionSelection)
                     .extensionLifecycleProfiles(extensionLifecycleProfiles)
                     .worktree(worktreePlan)
                     .modelConfig(modelConfig)
-                    .build());
+                    .memoryStoreId(memoryStoreId)
+                    .requestedToolProfile(requestedToolProfile)
+                    .sessionId(sessionId)
+                    .askUserQuestionEnabled(!Boolean.FALSE.equals(askUserQuestionEnabled))
+                    .shellEnvironment(shellEnvironment)
+                    .hostInstructions(hostInstructions)
+                    .delegation(delegation)
+                    .build();
+            admission = store.insertWorkspaceSessionCommand(creationCommand);
         } catch (DuplicateKeyException error) {
-            admission = store.replayWorkspaceSessionCommand(tenantId,
-                    actorId, idempotencyKey, requestDigest);
-        }
-        // A creation with input warms through its first Turn's dispatch.
-        if (admission.turnId() == null && worktreeReady(tenantId, admission.sessionId())) {
-            coordinator.warmSession(tenantId, admission.sessionId());
+            // A duplicate without this key's receipt is the requested Session ID itself.
+            admission = sessionId == null
+                    ? store.replayWorkspaceSessionCommand(tenantId, actorId, idempotencyKey, requestDigest)
+                    : store.findWorkspaceCreateReplay(tenantId, actorId, idempotencyKey, requestDigest)
+                            .orElseThrow(() -> new ManagedAgentException(409, "session_id_conflict",
+                                    "The Session ID is already in use."));
         }
         dispatch(tenantId, admission, true);
+        prewarmReadyWorkspaceExtensions(tenantId, admission, extensionPins, worktreePlan);
         return response(admission);
+    }
+
+    private void prewarmReadyWorkspaceExtensions(String tenantId, Admission admission,
+            List<ManagedExtensionPackages.Pin> extensionPins, SessionWorktreeStore.Plan worktreePlan) {
+        if (admission.replayed() || admission.turnId() != null || worktreePlan != null
+                || extensionPins == null || extensionPins.isEmpty()
+                || runtimeWarmer == null || !runtimeWarmer.isEnabled()
+                || !harness.isWorkspaceFilesAvailable()) {
+            return;
+        }
+        List<ManagedExtensionPackages.Pin> pins = List.copyOf(extensionPins);
+        Runnable prewarm = () -> runtimeWarmer.prewarmReadyWorkspaceExtensions(tenantId, admission.sessionId(), pins);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() { prewarm.run(); }
+                    });
+        } else {
+            prewarm.run();
+        }
     }
 
     /**
@@ -572,22 +1224,29 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
     public CommandAdmission createChildSession(String tenantId,
             String parentSessionId, String childRunId, String description,
             String prompt, boolean isolated) {
-        List<InputBlock> blocks = List.of(new InputBlock("input_text",
-                description.isBlank() ? prompt
-                        : "[" + description + "]\n\n" + prompt));
-        List<Map<String, Object>> input = inputPolicy.input(blocks, false);
-        String title = description.isBlank() ? "child agent"
-                : StringUtils.truncate(description, 256);
-        return insertChildSession(tenantId, parentSessionId, childRunId,
-                title, input, isolated);
+        return createChildSession(tenantId, parentSessionId, childRunId, description, prompt, isolated, null, null,
+                null);
     }
 
     public CommandAdmission createPublicChildSession(String tenantId, String parentSessionId,
-            String childRunId, String description, String prompt, com.fasterxml.jackson.databind.JsonNode snapshot) {
+            String childRunId, String description, String prompt, JsonNode snapshot) {
+        return createChildSession(tenantId, parentSessionId, childRunId, description, prompt, false, snapshot, null,
+                null);
+    }
+
+    /**
+     * {@code environment} is the frozen Shell environment of the parent Turn that launched the child, and
+     * {@code hostInstructionsRef} names the parent's resource with that Turn's host instructions. Both may be null.
+     */
+    public CommandAdmission createChildSession(String tenantId, String parentSessionId,
+            String childRunId, String description, String prompt, boolean isolated, JsonNode snapshot,
+            JsonNode environment, JsonNode hostInstructionsRef) {
         List<Map<String, Object>> input = inputPolicy.input(List.of(new InputBlock("input_text",
                 description.isBlank() ? prompt : "[" + description + "]\n\n" + prompt)), false);
         return insertChildSession(tenantId, parentSessionId, childRunId,
-                description.isBlank() ? "child agent" : StringUtils.truncate(description, 256), input, false, snapshot);
+                description.isBlank() ? "child agent" : StringUtils.truncate(description, 256), input, isolated, snapshot,
+                SessionShellEnvironmentService.optional(environment, true),
+                SessionHostInstructionsService.resourceId(hostInstructionsRef));
     }
 
     /**
@@ -602,7 +1261,7 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
     public CommandAdmission createWorkflowChildSession(String tenantId,
             String parentSessionId, String childRunId, String definitionId,
             long definitionRevision, String definitionDigest, String script,
-            Object args) {
+            Object args, JsonNode environment, JsonNode hostInstructionsRef) {
         Map<String, Object> block = new LinkedHashMap<>();
         block.put("type", "workflow_launch");
         Map<String, Object> definition = new LinkedHashMap<>();
@@ -617,24 +1276,18 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         List<Map<String, Object>> input = List.of(block);
         String title = StringUtils.truncate(Objects.requireNonNull(definitionId), 256);
         return insertChildSession(tenantId, parentSessionId, childRunId,
-                title, input, false);
+                title, input, false, null, SessionShellEnvironmentService.optional(environment, true),
+                SessionHostInstructionsService.resourceId(hostInstructionsRef));
     }
 
     /** The shared child creation: parent admitted, lineage stamped, first
      * turn minted from {@code input}, replay by the derived creation key. */
-    private CommandAdmission insertChildSession(String tenantId,
-            String parentSessionId, String childRunId, String title,
-            List<Map<String, Object>> input, boolean isolated) {
-        return insertChildSession(tenantId, parentSessionId, childRunId, title, input, isolated, null);
-    }
-
     private CommandAdmission insertChildSession(String tenantId, String parentSessionId,
             String childRunId, String title, List<Map<String, Object>> input, boolean isolated,
-            com.fasterxml.jackson.databind.JsonNode snapshot) {
+            JsonNode snapshot, Map<String, String> shellEnvironment, String hostInstructionsResourceId) {
         List<Map<String, Object>> normalizedInput = normalizeInput(input);
         SessionRecord parent = store.requireSession(tenantId, parentSessionId);
-        if (parent.workspace() == null || !"ACTIVE".equals(parent.status())
-                || CsiFilesRetirementProfile.PROFILE.equals(parent.toolProfile())) {
+        if (parent.workspace() == null || !"ACTIVE".equals(parent.status())) {
             throw new ManagedAgentException(409,
                     "child_parent_unavailable",
                     "The parent Session cannot admit a child.");
@@ -652,7 +1305,7 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
                 parentLineage == null ? parentSessionId
                         : parentLineage.rootSessionId(),
                 childRunId, parentLineage == null ? 1
-                        : parentLineage.depth() + 1);
+                        : parentLineage.depth() + 1, shellEnvironment, hostInstructionsResourceId);
         String childCwd = null;
         if (isolated) {
             childCwd = store.findChildWorkspaceCwd(tenantId,
@@ -672,6 +1325,12 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         semantic.put("input", normalizedInput);
         if (childCwd != null) {
             semantic.put("workspace", childCwd);
+        }
+        if (shellEnvironment != null) {
+            semantic.put("shellEnvironment", shellEnvironment);
+        }
+        if (hostInstructionsResourceId != null) {
+            semantic.put("hostInstructionsResourceId", hostInstructionsResourceId);
         }
         String requestDigest = digests.digest(semantic);
         StoreModels.Admission admission;
@@ -713,10 +1372,48 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
     public CommandAdmission submitTurn(String tenantId, String actorId,
             String idempotencyKey, String sessionId,
             List<InputBlock> blocks) {
+        return submitTurn(tenantId, actorId, idempotencyKey, sessionId, blocks, null, null);
+    }
+
+    /**
+     * {@code environment} and {@code additionalInstructions} override the Session's Shell environment and host
+     * instructions for this Turn only.
+     */
+    public CommandAdmission submitTurn(String tenantId, String actorId,
+            String idempotencyKey, String sessionId,
+            List<InputBlock> blocks, JsonNode environment, JsonNode additionalInstructions) {
+        try (var span = tracer.spanBuilder("managed_agent.turn.admit")
+                .attribute("managed_agent.tenant_id", tenantId)
+                .attribute("session.id", sessionId)
+                .start()) {
+            try {
+                CommandAdmission admitted = submitTurnInner(
+                        tenantId, actorId, idempotencyKey, sessionId, blocks, environment, additionalInstructions);
+                span.setAttribute("managed_agent.turn_id", admitted.turnId());
+                span.setAttribute("managed_agent.replayed", admitted.replayed());
+                return admitted;
+            } catch (RuntimeException error) {
+                span.recordSafeError(error);
+                throw error;
+            }
+        }
+    }
+
+    private CommandAdmission submitTurnInner(String tenantId, String actorId,
+            String idempotencyKey, String sessionId,
+            List<InputBlock> blocks, JsonNode environment, JsonNode additionalInstructions) {
         validateIdempotencyKey(idempotencyKey);
         List<Map<String, Object>> input = inputPolicy.input(blocks, true);
-        String requestDigest = digests.digest(Map.of(
-                "sessionId", sessionId, "input", input));
+        Map<String, String> shellEnvironment = SessionShellEnvironmentService.optional(environment, true);
+        String hostInstructions = SessionHostInstructionsService.text(additionalInstructions);
+        Map<String, Object> semantic = new LinkedHashMap<>(Map.of("sessionId", sessionId, "input", input));
+        if (shellEnvironment != null) {
+            semantic.put("shellEnvironment", shellEnvironment);
+        }
+        if (hostInstructions != null) {
+            semantic.put("hostInstructions", hostInstructions);
+        }
+        String requestDigest = digests.digest(semantic);
         SessionRecord session = store.requireSession(tenantId, sessionId);
         // The role gate stays above the replay: an idempotency key answers
         // its recorded outcome only to an actor authorized for the Session.
@@ -751,24 +1448,59 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         inputPolicy.requireVisibleSession(session);
         inputPolicy.requireSubmitterFacts(session, actorId);
         requireReadyWorktree(session);
+        enforceTenantThrottle(tenantId);
         requireHarness();
+        requireShellEnvironmentSupport(shellEnvironment);
+        requireHostInstructionsSupport(hostInstructions);
         String payloadDigest = harnessRules.payloadDigest(input);
         Admission admission;
         try {
             admission = store.insertTurnCommand(tenantId, SUBMIT,
                     idempotencyKey, requestDigest, sessionId, input,
-                    payloadDigest, actorId);
+                    payloadDigest, actorId, new TurnOverrides(shellEnvironment, hostInstructions));
         } catch (DuplicateKeyException error) {
-            admission = store.replayCommand(tenantId, SUBMIT,
-                    idempotencyKey, requestDigest);
+            admission = replayVisibleCommand(tenantId, actorId, SUBMIT, idempotencyKey, requestDigest);
         }
         requireReplayedAdmission(tenantId, SUBMIT, idempotencyKey, admission,
                 session, actorId);
         // Built before the dispatcher runs, so the body reports the
         // operation as its admission saved it.
         CommandAdmission body = response(tenantId, admission);
-        dispatch(tenantId, admission, session.workspace() != null);
+        dispatch(tenantId, admission, session.workspace() != null, !admission.replayed());
         return body;
+    }
+
+    private void requireShellEnvironmentSupport(Map<String, String> shellEnvironment) {
+        if (shellEnvironment != null && !harness.supportsShellEnvironment()) {
+            throw new ManagedAgentException(409, "unsupported_feature",
+                    "The Hosted Harness does not support Shell environment variables.");
+        }
+    }
+
+    private void requireHostInstructionsSupport(String hostInstructions) {
+        if (hostInstructions != null && !harness.supportsHostInstructions()) {
+            throw new ManagedAgentException(409, "unsupported_feature",
+                    "The Hosted Harness does not support additional instructions.");
+        }
+    }
+
+    private void enforceTenantThrottle(String tenantId) {
+        var audit = this.opsAuditPort;
+        if (audit == null) {
+            return;
+        }
+        var capOpt = audit.findActiveTenantThrottleCap(tenantId);
+        if (capOpt.isEmpty()) {
+            return;
+        }
+        int cap = capOpt.get();
+        int active = audit.countActiveTurnsForTenant(tenantId);
+        if (active >= cap) {
+            throw new ManagedAgentException(
+                    429,
+                    "tenant_throttled",
+                    "Tenant active Turn admission is temporarily throttled by platform operations.");
+        }
     }
 
     public CommandAdmission cancelTurn(String tenantId, String actorId,
@@ -799,8 +1531,7 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
                     idempotencyKey, requestDigest, sessionId, turnId,
                     actorId);
         } catch (DuplicateKeyException error) {
-            admission = store.replayCommand(tenantId, CANCEL,
-                    idempotencyKey, requestDigest);
+            admission = replayVisibleCommand(tenantId, actorId, CANCEL, idempotencyKey, requestDigest);
         }
         requireReplayedAdmission(tenantId, CANCEL, idempotencyKey, admission,
                 session, actorId);
@@ -860,13 +1591,13 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         // A recorded rename answers before the shape and availability gates
         // a deleted Session can no longer pass, but only when the recorded
         // command IS this request — the key is tenant-global, so a key
-        // another Session consumed falls through to beginSessionRename,
+        // another Session consumed falls through to settleRenameSync,
         // which answers idempotency_conflict. The actor gates stay ahead
         // of the outcome, exactly as the fresh path applies them — the
         // OPERATOR role, whose 404 arm covers the read grant, and the
         // creator half, because the recorded outcome stays creator-scoped —
-        // and the read-only probe never writes the PENDING row
-        // beginSessionRename would create for a fresh key.
+        // and the read-only probe never writes the receipt
+        // settleRenameSync would create for a fresh key.
         StoreModels.CommandRecord recorded = store.findCommand(tenantId,
                 RENAME, idempotencyKey).orElse(null);
         if (recorded != null && recorded.sessionId().equals(sessionId)) {
@@ -876,15 +1607,14 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
             // answer on the key's liveness (400 against a recorded key,
             // 404 against a fresh one); the uniform answer is the read
             // grant's 404. They also cover a recorded row of ANY status,
-            // not only the completed outcome: beginSessionRename below
+            // not only the completed outcome: settleRenameSync below
             // compares key, Session and digest, never the actor, so an
             // unfinished row answered without the gates would hand the
-            // recorder's pending delivery — and the recorded outcome it
-            // becomes — to any OPERATOR replaying the key, and a
-            // different-title replay would answer idempotency_conflict,
-            // naming the live key the grant-less caller's uniform 404
-            // keeps hidden; a fellow OPERATOR's refusal still differs
-            // from a fresh key's.
+            // recorder's recorded outcome to any OPERATOR replaying the
+            // key, and a different-title replay would answer
+            // idempotency_conflict, naming the live key the grant-less
+            // caller's uniform 404 keeps hidden; a fellow OPERATOR's
+            // refusal still differs from a fresh key's.
             SessionRecord session = store.requireSession(tenantId,
                     sessionId);
             inputPolicy.requireSubmitterRole(session, actorId);
@@ -898,7 +1628,7 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
             // path, whose validRenameTitle still answers 400 to an
             // authorized caller. Only a COMPLETED row answers here: the
             // recorder's unfinished row falls through too, so its own
-            // retry resumes the delivery below.
+            // retry re-settles synchronously below.
             if ("COMPLETED".equals(recorded.status()) && title != null
                     && recorded.requestDigest().equals(
                             digests.digest(Map.of("sessionId", sessionId,
@@ -915,129 +1645,34 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         inputPolicy.requireSubmitterFacts(current, actorId);
         requireReadyWorktree(current);
         String effectiveTitle = validRenameTitle(title);
-        requireHarness();
-        if (!harness.supportsFencedTitles()) {
-            throw dependencyUnavailable("hosted_harness_unavailable",
-                    "The Hosted Harness must support title protocol version 1.");
-        }
-        SessionMutationCommand command = store.beginSessionRename(tenantId,
+        // The SQL row is the public display authority: settlement is one local
+        // transaction with no delivery row, claim or lease. The journal copy is
+        // updated by a best-effort notification afterwards.
+        StoreModels.SyncRename result = store.settleRenameSync(tenantId,
                 idempotencyKey, renameDigest(sessionId, title), sessionId,
                 effectiveTitle, actorId);
-        if (!"COMPLETED".equals(command.status())) {
-            String owner = UUID.randomUUID().toString();
-            var candidate = new StoreModels.RenameDelivery(tenantId, sessionId,
-                    idempotencyKey, effectiveTitle, command.renameRevision(), 0);
-            var delivery = store.claimRename(candidate, owner, renameLeaseDuration.get()).orElse(null);
-            if (delivery == null) {
-                // The dispatcher can claim the row this request just admitted.
-                // Wait for that delivery to settle so one request never
-                // answers "already being delivered" for its own rename.
-                if (awaitRenameSettle(tenantId, idempotencyKey, sessionId,
-                        renameDigest(sessionId, title)) != null) {
-                    // The settle arm answers a recorded outcome through the
-                    // same TOCTOU window as the COMPLETED read-back below:
-                    // the pre-read above could not see a key the recorder
-                    // committed after it, so the creator gate re-runs here,
-                    // and the body serializes the Session as last visible.
-                    SessionRecord settled = store.requireSession(tenantId,
-                            sessionId);
-                    requireReplayActor(tenantId, RENAME, idempotencyKey,
-                            settled, actorId);
-                    return new SessionMutationResult<>(publicSession(
-                            asLastVisible(settled)), true);
-                }
-                throw dependencyUnavailable("hosted_harness_unavailable",
-                        "The Session title is already being delivered.");
-            }
+        // Notify only when this call settled a new revision. A pure COMPLETED
+        // replay returns revision 0; a legacy FAILED/PENDING receipt re-settles
+        // under a new revision even though it reports replayed, and that fresh
+        // settlement must still notify.
+        if (result.revision() > 0) {
             try {
-                SessionRecord session = store.requireSession(tenantId, sessionId);
-                HarnessConnector.Attachment attachment = harness.createOrLoad(tenantId, sessionId,
-                        session.harnessBootId() != null, true);
-                store.markRenameSubmitted(delivery, owner);
-                harness.rename(tenantId, sessionId, effectiveTitle, command.renameRevision());
-                session = store.completeSessionRename(delivery, owner, attachment.bootId());
-                return new SessionMutationResult<>(publicSession(session),
-                        command.replayed());
+                if (harness.supportsFencedTitles()) {
+                    harness.rename(tenantId, sessionId, effectiveTitle, result.revision());
+                } else {
+                    LOG.debug("Session title journal notification skipped (unsupported) tenant={} session={}",
+                            tenantId, sessionId);
+                }
             } catch (RuntimeException error) {
-                try {
-                    store.abandonSessionRename(tenantId, idempotencyKey, sessionId,
-                            command.renameRevision(), owner);
-                    store.retryRename(delivery, owner, renameClock.millis());
-                } catch (RuntimeException cleanupError) {
-                    LOG.warn("Failed to retire rename tenant={} session={}",
-                            tenantId, sessionId, cleanupError);
-                }
-                if (error instanceof HarnessHttpFailure refusal
-                        && refusal.getStatusCode() == 409
-                        && "session_mutation_superseded".equals(refusal.getErrorCode())) {
-                    throw new ManagedAgentException(409,
-                            "session_mutation_superseded",
-                            "A later Session title attempt has been admitted.");
-                }
-                if (error instanceof ManagedAgentException failure) {
-                    throw failure;
-                }
-                if (error instanceof RuntimeBrokerException refusal
-                        && !refusal.isRetryable()) {
-                    org.springframework.http.HttpStatus status = org.springframework.http.HttpStatus.resolve(
-                            refusal.getStatusCode());
-                    throw new ManagedAgentException(
-                            status == null ? 409 : status.value(),
-                            refusal.getCode(), refusal.getMessage());
-                }
-                // Chain and log the root cause: a plain 503 leaves on-call
-                // unable to tell a network fault from a daemon bug. The
-                // catch wraps the store calls too, so the WARN names the
-                // operation rather than a subsystem the fault may not be in.
-                LOG.warn("Managed Agent rename failed tenant={} session={}",
+                // A lost notification only lags the transcript copy until a
+                // later rename carries a higher revision; the public SQL title
+                // is already durable, so the rename still succeeds.
+                LOG.debug("Session title journal notification lagging tenant={} session={}",
                         tenantId, sessionId, error);
-                throw new ManagedAgentException(503,
-                        "hosted_harness_unavailable",
-                        "The Hosted Harness could not persist the Session title.",
-                        error);
             }
         }
-        // A replay re-reads the row without the visibility filter: the
-        // recorded success must not 404 after a later delete, and the body
-        // serializes the Session as it was last visible, so the closed
-        // status enum never has to carry "deleted". The recorder/creator
-        // gate re-runs on the command row first: the pre-read above could
-        // not see a key the recorder committed after it, so this arm would
-        // otherwise answer the recorded outcome ungated.
-        SessionRecord replayed = store.requireSession(tenantId, sessionId);
-        requireReplayActor(tenantId, RENAME, idempotencyKey, replayed,
-                actorId);
         return new SessionMutationResult<>(publicSession(
-                asLastVisible(replayed)), true);
-    }
-
-    /**
-     * Waits a bounded time for the delivery that won this rename's claim,
-     * and answers the recorded command once it completes. Returns null when
-     * the row is gone, the digest belongs to another request, or the
-     * delivery is still in flight when the wait expires.
-     */
-    private StoreModels.CommandRecord awaitRenameSettle(String tenantId, String idempotencyKey,
-            String sessionId, String digest) {
-        long deadline = System.nanoTime() + RENAME_CLAIM_SETTLE.toNanos();
-        while (System.nanoTime() < deadline) {
-            StoreModels.CommandRecord recorded = store
-                    .findCommand(tenantId, RENAME, idempotencyKey).orElse(null);
-            if (recorded == null || !recorded.sessionId().equals(sessionId)
-                    || !digest.equals(recorded.requestDigest())) {
-                return null;
-            }
-            if ("COMPLETED".equals(recorded.status())) {
-                return recorded;
-            }
-            try {
-                Thread.sleep(25);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                return null;
-            }
-        }
-        return null;
+                asLastVisible(result.session())), result.replayed());
     }
 
     // An archived Session stays closed, so unarchive needs neither the
@@ -1064,8 +1699,8 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
             String idempotencyKey, String sessionId) {
         validateIdempotencyKey(idempotencyKey);
         SessionRecord target = store.requireSession(tenantId, sessionId);
+        requireReadGrant(target, actorId);
         if (target.workspace() != null) {
-            requireReadGrant(target, actorId);
             String scopedKey = digests.digest(Map.of("sessionId", sessionId,
                     "actorDigest", digests.digest(Map.of("actorId", actorId)), "idempotencyKey", idempotencyKey));
             return store.unarchiveWorkspaceSession(tenantId, sessionId, actorId,
@@ -1075,7 +1710,7 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         String requestDigest = lifecycleDigest(sessionId, UNARCHIVE);
         SessionMutationCommand command = store.beginSessionMutation(tenantId,
                 UNARCHIVE, idempotencyKey, requestDigest, sessionId,
-                SessionMutationKind.UNARCHIVE);
+                SessionMutationKind.UNARCHIVE, actorId);
         if (!"COMPLETED".equals(command.status())) {
             SessionRecord session = store.completeSessionMutation(tenantId,
                     UNARCHIVE, idempotencyKey, sessionId,
@@ -1106,12 +1741,33 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
                 ? null : recovery.projection(session, actorId));
     }
 
+    /**
+     * The same authorized read without the recovery projection, which can ask
+     * the Hosted Harness for live evidence. A missing recovery is not proof of
+     * readiness: callers that decide whether a Turn may start must read it.
+     */
+    public PublicSession getPublicSessionMetadata(String tenantId, String actorId,
+            String sessionId) {
+        return publicSession(requireReadableSession(tenantId, actorId, sessionId));
+    }
+
     public WebShellSession getWebShellSession(String tenantId, String actorId,
             String sessionId) {
         SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
         var recovery = recoveryServices == null ? null : recoveryServices.getIfAvailable();
-        return webShellSession(session, actorId).withRecovery(recovery == null
+        return webShellSessions(List.of(session), actorId, true).getFirst().withRecovery(recovery == null
                 ? null : recovery.projection(session, actorId));
+    }
+
+    /**
+     * Authorized WebShell Session read without the recovery projection, which
+     * can ask the Hosted Harness for live evidence. Callers deciding whether a
+     * Turn may start or surfacing recovery state must call
+     * {@link #getWebShellSession(String, String, String)} instead.
+     */
+    public WebShellSession getWebShellSessionMetadata(String tenantId, String actorId,
+            String sessionId) {
+        return webShellSession(requireReadableSession(tenantId, actorId, sessionId), actorId);
     }
 
     public PublicList<PublicSession> listPublicSessions(String tenantId,
@@ -1150,8 +1806,48 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         int limit = limit(requestedLimit);
         SessionCursor decoded = decodeCursor(cursor, archiveState, titleQuery);
         SessionPage page = filteredSessions(tenantId, actorId, decoded, limit, archiveState, titleQuery);
-        return new WebShellPage<>(webShellSessions(page.sessions(), actorId, page.worktrees()),
+        return new WebShellPage<>(webShellSessions(page.sessions(), actorId, page.worktrees(),
+                runtimeWarmer instanceof SessionListPlacement placement ? placement : null, false),
                 nextSessionCursor(page, archiveState, titleQuery), page.hasMore());
+    }
+
+    public WebShellSessionSearchResponse searchWebShellSessions(
+            String tenantId, String actorId, String requestedQuery,
+            String requestedArchiveState, String requestedWorkspaceId,
+            Boolean requestedUnassignedOnly, int requestedLimit) {
+        String query = searchQuery(requestedQuery);
+        String archiveState = archiveState(requestedArchiveState);
+        String workspaceId = searchWorkspaceId(requestedWorkspaceId);
+        boolean unassignedOnly = Boolean.TRUE.equals(requestedUnassignedOnly);
+        if (unassignedOnly && workspaceId != null) {
+            throw new ManagedAgentException(400,
+                    "invalid_workspace_filter",
+                    "unassignedOnly cannot be combined with workspaceId.");
+        }
+        int limit = searchLimit(requestedLimit);
+        SessionSearchResult result = store.searchSessions(
+                tenantId, actorId, query, archiveState, workspaceId,
+                unassignedOnly, limit);
+        if (result.hits().isEmpty()) {
+            return new WebShellSessionSearchResponse(List.of(), result.truncated());
+        }
+        List<SessionRecord> records = result.hits().stream()
+                .map(SessionSearchHit::session)
+                .toList();
+        List<WebShellSession> sessions = webShellSessions(records, actorId, result.worktrees());
+        List<WebShellSessionSearchHit> hits = new ArrayList<>(sessions.size());
+        // Pairing by index relies on webShellSessions projecting its input 1:1
+        // in order. A filter or reorder there would misattribute snippets, so
+        // that projection must stay a plain map or this loop needs a keyed join.
+        for (int i = 0; i < sessions.size(); i++) {
+            SessionSearchMatch match = result.hits().get(i).match();
+            hits.add(new WebShellSessionSearchHit(
+                    sessions.get(i),
+                    new WebShellSessionSearchMatch(
+                            match.field(), match.snippet(),
+                            match.matchStart(), match.matchEnd(), match.role())));
+        }
+        return new WebShellSessionSearchResponse(List.copyOf(hits), result.truncated());
     }
 
     private SessionPage filteredSessions(String tenantId, String actorId, SessionCursor cursor,
@@ -1177,6 +1873,47 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
             throw new ManagedAgentException(400,
                     "invalid_title_query", "Title query must not exceed 512 characters.");
         }
+        return trimTitleWhitespace(requested);
+    }
+
+    private static String searchQuery(String requested) {
+        if (requested == null) {
+            throw new ManagedAgentException(400,
+                    "invalid_search_query", "Search query must not be blank.");
+        }
+        if (requested.codePointCount(0, requested.length()) > 512) {
+            throw new ManagedAgentException(400,
+                    "invalid_search_query", "Search query must not exceed 512 characters.");
+        }
+        String trimmed = trimTitleWhitespace(requested);
+        if (trimmed.isEmpty()) {
+            throw new ManagedAgentException(400,
+                    "invalid_search_query", "Search query must not be blank.");
+        }
+        return trimmed;
+    }
+
+    private static String searchWorkspaceId(String requested) {
+        if (requested == null) {
+            return null;
+        }
+        if (requested.codePointCount(0, requested.length()) > 512) {
+            throw new ManagedAgentException(400,
+                    "invalid_workspace_id", "Workspace id must not exceed 512 characters.");
+        }
+        String trimmed = requested.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static int searchLimit(int requested) {
+        if (requested < 1 || requested > 50) {
+            throw new ManagedAgentException(400,
+                    "invalid_limit", "Search limit must be between 1 and 50.");
+        }
+        return requested;
+    }
+
+    private static String trimTitleWhitespace(String requested) {
         if (requested == null) {
             return "";
         }
@@ -1216,14 +1953,57 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
             throw new ManagedAgentException(400, "invalid_request",
                     "The Turn id is invalid.");
         }
-        requireReadableSession(tenantId, actorId, sessionId);
-        return store.findTurnSummary(tenantId, sessionId, turnId)
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        return publicTurnOf(session, turnId);
+    }
+
+    public Optional<PublicTurn> findPublicTurnByIdempotencyKey(String tenantId,
+            String actorId, String sessionId, String idempotencyKey) {
+        if (actorId == null || actorId.isBlank()) {
+            throw new ManagedAgentException(401, "actor_required",
+                    "A trusted actor is required");
+        }
+        validateIdempotencyKey(idempotencyKey);
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        StoreModels.CommandRecord command = store.findCommand(tenantId, SUBMIT,
+                idempotencyKey).orElse(null);
+        if (command == null) {
+            return Optional.empty();
+        }
+        if (!session.sessionId().equals(command.sessionId())) {
+            requireReceiptVisibility(command, actorId);
+            if (!recordedByCaller(command, actorId)) {
+                requireReplayCreator(session, actorId);
+            }
+            throw new ManagedAgentException(409, "idempotency_conflict",
+                    "The idempotency key was reused with different content.");
+        }
+        if (!recordedByCaller(command, actorId)) {
+            requireReplayCreator(session, actorId);
+        }
+        if (command.turnId() == null) {
+            return Optional.empty();
+        }
+        return Optional.of(publicTurnOf(session, command.turnId()));
+    }
+
+    private PublicTurn publicTurnOf(SessionRecord session, String turnId) {
+        return store.findTurnSummary(session.tenantId(), session.sessionId(), turnId)
                 .map(ManagedAgentService::publicTurn)
                 .orElseThrow(() -> new ManagedAgentException(404,
                         "turn_not_found", "The Turn was not found."));
     }
 
     public PublicList<PublicEvent> publicEvents(String tenantId,
+            String actorId, String sessionId, long afterSequence,
+            int requestedLimit) {
+        var page = sessionEvents(tenantId, actorId, sessionId, afterSequence, requestedLimit);
+        return new PublicList<>("list", page.data().stream().map(this::publicEvent).toList(),
+                page.hasMore(), page.nextCursor());
+    }
+
+    /** The stored events, whose times keep their milliseconds. */
+    public PublicList<EventRecord> sessionEvents(String tenantId,
             String actorId, String sessionId, long afterSequence,
             int requestedLimit) {
         requireEventCursor(afterSequence);
@@ -1233,8 +2013,7 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         List<EventRecord> rows = replayableEvents(session, afterSequence,
                 limit + 1);
         boolean hasMore = rows.size() > limit;
-        List<PublicEvent> events = rows.stream().limit(limit)
-                .map(this::publicEvent).toList();
+        List<EventRecord> events = rows.stream().limit(limit).toList();
         String nextCursor = hasMore
                 ? Long.toString(events.getLast().sequence()) : null;
         return new PublicList<>("list", events, hasMore, nextCursor);
@@ -1254,6 +2033,12 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         var page = store.findMessagePage(tenantId, sessionId, cursor, limit(requestedLimit), false, afterSequence);
         return new PublicItemList("list", page.items().stream().map(this::publicItem).toList(), page.hasMore(),
                 page.nextCursor(), page.throughSequence());
+    }
+
+    public MessageHandoffPage listPublicItemsForHandoff(String tenantId, String actorId,
+            String sessionId, String cursor, int requestedLimit) {
+        requireReadableSession(tenantId, actorId, sessionId);
+        return store.findMessageHandoffPage(tenantId, sessionId, cursor, limit(requestedLimit));
     }
 
     public WebShellExportPage exportPage(String tenantId, String actorId,
@@ -1326,12 +2111,31 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         Set<String> closed = completedWorkspaceCloses(tenantId, sessions);
         var compressions = store.contextCompressionStates(tenantId, sessions.stream()
                 .filter(session -> session.workspace() != null).map(SessionRecord::sessionId).toList());
+        List<String> publicChildIds = sessions.stream()
+                .filter(session -> session.publicChildAgentsVersion() == 1
+                        && session.deletedAt() == null
+                        && ready(worktrees.get(session.sessionId())))
+                .map(SessionRecord::sessionId).toList();
+        boolean publicChildAgentsSupported = !publicChildIds.isEmpty() && harness.supportsPublicChildAgents();
+        Map<String, StoreModels.SessionLineage> childLineages = publicChildAgentsSupported
+                ? store.findChildLineages(tenantId, publicChildIds) : Map.of();
+        List<String> rootChildCandidates = publicChildAgentsSupported
+                ? publicChildIds.stream().filter(id -> !childLineages.containsKey(id)).toList()
+                : List.of();
+        Set<String> externalPackageAdmissions = rootChildCandidates.isEmpty()
+                ? Set.of() : store.externalPackageChildAdmissions(tenantId, rootChildCandidates);
+        Map<ContextBinding, Boolean> externalPackageAllowed =
+                externalPackageAllowed(sessions, externalPackageAdmissions);
         return sessions.stream()
                 .map(session -> publicSession(session,
                         activeTurns.get(session.sessionId()),
                         coveredSequences.getOrDefault(session.sessionId(), 0L),
                         retention(session, closed), compressions.getOrDefault(session.sessionId(),
-                                new AgentStateStore.ContextCompressionState(0, null)), worktrees.get(session.sessionId())))
+                                new AgentStateStore.ContextCompressionState(0, null)), worktrees.get(session.sessionId()),
+                        publicChildAgentsSupported,
+                        childLineages.containsKey(session.sessionId()),
+                        externalPackageAdmissions.contains(session.sessionId()),
+                        externalPackageAllowed))
                 .toList();
     }
 
@@ -1360,7 +2164,9 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
 
     private PublicSession publicSession(SessionRecord session,
             TurnSummary activeTurn, long snapshotCoveredSequence,
-            boolean retention, AgentStateStore.ContextCompressionState compression, SessionWorktreeStore.Descriptor worktree) {
+            boolean retention, AgentStateStore.ContextCompressionState compression, SessionWorktreeStore.Descriptor worktree,
+            boolean publicChildAgentsSupported, boolean childSession, boolean externalPackageChildAdmission,
+            Map<ContextBinding, Boolean> externalPackageAllowed) {
         Map<String, Object> metadata = session.title() == null ? Map.of()
                 : Map.of("title", session.title());
         // Every route these capabilities gate reads through
@@ -1401,21 +2207,29 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
                         foregroundShell(session, worktree),
                         visible && "ACTIVE".equals(session.status()) && session.workspace() != null
                                 && ready(worktree) && store.workspaceFilesEnabled() && compression.available() && harness.supportsContextCompression(),
-                        childAgentsCapability(session, worktree)),
-                publicWorkspace(session, worktree), compression.available() ? compression.compactionRevision() : null, compression.operationId())
+                        childAgentsCapability(session, worktree, publicChildAgentsSupported, childSession,
+                                externalPackageChildAdmission, externalPackageAllowed),
+                        supportsSideQueries(session), supportsSideQueries(session)),
+                publicWorkspace(session, worktree), compression.available() ? compression.compactionRevision() : null,
+                compression.operationId(), null, null, session.memoryStoreId(), session.ownerOnly() ? true : null)
                 .withWorktree(worktree);
     }
 
     /** A page assembled from grouped batch reads instead of per-row ones. */
     private List<WebShellSession> webShellSessions(
-            List<SessionRecord> sessions, String actorId) {
+            List<SessionRecord> sessions, String actorId, boolean detail) {
         return webShellSessions(sessions, actorId, sessions.isEmpty() ? Map.of() : store.findSessionWorktrees(
                 sessions.getFirst().tenantId(), sessions.stream().filter(session -> session.workspace() != null)
-                        .map(SessionRecord::sessionId).toList()));
+                        .map(SessionRecord::sessionId).toList()), null, detail);
     }
 
     private List<WebShellSession> webShellSessions(List<SessionRecord> sessions, String actorId,
             Map<String, SessionWorktreeStore.Descriptor> worktrees) {
+        return webShellSessions(sessions, actorId, worktrees, null, false);
+    }
+
+    private List<WebShellSession> webShellSessions(List<SessionRecord> sessions, String actorId,
+            Map<String, SessionWorktreeStore.Descriptor> worktrees, SessionListPlacement placement, boolean detail) {
         if (sessions.isEmpty()) {
             return List.of();
         }
@@ -1429,6 +2243,11 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         List<String> boundIds = sessions.stream().filter(session -> session.workspace() != null)
                 .map(SessionRecord::sessionId).toList();
         Set<String> lifecycleOwners = store.findApprovalOwners(tenantId, actorId, boundIds);
+        Set<String> unsupportedStorages = workspaces.unsupportedFileStorageIds(tenantId,
+                sessions.stream().map(SessionRecord::workspace)
+                        .filter(Objects::nonNull)
+                        .map(ContextBinding::getStorageId)
+                        .collect(Collectors.toSet()));
         var lifecycleOperations = store.findLatestLifecycleOperations(tenantId, ids);
         List<String> approvalIds = sessions.stream().filter(WorkspaceToolProfiles::supportsApprovalSelection)
                 .map(SessionRecord::sessionId).toList();
@@ -1440,7 +2259,13 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         Map<String, WebShellModelSelection> modelSelections = store.findModelSelections(tenantId, boundIds);
         var compressions = store.contextCompressionStates(tenantId, boundIds);
         Map<String, WebShellModelContext> modelContexts = store.findModelContexts(tenantId, boundIds);
-        boolean modelSelectionSupported = !store.modelOptions().isEmpty() && harness.supportsModelSelection();
+        Map<String, List<WebShellSessionPr>> sessionPrs = sessionPrStore == null
+                ? Map.of() : sessionPrStore.findSessionPrs(tenantId, ids);
+        boolean modelSelectionSupported = !boundIds.isEmpty() && harness.supportsModelSelection()
+                && !store.modelOptions(tenantId, actorId, harness.supportsHostModelCatalog()).isEmpty();
+        // Deliberately Harness-bound: the advertisement reports whether the
+        // journal copy can stay in sync, not whether the SQL rename can succeed
+        // (it succeeds offline too). Do not relax this to always-true.
         boolean renameSupported = harness.isAvailable() && harness.supportsFencedTitles();
         Set<String> closed = completedWorkspaceCloses(tenantId, sessions);
         boolean compressionSupported = harness.supportsContextCompression();
@@ -1449,11 +2274,11 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         // facts read covers both id sets, retaining each capability's gates.
         Set<String> shaped = sessions.stream().filter(session -> inputPolicy.maySubmitShape(session, worktrees.get(session.sessionId())))
                 .map(SessionRecord::sessionId)
-                .collect(java.util.stream.Collectors.toSet());
+                .collect(Collectors.toSet());
         Set<String> contextShaped = sessions.stream().filter(session -> mayChangeContextShape(session, worktrees.get(session.sessionId())))
                 .map(SessionRecord::sessionId)
-                .collect(java.util.stream.Collectors.toSet());
-        Set<String> candidateIds = new java.util.HashSet<>(shaped);
+                .collect(Collectors.toSet());
+        Set<String> candidateIds = new HashSet<>(shaped);
         candidateIds.addAll(contextShaped);
         sessions.stream().filter(session -> mayCompressShape(session, worktrees.get(session.sessionId())))
                 .map(SessionRecord::sessionId).forEach(candidateIds::add);
@@ -1462,7 +2287,7 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
                         .filter(session -> candidateIds.contains(
                                 session.sessionId()))
                         .map(session -> session.workspace().getWorkspaceId())
-                        .collect(java.util.stream.Collectors.toSet());
+                        .collect(Collectors.toSet());
         Map<String, ManagedWorkspaceRegistry.ReadableGrant> grants =
                 grantWorkspaces.isEmpty() || actorId == null
                         || actorId.isEmpty() ? Map.of()
@@ -1478,15 +2303,70 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
                 candidateIds.isEmpty() || !operatorGrant ? Set.of()
                         : store.sessionsWithExecutionRegistryFacts(tenantId,
                                 candidateIds);
+        List<String> publicChildIds = sessions.stream()
+                .filter(session -> session.publicChildAgentsVersion() == 1)
+                .map(SessionRecord::sessionId).toList();
+        boolean publicChildAgentsSupported = !publicChildIds.isEmpty() && harness.supportsPublicChildAgents();
+        List<SessionRecord> planModeEligible = harness.supportsPlanMode()
+                ? sessions.stream()
+                        .filter(session -> session.deletedAt() == null
+                                && approvalSupported
+                                && WorkspaceToolProfiles.supportsApprovalSelection(session)
+                                && (session.agentDefinitionDigest() == null || definitionApprovalSupported)
+                                && lifecycleOwners.contains(session.sessionId())
+                                && mayChangeContext(session, contextShaped, grants, executable))
+                        .toList()
+                : List.of();
+        List<String> externalApprovalIds = sessions.stream()
+                .filter(session -> WorkspaceToolProfiles.isExternal(session.toolProfile())
+                        && WorkspaceToolProfiles.supportsApprovalSelection(session))
+                .map(SessionRecord::sessionId).toList();
+        List<String> lineageIds = Stream.concat(
+                Stream.concat(publicChildIds.stream(), planModeEligible.stream().map(SessionRecord::sessionId)),
+                externalApprovalIds.stream()).distinct().toList();
+        Map<String, StoreModels.SessionLineage> childLineages = lineageIds.isEmpty()
+                ? Map.of() : store.findChildLineages(tenantId, lineageIds);
+        List<String> externalPackageCandidateIds = publicChildAgentsSupported
+                ? sessions.stream()
+                        .filter(session -> session.publicChildAgentsVersion() == 1
+                                && session.deletedAt() == null
+                                && ready(worktrees.get(session.sessionId()))
+                                && !childLineages.containsKey(session.sessionId()))
+                        .map(SessionRecord::sessionId).toList()
+                : List.of();
+        Set<String> externalPackageAdmissions = externalPackageCandidateIds.isEmpty()
+                ? Set.of() : store.externalPackageChildAdmissions(tenantId, externalPackageCandidateIds);
+        Map<ContextBinding, Boolean> externalPackageAllowed =
+                externalPackageAllowed(sessions, externalPackageAdmissions);
+        List<SessionRecord> planModeCandidates = planModeEligible.stream()
+                .filter(session -> !(session.publicChildAgentsVersion() == 1
+                        && childLineages.containsKey(session.sessionId())))
+                .toList();
+        Set<String> planModeSupported = !planModeCandidates.isEmpty() && harness.supportsPlanMode()
+                ? store.planModeSupportedSessions(tenantId, planModeCandidates, childLineages)
+                : Set.of();
+        Map<String, LocalHints> hints;
+        if (placement == null) {
+            hints = Map.of();
+        } else {
+            Set<String> terminalCandidates = webTerminalEnabled.getAsBoolean() ? sessions.stream()
+                    .filter(session -> WorkspaceToolProfiles.hasForegroundShell(session.toolProfile())
+                            && !(session.publicChildAgentsVersion() == 1 && childLineages.containsKey(session.sessionId()))
+                            && inputPolicy.maySubmitWorkspaceTurn(session, grants, executable, worktrees.get(session.sessionId()))
+                            && Boolean.TRUE.equals(foregroundShell(session, worktrees.get(session.sessionId()))))
+                    .map(SessionRecord::sessionId).collect(Collectors.toSet()) : Set.of();
+            hints = placement.localHints(tenantId, sessions, terminalCandidates);
+        }
         return sessions.stream()
-                .map(session -> webShellSession(session,
+                .map(session -> webShellSession(session, hints.get(session.sessionId()),
                         latestTurns.get(session.sessionId()),
-                        environmentEvents.get(session.sessionId()),
+                        webShellEnvironment(environmentEvents.get(session.sessionId()),
+                                detail && workerEnvironments != null ? workerEnvironments.detail(session) : Map.of()),
                         retention(session, closed),
                         session.workspace() == null || lifecycleOwners.contains(session.sessionId()),
                         lifecycleOperations.get(session.sessionId()),
                         inputPolicy.maySubmitWorkspaceTurn(session, grants, executable, worktrees.get(session.sessionId())),
-                        mayChangeContext(session, grants, executable, worktrees.get(session.sessionId())),
+                        mayChangeContext(session, contextShaped, grants, executable),
                         modelContexts.get(session.sessionId()),
                         modelSelections.get(session.sessionId()), modelSelectionSupported, renameSupported,
                         compressionSupported && mayCompressContext(session, grants, executable, worktrees.get(session.sessionId())),
@@ -1495,7 +2375,16 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
                         approvalSelections.get(session.sessionId()), approvalSupported
                                 && WorkspaceToolProfiles.supportsApprovalSelection(session)
                                 && (session.agentDefinitionDigest() == null || definitionApprovalSupported)
-                                && lifecycleOwners.contains(session.sessionId()), worktrees.get(session.sessionId())))
+                                && !(WorkspaceToolProfiles.isExternal(session.toolProfile())
+                                        && childLineages.containsKey(session.sessionId()))
+                                && lifecycleOwners.contains(session.sessionId()),
+                        WorkspaceGitCapabilities.project(gitCapabilities, actorId, session, worktrees.get(session.sessionId())),
+                        publicChildAgentsSupported,
+                        childLineages.containsKey(session.sessionId()),
+                        externalPackageAdmissions.contains(session.sessionId()),
+                        planModeSupported.contains(session.sessionId()),
+                        externalPackageAllowed, unsupportedStorages)
+                        .withPrs(sessionPrs.get(session.sessionId())))
                 .toList();
     }
 
@@ -1513,23 +2402,25 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
 
     private WebShellSession webShellSession(SessionRecord session,
             String actorId) {
-        return webShellSessions(List.of(session), actorId).getFirst();
+        return webShellSessions(List.of(session), actorId, false).getFirst();
     }
 
-    private WebShellSession webShellSession(SessionRecord session,
-            TurnSummary latestTurn, EventRecord environmentEvent,
+    private WebShellSession webShellSession(SessionRecord session, LocalHints local,
+            TurnSummary latestTurn, Map<String, Object> environment,
             boolean retention, boolean lifecycleOwner, WebShellLifecycleOperation lifecycleOperation,
             boolean maySubmit, boolean mayChangeContext,
             WebShellModelContext modelContext, WebShellModelSelection modelSelection,
             boolean modelSelectionSupported, boolean renameSupported,
             boolean compressionSupported, AgentStateStore.ContextCompressionState compression,
-            WebShellApprovalSelection approvalSelection, boolean approvalSupported, SessionWorktreeStore.Descriptor worktree) {
+            WebShellApprovalSelection approvalSelection, boolean approvalSupported, SessionWorktreeStore.Descriptor worktree,
+            boolean publicChildAgentsSupported, boolean childSession, boolean externalPackageChildAdmission,
+            boolean planModeSupported, Map<ContextBinding, Boolean> externalPackageAllowed,
+            Set<String> unsupportedStorages) {
         boolean visible = session.deletedAt() == null;
-        boolean publicChild = session.publicChildAgentsVersion() == 1
-                && store.findChildLineage(session.tenantId(), session.sessionId()) != null;
+        boolean publicChild = session.publicChildAgentsVersion() == 1 && childSession;
         maySubmit = maySubmit && !publicChild;
         mayChangeContext = mayChangeContext && !publicChild;
-        boolean close = visible && lifecycleOwner && supportsClose(session);
+        boolean close = visible && lifecycleOwner && supportsClose(session, local);
         boolean keep = visible && lifecycleOwner && retention;
         boolean approvalExecutable = approvalSelection == null || approvalSelection.revision() == 0
                 || supportsApprovalSelection(session);
@@ -1538,6 +2429,46 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         approvalExecutable = approvalExecutable && (approvalSelection == null
                 || (!"auto".equals(approvalSelection.mode()) || harness.supportsAutoApproval())
                 && (approvalSelection.permissionRules() == null || harness.supportsPermissionRules()));
+        Boolean foregroundShell = foregroundShell(session, worktree);
+        boolean shellAllowed = maySubmit && Boolean.TRUE.equals(foregroundShell);
+        boolean localTerminalOn = webTerminalEnabled.getAsBoolean();
+        boolean extTerminalOn = externalWebTerminalEnabled.getAsBoolean();
+        boolean extUserShellOn = externalUserShellEnabled.getAsBoolean();
+        boolean terminalOn = localTerminalOn || extTerminalOn;
+        boolean userShellOn = localTerminalOn || extUserShellOn;
+        Boolean terminal = terminalOn ? false : null;
+        Boolean userShell = userShellOn ? false : null;
+        if (shellAllowed && (terminalOn || userShellOn)) {
+            if (local != null) {
+                if (localTerminalOn) {
+                    terminal = local.terminal();
+                    userShell = terminal;
+                }
+            } else if (externalBindingPlacement.test(session)) {
+                if ((terminalOn && extTerminalOn) || (userShellOn && extUserShellOn)) {
+                    WorkspaceRuntimeResolver.ExternalTerminalHints hints =
+                            externalTerminalHints.apply(session);
+                    if (terminalOn && extTerminalOn) {
+                        terminal = hints.terminal();
+                    }
+                    if (userShellOn && extUserShellOn) {
+                        userShell = hints.userShell();
+                    }
+                }
+            } else {
+                Boolean terminalCapable = null;
+                if (terminalOn && localTerminalOn) {
+                    terminalCapable = localTerminalPlacementCapable.test(session);
+                    terminal = terminalCapable;
+                }
+                if (userShellOn && localTerminalOn) {
+                    if (terminalCapable == null) {
+                        terminalCapable = localTerminalPlacementCapable.test(session);
+                    }
+                    userShell = Boolean.TRUE.equals(terminalCapable);
+                }
+            }
+        }
         return new WebShellSession(
                 session.sessionId(),
                 session.title(),
@@ -1546,9 +2477,9 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
                 session.createdAt(),
                 session.updatedAt(),
                 latestTurn == null ? null : webShellTurn(latestTurn),
-                webShellEnvironment(environmentEvent),
+                environment,
                 session.lastSequence(),
-                webShellWorkspace(session, worktree),
+                webShellWorkspace(session, worktree, unsupportedStorages),
                 // Every Session serves its task list and detail; the tasks come from the
                 // Stage H records its Session store holds (H0c). The
                 // tombstone gate matches publicSession: every route these
@@ -1556,44 +2487,86 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
                 new WebShellSessionCapabilities(visible,
                         hasArtifacts(session),
                         hasActions(session), maySubmit && approvalExecutable, close, keep, keep,
-                        visible && lifecycleOwner && supportsDelete(session, retention),
-                        false, foregroundShell(session, worktree),
+                        visible && lifecycleOwner && supportsDelete(session, retention, local),
+                        false, foregroundShell,
                         visible && session.modelConfigDigest() == null && modelSelectionSupported && mayChangeContext,
-                        visible && approvalSupported && mayChangeContext && !Boolean.FALSE.equals(foregroundShell(session, worktree)),
-                        visible && maySubmit && harness.supportsInputAttachments(),
+                        visible && approvalSupported && mayChangeContext && !Boolean.FALSE.equals(foregroundShell),
+                        // Unbound Turns skip the Workspace admission conjuncts
+                        // (requireSubmitterFacts only enforces them when bound),
+                        // so an ACTIVE unbound Session advertises attachments
+                        // on the same harness capability instead of hiding them.
+                        visible && (maySubmit || (session.workspace() == null && !publicChild
+                                && "ACTIVE".equals(session.status())))
+                                && !WorkspaceToolProfiles.isExternal(session.toolProfile()) && harness.supportsInputAttachments(),
                         visible && "ACTIVE".equals(session.status()) && renameSupported
                                 && (session.workspace() == null || maySubmit),
                         visible && approvalExecutable && compressionSupported && compression.available(),
-                        childAgentsCapability(session, worktree)),
+                        childAgentsCapability(session, worktree, publicChildAgentsSupported, childSession,
+                                externalPackageChildAdmission, externalPackageAllowed),
+                        (session.workspace() == null || maySubmit) && supportsSideQueries(session),
+                        (session.workspace() == null || maySubmit) && supportsSideQueries(session),
+                        terminal, userShell,
+                        // Registration refuses a Workspace-less Session (mayExecute
+                        // requires a bound Workspace), so the capability must not
+                        // advertise it there.
+                        session.workspace() != null && maySubmit && supportsClientFiles(session),
+                        componentTimingsEnabled.getAsBoolean() && visible ? Boolean.TRUE : null),
                 session.workspace() != null || session.agentDefinitionDigest() != null
                         ? approvalSelection == null ? session.approvalMode() : approvalSelection.mode() : null,
                 modelContext, modelSelection, approvalSelection == null ? null : approvalSelection.revision(),
                 session.workspace() != null || session.agentDefinitionDigest() != null ? session.approvalMode() : null,
-                approvalSelection != null && approvalSelection.planMode(), visible && approvalSupported
-                        && mayChangeContext && harness.supportsPlanMode() && store.supportsPlanMode(session),
+                approvalSelection != null && approvalSelection.planMode(), planModeSupported,
                 compression.available() ? compression.compactionRevision() : null, compression.operationId(),
                 lifecycleOperation).withWorktree(worktree);
     }
 
     private boolean supportsDelete(SessionRecord session, boolean retention) {
-        if (CsiFilesRetirementProfile.PROFILE.equals(session.toolProfile())) {
-            return false;
-        }
-        return retention || session.workspace() != null
-                && RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())
-                && harness.supportsLifecycle(session.toolProfile());
+        return supportsDelete(session, retention, null);
     }
 
-    private Boolean childAgentsCapability(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {
+    private boolean supportsDelete(SessionRecord session, boolean retention, LocalHints local) {
+        return retention || session.workspace() != null && supportsClose(session, local);
+    }
+
+    private Boolean childAgentsCapability(SessionRecord session, SessionWorktreeStore.Descriptor worktree,
+            boolean publicChildAgentsSupported, boolean childSession, boolean externalPackageChildAdmission,
+            Map<ContextBinding, Boolean> externalPackageAllowed) {
         if (session.publicChildAgentsVersion() != 1) {
             return null;
         }
-        return session.deletedAt() == null && ready(worktree) && harness.supportsPublicChildAgents()
-                && store.findChildLineage(session.tenantId(), session.sessionId()) == null;
+        return session.deletedAt() == null && ready(worktree) && publicChildAgentsSupported
+                && !childSession
+                && (!externalPackageChildAdmission
+                        || Boolean.TRUE.equals(externalPackageAllowed.get(session.workspace())));
+    }
+
+    private Map<ContextBinding, Boolean> externalPackageAllowed(
+            List<SessionRecord> sessions, Set<String> admissions) {
+        if (admissions.isEmpty()) {
+            return Map.of();
+        }
+        Set<ContextBinding> bindings = sessions.stream()
+                .filter(session -> admissions.contains(session.sessionId()))
+                .map(SessionRecord::workspace)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        return bindings.isEmpty() ? Map.of()
+                : workspaces.externalPackageChildrenAllowed(bindings);
     }
 
     private Boolean foregroundShell(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {
-        if (session.workspace() == null || !WorkspaceToolProfiles.isPublicShell(session.toolProfile())) {
+        // The external Shell lane answers on its own negotiation and its own
+        // registered-storage eligibility, never on the local Shell switch:
+        // an operator that enabled local Shell must not thereby advertise it
+        // here, and vice versa.
+        if (session.workspace() != null && WorkspaceToolProfiles.isExternalShell(session.toolProfile())) {
+            return session.deletedAt() == null && ready(worktree)
+                    && externalContextShapeAllowed(session)
+                    && harness.supportsSavedLifecycle(session.toolProfile())
+                    && WorkspaceToolProfiles.admitsExternalApprovalMode(
+                            session.toolProfile(), session.approvalMode());
+        }
+        if (session.workspace() == null || !WorkspaceToolProfiles.hasForegroundShell(session.toolProfile())) {
             return null;
         }
         return session.deletedAt() == null && ready(worktree) && store.workspaceFilesEnabled() && store.workspaceShellEnabled()
@@ -1601,12 +2574,15 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
                 && (!"yolo".equals(session.approvalMode()) || supportsApprovalSelection(session));
     }
 
-    private static WebShellWorkspace webShellWorkspace(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {
+    private WebShellWorkspace webShellWorkspace(SessionRecord session, SessionWorktreeStore.Descriptor worktree,
+            Set<String> unsupportedStorages) {
         return session.workspace() == null ? null
                 : new WebShellWorkspace(session.workspace().getWorkspaceId(),
                         session.workspace().getCwdRelative(),
                         session.workspace().getContextRevision(),
-                        workspaceState(worktree));
+                        workspaceState(worktree),
+                        !WorkspaceToolProfiles.isExternal(session.toolProfile())
+                                && !unsupportedStorages.contains(session.workspace().getStorageId()));
     }
 
     private static PublicWorkspace publicWorkspace(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {
@@ -1622,9 +2598,13 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
     }
 
     private static Map<String, Object> webShellEnvironment(
-            EventRecord event) {
+            EventRecord event, Map<String, String> labels) {
+        Map<String, Object> environment = new LinkedHashMap<>();
+        if (!labels.isEmpty()) {
+            environment.put("workerEnvironment", labels);
+        }
         if (event == null) {
-            return null;
+            return environment.isEmpty() ? null : Map.copyOf(environment);
         }
         String state = switch (event.type()) {
             case "environment.provisioning" -> "starting";
@@ -1633,7 +2613,6 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
             default -> throw new IllegalStateException(
                     "Unexpected environment event: " + event.type());
         };
-        Map<String, Object> environment = new LinkedHashMap<>();
         environment.put("state", state);
         Object environmentId = event.data().get("environmentId");
         if (environmentId instanceof String) {
@@ -1653,7 +2632,7 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
                 turn.createdAt() / 1000,
                 turn.completedAt() == null ? null
                         : turn.completedAt() / 1000,
-                turn.errorCode());
+                visibleErrorCode(turn));
     }
 
     private static WebShellTurn webShellTurn(TurnSummary turn) {
@@ -1661,10 +2640,16 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
                 AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(turn.errorCode())
                         && ("RUNNING".equals(turn.status()) || "ACCEPTED".equals(turn.status()))
                         ? "recovery_blocked" : turn.status().toLowerCase(Locale.ROOT), turn.createdAt(),
-                turn.completedAt(), turn.errorCode());
+                turn.completedAt(), visibleErrorCode(turn));
     }
 
-    PublicEvent publicEvent(EventRecord event) {
+    // An Action park is dispatch bookkeeping: the Turn still runs and its
+    // Action is still requested.
+    private static String visibleErrorCode(TurnSummary turn) {
+        return AgentStateStore.HARNESS_ACTION_PARKED.equals(turn.errorCode()) ? null : turn.errorCode();
+    }
+
+    public PublicEvent publicEvent(EventRecord event) {
         return new PublicEvent(event.schemaVersion(),
                 event.projectionVersion(), event.sequence(), event.eventId(),
                 event.sessionId(), event.turnId(), event.itemId(),
@@ -1714,6 +2699,14 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
 
     private void dispatch(String tenantId, Admission admission,
             boolean workspaceBound) {
+        dispatch(tenantId, admission, workspaceBound, false);
+    }
+
+    // worktreeChecked: the admission's own transaction found the worktree
+    // ready, so a re-read here would only repeat it; the dispatcher's claim
+    // checks it again either way.
+    private void dispatch(String tenantId, Admission admission,
+            boolean workspaceBound, boolean worktreeChecked) {
         // A replay answers while the Harness is down or the Workspace files
         // are off, but the replay itself must not spend the Turn's
         // pre-admission budget: re-dispatching here would let a client's
@@ -1725,12 +2718,12 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         // sweep is the spender, not the rescuer.
         if (admission.turnId() != null && harness.isAvailable()
                 && (!workspaceBound || harness.isWorkspaceFilesAvailable())
-                && (worktreeReady(tenantId, admission.sessionId())
+                && (worktreeChecked || worktreeReady(tenantId, admission.sessionId())
                         || store.findTurn(tenantId, admission.sessionId(), admission.turnId())
                                 .filter(turn -> "CANCELLING".equals(turn.status())).isPresent())) {
-            if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
-                org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-                        new org.springframework.transaction.support.TransactionSynchronization() {
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(
+                        new TransactionSynchronization() {
                             @Override
                             public void afterCommit() { coordinator.dispatch(tenantId, admission.sessionId(), admission.turnId()); }
                         });
@@ -1801,6 +2794,7 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
     // cancel still answers through an outage — the same split as submit.
     private void requireCancellerRole(SessionRecord session,
             String actorId) {
+        ManagedWorkspaceRegistry.requireSessionVisibility(session, actorId, workspaces);
         if (session.workspace() != null
                 && !workspaces.accessOf(session.tenantId(), actorId,
                         session.workspace().getWorkspaceId())
@@ -1814,6 +2808,41 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         if (session.workspace() != null && !inputPolicy.maySubmitShape(session, null)) {
             inputPolicy.requireLegacyWorkspace(session, actorId);
         }
+    }
+
+    public CompletionStage<Void> retryInitialWorkspaceRuntime(String tenantId, String actorId,
+            String sessionId) {
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        if (session.workspace() != null && !workspaces.accessOf(tenantId, actorId,
+                session.workspace().getWorkspaceId()).atLeast(WorkspaceAccess.OPERATOR)) {
+            throw new ManagedAgentException(403, "session_operation_forbidden",
+                    "Only a Workspace operator may retry its Runtime.");
+        }
+        if (session.workspace() == null || !"ACTIVE".equals(session.status())
+                || runtimeWarmer == null || !runtimeWarmer.isEnabled()) {
+            throw new ManagedAgentException(409, "runtime_retry_unavailable",
+                    "The Session does not admit a Workspace Runtime retry.");
+        }
+        // The caller's deadline must not complete the Broker's in-flight attempt.
+        return runtimeWarmer.retryInitialWorkspaceRuntime(tenantId, sessionId)
+                .toCompletableFuture().copy().orTimeout(25, TimeUnit.SECONDS)
+                .exceptionally(error -> {
+                    Throwable cause = error;
+                    while (cause instanceof CompletionException && cause.getCause() != null) {
+                        cause = cause.getCause();
+                    }
+                    if (cause instanceof TimeoutException
+                            || cause instanceof RuntimeBrokerException broker
+                                    && (broker.isRetryable() || "workspace_migrating".equals(broker.getCode()))) {
+                        throw new ManagedAgentException(503, "runtime_retry_pending",
+                                "The original Workspace Runtime is not ready yet. Retry later.", cause);
+                    }
+                    if (cause instanceof RuntimeBrokerException) {
+                        throw new ManagedAgentException(409, "runtime_retry_unavailable",
+                                "The original Workspace Runtime could not be verified for this Session.", cause);
+                    }
+                    throw new CompletionException(cause);
+                });
     }
 
     void requireRecoveryOperator(SessionRecord session, String actorId) {
@@ -1852,10 +2881,11 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
 
     // Model, approval and plan changes share the caller and execution
     // authority checks for changing an existing Session context.
-    private boolean mayChangeContext(SessionRecord session,
+    private static boolean mayChangeContext(SessionRecord session,
+            Set<String> contextShaped,
             Map<String, ManagedWorkspaceRegistry.ReadableGrant> grants,
-            java.util.Set<String> executable, SessionWorktreeStore.Descriptor worktree) {
-        if (!mayChangeContextShape(session, worktree)) {
+            Set<String> executable) {
+        if (!contextShaped.contains(session.sessionId())) {
             return false;
         }
         var grant = grants.get(session.workspace().getWorkspaceId());
@@ -1882,7 +2912,30 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         return session.workspace() != null && "ACTIVE".equals(session.status())
                 && session.deletedAt() == null && store.workspaceFilesEnabled()
                 && ready(worktree)
-                && (runtimeWarmer == null || runtimeWarmer.supportsWorkspaceContextChange(session.workspace()));
+                && (WorkspaceToolProfiles.isExternal(session.toolProfile())
+                        ? externalContextShapeAllowed(session)
+                        : runtimeWarmer == null || runtimeWarmer.supportsWorkspaceContextChange(session.workspace()));
+    }
+
+    /**
+     * Shape-only answer for the external profile, whose eligibility reads the
+     * durable registration. That read refuses an unreadable, ambiguous or
+     * undecodable record by throwing, while this predicate renders a capability
+     * flag for every row of a Session page — letting it propagate would turn one
+     * bad registration into a failed listing for unrelated Sessions.
+     *
+     * A refusal means eligibility is unproven, so the flag is false. Admission
+     * still calls the throwing check on the mutating path, so nothing is
+     * admitted on this weaker answer.
+     */
+    private boolean externalContextShapeAllowed(SessionRecord session) {
+        try {
+            return WorkspaceToolProfiles.isExternalShell(session.toolProfile())
+                    ? workspaces.externalShellAllowed(session.workspace())
+                    : workspaces.externalFilesAllowed(session.workspace());
+        } catch (RuntimeException unproven) {
+            return false;
+        }
     }
 
     void requireLegacyWorkspace(String tenantId, String actorId,
@@ -1898,11 +2951,64 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
     }
 
     void requireReadGrant(SessionRecord session, String actorId) {
+        ManagedWorkspaceRegistry.requireSessionVisibility(session, actorId, workspaces);
         if (session.workspace() != null && !workspaces.canRead(session.tenantId(),
                 actorId, session.workspace().getWorkspaceId())) {
             throw new ManagedAgentException(404,
                     "session_not_found", "The Session was not found.");
         }
+    }
+
+    /**
+     * The Managed Web Terminal handshake admission: a readable, active,
+     * Workspace-bound Shell Session whose Shell opt-ins and persisted
+     * approval are valid, and whose caller holds OPERATOR on the Workspace.
+     * The terminal deployment opt-in and the terminal-capable Runtime
+     * binding are checked by the relay, not here. A human terminal is not a
+     * model tool call, so the per-command approval mode does not gate it;
+     * the OPERATOR grant plus the deployment opt-in are the boundary.
+     */
+    public SessionRecord admitTerminalSession(String tenantId, String actorId,
+            String sessionId) {
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        if (!"ACTIVE".equals(session.status())) {
+            throw new ManagedAgentException(409, "session_operation_active",
+                    "The Session is not active.");
+        }
+        // Authorization before capability, like every other OPERATOR surface:
+        // a caller below the grant learns the role refusal, not whether the
+        // Session happens to carry a Shell.
+        if (session.workspace() != null && !workspaces.accessOf(session.tenantId(),
+                actorId, session.workspace().getWorkspaceId())
+                .atLeast(WorkspaceAccess.OPERATOR)) {
+            throw new ManagedAgentException(403, "session_operation_forbidden",
+                    "Only a Workspace operator may open a terminal.");
+        }
+        var worktree = store.findSessionWorktree(tenantId, sessionId);
+        if (!Boolean.TRUE.equals(foregroundShell(session, worktree))) {
+            throw new ManagedAgentException(409, "workspace_unavailable",
+                    "The Session does not admit a terminal.");
+        }
+        return session;
+    }
+
+    public String requireIdleForUserShell(String tenantId, String sessionId, String executionId) {
+        return store.requireIdleForUserShell(tenantId, sessionId, executionId);
+    }
+
+    /** Records a completed user-initiated shell command into the Session public event stream. */
+    public void recordUserShellCompleted(String tenantId, String sessionId,
+            UserShellCommandResult result) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("id", result.executionId());
+        data.put("command", result.command());
+        data.put("output", result.output());
+        data.put("exitCode", result.exitCode());
+        data.put("truncated", result.truncated());
+        data.put("timedOut", result.timedOut());
+        data.put("aborted", result.aborted());
+        store.appendPublicEventIfAbsent(tenantId, sessionId, null,
+                "user_shell.completed", data, false, result.executionId());
     }
 
     /**
@@ -1944,6 +3050,9 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         if (command == null) {
             return null;
         }
+        if (!session.sessionId().equals(command.sessionId())) {
+            requireReceiptVisibility(command, actorId);
+        }
         if (!recordedByCaller(command, actorId)) {
             requireReplayCreator(session, actorId);
         }
@@ -1963,17 +3072,6 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         if (!admission.replayed()) {
             return;
         }
-        requireReplayActor(tenantId, operation, idempotencyKey, session,
-                actorId);
-    }
-
-    // The probe half, standing alone for the mutation routes whose replay
-    // arms carry no Admission: rename's in-store COMPLETED read-back has
-    // only the command row to interrogate. The read stays a plain probe —
-    // never a locking one, so AgentStateStore's replay-probe rule still
-    // holds.
-    private void requireReplayActor(String tenantId, String operation,
-            String idempotencyKey, SessionRecord session, String actorId) {
         store.findCommand(tenantId, operation, idempotencyKey)
                 .filter(command -> !recordedByCaller(command, actorId))
                 .ifPresent(command -> requireReplayCreator(session,
@@ -2000,8 +3098,20 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
         return inputPolicy.supportsUserMessageQueue();
     }
 
+    public boolean supportsUserMessageSendNow() {
+        return inputPolicy.supportsUserMessageSendNow();
+    }
+
+    public boolean requestUserMessageSendNow(String tenantId, String sessionId) {
+        return inputPolicy.requestUserMessageSendNow(tenantId, sessionId);
+    }
+
     public SessionRecord authorizeUserMessageActor(String tenantId, String actorId, String sessionId) {
         return inputPolicy.authorizeUserMessageActor(tenantId, actorId, sessionId);
+    }
+
+    public SessionRecord authorizeUserMessageRead(String tenantId, String actorId, String sessionId) {
+        return inputPolicy.authorizeUserMessageRead(tenantId, actorId, sessionId);
     }
 
     public SessionRecord authorizeUserMessages(String tenantId, String actorId, String sessionId) {
@@ -2021,14 +3131,6 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
     private static List<Map<String, Object>> normalizeInput(
             List<Map<String, Object>> input) {
         return ManagedUserMessagePolicy.normalizeInput(input);
-    }
-
-    private static Object normalizeValue(Object value) {
-        return ManagedUserMessagePolicy.normalizeValue(value);
-    }
-
-    static String replaceLoneSurrogates(String text) {
-        return ManagedUserMessagePolicy.replaceLoneSurrogates(text);
     }
 
     private static String metadataTitle(String explicitTitle,
@@ -2198,7 +3300,7 @@ public class ManagedAgentService implements com.alibaba.qwen.code.managedagent.c
     }
 
     private CommandAdmission response(String tenantId, Admission admission) {
-        var operation = store.findOperation(tenantId, admission.sessionId(),
+        var operation = store.findTurnCommandOperation(tenantId, admission.sessionId(),
                 Objects.requireNonNull(admission.operationId(), "Turn admission operation"))
                 .orElseThrow(() -> new IllegalStateException("Turn admission operation is missing"));
         return new CommandAdmission(admission.sessionId(), admission.turnId(),

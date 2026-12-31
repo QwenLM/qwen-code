@@ -5,9 +5,11 @@ import com.alibaba.qwen.code.managedagent.config.SshRuntimeSettings;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.AcceptanceVerdict;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ParkedOperation;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
-import com.alibaba.qwen.code.managedagent.persistence.SshWorkspaceStore;
+import com.alibaba.qwen.code.managedagent.repository.SshWorkspaceStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.provisioning.ssh.SshConnectionManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,7 +36,7 @@ import static org.mockito.Mockito.when;
 
 class SshWorkspaceServiceTest {
     private ManagedAgentProperties properties;
-    private SshWorkspaceStore store;
+    private JdbcSshWorkspaceStore store;
     private SshConnectionManager connections;
     private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
@@ -49,7 +51,7 @@ class SshWorkspaceServiceTest {
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
         ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
-        store = new SshWorkspaceStore(jdbc, new DataSourceTransactionManager(source));
+        store = new JdbcSshWorkspaceStore(jdbc, new DataSourceTransactionManager(source));
         connections = mock(SshConnectionManager.class);
     }
 
@@ -125,7 +127,7 @@ class SshWorkspaceServiceTest {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
             Map<String, Object> request = invocation.getArgument(1);
             if ("register-storage".equals(request.get("operation"))) {
-                marker.set(com.alibaba.qwen.code.managedagent.repository.SshWorkspaceStore.object(request, "marker"));
+                marker.set(SshWorkspaceStore.object(request, "marker"));
                 return Map.of("identity", identity, "marker", marker.get());
             }
             var result = new LinkedHashMap<String, Object>();
@@ -223,7 +225,7 @@ class SshWorkspaceServiceTest {
             assertThat(reconcile(service, intent)).isEqualTo(AcceptanceVerdict.unknown());
             assertThat(service.get("tenant", "actor", intent.operationId()).status()).isEqualTo("recovery_blocked");
             when(connections.bootstrap(any(), any())).thenThrow(new IllegalStateException("node unreachable"));
-            var parked = new ParkedOperation("tenant", null, intent.operationId(), SshWorkspaceStore.OPERATION);
+            var parked = new ParkedOperation("tenant", null, intent.operationId(), JdbcSshWorkspaceStore.OPERATION);
             assertThatThrownBy(() -> service.read(parked)).isInstanceOf(IllegalStateException.class);
         }
         properties.getRuntimeBroker().getSsh().setNodes(List.of(new SshRuntimeSettings.Node("mac", "Mac",
@@ -254,10 +256,39 @@ class SshWorkspaceServiceTest {
         org.mockito.Mockito.verify(connections, org.mockito.Mockito.never()).bootstrap(any(), any());
     }
 
+    @Test
+    void githubForwardsSessionFileScopeWhenPresentAndOmitsWhenNull() {
+        var operation = store.begin("tenant", "actor", "key-gh", "mac", "/work/project", "Project");
+        var intent = store.claim("tenant", "actor", operation.operationId(), "owner");
+        store.reserve(intent, "owner", Map.of("nodeId", "mac", "identity", IDENTITY, "marker", marker(intent),
+                "qwenVersion", "0.25.1"));
+        store.complete(intent, "owner");
+        properties.getRuntimeBroker().getSsh().setEnabled(true);
+        var binding = new ContextBinding(
+                "tenant", intent.workspaceId(), 1L, intent.storageId(), "sub", "cfg", 1);
+        var scope = Map.<String, Object>of("worktreeRoot", "/work/wt-1");
+        var github = Map.<String, Object>of("protocolVersion", 1, "operation", "resolve", "ref", "#42");
+        when(connections.bootstrap(any(), any())).thenReturn(Map.of(
+                "qwenVersion", "0.25.1",
+                "github", Map.of("protocolVersion", 1, "kind", "ok")));
+
+        try (var service = new SshWorkspaceService(properties, store, connections)) {
+            service.github(binding, scope, github);
+            service.github(binding, github);
+        }
+
+        var captor = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(connections, org.mockito.Mockito.times(2)).bootstrap(any(), captor.capture());
+        assertThat(captor.getAllValues().get(0).get("sessionFileScope")).isEqualTo(scope);
+        assertThat(captor.getAllValues().get(0).get("github")).isEqualTo(github);
+        assertThat(captor.getAllValues().get(1)).doesNotContainKey("sessionFileScope");
+        assertThat(captor.getAllValues().get(1).get("github")).isEqualTo(github);
+    }
+
     private static final Map<String, Object> IDENTITY = Map.of("root", "/work/project", "hostId", "host",
             "device", "1", "inode", "2", "birthTime", "3");
 
-    private SshWorkspaceStore.Intent parkedReservation() {
+    private JdbcSshWorkspaceStore.Intent parkedReservation() {
         var operation = store.begin("tenant", "actor", "key", "mac", "/work/project", "Project");
         var intent = store.claim("tenant", "actor", operation.operationId(), "owner");
         store.reserve(intent, "owner", Map.of("nodeId", "mac", "identity", IDENTITY, "marker", marker(intent),
@@ -267,7 +298,7 @@ class SshWorkspaceServiceTest {
         return intent;
     }
 
-    private static Map<String, Object> marker(SshWorkspaceStore.Intent intent) {
+    private static Map<String, Object> marker(JdbcSshWorkspaceStore.Intent intent) {
         var marker = new LinkedHashMap<String, Object>(IDENTITY);
         marker.put("version", 2);
         marker.put("tenantId", intent.tenantId());
@@ -287,7 +318,7 @@ class SshWorkspaceServiceTest {
         });
     }
 
-    private AcceptanceVerdict reconcile(SshWorkspaceService service, SshWorkspaceStore.Intent intent) {
+    private AcceptanceVerdict reconcile(SshWorkspaceService service, JdbcSshWorkspaceStore.Intent intent) {
         assertThat(service.parked(10)).extracting(ParkedOperation::operationId).containsExactly(intent.operationId());
         var parked = service.parked(10).getFirst();
         var verdict = service.read(parked).orElseThrow();
@@ -300,6 +331,9 @@ class SshWorkspaceServiceTest {
     private void assertOnlyProbed() {
         var captor = org.mockito.ArgumentCaptor.forClass(Map.class);
         org.mockito.Mockito.verify(connections, org.mockito.Mockito.atLeastOnce()).bootstrap(any(), captor.capture());
-        assertThat(captor.getAllValues()).allSatisfy(request -> assertThat(request.get("operation")).isEqualTo("probe"));
+        assertThat(captor.getAllValues()).allSatisfy(request -> {
+            assertThat(request.get("operation")).isEqualTo("probe");
+            assertThat(request.containsKey("readOnlyCwd")).isFalse();
+        });
     }
 }

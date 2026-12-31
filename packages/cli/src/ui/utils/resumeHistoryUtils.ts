@@ -19,6 +19,10 @@ import type {
   GoalStateCause,
   HistoryGap,
 } from '@qwen-code/qwen-code-core';
+import {
+  recordedSkillActivation,
+  toolSkillActivation,
+} from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
 import { getToolResponseDisplayText } from '@qwen-code/qwen-code-core/utils/generateContentResponseUtilities.js';
 import { isGoalCheckpointBookkeepingRecord } from '@qwen-code/qwen-code-core/goals/goal-card.js';
 import { parseGoalStateRecordPayloadV2 } from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
@@ -189,6 +193,7 @@ function convertToHistoryItems(
   historyGaps?: HistoryGap[],
 ): HistoryItemWithoutId[] {
   const items: HistoryItemWithoutId[] = [];
+  const invocationRows = new Map<string, number>();
   const gapByChildUuid = indexGapsByChild(historyGaps);
   const pendingAtCommands: AtCommandRecordPayload[] = [];
   let atCommandCounter = 0;
@@ -293,6 +298,7 @@ function convertToHistoryItems(
       // reconstructHistory truncates to the tail, so the at-command buffer is
       // already empty here; this keeps the invariant if that ever changes.
       pendingAtCommands.length = 0;
+      invocationRows.clear();
       lastGoalStateSnapshot = undefined;
       lastGoalStateCause = undefined;
       items.push(createHistoryGapItem(gap));
@@ -346,6 +352,8 @@ function convertToHistoryItems(
             typeof payload.sentToModel === 'boolean'
               ? payload.sentToModel
               : undefined;
+          if (promptId && sentToModel === false)
+            invocationRows.set(promptId, items.length);
           items.push({
             type: 'user',
             text: payload.rawCommand,
@@ -509,12 +517,24 @@ function convertToHistoryItems(
             ? '[User message with attachments]'
             : extractTextFromParts(projection.parts));
         if (text) {
-          items.push({
+          const activation = recordedSkillActivation(record.systemPayload);
+          const skill = 'skillActivation' in activation;
+          const row: HistoryItemWithoutId = {
             type: 'user',
             text,
+            ...activation,
+            ...(skill && { sentToModel: true }),
             ...(promptId ? { promptId } : {}),
             ...(rewindId ? { rewindId } : {}),
-          });
+          };
+          const index =
+            skill && promptId ? invocationRows.get(promptId) : undefined;
+          if (index !== undefined && promptId) {
+            items[index] = row;
+            invocationRows.delete(promptId);
+          } else {
+            items.push(row);
+          }
         }
         break;
       }
@@ -590,6 +610,7 @@ function convertToHistoryItems(
           // Add placeholder tool call to current group
           currentToolGroup.push({
             callId: fc.id,
+            ...toolSkillActivation(fc.name, fc.args),
             name: tool?.displayName || fc.name,
             description: tool ? formatToolDescription(tool, fc.args) : '',
             // Rendered inline only when `ui.showToolCallArgs` is on, so a
@@ -791,22 +812,41 @@ export function stripSuppressOnRestore<T extends Pick<HistoryItem, 'display'>>(
   };
 }
 
+/**
+ * Counts the resumed user turns that the visible Prompts statistic tracks.
+ * Mirrors the live counter, which advances only for UserQuery / Cron /
+ * Teammate sends: background and agent records are `type: 'user'` but never a
+ * real user prompt, so counting them would inflate the statistic on resume
+ * (the exact inflation the promptCount/userPromptCount split prevents). Cold
+ * background notifications are excluded, but a Teammate turn records as
+ * `subtype: 'notification'` with `teammateTurn: true` and stays counted
+ * (R15-1/R17-1); cron records stay counted too.
+ */
+export function computeResumedUserTurnCount(
+  records: readonly ChatRecord[],
+): number {
+  return records.filter(
+    (m) =>
+      m.type === 'user' &&
+      m.subtype !== 'mid_turn_user_message' &&
+      m.subtype !== 'realtime_message' &&
+      m.subtype !== 'goal_runtime' &&
+      m.subtype !== 'agent_mention' &&
+      m.subtype !== 'agent_message' &&
+      (m.subtype !== 'notification' || m.teammateTurn === true),
+  ).length;
+}
+
 /** Seeds a resumed prompt counter past both recorded turns and claimed ids. */
 export function computeResumedPromptCountSeed(
   records: readonly ChatRecord[],
   sessionId: string,
 ): number {
-  const userTurnCount = records.filter(
-    (m) =>
-      m.type === 'user' &&
-      m.subtype !== 'mid_turn_user_message' &&
-      m.subtype !== 'realtime_message',
-  ).length;
   if (records.length === 0) {
     return 0;
   }
   return Math.max(
-    userTurnCount,
+    computeResumedUserTurnCount(records),
     computeInitialTurnFromHistory(records, sessionId) + 1,
   );
 }

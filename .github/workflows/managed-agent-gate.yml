@@ -1,12 +1,12 @@
 name: 'Managed Agent gate'
 
-# Design: docs/design/2026-10-16-managed-agent-gate.md. The required check is
-# the `Managed Agent gate` job below; every other job here is advisory.
+# Design: docs/design/2026-11-25-managed-agent-path-checks.md. The required
+# check is the `Managed Agent gate` job below; every other job here is
+# advisory. Full SDK Java coverage runs in sdk-java.yml (nightly schedule,
+# manual workflow_dispatch, and release-sdk-java.yml), not on PR approvals.
 on:
   pull_request:
     branches: ['main']
-  pull_request_review:
-    types: ['submitted']
   push:
     branches: ['main']
   merge_group:
@@ -14,21 +14,11 @@ on:
 permissions:
   contents: 'read'
 
-# One group per pull request, so a push that supersedes an in-flight approval
-# run cancels it: that run would otherwise keep going for ~125 minutes and then
-# report a head branch protection no longer reads. cancel-in-progress is a
-# property of the incoming run and stays true only for pull_request, so a second
-# approval queues behind the first full run and then finds it through the
-# deduplication below instead of starting another. A group keeps one pending
-# run and a newcomer cancels it whatever cancel-in-progress says, so a review
-# that is not an approval gets a group of its own and cannot cancel an
-# approval run waiting there. Main pushes stay keyed per commit.
+# One group per pull request, so a newer push cancels an in-flight fast run on
+# an obsolete head. Main pushes stay keyed per commit.
 concurrency:
   group: >-
-    managed-agent-gate-${{ github.event_name == 'pull_request_review' &&
-    github.event.review.state != 'approved' &&
-    format('review-{0}', github.event.review.id) ||
-    github.event.pull_request.number ||
+    managed-agent-gate-${{ github.event.pull_request.number ||
     github.event_name == 'push' && github.sha ||
     github.ref }}
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
@@ -36,24 +26,14 @@ concurrency:
 jobs:
   scope:
     name: 'Select the Managed Agent tier'
-    # Only an approval on an open pull request can select a tier above none
-    # (see `Choose the tier`), so any other review starts no job and costs no
-    # runner. On a touched PR its only possible check was the informational
-    # one; on an untouched PR the same head's pull_request run already reports
-    # `Managed Agent gate`. A review submitted after the pull request closed
-    # cannot gate anything — its head already merged or was abandoned — and
-    # the push arm covers the merged tree.
-    if: "${{ github.event_name != 'pull_request_review' || (github.event.review.state == 'approved' && github.event.pull_request.state == 'open') }}"
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 10
     permissions:
-      actions: 'read'
-      checks: 'read'
       contents: 'read'
     outputs:
       sha: '${{ steps.paths.outputs.sha }}'
       tier: '${{ steps.tier.outputs.tier }}'
-      touched: '${{ steps.paths.outputs.touched }}'
+      coverage: '${{ steps.paths.outputs.coverage }}'
     steps:
       - name: 'Restore workspace ownership'
         if: "${{ runner.environment == 'self-hosted' }}"
@@ -173,8 +153,8 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      # Pull request and review events check out the test merge commit, whose
-      # first parent is the base, so the diff is the PR's own change set.
+      # Pull request events check out the test merge commit, whose first parent
+      # is the base, so the diff is the PR's own change set.
       - name: 'Match the changed paths'
         id: 'paths'
         env:
@@ -189,70 +169,20 @@ jobs:
             *) base="$(git rev-parse HEAD^1)" ;;
           esac
           if [[ "${base}" =~ ^0+$ ]]; then
-            touched=true
+            coverage=both
           else
             git fetch --no-tags --depth=1 origin "${base}"
-            # quotePath off: git's default octal-quoted rendering of a
-            # non-ASCII path matches none of the matcher's ^-anchored
-            # patterns and would fail this classification open.
-            touched="$(git -c core.quotePath=false diff --name-only --no-renames "${base}" HEAD | node .github/scripts/managed-agent-gate-scope.mjs)"
+            coverage="$(git diff --name-only --no-renames -z "${base}" HEAD | node .github/scripts/managed-agent-gate-scope.mjs)"
           fi
-          echo "touched=${touched}" >> "${GITHUB_OUTPUT}"
+          echo "coverage=${coverage}" >> "${GITHUB_OUTPUT}"
           echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
 
-      # The full suite runs once per head commit, on its first approval:
-      # dismissed stale approvals mean that approval follows the last push.
-      # A later approval reruns it only if no earlier approval run passed.
       - name: 'Choose the tier'
         id: 'tier'
         env:
           EVENT_NAME: '${{ github.event_name }}'
-          TOUCHED: '${{ steps.paths.outputs.touched }}'
-          REVIEW_STATE: '${{ github.event.review.state }}'
-          REVIEW_AUTHOR_ASSOCIATION: '${{ github.event.review.author_association }}'
-          BASE_REF: '${{ github.event.pull_request.base.ref }}'
-          HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
-          PR_NUMBER: '${{ github.event.pull_request.number }}'
-          GH_TOKEN: '${{ github.token }}'
-          REPO: '${{ github.repository }}'
-          RUN_ID: '${{ github.run_id }}'
-        run: |-
-          set -euo pipefail
-          tier=none
-          if [[ "${TOUCHED}" == 'true' ]]; then
-            case "${EVENT_NAME}" in
-              pull_request | push | merge_group) tier=fast ;;
-              pull_request_review)
-                # A maintainer's approval only. qwen-triage-finalize.yml watches
-                # this workflow and posts a deferred APPROVE once a PR's checks
-                # land green, so an ungated check lets the gate's own fast tier
-                # buy the most expensive run in the repository with no human
-                # involved. An empty association fails closed the same way.
-                if [[ "${REVIEW_STATE}" == 'approved' && "${BASE_REF}" == 'main' &&
-                  ' OWNER MEMBER COLLABORATOR ' == *" ${REVIEW_AUTHOR_ASSOCIATION} "* ]]; then
-                  tier=full
-                  urls="$(gh api "repos/${REPO}/commits/${HEAD_SHA}/check-runs?check_name=Managed%20Agent%20gate&per_page=100" \
-                    --jq '.check_runs[] | select(.status != "completed" or .conclusion == "success") | .details_url')"
-                  for run in $({ grep -oE '/runs/[0-9]+/' <<< "${urls}" || true; } | tr -dc '0-9\n' | sort -u); do
-                    [[ "${run}" == "${RUN_ID}" ]] && continue
-                    IFS=$'\t' read -r event prs <<< "$(gh api "repos/${REPO}/actions/runs/${run}" --jq '[.event, ([.pull_requests[].number] | map(tostring) | join(" "))] | @tsv')"
-                    # A passing check of the required name covers this head
-                    # only when it came from THIS pull request's review run
-                    # whose callee actually ran: another PR's review run on
-                    # the shared head sha and a run that reported without a
-                    # suite both ran no Java lane.
-                    [[ "${event}" == 'pull_request_review' ]] || continue
-                    [[ " ${prs} " == *" ${PR_NUMBER} "* ]] || continue
-                    [[ "$(gh api "repos/${REPO}/actions/runs/${run}/jobs?per_page=100" --jq '[.jobs[].name | startswith("SDK Java (full)")] | any')" == 'true' ]] || continue
-                    echo "Run ${run} already covers ${HEAD_SHA}."
-                    tier=none
-                    break
-                  done
-                fi
-                ;;
-            esac
-          fi
-          echo "tier=${tier}" >> "${GITHUB_OUTPUT}"
+          COVERAGE: '${{ steps.paths.outputs.coverage }}'
+        run: 'bash .github/scripts/managed-agent-gate-tier.sh'
 
   suite:
     name: 'SDK Java (${{ needs.scope.outputs.tier }})'
@@ -264,35 +194,26 @@ jobs:
     with:
       ref: '${{ needs.scope.outputs.sha }}'
       tier: '${{ needs.scope.outputs.tier }}'
+      linux_only: true
 
-  # Only a full run, an unaffected change, or a push/merge group reports the
-  # required name. A touched pull request therefore shows the required check
-  # as expected until its first approval's full run reports it; the most
-  # recently updated check of a name is the one branch protection reads.
   gate:
-    name: >-
-      ${{ (needs.scope.outputs.tier == 'full' || needs.scope.outputs.touched != 'true' ||
-      (github.event_name != 'pull_request' && github.event_name != 'pull_request_review')) && 'Managed Agent gate' ||
-      needs.scope.outputs.tier == 'fast' && 'Managed Agent fast tier' || 'Managed Agent review (no full run)' }}
+    name: 'Managed Agent gate'
     needs:
       - 'scope'
       - 'suite'
     # A cancelled PR run must release concurrency even if scope was cancelled
-    # before choosing a tier. Full runs and main/merge-group cancellations
-    # still report. A review that is not an approval, or one submitted after
-    # the pull request closed, skips with `scope` above: reporting a tier it
-    # never selected would only add a green check.
-    if: "${{ always() && (github.event_name != 'pull_request_review' || (github.event.review.state == 'approved' && github.event.pull_request.state == 'open')) && (github.event_name != 'pull_request' || needs.scope.outputs.tier == 'full' || !cancelled()) }}"
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    # before choosing a tier. It still reports the required name so a cancelled
+    # fast suite cannot leave the context absent or green.
+    if: '${{ always() }}'
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     steps:
       - name: 'Report the tier result'
         env:
-          EVENT_NAME: '${{ github.event_name }}'
           SCOPE_RESULT: '${{ needs.scope.result }}'
           SUITE_RESULT: '${{ needs.suite.result }}'
           TIER: '${{ needs.scope.outputs.tier }}'
-          TOUCHED: '${{ needs.scope.outputs.touched }}'
+          COVERAGE: '${{ needs.scope.outputs.coverage }}'
         run: |-
           set -euo pipefail
           if [[ "${SCOPE_RESULT}" != 'success' ]]; then
@@ -300,26 +221,15 @@ jobs:
             exit 1
           fi
           if [[ "${TIER}" == 'none' ]]; then
-            if [[ "${TOUCHED}" == 'true' ]]; then
-              echo 'No full run for this review: not an approval, or an earlier approval run already covers this head.'
-            else
-              echo 'No Managed Agent paths changed.'
-            fi
+            echo "No suite selected for coverage '${COVERAGE}'."
             exit 0
           fi
+          printf 'SDK Java %s tier (Linux only): %s. macOS and Windows are validated separately.\n' \
+            "${TIER}" "${SUITE_RESULT}" >> "${GITHUB_STEP_SUMMARY}"
           if [[ "${SUITE_RESULT}" != 'success' ]]; then
-            if [[ "${TIER}" == 'fast' && "${EVENT_NAME}" == 'pull_request' && "${SUITE_RESULT}" == 'cancelled' ]]; then
-              # A superseding push cancels the in-flight fast tier: this check
-              # then means "replaced by a newer run", not "broken". Only the
-              # pull request arm cancels in progress, and only the fast tier
-              # may soften: a cancelled full run stays red so the next
-              # approval retries the suite instead of deduping against it.
-              echo "::warning::The fast tier was cancelled, superseded by a newer push."
-              exit 0
-            fi
             echo "::error::The ${TIER} tier ${SUITE_RESULT}."
             exit 1
           fi
           if [[ "${TIER}" == 'fast' ]]; then
-            echo 'Fast tier passed. On a pull request the full suite runs on the first approval of this head.'
+            echo "Fast tier passed for coverage '${COVERAGE}'."
           fi

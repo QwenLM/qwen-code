@@ -45,6 +45,7 @@ export type AgentEvent =
   | 'tool_responses_finalized'
   | 'tool_output_update'
   | 'tool_waiting_approval'
+  | 'tool_approval_resolved'
   | 'usage_metadata'
   | 'retry_wait'
   | 'external_message'
@@ -64,6 +65,7 @@ export enum AgentEventType {
   TOOL_RESPONSES_FINALIZED = 'tool_responses_finalized',
   TOOL_OUTPUT_UPDATE = 'tool_output_update',
   TOOL_WAITING_APPROVAL = 'tool_waiting_approval',
+  TOOL_APPROVAL_RESOLVED = 'tool_approval_resolved',
   USAGE_METADATA = 'usage_metadata',
   /** Start/end of a retry-owned backoff sleep inside the round's request. */
   RETRY_WAIT = 'retry_wait',
@@ -156,6 +158,8 @@ export interface AgentToolResponsesFinalizedEvent {
   responses: Array<{
     callId: string;
     responseParts: Part[];
+    ruleReminderDigest?: string;
+    success?: boolean;
     durationMs?: number;
   }>;
   timestamp: number;
@@ -168,6 +172,8 @@ export interface AgentToolOutputUpdateEvent {
   callId: string;
   /** Latest accumulated output for this tool call (replaces previous). */
   outputChunk: ToolResultDisplay;
+  /** The tool timed out and the owner is still waiting for it to stop. */
+  pendingTimeout?: { toolName: string; message: string };
   /** PTY process PID — present when the tool runs in an interactive shell. */
   pid?: number;
   /**
@@ -194,10 +200,20 @@ export interface AgentApprovalRequestEvent {
    */
   args: Record<string, unknown>;
   confirmationDetails: AgentConfirmationDetails;
+  /** Aborted when this approval is no longer awaiting an answer. */
+  approvalSignal?: AbortSignal;
   respond: (
     outcome: ToolConfirmationOutcome,
     payload?: Parameters<ToolCallConfirmationDetails['onConfirm']>[1],
   ) => Promise<void>;
+  timestamp: number;
+}
+
+/** The active approval was retired, before the tool batch returns results. */
+export interface AgentApprovalResolvedEvent {
+  subagentId: string;
+  round: number;
+  callId: string;
   timestamp: number;
 }
 
@@ -268,6 +284,7 @@ export interface AgentEventMap {
   [AgentEventType.TOOL_RESPONSES_FINALIZED]: AgentToolResponsesFinalizedEvent;
   [AgentEventType.TOOL_OUTPUT_UPDATE]: AgentToolOutputUpdateEvent;
   [AgentEventType.TOOL_WAITING_APPROVAL]: AgentApprovalRequestEvent;
+  [AgentEventType.TOOL_APPROVAL_RESOLVED]: AgentApprovalResolvedEvent;
   [AgentEventType.USAGE_METADATA]: AgentUsageEvent;
   [AgentEventType.RETRY_WAIT]: AgentRetryWaitEvent;
   [AgentEventType.EXTERNAL_MESSAGE]: AgentExternalMessageEvent;

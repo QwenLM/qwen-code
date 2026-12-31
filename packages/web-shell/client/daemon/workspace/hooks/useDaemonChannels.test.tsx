@@ -24,6 +24,9 @@ const { actions, client, context, qualifiedWorkspace } = vi.hoisted(() => {
     approveWorkspaceChannelPairing: vi.fn(),
     workspaceChannelPairingApprovals: vi.fn(),
     revokeWorkspaceChannelPairingApproval: vi.fn(),
+    startWorkspaceChannelQrLogin: vi.fn(),
+    workspaceChannelQrLogin: vi.fn(),
+    cancelWorkspaceChannelQrLogin: vi.fn(),
   };
   const client = {
     workspaceByCwd: vi.fn(() => qualifiedWorkspace),
@@ -42,6 +45,12 @@ const { actions, client, context, qualifiedWorkspace } = vi.hoisted(() => {
         approve: vi.fn(),
         approvals: vi.fn(),
         revoke: vi.fn(),
+      },
+      channelQrLogin: {
+        start: vi.fn(),
+        state: vi.fn(),
+        cancel: vi.fn(),
+        release: vi.fn(),
       },
     },
     context: {
@@ -126,6 +135,13 @@ describe('useDaemonChannels', () => {
       qualifiedWorkspace.approveWorkspaceChannelPairing,
       qualifiedWorkspace.workspaceChannelPairingApprovals,
       qualifiedWorkspace.revokeWorkspaceChannelPairingApproval,
+      qualifiedWorkspace.startWorkspaceChannelQrLogin,
+      qualifiedWorkspace.workspaceChannelQrLogin,
+      qualifiedWorkspace.cancelWorkspaceChannelQrLogin,
+      actions.channelQrLogin.start,
+      actions.channelQrLogin.state,
+      actions.channelQrLogin.cancel,
+      actions.channelQrLogin.release,
     ]) {
       action.mockReset();
     }
@@ -321,6 +337,105 @@ describe('useDaemonChannels', () => {
     expect(Object.keys(result?.channels ?? {})).toEqual(['bot-b']);
   });
 
+  it('hides an error raised by another workspace while cached data stays current', async () => {
+    let resolveA!: (value: ReturnType<typeof channelData>) => void;
+    actions.loadChannels
+      .mockResolvedValueOnce(channelData('bot-a'))
+      .mockRejectedValueOnce(new Error('workspace-b unavailable'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveA = resolve;
+          }),
+      );
+    let result: ReturnType<typeof useDaemonChannels> | undefined;
+
+    function TestComponent() {
+      result = useDaemonChannels({ autoLoad: true });
+      return null;
+    }
+
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+    expect(Object.keys(result?.channels ?? {})).toEqual(['bot-a']);
+
+    context.current = { workspaceCwd: '/workspace-b', client };
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+    expect(result?.channels).toEqual({});
+    expect(result?.error?.message).toBe('workspace-b unavailable');
+
+    context.current = { workspaceCwd: '/workspace-a', client };
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+    expect(Object.keys(result?.channels ?? {})).toEqual(['bot-a']);
+    expect(result?.error).toBeUndefined();
+
+    await act(async () => {
+      resolveA(channelData('bot-a2'));
+    });
+    expect(Object.keys(result?.channels ?? {})).toEqual(['bot-a2']);
+  });
+
+  it('does not let a superseded request failure relabel another workspace error', async () => {
+    let rejectOldA!: (reason: unknown) => void;
+    let resolveNewA!: (value: ReturnType<typeof channelData>) => void;
+    let resolveB!: (value: ReturnType<typeof channelData>) => void;
+    const sharedError = new Error('workspace-b unavailable');
+    actions.loadChannels
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectOldA = reject;
+          }),
+      )
+      .mockRejectedValueOnce(sharedError)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveNewA = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveB = resolve;
+          }),
+      );
+    let result: ReturnType<typeof useDaemonChannels> | undefined;
+
+    function TestComponent() {
+      result = useDaemonChannels({ autoLoad: true });
+      return null;
+    }
+
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+
+    context.current = { workspaceCwd: '/workspace-b', client };
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+    expect(result?.error?.message).toBe('workspace-b unavailable');
+
+    context.current = { workspaceCwd: '/workspace-a', client };
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+    expect(result?.error).toBeUndefined();
+
+    await act(async () => {
+      rejectOldA(sharedError);
+      await Promise.resolve();
+    });
+    expect(result?.error).toBeUndefined();
+
+    context.current = { workspaceCwd: '/workspace-b', client };
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+    expect(result?.error?.message).toBe('workspace-b unavailable');
+
+    await act(async () => {
+      resolveB(channelData('bot-b'));
+    });
+    expect(Object.keys(result?.channels ?? {})).toEqual(['bot-b']);
+    expect(result?.error).toBeUndefined();
+    await act(async () => {
+      resolveNewA(channelData('bot-a'));
+    });
+  });
+
   it('reloads a new workspace after a manual load', async () => {
     actions.loadChannels
       .mockResolvedValueOnce(channelData('bot-a'))
@@ -398,5 +513,112 @@ describe('useDaemonChannels', () => {
       approval,
     );
     expect(actions.loadChannels).not.toHaveBeenCalled();
+  });
+
+  it('attributes QR-login calls to this tab on the workspace client', async () => {
+    // Without the client id the daemon treats every tab as one client, so a
+    // peer tab reattaches this login and may cancel it.
+    let result: ReturnType<typeof useDaemonChannels> | undefined;
+
+    function TestComponent() {
+      result = useDaemonChannels({
+        workspaceCwd: '/workspace-b',
+        clientId: 'tab-a',
+      });
+      return null;
+    }
+
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+
+    await act(async () => {
+      await result?.qrLogin.start('bot');
+      await result?.qrLogin.state('login-1');
+      await result?.qrLogin.cancel('login-1');
+    });
+
+    expect(
+      qualifiedWorkspace.startWorkspaceChannelQrLogin,
+    ).toHaveBeenCalledWith('bot', { clientId: 'tab-a' });
+    expect(qualifiedWorkspace.workspaceChannelQrLogin).toHaveBeenCalledWith(
+      'login-1',
+      { clientId: 'tab-a' },
+    );
+    expect(
+      qualifiedWorkspace.cancelWorkspaceChannelQrLogin,
+    ).toHaveBeenCalledWith('login-1', { clientId: 'tab-a' });
+  });
+
+  it('attributes QR-login calls on the provider-workspace fallback', async () => {
+    let result: ReturnType<typeof useDaemonChannels> | undefined;
+
+    function TestComponent() {
+      result = useDaemonChannels({ clientId: 'tab-a' });
+      return null;
+    }
+
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+
+    await act(async () => {
+      await result?.qrLogin.start('bot');
+      await result?.qrLogin.state('login-1');
+      await result?.qrLogin.cancel('login-1');
+    });
+
+    expect(actions.channelQrLogin.start).toHaveBeenCalledWith('bot', 'tab-a');
+    expect(actions.channelQrLogin.state).toHaveBeenCalledWith(
+      'login-1',
+      'tab-a',
+    );
+    expect(actions.channelQrLogin.cancel).toHaveBeenCalledWith(
+      'login-1',
+      'tab-a',
+    );
+  });
+
+  it('sends no client id when none is attached', async () => {
+    // An invented id would be rejected by the daemon's known-client gate, so
+    // the absence of one must stay an absence rather than become a guess.
+    let result: ReturnType<typeof useDaemonChannels> | undefined;
+
+    function TestComponent() {
+      result = useDaemonChannels({ workspaceCwd: '/workspace-b' });
+      return null;
+    }
+
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+
+    await act(async () => {
+      await result?.qrLogin.start('bot');
+    });
+
+    expect(
+      qualifiedWorkspace.startWorkspaceChannelQrLogin,
+    ).toHaveBeenCalledWith('bot', { clientId: undefined });
+  });
+
+  it('routes the pagehide release at the selected workspace with the tab id', async () => {
+    // The release goes through the keepalive REST path, not the SDK method, so
+    // it must be pointed at the workspace this hook is scoped to.
+    let result: ReturnType<typeof useDaemonChannels> | undefined;
+
+    function TestComponent() {
+      result = useDaemonChannels({
+        workspaceCwd: '/workspace-b',
+        clientId: 'tab-a',
+      });
+      return null;
+    }
+
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+
+    await act(async () => {
+      await result?.qrLogin.release('login-1');
+    });
+
+    expect(actions.channelQrLogin.release).toHaveBeenCalledWith(
+      'login-1',
+      'tab-a',
+      '/workspace-b',
+    );
   });
 });

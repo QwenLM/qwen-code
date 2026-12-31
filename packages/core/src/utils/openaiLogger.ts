@@ -12,6 +12,8 @@ import { createDebugLogger } from './debugLogger.js';
 import { isInternalPromptId } from './internalPromptIds.js';
 import { getRateLimitErrorDetails } from './rateLimit.js';
 
+export const DEFAULT_OPENAI_LOG_RETENTION_DAYS = 7;
+
 const debugLogger = createDebugLogger('OPENAI_LOGGER');
 const MAIN_SESSION_PROMPT_ID_DELIMITER = '########';
 const UUID_PATTERN =

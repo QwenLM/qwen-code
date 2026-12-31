@@ -13,7 +13,9 @@ Session，会使原始释放返回 `runtime_session_conflict`，导致欠账无�
 
 通过权威清理欠账投影保留原 binding，不引入具有任意有效期的释放成功 tombstone。
 投影与原生 journal 事件在同一事务内写入。在所有欠账确认前，保护完整的原 binding
-家族。Retention 继续默认关闭，不放宽任何释放授权。
+家族，不放宽任何释放授权。在 #19397 完成 MySQL 8.4 端到端验收（按 #15827 将
+MariaDB 移出持续数据库支持范围）后，原独立的 `retention.enabled` 开关已移除，
+Runtime retention 随 Runtime Broker 启用自动运行。
 
 ## 投影
 
@@ -64,9 +66,10 @@ placement、binding 的锁顺序。普通 journal 路径只修改 Session 范围
 
 ## 涉及组件
 
-原生 journal 提交、schema 初始化与校验、Runtime retention guard，以及永久退休
-Session 的引用回收。公共 API、Hosted descriptor 格式、Runtime release 路由和
-部署开关默认值保持兼容。
+原生 journal 提交、schema 初始化与校验、Runtime retention guard 与调度配置，
+以及永久退休 Session 的引用回收。公共 API、Hosted descriptor 格式和 Runtime
+release 路由保持兼容；在 #19397 完成验收后，原独立的 `retention.enabled` 开关
+已移除，retention 随 Runtime Broker 启用自动生效。
 
 ## 验证与验收
 
@@ -76,8 +79,9 @@ Session 的引用回收。公共 API、Hosted descriptor 格式、Runtime releas
 - 仍有另一笔欠账时，只确认一笔不能解除回收保护；所有原 owner 欠账确认后才可回收。
 - 回滚 journal 事务，确认投影也整体回滚。
 - 保留旧 head 或水位过时的 journal，只在永久 journal 回收后解除保护。
-- 在 H2、MySQL 8.4 验证 fresh、forward schema 初始化，以及 standalone/Flyway
-  清单一致性。Runtime retention 继续关闭。
+- 在 H2、MySQL 8.4 验证 fresh、forward schema 初始化、standalone/Flyway
+  清单一致性，以及真实替代 Harness 端到端恢复（#19397）。完成 MySQL 8.4 验收后，
+  移除独立的 `retention.enabled` 开关，Runtime retention 随 Runtime Broker 启用自动生效。
 
 ## 待定问题
 

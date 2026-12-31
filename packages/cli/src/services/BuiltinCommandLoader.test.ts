@@ -169,7 +169,18 @@ describe('BuiltinCommandLoader', () => {
     },
   );
 
-  it('skips automatic IDE process detection in tool sandbox', async () => {
+  it('registers /pr for interactive, headless and ACP sessions', async () => {
+    const commands = await new BuiltinCommandLoader(mockConfig).loadCommands(
+      new AbortController().signal,
+    );
+    const pr = commands.find((command) => command.name === 'pr');
+    expect(pr).toBeDefined();
+    expect(pr?.supportedModes).toEqual(
+      expect.arrayContaining(['interactive', 'non_interactive', 'acp']),
+    );
+  });
+
+  it('loads the IDE command with config in an interactive tool sandbox so IdeClient can skip ps probing', async () => {
     const { ideCommand } = await import('../ui/commands/ideCommand.js');
     mockConfig.getShellExecutionSandbox = vi
       .fn()
@@ -177,8 +188,8 @@ describe('BuiltinCommandLoader', () => {
     const commands = await new BuiltinCommandLoader(mockConfig).loadCommands(
       new AbortController().signal,
     );
-    expect(ideCommand).not.toHaveBeenCalled();
-    expect(commands.some((command) => command.name === 'ide')).toBe(false);
+    expect(ideCommand).toHaveBeenCalledWith(mockConfig);
+    expect(commands.some((command) => command.name === 'ide')).toBe(true);
   });
 
   it('does not probe local IDE processes for a non-interactive run', async () => {

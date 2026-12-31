@@ -44,7 +44,7 @@ public final class ManagedExtensionRecords {
     public static final List<String> EVENT_KINDS = List.of("input.accepted",
             "wake.requested", "activation.changed", "model.attempt",
             "message.committed", "tool.intent", "action.changed",
-            "tool.receipt", "checkpoint.committed", "context.compacted",
+            "tool.receipt", "tool.measured", "checkpoint.committed", "context.compacted",
             "cancel.requested", "turn.settled", "config.bound",
             "lifecycle.changed", "domain.committed", "message.delta",
             "message.retracted", "operation.replayed", "hosted.batch.planned", "hosted.cleanup");
@@ -52,6 +52,14 @@ public final class ManagedExtensionRecords {
     public static final int MAX_TEXT_BYTES = 4096;
     public static final int MAX_GRANT_PHASES = 16;
     public static final int MAX_PHASE_LENGTH = 64;
+    /**
+     * 96 entries (32 live + 64 tombstones) is the largest total whose worst-case
+     * effective bundle - widest ids, revisions and digests, plus 32 package
+     * views, 32 prepared pins and 16 base pins - stays inside the 64 KiB inline
+     * bound. The bundle carries the retained array once, from
+     * independentMcpSelections.
+     */
+    public static final int MAX_MCP_SELECTION_ENTRIES = 96;
     public static final int MAX_MONITOR_EVENTS = 10_000;
     public static final int MAX_MONITOR_IDLE_TIMEOUT_MS = 600_000;
     public static final int MAX_MONITOR_DEBOUNCE_MS = 600_000;
@@ -736,10 +744,10 @@ public final class ManagedExtensionRecords {
 
     /**
      * Checks the body of a managed-child_run schema version 1 record by its
-     * own {@code kind} field: {@code "shell"} (H3), or one of the child
+     * own {@code kind} field: {@code "shell"} (H3), one of the child
      * Session kinds {@code "child_agent"} (H4a) and {@code "workflow"}
-     * (H4c), each a closed shape (see managed-child-run-record.ts for the
-     * same rules).
+     * (H4c), or {@code "session_delegation"} (#22906), each a closed shape
+     * (see managed-child-run-record.ts for the same rules).
      */
     public static void requireChildRun(JsonNode child) {
         JsonNode kind = child == null ? null : child.get("kind");
@@ -752,9 +760,13 @@ public final class ManagedExtensionRecords {
                 requireChildSession(child);
                 return;
             }
+            if (ManagedDelegationRecords.KIND.equals(kind.textValue())) {
+                ManagedDelegationRecords.require(child);
+                return;
+            }
         }
         require(false, "Child run kind must be one of shell, child_agent,"
-                + " workflow in schema version 1");
+                + " workflow, session_delegation in schema version 1");
     }
 
     /**
@@ -768,6 +780,16 @@ public final class ManagedExtensionRecords {
     }
 
     /**
+     * Whether {@code child} returns a result that this Session accepts
+     * through a child_acceptance record: both child Session kinds and a
+     * delegation (see returnsAcceptedResult in managed-child-run-record.ts).
+     */
+    public static boolean returnsAcceptedResult(JsonNode child) {
+        return isChildSessionRun(child) || ManagedDelegationRecords.KIND
+                .equals(child.get("kind").textValue());
+    }
+
+    /**
      * The task kind one child run projects, by its own kind. Each kind is
      * named, so an unlisted kind is refused rather than projected as a
      * child agent by default.
@@ -778,6 +800,7 @@ public final class ManagedExtensionRecords {
             case "shell" -> "background_shell";
             case "child_agent" -> "child_agent";
             case "workflow" -> "workflow";
+            case ManagedDelegationRecords.KIND -> kind;
             default -> throw new InvalidRecordException(
                     "Child run kind " + kind + " projects no task kind.");
         };
@@ -1116,7 +1139,8 @@ public final class ManagedExtensionRecords {
      * Whether {@code child} may open its chain: a Shell's run opens with no
      * stop request and no output; a child Session run (either kind) opens
      * with the delivery planned, no Session created, no result and no stop
-     * request.
+     * request; a delegation opens the same way, which its admitted intent
+     * already implies.
      */
     public static boolean isChildRunStart(JsonNode child) {
         if (!accepts(() -> requireChildRun(child))
@@ -1126,6 +1150,10 @@ public final class ManagedExtensionRecords {
         }
         if ("shell".equals(child.get("kind").textValue())) {
             return child.get("outputRef").isNull();
+        }
+        if (ManagedDelegationRecords.KIND.equals(
+                child.get("kind").textValue())) {
+            return true;
         }
         return isChildSessionRun(child)
                 && "planned".equals(text(child.get("run").get("delivery"),
@@ -1177,7 +1205,7 @@ public final class ManagedExtensionRecords {
             }
             return true;
         }
-        if (!isChildSessionRun(previous)) {
+        if (!returnsAcceptedResult(previous)) {
             return false;
         }
         // Once the run is terminal the record changes only its delivery
@@ -1186,6 +1214,9 @@ public final class ManagedExtensionRecords {
         if (TERMINAL.contains(text(previous.get("run"), "state"))) {
             return same(without(previous, "run"), without(next, "run"))
                     && isRunSuccessor(previous.get("run"), next.get("run"));
+        }
+        if (ManagedDelegationRecords.KIND.equals(kind)) {
+            return ManagedDelegationRecords.isSuccessor(previous, next);
         }
         for (String key : CHILD_AGENT_FIXED) {
             if (!same(previous.get(key), next.get(key))) {
@@ -1199,7 +1230,7 @@ public final class ManagedExtensionRecords {
                         next.get("childSessionId"));
     }
 
-    private static boolean setOnce(JsonNode before, JsonNode after) {
+    static boolean setOnce(JsonNode before, JsonNode after) {
         return before.isNull() || same(before, after);
     }
 
@@ -1638,6 +1669,22 @@ public final class ManagedExtensionRecords {
                 () -> label + " exceeds " + MAX_ID_BYTES + " UTF-8 bytes");
         require(Normalizer.isNormalized(value, Normalizer.Form.NFC),
                 () -> label + " must use NFC normalization");
+        // PAD SPACE collations fold trailing spaces, so two distinct ids would
+        // compare equal; the boundary refuses them rather than relying on the
+        // column to preserve exactness.
+        require(!value.endsWith(" "),
+                () -> label + " must not end with a space");
+        return value;
+    }
+
+    /**
+     * An id bounded by its column's VARCHAR width. MySQL counts code points
+     * and H2 counts UTF-16 units, so the UTF-16 length bounds both.
+     */
+    public static String id(JsonNode node, String label, int maxChars) {
+        String value = id(node, label);
+        require(value.length() <= maxChars,
+                () -> label + " exceeds " + maxChars + " characters");
         return value;
     }
 

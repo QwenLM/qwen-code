@@ -6,10 +6,7 @@
 
 import { render } from 'ink-testing-library';
 import { describe, expect, it } from 'vitest';
-import {
-  getStickyTodoMaxVisibleItems,
-  STICKY_TODO_MAX_VISIBLE_ITEMS,
-} from '../utils/todoSnapshot.js';
+import { STICKY_TODO_MAX_VISIBLE_ITEMS } from '../utils/todoSnapshot.js';
 import { StickyTodoList } from './StickyTodoList.js';
 import type { TodoItem } from './TodoDisplay.js';
 
@@ -135,12 +132,6 @@ describe('StickyTodoList', () => {
     const { lastFrame } = render(<StickyTodoList todos={todos} width={60} />);
 
     expect(lastFrame()).toBe('');
-  });
-
-  it('derives a viewport-aware visible item count', () => {
-    expect(getStickyTodoMaxVisibleItems(8)).toBe(1);
-    expect(getStickyTodoMaxVisibleItems(15)).toBe(3);
-    expect(getStickyTodoMaxVisibleItems(80)).toBe(5);
   });
 
   it('falls back to the maximum visible item count for non-finite maxVisibleItems', () => {

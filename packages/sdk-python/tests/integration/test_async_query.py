@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import signal
+import sys
+import time
+import traceback
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -274,3 +280,216 @@ async def test_async_context_manager(fake_qwen_path: str) -> None:
     assert result.is_closed()
     final = next(m for m in messages if is_sdk_result_message(m))
     assert final["result"] == "done: hello context"
+
+
+@pytest.mark.asyncio
+async def test_close_during_pending_startup_reaps_real_subprocess(
+    tmp_path: Path,
+) -> None:
+    peer = tmp_path / "idle_peer.py"
+    peer.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+
+    # 1. Close during pending startup.
+    result = query("unused", {"path_to_qwen_executable": str(peer)})
+    starter = asyncio.create_task(result.supported_commands())
+    try:
+        await asyncio.sleep(0)
+        await asyncio.wait_for(result.close(), timeout=10)
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await asyncio.wait_for(starter, timeout=5)
+        assert result.is_closed() is True
+        child = result._transport._process
+        assert child is None or child.returncode is not None
+        await asyncio.wait_for(result.close(), timeout=5)
+    finally:
+        if not starter.done():
+            starter.cancel()
+        await asyncio.gather(starter, return_exceptions=True)
+        await result.close()
+
+    # 2. Close before start never spawns a child.
+    unstarted = query("unused", {"path_to_qwen_executable": str(peer)})
+    await unstarted.close()
+    assert unstarted._transport._process is None
+    with pytest.raises(RuntimeError, match="Query is closed"):
+        await unstarted.supported_commands()
+
+    # 3. Startup failure does not wedge close.
+    missing = query("unused", {"path_to_qwen_executable": str(tmp_path / "missing")})
+    with pytest.raises(FileNotFoundError):
+        await missing.supported_commands()
+    await missing.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Uses POSIX SIGTERM handler")
+@pytest.mark.asyncio
+async def test_close_drains_large_stdout_burst_on_sigterm_without_timeout(
+    tmp_path: Path,
+) -> None:
+    peer = tmp_path / "sigterm_burst_peer.py"
+    peer.write_text(
+        "import json, os, signal, sys, time\n"
+        f"sid = {VALID_UUID!r}\n"
+        "message = {\n"
+        '    "type": "assistant", "session_id": sid, "uuid": sid,\n'
+        '    "parent_tool_use_id": None,\n'
+        '    "message": {\n'
+        '        "id": "m1", "type": "message", "role": "assistant",\n'
+        '        "model": "fixture", "content": [{"type": "text", "text": ""}],\n'
+        '        "stop_reason": None,\n'
+        '        "usage": {"input_tokens": 0, "output_tokens": 0},\n'
+        "    },\n"
+        "}\n"
+        'empty = json.dumps(message, separators=(",", ":")).encode() + b"\\n"\n'
+        'message["message"]["content"][0]["text"] = "x" * (65536 - len(empty))\n'
+        'frame = json.dumps(message, separators=(",", ":")).encode() + b"\\n"\n'
+        "def stop(signum, frame_info):\n"
+        '    for _ in range(int(os.environ["QWEN_TEST_FLUSH_COUNT"])):\n'
+        "        pending = memoryview(frame)\n"
+        "        while pending:\n"
+        "            pending = pending[os.write(1, pending):]\n"
+        "    os._exit(0)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        "for raw in sys.stdin:\n"
+        "    incoming = json.loads(raw)\n"
+        '    if incoming.get("type") == "control_request":\n'
+        '        print(json.dumps({"type": "control_response", "response": {\n'
+        '            "subtype": "success", "request_id": incoming["request_id"],\n'
+        '            "response": {}}}), flush=True)\n'
+        '    elif incoming.get("type") == "user":\n'
+        '        print(json.dumps({"type": "system", "subtype": "init",\n'
+        '                          "uuid": sid, "session_id": sid}), flush=True)\n'
+        "while True:\n"
+        "    time.sleep(60)\n",
+        encoding="utf-8",
+    )
+
+    for count in (130, 1):
+        instance = query(
+            "hello",
+            {
+                "path_to_qwen_executable": str(peer),
+                "env": {"QWEN_TEST_FLUSH_COUNT": str(count)},
+            },
+        )
+        ready = await asyncio.wait_for(anext(instance), timeout=5)
+        assert ready["type"] == "system"
+        process = instance._transport._process
+        assert process is not None and process.stdout is not None
+
+        started = time.monotonic()
+        await asyncio.wait_for(instance.close(), timeout=4.0)
+        elapsed = time.monotonic() - started
+
+        assert elapsed < 3.0
+        assert process.returncode == 0
+        assert process.stdout.at_eof() is True
+        assert instance._router_task is not None and instance._router_task.done()
+
+    control = query(
+        "hello",
+        {
+            "path_to_qwen_executable": str(peer),
+            "env": {"QWEN_TEST_FLUSH_COUNT": "130"},
+        },
+    )
+    ready = await asyncio.wait_for(anext(control), timeout=5)
+    assert ready["type"] == "system"
+    process = control._transport._process
+    assert process is not None
+    process.send_signal(signal.SIGTERM)
+    received = 0
+    async for message in control:
+        if is_sdk_assistant_message(message):
+            received += 1
+    assert received == 130
+    assert process.returncode == 0
+    await control.close()
+
+
+@pytest.mark.asyncio
+async def test_stdout_read_error_delivers_original_error_and_terminal_marker(
+    fake_qwen_path: str,
+) -> None:
+    send_second = asyncio.Event()
+
+    async def prompts() -> AsyncIterator[SDKUserMessage]:
+        yield {
+            "type": "user",
+            "session_id": VALID_UUID,
+            "message": {"role": "user", "content": "turn 1"},
+            "parent_tool_use_id": None,
+        }
+        await send_second.wait()
+        yield {
+            "type": "user",
+            "session_id": VALID_UUID,
+            "message": {"role": "user", "content": "turn 2"},
+            "parent_tool_use_id": None,
+        }
+
+    instance = query(
+        prompts(),
+        {"path_to_qwen_executable": fake_qwen_path, "session_id": VALID_UUID},
+    )
+
+    while True:
+        msg = await asyncio.wait_for(anext(instance), timeout=5)
+        if is_sdk_result_message(msg):
+            break
+
+    process = instance._transport._process
+    assert process is not None and process.stdout is not None
+
+    async def broken_readline() -> bytes:
+        raise ValueError("injected stdout read failure")
+
+    process.stdout.readline = broken_readline  # type: ignore[method-assign]
+    send_second.set()
+
+    with pytest.raises(ValueError, match="injected stdout read failure"):
+        while True:
+            await asyncio.wait_for(anext(instance), timeout=5)
+
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(anext(instance), timeout=5)
+
+    await instance.close()
+
+
+@pytest.mark.asyncio
+async def test_non_zero_exit_preserves_independent_errors_for_later_controls(
+    fake_qwen_path: str,
+) -> None:
+    result = query(
+        "please exit nonzero",
+        {"path_to_qwen_executable": fake_qwen_path},
+    )
+
+    caught: ProcessExitError | None = None
+    try:
+        await _collect_messages(result)
+    except ProcessExitError as exc:
+        caught = exc
+
+    assert caught is not None
+    assert caught.exit_code == 9
+    tb_before = traceback.format_tb(caught.__traceback__)
+    ctx_before = caught.__context__
+
+    later: ProcessExitError | None = None
+    try:
+        try:
+            raise KeyError("unrelated")
+        except KeyError:
+            await result.supported_commands()
+    except ProcessExitError as exc:
+        later = exc
+
+    assert later is not None
+    assert later is not caught
+    assert later.exit_code == 9
+    assert isinstance(later.__context__, KeyError)
+    assert caught.__context__ is ctx_before
+    assert traceback.format_tb(caught.__traceback__) == tb_before
+    await result.close()

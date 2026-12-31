@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithCodeModeFields } from '../code-mode/tool-call-runtime.js';
+import { assert } from 'vitest';
+import { TaskStopTool } from './task-stop.js';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { EventEmitter } from 'node:events';
@@ -11,6 +14,7 @@ import type { Readable } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { ToolErrorType } from '../utils/tool-error-type.js';
+import * as policy from '../services/shell-execution-policy.js';
 import * as workspaceContextUtils from '../utils/workspaceContext.js';
 
 const mockOsPlatform = vi.hoisted(() =>
@@ -749,10 +753,41 @@ describe('MonitorTool', () => {
       }
     };
 
+    it.each([undefined, '/session'])(
+      'anchors env grants before accepting a monitor directory (root %s)',
+      async (sessionRoot) => {
+        vi.mocked(mockConfig.getShellExecutionConfig).mockReturnValue({
+          sessionRoot,
+        });
+        vi.stubEnv(policy.EXECUTION_POLICY_ENABLED_ENV, '1');
+        vi.stubEnv(policy.EXECUTION_POLICY_SESSION_ROOT_ENV, undefined);
+        const wrap = vi
+          .spyOn(policy, 'wrapCommandWithExecutionPolicy')
+          .mockImplementation(() => {
+            throw new Error('stop before spawn');
+          });
+        try {
+          await run('echo test', { directory: '/test/dir/analysis' });
+          expect(wrap).toHaveBeenCalledWith(
+            expect.objectContaining({ cwd: '/test/dir/analysis' }),
+            expect.objectContaining({
+              sessionRoot: sessionRoot ?? '/test/dir',
+            }),
+          );
+          expect(mockSpawn).not.toHaveBeenCalled();
+        } finally {
+          wrap.mockRestore();
+          vi.unstubAllEnvs();
+        }
+      },
+    );
+
     it('spawns a process and returns monitor ID', async () => {
-      const result = await run('tail -f /var/log/app.log', {
-        description: 'watch app logs',
-      });
+      const result = await runWithCodeModeFields(() =>
+        run('tail -f /var/log/app.log', {
+          description: 'watch app logs',
+        }),
+      );
 
       expect(mockSpawn).toHaveBeenCalledOnce();
       expect(mockSpawn).toHaveBeenCalledWith(
@@ -767,6 +802,32 @@ describe('MonitorTool', () => {
       expect(result.llmContent).toContain('mon_');
       expect(result.returnDisplay).toContain('watch app logs');
       expect(result.error).toBeUndefined();
+      const data = result.codeModeData;
+      assert(
+        data && 'fields' in data && typeof data.fields['task_id'] === 'string',
+      );
+      const id = data.fields['task_id'];
+      expect(monitorRegistry.get(id)?.status).toBe('running');
+      expect(monitorRegistry.get(id)?.cwd).toBe('/test/dir');
+      const config = Object.assign(mockConfig, {
+        getBackgroundTaskRegistry: () => new Map(),
+        getBackgroundShellRegistry: () => new Map(),
+      });
+      await withSpies(
+        monitorRegistry.register.bind(monitorRegistry),
+        async () => {
+          const stopped = await runWithCodeModeFields(() =>
+            new TaskStopTool(config)
+              .build({ task_id: id })
+              .execute(new AbortController().signal),
+          );
+          expect(stopped.codeModeData).toEqual({
+            fields: { task_id: id, kind: 'monitor', task_status: 'cancelled' },
+          });
+          settle(0);
+        },
+      );
+      expect(monitorRegistry.get(id)?.status).toBe('cancelled');
     });
 
     it('rejects a full registry without spawning or registering another monitor', async () => {
