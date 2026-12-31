@@ -1955,6 +1955,7 @@
   .sendSlot {
   display: block;
   flex: 0 0 var(--toolbar-submit-placeholder-width, 32px);
+  width: var(--toolbar-submit-placeholder-width, 32px);
 }
 
 .toolbarRight:has([data-web-shell-model-button]):has(> .sendBtn[hidden]):has(
