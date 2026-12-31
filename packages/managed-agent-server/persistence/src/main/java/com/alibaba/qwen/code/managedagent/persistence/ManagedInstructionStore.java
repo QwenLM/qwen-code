@@ -28,7 +28,7 @@ import java.util.Objects;
 public class ManagedInstructionStore {
     public static final String SOURCE_API = "API";
     public static final String SOURCE_IMPORTED = "IMPORTED";
-    private static final String ROOT = " workspace_kind = 'ROOT' AND state <> 'REMOVED'";
+    static final String ROOT = " workspace_kind = 'ROOT' AND state <> 'REMOVED'";
 
     private static final Logger LOG = LoggerFactory.getLogger(ManagedInstructionStore.class);
     private final JdbcTemplate jdbc;
@@ -312,14 +312,14 @@ public class ManagedInstructionStore {
         return actor;
     }
 
-    private static long next(Long expectedRevision) {
+    static long next(Long expectedRevision) {
         if (expectedRevision != null && expectedRevision < 1) {
             throw new ManagedAgentException(400, "invalid_request", "Invalid expected revision.");
         }
         return Objects.requireNonNullElse(expectedRevision, 0L) + 1;
     }
 
-    private static ManagedAgentException missingWorkspace() {
+    static ManagedAgentException missingWorkspace() {
         return new ManagedAgentException(404, "workspace_not_found", "Workspace not found.");
     }
 
