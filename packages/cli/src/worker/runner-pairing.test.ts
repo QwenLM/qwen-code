@@ -183,6 +183,28 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     );
   });
 
+  it.each(['XDG_CONFIG_DIRS', 'XDG_DATA_DIRS'])(
+    'checks each directory in the installed %s list',
+    async (name) => {
+      const workspace = path.join(root, 'workspace');
+      await install(
+        `Environment=PATH=/usr/bin "${name}=/etc/xdg:${workspace}/settings"`,
+      );
+      await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
+      await add(path.join(root, 'other'));
+    },
+  );
+
+  it.each(['PassEnvironment', 'UnsetEnvironment'])(
+    'rejects a first PATH assignment in %s',
+    async (directive) => {
+      await install(`${directive}=PATH=/usr/bin`);
+      await expect(add(path.join(root, 'workspace'))).rejects.toThrow(
+        `Check the ${directive} directive`,
+      );
+    },
+  );
+
   it('requires an explicit service search path before widening roots', async () => {
     await install('');
     await expect(add('/usr/local/bin')).rejects.toThrow(/search path.*PATH/);
