@@ -29,7 +29,8 @@ public record SessionCreationCommand(
         String requestDigest, String agentId, String requestedRevision,
         String title, List<Map<String, Object>> input, String payloadDigest,
         WorkspaceSelection selection, String requestedApprovalMode,
-        boolean approvalSelectionSupported, Boolean requestedPlanMode,
+        boolean approvalSelectionSupported, boolean externalShellApprovalSelectionSupported,
+        Boolean requestedPlanMode,
         boolean planModeSupported, List<Map<String, Object>> skills,
         boolean publicChildrenSupported, boolean sessionSkillsSupported, String modelId,
         List<ManagedExtensionPackages.Pin> extensionPins,
@@ -41,49 +42,6 @@ public record SessionCreationCommand(
         boolean askUserQuestionEnabled, boolean hostModelCatalogSupported, Map<String, String> shellEnvironment,
         String hostInstructions, DelegationOrigin delegation, List<String> disabledSkills,
         DirectModelSelection directModel, boolean modelReasoningSupported) {
-    public SessionCreationCommand(
-            String tenantId, String actorId, String idempotencyKey,
-            String requestDigest, String agentId, String requestedRevision,
-            String title, List<Map<String, Object>> input, String payloadDigest,
-            WorkspaceSelection selection, String requestedApprovalMode,
-            boolean approvalSelectionSupported, Boolean requestedPlanMode,
-            boolean planModeSupported, List<Map<String, Object>> skills,
-            boolean publicChildrenSupported, boolean sessionSkillsSupported, String modelId,
-            List<ManagedExtensionPackages.Pin> extensionPins,
-            ExtensionPackages.Selection extensionSelection,
-            Set<String> extensionLifecycleProfiles,
-            SessionWorktreeStore.Plan worktree, SessionModelConfig modelConfig, String memoryStoreId,
-            String requestedToolProfile, String sessionId,
-            String reasoningEffort, boolean reasoningEffortSupported) {
-        this(tenantId, actorId, idempotencyKey, requestDigest, agentId, requestedRevision, title,
-                input, payloadDigest, selection, requestedApprovalMode, approvalSelectionSupported,
-                requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
-                sessionSkillsSupported, modelId, extensionPins, extensionSelection,
-                extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported, true, false, null, null, null,
-                null, null, false);
-    }
-    public SessionCreationCommand(
-            String tenantId, String actorId, String idempotencyKey,
-            String requestDigest, String agentId, String requestedRevision,
-            String title, List<Map<String, Object>> input, String payloadDigest,
-            WorkspaceSelection selection, String requestedApprovalMode,
-            boolean approvalSelectionSupported, Boolean requestedPlanMode,
-            boolean planModeSupported, List<Map<String, Object>> skills,
-            boolean publicChildrenSupported, boolean sessionSkillsSupported, String modelId,
-            List<ManagedExtensionPackages.Pin> extensionPins,
-            ExtensionPackages.Selection extensionSelection,
-            Set<String> extensionLifecycleProfiles,
-            SessionWorktreeStore.Plan worktree, SessionModelConfig modelConfig, String memoryStoreId,
-            String requestedToolProfile, String sessionId) {
-        this(tenantId, actorId, idempotencyKey, requestDigest, agentId, requestedRevision, title,
-                input, payloadDigest, selection, requestedApprovalMode, approvalSelectionSupported,
-                requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
-                sessionSkillsSupported, modelId, extensionPins, extensionSelection,
-                extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                requestedToolProfile, sessionId, null, false, true, false, null, null, null,
-                null, null, false);
-    }
     public static Builder builder() {
         return new Builder();
     }
@@ -102,6 +60,7 @@ public record SessionCreationCommand(
         private WorkspaceSelection selection;
         private String requestedApprovalMode;
         private boolean approvalSelectionSupported;
+        private boolean externalShellApprovalSelectionSupported;
         private Boolean requestedPlanMode;
         private boolean planModeSupported;
         private List<Map<String, Object>> skills = List.of();
@@ -184,6 +143,11 @@ public record SessionCreationCommand(
 
         public Builder approvalSelectionSupported(boolean value) {
             this.approvalSelectionSupported = value;
+            return this;
+        }
+
+        public Builder externalShellApprovalSelectionSupported(boolean value) {
+            this.externalShellApprovalSelectionSupported = value;
             return this;
         }
 
@@ -321,7 +285,8 @@ public record SessionCreationCommand(
             return new SessionCreationCommand(tenantId, actorId, idempotencyKey,
                     requestDigest, agentId, requestedRevision, title, input,
                     payloadDigest, selection, requestedApprovalMode,
-                    approvalSelectionSupported, requestedPlanMode, planModeSupported,
+                    approvalSelectionSupported, externalShellApprovalSelectionSupported,
+                    requestedPlanMode, planModeSupported,
                     skills, publicChildrenSupported, sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                     extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
                     requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported,

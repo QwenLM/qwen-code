@@ -11,7 +11,6 @@ import type {
   ConfigParameters,
   ShellExecutionSandboxPolicy,
 } from '../config/config.js';
-import { resolveActiveExecutionPolicy } from '../services/shell-execution-policy.js';
 import { isSubpath, realpathNearestExisting } from '../utils/paths.js';
 import type { ResolvedExecutionSandboxPolicy } from './sandbox-execution.js';
 
@@ -61,13 +60,6 @@ export function admitShellSandbox(
   }
   const policy = params.shellExecutionSandbox;
   if (!policy) return undefined;
-  if (
-    resolveActiveExecutionPolicy(params.shellExecutionConfig?.executionPolicy)
-  ) {
-    throw new Error(
-      'Command execution policy (read-only bwrap) cannot be combined with tools.executionSandbox; enable only one isolation mechanism.',
-    );
-  }
   const legacySelection = process.env['QWEN_SANDBOX']?.trim().toLowerCase();
   if (
     process.env['SANDBOX']?.trim() ||

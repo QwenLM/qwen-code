@@ -398,7 +398,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Change the execution approval policy of an eligible Workspace Session: built-in qwen-code or a stored AgentDefinition on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 allows only default and auto-edit). With liveSupported, execution policy changes affect subsequent current-Turn permission checks and permit eligible pending ordinary tool approvals. Otherwise the Session must be idle. Plan changes remain idle-only. Requires its recorded owner, current OPERATOR or OWNER access and Session-specific Harness feature support. Changes are revision-checked and actor/session-scoped idempotent. Definition creation policy and pins remain immutable. Classifier auto requires auto-approval/1. Optional permissionRules requires permission-rules/1 and an idle Session. Omitted rules preserve the current selection; three empty arrays clear it. Mode, Plan and rules share one approval revision and receipt. Persisted rules are also snapshotted at Turn admission; replay preserves the original policy. Empty rules are omitted from responses and Harness payloads. */
+        /** @description Change the execution approval policy of an eligible Workspace Session: built-in qwen-code or a stored AgentDefinition on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 requires external-shell-approval-selection/1 for yolo and auto, and falls back to default and auto-edit on older Harnesses). With liveSupported, execution policy changes affect subsequent current-Turn permission checks and permit eligible pending ordinary tool approvals. Otherwise the Session must be idle. Plan changes remain idle-only. Requires its recorded owner, current OPERATOR or OWNER access and Session-specific Harness feature support. Changes are revision-checked and actor/session-scoped idempotent. Definition creation policy and pins remain immutable. Classifier auto requires auto-approval/1. Optional permissionRules requires permission-rules/1 and an idle Session. Omitted rules preserve the current selection; three empty arrays clear it. Mode, Plan and rules share one approval revision and receipt. Persisted rules are also snapshotted at Turn admission; replay preserves the original policy. Empty rules are omitted from responses and Harness payloads. */
         post: operations["changeWebShellSessionApproval"];
         delete?: never;
         options?: never;
@@ -704,7 +704,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Read effective approval policy options and the caller's allowedActorIds-filtered model catalog (when modelSelectionSupported is true) for an Agent in the authenticated tenant. Requires an actor. Does not create a Session or change an existing policy. */
+        /** @description Read effective approval policy options and the caller's allowedActorIds-filtered model catalog (when modelSelectionSupported is true) for an Agent in the authenticated tenant. Requires an actor. Supply workspaceId for the built-in Agent to select the target Workspace's creation modes. Without it, mixed deployments publish the common approval modes. Does not create a Session or change an existing policy. */
         post: operations["queryWebShellSessionOptions"];
         delete?: never;
         options?: never;
@@ -2174,6 +2174,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/workspaces/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Retire an owned Workspace registration without deleting files or Session history. The server rechecks ownership, state and conflicts before removal. */
+        post: operations["webShellRemoveWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/removed/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description List only the current actor's removed Workspace registrations, optionally filtered by local path. No match returns an empty list. */
+        post: operations["webShellQueryRemovedWorkspaces"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/rename": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Change the display name of an owned Workspace without changing its ID or directory. */
+        post: operations["webShellRenameWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Explicitly restore an owned, removed registration by its original Workspace ID. A foreign registration is indistinguishable from a missing one. */
+        post: operations["webShellRestoreWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/workspaces/worktrees/cleanup": {
         parameters: {
             query?: never;
@@ -2288,6 +2356,8 @@ export interface components {
                 snapshot_through_sequence?: number | null;
                 /** @description Names the definition field that cannot take effect on 409 agent_definition_unsupported; other errors may omit this field. */
                 field?: string;
+                /** @description Present on 409 workspace_storage_removed refusals: the removed workspace that still owns the parent storage; omitted on other errors. */
+                removedWorkspaceId?: string;
                 /** @description Supported approval modes for the selected Agent/profile on 400 unsupported_approval_mode refusals; empty when selection requires a bound Workspace, and omitted on other errors. */
                 availableApprovalModes?: ("default" | "auto" | "auto-edit" | "yolo")[];
                 /** @description Names what the package compiler refused on 400 managed_package_preparation_failed; omitted on other errors and when the refusal gave no reason. */
@@ -5220,7 +5290,7 @@ export interface components {
             foregroundShell?: boolean;
             /** @description The caller may change the Session model selection for later Turns using the server model catalog, including while a Turn or approval is active. Missing means unsupported; authorization, recovery and revision admission still apply. */
             modelChange?: boolean;
-            /** @description The caller owns this eligible Workspace Session with current OPERATOR or OWNER access. Built-in qwen-code requires approval-selection/1; stored AgentDefinitions on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 allows only default and auto-edit) also require agent-definition-approval-selection/1. Idle-state admission is checked separately. Missing means false. */
+            /** @description The caller owns this eligible Workspace Session with current OPERATOR or OWNER access. Built-in qwen-code requires approval-selection/1; stored AgentDefinitions on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 supports yolo and auto with external-shell-approval-selection/1, falling back to default and auto-edit on older Harnesses) also require agent-definition-approval-selection/1. Idle-state admission is checked separately. Missing means false. */
             approvalModeChange?: boolean;
             /** @description True when the Harness supports input-attachments/1 and the visible Session admits attachment input: a Workspace-bound Session requires the fresh Workspace Turn admission (files opt-in, current OPERATOR access and the original binding's frozen execution facts), while an unbound Session requires ACTIVE status and must not be a public child. An active Turn does not itself make this false; the composer separately disables sending while a Turn runs. Missing means false. */
             inputAttachments?: boolean;
@@ -5306,6 +5376,7 @@ export interface components {
             skillsSupported?: boolean;
         };
         WebShellSessionOptionsRequest: {
+            workspaceId?: string;
             agentId: string;
         };
         WebShellSessionPage: {
@@ -5830,8 +5901,40 @@ export interface components {
             /** @description Persisted default working directory for new WebShell Sessions; absent means dot. */
             defaultCwdRelative?: string;
             gitOperations?: components["schemas"]["WebShellGitOperations"];
+            /** @description Per-Workspace hints for the current actor. Missing or false means unsupported. The server rechecks permission and availability on each action. */
+            capabilities?: {
+                rename?: boolean;
+                remove?: boolean;
+                sharedStorage?: boolean;
+                blocked?: boolean;
+            };
             /** @description Current actor owns this active root Workspace; directory discovery rechecks authorization and native storage. */
             canSelectDirectory?: boolean;
+        };
+        WebShellWorkspaceActionResult: {
+            /** @constant */
+            ok: true;
+        };
+        WebShellWorkspaceRemoveRequest: {
+            workspaceId: string;
+        };
+        WebShellWorkspaceRemovedQueryRequest: {
+            localPath?: string;
+        };
+        WebShellWorkspaceRemovedQueryResult: {
+            data: {
+                workspaceId: string;
+                displayName: string;
+            }[];
+        };
+        WebShellWorkspaceRestoreRequest: {
+            workspaceId: string;
+            localPath?: string;
+        };
+        WebShellWorkspaceRenameRequest: {
+            workspaceId: string;
+            /** @description Trimmed display name, without control characters. The server validates the normalized name. */
+            displayName: string;
         };
         WebShellWorkspaceArtifactQueryRequest: {
             workspaceId: string;
@@ -6408,6 +6511,8 @@ export interface components {
                 workspaceContext: boolean;
                 /** @description Supports authorized Workspace discovery, Session creation, and saved binding read-back. This capability does not advertise execution readiness. Deployments may separately opt in to an initial Workspace Turn at creation: Read/Write/Edit under hosted-workspace-files/1, or file tools plus mandatory-approval foreground Shell under hosted-workspace-shell/1 when the Shell opt-in is enabled. Qualified new public Shell Sessions expose agent by default under the public-child deployment switch and runtime/Harness admission; existing Sessions retain their original tool scope. Callers holding the OPERATOR role may submit later Turns or rename under the same opt-in while the registry row stays ACTIVE and still backs the Session's binding and the actor recorded by the Workspace create command keeps OPERATOR or above, and may cancel a running Turn (its delivery re-checks no grants). Shell fresh sending also requires foregroundShell=true. Public Shell close and active delete require lifecycle v2 and reliable original-Worker stop support; archive and unarchive require completed close proof, while close of other profiles follows its separate capability and lifecycle admission; archive, delete and unarchive follow their separate retention capabilities after reliable Workspace close. */
                 workspaceBinding: boolean;
+                /** @description Supports querying and explicitly restoring owned removed Workspaces. Missing or false means unsupported. */
+                workspaceRestore?: boolean;
                 /** @description Supports creating empty Workspaces under the operator-controlled root. Missing or false means unsupported; current actor and server admission checks still apply. */
                 workspaceCreation?: boolean;
                 /** @description Supports effective Session policy options and explicit Workspace-bound creation policy. Missing or false means unsupported. */
@@ -8030,6 +8135,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
         };
     };
@@ -10467,6 +10573,129 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellRemoveWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceRemoveRequest"];
+            };
+        };
+        responses: {
+            /** @description Workspace registration removed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceActionResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellQueryRemovedWorkspaces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceRemovedQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Removed Workspace identities without storage paths. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceRemovedQueryResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellRenameWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceRenameRequest"];
+            };
+        };
+        responses: {
+            /** @description Workspace renamed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceActionResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellRestoreWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceRestoreRequest"];
+            };
+        };
+        responses: {
+            /** @description Restored Workspace. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspace"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
         };
     };
     webShellSessionWorktreeCleanup: {

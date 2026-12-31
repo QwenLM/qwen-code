@@ -40,6 +40,11 @@ public interface ManagedWorkspaceRegistry {
     public List<WorkspaceSummary> listReadable(String tenantId,
             String actorId, String afterId, int limit);
 
+    default List<WorkspaceSummary> listReadable(String tenantId,
+            String actorId, String afterId, int limit, boolean includeRemoved) {
+        return listReadable(tenantId, actorId, afterId, limit);
+    }
+
     public WorkspaceSummary findReadable(String tenantId, String actorId,
             String workspaceId);
 
@@ -81,6 +86,9 @@ public interface ManagedWorkspaceRegistry {
         }
         return allowed;
     }
+
+    /** Effective profile for built-in creation, or null for a non-external Workspace. */
+    String externalCreationProfile(String tenantId, String actorId, String workspaceId, boolean shellEnabled);
 
     /** Whether the external foreground-Shell profile is negotiated and current. */
     public boolean externalShellAllowed(ContextBinding binding);

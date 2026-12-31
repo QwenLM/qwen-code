@@ -1,3 +1,7 @@
+> **Partially superseded:** per-Session classifier `auto` and Full Access (`yolo`) on external foreground Shell were
+> later admitted through the `external-shell-approval-selection/1` Harness capability; deployment defaults stay
+> asking-only. See [external Shell approval modes](2026-12-31-managed-external-shell-approval-modes.md).
+
 # Managed-Local External-Workspace Shell Opt-In & Effective Capabilities
 
 [English](./managed-local-external-workspace-shell.md) | [简体中文](./managed-local-external-workspace-shell.zh-CN.md)
@@ -27,7 +31,7 @@ When a Personal Worker node connects to `qwen serve --managed` with `files/1`, `
 ## Non-Goals
 
 - Changing Personal Worker CLI/agent protocol (`packages/cli/src/worker/**`) or weakening local `--no-shell` enforcement.
-- Enabling external workspace Shell by default or allowing `yolo` approval mode on external workspaces.
+- Enabling external workspace Shell by default. (Per-Session `auto` and `yolo` were later admitted when the Harness advertises `external-shell-approval-selection/1`; see [external Shell approval modes](2026-12-31-managed-external-shell-approval-modes.md).)
 - Allowing OSS object storage in `managed-local` or enabling background Shell / monitors on `hosted-workspace-external-shell/1`.
 
 ## Architecture & Key Decisions
@@ -87,7 +91,7 @@ When a Personal Worker node connects to `qwen serve --managed` with `files/1`, `
 - Default remains **off** (`externalShell = false`): no deployment gains remote Shell implicitly.
 - Before upgrading, back up the catalog and upgrade all readers together. Older readers reject the new key in `registration_json` once a capability sync has run, even when Shell is disabled. A binary-only downgrade can make those workspaces unavailable.
 - Capability sync and the hard bind failure are **not scoped to the Shell opt-in**. A managed-local spawn gateway always holds the loopback Java operator credential, so every bind reconciles `foregroundShellSupported` even when Shell is disabled. If the capability write fails with a non-404 error the bind returns `502 capability_sync_failed` instead of silently succeeding: the durable flag is the authoritative admission input, and a silently stale flag could later admit Shell once the opt-in is turned on. The failure is retryable on rebind or the next heartbeat, and a 404 is tolerated so Serve can backfill the registration. Files-only deployments share this fail-closed bind path by design.
-- `yolo` approval mode is strictly rejected in `serve`, `daemon-managed`, and Java `ManagedAgentProperties` alike; every external foreground Shell command requires `default` or `auto-edit` approval.
+- The deployment default for `yolo` approval mode is strictly rejected in `serve`, `daemon-managed`, and Java `ManagedAgentProperties` alike. Per-Session `auto` and `yolo` were later admitted when the Harness advertises `external-shell-approval-selection/1`; see [external Shell approval modes](2026-12-31-managed-external-shell-approval-modes.md) ([简体中文](2026-12-31-managed-external-shell-approval-modes.zh-CN.md)).
 - Local filesystem tool publication storage stays confined under `<dataDirectory>/tool-publications` with strict key sanitization, atomic create-without-overwrite, and loopback-only publication service URLs; OSS object storage remains disallowed in `managed-local`.
 - Unrecognized or older servers that omit `workerGateway.externalShellEnabled` are treated as unknown (`null`) rather than falsely claiming Shell is enabled.
 

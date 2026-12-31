@@ -7,7 +7,12 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  CopyIcon,
+  EllipsisIcon,
   EyeIcon,
+  InfoIcon,
+  PencilIcon,
+  UnlinkIcon,
   FolderClosedIcon,
   FolderOpenIcon,
   GitBranchIcon,
@@ -47,7 +52,16 @@ import {
   DropdownMenuTrigger,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
 } from '../ui/dropdown-menu';
+import { writeClipboardText } from '../../utils/clipboard';
+import { Button } from '../ui/button';
+import { ManagedWorkspaceRestore } from './ManagedWorkspaceRestore';
+import {
+  ManagedWorkspaceActionDialog,
+  type WorkspaceAction,
+} from './ManagedWorkspaceActionDialog';
 import type { Locator } from './managed-workspace-git';
 import { useManagedGitMenu } from './use-managed-git-menu';
 
@@ -73,6 +87,9 @@ export function ManagedWorkspaceNavigation({
   onSelectWorkspace,
   onSelectSession,
   onWorkspacesChange,
+  onWorkspaceRemoved,
+  onWorkspaceRestored,
+  onWorkspaceRenamed,
   onArtifactLibraryChange,
   onOpenArtifactLibrary,
   onOpenGitHubPrs,
@@ -101,6 +118,9 @@ export function ManagedWorkspaceNavigation({
     workspaces: ManagedAgentWorkspace[],
     canCreateWorkspace: boolean,
   ) => void;
+  onWorkspaceRemoved?: (workspaceId: string) => void;
+  onWorkspaceRestored?: (workspaceId: string) => void;
+  onWorkspaceRenamed?: (workspaceId: string, displayName: string) => void;
   onArtifactLibraryChange?: (available: boolean) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
   onOpenGit?: (
@@ -121,6 +141,64 @@ export function ManagedWorkspaceNavigation({
   const personalWorkerCatalog = usePersonalWorkerCatalog();
   const binding = provider.workspaceBinding!;
   const [workspaces, setWorkspaces] = useState<ManagedAgentWorkspace[]>([]);
+  const [removed, setRemoved] = useState<string[]>([]);
+  const [showRemoved, setShowRemoved] = useState(false);
+  const callbacks = useRef({
+    onWorkspaceRemoved,
+    onWorkspaceRenamed,
+    onWorkspaceRestored,
+  });
+  useLayoutEffect(() => {
+    callbacks.current = {
+      onWorkspaceRemoved,
+      onWorkspaceRenamed,
+      onWorkspaceRestored,
+    };
+  }, [onWorkspaceRemoved, onWorkspaceRenamed, onWorkspaceRestored]);
+  const mutationRevision = useRef(0);
+  const scope = useRef<{
+    provider: ManagedAgentProvider;
+    clientId: string;
+  } | null>(null);
+  useLayoutEffect(() => {
+    scope.current = { provider, clientId };
+    setDataScope(undefined);
+    setRemoved([]);
+    setShowRemoved(false);
+    return () => {
+      scope.current = null;
+    };
+  }, [provider, clientId]);
+  const removedButtonRef = useRef<HTMLButtonElement>(null);
+  const fallbackFocusRef = useRef<HTMLSpanElement>(null);
+  const restoreFocusAfterMutation = () => {
+    // Radix restores focus from a timeout scheduled during unmount, so a
+    // single 0ms timeout would be overridden and leave focus on the body.
+    setTimeout(() => {
+      setTimeout(() => {
+        const focusApplied = (el: HTMLElement | null | undefined) => {
+          if (!el || !el.isConnected) return false;
+          el.focus();
+          return document.activeElement === el;
+        };
+        if (focusApplied(removedButtonRef.current)) return;
+        for (const el of Array.from(
+          document.querySelectorAll<HTMLElement>(
+            '[data-managed-workspace-menu]',
+          ),
+        )) {
+          if (!el.closest('[hidden]') && focusApplied(el)) return;
+        }
+        focusApplied(fallbackFocusRef.current);
+      }, 0);
+    }, 0);
+  };
+  const [dataScope, setDataScope] = useState<{
+    provider: ManagedAgentProvider;
+    clientId: string;
+  }>();
+  const currentDataScope =
+    dataScope?.provider === provider && dataScope.clientId === clientId;
   const [nextCursor, setNextCursor] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [workspacePage, setWorkspacePage] =
@@ -171,9 +249,10 @@ export function ManagedWorkspaceNavigation({
 
   useEffect(
     () =>
-      subscribeManagedWorkspaceRefresh(provider.storageKey, () =>
-        setExternalRevision((current) => current + 1),
-      ),
+      subscribeManagedWorkspaceRefresh(provider.storageKey, (restoredId) => {
+        setExternalRevision((current) => current + 1);
+        if (restoredId) callbacks.current.onWorkspaceRestored?.(restoredId);
+      }),
     [provider.storageKey],
   );
 
@@ -185,9 +264,14 @@ export function ManagedWorkspaceNavigation({
     setError(undefined);
     setNextCursor(undefined);
     setPrScope(undefined);
+    const startedAt = mutationRevision.current;
     void binding.list({ clientId, limit: 50, signal: abort.signal }).then(
       (page) => {
         if (abort.signal.aborted) return;
+        if (startedAt !== mutationRevision.current) {
+          setExternalRevision((current) => current + 1);
+          return;
+        }
         setWorkspaces([
           ...new Map(
             [
@@ -198,6 +282,7 @@ export function ManagedWorkspaceNavigation({
         ]);
         setNextCursor(page.nextCursor);
         setWorkspacePage(page);
+        setDataScope({ provider, clientId });
         setPrScope({
           provider,
           clientId,
@@ -235,6 +320,22 @@ export function ManagedWorkspaceNavigation({
     Boolean(
       workspacePage.canCreateWorkspace || canChooseDirectory || canUseWorker,
     );
+  const restoreListAvailable = Boolean(
+    currentDataScope &&
+      supported &&
+      workspacePage?.canRestoreWorkspace === true &&
+      binding.listRemovedWorkspaces &&
+      binding.restoreWorkspace,
+  );
+  useEffect(() => {
+    if (!restoreListAvailable) setShowRemoved(false);
+  }, [restoreListAvailable]);
+  useEffect(() => {
+    const remaining = removed.filter(
+      (id) => !workspaces.some((w) => w.workspaceId === id),
+    );
+    if (remaining.length !== removed.length) setRemoved(remaining);
+  }, [removed, workspaces]);
   useEffect(() => {
     onWorkspacesChange?.(supported ? workspaces : [], canCreateWorkspace);
   }, [onWorkspacesChange, supported, workspaces, canCreateWorkspace]);
@@ -243,6 +344,7 @@ export function ManagedWorkspaceNavigation({
     const abort = lifetime.current;
     if (!abort || abort.signal.aborted || busy.current || !nextCursor) return;
     busy.current = true;
+    const startedAt = mutationRevision.current;
     setLoading(true);
     setError(undefined);
     try {
@@ -252,7 +354,8 @@ export function ManagedWorkspaceNavigation({
         limit: 50,
         signal: abort.signal,
       });
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted || startedAt !== mutationRevision.current)
+        return;
       setWorkspaces((current) => [
         ...new Map(
           [...current, ...page.data].map((item) => [item.workspaceId, item]),
@@ -260,6 +363,7 @@ export function ManagedWorkspaceNavigation({
       ]);
       setNextCursor(page.nextCursor);
       setWorkspacePage(page);
+      setDataScope({ provider, clientId });
       setPrScope({
         provider,
         clientId,
@@ -302,8 +406,10 @@ export function ManagedWorkspaceNavigation({
     return null;
   }
   const query = search.trim().toLocaleLowerCase();
-  const visibleGroups = [...groups].filter(([id]) =>
-    workspaceFilterId ? id === workspaceFilterId : true,
+  const visibleGroups = [...groups].filter(
+    ([id]) =>
+      (!id || !removed.includes(id)) &&
+      (!workspaceFilterId || id === workspaceFilterId),
   );
   const hasWorkerContext =
     hasWorkerWorkspaceContext(personalWorkerCatalog, workspaces) ||
@@ -340,11 +446,63 @@ export function ManagedWorkspaceNavigation({
         // a portal into a detached node renders the group nowhere.
         const mounted = id ? workspaceTargets?.get(id) : undefined;
         const target = mounted?.isConnected ? mounted : undefined;
-        const key = JSON.stringify([provider.storageKey, id]);
+        const key = JSON.stringify([provider.storageKey, clientId, id]);
         const row = (
           <ManagedWorkspaceGroup
             key={key}
             mixed={mixed}
+            state={group.workspace?.state}
+            sharedStorage={
+              group.workspace?.capabilities?.sharedStorage === true
+            }
+            blocked={group.workspace?.capabilities?.blocked === true}
+            rename={
+              id &&
+              currentDataScope &&
+              supported &&
+              group.workspace?.capabilities?.rename === true &&
+              binding.renameWorkspace
+                ? async (displayName) => {
+                    await binding.renameWorkspace!(id, displayName);
+                    if (
+                      scope.current?.provider !== provider ||
+                      scope.current.clientId !== clientId
+                    )
+                      return;
+                    setWorkspaces((items) =>
+                      items.map((w) =>
+                        w.workspaceId === id ? { ...w, displayName } : w,
+                      ),
+                    );
+                    mutationRevision.current++;
+                    callbacks.current.onWorkspaceRenamed?.(id, displayName);
+                  }
+                : undefined
+            }
+            remove={
+              id &&
+              currentDataScope &&
+              supported &&
+              group.workspace?.capabilities?.sharedStorage !== true &&
+              group.workspace?.capabilities?.remove === true &&
+              binding.removeWorkspace
+                ? async () => {
+                    await binding.removeWorkspace!(id);
+                    if (
+                      scope.current?.provider !== provider ||
+                      scope.current.clientId !== clientId
+                    )
+                      return;
+                    setRemoved((ids) => [...ids, id]);
+                    setWorkspaces((items) =>
+                      items.filter((w) => w.workspaceId !== id),
+                    );
+                    mutationRevision.current++;
+                    callbacks.current.onWorkspaceRemoved?.(id);
+                    restoreFocusAfterMutation();
+                  }
+                : undefined
+            }
             storageKey={JSON.stringify(['managed', provider.storageKey, id])}
             workspaceId={id}
             label={label}
@@ -409,12 +567,51 @@ export function ManagedWorkspaceNavigation({
           label={`${t('managed.more')} · ${t('managed.workspaceLabel')}`}
         />
       )}
+      {restoreListAvailable && (
+        <>
+          <Button
+            ref={removedButtonRef}
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground"
+            onClick={() => setShowRemoved(true)}
+          >
+            {t('managed.workspaceRemovedList')}
+          </Button>
+          {showRemoved && (
+            <ManagedWorkspaceRestore
+              binding={binding}
+              clientId={clientId}
+              onClose={() => {
+                setShowRemoved(false);
+                setTimeout(() => removedButtonRef.current?.focus(), 0);
+              }}
+              onRestored={(item) => {
+                mutationRevision.current++;
+                setWorkspaces((items) => [
+                  ...items.filter((w) => w.workspaceId !== item.workspaceId),
+                  item,
+                ]);
+                setShowRemoved(false);
+                setTimeout(() => removedButtonRef.current?.focus(), 0);
+                callbacks.current.onWorkspaceRestored?.(item.workspaceId);
+              }}
+            />
+          )}
+        </>
+      )}
+      <span ref={fallbackFocusRef} tabIndex={-1} className="sr-only" />
     </>
   );
 }
 
 function ManagedWorkspaceGroup({
   mixed,
+  sharedStorage,
+  blocked,
+  state,
+  rename,
+  remove,
   storageKey,
   workspaceId,
   label,
@@ -437,6 +634,11 @@ function ManagedWorkspaceGroup({
   renderSessionActions,
 }: {
   mixed: boolean;
+  sharedStorage: boolean;
+  blocked?: boolean;
+  state?: string;
+  rename?: (name: string) => Promise<void>;
+  remove?: () => Promise<void>;
   storageKey: string;
   workspaceId?: string;
   label: string;
@@ -469,11 +671,53 @@ function ManagedWorkspaceGroup({
   const { t } = useI18n();
   const gitTrigger = useRef<HTMLButtonElement>(null);
   const gitMenu = useManagedGitMenu();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useManagedGitMenu();
+  const [openMenu, setOpenMenu] = useState(false);
+  const [action, setAction] = useState<WorkspaceAction>();
+  const [copyStatus, setCopyStatus] = useState<string>();
+  useEffect(() => {
+    if (!openMenu) setCopyStatus(undefined);
+  }, [openMenu, copyStatus]);
+  function showDialog(next: WorkspaceAction) {
+    menu.beginHandoff();
+    setAction(next);
+  }
   const groupGit =
     gitDiscoveryEnabled && gitScope?.workspaceId === workspaceId
       ? gitScope
       : undefined;
   const showGitMenu = Boolean(onOpenGit && (!gitDiscoveryEnabled || groupGit));
+  function gitItems(handoff: typeof menu, button: typeof trigger) {
+    if (!showGitMenu || !onOpenGit || !workspaceId) return null;
+    function open(target: ManagedGitTarget) {
+      handoff.beginHandoff();
+      onOpenGit!(target, button.current);
+    }
+    return (
+      <>
+        <DropdownMenuItem
+          onSelect={() =>
+            open({
+              workspaceId,
+              cwdRelative: groupGit?.cwdRelative ?? cwdRelative ?? '.',
+            })
+          }
+        >
+          <GitBranchIcon />
+          {t('branchPicker.label')}
+        </DropdownMenuItem>
+        {!gitDiscoveryEnabled && (
+          <DropdownMenuItem
+            onSelect={() => open({ credentialsFor: workspaceId })}
+          >
+            <GitBranchIcon />
+            {t('managed.githubPrs.credential.title')}
+          </DropdownMenuItem>
+        )}
+      </>
+    );
+  }
   const workerCopy = useWorkerWorkspaceMessages();
   const containsSelection = sessions.some(
     (item) => item.sessionId === sessionId,
@@ -550,13 +794,31 @@ function ManagedWorkspaceGroup({
           : undefined
       }
       sectionProps={sectionProps}
-      headerRowProps={{ className: 'group/managed-workspace' }}
+      headerRowProps={{
+        className: 'group/managed-workspace',
+        onContextMenu(event) {
+          if (
+            !workspaceId ||
+            !event.currentTarget.contains(event.target as Node)
+          )
+            return;
+          event.preventDefault();
+          setOpenMenu(true);
+        },
+        onKeyDown(event) {
+          if (
+            workspaceId &&
+            (event.key === 'ContextMenu' ||
+              (event.shiftKey && event.key === 'F10')) &&
+            event.currentTarget.contains(event.target as Node)
+          ) {
+            event.preventDefault();
+            setOpenMenu(true);
+          }
+        },
+      }}
       headerActions={
-        workspaceId &&
-        (onSelectWorkspace ||
-          showGitMenu ||
-          onOpenGitHubPrs ||
-          onOpenArtifactLibrary) ? (
+        workspaceId ? (
           <div
             className={cn(
               sidebarStyles.workspaceHeaderActions,
@@ -586,69 +848,9 @@ function ManagedWorkspaceGroup({
                   className="w-max max-w-[calc(100vw-1rem)]"
                   {...gitMenu.menuProps}
                 >
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      gitMenu.beginHandoff();
-                      onOpenGit(
-                        {
-                          workspaceId,
-                          cwdRelative:
-                            groupGit?.cwdRelative ?? cwdRelative ?? '.',
-                        },
-                        gitTrigger.current,
-                      );
-                    }}
-                  >
-                    {t('branchPicker.label')}
-                  </DropdownMenuItem>
-                  {!gitDiscoveryEnabled && (
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        gitMenu.beginHandoff();
-                        onOpenGit(
-                          { credentialsFor: workspaceId },
-                          gitTrigger.current,
-                        );
-                      }}
-                    >
-                      {t('managed.githubPrs.credential.title')}
-                    </DropdownMenuItem>
-                  )}
+                  {gitItems(gitMenu, gitTrigger)}
                 </DropdownMenuContent>
               </DropdownMenu>
-            )}
-            {onOpenGitHubPrs && (
-              <button
-                type="button"
-                className={sidebarStyles.workspaceHeaderAction}
-                aria-label={`${t('githubPrs.title')}: ${label}`}
-                title={t('githubPrs.title')}
-                onClick={() => onOpenGitHubPrs(workspaceId, label, cwdRelative)}
-              >
-                <GitPullRequestIcon
-                  size={16}
-                  strokeWidth={1.2}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
-            {onOpenGitHubPrs && canPreview && (
-              <button
-                type="button"
-                className={sidebarStyles.workspaceHeaderAction}
-                aria-label={`${t('managed.prPreview')}: ${label}`}
-                title={t('managed.prPreview')}
-                onClick={(event) =>
-                  onOpenGitHubPrs(
-                    workspaceId,
-                    label,
-                    cwdRelative,
-                    event.currentTarget,
-                  )
-                }
-              >
-                <EyeIcon size={16} strokeWidth={1.2} aria-hidden="true" />
-              </button>
             )}
             {onOpenArtifactLibrary && (
               <button
@@ -664,6 +866,135 @@ function ManagedWorkspaceGroup({
                   aria-hidden="true"
                 />
               </button>
+            )}
+            <DropdownMenu open={openMenu} onOpenChange={setOpenMenu}>
+              <DropdownMenuTrigger
+                ref={trigger}
+                className={sidebarStyles.workspaceHeaderAction}
+                aria-label={`${t('sidebar.workspaceActions')}: ${label}`}
+                title={t('sidebar.workspaceActions')}
+                data-managed-workspace-menu=""
+              >
+                <EllipsisIcon size={16} aria-hidden="true" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                className="w-max max-w-[calc(100vw-1rem)] [@media(pointer:coarse)]:[&_[role=menuitem]]:min-h-10"
+                {...menu.menuProps}
+              >
+                {gitItems(menu, trigger)}
+                {onOpenGitHubPrs && (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      menu.beginHandoff();
+                      onOpenGitHubPrs(workspaceId, label, cwdRelative);
+                    }}
+                  >
+                    <GitPullRequestIcon />
+                    {t('githubPrs.title')}
+                  </DropdownMenuItem>
+                )}
+                {onOpenGitHubPrs && canPreview && (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      menu.beginHandoff();
+                      onOpenGitHubPrs(
+                        workspaceId,
+                        label,
+                        cwdRelative,
+                        trigger.current!,
+                      );
+                    }}
+                  >
+                    <EyeIcon />
+                    {t('managed.prPreview')}
+                  </DropdownMenuItem>
+                )}
+                {onOpenArtifactLibrary && (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      menu.beginHandoff();
+                      onOpenArtifactLibrary(workspaceId, label);
+                    }}
+                  >
+                    <LibraryBigIcon />
+                    {t('managed.artifactLibrary.title')}
+                  </DropdownMenuItem>
+                )}
+                {(showGitMenu || onOpenGitHubPrs || onOpenArtifactLibrary) && (
+                  <DropdownMenuSeparator />
+                )}
+                <DropdownMenuItem onSelect={() => showDialog('details')}>
+                  <InfoIcon />
+                  {t('managed.workspaceDetails')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={(event) => {
+                    event.preventDefault();
+                    void writeClipboardText(workspaceId).then(
+                      () => setCopyStatus(t('code.copied')),
+                      () => setCopyStatus(t('managed.workspaceCopyFailed')),
+                    );
+                  }}
+                >
+                  <CopyIcon />
+                  {t('managed.workspaceCopyId')}
+                </DropdownMenuItem>
+                {copyStatus && (
+                  <DropdownMenuLabel className="max-w-64 whitespace-normal text-xs">
+                    {copyStatus}
+                  </DropdownMenuLabel>
+                )}
+                {rename && (
+                  <DropdownMenuItem onSelect={() => showDialog('rename')}>
+                    <PencilIcon />
+                    {t('sidebar.renameWorkspace')}
+                  </DropdownMenuItem>
+                )}
+                {sharedStorage && (
+                  <DropdownMenuItem
+                    disabled
+                    className="max-w-64 whitespace-normal"
+                  >
+                    {t('managed.workspaceSharedStorage')}
+                  </DropdownMenuItem>
+                )}
+                {blocked && (
+                  <DropdownMenuItem
+                    disabled
+                    className="max-w-64 whitespace-normal"
+                  >
+                    {t('managed.workspaceRemoveBlocked')}
+                  </DropdownMenuItem>
+                )}
+                {remove && (
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onSelect={() => showDialog('remove')}
+                  >
+                    <UnlinkIcon />
+                    {t('sidebar.removeWorkspace')}
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {copyStatus && (
+              <span role="status" className="sr-only">
+                {copyStatus}
+              </span>
+            )}
+            {action && (
+              <ManagedWorkspaceActionDialog
+                action={action}
+                workspaceId={workspaceId}
+                label={label}
+                state={state}
+                cwdRelative={cwdRelative}
+                rename={rename}
+                remove={remove}
+                onClose={() => setAction(undefined)}
+                restoreFocus={() => trigger.current?.focus()}
+              />
             )}
             {onSelectWorkspace && (
               <button

@@ -4,16 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test } from './utils/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
-test('desktop stop ring stays inside the button @smoke', async ({
-  page,
-}, testInfo) => {
+async function openRunning(page: Page, testInfo: TestInfo) {
   const scenario = createWebShellDaemonScenario();
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
@@ -43,6 +41,13 @@ test('desktop stop ring stays inside the button @smoke', async ({
   const ring = icon.locator('svg');
   await expect(icon).toBeVisible();
   await expect(ring).toBeVisible();
+  return { submit, icon, ring };
+}
+
+test('desktop stop ring stays centered on the button @smoke', async ({
+  page,
+}, testInfo) => {
+  const { submit, icon, ring } = await openRunning(page, testInfo);
   await expect(ring.locator('circle')).toHaveAttribute(
     'stroke-opacity',
     '0.22',
@@ -53,6 +58,7 @@ test('desktop stop ring stays inside the button @smoke', async ({
       const style = getComputedStyle(el);
       return {
         animation: style.animationName,
+        animationDuration: style.animationDuration,
         width: style.width,
         height: style.height,
         strokeWidth: style.strokeWidth,
@@ -60,6 +66,7 @@ test('desktop stop ring stays inside the button @smoke', async ({
     });
   const running = await ringStyle();
   expect(running.animation).not.toBe('none');
+  expect(running.animationDuration).toBe('2.2s');
   expect(running.width).toBe('32px');
   expect(running.height).toBe('32px');
   expect(running.strokeWidth).toBe('1.5px');
@@ -92,4 +99,35 @@ test('desktop stop ring stays inside the button @smoke', async ({
   });
   expect(armed.animation).toContain('escCountdown');
   expect(armed.content).not.toBe('none');
+});
+
+test('desktop stop ring stays centered in the compact composer @smoke', async ({
+  page,
+}, testInfo) => {
+  const { icon, ring } = await openRunning(page, testInfo);
+  const shell = page.locator('[data-web-shell-composer]');
+  await shell.evaluate((el) =>
+    el.setAttribute('data-web-shell-compact-composer', ''),
+  );
+  const compactStyle = await ring.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { width: style.width, height: style.height };
+  });
+  expect(compactStyle).toEqual({ width: '32px', height: '32px' });
+  const compactRing = await ring.boundingBox();
+  const square = await icon.boundingBox();
+  expect(compactRing).not.toBeNull();
+  expect(square).not.toBeNull();
+  expect(
+    Math.abs(
+      compactRing!.x + compactRing!.width / 2 - (square!.x + square!.width / 2),
+    ),
+  ).toBeLessThan(0.5);
+  expect(
+    Math.abs(
+      compactRing!.y +
+        compactRing!.height / 2 -
+        (square!.y + square!.height / 2),
+    ),
+  ).toBeLessThan(0.5);
 });
