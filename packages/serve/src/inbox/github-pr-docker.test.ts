@@ -199,11 +199,12 @@ it.skipIf(
     await mkdir(bin);
     const id = 'a'.repeat(64);
     const envLog = join(root, 'docker-env.log');
+    const argvLog = join(root, 'docker-argv.log');
     await writeFile(
       join(bin, 'docker'),
       `#!/bin/sh
 printf '%s\\n' "\${DOCKER_HOST-<unset>}" >> '${envLog}'
-if [ "$1" = create ]; then printf '%s\\n' '${id}'; exit 0; fi
+if [ "$1" = create ]; then printf '%s\\n' "$*" >> '${argvLog}'; printf '%s\\n' '${id}'; exit 0; fi
 if [ "$1" = start ]; then exec sleep 0.2; fi
 if [ "$1" = rm ]; then exit 0; fi
 exit 0
@@ -236,6 +237,11 @@ exit 0
     const fileChannel = await dockerPrChannel(options)('/work', undefined);
     await fileChannel.exited;
     await fileChannel.kill();
+    const createArgs = (await readFile(argvLog, 'utf8')).trim();
+    expect(createArgs).toContain('--pull=never');
+    expect(createArgs).toContain('--network=none');
+    expect(createArgs).toContain('--read-only');
+    expect(createArgs).toContain('--cap-drop=ALL');
     const scrubbed = (await readFile(envLog, 'utf8')).trim().split('\n');
     expect(scrubbed.length).toBeGreaterThanOrEqual(3);
     expect(scrubbed.every((line) => line === '<unset>')).toBe(true);
@@ -305,7 +311,7 @@ exit 0
       proxyDir: proxy,
       signal: new AbortController().signal,
     })('/work', undefined);
-    await expect(channel.kill()).resolves.toBeUndefined();
+    await expect(channel.kill()).rejects.toThrow();
     await expect(channel.kill()).resolves.toBeUndefined();
     expect(
       Number((await readFile(countFile, 'utf8')).trim()),
@@ -370,7 +376,7 @@ exit 0
 it.skipIf(
   process.platform === 'win32' || !process.getuid?.() || process.getuid() === 0,
 )(
-  'treats a clean container EOF as a transport failure',
+  'treats a clean container EOF as a transport failure and removes the container',
   async () => {
     const root = await mkdtemp(join(tmpdir(), 'pr-docker-eof-'));
     onTestFinished(async () => {
@@ -380,12 +386,19 @@ it.skipIf(
     const bin = join(root, 'bin');
     await mkdir(bin);
     const id = 'a'.repeat(64);
+    const stopFile = join(root, 'stop');
+    const rmLog = join(root, 'rm.log');
     await writeFile(
       join(bin, 'docker'),
       `#!/bin/sh
 if [ "$1" = create ]; then printf '%s\\n' '${id}'; exit 0; fi
-if [ "$1" = start ]; then exit 0; fi
-if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = start ]; then
+  exec 1>&-
+  i=0
+  while [ ! -f '${stopFile}' ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.02; done
+  exit 0
+fi
+if [ "$1" = rm ]; then printf 'rm\\n' >> '${rmLog}'; : > '${stopFile}'; exit 0; fi
 exit 0
 `,
       { mode: 0o755 },
@@ -405,13 +418,85 @@ exit 0
       proxyDir: proxy,
       signal: new AbortController().signal,
     })('/work', undefined);
-    const reader = channel.stream.readable.getReader();
-    await expect(reader.read()).resolves.toMatchObject({ done: true });
-    await expect(channel.transportFailed).resolves.toBeInstanceOf(
-      NdJsonUnexpectedEofError,
+    try {
+      const reader = channel.stream.readable.getReader();
+      await expect(reader.read()).resolves.toMatchObject({ done: true });
+      await expect(channel.transportFailed).resolves.toBeInstanceOf(
+        NdJsonUnexpectedEofError,
+      );
+      await vi.waitFor(
+        async () => {
+          await expect(readFile(rmLog, 'utf8')).resolves.toContain('rm');
+        },
+        { timeout: 300, interval: 20 },
+      );
+    } finally {
+      await channel.kill().catch(() => {});
+      await channel.exited;
+    }
+  },
+  10000,
+);
+
+it.skipIf(
+  process.platform === 'win32' || !process.getuid?.() || process.getuid() === 0,
+)(
+  'does not report a transport failure for an orderly teardown',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-docker-teardown-'));
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    });
+    const bin = join(root, 'bin');
+    await mkdir(bin);
+    const id = 'a'.repeat(64);
+    const stopFile = join(root, 'stop');
+    await writeFile(
+      join(bin, 'docker'),
+      `#!/bin/sh
+if [ "$1" = create ]; then printf '%s\\n' '${id}'; exit 0; fi
+if [ "$1" = start ]; then
+  printf '%s\\n' '{"jsonrpc":"2.0","id":1,"method":"x"}'
+  i=0
+  while [ ! -f '${stopFile}' ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.02; done
+  exit 0
+fi
+if [ "$1" = rm ]; then : > '${stopFile}'; exit 0; fi
+exit 0
+`,
+      { mode: 0o755 },
     );
-    await channel.exited;
-    await channel.kill();
+    vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
+    const snapshot = join(root, 'snapshot');
+    const trusted = join(root, 'trusted');
+    const proxy = join(root, 'relay');
+    for (const path of [snapshot, trusted, proxy]) await mkdir(path);
+    const channel = await dockerPrChannel({
+      image: `sha256:${'b'.repeat(64)}`,
+      model: 'flash',
+      workspaceCwd: '/work',
+      bundleDir: root,
+      snapshotDir: snapshot,
+      trustedDir: trusted,
+      proxyDir: proxy,
+      signal: new AbortController().signal,
+    })('/work', undefined);
+    try {
+      const reader = channel.stream.readable.getReader();
+      await expect(reader.read()).resolves.toMatchObject({ done: false });
+      await channel.kill();
+      await expect(channel.exited).resolves.toMatchObject({ exitCode: 0 });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const resolved = await Promise.race([
+        channel.transportFailed!.then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 50)),
+      ]);
+      expect(resolved).toBe(false);
+    } finally {
+      await channel.kill().catch(() => {});
+      await channel.exited;
+    }
   },
   10000,
 );

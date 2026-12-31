@@ -1371,7 +1371,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/inbox/github-pr-isolation.ts',
     {
       reason:
-        'The PR isolation reader resolves git through the daemon host PATH and passes no other process environment to its git subprocesses.',
+        'The PR isolation reader resolves git through the daemon host PATH (localGitEnv) and, for fetch and diff, through the shared gitEnv(), which inherits the daemon environment minus every GIT_* key.',
       accesses: { 'key:PATH': 1 },
     },
   ],
