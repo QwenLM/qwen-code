@@ -190,6 +190,10 @@ import {
   skillDescriptionKey,
 } from '../constants/localCommands';
 import { mergeCommands } from '../hooks/daemonSessionMappers';
+import {
+  availableSessionSkillInfos,
+  visibleComposerSkills,
+} from '../utils/appSkills';
 import { getCommandDisplayCategory } from '../utils/commandDisplay';
 import {
   useSessionCatalogController,
@@ -496,6 +500,8 @@ export function ChatPane({
     askUserFreeTextLabel,
     onRefreshModels,
     allowedApprovalModes,
+    hiddenCommands,
+    hiddenSlashCommandScope,
     backendCapabilities,
     artifactsProvider,
   } = useWebShellCustomization();
@@ -2355,6 +2361,7 @@ export function ChatPane({
   const commands = useMemo(() => {
     return localizeBuiltinDescriptions(
       mergeCommands(
+        { hiddenCommands, hiddenSlashCommandScope },
         connection.commands ?? [],
         getLocalCommands(t, { subscriptionAvailable }),
       ),
@@ -2386,29 +2393,22 @@ export function ChatPane({
       });
   }, [
     connection.commands,
+    hiddenCommands,
+    hiddenSlashCommandScope,
     backendCaps,
     backendCompressContext,
     modelManagementPolicy.allowAdd,
     subscriptionAvailable,
     t,
   ]);
-  const skills = useMemo(() => {
-    const commandsByName = new Map(
-      commands.map((command) => [command.name.toLowerCase(), command]),
-    );
-    return (connection.skills ?? [])
-      .map((name) => {
-        const command = commandsByName.get(name.toLowerCase());
-        return {
-          name,
-          description: command?.description ?? '',
-          ...(command?.argumentHint
-            ? { argumentHint: command.argumentHint }
-            : {}),
-        };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [commands, connection.skills]);
+  const skills = useMemo(
+    () =>
+      visibleComposerSkills(
+        availableSessionSkillInfos(connection.skills ?? [], commands),
+        { hiddenCommands, hiddenSlashCommandScope },
+      ),
+    [commands, connection.skills, hiddenCommands, hiddenSlashCommandScope],
+  );
   const contextUsageAvailable =
     supportsContextUsage &&
     !shouldBlockComposerSubmit({

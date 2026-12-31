@@ -3,6 +3,7 @@ import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
+import { openSidebarSettings } from './utils/sidebar';
 
 import { submitLocalCommand } from './visuals/harness';
 
@@ -183,7 +184,10 @@ test('click opens Home and functional pages while collapse retains the draft @sm
   await home.click();
   await page.keyboard.press('ControlOrMeta+b');
   await expect(page.locator(homeColumn)).toBeHidden();
-  await page.locator('[data-web-shell-settings-shortcut]').click();
+  await openSidebarSettings(page);
+  await expect(
+    page.locator('[data-web-shell-rail-more-trigger]'),
+  ).toHaveAttribute('aria-current', 'page');
   await expect(page.getByTestId('inline-panel')).toHaveAttribute(
     'aria-label',
     'Settings',
@@ -274,7 +278,14 @@ test('Home hover supports search and dismissal without persisting expansion', as
   await rail.getByRole('button', { name: 'Collapse', exact: true }).click();
   await home.hover();
   await expect(preview).toBeVisible();
+  await preview.getByText('Workspaces', { exact: true }).hover();
   await page.mouse.move(1000, 500);
+  // Check the first frame back in the rail, before a display transition can finish.
+  const display = await page.waitForFunction((selector) => {
+    const column = document.querySelector(selector);
+    return column && getComputedStyle(column).display;
+  }, `${homeColumn}[hidden]`);
+  expect(await display.jsonValue()).toBe('none');
   await expect(preview).toHaveCount(0);
   await home.hover();
   await expect(preview).toBeVisible();

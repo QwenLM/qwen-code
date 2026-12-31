@@ -434,6 +434,28 @@ describe('secure-browser-launcher', () => {
   });
 
   describe('Error handling', () => {
+    it.each(['headless', 'failed'])(
+      'omits sensitive URLs from %s browser warnings',
+      async (scenario) => {
+        setPlatform('darwin');
+        vi.stubEnv('CI', scenario === 'headless' ? 'true' : '');
+        const url = 'https://example.com/#token=placeholder';
+        const consoleSpy = warnSpy();
+        try {
+          mockExecFile.mockRejectedValue(new Error(`Cannot open ${url}`));
+          await openBrowserSecurely(url, { sensitiveUrl: true });
+          if (scenario === 'failed') expectOpened('open', url);
+          else expect(mockExecFile).not.toHaveBeenCalled();
+          expect(consoleSpy).toHaveBeenCalled();
+          expect(JSON.stringify(consoleSpy.mock.calls)).not.toContain(
+            'placeholder',
+          );
+        } finally {
+          consoleSpy.mockRestore();
+        }
+      },
+    );
+
     it('should handle browser launch failures gracefully by logging instead of throwing', async () => {
       setPlatform('darwin');
       mockExecFile.mockRejectedValueOnce(new Error('Command not found'));

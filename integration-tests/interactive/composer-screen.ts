@@ -17,7 +17,9 @@ export function composerValue(frame: string): string | undefined {
     const match = /^\s*[>*❯](?: (.*))?$/.exec(lines[index + 1].trimEnd());
     if (!match) continue;
     const value = match[1] ?? '';
-    return value === '  Type your message or @path/to/file' ? '' : value;
+    return value.trimStart() === 'Type your message or @path/to/file'
+      ? ''
+      : value;
   }
   return undefined;
 }

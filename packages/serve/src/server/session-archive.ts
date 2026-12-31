@@ -52,6 +52,7 @@ import {
   writeStderrLine,
 } from '../support/utils/stdioHelpers.js';
 import { safeLogValue } from './request-helpers.js';
+import { checkReportMove, withReportMove } from './report-draft.js';
 import { normalizeSessionIdForLookup } from '../support/config/session-id.js';
 import {
   disableTasksForSessions,
@@ -939,7 +940,7 @@ export async function deleteDaemonSessions(params: {
               sessionId,
               error: errorMessage(result.error),
             });
-            return result;
+            if (!result.mutationApplied) return result;
           }
           try {
             if (assertCanMutate) {
@@ -1133,7 +1134,7 @@ export async function deleteDaemonSessionIfOrphan(params: {
       }
     }
     const removal = await deletePersistedSessionWithLease(service, sessionId);
-    if (removal.kind !== 'error') {
+    if (removal.kind !== 'error' || removal.mutationApplied) {
       // Mirror deleteDaemonSessions: a reaped orphan is never looked up
       // again, and close() on a persistent store deletes nothing — without
       // this the attachment bytes leak from both storage roots.
@@ -1743,6 +1744,7 @@ export async function moveDaemonSession(params: {
     }
   };
   const assertNoAttachments = async (id: string, stored: string) => {
+    await checkReportMove(source, target, id);
     if (
       (await bridge.hasSessionAttachments(id)) ||
       (stored !== id && (await bridge.hasSessionAttachments(stored)))
@@ -1853,19 +1855,27 @@ export async function moveDaemonSession(params: {
     });
     let publishedSessionIds: readonly string[] = [];
     try {
-      await source.moveSessionsToProject(persisted, target, {
-        assertStorageUnchanged: async () => {
-          for (const writer of writers) await writer.check();
-        },
+      await withReportMove(
+        source,
+        target,
+        persisted,
         assertCanMutate,
-        assertCleanupOwned: () => {
-          for (const writer of writers) writer.cleanup();
-        },
-        ...(relocations.size > 0 ? { relocations } : {}),
-        onPublished: (ids) => {
-          publishedSessionIds = [...ids];
-        },
-      });
+        (assertReady) =>
+          source.moveSessionsToProject(persisted, target, {
+            assertStorageUnchanged: async () => {
+              for (const writer of writers) await writer.check();
+            },
+            assertCanMutate: assertReady,
+            assertCleanupOwned: () => {
+              for (const writer of writers) writer.cleanup();
+            },
+            ...(relocations.size > 0 ? { relocations } : {}),
+            onPublished: (ids) => {
+              publishedSessionIds = [...ids];
+            },
+          }),
+        (id) => publishedSessionIds.includes(id),
+      );
     } catch (error) {
       // Once target transcripts are published, moved sessions point at the
       // staged worktrees; deleting those checkouts would be worse than

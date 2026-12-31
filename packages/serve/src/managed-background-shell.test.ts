@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,8 +34,10 @@ import type {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { HookCommandIsolationUnavailableError } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
+import { ManagedRuntimeLedger } from './managed-runtime-ledger.js';
 import {
   ManagedToolExecutor,
+  ManagedToolUnavailableError,
   type ManagedShellCapturePublisher,
   type ManagedShellCaptureSink,
   type ManagedToolSet,
@@ -196,11 +199,14 @@ function rig(
     withSupervisor?: boolean;
     prepareRejects?: boolean;
     sleepBlocked?: boolean;
+    ledger?: ManagedRuntimeLedger;
+    retiresOnDrainProof?: boolean;
   } = {},
 ): Rig {
   const process = fakeProcess('qwen-bg-call-1');
   const sink = fakeSink();
   const publisher = {
+    retiresOnDrainProof: options.retiresOnDrainProof,
     prepares: 0,
     preparedRequests: [] as unknown[],
     finished: [] as ToolResultEnvelope[],
@@ -252,6 +258,9 @@ function rig(
     options.withSupervisor === false
       ? undefined
       : (supervisor as unknown as ManagedChildRunSupervisor),
+    undefined,
+    undefined,
+    options.ledger ? { ledger: options.ledger } : undefined,
   );
   return {
     executor,
@@ -1243,6 +1252,95 @@ describe('managed v3 pre-launch cancellation', () => {
       await draining;
       expect(drained).toBe(true);
       expect(ctx.executor.hasActiveSession('rs-1')).toBe(true);
+    },
+  );
+});
+
+describe.skipIf(process.platform === 'win32')('managed v3 retirement', () => {
+  const MONITOR_INPUT = { command: 'tail -f build.log', is_monitor: true };
+
+  it('needs no acknowledgement of a start whose Broker saved it (#23129)', async () => {
+    const ledger = ManagedRuntimeLedger.create({
+      workFile: join(directory, 'runtime', 'ledger.json'),
+      worker: {
+        pid: process.pid,
+        pgid: process.pid,
+        incarnation: 'inc-1',
+        startedAt: Date.now(),
+      },
+    });
+    const ctx = rig({ ledger, retiresOnDrainProof: true });
+    await execute(ctx);
+    // The run itself still has to end first.
+    (ctx.process.child as unknown as ReturnType<typeof fakeChild>).emitExit(
+      0,
+      null,
+    );
+    await vi.waitFor(() =>
+      expect(ctx.executor.hasActiveSession('rs-1')).toBe(false),
+    );
+    await expect(
+      ctx.executor.retireSsh('550e8400-e29b-41d4-a716-446655440000'),
+    ).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['background Shell', INPUT, 'qwen-bg-call-1'],
+    ['Monitor watch', MONITOR_INPUT, 'qwen-mon-call-1'],
+  ] as const)(
+    'retires after a detached %s handle is acknowledged and its unit stops (#23170)',
+    async (_kind, input, unitName) => {
+      const ledgerFile = join(directory, 'runtime', 'ledger.json');
+      const ledger = ManagedRuntimeLedger.create({
+        workFile: ledgerFile,
+        worker: {
+          pid: process.pid,
+          pgid: process.pid,
+          incarnation: 'inc-1',
+          startedAt: Date.now(),
+        },
+      });
+      const ctx = rig({ ledger });
+      const child = fakeProcess(unitName, { proveTerminate: false });
+      ctx.supervisor.start.mockReturnValueOnce(child);
+      await execute(ctx, input);
+      const retirementId = '550e8400-e29b-41d4-a716-446655440000';
+      await expect(ctx.executor.retireSsh(retirementId)).rejects.toThrow(
+        new ManagedToolUnavailableError(
+          'Original Runtime work is not settled and acknowledged.',
+        ),
+      );
+      ctx.executor.acknowledgeV3(
+        {
+          ...REFERENCE,
+          callId: 'call-1',
+          argsDigest: `sha256:${managedToolDigest(input)}`,
+        },
+        {
+          executionCallId: CAPTURE.executionCallId,
+          manifest: null,
+          deliveryStatus: 'blocked',
+          historyRevision: null,
+        },
+      );
+      // Unproven unit stop must still refuse retirement and keep the ledger.
+      await expect(ctx.executor.retireSsh(retirementId)).rejects.toThrow(
+        new ManagedToolUnavailableError(
+          'Original Shell process groups are not proven stopped.',
+        ),
+      );
+      expect(existsSync(ledgerFile)).toBe(true);
+      (child.child as unknown as ReturnType<typeof fakeChild>).emitExit(
+        0,
+        null,
+      );
+      await vi.waitFor(() =>
+        expect(ctx.executor.hasActiveSession('rs-1')).toBe(false),
+      );
+      await expect(
+        ctx.executor.retireSsh(retirementId),
+      ).resolves.toBeUndefined();
+      expect(existsSync(ledgerFile)).toBe(false);
     },
   );
 });

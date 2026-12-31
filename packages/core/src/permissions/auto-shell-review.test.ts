@@ -113,6 +113,7 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
 
   it.each([
     'git status',
+    'cd "src dir" && rg marker',
     'git log --grep=reset',
     'git push origin feature',
     'git commit -m "feat: support --amend flag in parser"',
@@ -628,6 +629,25 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     ).toEqual({ shouldReview: true, reason: 'protected_path' });
   });
 
+  it.each([
+    'cd ~/.ssh && rg --hidden .',
+    'cd "$HOME/.ssh" && rg --hidden .',
+    'cd "$TARGET" && grep -r marker',
+    'cd ~/.qwen/projects && rg .',
+    'cd ~/.ssh && grep -r marker',
+    'pushd ~/.ssh && rg marker',
+    'bash -c "cd ~/.ssh && rg marker"',
+    'cd ~/.qwen && cd projects && rg marker',
+  ])(
+    'reviews implicit search roots even under explicit allow: %s',
+    async (command) => {
+      expect(await review(command, { explicitAllow: true })).toEqual({
+        shouldReview: true,
+        reason: 'protected_path',
+      });
+    },
+  );
+
   it.each(['rg marker ~/.ssh', 'cat ~/.git-credentials'])(
     'reviews recognized sensitive reads: %s',
     async (command) => {
@@ -664,6 +684,12 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
 
   it.each([
     ['head -c 64 "$HOME/.npmrc"', true],
+    ['cat ~/.env', true],
+    ['cat ~/.qwen/.env', true],
+    ['cat ~/.qwen/settings.json', true],
+    ['cat ~/.qwen/projects/example/chats/session.jsonl', true],
+    ['cat /proc/self/environ', true],
+    ['cat ~/reports/settings.json', false],
     ['tail -n 1 "${HOME}/.npmrc"', true],
     ['head -c 64 "$HOME/notes.txt"', false],
     ['grep -e "$HOME/.npmrc" notes.txt', false],

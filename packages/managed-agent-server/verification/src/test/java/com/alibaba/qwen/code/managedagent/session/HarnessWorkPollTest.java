@@ -526,6 +526,21 @@ class HarnessWorkPollTest {
     }
 
     @Test
+    void aReplyBodyMustFitItsColumn() {
+        when(requests.reply(eq("t"), eq("request-1"), eq("boot-b"), any())).thenReturn(true);
+        assertThatThrownBy(() -> work.reply("test-token", "request-1",
+                new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 200, Map.of(), new byte[0xFFFFFF + 1])))
+                .isInstanceOf(ManagedAgentException.class).extracting("status", "code")
+                .containsExactly(400, "harness_request_reply_invalid");
+        verifyNoInteractions(requests);
+        verify(harness, never()).requestAnswered(any(), any());
+
+        work.reply("test-token", "request-1",
+                new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 200, Map.of(), new byte[0xFFFFFF]));
+        verify(harness).requestAnswered("t", "request-1");
+    }
+
+    @Test
     void aRefusedClaimIsAbandonedOnlyWithTheHarnessTokenAndForTheReportingProcess() {
         var refusal = new HarnessWorkPoll.ClaimRefusal("t", "s", 3, "pod-b", "boot-b");
         for (Runnable refused : List.<Runnable>of(

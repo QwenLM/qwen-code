@@ -23,7 +23,14 @@ import {
   type DaemonSessionSummary,
   type DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
-import { ChevronDown, FileText, LoaderCircle, Plus, X } from 'lucide-react';
+import {
+  ChevronDown,
+  FileText,
+  LoaderCircle,
+  Paperclip,
+  Plus,
+  X,
+} from 'lucide-react';
 import { useVSCode } from './hooks/useVSCode.js';
 import { QwenOnboarding } from './components/QwenOnboarding.js';
 import {
@@ -2081,6 +2088,7 @@ export function EmbeddedApp() {
           askUserFreeTextLabel={t('askUser.other')}
           additionalSlashCommands={slashCommands}
           hiddenSlashCommands={[...VSCODE_HIDDEN_SLASH_COMMANDS]}
+          hiddenSlashCommandScope="builtins"
           onSlashCommand={({ command, input }) => {
             if (command === 'auth' || command === 'login') {
               void openAuthentication();
@@ -2383,8 +2391,8 @@ export function EmbeddedApp() {
                 <button
                   type="button"
                   className="qwen-vscode-toolbar-button"
-                  title={t('composer.addContext')}
-                  aria-label={t('composer.addContext')}
+                  title={t('composer.attachFile')}
+                  aria-label={t('composer.attachFile')}
                   disabled={disabled}
                   onClick={() =>
                     vscode.postMessage({ type: 'attachFile', data: {} })
@@ -2405,7 +2413,7 @@ export function EmbeddedApp() {
                     cursor: disabled ? 'default' : 'pointer',
                   }}
                 >
-                  <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
+                  <Paperclip size={15} strokeWidth={1.75} aria-hidden="true" />
                 </button>
                 {activeFile && (
                   <button

@@ -865,6 +865,7 @@ export interface WebShellFooterRenderInfo {
   tasks: readonly WebShellTaskInfo[];
   availableModes: readonly string[];
   availableModels: readonly WebShellModelInfo[];
+  /** Skills visible in the composer after applying `hiddenSlashCommands`. */
   skills: readonly WebShellSkillInfo[];
 
   onSelectMode: (mode: string) => void;
@@ -950,6 +951,9 @@ export interface WebShellCustomization {
   modelPicker?: WebShellModelPickerOptions;
   onRefreshModels?: Parameters<DaemonSessionActions['refreshModels']>[0];
   allowedApprovalModes?: readonly WebShellApprovalMode[];
+  /** Normalized slash command names hidden from completion and local help. */
+  hiddenCommands?: ReadonlySet<string>;
+  hiddenSlashCommandScope?: 'all' | 'builtins';
   filterArtifact?: ArtifactFilter;
   artifact?: WebShellArtifactCustomization;
   /** Optional backend capability gates and compression override for custom session adapters. */
@@ -1082,7 +1086,7 @@ export interface WebShellCustomization {
    * trust / qualified-route safety checks) to be satisfied.
    */
   fileUploadEnabled?: boolean;
-  /** Preferred file-drop destination. Omitted: ask only when both are available.
+  /** Preferred file-drop destination. Defaults to attach. Managed asks when both are available.
    * If the preference is unavailable, use the sole available destination.
    */
   fileDropAction?: 'upload' | 'attach';
