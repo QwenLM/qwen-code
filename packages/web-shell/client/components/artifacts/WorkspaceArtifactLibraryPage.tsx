@@ -406,13 +406,12 @@ function WorkspaceLibrary({
 
   useEffect(() => {
     if (!selectedKey || selectedRow) return;
-    // A refresh may still be streaming the selected row. Only a filtered-out
-    // row should lose its activation so clearing filters cannot replay it.
-    if (library.rows.some((row) => row.key === selectedKey)) {
-      setSelectedKey(undefined);
-      setActivatedKey(undefined);
-    }
-  }, [library.rows, selectedKey, selectedRow]);
+    // A refresh publishes EMPTY_ROWS while scanning; wait until it settles so
+    // filtered-out or dropped rows clear activation and cannot replay it.
+    if (library.scanning) return;
+    setSelectedKey(undefined);
+    setActivatedKey(undefined);
+  }, [library.scanning, selectedKey, selectedRow]);
 
   const handleRowActivate = (row: WorkspaceArtifactLibraryRow) => {
     const dispatch = classifyWorkspaceArtifactDispatch(

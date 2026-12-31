@@ -981,6 +981,113 @@ describe('WorkspaceArtifactLibraryPage & dispatch contracts', () => {
     expect(onJump).toHaveBeenCalledWith('live', 'snap', 'active');
   });
 
+  it('clears selection after a settled refresh drops the selected row so replay cannot re-fetch or jump', async () => {
+    const onJump = vi.fn();
+    const snapshot = makeArtifact('snap', {
+      title: 'Saved page',
+      kind: 'html',
+      storage: 'published',
+      workspacePath: undefined,
+      metadata: { artifactType: 'web_preview_snapshot' },
+    });
+    const envelope = makeEnvelope('live', [snapshot]);
+    let scan = 0;
+    const reader: WorkspaceArtifactLibraryReader = {
+      artifactLibrary: vi.fn(),
+      async *artifactLibraryStream(): AsyncGenerator<DaemonWorkspaceArtifactLibraryStreamEvent> {
+        scan += 1;
+        if (scan === 2) {
+          yield { type: 'start', v: 1, total: 1 };
+          yield {
+            type: 'session_error',
+            v: 1,
+            sessionId: 'live',
+            status: 500,
+            code: 'scan_failed',
+            message: 'boom',
+          };
+          yield {
+            type: 'complete',
+            v: 1,
+            total: 1,
+            succeeded: 0,
+            failed: 1,
+            skipped: 0,
+          };
+          return;
+        }
+        yield { type: 'start', v: 1, total: 1 };
+        yield { type: 'session', ...envelope };
+        yield {
+          type: 'complete',
+          v: 1,
+          total: 1,
+          succeeded: 1,
+          failed: 0,
+          skipped: 0,
+        };
+      },
+    };
+    mocks.readSessionArtifactContent
+      .mockResolvedValueOnce('<p>preview</p>')
+      .mockRejectedValueOnce(
+        new DaemonHttpError(404, { code: 'session_not_found' }, 'HTTP 404'),
+      );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceArtifactLibraryPage
+            workspaceCwd="/work/proj"
+            reader={reader}
+            features={[
+              WORKSPACE_ARTIFACT_LIBRARY_FEATURE,
+              WORKSPACE_ARTIFACT_LIBRARY_STREAM_FEATURE,
+            ]}
+            isSessionLive={() => true}
+            onOpenSession={vi.fn()}
+            onJumpToSessionArtifact={onJump}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-artifact-id="snap"] button')!
+        .click();
+    });
+    await flush();
+    expect(mocks.readSessionArtifactContent).toHaveBeenCalledTimes(1);
+    expect(onJump).not.toHaveBeenCalled();
+
+    const refresh = () =>
+      act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="workspace-artifact-library-refresh"]',
+          )!
+          .click();
+      });
+    await refresh();
+    await flush();
+    expect(container.querySelector('[data-artifact-id="snap"]')).toBeNull();
+    await refresh();
+    await flush();
+    expect(container.querySelector('[data-artifact-id="snap"]')).not.toBeNull();
+    expect(mocks.readSessionArtifactContent).toHaveBeenCalledTimes(1);
+    expect(onJump).not.toHaveBeenCalled();
+    expect(
+      container.querySelector(
+        '[data-testid="workspace-artifact-library-detail"]',
+      ),
+    ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="workspace-artifact-library-select-prompt"]',
+      ),
+    ).not.toBeNull();
+  });
+
   it('exercises the production session-catalog store liveness path and subscribeLiveSessions re-render trigger (R1-7)', async () => {
     const onJumpToSessionArtifact = vi.fn();
     const store = getSessionCatalogStore(
