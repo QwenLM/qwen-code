@@ -6,6 +6,7 @@ import {
 } from 'react';
 import { ManagedSheetContext } from './ManagedStandaloneSidebar';
 import { useI18n } from '../../i18n';
+import { isCoarsePointerDevice } from '../../hooks/useIsTouchComposer';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
 import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
@@ -18,6 +19,7 @@ import {
   isManagedSessionRunning,
   type ManagedAgentSessionSummary,
 } from './managed-agent-provider';
+import { isExternalOpenUrl } from '../../utils/externalOpen';
 
 export function ManagedSessionNavigationRow({
   session,
@@ -34,6 +36,8 @@ export function ManagedSessionNavigationRow({
 }) {
   const { t } = useI18n();
   const touch = useContext(ManagedSheetContext);
+  // Embedded navigation can stay inline on phones without an action sheet.
+  const desktopTitle = !touch && !isCoarsePointerDevice();
   const [touchDetailsOpen, setTouchDetailsOpen] = useState(false);
   const statusLabel = t(
     session.lifecycleStatus && session.lifecycleStatus !== 'active'
@@ -42,6 +46,8 @@ export function ManagedSessionNavigationRow({
   );
   const running = isManagedSessionRunning(session.phase);
   const label = session.title || session.sessionId;
+  const hasPrBadge =
+    session.prs?.some((pr) => isExternalOpenUrl(pr.url)) ?? false;
   const attention = [
     !active &&
       session.pendingApproval === true &&
@@ -51,7 +57,11 @@ export function ManagedSessionNavigationRow({
     .filter(Boolean)
     .join(' · ');
   const title = (
-    <SessionTitle label={label} snippet={touch ? statusLabel : undefined} />
+    <SessionTitle
+      label={label}
+      desktop={desktopTitle}
+      snippet={touch ? statusLabel : undefined}
+    />
   );
   const folder = session.workspace
     ? `${workspaceLabel || session.workspace.workspaceId}${session.workspace.cwdRelative === '.' ? '' : ` / ${session.workspace.cwdRelative}`}`
@@ -88,6 +98,7 @@ export function ManagedSessionNavigationRow({
     >
       <SessionRow
         active={active}
+        scrollTitle={!desktopTitle}
         running={running}
         className={attention ? styles.sessionRowTwoLine : undefined}
         data-managed-session-id={session.sessionId}
@@ -119,7 +130,7 @@ export function ManagedSessionNavigationRow({
         ) : (
           title
         )}
-        {session.prs && session.prs.length > 0 && (
+        {hasPrBadge && session.prs && (
           <SessionPrBadge
             prs={session.prs}
             sessionId={session.sessionId}
@@ -133,7 +144,11 @@ export function ManagedSessionNavigationRow({
           />
         )}
         <div
-          className={styles.sessionMetaSlot}
+          className={
+            hasPrBadge && actions
+              ? `${styles.sessionMetaSlot} ${styles.sessionMetaSlotReserved}`
+              : styles.sessionMetaSlot
+          }
           style={
             {
               '--session-actions-width': actions ? '26px' : '0px',

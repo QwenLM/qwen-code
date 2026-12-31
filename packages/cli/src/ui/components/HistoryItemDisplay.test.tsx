@@ -110,7 +110,7 @@ describe('<HistoryItemDisplay />', () => {
 
     const output = lastFrame() ?? '';
     expect(output.startsWith('\n')).toBe(true);
-    expect(output).toContain('◆\uFE0E Hello');
+    expect(output).toContain('Hello');
   });
 
   it.each(['gemini', 'gemini_content'] as const)(
@@ -1196,13 +1196,15 @@ it.each([true, false])(
     try {
       const frame = ui.lastFrame() ?? '';
       const check = inkChalk.hex(theme.status.success)('✓');
+      const primary = (s: string) =>
+        theme.text.primary ? inkChalk.hex(theme.text.primary)(s) : s;
       if (subscriptionPresentation) {
         expect(stripAnsi(frame)).not.toMatch(/[●•]/u);
         expect(frame).toContain(
-          `${check} Signed in successfully · builder@example.com`,
+          `${check} ${primary('Signed in successfully · builder@example.com')}`,
         );
         expect(frame).toContain(
-          `${check} Current plan: Qwen Pro. Qwen Code is ready.`,
+          `${check} ${primary('Current plan: Qwen Pro. Qwen Code is ready.')}`,
         );
         expect(frame).toContain(
           inkChalk.hex(theme.text.secondary)(
@@ -1213,7 +1215,7 @@ it.each([true, false])(
           '/usage   /upgrade   /model   /effort   /status   /logout',
         );
       } else {
-        expect(stripAnsi(frame)).toMatch(/[●•]/u);
+        expect(stripAnsi(frame)).not.toMatch(/[●•]/u);
         expect(frame).not.toContain(check);
       }
     } finally {

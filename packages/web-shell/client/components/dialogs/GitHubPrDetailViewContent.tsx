@@ -27,7 +27,9 @@ import type {
   DaemonGitHubPullRequest,
   DaemonGitHubPullRequestFile,
   DaemonGitHubPullRequestFiles,
+  DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { PrDiffLinks } from './PrDiffLinks';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
@@ -123,6 +125,9 @@ export interface PrDecisionConsoleRenderArgs {
 
 export interface GitHubPrDetailViewProps {
   pr: DaemonGitHubPullRequest;
+  stackSessions?: readonly DaemonSessionSummary[];
+  listedPrs?: readonly DaemonGitHubPullRequest[];
+  listedPrsComplete?: boolean;
   workspaceCwd: string;
   repo?: string;
   now: number;
@@ -137,6 +142,9 @@ export interface GitHubPrDetailViewProps {
 
 export function GitHubPrDetailViewContent({
   pr,
+  stackSessions,
+  listedPrs,
+  listedPrsComplete,
   workspaceCwd,
   repo,
   now,
@@ -425,6 +433,19 @@ export function GitHubPrDetailViewContent({
           <span>{checksBadge.label}</span>
         </span>
       </div>
+
+      <PrDiffLinks
+        pr={pr}
+        repo={repo}
+        workspaceCwd={workspaceCwd}
+        sessions={readOnly ? undefined : stackSessions}
+        listedPrs={listedPrs}
+        listedPrsComplete={listedPrsComplete}
+        decision={liveDecision}
+        filesHead={
+          filesState.kind === 'ready' ? filesState.data.headSha : undefined
+        }
+      />
 
       {decisionSupported &&
         renderDecisionConsole?.({

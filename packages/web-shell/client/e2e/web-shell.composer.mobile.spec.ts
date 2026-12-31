@@ -296,18 +296,14 @@ test('simple mobile add drawer keeps advanced controls in advanced mode @smoke',
   ).toEqual([
     'Photos',
     'Take photo',
-    'Attach files',
-    'Upload to workspace',
-    'Reference file',
+    'Add file',
     'Extensions',
     'MCP',
     'Skills',
   ]);
   await expect(
-    drawer
-      .getByTestId('composer-add-menu-reference-file')
-      .getByText('Reference file', { exact: true }),
-  ).toBeVisible();
+    drawer.getByTestId('composer-add-menu-reference-file'),
+  ).toHaveCount(0);
   await drawer.getByRole('button', { name: /^close$/i }).tap();
   await composer.locator('[data-web-shell-composer-expand]').tap();
   await expect(composer).toHaveAttribute(

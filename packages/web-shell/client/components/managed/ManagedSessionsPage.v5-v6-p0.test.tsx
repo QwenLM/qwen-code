@@ -1118,7 +1118,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     expect(statusSpans.length).toBeGreaterThan(0);
     expect(
       statusSpans.every(
-        (span) => span.closest('[class*="standaloneMetaRow"]') === null,
+        (span) => span.closest('[data-testid="chat-context-header"]') === null,
       ),
     ).toBe(true);
   });
@@ -1128,14 +1128,13 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       storageKey: 'test-v5-v6-rightpanel',
     });
     await renderManaged(root, provider);
-    // getTranscript-only provider => default kind is trajectory ("Trajectory").
-    const rightPanelButtons = [...container.querySelectorAll('button')].filter(
-      (button) => button.textContent === 'Trajectory',
-    );
+    const rightPanelButtons = [
+      ...container.querySelectorAll('button[aria-label="Toggle right panel"]'),
+    ];
     expect(rightPanelButtons.length).toBe(1);
     expect(
-      rightPanelButtons[0]!.closest('[class*="standaloneMetaRow"]'),
-    ).toBeNull();
+      rightPanelButtons[0]!.closest('[data-testid="chat-context-header"]'),
+    ).not.toBeNull();
   });
   it('R2-2: hidden-composer fallback and header stop stay mutually exclusive when an approval is active', async () => {
     const pendingAction: ManagedAgentPendingAction = {

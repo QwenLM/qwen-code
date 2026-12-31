@@ -14,6 +14,7 @@ import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-
 import type { ManagedContextBoot } from './managed-context-envelope.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import {
+  runManagedRuntimeAttestationWorker,
   startManagedRuntimeAttestationWorker,
   type ManagedRuntimeAttestationWorkerHandle,
 } from './managed-runtime-attestation-worker.js';
@@ -72,6 +73,7 @@ describe.skipIf(process.platform === 'win32')(
       vi.unstubAllEnvs();
       await worker?.close();
       worker = undefined;
+      vi.restoreAllMocks();
       await fs.rm(root, { recursive: true, force: true });
     });
 
@@ -95,6 +97,50 @@ describe.skipIf(process.platform === 'win32')(
           },
         },
       );
+    }
+
+    /** Starts it the way a container does, from its boot file alone. */
+    async function startContainer() {
+      await fs.chmod(boot.mountRoot, 0o700);
+      const registration = {
+        physicalKey: 'physical',
+        aliasPath: '/personal/workspace',
+        mountRoot: boot.mountRoot,
+        registrationRevision: 1,
+      };
+      const bootFile = path.join(root, 'boot.json');
+      for (const [file, content] of [
+        [
+          path.join(root, 'registration.json'),
+          { providerId: 'external', ...registration },
+        ],
+        [bootFile, { ...boot, storage: { kind: 'external', ...registration } }],
+      ] as const)
+        await fs.writeFile(file, JSON.stringify(content), { mode: 0o600 });
+      // It closes the channel to its parent, which is the test runner here.
+      if (process.connected)
+        vi.spyOn(process, 'disconnect').mockImplementation(() => {});
+      const before = process.listeners('SIGTERM');
+      const line = new Promise<string>((resolve) => {
+        vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+          resolve(String(chunk));
+          return true;
+        });
+      });
+      const running = runManagedRuntimeAttestationWorker(bootFile, 0);
+      const ready = JSON.parse(
+        await Promise.race([line, running.then(() => 'null')]),
+      );
+      const stop = process
+        .listeners('SIGTERM')
+        .find((listener) => !before.includes(listener))!;
+      worker = {
+        ready,
+        close: async () => {
+          stop('SIGTERM');
+          await running;
+        },
+      };
     }
 
     async function post(route: string, body: unknown) {
@@ -305,6 +351,18 @@ describe.skipIf(process.platform === 'win32')(
       worker = undefined;
       await new Promise((resolve) => setTimeout(resolve, 2_500));
       expect(existsSync(path.join(boot.mountRoot, 'late'))).toBe(false);
+    });
+
+    it.each([
+      ['declares it without any setting', undefined, '1'],
+      ['declares it with the opt-in of other workers', '1', '1'],
+      ['does not declare it once it is set to 0', '0', null],
+      ['does not declare it once it is set to false', 'false', null],
+      ['does not declare it once it is set to nothing', '', null],
+    ])('%s', async (_, setting, declared) => {
+      vi.stubEnv('QWEN_MANAGED_RUNTIME_OBSERVATION', setting);
+      await startContainer();
+      expect(await activate()).toBe(declared);
     });
 
     it.each([

@@ -307,6 +307,18 @@ describe('triageInbox', () => {
     expect(JSON.stringify(result)).not.toContain('secret');
   });
 
+  it('excludes operator GitHub PR task events from model batches', async () => {
+    const run = vi.fn(async (_prompt: string) => JSON.stringify(output));
+    const result = await triageInbox({
+      ...options(),
+      events: [{ ...event, id: 'p', kind: 'pr_push' }, event],
+      run,
+    });
+    const data = JSON.parse(run.mock.calls[0]![0].split('\n').at(-1)!);
+    expect(data.events.map((e: { id: string }) => e.id)).toEqual(['a']);
+    expect(result.groups.flatMap((group) => group.eventIds)).toEqual(['a']);
+  });
+
   it.each(['before', 'inspect', 'run'])(
     'honors cancellation at %s',
     async (stage) => {

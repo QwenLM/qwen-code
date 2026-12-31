@@ -117,6 +117,7 @@ export const cliServeHost: ServeHost = {
   supportsLazyWorktree: true,
   getVersion: getCliVersion,
   getDefaultSandboxImage: async () =>
+    process.env['CLI_SANDBOX_IMAGE_URI'] ||
     (await getPackageJson())?.config?.sandboxImageUri,
   loadExtensionManagerFactory: async () =>
     (await import('./commands/extensions/utils.js')).getExtensionManager,
