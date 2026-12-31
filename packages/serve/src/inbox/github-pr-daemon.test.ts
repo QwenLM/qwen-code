@@ -91,6 +91,17 @@ vi.mock('node:child_process', async (original) => ({
     settle(gh());
   },
 }));
+vi.mock('./github-pr-executor.js', () => ({
+  createGitHubPrExecutor: () => ({
+    async run(
+      _task: unknown,
+      _signal: AbortSignal,
+      onSession: (id: string) => Promise<void>,
+    ) {
+      await onSession('session-1');
+    },
+  }),
+}));
 let home: string;
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), 'pr-daemon-'));
@@ -448,6 +459,84 @@ it.skipIf(process.platform === 'win32')(
       gh.mockReturnValue(open);
       await vi.advanceTimersByTimeAsync(60_000);
       await vi.waitFor(() => expect(execCalls).toHaveLength(3));
+    } finally {
+      await service?.dispose();
+    }
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'revives a guard-blocked task when a later tick observes the same open head',
+  async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await writeFile(
+      join(home, 'github-pr-operator.json'),
+      JSON.stringify(operator),
+      { mode: 0o600 },
+    );
+    const task = normalizeGitHubPrTask({
+      kind: 'pr_push',
+      repository,
+      prNumber: 42,
+      headSha,
+      deliveryId: randomUUID(),
+      action: 'review',
+      workspaceId: 'ws',
+    });
+    await writeFile(
+      join(home, 'github-pr-tasks.json'),
+      JSON.stringify({
+        version: 1,
+        closed: [],
+        deliveries: [],
+        tasks: [
+          {
+            ...task,
+            taskId: randomUUID(),
+            modelServiceId: 'flash',
+            state: 'blocked',
+            reason: 'guard',
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+    gh.mockReturnValue(open);
+    const service = await startPrDaemon(
+      { githubPrTasks: settings },
+      { getEntryByWorkspaceId: vi.fn() },
+      { QWEN_HOME: home },
+    );
+    try {
+      await expect(
+        service!.webhook({
+          kind: 'pr_reopened',
+          repository,
+          prNumber: 42,
+          headSha,
+          deliveryId: randomUUID(),
+        }),
+      ).resolves.toBe(true);
+      expect(execCalls).toHaveLength(1);
+      let ledger = JSON.parse(
+        await readFile(join(home, 'github-pr-tasks.json'), 'utf8'),
+      );
+      expect(ledger.tasks[0]).toMatchObject({
+        state: 'blocked',
+        reason: 'guard',
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(async () => {
+        ledger = JSON.parse(
+          await readFile(join(home, 'github-pr-tasks.json'), 'utf8'),
+        );
+        expect(ledger.tasks[0]).toMatchObject({
+          state: 'succeeded',
+          reason: 'worker',
+        });
+      });
+      expect(ledger.tasks).toHaveLength(1);
+      expect(execCalls).toHaveLength(3);
     } finally {
       await service?.dispose();
     }

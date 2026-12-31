@@ -22,6 +22,11 @@ interface Dependencies {
   observe: (event: GitHubPrObservation) => Promise<void>;
   onMerged?: (event: GitHubPrObservation) => Promise<void>;
   isClosed?: (repository: string, prNumber: number) => boolean;
+  revivable?: (
+    repository: string,
+    prNumber: number,
+    headSha: string,
+  ) => boolean;
 }
 
 const snapshot = z.object({
@@ -48,6 +53,7 @@ export function createGitHubPrReconciler({
   observe,
   onMerged = observe,
   isClosed,
+  revivable,
 }: Dependencies) {
   const allowed = new Set<string>();
   for (const repository of repositories) {
@@ -113,11 +119,17 @@ export function createGitHubPrReconciler({
       cursor.completed = sequence;
       const wasClosed =
         isClosed?.(repository, prNumber) ?? previous?.state === 'closed';
+      const revive =
+        !closed &&
+        previous?.state === current.state &&
+        previous.sha === current.headSha &&
+        (revivable?.(repository, prNumber, current.headSha) ?? false);
       if (
         !(wasClosed && !closed) &&
         previous?.state === current.state &&
         previous.sha === current.headSha &&
-        !(previous.kind === 'pr_reopened' && hook?.kind === 'pr_push')
+        !(previous.kind === 'pr_reopened' && hook?.kind === 'pr_push') &&
+        !revive
       ) {
         return previous.done;
       }

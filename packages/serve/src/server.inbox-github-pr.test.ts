@@ -128,6 +128,55 @@ it('shares the pre-auth mutation limiter on the PR webhook route', async () => {
   await send().expect(429);
 });
 
+it('shares the pre-auth token bucket between the PR route and generic channel webhooks', async () => {
+  const secret = randomUUID();
+  const app = createServeApp(
+    { ...baseOpts, rateLimit: true, rateLimitMutation: 1 },
+    undefined,
+    {
+      bridge: fakeBridge(),
+      githubPrTasks: { secret, webhook: vi.fn(async () => true) },
+      enqueueChannelWebhookTask: vi.fn(async () => ({
+        accepted: true as const,
+      })),
+    },
+  );
+  const repo = {
+    full_name: 'Org/Repo',
+    html_url: 'https://github.com/Org/Repo',
+  };
+  const raw = JSON.stringify({
+    action: 'synchronize',
+    number: 7,
+    repository: repo,
+    pull_request: {
+      number: 7,
+      state: 'open',
+      merged: false,
+      head: { sha: 'a'.repeat(40) },
+      base: { repo },
+    },
+  });
+  await request(app)
+    .post('/channels/github/webhooks/pull_request')
+    .set('Host', `127.0.0.1:${baseOpts.port}`)
+    .set('Content-Type', 'application/json')
+    .set('X-GitHub-Event', 'pull_request')
+    .set('X-GitHub-Delivery', randomUUID())
+    .set(
+      'X-Hub-Signature-256',
+      `sha256=${createHmac('sha256', secret).update(raw).digest('hex')}`,
+    )
+    .send(raw)
+    .expect(202);
+  await request(app)
+    .post('/channels/telegram/webhooks/x')
+    .set('Host', `127.0.0.1:${baseOpts.port}`)
+    .set('Content-Type', 'application/json')
+    .send('{}')
+    .expect(429);
+});
+
 it('throttles unsigned PR webhook floods before authentication', async () => {
   const secret = randomUUID();
   const app = createServeApp(

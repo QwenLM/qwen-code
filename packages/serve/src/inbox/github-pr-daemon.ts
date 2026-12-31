@@ -241,10 +241,13 @@ export async function startPrDaemon(
       const seen = new Set<string>();
       for (const {
         state,
+        reason,
         payload: { repository, prNumber },
       } of service.snapshot().tasks) {
         if (signal.aborted) return;
-        if (state !== 'queued' && state !== 'running') continue;
+        const guardBlocked = state === 'blocked' && reason === 'guard';
+        if (state !== 'queued' && state !== 'running' && !guardBlocked)
+          continue;
         const key = `${repository}#${prNumber}`;
         if (seen.has(key)) continue;
         seen.add(key);

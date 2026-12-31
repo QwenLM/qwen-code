@@ -85,6 +85,14 @@ export class GitHubPrScheduler {
       throw new Error('Invalid maxConcurrentTasks');
     const ledger = await loadGitHubPrLedger(options.file);
     const scheduler = new GitHubPrScheduler({ ...options }, ledger);
+    for (const task of ledger.tasks) {
+      if (task.state !== 'blocked' || task.reason !== 'guard') continue;
+      const closed = ledger.closed.find((entry) => matches(task, entry.key));
+      if (closed || task.previousOpen) {
+        task.state = 'canceled';
+        task.reason = closed?.reason ?? 'restarted';
+      }
+    }
     const seen = new Set<string>();
     for (const task of [...ledger.tasks].reverse()) {
       if (!active(task)) continue;
@@ -120,6 +128,21 @@ export class GitHubPrScheduler {
     const key = prKey(repository, prNumber);
     return this.ledger.closed.some(
       (entry) => entry.key === key && entry.reason === 'closed',
+    );
+  }
+
+  hasBlockedGuard(
+    repository: string,
+    prNumber: number,
+    headSha: string,
+  ): boolean {
+    const key = prKey(repository, prNumber);
+    return this.ledger.tasks.some(
+      (task) =>
+        matches(task, key) &&
+        task.state === 'blocked' &&
+        task.reason === 'guard' &&
+        task.payload.headSha === headSha,
     );
   }
 
@@ -163,6 +186,26 @@ export class GitHubPrScheduler {
       (t) => t.taskKey === task.taskKey && !t.previousOpen,
     );
     const duplicate = same.some((t) => t.payload.headSha === headSha);
+    const blocked = confirmedOpen
+      ? !marker &&
+        same.find(
+          (t) =>
+            t.payload.headSha === headSha &&
+            t.state === 'blocked' &&
+            t.reason === 'guard',
+        )
+      : undefined;
+    if (blocked) {
+      blocked.state = 'queued';
+      blocked.modelServiceId = modelServiceId.trim();
+      delete blocked.reason;
+      this.clearRetry(blocked.taskId);
+      deliveries.push([task.taskKey, deliveryId]);
+      if (deliveries.length > 2048) deliveries.shift();
+      await this.persist();
+      this.pump();
+      return;
+    }
     if (reopening || (!duplicate && !marker)) {
       const pending = same.find((t) => t.state === 'queued');
       if (tasks.length === MAX_TASKS) {
@@ -174,6 +217,8 @@ export class GitHubPrScheduler {
       if (reopening) this.clearClosed(key);
       for (const old of same) {
         if (old.state === 'queued') old.state = 'superseded';
+        else if (old.state === 'blocked' && old.reason === 'guard')
+          old.state = 'superseded';
         else if (old.state !== 'running') continue;
         old.reason = 'new_head';
         this.clearRetry(old.taskId);
@@ -203,8 +248,22 @@ export class GitHubPrScheduler {
     const { tasks, closed } = this.ledger;
     const existing = closed.find((entry) => entry.key === key);
     if (existing) {
-      if (existing.reason === reason || existing.reason === 'merged')
-        return this.writes;
+      if (existing.reason === reason || existing.reason === 'merged') {
+        const stuck = tasks.filter(
+          (task) =>
+            matches(task, key) &&
+            task.state === 'blocked' &&
+            task.reason === 'guard',
+        );
+        if (!stuck.length) return this.writes;
+        for (const task of stuck) {
+          task.state = 'canceled';
+          task.reason = existing.reason;
+          this.clearRetry(task.taskId);
+        }
+        await this.persist();
+        return;
+      }
       existing.reason = reason;
     } else {
       closed.push({ key, reason });
@@ -212,7 +271,14 @@ export class GitHubPrScheduler {
     }
     const abort = new Set<AbortController>();
     for (const task of tasks) {
-      if (!matches(task, key) || !active(task)) continue;
+      if (!matches(task, key)) continue;
+      if (task.state === 'blocked' && task.reason === 'guard') {
+        task.state = 'canceled';
+        task.reason = reason;
+        this.clearRetry(task.taskId);
+        continue;
+      }
+      if (!active(task)) continue;
       task.state = task.state === 'queued' ? 'canceled' : 'cancel_requested';
       task.reason = reason;
       this.clearRetry(task.taskId);

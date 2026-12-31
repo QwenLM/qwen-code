@@ -111,6 +111,8 @@ export async function startGitHubPrService(
     read,
     isClosed: (repository, prNumber) =>
       scheduler.isClosed(repository, prNumber),
+    revivable: (repository, prNumber, headSha) =>
+      scheduler.hasBlockedGuard(repository, prNumber, headSha),
     onMerged: ({ repository, prNumber }) =>
       scheduler.close(repository, prNumber, 'merged'),
     async observe(event) {
