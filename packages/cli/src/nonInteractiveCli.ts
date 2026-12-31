@@ -13,12 +13,14 @@ import {
 } from '@qwen-code/qwen-code-core/utils/errors.js';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import {
+  createSchedulerExecutor,
   runAgentLoop,
   type AgentLoopResult,
   type AgentLoopRound,
   type AgentLoopSettledCall,
   type AgentLoopToolExecutor,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import { modsMayHear } from '@qwen-code/qwen-code-core/mods/tool-execution.js';
 import type { SendMessageOptions } from '@qwen-code/qwen-code-core/core/client.js';
 import {
   getStructuredErrorCause,
@@ -1535,6 +1537,9 @@ export async function runNonInteractive(
         options.userMessage,
       );
       const userMessageContent = options.userMessage?.message.content;
+      let skillActivation:
+        | import('@qwen-code/qwen-code-core/services/user-input-record-payloads.js').SkillActivation
+        | undefined;
       let submittedPrompt =
         typeof userMessageContent === 'string'
           ? userMessageContent
@@ -1653,6 +1658,7 @@ export async function runNonInteractive(
             case 'submit_prompt':
               // A slash command can replace the prompt entirely; fall back to @-command processing otherwise.
               initialPartList = slashCommandResult.content;
+              skillActivation = slashCommandResult.skillActivation;
               // Stacked-skill overflow is a warning: the prompt still runs, so
               // the run keeps its exit code and stderr carries the notice.
               if (slashCommandResult.stackedSkillOverflow) {
@@ -2479,11 +2485,28 @@ export async function runNonInteractive(
         let roundStartedAt = 0;
         let attemptPreviewLength = 0;
         let turnAdmitted = false;
-        // Mods with tool hooks wrap each call, so those calls run one at a
-        // time, as they do today. Scheduled one by one, they also skip a
-        // plan-mode entry's siblings here rather than in the scheduler.
+        const schedulerOptions = {
+          onToolResultFullTurnModel,
+          validationRetryCounts,
+          ...(toolCallUpdateCallback && {
+            onToolCallsUpdate: toolCallUpdateCallback,
+          }),
+        };
+        const nativeExecutor = createSchedulerExecutor(
+          config,
+          schedulerOptions,
+          scope.runtimeView,
+        );
+        const modHears = (tool: string) => modSession?.hearsTool(tool) === true;
+        // A Mod wraps each call it hears, so the calls of such a batch run one
+        // at a time. Scheduled one by one, they also skip a plan-mode entry's
+        // siblings here rather than in the scheduler.
         const modExecutor: AgentLoopToolExecutor = {
           run: async (requests, signal, hooks) => {
+            if (!modsMayHear(requests, modHears))
+              return nativeExecutor.run(requests, signal, hooks);
+            // The per-call schedulers do not update the native retry counts.
+            validationRetryCounts.clear();
             const settled: AgentLoopSettledCall[] = [];
             const planModeEntry = findPlanModeEntryBatchBoundaryIndex(
               requests.map((request) => request.name),
@@ -2593,13 +2616,7 @@ export async function runNonInteractive(
             handled: handledToolCallFingerprints,
             responded: duplicateProviderToolCallResponseIds,
           },
-          scheduler: {
-            onToolResultFullTurnModel,
-            validationRetryCounts,
-            ...(toolCallUpdateCallback && {
-              onToolCallsUpdate: toolCallUpdateCallback,
-            }),
-          },
+          scheduler: schedulerOptions,
           ...(modSession?.hasToolHooks && { executor: modExecutor }),
           runtimeView: scope.runtimeView,
           // Record the results of the calls a cancelled batch started, as the
@@ -2964,6 +2981,14 @@ export async function runNonInteractive(
             sendType === SendMessageType.UserQuery &&
             !options.continueInterrupted &&
             submittedPrompt.trim().length > 0 && { submittedPrompt }),
+          ...(isFirstTurn &&
+            sendType === SendMessageType.UserQuery &&
+            skillActivation && {
+              skillInvocation: {
+                displayText: submittedPrompt,
+                skillActivation,
+              },
+            }),
           ...(isFirstTurn && promptAdmission && { promptAdmission }),
           ...(isFirstTurn &&
             options.notificationDisplayText && {

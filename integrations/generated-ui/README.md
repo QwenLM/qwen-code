@@ -88,6 +88,10 @@ Each result names its card in its structured content (`cardId`). To change or ex
 
 The view document follows the host's light or dark theme. When the host supplies standard MCP App style variables (Web Shell sends its color, font and radius tokens), the view copies them onto its root; otherwise it falls back to system colors. A base stylesheet styles headings, text, labels, form controls, buttons, tables and `output` with them and offers `--gu-text`, `--gu-muted`, `--gu-surface`, `--gu-border`, `--gu-accent` with `--gu-accent-text` for text on it, `--gu-danger` and `--gu-radius` plus the `panel`, `grid`, `stat`, `muted`, `danger` and `num` classes. Generated CSS loads after the base stylesheet and can still override it; the writer skill asks for these variables instead of fixed colors or widths.
 
+For a diagram, use `gu-compare` for two parallel paths and `gu-flow` for the steps in each path. The columns stack at frame widths of 600 px or less. The renderer draws decorative SVG strokes only within the remaining 512-element budget.
+
+For multiple topics, follow the [tabbed example](skills/generated-ui/SKILL.md#technical-diagrams). A `gu-tabs` group pairs each button in its first div with a sibling section in order. Use stable, unique section IDs across updates. Clicks, Left/Right, Home and End switch topics locally. If the frame blocks tab events or the tab bar becomes unavailable, the renderer leaves all sections readable.
+
 ### Parameter snapshots
 
 The trusted Controller exposes a local `captureSnapshot()` interface for host integration. It returns a deeply frozen schema-version-1 parameter snapshot when no work is in flight; otherwise it reports not-ready, busy, stopped or error. The snapshot holds the values the controls have now, whether or not generated code reacts to them, with its document identity, temporary activation identity and parameter revision. The capture result also records the number of queue rejections observed at capture time.

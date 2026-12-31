@@ -1,4 +1,5 @@
 import { CircleXIcon } from 'lucide-react';
+import type { ACPToolCall } from '../../../adapters/types';
 import styles from './ToolChrome.module.css';
 import { useI18n } from '../../../i18n';
 export {
@@ -37,12 +38,20 @@ export function StatusIcon({ status }: { status: string }) {
 
 export function formatElapsed(start?: number, end?: number): string {
   if (!start) return '';
-  const seconds = Math.round(((end || Date.now()) - start) / 1000);
-  if (seconds < 3) return '';
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = seconds % 60;
-  return `${minutes}m ${remainingSeconds}s`;
+  return formatVisibleDuration((end || Date.now()) - start);
+}
+
+export function formatFinishedElapsed(tool: ACPToolCall): string {
+  const { durationMs, startTime, endTime } = tool;
+  if (durationMs !== undefined) return formatVisibleDuration(durationMs);
+  if (startTime === undefined || endTime === undefined) return '';
+  return formatVisibleDuration(endTime - startTime);
+}
+
+function formatVisibleDuration(ms: number): string {
+  return Number.isFinite(ms) && Math.round(ms / 1000) >= 3
+    ? formatDurationMs(ms)
+    : '';
 }
 
 export function formatDurationMs(ms?: number): string {

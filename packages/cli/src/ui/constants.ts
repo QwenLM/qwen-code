@@ -20,12 +20,12 @@ export const SHELL_NAME = 'Shell';
 
 // Tool status symbols used in ToolMessage component
 export const TOOL_STATUS = {
-  SUCCESS: '✓',
+  SUCCESS: '●',
   PENDING: 'o',
   EXECUTING: '⊷',
   CONFIRMING: '?',
   CANCELED: '-',
-  ERROR: 'x',
+  ERROR: '●',
 } as const;
 
 // Variation Selector 15 (U+FE0E) is zero-width in string-width but forces
@@ -47,8 +47,8 @@ export const ICON = {
   SPARKLE: `✳${_VS15}`,
   RADIO_FILLED: `◉${_VS15}`,
   CIRCLE_LEFT_HALF: `◐${_VS15}`,
-  CHECK: `✓${_VS15}`,
-  CROSS: `✖${_VS15}`,
+  CHECK: `●${_VS15}`,
+  CROSS: '×',
 } as const;
 
 // cli-spinners' `dots`, the frames ink's responding spinner animates. Shared so

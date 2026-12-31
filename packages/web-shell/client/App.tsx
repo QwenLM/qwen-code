@@ -201,6 +201,7 @@ import {
 import { isGoalGateBlocked as isGoalGateBlockedFor } from './utils/goalGate';
 import { cancelledTurnProducedNothing } from './utils/cancelledTurn';
 import { useComposerCommands } from './hooks/useComposerCommands';
+import { useSkillPrefill } from './hooks/use-skill-prefill';
 import {
   availableSessionSkillInfos,
   availableSkillInfos,
@@ -242,6 +243,7 @@ import {
   LiveRewindDialog,
   type LocalAnchoredMessage,
 } from './components/LiveTranscriptSections';
+import * as RetainedUi from './App-retained-worktree';
 import { SessionPreview } from './components/SessionPreview';
 import { useRecentSession } from './hooks/useRecentSession';
 import { TurnOutlineSlot } from './components/TurnOutline';
@@ -282,6 +284,7 @@ import {
   useOpenSubSessionInPanel,
 } from './hooks/use-open-remote-session';
 import { usePrWatchesNavigation } from './hooks/use-pr-watches-navigation';
+import { useInboxLeaveGuard } from './hooks/useInboxLeaveGuard';
 import {
   getScheduledTaskActivityKey,
   getTaskActivityKey,
@@ -674,6 +677,10 @@ import { GoalsDialog } from './components/dialogs/GoalsDialog';
 import { AutofixPrWatchesDialog } from './components/dialogs/AutofixPrWatchesDialog';
 import * as prPanel from './components/pr-panel/use-pr-panel-integration';
 import {
+  PrDependencyContext,
+  appDependencyScope,
+} from './components/pr-panel/pr-dependency-context';
+import {
   AutofixPrContext,
   type AutofixPrContextValue,
   type AutofixPrInSessionRequest,
@@ -923,6 +930,7 @@ import {
   getWorktreeRestoreIntegrityError,
   isAcpChildCapacityError,
   isModelAuthRequired,
+  isRetainedWorktreeLoadError,
   isSystemOverloadedError,
 } from './daemon/session/httpErrors.js';
 import { formatWorktreeGitLockedMessage } from './daemon/session/worktree-lock-error.js';
@@ -1758,7 +1766,7 @@ export interface WebShellProps extends ThemePresetOptions {
    * `true`/omitted still requires the capability to be satisfied.
    */
   fileUploadEnabled?: boolean;
-  /** Preferred file-drop destination. Omitted: ask only when both are available.
+  /** Preferred file-drop destination. Defaults to attach. Managed asks when both are available.
    * If the preference is unavailable, use the sole available destination.
    */
   fileDropAction?: 'upload' | 'attach';
@@ -12119,30 +12127,24 @@ export function App({
     settingsAvailable,
     workspaceContextActive,
   ]);
-  const handleUseSkill = useCallback(
-    (name: string) => {
-      closePanel();
-      expandMobileComposerIfCollapsed();
-      window.setTimeout(() => {
-        promptLinkAttribution.clear();
-        editorRef.current?.replaceReplyQuotes?.([]);
-        editorRef.current?.setText(`/${name} `);
-        editorRef.current?.focus();
-      }, 0);
-    },
-    [closePanel, expandMobileComposerIfCollapsed, promptLinkAttribution],
-  );
   // The Settings/Status panel (activePanel) and the Scheduled Tasks page
   // (mainView) are mutually-exclusive full-pane views — the latter is a
   // position:absolute overlay that would otherwise cover the former — so opening
   // one closes the other. Without this, opening Scheduled Tasks then Daemon
   // Status left the panel rendered behind the Scheduled Tasks overlay, looking
   // like the button did nothing.
+  const { blockRouteLeave, canLeaveEventInbox, onSettingsDirtyChange } =
+    useInboxLeaveGuard(
+      activePanel,
+      t('eventInbox.schedulerSettings.confirmDiscard'),
+    );
+  const canLeaveRef = useRef(canLeaveEventInbox);
   const openPanel = useCallback(
     (
       panel: BuiltinActivePanel,
       settingsOptions?: WebShellSettingsRouteOptions,
     ) => {
+      if (panel !== activePanelRef.current && !canLeaveRef.current()) return;
       pendingCustomPanelRef.current = null;
       splitClassificationGenerationRef.current += 1;
       const currentNavigation = navigationRef.current;
@@ -12208,6 +12210,7 @@ export function App({
   );
   const openFullPage = useCallback(
     (view: MainView, page: WebShellPage) => {
+      if (!canLeaveRef.current()) return;
       splitClassificationGenerationRef.current += 1;
       setActivePanel(null);
       // Route through showChat so leaving the cockpit strips its ?view=cockpit
@@ -12226,6 +12229,7 @@ export function App({
   );
   const openWorkflows = useCallback(() => {
     if (!projectFeaturesAvailable || !workflowsEnabled) return;
+    if (!canLeaveRef.current()) return;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
     showChat();
@@ -12260,6 +12264,7 @@ export function App({
   }, [mainView, prWatchesAvailable, projectFeaturesAvailable, showChat]);
   const openArtifacts = useCallback(() => {
     if (!projectFeaturesAvailable || !workspaceArtifactLibraryAvailable) return;
+    if (!canLeaveRef.current()) return;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
     if (!navigationRef.current) showChat();
@@ -12288,6 +12293,33 @@ export function App({
       showChat();
     }
   }, [closePanel, showChat]);
+  const skillPrefillBlocked =
+    managedMode ||
+    composerShellMode ||
+    sessionWriteBlocked ||
+    !!sidebarSwitchingSessionId ||
+    !!connection.missingSession;
+  const skillComposer = {
+    workspaceCwd: composerWorkspaceCwd,
+    referenceBlocked: skillPrefillBlocked,
+    activity: toolActivityMessages,
+  };
+  const queueSkillPrefill = useSkillPrefill(
+    editorRef,
+    {
+      scope: composerMenuScopeKey,
+      sessionId: connection.sessionId,
+      client: workspace.client,
+    },
+    chatActive,
+    skillPrefillBlocked,
+  );
+  const handleUseSkill = (name: string) => {
+    if (skillPrefillBlocked) return;
+    queueSkillPrefill(name);
+    returnToChat();
+    expandMobileComposerIfCollapsed();
+  };
   const sidebarRailEnabled =
     sidebarOptions.enabled &&
     Boolean(
@@ -12519,10 +12551,15 @@ export function App({
             projectFeaturesAvailable &&
             visibleNavigationPage === page));
     if (navigationAppliedRef.current === navigation.revision && allowed) return;
-    navigationAppliedRef.current = navigation.revision;
-    navigationSettledRef.current = false;
     const nextPage = allowed && page !== 'chat' ? page : undefined;
     const targetPanel = nextPage ? getPagePanelByUrlPage(nextPage) : undefined;
+    if (blockRouteLeave(targetPanel, navigationRef)) {
+      if (page === 'event-inbox')
+        navigationAppliedRef.current = navigation.revision;
+      return;
+    }
+    navigationAppliedRef.current = navigation.revision;
+    navigationSettledRef.current = false;
     navigationExpectedPageRef.current = nextPage;
     splitClassificationGenerationRef.current += 1;
     const pendingCustomPanel = pendingCustomPanelRef.current;
@@ -12543,6 +12580,7 @@ export function App({
     }
     if (!allowed) navigation.reconcilePage(undefined);
   }, [
+    blockRouteLeave,
     navigation,
     syncFromSettingsRoute,
     projectFeaturesAvailable,
@@ -12572,6 +12610,7 @@ export function App({
   }, [navigation, visibleNavigationPage, workspaceCapabilitiesReady]);
   const openSessionDrawer = useCallback(() => {
     if (!sidebarOptions.enabled) return;
+    if (!canLeaveRef.current()) return;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
     showChat();
@@ -12712,6 +12751,7 @@ export function App({
         setSplitViewSettled(true);
         return;
       }
+      if (!canLeaveRef.current()) return;
       if (explicitReturnTarget !== undefined) {
         splitReturnTargetRef.current = explicitReturnTarget;
       } else if (
@@ -16497,6 +16537,22 @@ export function App({
           ? 'auth.required'
           : 'settings.models.addDisabled';
         pushToast('info', t(key));
+      } else if (
+        notice.workflowStartError &&
+        notice.code !== 'acp_child_capacity_exhausted'
+      ) {
+        // Leaving and reopening Workflows discards the original page's alert.
+        const alert = appRootRef.current?.querySelector<HTMLElement>(
+          '[data-workflow-start-error]',
+        );
+        if (
+          alert?.dataset['workflowStartError'] !== notice.workflowStartError
+        ) {
+          pushToast(
+            toastToneFromNotice(notice),
+            t(`workflowRuns.${notice.workflowStartError}`),
+          );
+        }
       } else if (shouldToastNotice(notice)) {
         pushToast(
           toastToneFromNotice(notice),
@@ -18315,7 +18371,7 @@ export function App({
       lastReportedConnectionErrorRef.current = undefined;
       return;
     }
-    if (standaloneWriterBlocked) {
+    if (standaloneWriterBlocked || connection.retainedWorktree) {
       lastReportedConnectionErrorRef.current = connection.error;
       return;
     }
@@ -18323,7 +18379,12 @@ export function App({
     if (!onError) return;
     lastReportedConnectionErrorRef.current = connection.error;
     onError(new Error(connection.error));
-  }, [connection.error, onError, standaloneWriterBlocked]);
+  }, [
+    connection.error,
+    connection.retainedWorktree,
+    onError,
+    standaloneWriterBlocked,
+  ]);
 
   useSyncWelcomePolicyModel({
     welcomePolicy,
@@ -18927,6 +18988,7 @@ export function App({
         pushToast('warning', t('session.recoveryBlocksAction'));
         return false;
       }
+      if (!opts?.keepPanel && !canLeaveRef.current()) return false;
       setManagedHome(false);
       pendingManualTitleRef.current = opts?.carryManualTitle
         ? { displayName: opts.carryManualTitle }
@@ -20312,6 +20374,7 @@ export function App({
       restoredSession?: DaemonSessionClient,
       historyMode?: 'replace',
     ) => {
+      if (!canLeaveRef.current()) return;
       // Suppress the generation bump for the jump's own load so a rejection
       // from `loadSidebarSession` stays current in `runArtifactLibrarySessionJump`'s
       // catch block and still clears pending state and surfaces the error.
@@ -20405,6 +20468,15 @@ export function App({
           pendingSessionContextRef.current === targetContext
         ) {
           setSidebarSwitchingSessionId(null);
+          if (
+            isAlreadyDispatched(error) &&
+            isRetainedWorktreeLoadError(error, sessionId)
+          ) {
+            // The reader owns the selection, but live callers still need the rejection.
+            composerSourceVersionRef.current += 1;
+            setPendingSessionContext(undefined);
+            throw error;
+          }
           navigationRef.current?.cancelSessionNavigation();
           setPendingSessionContext(previousPendingContext);
           if (targetContext?.kind !== 'workspace') {
@@ -20427,11 +20499,13 @@ export function App({
   );
 
   const selectCurrentSidebarSession = useCallback(() => {
+    if (!canLeaveRef.current()) return;
     setManagedHome(false);
     closeMobileDrawer();
+    closePanel();
     splitFoldedByShrinkRef.current = false;
     returnToChat();
-  }, [closeMobileDrawer, returnToChat]);
+  }, [closeMobileDrawer, closePanel, returnToChat]);
 
   const handleSidebarBranchSession = useCallback(
     async (sessionId: string, workspaceCwd: string) => {
@@ -20547,6 +20621,14 @@ export function App({
       workspace.client,
       workspaceActions,
     ],
+  );
+
+  const retainedWorktree = RetainedUi.useAppRetainedWorktree(
+    sessionOpenInvocationRef,
+    navigation?.historyRevision,
+    navigationRef,
+    (error) => reportError(error, t('sessionsOverview.restoreWorktreeFailed')),
+    currentSessionSummary,
   );
 
   const retrySessionPreview = () => {
@@ -22170,6 +22252,7 @@ export function App({
   );
   const openCockpit = useCallback((): boolean => {
     if (!workflowSurfaceEnabled || approvalOverlayActive) return false;
+    if (!canLeaveRef.current()) return false;
     if (!requireActiveSessionForLocalCommand()) return false;
     if (!cockpitViewRequested()) updateCockpitLocation(true);
     setActivePanel(null);
@@ -25727,6 +25810,7 @@ export function App({
   const handleSelectCustomSidebarItem = useCallback(
     (item: WebShellSidebarCustomItem) => {
       if (item.disabled) return;
+      if (item.renderContent && !canLeaveRef.current()) return;
       closeMobileDrawer();
       if (item.renderContent) {
         openCustomSidebarPanel(item.id);
@@ -28936,7 +29020,11 @@ export function App({
         ) : null;
       case 'skills':
         return (
-          <SkillsManagerPage onClose={closePanel} onUseSkill={handleUseSkill} />
+          <SkillsManagerPage
+            onClose={closePanel}
+            onUseSkill={handleUseSkill}
+            skillComposer={skillComposer}
+          />
         );
       case 'agents':
         return (
@@ -28969,6 +29057,7 @@ export function App({
           <PluginManagerPage
             onClose={returnToChat}
             onUseSkill={handleUseSkill}
+            skillComposer={skillComposer}
             showBackButton={!navigationRailVisible}
             initialFocusRef={focusRefs.pluginTabRef}
             initialTab={pluginInitialTab}
@@ -29080,6 +29169,7 @@ export function App({
               mcpAppsVisible: !artifactPanelFullscreen,
             }}
             initialFocusRef={focusRefs.headingRef}
+            onSettingsDirtyChange={onSettingsDirtyChange}
           />
         );
       case 'sessions':
@@ -29194,6 +29284,17 @@ export function App({
               split panes, subagent detail, drawer) — no toggle remains. */}
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
+          <PrDependencyContext.Provider value={appDependencyScope({
+            managedMode,
+            mainView,
+            isDisabled,
+            sessionHasActivePrompt,
+            activeWorkspaceTrusted,
+            activeWorkspaceCwd,
+            connection,
+            session: currentSessionSummary,
+            sendPrompt: sessionActions.sendPrompt,
+          })}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
           <SwarmProgressProvider enabled={swarm.enabled} sessionId={connection.sessionId} panelId={artifactPanelOpen ? activeArtifactPanelTabId : null} connectionStatus={connection.status} swarmUpdate={connection.swarmUpdate} getSwarm={sessionActions.getSwarm}>
@@ -29806,6 +29907,7 @@ export function App({
                   containerWidth={sidebarLayoutWidth}
                   activePage={sidebarPage}
                   onOpenHome={() => {
+                    if (!canLeaveRef.current()) return;
                     // No handleSidebarCollapsedChange here in the general
                     // case: the rail's openNavigation already restores the
                     // column when it is actually collapsed, and writing from
@@ -29816,6 +29918,7 @@ export function App({
                     // stay in split view, so the exit-split entry points
                     // must restore the user's column themselves.
                     closeMobileDrawer();
+                    closePanel();
                     setSidebarSection('home');
                     splitFoldedByShrinkRef.current = false;
                     returnToChat();
@@ -29892,7 +29995,9 @@ export function App({
                   onOpenManagedSessions={
                     managedAgentProvider
                       ? () => {
+                          if (!canLeaveRef.current()) return;
                           closeMobileDrawer();
+                          closePanel();
                           setManagedHome(true);
                           returnToChat();
                         }
@@ -31470,6 +31575,9 @@ export function App({
                           value={registerInteractionBlocker}
                         >
                           {(() => {
+                            if (retainedWorktree && connection.retainedWorktree) {
+                              return <RetainedUi.RetainedWorktreeTranscript style={contentStyle} />;
+                            }
                             const contentClassName = [
                               styles.content,
                               showFloatingTodos ||
@@ -31899,6 +32007,7 @@ export function App({
                         composerStatus={
                           <>
                         <div className="flex min-w-0 empty:hidden" ref={localFilesComposer.setSlot} />
+                        <RetainedUi.RetainedWorktreeBanner retainedWorktree={retainedWorktree} language={selectedLanguage} />
                         {connection.worktreeRestoreCode && (
                           <div
                             className={styles.composerActionTip}
@@ -32932,6 +33041,7 @@ export function App({
         </SwarmProgressProvider>
         </WorkspaceRuntimeContext.Provider>
         </prPanel.PrPanelIntegrationProvider>
+        </PrDependencyContext.Provider>
         </AutofixPrContext.Provider>
         </CompactModeContext.Provider>
         </WebShellPortalRootContext.Provider>

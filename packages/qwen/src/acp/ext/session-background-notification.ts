@@ -7,6 +7,11 @@
 import { mkdir, open, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
+import type {
+  BridgeBackgroundNotification,
+  SessionBackgroundNotificationResult,
+} from '@qwen-code/acp-protocol/child/families/session-records.js';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
 const MAX_DISPLAY_TEXT_CHARS = 8_192;
@@ -20,12 +25,12 @@ const MAX_SENT_MESSAGE_CONTEXT_CHARS = 65_536;
 const TASK_NOTIFICATION_OPEN_TAG = '<task-notification>';
 const TASK_NOTIFICATION_CLOSE_TAG = '</task-notification>';
 
-export type BackgroundNotificationStatus = 'completed' | 'failed' | 'cancelled';
+export type BackgroundNotificationStatus =
+  BridgeBackgroundNotification['status'];
 
-export interface BackgroundNotificationFromSession {
-  readonly sessionId: string;
-  readonly workspaceCwd: string;
-}
+export type BackgroundNotificationFromSession = NonNullable<
+  BridgeBackgroundNotification['fromSession']
+>;
 
 export interface BackgroundNotificationRecord {
   readonly taskId: string;
@@ -53,7 +58,9 @@ export interface SessionBackgroundNotificationHost {
 }
 
 export interface SessionBackgroundNotificationController {
-  handle(params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  handle(
+    params: { sessionId: string } & BridgeBackgroundNotification,
+  ): Promise<SessionBackgroundNotificationResult>;
   canAccept(sessionId: string): boolean;
   cleanupSession(sessionId: string): void;
 }
@@ -181,8 +188,8 @@ export function createSessionBackgroundNotificationController(
   };
 
   return {
-    async handle(params: Record<string, unknown>) {
-      const parsed = parseParams(params);
+    async handle(params) {
+      const parsed = parseParams(asWireRecord(params));
       if (!host.isLive(parsed.sessionId)) {
         throw RequestError.invalidParams(
           undefined,

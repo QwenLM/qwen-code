@@ -109,6 +109,12 @@ public interface RuntimeBindingRepository {
         throw new RuntimeBrokerException(409, "runtime_admission_closed", "Lifecycle cleanup is unavailable", false);
     }
 
+    /** As the scope check, for work of the closing Session that needs no Runtime. */
+    public default void requireHarnessCleanup(String tenantId, String harnessSessionId,
+            RuntimeLifecycleAuthority authority) {
+        throw new RuntimeBrokerException(409, "runtime_admission_closed", "Lifecycle cleanup is unavailable", false);
+    }
+
     public default void requireHookAdmission(RuntimeScope scope, String harnessSessionId,
             RuntimeLifecycleAuthority authority) {
         requireHarnessAdmission(scope, harnessSessionId, authority);

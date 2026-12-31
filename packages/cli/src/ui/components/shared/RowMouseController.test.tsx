@@ -163,12 +163,35 @@ describe('RowMouseController', () => {
     expect(onSelectIndex).not.toHaveBeenCalled();
   });
 
-  it('ignores scroll and release events', () => {
+  it('ignores scroll and release events when onWheel is absent', () => {
     const handler = mountAndGetHandler();
     handler(makeEvent({ name: 'scroll-down', row: 1 }));
     handler(makeEvent({ name: 'left-release', row: 1 }));
     expect(onHoverIndex).not.toHaveBeenCalled();
     expect(onSelectIndex).not.toHaveBeenCalled();
+  });
+
+  it('invokes onWheel only for scroll events inside container bounds', () => {
+    const onWheel = vi.fn();
+    render(
+      <RowMouseController
+        containerRef={ref(containerNode)}
+        itemRefs={ref(itemNodes)}
+        scrollOffset={0}
+        onHoverIndex={onHoverIndex}
+        onSelectIndex={onSelectIndex}
+        onWheel={onWheel}
+      />,
+    );
+    const handler = vi.mocked(useMouseEvents).mock.calls.at(-1)![0];
+    handler(makeEvent({ name: 'scroll-down', row: 1, col: 5 }));
+    handler(makeEvent({ name: 'scroll-up', row: 2, col: 5 }));
+    // Outside columns (col0=29 >= width 20) and outside rows (row0=9 >= height 3)
+    handler(makeEvent({ name: 'scroll-down', row: 1, col: 30 }));
+    handler(makeEvent({ name: 'scroll-up', row: 10, col: 5 }));
+    expect(onWheel).toHaveBeenCalledTimes(2);
+    expect(onWheel).toHaveBeenNthCalledWith(1, 'down');
+    expect(onWheel).toHaveBeenNthCalledWith(2, 'up');
   });
 
   it('quiets while the context menu is open and resumes after it closes', () => {
