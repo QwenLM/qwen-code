@@ -576,6 +576,14 @@ public class ManagedAgentProperties
                 throw new IllegalStateException(
                         "Automation scanner-threads must be a positive count.");
             }
+            if (automation.getScannerQueueCapacity() < 1) {
+                throw new IllegalStateException(
+                        "Automation scanner-queue-capacity must be a positive count.");
+            }
+            if (automation.getScannerPagesPerScan() < 1) {
+                throw new IllegalStateException(
+                        "Automation scanner-pages-per-scan must be a positive count.");
+            }
             if (!(automation.getScanDelay().toMillis() > 0)
                     || !(automation.getLease().toMillis() > 0)
                     || !(automation.getLateTolerance().toMillis() > 0)
@@ -1356,6 +1364,8 @@ public class ManagedAgentProperties
         private int maxSlotsPerTick = 1000;
         private int concurrency = 4;
         private int scannerThreads = 4;
+        private int scannerQueueCapacity = 100;
+        private int scannerPagesPerScan = 1;
     }
 
     /** H5b/H5c: the trusted channel adapter surface and its claim lease. */

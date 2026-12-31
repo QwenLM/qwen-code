@@ -136,6 +136,11 @@ public final class WorkspaceExecutionProfile {
                 && request.getScope().getWorkspaceId().equals(request.getStorageId());
     }
 
+    public static boolean isSessionFilesRequest(RuntimeProvisionRequest request) {
+        return isExternalWorkspaceRequest(request) && "session".equals(request.getScope().getIsolationClass())
+                && CAPABILITY_DIGEST.equals(request.getScope().getCapabilityDigest());
+    }
+
     /** Saved identity only; this predicate never admits execution or replacement provisioning. */
     public static boolean isExternalWorkspaceRetirementRequest(RuntimeProvisionRequest request) {
         return request != null
