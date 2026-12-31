@@ -95,6 +95,9 @@ class CloneMySqlDrainProbeTest {
     void emptyScansNeverAuthorize() throws SQLException {
         assertEquals(QUIET, observe());
         verify(connection, times(2)).prepareStatement(contains("account_locked = 'Y'"));
+        verify(query, times(2)).execute("SELECT 1 FROM information_schema.innodb_trx LIMIT 1");
+        verify(query, times(2)).execute("SELECT 1 FROM performance_schema.data_locks LIMIT 1");
+        verify(query, times(2)).execute("XA RECOVER");
         verify(connection).getWarnings();
     }
 
