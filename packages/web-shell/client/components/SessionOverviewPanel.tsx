@@ -62,6 +62,7 @@ import {
   useReactTable,
 } from '@tanstack/react-table';
 import { useI18n } from '../i18n';
+import { downloadSessionHtml } from './artifacts/artifact-download-utils';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useWebShellNavigation } from '../navigation';
 import { McpAppGeneratedUiOwnerContext } from '../mcpAppHostContext';
@@ -1774,20 +1775,7 @@ function SessionOverviewPanelInner({
               : await workspace.client
                   .workspaceByCwd(card.workspaceCwd)
                   .exportSession(card.sessionId, { format: 'html' });
-          const blob = new Blob([result.content], {
-            type: result.mimeType || 'text/html',
-          });
-          const url = URL.createObjectURL(blob);
-          try {
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = result.filename;
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-          } finally {
-            URL.revokeObjectURL(url);
-          }
+          await downloadSessionHtml(result);
         } catch (err) {
           setActionError(
             err instanceof Error

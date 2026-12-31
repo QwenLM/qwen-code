@@ -88,7 +88,12 @@ function ExportSessionDialog({
         });
       const blob = await new Response(bundle.body).blob();
       if (controller.signal.aborted) return;
-      downloadBlobFile(blob, bundle.filename);
+      const saved = await downloadBlobFile(
+        blob,
+        bundle.filename,
+        controller.signal,
+      );
+      if (!saved || controller.signal.aborted) return;
       setDownloaded(bundle.summary);
     } catch (err) {
       if (!controller.signal.aborted) setError(extractErrorDetail(err));

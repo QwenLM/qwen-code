@@ -82,6 +82,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { useI18n } from '../../i18n';
+import { savePreview } from './save-preview';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { DiffView } from '../messages/tools/DiffView';
 import { TurnCallsPanel } from './TurnCallsPanel';
@@ -1943,6 +1944,7 @@ export function ArtifactPanel({
                   className={styles.imageDownloadButton}
                   href={activeTab.src}
                   download={imageDownloadName(activeTab.src)}
+                  onClick={(event) => void savePreview(event, activeTab.src)}
                   aria-label={t('common.download')}
                   title={t('common.download')}
                 >
@@ -3298,7 +3300,7 @@ function ReviewChanges({
   onDownloadFile?: (
     change: TurnOutputFileChange,
     isCancelled: () => boolean,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   onDownloadError: (error: unknown) => void;
 }) {
   const { t, isRtl } = useI18n();
@@ -4592,6 +4594,7 @@ function SourceDetail({
               <a
                 href={downloadUrl}
                 download={source.title}
+                onClick={(event) => data && void savePreview(event, data)}
                 aria-label={t('artifact.downloadFile', {
                   name: source.title,
                 })}
@@ -4715,6 +4718,7 @@ function SourceBlobPreview({
         <a
           href={url}
           download={title}
+          onClick={(event) => void savePreview(event, data)}
           aria-label={t('artifact.downloadFile', { name: title })}
         >
           <DownloadIcon />

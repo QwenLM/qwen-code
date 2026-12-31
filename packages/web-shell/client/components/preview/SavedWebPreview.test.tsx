@@ -228,7 +228,7 @@ describe('SavedWebPreview', () => {
       );
       expect(downloadButton).not.toBeNull();
       expect(downloadButton?.dataset.variant).toBe('outline');
-      act(() => downloadButton!.click());
+      await act(async () => downloadButton!.click());
       expect(downloadButton?.dataset.downloaded).toBe('true');
 
       expect(downloads).toEqual(['Q4 - Report- Summary.html']);

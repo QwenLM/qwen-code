@@ -10,7 +10,7 @@ import {
 } from './session-artifact-contract';
 import {
   savedWebPreviewFilename,
-  triggerBlobDownload,
+  downloadBlobFile,
 } from './artifact-download-utils';
 import {
   downloadWorkspaceFile,
@@ -160,7 +160,7 @@ export function useArtifactCardDownload({
               setObservedState('changed');
               return;
             }
-            triggerBlobDownload(blob, workspaceFileName(path) ?? path);
+            await downloadBlobFile(blob, workspaceFileName(path) ?? path);
           } else {
             await downloadWorkspaceFile(
               workspaceActions,
@@ -208,9 +208,10 @@ export function useArtifactCardDownload({
           { signal: controller.signal },
         );
         if (isCancelled() || controller.signal.aborted) return;
-        triggerBlobDownload(
+        await downloadBlobFile(
           new Blob([html], { type: 'text/html; charset=utf-8' }),
           savedWebPreviewFilename(artifact.title),
+          controller.signal,
         );
       } catch (error) {
         if (

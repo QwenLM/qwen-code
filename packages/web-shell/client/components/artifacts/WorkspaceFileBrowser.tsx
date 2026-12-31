@@ -699,7 +699,7 @@ function WorkspaceFileTree({
   };
 
   const runMenuAction = async (
-    action: () => void | Promise<void>,
+    action: () => void | Promise<void | boolean>,
     transferFocus = false,
   ) => {
     const lifetime = lifetimeRef.current;

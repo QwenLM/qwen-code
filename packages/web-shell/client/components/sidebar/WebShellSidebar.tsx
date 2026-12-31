@@ -119,6 +119,7 @@ import { SidebarSessionSurface } from './SidebarSessionSurface';
 import { useSidebarActionQueue } from './use-sidebar-action-queue';
 import { type WebShellTheme } from '../../themeContext';
 import { useI18n } from '../../i18n';
+import { downloadSessionHtml } from '../artifacts/artifact-download-utils';
 import { LanguageSwitcher } from '../LanguageSwitcher';
 import { useWebShellNavigation } from '../../navigation';
 import { resolveLiveSessionWorkspaceCwd } from '../../daemon/session/session-context';
@@ -4903,20 +4904,7 @@ export function WebShellSidebar({
           } else {
             return;
           }
-          const blob = new Blob([result.content], {
-            type: result.mimeType || 'text/html',
-          });
-          const url = URL.createObjectURL(blob);
-          try {
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = result.filename;
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-          } finally {
-            URL.revokeObjectURL(url);
-          }
+          await downloadSessionHtml(result);
         } catch (err) {
           onError(err, t('sidebar.exportFailed'));
         } finally {

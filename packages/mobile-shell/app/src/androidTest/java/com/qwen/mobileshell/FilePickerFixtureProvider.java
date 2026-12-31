@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 public class FilePickerFixtureProvider extends ContentProvider {
     private static final String TARGET = "com.qwen.mobileshell";
     public static final Uri BASE_URI = Uri.parse("content://com.qwen.mobileshell.test.picker");
+    public static final Uri SAVE_URI = Uri.withAppendedPath(BASE_URI, "save");
     public static final Uri SECOND_BASE_URI = Uri.parse("content://com.qwen.mobileshell.test.picker.second");
 
     @Override public boolean onCreate() { return true; }
@@ -36,10 +37,15 @@ public class FilePickerFixtureProvider extends ContentProvider {
         }
         long identity = Binder.clearCallingIdentity();
         try {
-            if ("grant".equals(method)) {
+            if ("save".equals(method)) {
+                owner.grantUriPermission(TARGET, SAVE_URI, Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } else if ("grant".equals(method)) {
                 Uri base = extras == null ? BASE_URI : Uri.parse("content://" + extras.getString("authority"));
                 owner.grantUriPermission(TARGET, uri(base, Integer.parseInt(arg)), Intent.FLAG_GRANT_READ_URI_PERMISSION);
             } else if ("reset".equals(method)) {
+                owner.revokeUriPermission(SAVE_URI, Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                File saved = new File(owner.getCacheDir(), "saved.bin");
+                if (saved.exists() && !saved.delete()) throw new IllegalStateException("Cannot remove saved file");
                 for (int index = 0; index <= 100; index++) {
                     for (Uri base : new Uri[] {BASE_URI, SECOND_BASE_URI}) {
                         owner.revokeUriPermission(TARGET, uri(base, index), Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -57,6 +63,13 @@ public class FilePickerFixtureProvider extends ContentProvider {
     }
 
     @Override public ParcelFileDescriptor openFile(Uri selected, String mode) throws FileNotFoundException {
+        if (SAVE_URI.equals(selected) && ("wt".equals(mode) || "r".equals(mode))) {
+            int grant = "wt".equals(mode) ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : Intent.FLAG_GRANT_READ_URI_PERMISSION;
+            if (getContext().checkCallingUriPermission(selected, grant) != PackageManager.PERMISSION_GRANTED) {
+                throw new SecurityException("Missing document grant");
+            }
+            return ParcelFileDescriptor.open(new File(getContext().getCacheDir(), "saved.bin"), ParcelFileDescriptor.parseMode(mode));
+        }
         if (!"r".equals(mode)) throw new IllegalArgumentException("Fixture is read-only");
         int index = Integer.parseInt(selected.getLastPathSegment());
         Uri base = selected.buildUpon().path(null).build();

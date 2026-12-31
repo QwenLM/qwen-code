@@ -26,7 +26,9 @@ vi.mock('@qwen-code/sdk/daemon', async (importOriginal) => ({
   })),
 }));
 
-vi.mock('../artifacts/artifactUtils', () => ({ downloadBlobFile: vi.fn() }));
+vi.mock('../artifacts/artifactUtils', () => ({
+  downloadBlobFile: vi.fn(async () => true),
+}));
 
 const workspace = {
   id: 'w',
@@ -165,6 +167,25 @@ describe('portable sessions', () => {
     expect(resumeImports(baseUrl, [workspace])).toBeUndefined();
   });
 
+  it('leaves ZIP export available after cancelling the save picker', async () => {
+    const exportSessionBundle = vi.fn(async () => ({
+      filename: 'export.zip',
+      body: new Response('zip').body,
+      summary: { artifacts: [] },
+    }));
+    await mount(
+      { kind: 'export', sessionId: 's', workspace },
+      { exportSessionBundle },
+    );
+    vi.mocked(downloadBlobFile).mockResolvedValueOnce(false);
+    await act(async () => button('Download ZIP').click());
+    expect(document.body.textContent).not.toContain('History exported');
+    expect(document.querySelector('[role=alert]')).toBeNull();
+    await act(async () => button('Download ZIP').click());
+    expect(document.body.textContent).toContain('History exported');
+    vi.mocked(downloadBlobFile).mockClear();
+  });
+
   it('downloads only on request and lets the user retry an interrupted export', async () => {
     const exportSessionBundle = vi
       .fn()
@@ -200,6 +221,7 @@ describe('portable sessions', () => {
     expect(downloadBlobFile).toHaveBeenCalledWith(
       expect.objectContaining({ size: 3 }),
       'export.zip',
+      expect.any(AbortSignal),
     );
     expect(document.body.textContent).toContain('History exported');
   });

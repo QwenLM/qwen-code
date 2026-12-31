@@ -8,7 +8,7 @@ import {
 import { useI18n } from '../../i18n';
 import {
   savedWebPreviewFilename,
-  triggerBlobDownload,
+  downloadBlobFile,
 } from '../artifacts/artifact-download-utils';
 import {
   artifactPreviewDocument,
@@ -16,6 +16,7 @@ import {
   isSessionNotFoundArtifactError,
 } from '../artifacts/artifactUtils';
 import { Button } from '../ui/button';
+import { requestToast } from '../ToastHost';
 
 const DOWNLOAD_CONFIRMED_MS = 1500;
 
@@ -39,6 +40,7 @@ export function SavedWebPreview({
   const [attempt, setAttempt] = useState(0);
   const [frameRevision, setFrameRevision] = useState(0);
   const [downloaded, setDownloaded] = useState(false);
+  const activeDownload = useRef<object | undefined>(undefined);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -55,6 +57,7 @@ export function SavedWebPreview({
       confirmTimerRef.current = undefined;
     }
     return () => {
+      activeDownload.current = undefined;
       if (confirmTimerRef.current !== undefined) {
         clearTimeout(confirmTimerRef.current);
         confirmTimerRef.current = undefined;
@@ -144,13 +147,33 @@ export function SavedWebPreview({
                 className="[@media(any-pointer:coarse)]:h-8"
                 data-downloaded={downloaded ? 'true' : undefined}
                 aria-label={t('artifact.downloadFile', { name: downloadName })}
-                onClick={() => {
-                  triggerBlobDownload(
-                    new Blob([current.html!], {
-                      type: 'text/html; charset=utf-8',
-                    }),
-                    downloadName,
+                onClick={async (event) => {
+                  if (activeDownload.current) return;
+                  const owner = {};
+                  activeDownload.current = owner;
+                  const root = event.currentTarget.closest(
+                    '[data-web-shell-root]',
                   );
+                  setDownloaded(false);
+                  try {
+                    const saved = await downloadBlobFile(
+                      new Blob([current.html!], {
+                        type: 'text/html; charset=utf-8',
+                      }),
+                      downloadName,
+                    );
+                    if (!saved || activeDownload.current !== owner) return;
+                  } catch (error) {
+                    requestToast(
+                      'error',
+                      t('common.downloadFailed', { message: String(error) }),
+                      root,
+                    );
+                    return;
+                  } finally {
+                    if (activeDownload.current === owner)
+                      activeDownload.current = undefined;
+                  }
                   setDownloaded(true);
                   if (confirmTimerRef.current !== undefined) {
                     clearTimeout(confirmTimerRef.current);

@@ -266,6 +266,47 @@ describe('WorkspaceFileDownloadFrame', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
+  it('allows a retry without showing success when Android cancels', async () => {
+    const bridge = {
+      onmessage: null as ((event: MessageEvent<string>) => void) | null,
+      postMessage: vi.fn((data: string) => {
+        const { id } = JSON.parse(data);
+        bridge.onmessage!(
+          new MessageEvent('message', { data: `${id}:cancelled` }),
+        );
+      }),
+    };
+    vi.stubGlobal('QwenAndroidSave', bridge);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    try {
+      await act(async () =>
+        root.render(
+          <I18nProvider language="en">
+            <WorkspaceFileDownloadFrame
+              workspacePath="notes.txt"
+              workspaceActions={createActions()}
+            >
+              preview
+            </WorkspaceFileDownloadFrame>
+          </I18nProvider>,
+        ),
+      );
+      const button = container.querySelector('button')!;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        await act(async () => button.click());
+        expect(bridge.postMessage).toHaveBeenCalledTimes(attempt);
+        expect(button.disabled).toBe(false);
+        expect(button.dataset.downloaded).toBeUndefined();
+        expect(container.querySelector('[role=alert]')).toBeNull();
+        expect(createdBlobs).toHaveLength(0);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('displays the workspace path in the header bar and shows a transient download confirmation', async () => {
     vi.useFakeTimers();
     const anchorClick = vi

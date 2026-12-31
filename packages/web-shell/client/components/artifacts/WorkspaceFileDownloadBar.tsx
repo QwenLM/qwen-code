@@ -79,8 +79,8 @@ export function useWorkspaceFileDownload({
       mimeType,
       isCancelled,
     )
-      .then(() => {
-        if (isCancelled()) return;
+      .then((saved) => {
+        if (!saved || isCancelled()) return;
         setDownloaded(true);
         confirmTimerRef.current = setTimeout(() => {
           confirmTimerRef.current = undefined;

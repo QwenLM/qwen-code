@@ -3,6 +3,7 @@ import { DownloadIcon } from 'lucide-react';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import { Button } from '../ui/button';
 import { useI18n } from '../../i18n';
+import { savePreview } from './save-preview';
 import { LocalFileActions } from './LocalFileActions';
 import {
   normalizePath,
@@ -42,14 +43,14 @@ export function MediaArtifactPreview({
   videoArtifact?: DaemonSessionArtifact;
   onLoadError?: (error: string) => void;
 }) {
-  const [src, setSrc] = useState<string | null>(null);
+  const [media, setMedia] = useState<{ url: string; blob: Blob }>();
   const [error, setError] = useState<string | null>(null);
   const { t } = useI18n();
 
   useEffect(() => {
     let cancelled = false;
     let objectUrl: string | undefined;
-    setSrc(null);
+    setMedia(undefined);
     setError(null);
     readWorkspaceFileAsBlob(
       (filePath, opts) => workspaceActions.readFileBytes(filePath, opts),
@@ -63,7 +64,7 @@ export function MediaArtifactPreview({
       .then((blob) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(blob);
-        setSrc(objectUrl);
+        setMedia({ url: objectUrl, blob });
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -81,14 +82,18 @@ export function MediaArtifactPreview({
     return (
       <>
         <div className="flex items-start justify-end gap-2">
-          {src && !error && (
+          {media && !error && (
             <Button
               variant="outline"
               size="sm"
               className="mb-2 text-foreground no-underline"
               asChild
             >
-              <a download={fileName(workspacePath)} href={src}>
+              <a
+                download={fileName(workspacePath)}
+                href={media.url}
+                onClick={(event) => void savePreview(event, media.blob)}
+              >
                 <DownloadIcon />
                 {t('common.download')}
               </a>
@@ -109,13 +114,13 @@ export function MediaArtifactPreview({
           </>
         ) : (
           <div className={styles.imagePreviewWrap}>
-            {src ? (
+            {media ? (
               <video
                 className={styles.imagePreview}
                 controls
                 playsInline
                 preload="metadata"
-                src={src}
+                src={media.url}
                 aria-label={fileName(workspacePath)}
                 onError={() => setError('decode')}
               />
@@ -131,16 +136,17 @@ export function MediaArtifactPreview({
   }
   return (
     <div className={styles.imagePreviewWrap}>
-      {src ? (
+      {media ? (
         <>
           <img
             className={styles.imagePreview}
-            src={src}
+            src={media.url}
             alt={fileName(workspacePath)}
           />
           <a
             className={styles.imageDownloadButton}
-            href={src}
+            href={media.url}
+            onClick={(event) => void savePreview(event, media.blob)}
             download={fileName(workspacePath)}
             aria-label={t('artifact.downloadFile', {
               name: fileName(workspacePath),

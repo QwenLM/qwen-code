@@ -9,6 +9,7 @@ import {
   type WebShellSessionArtifact,
 } from './session-artifact-contract.js';
 import { escapeAttribute } from '../preview/web-preview.js';
+import { downloadBlobFile } from './artifact-download-utils.js';
 import {
   AUDIO_EXTENSIONS,
   isAudioArtifact,
@@ -17,7 +18,12 @@ import {
   workspaceFileExtension,
 } from './artifact-mime.js';
 
-export { isAudioArtifact, normalizeArtifactMimeType, pathExtension };
+export {
+  downloadBlobFile,
+  isAudioArtifact,
+  normalizeArtifactMimeType,
+  pathExtension,
+};
 
 export function artifactKindLabel(
   kind: string,
@@ -385,7 +391,7 @@ export async function downloadWorkspaceFile(
   workspacePath: string,
   mimeType = 'application/octet-stream',
   isCancelled?: () => boolean,
-): Promise<void> {
+): Promise<boolean> {
   const blob = await readWorkspaceFileAsBlob(
     (filePath, opts) => workspaceActions.readFileBytes(filePath, opts),
     workspacePath,
@@ -395,34 +401,10 @@ export async function downloadWorkspaceFile(
       isCancelled,
     },
   );
-  const url = URL.createObjectURL(blob);
-  try {
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = workspaceFileName(workspacePath) ?? workspacePath;
-    // Prevent embedding hosts from replacing the native download with navigation.
-    link.addEventListener('click', (event) => event.stopPropagation());
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-}
-
-export function downloadBlobFile(blob: Blob, filename: string): void {
-  if (typeof document === 'undefined' || typeof URL === 'undefined') return;
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  link.rel = 'noopener noreferrer';
-  // Prevent embedding hosts from replacing the native download with navigation.
-  link.addEventListener('click', (event) => event.stopPropagation());
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return downloadBlobFile(
+    blob,
+    workspaceFileName(workspacePath) ?? workspacePath,
+  );
 }
 
 export function getArtifactLocation(artifact: DaemonSessionArtifact): string {
@@ -953,7 +935,7 @@ export function createProviderArtifactDownloader(
       signal,
     });
     if (signal?.aborted) return;
-    downloadBlobFile(blob, artifactDisplayName(artifact));
+    await downloadBlobFile(blob, artifactDisplayName(artifact), signal);
   };
 }
 

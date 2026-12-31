@@ -22,6 +22,8 @@ import {
   XIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { androidSaveBridge, saveOnAndroid } from '../artifacts/android-save';
+import { requestToast } from '../ToastHost';
 import type { OpenSubagentDetails } from '../../subagentDetailsContext';
 import { useWorkflowAgentDetails } from './workflow-agent-details';
 import { WorkflowRunProgress } from './WorkflowRunProgress';
@@ -331,13 +333,22 @@ function downloadWorkflowHistory(
     null,
     2,
   );
-  const url = URL.createObjectURL(
-    new Blob([content], { type: 'application/json' }),
-  );
+  const blob = new Blob([content], { type: 'application/json' });
+  const filename = `workflow-${task.id.replace(/[^a-zA-Z0-9._-]/g, '-')}-history.json`;
+  if (import.meta.env.MODE !== 'transcript') {
+    const bridge = androidSaveBridge();
+    if (bridge) {
+      void saveOnAndroid(bridge, blob, filename).catch((error: Error) =>
+        requestToast('error', error.message),
+      );
+      return;
+    }
+  }
+  const url = URL.createObjectURL(blob);
   try {
     const link = document.createElement('a');
     link.href = url;
-    link.download = `workflow-${task.id.replace(/[^a-zA-Z0-9._-]/g, '-')}-history.json`;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     link.remove();
