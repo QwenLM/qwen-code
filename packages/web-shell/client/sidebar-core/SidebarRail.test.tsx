@@ -76,6 +76,7 @@ function mountRerenderableRail() {
   root = createRoot(host);
   function Wrapper() {
     const [tick, setTick] = useState(0);
+    const [hasContent, setHasContent] = useState(true);
     return (
       <>
         <button
@@ -84,6 +85,13 @@ function mountRerenderableRail() {
           onClick={() => setTick((value) => value + 1)}
         >
           {tick}
+        </button>
+        <button
+          type="button"
+          data-testid="hide-rail-more"
+          onClick={() => setHasContent(false)}
+        >
+          Hide
         </button>
         <SidebarRail
           entries={makeEntries(2)}
@@ -98,7 +106,7 @@ function mountRerenderableRail() {
           }}
           overloadInRail={false}
           diskInRail={false}
-          hasBaseMoreContent
+          hasBaseMoreContent={hasContent}
           moreOpen={false}
           onMoreOpenChange={() => {}}
           settingsVisible
@@ -397,7 +405,7 @@ describe('SidebarRail', () => {
     );
   });
 
-  it('does not restore focus after a pointerdown outside More', () => {
+  it('does not restore focus after a pointerdown outside More across rerenders', () => {
     const rerender = mountRerenderableRail();
     const trigger = host!.querySelector<HTMLButtonElement>(
       '[data-web-shell-rail-more-trigger]',
@@ -407,12 +415,12 @@ describe('SidebarRail', () => {
     document.body.dispatchEvent(
       new Event('pointerdown', { bubbles: true, composed: true }),
     );
-    trigger.blur();
     rerender();
-    expect(document.activeElement).not.toBe(trigger);
+    click(host!.querySelector('[data-testid="hide-rail-more"]')!);
+    expect(document.activeElement).toBe(document.body);
   });
 
-  it('does not restore focus after the window loses focus', () => {
+  it('does not restore focus after the window loses focus across rerenders', () => {
     const rerender = mountRerenderableRail();
     const trigger = host!.querySelector<HTMLButtonElement>(
       '[data-web-shell-rail-more-trigger]',
@@ -420,9 +428,9 @@ describe('SidebarRail', () => {
     trigger.focus();
     expect(document.activeElement).toBe(trigger);
     window.dispatchEvent(new Event('blur'));
-    trigger.blur();
     rerender();
-    expect(document.activeElement).not.toBe(trigger);
+    click(host!.querySelector('[data-testid="hide-rail-more"]')!);
+    expect(document.activeElement).toBe(document.body);
   });
 
   it('keeps focus on a focusable open shadow host across rerenders', () => {

@@ -214,6 +214,13 @@ export function UpdateControl({
             callbacks.current.onDaemonVersionChanged?.(next.currentVersion);
           }
           setStatus(next);
+          if (
+            next.state !== 'restarting' &&
+            next.state !== 'installing' &&
+            next.state !== 'error'
+          ) {
+            setGaveUp(false);
+          }
           if (next.state === 'installing' || restarting !== null) delay = 2000;
         } catch (error) {
           failure = error;

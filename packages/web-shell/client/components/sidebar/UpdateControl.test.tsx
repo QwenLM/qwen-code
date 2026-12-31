@@ -506,7 +506,7 @@ describe('UpdateControl', () => {
     ).toBe(false);
   });
 
-  it.each(['installing', 'up-to-date'] as const)(
+  it.each(['installing', 'up-to-date', 'unavailable'] as const)(
     'hides the retry entry after a give-up settles to %s',
     async (settledState) => {
       client.daemonUpdateStatus.mockResolvedValue(ready);
@@ -546,6 +546,17 @@ describe('UpdateControl', () => {
       expect(
         queryByRole(container, 'button', { name: 'Restarting…' }),
       ).toBeNull();
+      if (settledState !== 'installing') {
+        client.daemonUpdateStatus.mockResolvedValue({
+          ...ready,
+          state: 'error',
+          canInstall: false,
+          message: 'offline',
+        });
+        await act(async () => bump());
+        await flushReact();
+        expect(queryByRole(container, 'button', { name: 'Update' })).toBeNull();
+      }
     },
   );
 

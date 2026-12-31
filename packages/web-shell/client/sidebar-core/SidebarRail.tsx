@@ -487,6 +487,7 @@ export function SidebarRail({
   );
   const focusInMoreRef = useRef(false);
   const focusOnOverflowRef = useRef(false);
+  const suppressFocusRestoreRef = useRef(false);
   const lastFocusTargetRef = useRef<Element | null>(null);
   const moreOpenRef = useRef(moreOpen);
   moreOpenRef.current = moreOpen;
@@ -524,16 +525,23 @@ export function SidebarRail({
         (trigger && (!railRoot || railRoot.contains(trigger))) ||
           (panel && moreOpenRef.current),
       );
+      if (focusOnOverflowRef.current || focusInMoreRef.current) {
+        suppressFocusRestoreRef.current = false;
+      }
     };
     const handlePointerDown = (event: PointerEvent) => {
-      if (!findTarget(event, `${MORE_SELECTOR}, ${OVERFLOW_PILL_SELECTOR}`)) {
+      if (findTarget(event, `${MORE_SELECTOR}, ${OVERFLOW_PILL_SELECTOR}`)) {
+        suppressFocusRestoreRef.current = false;
+      } else {
         focusInMoreRef.current = false;
         focusOnOverflowRef.current = false;
+        suppressFocusRestoreRef.current = true;
       }
     };
     const handleBlur = () => {
       focusInMoreRef.current = false;
       focusOnOverflowRef.current = false;
+      suppressFocusRestoreRef.current = true;
     };
     const roots = new Set<EventTarget>([document]);
     const railRootNode = primaryRef.current?.getRootNode();
@@ -572,6 +580,7 @@ export function SidebarRail({
       (Boolean(active.shadowRoot && !active.shadowRoot.activeElement) &&
         lastFocusTargetRef.current !== active);
     if (!focusLost && active) {
+      if (suppressFocusRestoreRef.current) return;
       const trigger = composedClosest(active, MORE_TRIGGER_SELECTOR);
       const panel = composedClosest(active, MORE_PANEL_SELECTOR);
       const overflow = composedClosest(active, OVERFLOW_PILL_SELECTOR);
