@@ -100,7 +100,6 @@ export function PersonalWorkerWorkspaceMenu({
     typeof IntersectionObserver === 'undefined',
   );
   const [status, setStatus] = useState<GitResult | 'upgrade'>();
-  const [upgradeBlocked, setUpgradeBlocked] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const [diff, setDiff] = useState<GitResult | 'upgrade' | 'failed'>();
@@ -136,7 +135,6 @@ export function PersonalWorkerWorkspaceMenu({
         );
         if (controller.signal.aborted) return;
         setStatus({ branch: result.branch, changed: result.changed });
-        setUpgradeBlocked(false);
         if (operation === 'diff') setDiff(result);
       } catch (failure) {
         if (controller.signal.aborted) return;
@@ -147,11 +145,9 @@ export function PersonalWorkerWorkspaceMenu({
         if (operation === 'diff') setDiff(reason);
         if (operation === 'status') {
           setStatus(reason === 'upgrade' ? 'upgrade' : undefined);
-          if (reason === 'upgrade') setUpgradeBlocked(true);
           setFailed(reason === 'failed');
         } else if (reason === 'upgrade') {
           setStatus('upgrade');
-          setUpgradeBlocked(true);
         }
       }
     };
@@ -162,7 +158,7 @@ export function PersonalWorkerWorkspaceMenu({
       controller.abort();
     };
   }, [git, operation, workspaceId, retryNonce, diffRetry]);
-  const upgrade = legacyBinding || upgradeBlocked || status === 'upgrade';
+  const upgrade = legacyBinding || status === 'upgrade';
   const manage =
     supported &&
     canonicalRoot &&

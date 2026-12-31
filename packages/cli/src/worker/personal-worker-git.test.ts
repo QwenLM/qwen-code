@@ -512,24 +512,31 @@ describe('personal worker workspace Git', () => {
     const names = Array.from(
       { length: 4000 },
       (_, i) =>
-        `src_component_file_number_${String(i).padStart(5, '0')}_padding.txt`,
+        `src_component_directory_layered/${String(i).padStart(5, '0')}/deeply_nested_module_file_with_descriptive_padding_segment_${'x'.repeat(32)}.ts`,
     );
-    for (let start = 0; start < names.length; start += 500) {
+    for (let start = 0; start < names.length; start += 250) {
       await Promise.all(
-        names
-          .slice(start, start + 500)
-          .map((name) => writeFile(join(root, name), `line-${start}\n`)),
+        names.slice(start, start + 250).map(async (name) => {
+          await mkdir(join(root, name, '..'), { recursive: true });
+          await writeFile(join(root, name), `line-${start}\n`);
+        }),
       );
     }
     git('add', '.');
     git('commit', '-qm', 'seed');
-    for (let start = 0; start < names.length; start += 500) {
+    for (let start = 0; start < names.length; start += 250) {
       await Promise.all(
         names
-          .slice(start, start + 500)
+          .slice(start, start + 250)
           .map((name) => writeFile(join(root, name), `changed-${start}\n`)),
       );
     }
+    const rawBytes = execFileSync(
+      'git',
+      ['status', '--porcelain=v1', '-z', '--untracked-files=no'],
+      { cwd: root, maxBuffer: 4 * 1024 * 1024 },
+    );
+    expect(rawBytes.length).toBeGreaterThan(256 * 1024);
     const status = await read('status');
     expect(status.status).toBe(200);
     expect(JSON.parse(status.body!)).toEqual({
@@ -611,4 +618,48 @@ describe('personal worker workspace Git', () => {
     },
     20000,
   );
+  it.skipIf(process.platform === 'win32')(
+    'honours repository comparison settings core.filemode and core.symlinks',
+    async () => {
+      await writeFile(join(root, 'run.sh'), 'echo hi\n');
+      await chmod(join(root, 'run.sh'), 0o755);
+      await writeFile(join(root, 'target.txt'), 'target\n');
+      await symlink('target.txt', join(root, 'link'));
+      git('add', '-A');
+      git('commit', '-qm', 'seed');
+      git('config', 'core.filemode', 'false');
+      git('config', 'core.symlinks', 'false');
+      await chmod(join(root, 'run.sh'), 0o644);
+      await unlink(join(root, 'link'));
+      await writeFile(join(root, 'link'), 'target.txt');
+      const status = await read('status');
+      expect(status.status).toBe(200);
+      expect(JSON.parse(status.body!).changed).toBe(0);
+    },
+  );
+  it('honours repository -diff attributes so large marked files stay binary in previews', async () => {
+    await writeFile(join(root, 'big.txt'), 'x'.repeat(200_000) + '\n');
+    await writeFile(join(root, 'special.txt'), 'keep\n');
+    git('add', '-A');
+    git('commit', '-qm', 'seed');
+    await writeFile(join(root, '.gitattributes'), 'big.txt -diff\n');
+    await writeFile(
+      join(root, '.git', 'info', 'attributes'),
+      'special.txt -diff\n',
+    );
+    await writeFile(join(root, 'big.txt'), 'x'.repeat(200_000) + 'y\n');
+    await writeFile(join(root, 'special.txt'), 'keep changed\n');
+    const diff = await read('diff');
+    expect(diff.status).toBe(200);
+    const patch = JSON.parse(diff.body!).diff as string;
+    expect(patch).toContain('Binary files a/big.txt and b/big.txt differ');
+    expect(patch).toContain(
+      'Binary files a/special.txt and b/special.txt differ',
+    );
+    expect(
+      Buffer.byteLength(
+        JSON.stringify({ branch: 'main', changed: 3, diff: patch }),
+      ),
+    ).toBeLessThanOrEqual(256 * 1024);
+  });
 });

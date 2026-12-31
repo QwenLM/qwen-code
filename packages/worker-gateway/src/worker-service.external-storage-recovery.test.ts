@@ -1,0 +1,192 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it } from 'vitest';
+import { sha256Hex } from './crypto-utils.js';
+import { GatewayError } from './errors.js';
+import type { JavaWorkspaceRegistrationClient } from './java-workspace-client.js';
+import type { RelayCoordinator } from './relay-coordinator.js';
+import { SqliteGatewayStore } from './store.js';
+import { WorkerService } from './worker-service.js';
+
+const cleanups: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    await cleanup();
+  }
+});
+
+describe('WorkerService external storage receipt recovery', () => {
+  it('replays deterministic Java storage receipt when materialize failed and client idempotency key changes', async () => {
+    const store = new SqliteGatewayStore(':memory:');
+    cleanups.push(() => store.close());
+    const relay = {
+      send: async (_t: string, _n: string, req: { body: string }) => ({
+        status: 200,
+        body: JSON.stringify({
+          allowed: true,
+          canonicalRoot: String(JSON.parse(req.body)['path']),
+          markerId: `m-${String(JSON.parse(req.body)['path'])}`,
+        }),
+      }),
+    } as unknown as RelayCoordinator;
+
+    const storageReceipts = new Map<
+      string,
+      { digest: string; workspaceId: string }
+    >();
+    const storageByPhysicalKey = new Map<string, string>();
+    const storageKeys: string[] = [];
+    let materializeAttempts = 0;
+    const javaClient: JavaWorkspaceRegistrationClient = {
+      registerExternalStorage: async (input) => {
+        storageKeys.push(input.idempotencyKey);
+        const raw: Record<string, unknown> = { ...input };
+        delete raw['requestId'];
+        const digest = sha256Hex(JSON.stringify(raw));
+        const prior = storageReceipts.get(input.idempotencyKey);
+        if (prior) {
+          if (prior.digest !== digest) {
+            throw new GatewayError(
+              409,
+              'idempotency_conflict',
+              'Storage idempotency key reused with different payload.',
+            );
+          }
+          return { tenantWorkspaceId: prior.workspaceId, replayed: true };
+        }
+        if (
+          storageByPhysicalKey.has(input.physicalKey) ||
+          [...storageByPhysicalKey.values()].includes(input.tenantWorkspaceId)
+        ) {
+          throw new GatewayError(
+            409,
+            'alias_conflict',
+            'Storage physical key or alias already exists without matching receipt.',
+          );
+        }
+        storageByPhysicalKey.set(input.physicalKey, input.tenantWorkspaceId);
+        storageReceipts.set(input.idempotencyKey, {
+          digest,
+          workspaceId: input.tenantWorkspaceId,
+        });
+        return { tenantWorkspaceId: input.tenantWorkspaceId };
+      },
+      materializeExternalWorkspace: async () => {
+        materializeAttempts += 1;
+        if (materializeAttempts === 1) {
+          throw new Error('simulated Java materialize timeout');
+        }
+        return { materialized: true };
+      },
+    };
+
+    const service = new WorkerService({
+      store,
+      relay,
+      hasActiveStream: () => true,
+      providerId: 'worker-gateway',
+      javaClient,
+    });
+    const token = service.createEnrollmentToken('tenant-1', 'alice', 'Node');
+    const { nodeId } = service.enrollWithToken({
+      enrollmentToken: token.enrollmentToken,
+      platform: 'darwin',
+    });
+    const base = {
+      tenantId: 'tenant-1',
+      actorId: 'alice',
+      nodeId,
+      path: '/Users/alice/projects/half-registered',
+    };
+
+    await expect(
+      service.registerWorkspace({
+        ...base,
+        idempotencyKey: 'client-attempt-1',
+      }),
+    ).rejects.toThrow('simulated Java materialize timeout');
+    expect(storageByPhysicalKey.size).toBe(1);
+    expect(storageReceipts.size).toBe(1);
+    expect(service.listWorkspaces('tenant-1', 'alice')).toEqual([]);
+
+    const rebound = await service.registerWorkspace({
+      ...base,
+      idempotencyKey: 'client-attempt-2',
+    });
+    expect(rebound.workspaceId).toBe(
+      storageByPhysicalKey.get(rebound.physicalKey),
+    );
+    expect(storageByPhysicalKey.size).toBe(1);
+    expect(storageReceipts.size).toBe(1);
+    expect(storageKeys).toHaveLength(2);
+    expect(storageKeys[0]).toBe(storageKeys[1]);
+    expect(storageKeys[0]).toMatch(/^pw-storage-[0-9a-f]{32}$/);
+    expect(service.listWorkspaces('tenant-1', 'alice')).toHaveLength(1);
+    expect(service.listWorkspaces('tenant-1', 'alice')[0]?.workspaceId).toBe(
+      rebound.workspaceId,
+    );
+  });
+
+  it('derives distinct storage idempotency keys for distinct physicalKeys', async () => {
+    const store = new SqliteGatewayStore(':memory:');
+    cleanups.push(() => store.close());
+    const relay = {
+      send: async (_t: string, _n: string, req: { body: string }) => ({
+        status: 200,
+        body: JSON.stringify({
+          allowed: true,
+          canonicalRoot: String(JSON.parse(req.body)['path']),
+        }),
+      }),
+    } as unknown as RelayCoordinator;
+
+    const storageKeys: string[] = [];
+    const physicalKeys: string[] = [];
+    const service = new WorkerService({
+      store,
+      relay,
+      hasActiveStream: () => true,
+      providerId: 'worker-gateway',
+      javaClient: {
+        registerExternalStorage: async (input) => {
+          storageKeys.push(input.idempotencyKey);
+          physicalKeys.push(input.physicalKey);
+          return {};
+        },
+        materializeExternalWorkspace: async () => ({}),
+      },
+    });
+    const token = service.createEnrollmentToken('tenant-1', 'alice', 'Node');
+    const { nodeId } = service.enrollWithToken({
+      enrollmentToken: token.enrollmentToken,
+      platform: 'darwin',
+    });
+
+    const a = await service.registerWorkspace({
+      tenantId: 'tenant-1',
+      actorId: 'alice',
+      nodeId,
+      path: '/Users/alice/projects/dir-a',
+      idempotencyKey: 'shared-client-key',
+    });
+    const b = await service.registerWorkspace({
+      tenantId: 'tenant-1',
+      actorId: 'alice',
+      nodeId,
+      path: '/Users/alice/projects/dir-b',
+      idempotencyKey: 'shared-client-key',
+    });
+
+    expect(a.physicalKey).not.toBe(b.physicalKey);
+    expect(physicalKeys).toEqual([a.physicalKey, b.physicalKey]);
+    expect(new Set(storageKeys).size).toBe(2);
+    for (const key of storageKeys) {
+      expect(key).toMatch(/^pw-storage-[0-9a-f]{32}$/);
+    }
+  });
+});

@@ -334,14 +334,69 @@ async function inspect(
     const head = await readFile(join(dir, 'HEAD'));
     if (head.length > 4096) throw new Error();
     await writeFile(join(gitDir, 'HEAD'), head, { mode: 0o600 });
+    const carried: string[] = [];
+    for (const key of [
+      'core.filemode',
+      'core.symlinks',
+      'core.ignorecase',
+      'core.precomposeunicode',
+      'core.autocrlf',
+    ]) {
+      try {
+        const value = new TextDecoder('utf8', { fatal: true })
+          .decode(
+            await execGit(
+              [
+                '--git-dir=.git',
+                '--work-tree=.',
+                '--no-pager',
+                '--no-optional-locks',
+                'config',
+                '--no-includes',
+                '--get',
+                key,
+              ],
+              {
+                cwd: root,
+                maxBytes: 32,
+                timeout: deadline - Date.now(),
+                signal,
+                env: gitReaderEnv(),
+              },
+            ),
+          )
+          .trim();
+        if (/^(true|false|input)$/i.test(value)) {
+          carried.push(`\t${key.slice(5)} = ${value.toLowerCase()}`);
+        }
+      } catch {
+        // Unset or non-boolean setting: keep the safe default.
+      }
+    }
     await writeFile(
       join(gitDir, 'config'),
-      '[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\tbare = false\n',
+      '[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\tbare = false\n' +
+        carried.join('\n') +
+        (carried.length ? '\n' : ''),
       { mode: 0o600 },
     );
-    await writeFile(join(gitDir, 'info', 'attributes'), '* -filter !diff\n', {
-      mode: 0o600,
-    });
+    let repoInfoAttributes = '';
+    try {
+      const attrInfo = await lstat(join(dir, 'info', 'attributes'));
+      if (attrInfo.isFile() && attrInfo.size <= 64 * 1024) {
+        repoInfoAttributes = await readFile(
+          join(dir, 'info', 'attributes'),
+          'utf8',
+        );
+      }
+    } catch {
+      // No info/attributes file in this checkout.
+    }
+    await writeFile(
+      join(gitDir, 'info', 'attributes'),
+      `${repoInfoAttributes.endsWith('\n') || !repoInfoAttributes ? repoInfoAttributes : repoInfoAttributes + '\n'}* -filter\n`,
+      { mode: 0o600 },
+    );
     const runGit = async (maxBytes: number, ...args: string[]) =>
       new TextDecoder('utf8').decode(
         await execGit(
