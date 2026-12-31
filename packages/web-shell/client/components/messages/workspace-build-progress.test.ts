@@ -63,6 +63,22 @@ it('advances on complete lines only and deduplicates events and repeated snapsho
   ).toEqual({ done: 2, total: 42 });
 });
 
+it('counts Unicode package paths on trimmed and confirmed lines', () => {
+  const parse = workspaceBuildProgress();
+  const first =
+    'Scope: 3 of 4 workspace projects\n' +
+    start +
+    'packages/中文 build$ tsc\npackages/c build$ tsc\n' +
+    'packages/中文 build: nested build: Done\n' +
+    done +
+    'packages/中文 build: Done\n';
+  expect(parse(snapshot(first, false))).toEqual({ done: 2, total: 3 });
+  expect(parse(snapshot(first + 'packages/c build: Done\n', false))).toEqual({
+    done: 3,
+    total: 3,
+  });
+});
+
 it('handles every split including the trailing newline removed by the runtime', () => {
   const parse = workspaceBuildProgress();
   for (let i = 1; i < log.length - 1; i++) {
@@ -253,6 +269,49 @@ it('rejects a gap hidden behind repeated log lines', () => {
   });
   expect(parse(sample(bytes.length))).toBeUndefined();
   expect(parse(sample(bytes.length))).toBeUndefined();
+});
+
+it('rejects missing or insufficient overlap between repeated warnings after ANSI stripping', () => {
+  const warning = 'packages/a build: warning'.padEnd(63, '.') + '\n';
+  const head =
+    'Scope: 3 of 4 workspace projects\n' +
+    'packages/a build$ tsc\npackages/b build$ tsc\npackages/c build$ tsc\n';
+  const colored = 'packages/a build: \u001b[32mOK\u001b[0m\n';
+  const gap = 'packages/b build: Done\n';
+  const last = 'packages/a build: Done\n';
+  const tail =
+    warning.repeat(1000).padEnd(buildTailBytes - last.length - 1, 'x') +
+    '\n' +
+    last;
+  const sample = (text: string) => {
+    const result = snapshot(text, false);
+    result.outputTail = result.outputTail.replaceAll('\u001b', '');
+    return result;
+  };
+  const first = head + colored.repeat(12) + warning.repeat(10);
+  const next = sample(first + gap + tail);
+  const parse = workspaceBuildProgress();
+  expect(parse(sample(first))).toEqual({ done: 0, total: 3 });
+  expect(parse(next)).toBeUndefined();
+
+  const rolling = workspaceBuildProgress();
+  const before = head + colored.repeat(500) + warning.repeat(600);
+  const after = before + warning.repeat(300);
+  expect(rolling(sample(before))).toEqual({ done: 0, total: 3 });
+  expect(rolling(sample(after))).toEqual({ done: 0, total: 3 });
+  expect(rolling(sample(after + gap + tail))).toBeUndefined();
+
+  const short = workspaceBuildProgress();
+  short(sample(first));
+  expect(short(sample(first + tail.slice(warning.length)))).toBeUndefined();
+
+  const continuous = workspaceBuildProgress();
+  expect(continuous(sample(first))).toEqual({ done: 0, total: 3 });
+  expect(continuous(sample(first + gap + warning.repeat(3)))).toEqual({
+    done: 1,
+    total: 3,
+  });
+  expect(continuous(next)).toEqual({ done: 2, total: 3 });
 });
 
 it('recovers after a transiently inconsistent runtime sample', () => {

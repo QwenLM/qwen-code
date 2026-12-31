@@ -8,6 +8,7 @@ import type { DaemonSessionShellTaskRuntime } from '@qwen-code/sdk/daemon';
 import { SHELL_LARGE_TAIL_BYTES } from '../tasks/task-runtime-format';
 
 export const buildTailBytes = SHELL_LARGE_TAIL_BYTES;
+const buildEvent = /^([^:\r\n]+?) build(\$ .+|: Done|: Failed)$/;
 
 export function isWorkspaceBuild(command: string) {
   return /^(?:npm run build|(?:corepack )?pnpm (?:-r |--recursive )?(?:run )?build)$/.test(
@@ -66,8 +67,6 @@ export function workspaceBuildProgress() {
   let tail = '';
   let previousSize = 0;
   let lastReportedSize = 0;
-  let endSlack = 0;
-  let tailInvisible = 0;
   let invalid = false;
 
   const current = () => {
@@ -77,11 +76,13 @@ export function workspaceBuildProgress() {
       pending.endsWith(' build: Failed')
     )
       return;
-    const last = /^([\w@./-]+) build: Done$/.exec(pending);
+    const last = buildEvent.exec(pending);
     return {
       done:
         done.size +
-        (last && started.has(last[1]) && !done.has(last[1]) ? 1 : 0),
+        (last?.[2] === ': Done' && started.has(last[1]) && !done.has(last[1])
+          ? 1
+          : 0),
       total,
     };
   };
@@ -106,7 +107,6 @@ export function workspaceBuildProgress() {
       return;
 
     let parseStart = 0;
-    let rawSlide = 0;
     let droppedBytes = 0;
     if (!tail) {
       if (outputTailTruncated) {
@@ -114,9 +114,10 @@ export function workspaceBuildProgress() {
         return;
       }
     } else {
-      const previousStart = Math.max(0, previousSize - buildTailBytes);
       const start = Math.max(0, size - buildTailBytes);
-      if (start >= previousSize + endSlack) {
+      const confirmedBytes = utf8Length(confirmed);
+      const minOverlapBytes = Math.min(128, confirmedBytes);
+      if (start >= previousSize || previousSize - start < minOverlapBytes) {
         invalid = true;
         return;
       }
@@ -125,13 +126,11 @@ export function workspaceBuildProgress() {
         lastReportedSize = size;
         return current();
       }
-      rawSlide = start - previousStart;
       if (confirmed) {
         // The runtime strips control characters and trims trailing whitespace,
         // so align windows by content. Try matching prefixes from longest to
         // shortest because repeated lines can invent a longer overlap.
         const { pi, length } = matchPrefix(confirmed, next);
-        const minOverlapBytes = Math.min(128, utf8Length(confirmed));
         const prefixBytes = utf8PrefixLengths(next);
         let overlap = -1;
         for (let o = length; o > 0; o = pi[o - 1]!) {
@@ -145,7 +144,7 @@ export function workspaceBuildProgress() {
           invalid = true;
           return;
         }
-        droppedBytes = utf8Length(confirmed) - prefixBytes[overlap]!;
+        droppedBytes = confirmedBytes - prefixBytes[overlap]!;
         parseStart = overlap;
       } else if (outputTailTruncated || !next.startsWith(pending)) {
         invalid = true;
@@ -190,7 +189,7 @@ export function workspaceBuildProgress() {
         }
         return;
       }
-      const event = /^([\w@./-]+) build(\$ .+|: Done|: Failed)$/.exec(line);
+      const event = buildEvent.exec(line);
       if (!event) continue;
       const [, path, action] = event;
       // A rootless workspace that selects every project prints "Scope: all N"
@@ -211,28 +210,19 @@ export function workspaceBuildProgress() {
       }
     }
     const end = suffix.lastIndexOf('\n') + 1;
-    // The daemon snapshots outputBytes before reading the tail, so a noisy
-    // build can leave the byte count slightly behind. Correct the window end
-    // using the bytes that actually slid out of the text window. Stripped
-    // characters can hide part of that lag, so carry a bounded end slack.
-    const visibleBytes = utf8Length(next);
-    const invisible = outputTailTruncated
-      ? Math.max(0, buildTailBytes - visibleBytes)
-      : Math.max(0, size - visibleBytes);
-    const delta = droppedBytes - rawSlide;
-    if (!tail) {
-      previousSize = Math.max(size, visibleBytes);
-      endSlack = invisible;
-    } else if (outputTailTruncated) {
-      previousSize = size + Math.max(0, delta);
-      const bound = tailInvisible + endSlack;
-      // A negative delta caps the unseen lag at bound + delta.
-      endSlack = delta > 0 ? bound : Math.max(0, bound + delta);
+    if (outputTailTruncated) {
+      // The byte count can lag the tail read. Both ends of the window give
+      // lower bounds on growth. Leading whitespace may have been trimmed
+      // from the last sample, so it cannot prove that new bytes arrived.
+      const appended = next.slice(parseStart + pending.length).trimStart();
+      previousSize = Math.max(
+        size,
+        previousSize + utf8Length(appended),
+        Math.max(buildTailBytes, previousSize) + droppedBytes,
+      );
     } else {
-      previousSize = Math.max(size, visibleBytes);
-      endSlack = invisible;
+      previousSize = Math.max(size, utf8Length(next));
     }
-    tailInvisible = invisible;
     lastReportedSize = size;
     tail = next;
     confirmed = next.slice(0, parseStart + end);
