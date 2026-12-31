@@ -2715,7 +2715,6 @@ public class ManagedAgentService implements UserMessagePolicy {
     private Boolean foregroundShell(SessionRecord session, SessionWorktreeStore.Descriptor worktree,
             WebShellApprovalSelection selected) {
         if (session.workspace() != null && WorkspaceToolProfiles.isExternalShell(session.toolProfile())) {
-            boolean externalShellApproval = harness.supportsExternalShellApprovalSelection();
             return session.deletedAt() == null && ready(worktree)
                     && externalContextShapeAllowed(session)
                     && harness.supportsSavedLifecycle(session.toolProfile())
