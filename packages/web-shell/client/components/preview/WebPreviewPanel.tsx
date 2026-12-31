@@ -19,7 +19,10 @@ import {
 } from './WebPreviewSelection';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
-import { samePreviewSelection } from '../../utils/preview-selection-tag';
+import {
+  samePreviewSelection,
+  type PreviewSelectionAddReason,
+} from '../../utils/preview-selection-tag';
 import { Button } from '../ui/button';
 import { WebPreviewServices } from './WebPreviewServices';
 import type { PreviewSources } from './web-preview-services';
@@ -114,7 +117,10 @@ export function WebPreviewPanel({
     Array<ReturnType<typeof previewElementTag>>
   >([]);
   const [request, setRequest] = useState('');
-  const [addBlockAttempt, setAddBlockAttempt] = useState(0);
+  const [addBlock, setAddBlock] = useState<{
+    reason: PreviewSelectionAddReason;
+    attempt: number;
+  } | null>(null);
   const full = selection.length >= MAX_SELECTION;
   const { baseUrl, token } = useWorkspace();
   const openExternal = useExternalLinkOpener();
@@ -439,25 +445,25 @@ export function WebPreviewPanel({
   useEffect(() => {
     setSelection([]);
     setRequest('');
-    setAddBlockAttempt(0);
+    setAddBlock(null);
   }, [bridgeSession]);
 
   useEffect(() => {
     setSelection([]);
     setRequest('');
-    setAddBlockAttempt(0);
+    setAddBlock(null);
     setInspecting(false);
     focusInspectAfterRemoveRef.current = false;
   }, [selectionScope]);
 
   useEffect(() => {
-    if (addBlockAttempt === 0) return undefined;
+    if (!addBlock) return undefined;
     const timer = window.setTimeout(
-      () => setAddBlockAttempt(0),
+      () => setAddBlock(null),
       ADD_BLOCKED_NOTICE_MS,
     );
     return () => window.clearTimeout(timer);
-  }, [addBlockAttempt]);
+  }, [addBlock]);
 
   useEffect(() => {
     if (selection.length > 0 || !focusInspectAfterRemoveRef.current) return;
@@ -469,7 +475,7 @@ export function WebPreviewPanel({
 
   useEffect(() => {
     if (full || !onAddSelection) setInspecting(false);
-    if (!onAddSelection) setAddBlockAttempt(0);
+    if (!onAddSelection) setAddBlock(null);
   }, [full, onAddSelection]);
 
   const errorCount = diagnostics.current.reduce(
@@ -708,26 +714,40 @@ export function WebPreviewPanel({
           request={request}
           onRequestChange={(value) => {
             setRequest(value);
-            setAddBlockAttempt(0);
+            setAddBlock(null);
           }}
           onRemove={(id) => {
-            setAddBlockAttempt(0);
+            setAddBlock(null);
             const next = selection.filter((item) => item.id !== id);
             if (next.length === 0 && selection.length > 0) {
               focusInspectAfterRemoveRef.current = true;
             }
             setSelection(next);
           }}
-          error={addBlockAttempt > 0 ? t('webPreview.addBlocked') : undefined}
-          errorKey={addBlockAttempt}
+          error={
+            !addBlock
+              ? undefined
+              : addBlock.reason === 'draft-full'
+                ? t('webPreview.draftFull')
+                : addBlock.reason === 'command'
+                  ? t('webPreview.commandBlocked')
+                  : t('webPreview.addBlocked')
+          }
+          errorKey={addBlock?.attempt}
           onAdd={
             onAddSelection &&
             ((requestText) => {
-              if (!onAddSelection(selection, requestText)) {
-                setAddBlockAttempt((attempt) => attempt + 1);
+              const result = onAddSelection(selection, requestText);
+              if (result !== true) {
+                const reason: PreviewSelectionAddReason =
+                  typeof result === 'string' ? result : 'unavailable';
+                setAddBlock((current) => ({
+                  reason,
+                  attempt: (current?.attempt ?? 0) + 1,
+                }));
                 return;
               }
-              setAddBlockAttempt(0);
+              setAddBlock(null);
               setInspecting(false);
               setSelection([]);
               setRequest('');

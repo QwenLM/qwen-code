@@ -2946,6 +2946,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           'Preview elements require a regular message draft, not a slash command.',
         'webPreview.addBlocked':
           'Preview elements cannot be added to this draft right now.',
+        'webPreview.draftFull':
+          'This draft is full: remove a preview element before adding more.',
         'webPreview.diagnostics': 'Console',
         'webPreview.diagnosticsHint':
           'Capture console errors and runtime exceptions from this preview',

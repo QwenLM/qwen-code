@@ -355,7 +355,9 @@ test('dismisses the viewport popover before cancelling inspection on Escape @smo
   const inspect = panel.getByRole('button', { name: 'Inspect', exact: true });
   await inspect.click();
   await expect(
-    page.getByText('Inspect mode active', { exact: false }),
+    page.getByText('Shift + click to select more · Esc to stop', {
+      exact: false,
+    }),
   ).toBeVisible();
   await panel.getByRole('button', { name: /^Viewport/ }).click();
   const rotate = page.getByRole('button', { name: 'Rotate', exact: true });
@@ -388,7 +390,9 @@ test('maps scaled pointer coordinates through the bridge frame once @smoke', asy
   ).toHaveCount(0);
   await panel.getByRole('button', { name: 'Inspect', exact: true }).click();
   await expect(
-    page.getByText('Inspect mode active', { exact: false }),
+    page.getByText('Shift + click to select more · Esc to stop', {
+      exact: false,
+    }),
   ).toBeVisible();
 
   const bridge = frame.contentFrame();
@@ -422,10 +426,17 @@ test('maps scaled pointer coordinates through the bridge frame once @smoke', asy
   });
 
   await page.mouse.click(clickX, clickY);
+  const selection = panel.locator('[data-web-shell-preview-selection]');
+  await expect(selection.locator('summary')).toContainText('#scaled-target');
+  await expect(selection.locator('details')).toContainText(
+    'bounds=300,120 100x60',
+  );
+  await selection.getByRole('button', { name: 'Add to draft' }).click();
   const composer = page.locator('[data-web-shell-composer-editor] .cm-content');
-  await expect(composer).toContainText('[Web Preview Element]');
-  await expect(composer).toContainText('#scaled-target');
-  await expect(composer).toContainText('bounds=300,120 100x60');
+  await expect(composer).not.toContainText('[Web Preview Element]');
+  await expect(
+    page.locator('[data-web-shell-composer-tag]:visible'),
+  ).toContainText('#scaled-target');
   await expect(
     panel.getByRole('button', { name: 'Inspect', exact: true }),
   ).toHaveAttribute('aria-pressed', 'false');

@@ -2880,6 +2880,7 @@ export const ZH: Messages = {
         'webPreview.commandBlocked':
           '预览元素需要普通消息草稿，不能用于斜杠命令。',
         'webPreview.addBlocked': '暂时无法将预览元素加入此草稿。',
+        'webPreview.draftFull': '草稿中的预览元素已满，请先移除后再添加。',
         'webPreview.diagnostics': '控制台',
         'webPreview.diagnosticsHint': '捕获此预览页面的控制台错误与运行时异常',
         'webPreview.diagnosticsEmpty': '暂未捕获到控制台警告或运行时错误。',

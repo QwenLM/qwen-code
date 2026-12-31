@@ -10,6 +10,11 @@ import type {
 } from '../customization';
 
 export const MAX_PREVIEW_SELECTION_TAGS = 10;
+export const PREVIEW_SELECTION_MARKER = '[Web Preview Element]';
+export type PreviewSelectionAddReason =
+  | 'command'
+  | 'draft-full'
+  | 'unavailable';
 
 export function keepPreviewTags(
   tags: readonly WebShellComposerTag[],
@@ -58,14 +63,71 @@ export function samePreviewSelection(
   );
 }
 
+export function hasPreviewSelectionText(text: string): boolean {
+  return text.includes(PREVIEW_SELECTION_MARKER);
+}
+
 export function hasPreviewSource(
   tags: readonly WebShellComposerTag[],
   annotations: readonly { reference?: { kind?: string } }[] = [],
+  text = '',
 ): boolean {
   return (
     tags.some(isPreviewSelectionTag) ||
-    annotations.some(({ reference }) => reference?.kind === 'preview-selection')
+    annotations.some(
+      ({ reference }) => reference?.kind === 'preview-selection',
+    ) ||
+    hasPreviewSelectionText(text)
   );
+}
+
+export function stripPreviewSelectionBlocks(text: string): string {
+  if (!hasPreviewSelectionText(text)) return text;
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let removedAny = false;
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index]!;
+    if (line.trim() !== PREVIEW_SELECTION_MARKER) {
+      out.push(line);
+      index += 1;
+      continue;
+    }
+    let end = index + 1;
+    let inFence = false;
+    let metadataLines = 0;
+    while (end < lines.length) {
+      const trimmed = lines[end]!.trim();
+      if (inFence) {
+        end += 1;
+        if (trimmed.startsWith('```')) inFence = false;
+        continue;
+      }
+      if (trimmed === '') break;
+      if (trimmed.startsWith('```')) {
+        inFence = true;
+        end += 1;
+        continue;
+      }
+      if (trimmed.startsWith('- ')) {
+        metadataLines += 1;
+        end += 1;
+        continue;
+      }
+      break;
+    }
+    if (metadataLines === 0) {
+      out.push(line);
+      index += 1;
+      continue;
+    }
+    removedAny = true;
+    index = end;
+    while (index < lines.length && lines[index]!.trim() === '') index += 1;
+    while (out.length > 0 && out[out.length - 1]!.trim() === '') out.pop();
+  }
+  return removedAny ? out.join('\n').trim() : text;
 }
 
 export function withoutPreviewTags(
@@ -96,6 +158,7 @@ export function planPreviewSelectionAdd(
   const addedByKey = new Map<string, WebShellComposerTag>();
   const addedKeys: string[] = [];
   const passThrough: WebShellComposerTag[] = [];
+  let newCount = 0;
   for (const tag of incomingTags) {
     if (!isPreviewSelectionTag(tag)) {
       passThrough.push(tag);
@@ -118,12 +181,10 @@ export function planPreviewSelectionAdd(
       }
       continue;
     }
-    if (
-      existingPreviews.length + addedByKey.size >=
-      MAX_PREVIEW_SELECTION_TAGS
-    ) {
+    if (existingPreviews.length + newCount >= MAX_PREVIEW_SELECTION_TAGS) {
       return null;
     }
+    newCount += 1;
     addedKeys.push(key);
     addedByKey.set(key, tag);
   }
@@ -144,9 +205,9 @@ export function addPreviewSelectionTags(
     ) => void;
   },
   tags: readonly WebShellComposerTag[],
-): boolean {
+): true | 'draft-full' {
   const additions = planPreviewSelectionAdd(editor.getTags?.() ?? [], tags);
-  if (additions === null) return false;
+  if (additions === null) return 'draft-full';
   if (additions.length > 0) editor.addTags(additions, { placement: 'top' });
   return true;
 }

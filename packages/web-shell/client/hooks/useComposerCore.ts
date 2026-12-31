@@ -190,8 +190,8 @@ import { selectionMessages } from '../components/table-selection/messages';
 import { useAssetReference, type AssetSource } from './use-asset-reference';
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import {
-  hasTableSnapshot,
   mapRestoredInputAnnotationsAfterTextChange,
+  previewSubmitGuard,
   resolveSlashCommandForSubmission,
   sameComposerTags,
   sameInputAnnotations,
@@ -604,6 +604,7 @@ class ComposerTagWidget extends WidgetType {
     if (tagLabel) {
       const label = document.createElement('span');
       label.style.cssText = `min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px ${tagValue ? '0' : rightInset} 3px 7px;color:var(--agent-blue-500);`;
+      if (this.tag.kind === 'preview-selection') label.dir = 'auto';
       label.textContent = tagLabel;
       chip.appendChild(label);
     }
@@ -611,6 +612,8 @@ class ComposerTagWidget extends WidgetType {
     if (tagValue) {
       const value = document.createElement('span');
       value.style.cssText = `max-width:32ch;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px ${rightInset} 3px 0.5ch;color:var(--foreground, #e4e4e4);`;
+      if (this.tag.kind === 'file' || this.tag.kind === 'preview-selection')
+        value.dir = 'ltr';
       value.textContent = tagValue;
       chip.appendChild(value);
     } else if (!tagLabel) {
@@ -1818,8 +1821,8 @@ export function useComposerCore(
         persistFileReferences,
       ),
   );
-  const hadPersistedCodexTagRef = useRef(false);
-  const hadPersistedPreviewSelectionRef = useRef(false);
+  const hadCodexTagRef = useRef(false);
+  const hadPreviewTagRef = useRef(false);
   const composerTagsRef = useRef<WebShellComposerTag[]>([]);
   composerTagsRef.current = composerTags;
   const setComposerTags = useCallback<typeof setComposerTagsState>((update) => {
@@ -3086,15 +3089,11 @@ export function useComposerCore(
   useEffect(() => {
     const hasCodex = composerTags.some(codexDraft.isCodexTag);
     const hasPreviewSelection = codexDraft.hasPreviewTag(composerTags);
-    const shouldSave =
-      persistFileReferences ||
-      hasCodex ||
-      hasPreviewSelection ||
-      hadPersistedCodexTagRef.current ||
-      hadPersistedPreviewSelectionRef.current;
-    if (shouldSave) scheduleDraftSaveRef.current();
-    hadPersistedCodexTagRef.current = hasCodex;
-    hadPersistedPreviewSelectionRef.current = hasPreviewSelection;
+    const persisted = hadCodexTagRef.current || hadPreviewTagRef.current;
+    if (persistFileReferences || hasCodex || hasPreviewSelection || persisted)
+      scheduleDraftSaveRef.current();
+    hadCodexTagRef.current = hasCodex;
+    hadPreviewTagRef.current = hasPreviewSelection;
   }, [composerTags, persistFileReferences]);
 
   const setSlashMenu = useCallback((next: SlashMenuState | null) => {
@@ -4148,17 +4147,25 @@ export function useComposerCore(
     const restored =
       textOverride === undefined ? restoredInputAnnotationsRef.current : [];
     const isShellMode = !forceSlash && shellModeRef.current;
-    const command =
-      shellModeRef.current || shellModeInput.isCommandPrefix(rawText);
-    const hasSnapshot = hasTableSnapshot(tags, restored, rawText);
-    const hasPreviewSelection = codexDraft.hasPreviewSource(tags, restored);
-    if (command && (hasSnapshot || hasPreviewSelection)) {
-      emitImageIngestionNotice(
-        'warning',
-        hasSnapshot
-          ? selectionMessages[language].blocked
-          : t('webPreview.commandBlocked'),
-      );
+    const handledSlashCommandNames = new Set([
+      ...commandsRef.current.map((command) => command.name.toLowerCase()),
+      ...(reservedSlashCommandNamesRef.current ?? []).map((name) =>
+        name.toLowerCase(),
+      ),
+    ]);
+    const { notice, command, hasSnapshot, hasPreviewSelection } =
+      previewSubmitGuard({
+        tags,
+        restored,
+        rawText,
+        shellMode: shellModeRef.current,
+        shellCommandEnabled: shellModeEnabledRef.current,
+        knownNames: handledSlashCommandNames,
+        tableMessage: selectionMessages[language]?.blocked ?? '',
+        previewMessage: t('webPreview.commandBlocked'),
+      });
+    if (notice) {
+      emitImageIngestionNotice('warning', notice);
       return true;
     }
     const assetAtSubmit = assetRef.current;
@@ -4199,12 +4206,6 @@ export function useComposerCore(
       tagsOverride === undefined
         ? replaceInlineTagPlacements(rawText, normalizedInlineTags)
         : rawText;
-    const handledSlashCommandNames = new Set([
-      ...commandsRef.current.map((command) => command.name.toLowerCase()),
-      ...(reservedSlashCommandNamesRef.current ?? []).map((name) =>
-        name.toLowerCase(),
-      ),
-    ]);
     const { resolved: slashCommandResolved, handled: slashCommandHandled } =
       resolveSlashCommandForSubmission({
         basePromptText: buildComposerPrompt(text, tags),
@@ -7196,7 +7197,7 @@ export function useComposerCore(
       const annotations = restoredInputAnnotationsRef.current;
       if (
         shellModeRef.current &&
-        codexDraft.hasPreviewSource(composerTagsRef.current, annotations)
+        codexDraft.hasPreviewSource(composerTagsRef.current, annotations, match)
       ) {
         emitImageIngestionNotice('warning', t('webPreview.commandBlocked'));
         return;

@@ -72,28 +72,58 @@ export function extractQueuedPromptPreviewSelections(
   }
   if (ranges.length === 0) return null;
 
-  const removedBefore = (position: number) =>
-    ranges.reduce(
-      (total, range) =>
-        total + Math.max(0, Math.min(position, range.end) - range.start),
-      0,
-    );
-  const overlapsRemoved = (start: number, end: number) =>
-    ranges.some((range) => start < range.end && end > range.start);
+  const grouped: Array<{ start: number; end: number }> = [];
+  for (const range of ranges) {
+    const previous = grouped[grouped.length - 1];
+    if (
+      previous &&
+      /^[\r\n]*$/.test(bodyText.slice(previous.end, range.start))
+    ) {
+      previous.end = range.end;
+    } else {
+      grouped.push({ start: range.start, end: range.end });
+    }
+  }
+  const removals = grouped.map((group) => {
+    let start = group.start;
+    let end = group.end;
+    while (start > 0 && /[\r\n]/.test(bodyText[start - 1]!)) start -= 1;
+    while (end < bodyText.length && /[\r\n]/.test(bodyText[end]!)) end += 1;
+    return {
+      start,
+      end,
+      replacement:
+        start > 0 &&
+        end < bodyText.length &&
+        (start < group.start || end > group.end)
+          ? '\n'
+          : '',
+    };
+  });
   let stripped = '';
   let cursor = 0;
-  for (const range of ranges) {
-    stripped += bodyText.slice(cursor, range.start);
-    cursor = range.end;
+  for (const removal of removals) {
+    stripped += bodyText.slice(cursor, removal.start);
+    stripped += removal.replacement;
+    cursor = removal.end;
   }
   stripped += bodyText.slice(cursor);
-  let leadingCharsRemoved = 0;
-  if (ranges[0]?.start === 0) {
-    const trimmed = stripped.replace(/^\r?\n+/, '');
-    leadingCharsRemoved = stripped.length - trimmed.length;
-    stripped = trimmed;
-  }
 
+  const mapOffset = (position: number): number | null => {
+    let removed = 0;
+    let inserted = 0;
+    for (const removal of removals) {
+      if (position >= removal.end) {
+        removed += removal.end - removal.start;
+        inserted += removal.replacement.length;
+      } else if (position > removal.start) {
+        return null;
+      }
+    }
+    return position - removed + inserted;
+  };
+  const overlapsRemoved = (start: number, end: number) =>
+    removals.some((removal) => start < removal.end && end > removal.start);
   const removedAnnotations = new Set(previewAnnotations);
   const adjustedAnnotations: DaemonInputAnnotation[] = [];
   for (const annotation of annotations) {
@@ -101,9 +131,9 @@ export function extractQueuedPromptPreviewSelections(
     const start = annotation.start - bodyStartOffset;
     const end = annotation.end - bodyStartOffset;
     if (start < 0 || overlapsRemoved(start, end)) continue;
-    const adjustedStart = start - removedBefore(start) - leadingCharsRemoved;
-    const adjustedEnd = end - removedBefore(end) - leadingCharsRemoved;
-    if (adjustedStart < 0) continue;
+    const adjustedStart = mapOffset(start);
+    const adjustedEnd = mapOffset(end);
+    if (adjustedStart === null || adjustedEnd === null) continue;
     adjustedAnnotations.push({
       ...annotation,
       start: adjustedStart,

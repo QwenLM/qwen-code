@@ -2239,6 +2239,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'webPreview.commandBlocked':
     'تتطلب عناصر المعاينة مسودة رسالة عادية، وليس أمر شرطة مائلة.',
   'webPreview.addBlocked': 'يتعذر إضافة عناصر المعاينة إلى هذه المسودة الآن.',
+  'webPreview.draftFull': 'المسودة ممتلئة: أزل عنصر معاينة قبل إضافة المزيد.',
   'webPreview.diagnostics': 'وحدة التحكم',
   'webPreview.diagnosticsHint':
     'التقاط أخطاء وحدة التحكم واستثناءات وقت التشغيل من هذه المعاينة',

@@ -268,7 +268,12 @@ describe('WebPreviewPanel selection review', () => {
     await act(async () => findButton('Add to draft')!.click());
     expect(addSelection).toHaveBeenCalledTimes(1);
     expect(addSelection.mock.calls[0]![0]).toHaveLength(1);
-    expect(addSelection.mock.calls[0]![0][0]!.serialized).toContain('Submit');
+    expect(addSelection.mock.calls[0]![0][0]!.serialized).toContain(
+      'bounds=50,60 80x32',
+    );
+    expect(addSelection.mock.calls[0]![0][0]!.serialized).not.toContain(
+      'bounds=1,2 80x32',
+    );
   });
 
   it('keeps picks with the same selector from different SPA routes', async () => {
@@ -510,11 +515,32 @@ describe('WebPreviewPanel selection review', () => {
     );
     await act(async () => findButton('Add to draft')!.click());
     expect(addSelection).toHaveBeenLastCalledWith(
-      [expect.objectContaining({ value: '#other' })],
+      [
+        expect.objectContaining({
+          kind: 'preview-selection',
+          value: '#other',
+          metadata: { previewUrl: 'http://localhost:4000/home' },
+        }),
+      ],
       'Make it green',
     );
     expect(container!.querySelector('textarea')).toBeNull();
     expect(container!.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('shows a draft-full message when the composer rejects the batch at capacity', async () => {
+    const { contentWindow } = await openBridge('Inspect');
+    await dispatchBridgeMessage(
+      contentWindow,
+      'element-picked',
+      PICKED_ELEMENT,
+    );
+    addSelection.mockReturnValueOnce('draft-full');
+    await act(async () => findButton('Add to draft')!.click());
+    expect(container!.querySelector('[role="alert"]')?.textContent).toBe(
+      'This draft is full: remove a preview element before adding more.',
+    );
+    expect(container!.querySelectorAll('summary')).toHaveLength(1);
   });
 
   it('stops at capacity and drops pending picks on refresh', async () => {

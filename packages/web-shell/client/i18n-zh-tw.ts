@@ -2663,6 +2663,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '點選元素僅支援本地回環開發伺服器（localhost / 127.0.0.1）',
   'webPreview.commandBlocked': '預覽元素需要一般訊息草稿，不能用於斜線命令。',
   'webPreview.addBlocked': '暫時無法將預覽元素加入此草稿。',
+  'webPreview.draftFull': '草稿中的預覽元素已滿，請先移除後再加入。',
   'webPreview.diagnostics': '主控台',
   'webPreview.diagnosticsHint': '擷取此預覽頁面的主控台錯誤與執行階段例外',
   'webPreview.diagnosticsEmpty': '尚未擷取到主控台警告或執行階段錯誤。',

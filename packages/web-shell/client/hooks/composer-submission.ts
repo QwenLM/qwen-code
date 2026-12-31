@@ -8,6 +8,11 @@ import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { WebShellComposerTag } from '../customization';
 import type { ReplyQuote } from '../utils/reply-quote';
 import { SLASH_COMMAND_PATTERN } from '../utils/slash-command-action';
+import { startsWithShellBang } from '../components/composer/shell-mode-input';
+import {
+  hasPreviewSource,
+  stripPreviewSelectionBlocks,
+} from '../utils/preview-selection-tag';
 import {
   hasPossibleTablePreview,
   hasTablePreview,
@@ -863,7 +868,70 @@ export function withoutRestoredSnapshots(
 
   // Edits invalidate individual ranges and can insert newlines in a sample.
   // A literal copy of an intact reference in the question stays user text.
-  return stripPreviewSpans(remaining, removed, knownPreviews);
+  return stripPreviewSelectionBlocks(
+    stripPreviewSpans(remaining, removed, knownPreviews),
+  );
+}
+
+export function isPreviewBlockingCommand(
+  rawText: string,
+  shellMode: boolean,
+  shellCommandEnabled: boolean,
+  knownNames: Iterable<string>,
+): boolean {
+  if (shellMode) return true;
+  if (shellCommandEnabled && startsWithShellBang(rawText)) return true;
+  const name = SLASH_COMMAND_PATTERN.exec(rawText)?.[1]?.toLowerCase();
+  if (name === undefined) return false;
+  for (const knownName of knownNames) {
+    if (knownName.toLowerCase() === name) return true;
+  }
+  return false;
+}
+
+export function previewSubmitGuard(input: {
+  tags: readonly WebShellComposerTag[];
+  restored: readonly DaemonInputAnnotation[];
+  rawText: string;
+  shellMode: boolean;
+  shellCommandEnabled: boolean;
+  knownNames: ReadonlySet<string>;
+  tableMessage: string;
+  previewMessage: string;
+}): {
+  notice: string | null;
+  command: boolean;
+  hasSnapshot: boolean;
+  hasPreviewSelection: boolean;
+} {
+  const hasSnapshot = hasTableSnapshot(
+    input.tags,
+    input.restored,
+    input.rawText,
+  );
+  const hasPreviewSelection = hasPreviewSource(
+    input.tags,
+    input.restored,
+    input.rawText,
+  );
+  const command = isPreviewBlockingCommand(
+    input.rawText,
+    input.shellMode,
+    input.shellCommandEnabled,
+    input.knownNames,
+  );
+  return {
+    notice: !command
+      ? null
+      : hasSnapshot
+        ? input.tableMessage
+        : hasPreviewSelection
+          ? input.previewMessage
+          : null,
+    command,
+    hasSnapshot,
+    hasPreviewSelection,
+  };
 }
 
 export function mapRestoredInputAnnotationsAfterTextChange(

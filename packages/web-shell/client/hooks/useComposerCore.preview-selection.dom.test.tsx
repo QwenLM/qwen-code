@@ -33,7 +33,12 @@ const previewTag = {
 
 let latest: UseComposerCoreReturn;
 
-async function mount(options: { shellModeEnabled?: boolean } = {}) {
+async function mount(
+  options: {
+    shellModeEnabled?: boolean;
+    commands?: Array<{ name: string; description: string }>;
+  } = {},
+) {
   const onSubmit = vi.fn();
   const notices: Array<{ tone: 'warning' | 'error'; message: string }> = [];
   const mounted = await mountComposerHarness({
@@ -41,6 +46,7 @@ async function mount(options: { shellModeEnabled?: boolean } = {}) {
     sessionId: 'session-a',
     atWorkspaceCwd: workspace,
     shellModeEnabled: options.shellModeEnabled,
+    commands: options.commands,
     onSubmit,
     onImageIngestionNotice: (tone, message) => notices.push({ tone, message }),
     onComposer: (composer) => {
@@ -48,6 +54,23 @@ async function mount(options: { shellModeEnabled?: boolean } = {}) {
     },
   });
   return { ...mounted, onSubmit, notices };
+}
+
+function restoredPreviewBlock(block: string) {
+  return {
+    type: 'reference' as const,
+    start: 0,
+    end: block.length,
+    text: block,
+    reference: {
+      id: 'preview:cta',
+      kind: 'preview-selection',
+      label: '<button> Save changes',
+      value: '#save',
+      serialized: block,
+      removable: true,
+    },
+  } as never;
 }
 
 function pressHistoryKey(container: HTMLElement, key: 'ArrowUp' | 'ArrowDown') {
@@ -80,7 +103,9 @@ it('preserves preview-selection tags through ArrowUp recall and blocks recalled 
     getPromptHistoryStorageKey(workspace),
     JSON.stringify(['/model']),
   );
-  const { container, onSubmit, notices } = await mount();
+  const { container, onSubmit, notices } = await mount({
+    commands: [{ name: 'model', description: 'Model' }],
+  });
   act(() => {
     latest.setText('Make it green');
     latest.addTags([previewTag], { placement: 'top' });
@@ -106,7 +131,9 @@ it('preserves preview-selection tags when history search recalls a slash command
     getPromptHistoryStorageKey(workspace),
     JSON.stringify(['/model --fast']),
   );
-  const { onSubmit, notices } = await mount();
+  const { onSubmit, notices } = await mount({
+    commands: [{ name: 'model', description: 'Model' }],
+  });
   act(() => {
     latest.setText('Make it green');
     latest.addTags([previewTag], { placement: 'top' });
@@ -183,27 +210,77 @@ it('blocks shell commands when a preview selection is restored as an annotation'
   const block = '[Web Preview Element]\n#save\n';
   act(() => {
     latest.setText(block);
-    latest.handle.restoreInputAnnotations?.([
-      {
-        type: 'reference',
-        start: 0,
-        end: block.length,
-        text: block,
-        reference: {
-          id: 'preview:cta',
-          kind: 'preview-selection',
-          label: '<button> Save changes',
-          value: '#save',
-          serialized: block,
-          removable: true,
-        },
-      } as never,
-    ]);
+    latest.handle.restoreInputAnnotations?.([restoredPreviewBlock(block)]);
     latest.setShellMode(true);
   });
   act(() => latest.submitText());
   expect(onSubmit).not.toHaveBeenCalled();
   expect(latest.getText()).toContain('[Web Preview Element]');
+  expect(
+    notices.some(({ message }) =>
+      message.includes('Preview elements require a regular message draft'),
+    ),
+  ).toBe(true);
+});
+
+it('blocks a plain-text preview block in shell mode after its annotation is edited away', async () => {
+  const { onSubmit, notices } = await mount({ shellModeEnabled: true });
+  const block =
+    '[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save`\n- Element: <button> · bounds=1,2 80x32';
+  const text = `${block}\n\nMake it green`;
+  act(() => {
+    latest.setText(text);
+    latest.handle.restoreInputAnnotations?.([restoredPreviewBlock(block)]);
+  });
+  act(() => latest.setText(text.replace('#save', '#savf')));
+  act(() => latest.setShellMode(true));
+  act(() => latest.submitText());
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(
+    notices.some(({ message }) =>
+      message.includes('Preview elements require a regular message draft'),
+    ),
+  ).toBe(true);
+});
+
+it('strips an edited plain-text preview block from prompt history', async () => {
+  const { onSubmit } = await mount();
+  const block =
+    '[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save`\n- Element: <button> · bounds=1,2 80x32';
+  const text = `${block}\n\nMake it green`;
+  act(() => {
+    latest.setText(text);
+    latest.handle.restoreInputAnnotations?.([restoredPreviewBlock(block)]);
+  });
+  act(() => latest.setText(text.replace('#save', '#savf')));
+  act(() => latest.submitText());
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  const stored = JSON.parse(
+    localStorage.getItem(getPromptHistoryStorageKey(workspace)) ?? '[]',
+  );
+  expect(stored).toContain('Make it green');
+  expect(stored.join('\n')).not.toContain('[Web Preview Element]');
+});
+
+it('allows ordinary slash-prefixed messages but blocks real slash commands with preview tags', async () => {
+  const { onSubmit, notices } = await mount({
+    commands: [{ name: 'model', description: 'Model' }],
+  });
+  act(() => {
+    latest.setText('/api/login returns 401 in production');
+    latest.addTags([previewTag], { placement: 'top' });
+  });
+  act(() => latest.submitText());
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onSubmit.mock.calls[0]![0]).toContain(
+    '/api/login returns 401 in production',
+  );
+  act(() => {
+    latest.setText('/model');
+    latest.addTags([previewTag], { placement: 'top' });
+  });
+  act(() => latest.submitText());
+  expect(onSubmit).toHaveBeenCalledTimes(1);
   expect(
     notices.some(({ message }) =>
       message.includes('Preview elements require a regular message draft'),

@@ -91,6 +91,7 @@ import {
   livePreviewTab,
 } from './components/preview/web-preview-tabs';
 import { useDockedFullscreen } from './hooks/use-docked-fullscreen';
+import { isPreviewBlockingCommand } from './hooks/composer-submission';
 import { useVisualViewportInset } from './hooks/useVisualViewportInset';
 import { countUserTurns, getLatestUserBlock } from './utils/userBlocks';
 import { useAutomaticRecap } from './hooks/use-automatic-recap';
@@ -28398,14 +28399,17 @@ export function App({
       artifactPanelRestoredSessionKeyRef.current === panelStateKey
         ? (tags: WebShellComposerTag[], request: string) => {
             const editor = editorRef.current;
-            if (!editor || editor.isShellMode()) return false;
+            if (!editor || editor.isShellMode()) return 'unavailable';
             const draftText = editor.getText();
+            const reservedNames = slashPolicy.reservedSlashCommandNames;
             if (
-              isCommandPrefix(draftText) ||
-              (!draftText.trimStart() && isCommandPrefix(request))
+              isPreviewBlockingCommand(draftText, false, true, reservedNames) ||
+              (!draftText.trimStart() &&
+                isPreviewBlockingCommand(request, false, true, reservedNames))
             )
-              return false;
-            if (!addPreviewSelectionTags(editor, tags)) return false;
+              return 'command';
+            const added = addPreviewSelectionTags(editor, tags);
+            if (added !== true) return added;
             if (request) appendPreviewText(editor, request);
             revealPanelComposer();
             requestAnimationFrame(() => editor.focus());

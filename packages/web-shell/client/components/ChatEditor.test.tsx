@@ -2506,7 +2506,7 @@ describe('ChatEditor composer tag icons', () => {
     ).not.toBeNull();
   });
 
-  it('isolates preview-selection selector values as LTR in composer tags', () => {
+  it('isolates preview-selection and file values as LTR in composer tags', () => {
     const container = renderChatEditor({
       visibleToolbarActions: [],
       composerTags: [
@@ -2517,12 +2517,22 @@ describe('ChatEditor composer tag icons', () => {
           value: '#cta-btn',
           serialized: '[Web Preview Element]\n#cta-btn',
         },
+        {
+          id: 'file:src/utils/foo.ts',
+          kind: 'file',
+          value: 'src/utils/foo.ts',
+          serialized: '@src/utils/foo.ts',
+        },
       ],
     });
-    const value = container.querySelector(
-      '[data-web-shell-composer-tag] span[dir="ltr"]',
+    const values = Array.from(
+      container.querySelectorAll(
+        '[data-web-shell-composer-tag] span[dir="ltr"]',
+      ),
     );
-    expect(value?.textContent).toBe('#cta-btn');
+    expect(values.map((span) => span.textContent)).toEqual(
+      expect.arrayContaining(['#cta-btn', 'src/utils/foo.ts']),
+    );
   });
 
   it('rejects unsafe custom icon URLs for top composer tags', () => {
