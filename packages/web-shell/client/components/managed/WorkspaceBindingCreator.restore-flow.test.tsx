@@ -217,6 +217,98 @@ describe('WorkspaceBindingCreator restore and fallback flows', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it('creates the requested child directory after restoring its removed storage owner', async () => {
+    const parent = {
+      workspaceId: 'ws-parent',
+      displayName: 'Parent',
+      state: 'active',
+      canCreateSession: true,
+      defaultCwdRelative: '.',
+    };
+    const child = {
+      ...workspace,
+      workspaceId: 'ws-child',
+      displayName: 'Child',
+    };
+    provider.workspaceBinding!.listRemovedWorkspaces = vi
+      .fn()
+      .mockImplementation(async (query: { localPath?: string }) =>
+        query.localPath ? { data: [] } : { data: [parent] },
+      );
+    provider.workspaceBinding!.restoreWorkspace = vi
+      .fn()
+      .mockResolvedValue(parent);
+    createWorkspace
+      .mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(
+          409,
+          'workspace_storage_removed',
+          'Storage owned by removed workspace',
+          undefined,
+          undefined,
+          parent.workspaceId,
+        ),
+      )
+      .mockResolvedValueOnce(child);
+    get.mockImplementation(async (id: string) => {
+      if (id === child.workspaceId) return child;
+      if (id === parent.workspaceId) return parent;
+      return workspace;
+    });
+
+    await render();
+    const items = editorMocks.props?.workspaceMenuItems ?? [];
+    const chooseDirectory = items.find(
+      (item) => 'key' in item && item.key === 'choose-directory',
+    );
+    await act(async () => {
+      if (chooseDirectory && 'onSelect' in chooseDirectory) {
+        chooseDirectory.onSelect();
+      }
+      await flush();
+    });
+    await act(async () => {
+      const input = document.querySelector<HTMLInputElement>(
+        '#add-workspace-path',
+      )!;
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, '/Users/local/child');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await flush();
+    });
+    await act(async () => {
+      document
+        .querySelector('[role="dialog"] form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+      await flush();
+    });
+    expect(document.body.textContent).toContain(
+      'Restore this workspace with its original ID',
+    );
+
+    await clickButton('Restore workspace');
+    await act(flush);
+
+    expect(provider.workspaceBinding!.restoreWorkspace).toHaveBeenCalledWith(
+      { workspaceId: 'ws-parent' },
+      expect.anything(),
+    );
+    expect(createWorkspace).toHaveBeenCalledTimes(2);
+    expect(createWorkspace.mock.calls[1][0]).toMatchObject({
+      localPath: '/Users/local/child',
+    });
+    expect(onSelectWorkspace).toHaveBeenCalledWith('ws-child');
+    expect(onWorkspaceCreated).toHaveBeenCalledWith('ws-child');
+    expect(onSelectWorkspace).not.toHaveBeenCalledWith('ws-parent');
+    expect(onWorkspaceCreated).not.toHaveBeenCalledWith('ws-parent');
+    expect(document.querySelector('#add-workspace-path')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it('refreshes a removed selection with a fallback notice without remounting the composer', async () => {
     const remote = {
       ...workspace,

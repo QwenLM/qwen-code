@@ -607,7 +607,7 @@ export function useLocalWorkspaceManagedImport({
             }
             if (signal?.aborted)
               return { status: 'failed', error: 'Import aborted.' };
-            if (removed.length > 0) {
+            if (Array.isArray(removed) && removed.length > 0) {
               startRestorePrompt(
                 { match: { localPath: normalized, data: removed } },
                 false,

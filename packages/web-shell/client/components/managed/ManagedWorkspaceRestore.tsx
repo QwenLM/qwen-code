@@ -28,7 +28,7 @@ type RestoreProps = {
     'listRemovedWorkspaces' | 'restoreWorkspace'
   >;
   clientId: string;
-  onRestored: (workspace: ManagedAgentWorkspace) => void;
+  onRestored: (workspace: ManagedAgentWorkspace) => void | Promise<void>;
 };
 
 type Handoff =
@@ -114,7 +114,7 @@ export function ManagedDirectoryImport({
       throw err;
     }
     if (abort.signal.aborted) return;
-    if (data.length) {
+    if (Array.isArray(data) && data.length) {
       restoring.current = true;
       setHandoff({ kind: 'match', localPath, data });
       return;
@@ -165,7 +165,27 @@ export function ManagedDirectoryImport({
         }
         binding={binding}
         clientId={clientId}
-        onRestored={onRestored}
+        onRestored={
+          handoff.kind === 'storage-removed'
+            ? async () => {
+                const add = pendingAdd.current;
+                if (!add) return;
+                try {
+                  await onAdd(add.path, add.persist, add.name);
+                } catch (err) {
+                  restoring.current = true;
+                  setHandoff({
+                    kind: 'lookup-error',
+                    message: formatError(err),
+                  });
+                  return;
+                }
+                restoring.current = false;
+                setHandoff(null);
+                props.onClose();
+              }
+            : onRestored
+        }
         onClose={() => {
           restoring.current = false;
           props.onClose();
@@ -263,6 +283,10 @@ export function ManagedWorkspaceRestore({
       ).then(
         ({ data }) => {
           if (abort.signal.aborted) return;
+          if (!Array.isArray(data)) {
+            setItems([]);
+            return;
+          }
           if (conflictWorkspaceId) {
             const target = data.find(
               (item) => item.workspaceId === conflictWorkspaceId,
@@ -316,7 +340,7 @@ export function ManagedWorkspaceRestore({
         },
         { clientId, signal: abort.signal },
       );
-      if (!abort.signal.aborted) onRestored(item);
+      if (!abort.signal.aborted) await onRestored(item);
     } catch (err) {
       if (abort.signal.aborted) return;
       setActionError(formatError(err));
@@ -428,6 +452,7 @@ export function ManagedWorkspaceRestore({
                 onClick={() => {
                   focusRestoreOnSelect.current = true;
                   setSelected(item);
+                  setActionError(undefined);
                 }}
               >
                 {item.displayName} · {item.workspaceId}

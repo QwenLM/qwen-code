@@ -383,12 +383,15 @@ it('guides sibling import to restore the storage-owning removed workspace withou
   };
   const onClose = vi.fn(),
     onRestored = vi.fn(),
-    onAdd = vi.fn().mockRejectedValueOnce(
-      Object.assign(new Error('Storage owned by removed workspace'), {
-        code: 'workspace_storage_removed',
-        removedWorkspaceId: old.workspaceId,
-      }),
-    );
+    onAdd = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Storage owned by removed workspace'), {
+          code: 'workspace_storage_removed',
+          removedWorkspaceId: old.workspaceId,
+        }),
+      )
+      .mockResolvedValueOnce(undefined);
   const root = await mount(
     <ManagedDirectoryImport
       initialPath={localPath}
@@ -420,12 +423,79 @@ it('guides sibling import to restore the storage-owning removed workspace withou
     );
     expect(document.body.textContent).not.toContain('Storage owned by removed');
     await clickButton('Restore workspace');
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(binding.restoreWorkspace).toHaveBeenCalledWith(
       { workspaceId: old.workspaceId },
       expect.anything(),
     );
-    expect(onRestored).toHaveBeenCalledWith(old);
-    expect(onAdd).toHaveBeenCalledTimes(1);
+    expect(onRestored).not.toHaveBeenCalled();
+    expect(onAdd).toHaveBeenCalledTimes(2);
+    expect(onAdd.mock.calls[1]).toEqual(onAdd.mock.calls[0]);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('keeps the restored conflict dialog retryable when the follow-up create fails', async () => {
+  const localPath = '/Users/local/second';
+  const old = { workspaceId: 'original-id', displayName: 'Previous' };
+  const binding = {
+    listRemovedWorkspaces: vi
+      .fn()
+      .mockImplementation(async (query: { localPath?: string }) =>
+        query.localPath ? { data: [] } : { data: [old] },
+      ),
+    restoreWorkspace: vi.fn().mockResolvedValue(old),
+  };
+  const onClose = vi.fn(),
+    onRestored = vi.fn(),
+    onAdd = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Storage owned by removed workspace'), {
+          code: 'workspace_storage_removed',
+          removedWorkspaceId: old.workspaceId,
+        }),
+      )
+      .mockRejectedValueOnce(new Error('Child create failed'))
+      .mockResolvedValueOnce(undefined);
+  const root = await mount(
+    <ManagedDirectoryImport
+      initialPath={localPath}
+      binding={binding}
+      clientId="client-a"
+      canRestore
+      onClose={onClose}
+      onRestored={onRestored}
+      onAdd={onAdd}
+    />,
+  );
+  try {
+    await act(async () => {
+      document
+        .querySelector('[role="dialog"] form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        'Restore this workspace with its original ID',
+      ),
+    );
+    await clickButton('Restore workspace');
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('Child create failed'),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onRestored).not.toHaveBeenCalled();
+    expect(onAdd).toHaveBeenCalledTimes(2);
+
+    await clickButton('Try again');
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onAdd).toHaveBeenCalledTimes(3);
+    expect(onAdd.mock.calls[2]).toEqual(onAdd.mock.calls[0]);
+    expect(onRestored).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
   }
