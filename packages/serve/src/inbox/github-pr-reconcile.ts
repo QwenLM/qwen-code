@@ -63,7 +63,7 @@ export function createGitHubPrReconciler({
 }: Dependencies) {
   const allowed = new Set<string>();
   for (const repository of repositories) {
-    const key = repositoryKey.parse(repository);
+    const key = repositoryKey.parse(repository.replace(/^www\./i, ''));
     if (allowed.has(key)) throw new Error('Ambiguous GitHub PR repository');
     allowed.add(key);
   }
@@ -207,7 +207,9 @@ export function createGitHubPrReconciler({
 
   return {
     async poll({ host, repo, number }: PrWatchIdentity) {
-      const key = repositoryKey.safeParse(`${host}/${repo}`);
+      const key = repositoryKey.safeParse(
+        `${host.replace(/^www\./i, '')}/${repo}`,
+      );
       if (
         !key.success ||
         !allowed.has(key.data) ||

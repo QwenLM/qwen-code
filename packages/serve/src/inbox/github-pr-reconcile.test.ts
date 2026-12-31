@@ -414,6 +414,25 @@ it('keeps a merged observation terminal', async () => {
   });
 });
 
+it('normalizes a leading www. on allowlist repositories', async () => {
+  const read = vi.fn(async () => ({ state: 'open' as const, headSha: a }));
+  const observe = vi.fn(async () => {});
+  const { webhook, poll } = createGitHubPrReconciler({
+    repositories: ['www.github.com/Org/Repo'],
+    read,
+    observe,
+  });
+  await expect(webhook(push)).resolves.toBe(true);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(observe).toHaveBeenCalledTimes(1);
+  await poll(identity);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(observe).toHaveBeenCalledTimes(1);
+  await poll({ ...identity, host: 'www.github.com' });
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(observe).toHaveBeenCalledTimes(1);
+});
+
 it('keeps delivery deduplication bounded to 4096 entries', async () => {
   const { webhook, read, observe } = fixture();
   const deliveries = Array.from({ length: 4097 }, () => randomUUID());

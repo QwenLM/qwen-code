@@ -298,6 +298,61 @@ it('logs secret-free rejections for bad signatures and observer failures', async
   expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
 });
 
+it('rejects invalid signatures with 401 when no daemonLog is injected', async () => {
+  const app = express();
+  registerInboxGitHubPrRoutes(app, {
+    secret,
+    webhook: vi.fn(async () => true),
+  });
+  await request(app)
+    .post(path)
+    .type('json')
+    .set('X-GitHub-Delivery', randomUUID())
+    .set('X-GitHub-Event', 'pull_request')
+    .set('X-Hub-Signature-256', `sha256=${'0'.repeat(64)}`)
+    .send(JSON.stringify(body))
+    .expect(401);
+});
+
+it('logs a classified warning for every rejection outcome', async () => {
+  const { send, warn } = fixture();
+  const raw = JSON.stringify(body);
+  await send(gzipSync(Buffer.from(raw)))
+    .set('Content-Encoding', 'gzip')
+    .expect(400);
+  expect(warn).toHaveBeenLastCalledWith('Inbox GitHub PR webhook rejected', {
+    status: 400,
+    deliveryId: expect.any(String),
+    outcome: 'body-rejected',
+  });
+  await send(raw).type('text').expect(415);
+  expect(warn).toHaveBeenLastCalledWith('Inbox GitHub PR webhook rejected', {
+    status: 415,
+    deliveryId: expect.any(String),
+    outcome: 'unsupported-content-type',
+  });
+  await send(JSON.stringify({ ...body, number: '3' })).expect(400);
+  expect(warn).toHaveBeenLastCalledWith('Inbox GitHub PR webhook rejected', {
+    status: 400,
+    deliveryId: expect.any(String),
+    outcome: 'invalid-payload',
+  });
+  const other = { ...repo, html_url: 'https://github.com/Org/Repo' };
+  await send(
+    JSON.stringify({
+      ...body,
+      repository: other,
+      pull_request: { ...pr, base: { repo: other } },
+    }),
+  ).expect(403);
+  expect(warn).toHaveBeenLastCalledWith('Inbox GitHub PR webhook rejected', {
+    status: 403,
+    deliveryId: expect.any(String),
+    outcome: 'repository-not-allowed',
+  });
+  expect(warn).toHaveBeenCalledTimes(4);
+});
+
 it('logs canonical or invalid delivery IDs on rejected requests', async () => {
   const { send, warn } = fixture();
   const raw = JSON.stringify(body);
