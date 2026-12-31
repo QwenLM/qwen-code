@@ -1022,10 +1022,8 @@ async function inspectSnapshot(
   if (!workingStatus) {
     ctx.reasons.add('worktree_status_unknown');
     eligible = null;
-  } else {
-    if (workingStatus.operation)
-      markIneligible('worktree_operation_in_progress');
-    if (!workingStatus.hasHead) markIneligible('worktree_head_missing');
+  } else if (!workingStatus.hasHead) {
+    markIneligible('worktree_head_missing');
   }
 
   const skipWorktree = new Set<string>();
@@ -1228,25 +1226,93 @@ async function inspectSnapshot(
       }
     }
 
+    // Validate the non-excluded worktree tree (parity with
+    // planDeltaSnapshotCapture's walkWorktreeTree): git status never reports
+    // FIFOs/devices or clean tracked symlinks, so ordinary directories must be
+    // walked for non-regular entries and non-UTF-8 symlink targets. Depth is
+    // intentionally uncapped like the planner; total entries/time remain
+    // bounded by the single shared InventoryBudget.
     try {
-      for (const rootEntry of await fs.readdir(ctx.realPath, {
-        withFileTypes: true,
-      })) {
-        if (
-          rootEntry.name === '.git' ||
-          rootEntry.name === WORKTREE_SESSION_FILE
-        ) {
-          continue;
-        }
-        if (isProtectedRel(rootEntry.name)) {
-          markIneligible('snapshot_protected_path');
-        }
-        if (
-          !rootEntry.isFile() &&
-          !rootEntry.isDirectory() &&
-          !rootEntry.isSymbolicLink()
-        ) {
-          markIneligible('snapshot_non_regular_entry');
+      if (!ctx.budgetState.canContinue()) {
+        ctx.reasons.add('inventory_budget_exhausted');
+        if (eligible === true) eligible = null;
+      } else {
+        const dirsToValidate: string[] = [''];
+        let treeWalkOk = true;
+        while (treeWalkOk && dirsToValidate.length > 0) {
+          if (!ctx.budgetState.canContinue()) {
+            ctx.reasons.add('inventory_budget_exhausted');
+            if (eligible === true) eligible = null;
+            break;
+          }
+          const relDir = dirsToValidate.pop()!;
+          const fullDir = relDir
+            ? path.join(ctx.realPath, relDir)
+            : ctx.realPath;
+          if (relDir) {
+            const realDir = await fs.realpath(fullDir).catch(() => null);
+            if (realDir === null) {
+              ctx.reasons.add('inventory_scan_failed');
+              eligible = null;
+              break;
+            }
+            if (realDir !== fullDir) {
+              markIneligible('worktree_symlink_escape');
+              break;
+            }
+          }
+          let dirHandle;
+          try {
+            dirHandle = await fs.opendir(fullDir);
+          } catch {
+            ctx.reasons.add('inventory_scan_failed');
+            eligible = null;
+            break;
+          }
+          for await (const child of dirHandle) {
+            if (!ctx.budgetState.consume()) {
+              ctx.reasons.add('inventory_budget_exhausted');
+              if (eligible === true) eligible = null;
+              treeWalkOk = false;
+              break;
+            }
+            if (
+              relDir === '' &&
+              (child.name === '.git' || child.name === WORKTREE_SESSION_FILE)
+            ) {
+              continue;
+            }
+            const rel = relDir ? `${relDir}/${child.name}` : child.name;
+            if (isProtectedRel(rel)) {
+              markIneligible('snapshot_protected_path');
+              continue;
+            }
+            if (isExcludedByDisposableMatcher(rel, disposableMatcher)) continue;
+            if (ignoredNonDisposableDirs.has(rel)) continue;
+            const full = path.join(fullDir, child.name);
+            const stat = await lstatOrNull(full);
+            if (stat === null) continue;
+            if (stat === undefined) {
+              ctx.reasons.add('inventory_scan_failed');
+              eligible = null;
+              treeWalkOk = false;
+              break;
+            }
+            if (stat.dev !== ctx.worktreeDev) {
+              markIneligible('worktree_cross_mount');
+              treeWalkOk = false;
+              break;
+            }
+            if (stat.isDirectory()) {
+              dirsToValidate.push(rel);
+            } else if (stat.isSymbolicLink()) {
+              if (!(await validateSymlinkTargetUtf8(full))) {
+                markIneligible('snapshot_non_utf8_path');
+              }
+            } else if (!stat.isFile()) {
+              markIneligible('snapshot_non_regular_entry');
+            }
+          }
         }
       }
     } catch {
