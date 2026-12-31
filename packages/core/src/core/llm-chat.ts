@@ -91,6 +91,7 @@ import {
 } from './xml-tool-call-fallback.js';
 import * as rr from './llm-chat-repetitive-recovery.js';
 import * as stalled from './llm-chat-stalled-recovery.js';
+import * as ot from './llm-chat-open-turn.js';
 import { StalledToolError, StalledToolGuard } from './stalled-tool-guard.js';
 import { statusFilePathFor } from '../services/backgroundShellRegistry.js';
 import {
@@ -951,9 +952,7 @@ function getToolArgumentStallRetryError(error: unknown) {
 const MAX_RETAINED_ROUTE_COUNTS = 8;
 
 /**
- * Max recovery attempts when the escalated response is also truncated.
- * Each attempt keeps the partial response in history and injects a recovery
- * message so the model can continue from where it left off.
+ * Max continuation attempts after a length cutoff, with or without escalation.
  */
 const MAX_OUTPUT_RECOVERY_ATTEMPTS = 3;
 
@@ -987,16 +986,6 @@ const OUTPUT_RECOVERY_MESSAGE = `Output token limit hit. ${RECOVERY_RESUME_INSTR
  * off and must not restart.
  */
 const TRANSPORT_CONTINUATION_MESSAGE = `The connection dropped mid-response. ${RECOVERY_RESUME_INSTRUCTION}`;
-
-/**
- * Maximum length of the previous-response tail embedded inside the
- * `<previous_response_suffix>` block of the recovery user-turn. Chosen as a
- * pragmatic balance: large enough to give the model enough trailing context to
- * resume coherently (covers ~200–400 tokens of prose, or a multi-row Markdown
- * table), and small enough to keep the recovery prompt well under any
- * provider's input budget even when combined with the rest of history.
- */
-const OUTPUT_RECOVERY_TAIL_CHARS = 1200;
 
 /**
  * Hard cap on the inner overlap/contained-prefix scan loops. Bounds both the
@@ -1330,65 +1319,8 @@ function getPlainTextFromParts(parts: Part[] | undefined): string {
     .join('');
 }
 
-/**
- * Sanitize the previous-response tail before embedding it inside the
- * `<previous_response_suffix>...</previous_response_suffix>` block.
- *
- * If the model's own truncated output happened to contain the literal
- * closing delimiter (e.g. while generating XML/HTML examples), the
- * recovery prompt's structure would break — the model would see a
- * prematurely closed tag and misinterpret the suffix boundary. We
- * neutralize any literal opening/closing delimiter occurrences by
- * inserting a zero-width space between the angle bracket and the rest
- * of the tag. The text remains visually identical to the model and
- * preserves the recovery instruction's intent, but no longer collides
- * with our delimiter scan.
- */
-function sanitizeRecoverySuffixTail(tail: string): string {
-  if (
-    !tail.includes('</previous_response_suffix>') &&
-    !tail.includes('<previous_response_suffix>')
-  ) {
-    return tail;
-  }
-  return tail
-    .replace(/<\/previous_response_suffix>/g, '<​/previous_response_suffix>')
-    .replace(/<previous_response_suffix>/g, '<​previous_response_suffix>');
-}
-
-/**
- * Build a recovery user-turn from the text the model already produced.
- *
- * Shared by both continuation paths: output-token truncation (which reads the
- * partial turn back out of history) and mid-stream transport cuts (which
- * cannot, because a text-only partial is deliberately never persisted — see
- * `processStreamResponse`). `lead` states the cause; everything after it is
- * identical so the two paths cannot drift in how they fence the suffix.
- */
-function buildRecoveryMessageFromText(lead: string, previousText: string) {
-  if (previousText.trim().length === 0) {
-    return lead;
-  }
-
-  const rawTail =
-    previousText.length > OUTPUT_RECOVERY_TAIL_CHARS
-      ? previousText.slice(-OUTPUT_RECOVERY_TAIL_CHARS)
-      : previousText;
-  const tail = sanitizeRecoverySuffixTail(rawTail);
-
-  return (
-    `${lead}\n\n` +
-    'The previous assistant response ended with this exact suffix. ' +
-    'Do not repeat any line, table row, code line, or prose that already ' +
-    'appears in it; output only text that comes after this suffix:\n\n' +
-    '<previous_response_suffix>\n' +
-    tail +
-    '\n</previous_response_suffix>'
-  );
-}
-
 function buildOutputRecoveryMessage(previousModelTurn: Content | undefined) {
-  return buildRecoveryMessageFromText(
+  return ot.buildRecoveryMessageFromText(
     OUTPUT_RECOVERY_MESSAGE,
     previousModelTurn?.role === 'model'
       ? getPlainTextFromParts(previousModelTurn.parts)
@@ -1425,6 +1357,7 @@ function buildOutputRecoveryMessage(previousModelTurn: Content | undefined) {
 function appendRecoveryContinuationParts(
   previousParts: Part[] | undefined,
   continuationParts: Part[] | undefined,
+  prefill = false,
 ): Part[] {
   const mergedParts = [...(previousParts ?? [])];
   const nextParts = [...(continuationParts ?? [])];
@@ -1452,10 +1385,13 @@ function appendRecoveryContinuationParts(
     if (!sameResponsesMessage(previousTextPart, continuationTextPart)) {
       return [...mergedParts, ...nextParts];
     }
-    const suffix = getRecoveryContinuationSuffix(
-      previousTextPart.text,
-      continuationTextPart.text,
-    );
+    // Prefill returns new tokens. A repeated line at this seam is intentional.
+    const suffix = prefill
+      ? continuationTextPart.text
+      : getRecoveryContinuationSuffix(
+          previousTextPart.text,
+          continuationTextPart.text,
+        );
     if (suffix.length > 0) {
       // Allocate a fresh part rather than mutating in place: `mergedParts`
       // shares element references with the caller's history slot, and any
@@ -2539,9 +2475,7 @@ export class LlmChat {
    * wedge they prevent.
    */
   private pendingPartialAssistantTurnIndex: number | null = null;
-  private pendingPartialAssistantRecord:
-    | Parameters<ChatRecordingService['recordAssistantTurn']>[0]
-    | null = null;
+  private pendingPartialAssistantRecord: ot.AssistantRecord | null = null;
 
   /**
    * The first closed finish reason the in-flight `processStreamResponse`
@@ -4671,6 +4605,7 @@ export class LlmChat {
     return (async function* () {
       let successfulRecoveries = 0;
       let activeRecoveryUser: Content | undefined;
+      let openTurn: ot.OpenTurn | undefined;
       let pendingTransportPrefix: Part[] = [];
       const sleepInhibitorHandle = acquireSleepInhibitor(
         self.config,
@@ -4830,7 +4765,7 @@ export class LlmChat {
                 },
                 createUserContent([
                   {
-                    text: buildRecoveryMessageFromText(
+                    text: ot.buildRecoveryMessageFromText(
                       TRANSPORT_CONTINUATION_MESSAGE,
                       getPlainTextFromParts(transportContinuationPrefix),
                     ),
@@ -4920,12 +4855,29 @@ export class LlmChat {
             const acceptQuietToolResultCompletion =
               acceptQuietToolResultCompletionOnNextAttempt;
             acceptQuietToolResultCompletionOnNextAttempt = false;
+            openTurn = ot.startOpenTurn(
+              self.config,
+              model,
+              retryRoute.cgConfig,
+              hasUserMaxTokensOverride ||
+                transportContinuationPrefix.length > 0,
+              {
+                appendParts: appendRecoveryContinuationParts,
+                redactPart: redactStructuredOutputArgsForRecording,
+                withReplNotice,
+                lastOutputParts: () => self.lastCompletedResponseOutputParts,
+                popPartial: () => self.popPendingPartialAssistantTurn(),
+                clearAnchor: () => {
+                  self.toolBudgetUsageAnchor = undefined;
+                },
+              },
+            );
             const stream = yield* establishStreamWithRetryEvents(
               (onRetryProgress) =>
                 self.makeApiCallAndProcessStream(
                   model,
                   withReplNotice(buildAttemptContents()),
-                  params,
+                  openTurn ? { ...params, openTurn } : params,
                   prompt_id,
                   retryRoute.requestOverrides,
                   requestRouteKey,
@@ -5917,7 +5869,7 @@ export class LlmChat {
         const streamWithInvalidStreamRetries = async function* (
           buildAttempt: () => {
             requestContents: Content[];
-            params: SendMessageParameters;
+            params: ot.AttemptParameters;
             rollback: () => void;
           },
           retryEvent: Extract<StreamEvent, { type: StreamEventType.RETRY }> = {
@@ -5929,6 +5881,7 @@ export class LlmChat {
           let acceptQuietToolResultCompletionOnNextAttempt = false;
           for (;;) {
             const attemptState = buildAttempt();
+            let streamStarted = false;
             try {
               const acceptQuietToolResultCompletion =
                 acceptQuietToolResultCompletionOnNextAttempt;
@@ -5952,6 +5905,7 @@ export class LlmChat {
                 refreshRetryRoute,
                 options?.onChannelSample,
               );
+              streamStarted = true;
               for await (const chunk of stream) {
                 yield { type: StreamEventType.CHUNK, value: chunk };
               }
@@ -5959,6 +5913,8 @@ export class LlmChat {
             } catch (error) {
               if (attemptState.params.config?.abortSignal?.aborted) throw error;
               attemptState.rollback();
+              if (openTurn?.onError(error, streamStarted, attemptState.params))
+                continue;
               if (error instanceof RetryRouteSwitchedError) {
                 if (
                   transientRetryCount >=
@@ -6032,7 +5988,7 @@ export class LlmChat {
           let recoveryFinishReason: string | undefined = lastFinishReason;
           let recoveryParams: SendMessageParameters = params;
 
-          if (shouldEscalateMaxOutputTokens) {
+          if (shouldEscalateMaxOutputTokens && !openTurn?.record) {
             self.lastRequestMaxOutputTokens = escalatedLimit;
             debugLogger.info(
               `Output truncated at ${effectiveInitialMaxOutputTokens} tokens. ` +
@@ -6078,17 +6034,15 @@ export class LlmChat {
               if (fr) recoveryFinishReason = fr;
               yield event;
             }
-          } else {
+          } else if (!openTurn?.record) {
             debugLogger.info(
               `Output truncated at ${effectiveInitialMaxOutputTokens} tokens; ` +
                 `skipping no-op escalation to ${escalatedLimit} tokens and running recovery.`,
             );
           }
 
-          // Recovery: if the escalated response (or, when escalation is a
-          // no-op, the initial response) is still truncated, keep the partial
-          // response in history and inject a recovery message so the model can
-          // continue from where it left off.
+          // An opted-in route resumes visible output in place instead of
+          // discarding it for escalation. Other routes keep the user nudge.
           let recoveryCount = 0;
           while (
             recoveryFinishReason === FinishReason.MAX_TOKENS &&
@@ -6116,9 +6070,7 @@ export class LlmChat {
               `Output still truncated after max_tokens handling. ` +
                 `Recovery attempt ${recoveryCount}/${MAX_OUTPUT_RECOVERY_ATTEMPTS}.`,
             );
-            // The partial model response is already in history
-            // (pushed by processStreamResponse). Push a recovery user
-            // message so the model sees its partial output and continues.
+            // Reserve enough room for the nudge even if prefill is rejected.
             const recoveryUserContent = createUserContent([
               { text: buildOutputRecoveryMessage(lastEntry) },
             ]);
@@ -6130,6 +6082,12 @@ export class LlmChat {
 
             // Re-clamp maxOutputTokens for this iteration so in-turn growth
             // cannot overflow the window; see computeRecoveryPromptEstimate.
+            const recoveryHistory = () =>
+              self.getRequestHistoryForRoute(
+                currentUserContent,
+                requestModalities,
+                false,
+              );
             const recoveryPromptEstimate = computeRecoveryPromptEstimate({
               recoveryUserContent,
               lastResponseReportedUsage,
@@ -6142,12 +6100,10 @@ export class LlmChat {
               baseUrl: retryRoute.cgConfig?.baseUrl ?? requestBaseUrl,
               lastResponseOutputParts: self.lastCompletedResponseOutputParts,
               getRecoveryContents: () => {
+                if (openTurn?.record)
+                  return [...recoveryHistory(), recoveryUserContent];
                 self.history.push(recoveryUserContent);
-                const contents = self.getRequestHistoryForRoute(
-                  currentUserContent,
-                  requestModalities,
-                  false,
-                );
+                const contents = recoveryHistory();
                 self.history.pop();
                 return contents;
               },
@@ -6167,8 +6123,9 @@ export class LlmChat {
             // must name the limit *this* iteration used, not the one from
             // before the recovery loop started.
             self.lastRequestMaxOutputTokens = iterationClampedMaxOutputTokens;
-            const iterationParams: SendMessageParameters = {
+            const iterationParams: ot.AttemptParameters = {
               ...recoveryParams,
+              ...(openTurn?.record && { openTurn }),
               config: {
                 ...recoveryParams.config,
                 maxOutputTokens: iterationClampedMaxOutputTokens,
@@ -6179,14 +6136,18 @@ export class LlmChat {
               lastResponseReportedUsage = false;
               for await (const event of streamWithInvalidStreamRetries(
                 () => {
+                  const prefillAttempt = openTurn?.tryAttempt(
+                    retryRoute.cgConfig,
+                    successfulRecoveries,
+                    lastEntry,
+                    iterationParams,
+                    recoveryHistory,
+                  );
+                  if (prefillAttempt) return prefillAttempt;
                   self.history.push(recoveryUserContent);
                   activeRecoveryUser = recoveryUserContent;
                   return {
-                    requestContents: self.getRequestHistoryForRoute(
-                      currentUserContent,
-                      requestModalities,
-                      false,
-                    ),
+                    requestContents: recoveryHistory(),
                     params: iterationParams,
                     rollback: rollbackRecoveryAttempt,
                   };
@@ -6206,10 +6167,8 @@ export class LlmChat {
                 if (fr) recoveryFinishReason = fr;
                 yield event;
               }
-              // Iteration fully succeeded: both the user recovery turn and
-              // the model continuation turn are now in history and can be
-              // coalesced back into the preceding model entry after the loop.
-              successfulRecoveries++;
+              if (openTurn?.activePrefill) openTurn.merge(self.history);
+              else successfulRecoveries++;
               activeRecoveryUser = undefined;
             } catch (recoveryError) {
               if (recoveryError instanceof LlmRequestPreparationError)
@@ -6576,6 +6535,7 @@ export class LlmChat {
             ...(turnGoalContext ? { goalContext: { ...turnGoalContext } } : {}),
           };
         }
+        openTurn?.merge(self.history);
         // Also clean up a recovery abandoned at a yield, before its success
         // counter advances. Preserve the continuation, not its control prompt.
         const recoveryIndex = activeRecoveryUser
@@ -6593,6 +6553,11 @@ export class LlmChat {
         if (successfulRecoveries > 0) {
           self.coalesceRecoveryPairs(successfulRecoveries);
         }
+        if (openTurn)
+          self.pendingPartialAssistantRecord = openTurn.finalize(
+            self.history,
+            self.pendingPartialAssistantRecord,
+          );
         if (previousGenerationConfig) {
           // Restoring the live config swaps the fixed input the anchor above
           // was measured against.
@@ -6640,7 +6605,7 @@ export class LlmChat {
   private async makeApiCallAndProcessStream(
     model: string,
     requestContents: Content[],
-    params: SendMessageParameters,
+    params: ot.AttemptParameters,
     prompt_id: string,
     overrides?: RequestOverrides,
     routeKey = this.currentRouteKey(),
@@ -6673,6 +6638,7 @@ export class LlmChat {
         model: requestModel,
         contents: requestContents,
         config: { ...this.generationConfig, ...params.config },
+        ...(params.continueFinalMessage && { continueFinalMessage: true }),
         ...(transportContinuationPrefix !== undefined && {
           continuationInFlight: true,
         }),
@@ -6799,6 +6765,7 @@ export class LlmChat {
     return wrapActiveSamplingStream(prompt_id, this.isForkedChat, async () => {
       const pendingStream = retryWithBackoff(apiCall, {
         shouldRetryOnError: (error: unknown) =>
+          !ot.isPrefillRejection(error, params) &&
           shouldRetryStreamEstablishmentError(
             error,
             {
@@ -6853,6 +6820,7 @@ export class LlmChat {
         },
         stalledError,
         snapshot,
+        params.openTurn,
       );
       return chatChannel.trackProcessedStreamChannel(
         processedStream,
@@ -7762,6 +7730,7 @@ export class LlmChat {
     retryClassificationContext?: RetryErrorClassificationContext,
     stalledError?: StalledToolError,
     snapshot?: chatPrompt.PromptSnapshot,
+    openTurn?: ot.OpenTurn,
   ): AsyncGenerator<GenerateContentResponse> {
     // Collect ALL parts from the model response (including thoughts for recording)
     const allModelParts: Part[] = [];
@@ -7812,6 +7781,7 @@ export class LlmChat {
     const isToolResultContinuation =
       currentUserTurn?.role === 'user' &&
       currentUserTurn.parts?.some((part) => part.functionResponse) === true;
+    let lengthCutoff = false;
     let deferredFinishReason: FinishReason | undefined;
     let deferredFinishMessage: string | undefined;
     // Captured if the upstream stream throws mid-iteration (typical on weak
@@ -7846,6 +7816,8 @@ export class LlmChat {
 
         // Use ||= to avoid later usage-only chunks (no candidates) overwriting
         // a finishReason that was already seen in an earlier chunk.
+        lengthCutoff ||=
+          chunk.candidates?.[0]?.finishReason === FinishReason.MAX_TOKENS;
         hasFinishReason ||=
           chunk?.candidates?.some((candidate) => candidate.finishReason) ??
           false;
@@ -8611,6 +8583,14 @@ export class LlmChat {
         // `--resume` rehydrates a turn the live session correctly
         // discarded.
         this.pendingPartialAssistantRecord = recordArgs;
+      } else if (
+        openTurn?.capture(
+          recordArgs,
+          lengthCutoff && !hasToolCall,
+          acceptedTurnParts,
+        )
+      ) {
+        // Deferred until open continuation settles.
       } else {
         this.chatRecordingService?.recordAssistantTurn(recordArgs);
       }

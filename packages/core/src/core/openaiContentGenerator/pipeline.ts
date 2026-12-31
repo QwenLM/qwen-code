@@ -2195,6 +2195,10 @@ export class ContentGenerationPipeline {
     ) {
       delete typed['reasoning'];
     }
+    if (request.continueFinalMessage) {
+      typed['continue_final_message'] = true;
+      typed['add_generation_prompt'] = false;
+    }
     return providerRequest;
   }
 
@@ -2494,6 +2498,13 @@ export class ContentGenerationPipeline {
       // matching; never throws, so awaiting cannot mask the original error,
       // and it must complete before a fast retry can race the file write.
       await this.invalidateOmniOssCacheOnError(openaiRequest, error);
+      // Let the chat retry a rejected prefill before degrading media or changing thinking.
+      if (
+        request.continueFinalMessage &&
+        [400, 422].includes(getErrorStatus(error) ?? 0)
+      ) {
+        return await this.handleError(error, context, request);
+      }
       const retry = retryContext.getStore();
       const model = context.model.toLowerCase();
       const wireRequest = openaiRequest as Record<string, unknown> | undefined;

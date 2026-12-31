@@ -34,6 +34,8 @@ export type ModelReasoningCapabilities = (
  * Model capabilities configuration
  */
 export interface ModelCapabilities {
+  /** Resume a length cutoff inside the last assistant message on private Chat Completions routes. */
+  openTurnContinuation?: boolean;
   /** Supports image/vision inputs */
   vision?: boolean;
   /** Can run the normal agent tool loop, not only transcription requests. */

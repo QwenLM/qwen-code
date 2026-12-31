@@ -6,6 +6,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type OpenAI from 'openai';
+import { drain } from '../../test-utils/model-fixtures.js';
 import { FinishReason } from '@google/genai';
 import type { ErrorHandler, PipelineConfig } from './types.js';
 import { ContentGenerationPipeline } from './pipeline.js';
@@ -41,6 +42,7 @@ vi.mock('../../telemetry/gen-ai-request.js', () => ({
 describe('ContentGenerationPipeline + real converter: truncation override settlement', () => {
   let pipeline: ContentGenerationPipeline;
   let mockClient: OpenAI;
+  let contentGeneratorConfig: ContentGeneratorConfig;
   let createMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -65,7 +67,7 @@ describe('ContentGenerationPipeline + real converter: truncation override settle
       shouldSuppressErrorLogging: vi.fn().mockReturnValue(false),
     } as unknown as ErrorHandler;
 
-    const contentGeneratorConfig = {
+    contentGeneratorConfig = {
       model: 'test-model',
       authType: 'openai' as AuthType,
       baseUrl: 'https://api.openai.com/v1',
@@ -144,6 +146,41 @@ describe('ContentGenerationPipeline + real converter: truncation override settle
     if (!finish) throw new Error('no finish response was yielded');
     return finish;
   }
+
+  it('sets both template flags only for a length continuation and preserves indentation', async () => {
+    contentGeneratorConfig.baseUrl = 'http://localhost:8000/v1';
+    const text = 'function f() {  \n    ';
+    for (const continueFinalMessage of [true, false]) {
+      arrangeRealStream(185);
+      const stream = await pipeline.executeStream(
+        {
+          model: 'test-model',
+          contents: [
+            { role: 'user', parts: [{ text: 'Write code' }] },
+            { role: 'model', parts: [{ text }] },
+          ],
+          continueFinalMessage,
+        },
+        'prompt-id',
+      );
+      await drain(stream);
+      const body = createMock.mock.lastCall![0];
+      expect(body.messages).toHaveLength(2);
+      expect(body.messages.at(-1)).toMatchObject({
+        role: 'assistant',
+        content: text,
+      });
+      if (continueFinalMessage) {
+        expect(body).toMatchObject({
+          continue_final_message: true,
+          add_generation_prompt: false,
+        });
+      } else {
+        expect(body).not.toHaveProperty('continue_final_message');
+        expect(body).not.toHaveProperty('add_generation_prompt');
+      }
+    }
+  });
 
   it('withdraws the max_tokens diagnosis but keeps the incomplete-write guard armed', async () => {
     // 185 of 8192 is not a token-limit cut, so #12970's misdiagnosis must go.
