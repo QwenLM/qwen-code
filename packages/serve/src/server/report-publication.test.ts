@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { crc32 } from 'node:zlib';
 import {
   renderReportHtml,
   ReportValidationError,
@@ -156,6 +157,15 @@ describe('report publication preflight', () => {
     'input_token: 1920',
     'Output token: 1.2M',
     'password: rotate quarterly in the admin console',
+    'password: never reuse across sites',
+    'password: requires twelve characters',
+    'password: cannot be recovered',
+    'password: use a manager',
+    'password: at least 12 characters',
+    'Cookie: only sent over https',
+    'Cookie: set by the server',
+    'session_id: assigned by the server',
+    'api_key: required for every request',
     'Token: see the settings page',
     'Secret: sauce recipe',
     'Authorization: required for all endpoints',
@@ -312,6 +322,13 @@ describe('report publication preflight', () => {
     '&#x22;password&#x22;: &#x22;fixture&#x22;',
     'password&#58;fixture',
     'password&#x3a;fixture',
+    'password&colon;fixture',
+    'password&equals;fixture',
+    'password&#58sample',
+    'password&#x3asample',
+    'password\\U0000003Afixture',
+    'password\\x{3a}fixture',
+    'password&amp;#58;fixture',
     'password%3Afixture',
     'password\\x3dfixture',
     '<b>password</b>: fixture',
@@ -370,6 +387,29 @@ describe('report publication preflight', () => {
         ],
       }),
     ).toThrow(/^report-credential$/);
+  });
+
+  it('rejects embedded PNG text at publication without changing draft previews', () => {
+    const png = Buffer.from(chart.image.dataUri.split(',')[1], 'base64');
+    const metadata = Buffer.from('tEXtComment\0password=fixture');
+    const chunk = Buffer.alloc(metadata.length + 8);
+    chunk.writeUInt32BE(metadata.length - 4);
+    metadata.copy(chunk, 4);
+    chunk.writeUInt32BE(crc32(metadata), chunk.length - 4);
+    const data = Buffer.concat([
+      png.subarray(0, -12),
+      chunk,
+      png.subarray(-12),
+    ]);
+    const dataUri = 'data:image/png;base64,' + data.toString('base64');
+    const doc = {
+      ...report,
+      blocks: [{ ...chart, image: { ...chart.image, dataUri } }],
+    };
+    expect(renderReportHtml(doc)).toContain(dataUri);
+    expect(() => new ReportPublicationPreflight().prepare(local, doc)).toThrow(
+      /^report-image-metadata$/,
+    );
   });
 
   it('passes invalid snapshots through R1 validation', () => {
