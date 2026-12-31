@@ -180,7 +180,7 @@ async function mockFileHost(
   await page.goto(
     `/e2e/fixtures/managed-usability.html?session=${sessionId}&theme=${theme}`,
   );
-  await page.getByRole('button', { name: 'Outputs', exact: true }).click();
+  await page.locator('button[aria-label="Toggle right panel"]').click();
   await page.getByRole('button', { name: 'Add panel' }).click();
   await page.getByRole('menuitem', { name: /Files/ }).click();
   const browser = page.getByTestId('workspace-file-browser');
