@@ -97,6 +97,43 @@ describe('ToolMessage autoApproval (Ink parity)', () => {
     }
   });
 
+  it('reveals a future-dated reviewing snapshot within one delay', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000);
+      const { lastFrame, unmount } = renderToolMessage({
+        callId: 'call-skew',
+        name: 'Shell',
+        description: 'npm test',
+        resultDisplay: undefined,
+        status: ToolCallStatus.Pending,
+        confirmationDetails: undefined,
+        contentWidth: 80,
+        autoApproval: {
+          id: 'skewed-review',
+          source: 'classifier',
+          result: 'reviewing',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'fast-model',
+              status: 'running',
+              startedAt: 70_000,
+            },
+          ],
+        },
+      });
+      expect(lastFrame()).not.toContain('Auto · reviewing');
+      act(() => vi.advanceTimersByTime(499));
+      expect(lastFrame()).not.toContain('Auto · reviewing');
+      act(() => vi.advanceTimersByTime(1));
+      expect(lastFrame()).toContain('Auto · reviewing · fast');
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('omits Auto row for legacy calls without autoApproval', () => {
     const { lastFrame, unmount } = renderToolMessage({
       callId: 'call-legacy',

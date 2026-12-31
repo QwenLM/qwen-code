@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act } from 'react';
 import { render } from 'ink-testing-library';
 import { Text } from 'ink';
 import type chalk from 'chalk';
@@ -94,6 +95,45 @@ describe('<CompactToolGroupDisplay /> — Auto', () => {
         expect(lastFrame()).toContain('Auto · reviewing · fast'),
       );
       expect(lastFrame()?.split('\n')).toHaveLength(height);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reveals a future-dated reviewing row within one delay', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000);
+      const calls = [
+        toolCall({
+          name: 'ReadFile',
+          status: ToolCallStatus.Pending,
+          autoApproval: {
+            id: 'skewed',
+            source: 'classifier',
+            result: 'reviewing',
+            stages: [
+              {
+                stage: 'fast',
+                model: 'fast-model',
+                status: 'running',
+                startedAt: 70_000,
+              },
+            ],
+          },
+        }),
+      ];
+      const { lastFrame, unmount } = render(
+        <CompactToolGroupDisplay toolCalls={calls} contentWidth={60} />,
+      );
+      await vi.advanceTimersByTimeAsync(499);
+      expect(lastFrame()).not.toContain('Auto');
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(lastFrame()).toContain('Auto · reviewing · fast');
+      expect(Date.now()).toBe(10_500);
       unmount();
     } finally {
       vi.useRealTimers();

@@ -8,6 +8,7 @@ import React from 'react';
 import {
   autoApprovalGroupDisplay,
   autoApprovalReviewDelayMs,
+  useClampedAutoApproval,
 } from '../../opentui/auto-approval-ui.js';
 import {
   buildToolSummary,
@@ -119,10 +120,15 @@ export function CompactApproval({
   toolCalls,
   contentWidth,
 }: CompactToolGroupDisplayProps) {
+  const clampAutoApproval = useClampedAutoApproval();
+  const clampedCalls = toolCalls.map((tool) => ({
+    ...tool,
+    autoApproval: clampAutoApproval(tool.autoApproval),
+  }));
   const [, refresh] = React.useReducer((n: number) => n + 1, 0);
   const now = Date.now();
   let next = Infinity;
-  for (const { autoApproval } of toolCalls) {
+  for (const { autoApproval } of clampedCalls) {
     if (autoApproval?.result !== 'reviewing') continue;
     const started = autoApproval.stages[0]?.startedAt;
     if (started === undefined) continue;
@@ -133,8 +139,8 @@ export function CompactApproval({
     if (!Number.isFinite(next)) return;
     const timer = setTimeout(refresh, Math.max(0, next - Date.now()));
     return () => clearTimeout(timer);
-  }, [next]);
-  const approval = autoApprovalGroupDisplay(toolCalls, now);
+  }, [next, now]);
+  const approval = autoApprovalGroupDisplay(clampedCalls, now);
   if (!approval) return null;
   return (
     <Box width={contentWidth} paddingLeft={STATUS_INDICATOR_WIDTH} height={1}>

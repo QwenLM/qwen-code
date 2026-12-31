@@ -60,13 +60,13 @@ Ink 的 `useReactToolScheduler` 将可选快照传给 `IndividualToolCallDisplay
 - `reviewing` 只有在审查持续约 500ms 后才有资格显示；标签包含 `Auto · reviewing` 和当前阶段。
 - 终态使用显式结果：`approved`、`blocked`、`fallback` 或 `cancelled`。
 - 来源使用紧凑的安全标签，例如 `classifier`、`fast path`、`destructive guard`、`policy` 或 `allow rule`；未知未来来源使用中性的 `source` 标签，不泄露内部值。
-- 阶段行只显示 `fast`、`thinking` 和 `main`。阶段没有 model 或 token 字段时省略该字段。未知或缺失 token 省略；真实零值保留为 `0`。
+- 阶段行只显示 `fast`、`thinking` 和 `main`。阶段没有 model 或 token 字段时省略该字段。未知或缺失 token 省略；真实零值保留为 `0`。模型标识在显示前会去除终端控制序列并压平为单行。
 - 仅在存在时显示耗时，并使用现有 CLI duration 约定格式化。
 - 映射不读取 `tool-end.success`、`tool-end.summary`、确认结果、工具输出、args 或错误文本来创建 Auto 状态。
 
 ### OpenTUI 与 Ink 布局
 
-OpenTUI `transcript-view` 与 Ink `ToolMessage` 按相同规则逐调用展示：从首个阶段的 `startedAt` 起计 500 ms，而非从分组创建时起计。即使 props 不变，到期也要重新判断。终态立即显示。`approved` 用绿色，`reviewing` 和 `fallback` 用黄色，`blocked` 和 `cancelled` 用红色。
+OpenTUI `transcript-view` 与 Ink `ToolMessage` 按相同规则逐调用展示：从首个阶段的 `startedAt` 起计 500 ms，而非从分组创建时起计。即使 props 不变，到期也要重新判断。若 `startedAt` 超前（例如远端 daemon 时钟快于本地），将其钳制到首次本地观测时间，使等待不超过 500 ms。OpenTUI 紧凑组同样基于成员快照和该计时器计算摘要，而非在投影时冻结。终态立即显示。`approved` 用绿色，`reviewing` 和 `fallback` 用黄色，`blocked` 和 `cancelled` 用红色。
 
 Ink `CompactToolGroupDisplay` 对单个调用保留单卡行。多个调用则逐项判断是否达到展示阈值，再用一行汇总可见结果的计数。含阻止或取消结果时保留错误色。子组件可在父组件不重渲染时自行显示审批行，因此 Ink 在计时器触发前就预留高度。紧凑组只要包含快照就预留一行。对于展开的调用，`ToolGroupMessage` 通常为每个终态快照或已有阶段的进行中审查预留一行。
 
