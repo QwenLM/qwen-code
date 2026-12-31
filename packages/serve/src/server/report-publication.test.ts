@@ -148,10 +148,13 @@ describe('report publication preflight', () => {
   it.each([
     'Basic Overview',
     'Basic overview',
+    'Basic ' + Buffer.from('a:\x01b').toString('base64'),
+    'Invalid character reference &#9999999;',
     '输出 Token：128',
     '输出 Token：128，输入 Token：256。',
     'Cost per token: $0.0001',
     'input_token: 1920',
+    'Output token: 1.2M',
     'password: rotate quarterly in the admin console',
     'Token: see the settings page',
     'Secret: sauce recipe',
@@ -176,6 +179,8 @@ describe('report publication preflight', () => {
   it.each([
     ['B', 'B · Token', 128],
     ['B', 'Token', '1,234,567'],
+    ['B', 'Token', '12k'],
+    ['B', 'B · Token', '1.2M'],
     ['token', 'Token count', 0],
     ['input_token', 'Input Token', '128'],
     ['B', 'B · Cost per token', '$0.0001'],
@@ -201,6 +206,23 @@ describe('report publication preflight', () => {
     const preview = new ReportPublicationPreflight().prepare(local, doc);
     expect(preview.checks.sensitiveHeader).toBe(true);
     expect(preview.html).toBe(renderReportHtml(doc));
+  });
+
+  it('keeps advisory text and empty credential columns visible for review', () => {
+    const { checks } = new ReportPublicationPreflight().prepare(local, {
+      ...report,
+      blocks: [
+        { ...text, text: 'Token usage is rising' },
+        {
+          ...table,
+          scope: { ...table.scope, actualRows: 0 },
+          columns: [{ key: 'dsn', label: 'Value' }, table.columns[1]],
+          rows: [],
+        },
+      ],
+    });
+    expect(checks.blocks[0].sensitiveText).toBe(true);
+    expect(checks.blocks[1].sensitiveColumns).toEqual([0]);
   });
 
   it.each([
@@ -231,6 +253,9 @@ describe('report publication preflight', () => {
     { description: 'token=fixture' },
     { description: 'token: 123456' },
     { description: 'password: "two words"' },
+    { description: 'password: correct horse battery staple' },
+    { description: 'passphrase: correct horse battery staple' },
+    { description: 'password: hunter two' },
     { description: 'Authorization: Bearer fixture' },
     { description: 'access_token: 123456' },
     { description: '输出 Token：128, password=fixture' },
@@ -239,6 +264,7 @@ describe('report publication preflight', () => {
     { description: '{\\"password\\":\\"fixture\\"}' },
     { description: '&quot;password&quot;: &quot;fixture&quot;' },
     { description: 'password\\u003dfixture' },
+    { description: 'password\\u003afixture' },
     { description: 'redis://:fixture@example.org/' },
     { title: 'Bearer fixture' },
     { title: `Basic ${Buffer.from('a:b').toString('base64')}` },
@@ -277,6 +303,24 @@ describe('report publication preflight', () => {
   ])('blocks credentials without echoing data #%#', (patch) => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, { ...report, ...patch }),
+    ).toThrow(/^report-credential$/);
+  });
+
+  it.each([
+    '{\\u0022password\\u0022: \\u0022fixture\\u0022}',
+    '{\\u0022token\\u0022: \\u0022fixture\\u0022}',
+    '&#x22;password&#x22;: &#x22;fixture&#x22;',
+    'password&#58;fixture',
+    'password&#x3a;fixture',
+    'password%3Afixture',
+    'password\\x3dfixture',
+    '<b>password</b>: fixture',
+  ])('blocks encoded assignments in report text #%#', (value) => {
+    expect(() =>
+      new ReportPublicationPreflight().prepare(local, {
+        ...report,
+        blocks: [{ ...text, text: value }],
+      }),
     ).toThrow(/^report-credential$/);
   });
 
