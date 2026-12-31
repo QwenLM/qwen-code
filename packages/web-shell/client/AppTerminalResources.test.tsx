@@ -366,14 +366,25 @@ it('does not open a pending remote jump after its tab bar closes the panel', asy
 
 it('closes the terminal manager when the active session changes', async () => {
   seedRemoteFixture();
-  const { rerender } = renderApp({ rightPanel: { items: ['terminal'] } });
+  const stored = JSON.parse(localStorage.getItem(storageKey)!);
+  stored[targetKey].open = true;
+  stored[targetKey].activeTabId = 'terminal:Tests';
+  localStorage.setItem(storageKey, JSON.stringify(stored));
+  const { container, rerender } = renderApp({
+    rightPanel: { items: ['terminal'] },
+  });
   await flush();
   await openTerminalManager();
   expect(document.querySelector('[data-slot="dialog-content"]')).not.toBeNull();
   mockConnection.sessionId = 'session-2';
   rerender();
   await flush();
-  expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull();
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull();
+    expect(
+      container.querySelector('aside[aria-label="Right panel"]'),
+    ).not.toBeNull();
+  });
 });
 
 it('keeps the manager mounted when closing the last local terminal tab', async () => {
@@ -478,6 +489,66 @@ it('keeps a terminal manually opened while the jump target is restoring', async 
   expect(targetPanel().tabs).toContainEqual(
     expect.objectContaining({ id: 'terminal:Tests' }),
   );
+});
+
+it('keeps a terminal opened during transcript loading selected while artifacts load', async () => {
+  const startRestore = await jumpToTests(false, false);
+  let finishArtifacts!: (value: { artifacts: never[] }) => void;
+  mockSessionActions.loadArtifacts.mockImplementationOnce(
+    () =>
+      new Promise<{ artifacts: never[] }>((resolve) => {
+        finishArtifacts = resolve;
+      }),
+  );
+  mockConnection.capabilities.features = ['web_terminal', 'session_artifacts'];
+  startRestore(true);
+  await flush();
+  expect(finishArtifacts).toBeDefined();
+  act(() => {
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'Backquote',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  const manual = activeTerminal();
+  expect(manual).toMatch(/^terminal:/);
+  expect(['terminal:Source', 'terminal:Build', 'terminal:Tests']).not.toContain(
+    manual,
+  );
+  startRestore(false);
+  await flush();
+  expect(activeTerminal()).toBe(manual);
+  await act(async () => finishArtifacts({ artifacts: [] }));
+  await flush();
+  expect(activeTerminal()).toBe(manual);
+  expect(targetPanel()).toMatchObject({ open: true, activeTabId: manual });
+  expect(targetPanel().tabs).toContainEqual(
+    expect.objectContaining({ id: manual }),
+  );
+  expect(
+    targetPanel().tabs.find(
+      (tab: { id: string }) => tab.id === 'terminal:Tests',
+    )?.selectedAt,
+  ).toBeUndefined();
+});
+
+it('focuses the selected local terminal after opening it from the manager', async () => {
+  seedRemoteFixture();
+  renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  await openTerminalManager();
+  const open = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Open: Current session · Source"]',
+  )!;
+  expect(open).not.toBeNull();
+  await act(async () => open.click());
+  await vi.waitFor(() => {
+    expect(testState.terminalFocusCalls).toContain('terminal:Source');
+  });
 });
 
 it('respects a dismissal across reconnects while the target transcript loads', async () => {

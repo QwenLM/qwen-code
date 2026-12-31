@@ -1435,6 +1435,7 @@ const {
       latestArtifactPanelProps: null as React.ComponentProps<
         typeof ArtifactPanel
       > | null,
+      terminalFocusCalls: [] as string[],
       latestSplitViewProps: null as {
         onRightPanelOpen?: (request: unknown) => void;
         registerContextUsageControls?: RegisterContextUsageControls;
@@ -4265,13 +4266,25 @@ vi.doMock('../components/terminal/TerminalPanel', async () => {
   return {
     releaseDetachedWebTerminal: mockReleaseDetachedWebTerminal,
     releaseWebTerminal: mockReleaseWebTerminal,
-    TerminalPanel: (props: { terminalId: string; enabled?: boolean }) =>
-      React.createElement('div', {
+    TerminalPanel: (props: {
+      terminalId: string;
+      enabled?: boolean;
+      focusRef?: import('react').Ref<() => void>;
+    }) => {
+      React.useImperativeHandle(
+        props.focusRef,
+        () => () => {
+          testState.terminalFocusCalls.push(props.terminalId);
+        },
+        [props.terminalId],
+      );
+      return React.createElement('div', {
         'data-testid': 'terminal-panel',
         'data-web-terminal': '',
         'data-terminal-id': props.terminalId,
         'data-enabled': String(props.enabled !== false),
-      }),
+      });
+    },
   };
 });
 vi.doMock('../components/QueuedPromptDisplay', async (importOriginal) => {
@@ -5103,6 +5116,7 @@ beforeEach(() => {
   testState.latestWorkflowRunsProps = null;
   testState.latestSplitViewProps = null;
   testState.latestArtifactPanelProps = null;
+  testState.terminalFocusCalls = [];
   testState.artifactPanelExtra = null;
   testState.captureArtifactPanelOnly = false;
   rawEnqueuePrompt.mockClear();

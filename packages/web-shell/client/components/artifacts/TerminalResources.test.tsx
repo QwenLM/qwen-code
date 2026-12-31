@@ -131,6 +131,7 @@ it('returns fallback focus when a remote terminal open closes the manager', asyn
     ],
   });
   const restoreFocus = vi.fn();
+  const focusSelected = vi.fn();
   function Manager() {
     const [open, setOpen] = useState(true);
     return open ? (
@@ -141,6 +142,7 @@ it('returns fallback focus when a remote terminal open closes the manager', asyn
           onClose={onClose}
           onSelect={onSelect}
           restoreFocus={restoreFocus}
+          focusSelected={focusSelected}
           dismiss={() => setOpen(false)}
         />
       </I18nProvider>
@@ -157,6 +159,7 @@ it('returns fallback focus when a remote terminal open closes the manager', asyn
     expect(catalog.locate).toHaveBeenCalledWith('visible', 'terminal:two');
     expect(restoreFocus).toHaveBeenCalledOnce();
   });
+  expect(focusSelected).not.toHaveBeenCalled();
 });
 it('reloads the catalog when the available route changes for the same client', async () => {
   vi.mocked(loadSessionCatalogOnce)
@@ -180,6 +183,42 @@ it('reloads the catalog when the available route changes for the same client', a
     expect.objectContaining({ routeKind: 'qualified' }),
     { fresh: true },
   );
+});
+it('clears displayed remote rows while a changed route is loading', async () => {
+  let resolveQualified!: (
+    value: Awaited<ReturnType<typeof loadSessionCatalogOnce>>,
+  ) => void;
+  vi.mocked(loadSessionCatalogOnce)
+    .mockResolvedValueOnce({
+      sessions: [
+        { workspaceCwd: cwd, sessionId: 'legacy', displayName: 'Legacy' },
+      ],
+    })
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveQualified = resolve;
+      }),
+    );
+  const tree = (routeKind: 'legacy' | 'qualified') => (
+    <I18nProvider language="en">
+      <TerminalResources
+        scope={{ cwd, sessionId: 'current', routeKind, catalog }}
+        tabs={[tab]}
+        onClose={onClose}
+        onSelect={onSelect}
+        dismiss={vi.fn()}
+      />
+    </I18nProvider>
+  );
+  await act(async () => root.render(tree('legacy')));
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('Legacy');
+  await act(async () => root.render(tree('qualified')));
+  expect(dialog.textContent).not.toContain('Legacy');
+  expect(dialog.querySelector('[role="status"]')?.textContent).toContain(
+    'Loading...',
+  );
+  await act(async () => resolveQualified({ sessions: [] }));
 });
 it('distinguishes identical terminal names in sessions with the same title', async () => {
   const ids = ['12345678-a', '12345678-b'];
@@ -281,6 +320,78 @@ it('ignores a stale catalog response after the route changes', async () => {
   expect(dialog.textContent).not.toContain('Stale');
   expect(dialog.textContent).toContain('Fresh');
 });
+it('ignores a stale catalog rejection after the route changes', async () => {
+  let rejectLegacy!: (error: Error) => void;
+  let resolveCurrent!: (
+    value: Awaited<ReturnType<typeof loadSessionCatalogOnce>>,
+  ) => void;
+  vi.mocked(loadSessionCatalogOnce)
+    .mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        rejectLegacy = reject;
+      }),
+    )
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveCurrent = resolve;
+      }),
+    );
+  const tree = (routeKind: 'legacy' | 'qualified') => (
+    <I18nProvider language="en">
+      <TerminalResources
+        scope={{ cwd, sessionId: 'current', routeKind, catalog }}
+        tabs={[tab]}
+        onClose={onClose}
+        onSelect={onSelect}
+        dismiss={vi.fn()}
+      />
+    </I18nProvider>
+  );
+  await act(async () => root.render(tree('legacy')));
+  await act(async () => root.render(tree('qualified')));
+  await act(async () =>
+    resolveCurrent({
+      sessions: [
+        { workspaceCwd: cwd, sessionId: 'fresh', displayName: 'Fresh' },
+      ],
+    }),
+  );
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('Fresh');
+  await act(async () => rejectLegacy(new Error('offline')));
+  expect(dialog.textContent).toContain('Fresh');
+  expect(dialog.textContent).not.toContain('Failed to load');
+});
+it('restarts duplicate-title numbering for each owner group', async () => {
+  vi.mocked(loadSessionCatalogOnce).mockResolvedValueOnce({
+    sessions: [
+      { workspaceCwd: cwd, sessionId: 'remote', displayName: 'Project B' },
+    ],
+  });
+  catalog.saved.mockReturnValueOnce([
+    { ...tab, id: 'terminal:remote-one', title: 'Tests' },
+    { ...tab, id: 'terminal:remote-two', title: 'Tests' },
+  ]);
+  const dialog = await render(true, [
+    tab,
+    { ...tab, id: 'terminal:local-two' },
+  ]);
+  const labels = (prefix: string) =>
+    Array.from(
+      dialog.querySelectorAll<HTMLButtonElement>(
+        `button[aria-label^="${prefix}"]`,
+      ),
+      (button) => button.ariaLabel,
+    );
+  expect(labels('Open: Current session')).toEqual([
+    'Open: Current session · Build · #1',
+    'Open: Current session · Build · #2',
+  ]);
+  expect(labels('Open: Project B')).toEqual([
+    'Open: Project B · Tests · #1',
+    'Open: Project B · Tests · #2',
+  ]);
+});
 it('distinguishes local close actions without renaming the saved tabs', async () => {
   const second = { ...tab, id: 'terminal:other' };
   const dialog = await render(false, [
@@ -298,6 +409,59 @@ it('distinguishes local close actions without renaming the saved tabs', async ()
   act(() => buttons[1].click());
   expect(onClose).toHaveBeenCalledWith(second.id);
   expect(second.title).toBe('Build');
+});
+it('moves focus to the adjacent close button after closing a row', async () => {
+  const rows = [
+    tab,
+    { ...tab, id: 'terminal:two', title: 'Second' },
+    { ...tab, id: 'terminal:three', title: 'Third' },
+  ];
+  const onCloseRow = vi.fn();
+  function Manager() {
+    const [tabs, setTabs] = useState(rows);
+    return (
+      <I18nProvider language="en">
+        <TerminalResources
+          scope={{ cwd, sessionId: 'current' }}
+          tabs={tabs}
+          onClose={(id) => {
+            onCloseRow(id);
+            setTabs((current) => current.filter((item) => item.id !== id));
+          }}
+          onSelect={onSelect}
+          dismiss={vi.fn()}
+        />
+      </I18nProvider>
+    );
+  }
+  await act(async () => root.render(<Manager />));
+  const closeButtons = () =>
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label^="Terminate and close:"]',
+      ),
+    );
+  expect(closeButtons()).toHaveLength(3);
+  const secondButton = closeButtons()[1]!;
+  secondButton.focus();
+  act(() => secondButton.click());
+  await vi.waitFor(() => {
+    expect(onCloseRow).toHaveBeenCalledWith('terminal:two');
+    expect(closeButtons()).toHaveLength(2);
+    expect(document.activeElement).toBe(closeButtons()[1]);
+  });
+  act(() => closeButtons()[1]!.click());
+  await vi.waitFor(() => {
+    expect(closeButtons()).toHaveLength(1);
+    expect(document.activeElement).toBe(closeButtons()[0]);
+  });
+  act(() => closeButtons()[0]!.click());
+  await vi.waitFor(() => {
+    expect(closeButtons()).toHaveLength(0);
+    expect(document.activeElement).toBe(
+      document.querySelector('[data-slot="dialog-content"]'),
+    );
+  });
 });
 it('shortens untitled labels but locates the full session id', async () => {
   const sessionId = '12345678-1111-2222-3333-444444444444';
@@ -378,6 +542,7 @@ it('restores only the requested owner and tab once, ignoring superseded navigati
   expect(currentOnly.catalog).toBeUndefined();
   const remote = scoped.catalog!;
   expect(remote.saved('other')).toEqual([tab]);
+  expect(remote.saved('missing-session')).toEqual([]);
   remote.locate('other', tab.id);
   expect(load).toHaveBeenCalledWith('other', cwd);
   expect(jump.take('wrong', [tab])).toBeUndefined();

@@ -252,9 +252,13 @@ describe('TerminalPanel', () => {
       expect(alert?.textContent).toContain(notice);
       act(() => alert?.querySelector('button')?.click());
       expect(manage).toHaveBeenCalledOnce();
-      expect(ws.send).not.toHaveBeenCalledWith(
-        expect.stringContaining('release'),
-      );
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      expect(
+        FakeWebSocket.instances.some(
+          (instance) =>
+            new URL(instance.url).searchParams.get('release') === '1',
+        ),
+      ).toBe(false);
     },
   );
 
@@ -1103,6 +1107,37 @@ describe('TerminalPanel', () => {
     act(() => focus.current?.());
     expect(terminal.focus).toHaveBeenCalledOnce();
     expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  it('does not focus through the imperative handle on coarse pointer devices', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(hover: none) and (pointer: coarse)',
+    }));
+    const focus = { current: null as (() => void) | null };
+    act(() =>
+      root.render(<TerminalPanel terminalId="terminal:one" focusRef={focus} />),
+    );
+    await act(async () => vi.dynamicImportSettled());
+    terminal.focus.mockClear();
+    act(() => focus.current?.());
+    expect(terminal.focus).not.toHaveBeenCalled();
+  });
+
+  it('does not focus through the imperative handle when inactive', async () => {
+    const focus = { current: null as (() => void) | null };
+    act(() =>
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          active={false}
+          focusRef={focus}
+        />,
+      ),
+    );
+    await act(async () => vi.dynamicImportSettled());
+    terminal.focus.mockClear();
+    act(() => focus.current?.());
+    expect(terminal.focus).not.toHaveBeenCalled();
   });
 
   it('restores focus when its terminal tab becomes active', async () => {

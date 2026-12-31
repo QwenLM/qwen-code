@@ -9,6 +9,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
 import { ArtifactPanel } from './ArtifactPanel';
 
 vi.mock('../terminal/TerminalPanel', () => ({
@@ -206,6 +207,126 @@ it('returns focus to Add panel when the alert trigger is detached before dismiss
     dialog,
     container.querySelector('button[aria-label="Add panel"]'),
   );
+});
+
+it('keeps focus on the alert trigger inside a shadow-root portal', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('div');
+  const shadow = host.attachShadow({ mode: 'open' });
+  const mount = document.createElement('div');
+  const portalRoot = document.createElement('div');
+  portalRoot.dataset.webShellPortalRoot = '';
+  shadow.append(mount, portalRoot);
+  document.body.appendChild(container);
+  container.appendChild(host);
+  root = createRoot(mount);
+  act(() =>
+    root.render(
+      <WebShellPortalRootContext.Provider value={portalRoot}>
+        <I18nProvider language="en">
+          <ArtifactPanel
+            artifacts={[]}
+            tabs={[
+              {
+                id: 'term',
+                kind: 'terminal',
+                title: 'Shell',
+                workspaceCwd: '/workspace',
+              },
+            ]}
+            terminalScope={{ cwd: '/workspace' }}
+            workspaceCwd="/workspace"
+            activeTabId="term"
+            reviewChanges={[]}
+            selectedReviewPath={null}
+            onCreateTerminal={vi.fn()}
+            onRenameTerminal={vi.fn()}
+            onSelectTab={vi.fn()}
+            onCloseTab={vi.fn()}
+            onOpenFilePreview={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>
+      </WebShellPortalRootContext.Provider>,
+    ),
+  );
+  const trigger = Array.from(mount.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Manage from alert',
+  )!;
+  act(() => trigger.click());
+  const dialog = shadow.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog).not.toBeNull();
+  await act(async () => {
+    dialog.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await vi.waitFor(() => {
+    expect(shadow.querySelector('[role="dialog"]')).toBeNull();
+    expect(shadow.activeElement).toBe(trigger);
+  });
+});
+
+it.each([
+  {
+    name: 'a foreign-workspace terminal',
+    tabs: [
+      {
+        id: 'term',
+        kind: 'terminal' as const,
+        title: 'Shell',
+        workspaceCwd: '/other',
+      },
+    ],
+    terminalScope: { cwd: '/workspace' },
+  },
+  {
+    name: 'a missing terminal scope',
+    tabs: [
+      {
+        id: 'term',
+        kind: 'terminal' as const,
+        title: 'Shell',
+        workspaceCwd: '/workspace',
+      },
+    ],
+    terminalScope: undefined,
+  },
+])('omits onManage for $name', ({ tabs, terminalScope }) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <ArtifactPanel
+          artifacts={[]}
+          tabs={tabs}
+          terminalScope={terminalScope}
+          workspaceCwd="/workspace"
+          activeTabId="term"
+          reviewChanges={[]}
+          selectedReviewPath={null}
+          onCreateTerminal={vi.fn()}
+          onRenameTerminal={vi.fn()}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onOpenFilePreview={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    ),
+  );
+  expect(
+    Array.from(container.querySelectorAll('button')).some(
+      (button) => button.textContent === 'Manage from alert',
+    ),
+  ).toBe(false);
 });
 
 it('creates a terminal without an open callback or event argument', () => {

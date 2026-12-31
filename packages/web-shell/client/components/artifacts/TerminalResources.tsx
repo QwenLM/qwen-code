@@ -22,6 +22,7 @@ import {
 import { useI18n } from '../../i18n';
 import { terminalResources } from '../../i18n/terminal-resources';
 import { loadSessionCatalogOnce } from '../../session-catalog/session-catalog-store';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import { Button } from '../ui/button';
 import {
   Dialog,
@@ -140,7 +141,8 @@ export function TerminalManagerHost({
         ? returnTarget
         : fallback;
     if (target?.isConnected) target.focus();
-    if (document.activeElement !== target) fallback?.focus();
+    if (!target || getShadowAwareActiveElement(target) !== target)
+      fallback?.focus();
   };
   return (
     <TerminalResources
@@ -344,12 +346,14 @@ export function TerminalResources({
     const name = `${owner} · ${tab.title}`;
     names.set(name, (names.get(name) ?? 0) + 1);
   }
-  let number = 1;
+  const numbers = new Map<string, number>();
   for (const row of rows) {
     const name = `${row.owner} · ${row.tab.title}`;
     if (names.get(name) === 1) continue;
+    let number = numbers.get(name) ?? 1;
     while (names.has(`${name} · #${number}`)) number++;
-    row.tab = { ...row.tab, title: `${row.tab.title} · #${number++}` };
+    numbers.set(name, number + 1);
+    row.tab = { ...row.tab, title: `${row.tab.title} · #${number}` };
   }
   return (
     <Dialog
@@ -413,12 +417,24 @@ export function TerminalResources({
                   <Button
                     size="sm"
                     variant="ghost"
+                    data-terminal-manager-close=""
                     aria-label={`${t('terminal.tabs.close')}: ${tab.title}`}
-                    onClick={() => {
+                    onClick={(event) => {
+                      const closeButton = event.currentTarget;
+                      const closeButtons = () =>
+                        Array.from(
+                          contentRef.current?.querySelectorAll<HTMLButtonElement>(
+                            '[data-terminal-manager-close]',
+                          ) ?? [],
+                        );
+                      const rowIndex = closeButtons().indexOf(closeButton);
                       onClose(tab.id);
                       setTimeout(() => {
-                        if (document.activeElement === document.body)
-                          contentRef.current?.focus();
+                        if (closeButton.isConnected) return;
+                        const buttons = closeButtons();
+                        const next =
+                          buttons[Math.min(rowIndex, buttons.length - 1)];
+                        (next ?? contentRef.current)?.focus();
                       }, 0);
                     }}
                   >

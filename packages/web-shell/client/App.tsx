@@ -8407,11 +8407,12 @@ export function App({
       artifactPanelStateBySessionRef.current.delete(nextSessionId);
       artifactPanelStateBySessionRef.current.set(nextSessionId, currentState);
     };
-    const retainCurrentTrajectory = () => {
+    const retainCurrentTrajectory = (keepAll = false) => {
       const retainedTabs = artifactPanelTabsRef.current.filter(
         (tab) =>
           previousSessionId === nextSessionId &&
-          ((tab.kind === 'team' && tab.sessionId === nextSessionId) ||
+          (keepAll ||
+            (tab.kind === 'team' && tab.sessionId === nextSessionId) ||
             (tab.kind === 'swarm' && tab.sessionId === nextSessionId) ||
             (trajectoryAvailable &&
               tab.kind === 'trajectory' &&
@@ -8443,6 +8444,9 @@ export function App({
       artifactsLoading ||
       !workspace.capabilities
     ) {
+      const preservePendingTabs =
+        previousSessionId === nextSessionId &&
+        artifactPanelRestoredSessionKeyRef.current !== nextSessionId;
       saveCurrentState();
       artifactPanelRestoredSessionKeyRef.current = undefined;
       const pendingState =
@@ -8455,7 +8459,7 @@ export function App({
       setArtifactPanelRestoring(shouldOpen);
       setSuppressArtifactDockOpenAnimation(shouldOpen);
       setArtifactPanelOpen(shouldOpen);
-      retainCurrentTrajectory();
+      retainCurrentTrajectory(preservePendingTabs);
       return;
     }
 
