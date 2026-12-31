@@ -35,6 +35,7 @@ it.each([
 ])('keeps %s separate without rewriting the label or snippet', (suffix) => {
   const prefix = '修复工作区切换后会话列表丢失的问题';
   const inner = title(prefix + suffix);
+  expect(inner.getAttribute('dir')).toBe('auto');
   expect(inner.hasAttribute('data-title-suffix')).toBe(true);
   expect(inner.textContent).toBe(prefix + suffix);
   expect(inner.firstElementChild?.textContent).toBe(prefix);
@@ -73,6 +74,7 @@ it.each([
   'Fix #23104\n',
 ])('leaves %s intact for end truncation', (label) => {
   const inner = title(label);
+  expect(inner.getAttribute('dir')).toBe('auto');
   expect(inner.textContent).toBe(label);
   expect(inner.childElementCount).toBe(0);
 });
@@ -156,6 +158,7 @@ it('copies split title selections and title-to-snippet selections without flex b
 it('keeps non-desktop labels in a single text node', () => {
   const inner = title('标题 · 桌面端', false);
   expect(inner.hasAttribute('data-desktop-title')).toBe(false);
+  expect(inner.hasAttribute('dir')).toBe(false);
   expect(inner.childElementCount).toBe(0);
 });
 
@@ -166,6 +169,7 @@ it('keeps a screen-reader prefix inline without marking a split suffix', () => {
   );
   const inner = host.querySelector('[data-desktop-title]')!;
   expect(inner.hasAttribute('data-title-suffix')).toBe(false);
+  expect(inner.hasAttribute('dir')).toBe(false);
   expect(inner.querySelector('.sr-only')?.textContent).toBe('Nightly · ');
   expect(inner.textContent).toBe('Nightly · 08-31 09:30');
 });

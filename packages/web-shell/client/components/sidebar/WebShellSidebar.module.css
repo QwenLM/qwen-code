@@ -2330,8 +2330,27 @@ button.livePendingSession:hover {
   text-overflow: ellipsis;
 }
 
+/* dir=auto follows the title's own reading direction; keep the text block
+   aligned to the row's start so RTL rows still right-align LTR titles. */
+.sessionText:dir(rtl) .sessionTextInner[data-desktop-title] {
+  text-align: right;
+}
+
+.sessionText:dir(ltr) .sessionTextInner[data-desktop-title] {
+  text-align: left;
+}
+
 .sessionTextInner[data-desktop-title][data-title-suffix] {
   display: flex;
+}
+
+/* Flex order follows the title direction, so align a mismatched title to
+   the row's start instead of the opposite edge. */
+.sessionText:dir(ltr)
+  .sessionTextInner[data-desktop-title][data-title-suffix]:dir(rtl),
+.sessionText:dir(rtl)
+  .sessionTextInner[data-desktop-title][data-title-suffix]:dir(ltr) {
+  justify-content: flex-end;
 }
 
 .sessionTextInner[data-desktop-title][data-title-suffix] > span:first-child {

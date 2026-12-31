@@ -170,6 +170,7 @@ export function SessionTitle({
     >
       <span
         className={styles.sessionTextInner}
+        dir={desktop && !srPrefix ? 'auto' : undefined}
         data-desktop-title={desktop || undefined}
         data-title-suffix={suffix ? '' : undefined}
       >

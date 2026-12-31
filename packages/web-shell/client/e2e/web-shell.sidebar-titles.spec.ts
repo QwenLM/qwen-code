@@ -175,13 +175,31 @@ test('flipped RTL details card clears the overhanging trigger @smoke', async ({
 }, testInfo) => {
   const prefix = '修复工作区切换后会话列表丢失的问题并核对所有项目的历史会话';
   const displayName = `${prefix} · 桌面端`;
+  const arabicTitle = 'مرحبا بالعالم هذا عنوان طويل جدا للاختبار · تجربة';
   const scenario = createWebShellDaemonScenario({ displayName });
+  scenario.sessions.push({
+    sessionId: 'arabic-split',
+    workspaceCwd: scenario.workspaceCwd,
+    displayName: arabicTitle,
+  });
   const daemon = await installScenario(
     page,
     scenario,
     resolveBaseURL(testInfo),
   );
   await gotoSession(page, scenario, daemon, 'light');
+  const arabic = page
+    .locator('aside [data-web-shell-session-title]')
+    .filter({ hasText: arabicTitle })
+    .first();
+  await expect(arabic).toBeVisible();
+  const arabicSpans = arabic.locator('[data-desktop-title] > span');
+  await expect(arabicSpans).toHaveCount(2);
+  const arabicPrefix = (await arabicSpans.nth(0).boundingBox())!;
+  const arabicSuffix = (await arabicSpans.nth(1).boundingBox())!;
+  expect(arabicSuffix.x + arabicSuffix.width).toBeLessThanOrEqual(
+    arabicPrefix.x + 1,
+  );
   await page.evaluate(() => {
     document.querySelector('[data-web-shell-root]')?.setAttribute('dir', 'rtl');
     document.documentElement.dir = 'rtl';
@@ -196,6 +214,20 @@ test('flipped RTL details card clears the overhanging trigger @smoke', async ({
   const button = row.locator('button[aria-haspopup="menu"]');
   await expect(title).toBeVisible();
   await page.evaluate(() => document.fonts.ready.then(() => true));
+  const splitSpans = title.locator('[data-desktop-title] > span');
+  await expect(splitSpans).toHaveCount(2);
+  const titleBox = (await title.boundingBox())!;
+  const chinesePrefix = (await splitSpans.nth(0).boundingBox())!;
+  const chineseSuffix = (await splitSpans.nth(1).boundingBox())!;
+  expect(chinesePrefix.x + chinesePrefix.width).toBeLessThanOrEqual(
+    chineseSuffix.x + 1,
+  );
+  expect(chineseSuffix.x + chineseSuffix.width).toBeLessThanOrEqual(
+    titleBox.x + titleBox.width + 0.5,
+  );
+  expect(
+    await splitSpans.nth(0).evaluate((el) => el.scrollWidth > el.clientWidth),
+  ).toBe(true);
   const sidebar = (await page.locator('aside').first().boundingBox())!;
   expect(sidebar.x).toBeGreaterThan(page.viewportSize()!.width / 2);
   await title.hover();

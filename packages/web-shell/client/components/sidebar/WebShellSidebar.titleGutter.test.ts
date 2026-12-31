@@ -40,4 +40,22 @@ describe('sidebar title gutter rules', () => {
     expect(slide).toHaveLength(1);
     expect(slide[0].decls['--tw-enter-translate-x']).toBe('0px');
   });
+
+  it('aligns desktop titles to the row start and keeps split order by title direction', () => {
+    expect(
+      matchingRules(
+        /^\.sessionText:dir\(rtl\) \.sessionTextInner\[data-desktop-title\]$/,
+      )[0]?.decls['text-align'],
+    ).toBe('right');
+    expect(
+      matchingRules(
+        /^\.sessionText:dir\(ltr\) \.sessionTextInner\[data-desktop-title\]$/,
+      )[0]?.decls['text-align'],
+    ).toBe('left');
+    expect(
+      matchingRules(
+        /^\.sessionText:dir\(ltr\) \.sessionTextInner\[data-desktop-title\]\[data-title-suffix\]:dir\(rtl\), \.sessionText:dir\(rtl\) \.sessionTextInner\[data-desktop-title\]\[data-title-suffix\]:dir\(ltr\)$/,
+      )[0]?.decls['justify-content'],
+    ).toBe('flex-end');
+  });
 });
