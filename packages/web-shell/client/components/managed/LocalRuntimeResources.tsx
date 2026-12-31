@@ -21,6 +21,8 @@ type Resource = {
   lastActiveAt?: string;
   rssBytes?: number;
   pid?: number;
+  external?: boolean;
+  canReleaseExternal?: boolean;
 };
 
 type Props = {
@@ -54,6 +56,13 @@ function isResource(item: Resource): boolean {
     !!item.workspaceId.trim() &&
     typeof item.workspaceName === 'string' &&
     ['idle', 'busy', 'unknown', 'retired'].includes(item.state) &&
+    (item.external === undefined || typeof item.external === 'boolean') &&
+    (item.canReleaseExternal === undefined ||
+      (item.canReleaseExternal === true &&
+        item.external === true &&
+        item.state === 'unknown' &&
+        item.pid == null)) &&
+    (!item.external || item.state !== 'idle') &&
     (item.pid == null || (Number.isSafeInteger(item.pid) && item.pid > 0)) &&
     (item.rssBytes == null ||
       (Number.isSafeInteger(item.rssBytes) && item.rssBytes >= 0)) &&
@@ -81,6 +90,8 @@ function uniqueResources(items: Resource[]) {
     }
     if (
       previous.workspaceId !== item.workspaceId ||
+      previous.external !== item.external ||
+      previous.canReleaseExternal !== item.canReleaseExternal ||
       previous.pid !== item.pid
     ) {
       throw new Error();
@@ -198,7 +209,9 @@ function Inventory({
     if (!controller || controller.signal.aborted) return;
     setPending(true);
     const timer = setTimeout(() => controller.abort(), 60_000);
-    const ids = targets.map((item) => item.id);
+    const ids = targets.map((item) =>
+      item.canReleaseExternal ? `external/${item.id}` : item.id,
+    );
     const results = new Map<string, boolean | undefined>();
     try {
       const response = await request(`${path}/release`, {
@@ -265,10 +278,13 @@ function Inventory({
 
   if (preview) {
     const total = estimate(preview);
+    const remote = preview[0]?.canReleaseExternal;
     return (
       <div className="mt-2 space-y-2 rounded-md border border-border p-3">
         <strong>
-          {t('resources.preview', { count: preview.length, total })}
+          {remote
+            ? t('resources.remoteRelease')
+            : t('resources.preview', { count: preview.length, total })}
         </strong>
         <p>{t('resources.notice')}</p>
         <ul className="max-h-[35vh] overflow-auto tabular-nums" tabIndex={0}>
@@ -466,21 +482,28 @@ function Inventory({
                       </a>
                     ))}
                     <div className="text-xs text-muted-foreground">
-                      {t(`resources.${item.state}`)} ·{' '}
+                      {t(
+                        `resources.${item.canReleaseExternal ? 'idle' : item.state}`,
+                      )}{' '}
+                      ·{' '}
                       {item.pid && (owners.get(item.pid) ?? 0) > 1
                         ? `${t('resources.shared')} ${item.pid}`
                         : 'RSS'}{' '}
                       · {formatManagedBytes(item.rssBytes)}
                     </div>
                   </div>
-                  {item.state === 'idle' && (
+                  {(item.state === 'idle' || item.canReleaseExternal) && (
                     <Button
                       type="button"
                       variant="outline"
                       className={action}
                       onClick={() => setPreview([item])}
                     >
-                      {t('resources.release')}
+                      {t(
+                        item.canReleaseExternal
+                          ? 'resources.remoteRelease'
+                          : 'resources.release',
+                      )}
                     </Button>
                   )}
                 </div>

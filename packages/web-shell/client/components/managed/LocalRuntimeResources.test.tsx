@@ -269,3 +269,36 @@ it('confirms the exact idle snapshot and reports partial failures after reload',
   expect(host.textContent).toContain('second · Not released');
   expect(host.textContent).toContain('No runtime resources yet');
 });
+
+it('previews one remote release without including it in bulk selection', async () => {
+  const remote = {
+    ...item,
+    id: 'bound:4',
+    state: 'unknown',
+    external: true,
+    canReleaseExternal: true,
+  };
+  request
+    .mockResolvedValueOnce(Response.json({ items: [item, remote] }))
+    .mockResolvedValueOnce(
+      Response.json({ results: [{ id: 'external/bound:4', released: true }] }),
+    )
+    .mockResolvedValueOnce(Response.json({ items: [] }));
+  await click('Runtime resources');
+  expect(host.textContent).not.toContain('Release all matching idle');
+  await click('Release remote runtime');
+  expect(host.textContent).toContain(
+    'Sessions and workspace files are preserved',
+  );
+  await click('cancel');
+  expect(request).toHaveBeenCalledTimes(1);
+  await click('Release remote runtime');
+  await click('Confirm release');
+  expect(request).toHaveBeenNthCalledWith(
+    2,
+    '/managed/local/resources/release',
+    expect.objectContaining({
+      body: JSON.stringify({ ids: ['external/bound:4'] }),
+    }),
+  );
+});
