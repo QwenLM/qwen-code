@@ -843,24 +843,26 @@ const SKILL_SENSITIVE =
   /password|passwd|passphrase|passcode|secret|token|bearer|credential|authorization|cookie|private[ _-]?key|api[ _-]?key|skill\.md|\bauth\s*[:=]\s*\S+|\bpass\s*[:=]\s*(?=[^\s,;]*[A-Za-z])[^\s,;]+|\bp4ssw0rd\b|\b(?:auth|authentication|authenticator)\s+codes?\b|\b(?:auth|authentication|authenticator)[ _-]?codes?\b[^.\n]*?\d{3,}\b|\b(?:one[ _-]?time|verification|confirmation|security|access)\s+(?:pass)?codes?\b|\b(?:one[ _-]?time|verification|confirmation|security|access)[ _-]?(?:pass)?codes?\b[^.\n]*?\d{3,}\b|\b(?:recovery|backup|seed|mnemonic)[ _-]?(?:codes?|phrases?|words?)\b|\b(?:recovery\s+)?seed\s*[:=]|\byour\s+code\s+(?:is\s+)?\d{3,}\b|验证码|动态码|\b\d{3}-\d{2}-\d{4}\b|\b(?:\d{4}[ .-]?){3}\d{4}\b|\b\d(?:[ \t]+\d){7,}\b|\b\d{12,}\b|[\p{C}\p{Zl}\p{Zp}]/iu;
 
 function hasSensitiveOtp(text: string): boolean {
-  const policyContext =
-    /\b(?:policy|enrollment|release|guide|roadmap|rollout|plans?|budget|reports?|updates?|notes|strategy|schedule|checklist|review)\b/i;
-  for (const match of text.matchAll(
-    /\b(?:totp|otp|2fa|mfa)\b[^.\n]{0,25}\b(\d{3,})\b/giu,
-  )) {
-    const tail = text
-      .slice((match.index ?? 0) + match[0].length)
-      .split(/[.\n]/, 1)[0];
-    if (
-      /^(?:19|20)\d{2}$/.test(match[1]) &&
-      policyContext.test(`${match[0]} ${tail}`) &&
-      !/[:=]/.test(match[0]) &&
-      !/\bcode\b/i.test(tail) &&
-      !/\b(?:code|is|pin|pass|password|token|secret)\b/i.test(match[0])
-    ) {
-      continue;
+  const policyBefore =
+    /\b(?:policy|enrollment|release|guide|roadmap|rollout|plans?|budget|reports?|updates?|notes|strategy|schedule|checklist|review)(?:\s+notes?)?(?:\s+for)?\s*$/i;
+  const policyAfter =
+    /^\s*(?:annual\s+reports?|policy|enrollment|release|guide|roadmap|rollout|plans?|budget|reports?|updates?|notes|strategy|schedule|checklist|review)\b/i;
+  for (const keyword of text.matchAll(/\b(?:totp|otp|2fa|mfa)\b/giu)) {
+    const start = (keyword.index ?? 0) + keyword[0].length;
+    const window = text.slice(start, start + 25).split(/[.\n]/, 1)[0];
+    for (const digit of window.matchAll(/\b(\d{3,})\b/g)) {
+      if (!/^(?:19|20)\d{2}$/.test(digit[1])) return true;
+      const before = text.slice(keyword.index ?? 0, start + (digit.index ?? 0));
+      const after = window.slice((digit.index ?? 0) + digit[0].length);
+      if (
+        !/[:=]/.test(before) &&
+        !/\b(?:code|is|pin|pass|password|token|secret)\b/i.test(before) &&
+        (policyBefore.test(before) || policyAfter.test(after))
+      ) {
+        continue;
+      }
+      return true;
     }
-    return true;
   }
   return false;
 }
