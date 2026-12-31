@@ -165,8 +165,8 @@ describe('SkillManager workspace anchor for subdirectory workingDir', () => {
     const skillManager = new SkillManager(config);
     await skillManager.refreshCache();
 
-    // `edit({ file_path: 'src/app.ts' })` touches the session's own file, which
-    // the tools resolve against the session directory.
+    // Tools that accept a relative path resolve it against the session
+    // directory (`grep_search`); `edit` rejects relative paths outright.
     expect(await skillManager.matchAndActivateByPath('src/app.ts')).toEqual([
       'session-src-skill',
     ]);

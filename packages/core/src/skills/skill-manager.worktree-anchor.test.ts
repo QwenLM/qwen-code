@@ -195,6 +195,34 @@ describe('SkillManager anchor for worktree-isolated sessions', () => {
     ]);
   });
 
+  it('never anchors above the repository when an ancestor carries a .git file', async () => {
+    const parent = createTempDir('qwen-skill-wt-escape-');
+    const wsRoot = path.join(parent, 'ws');
+    fs.mkdirSync(path.join(wsRoot, '.git', 'worktrees', 'x'), {
+      recursive: true,
+    });
+    // A `.git` file planted in an ancestor of the bound workspace claims to be
+    // a linked worktree of it. It is not this session's checkout, so it must
+    // never become the project-skills anchor.
+    fs.writeFileSync(
+      path.join(parent, '.git'),
+      `gitdir: ${path.join(wsRoot, '.git', 'worktrees', 'x')}\n`,
+      'utf8',
+    );
+
+    writeSkill(parent, 'ancestor-skill');
+    writeSkill(wsRoot, 'ws-skill');
+
+    const skillManager = new SkillManager(worktreeConfig(wsRoot, wsRoot));
+
+    const baseDirs = skillManager.getSkillsBaseDirs('project');
+    expect(baseDirs).toContain(path.join(wsRoot, '.qwen', 'skills'));
+    expect(baseDirs).not.toContain(path.join(parent, '.qwen', 'skills'));
+
+    const projectSkills = await skillManager.listSkills({ level: 'project' });
+    expect(projectSkills.map((s) => s.name)).toEqual(['ws-skill']);
+  });
+
   it('anchors on the worktree checkout root when the session is a subdirectory of it', async () => {
     const wsRoot = createTempDir('qwen-skill-wt-cfg-sub-');
     const worktreeDir = path.join(wsRoot, '.qwen', 'worktrees', 't1');

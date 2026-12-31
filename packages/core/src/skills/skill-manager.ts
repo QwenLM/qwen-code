@@ -44,7 +44,7 @@ import {
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isNodeError } from '../utils/errors.js';
 import { normalizeContent } from '../utils/textUtils.js';
-import { expandHomeDir } from '../utils/paths.js';
+import { expandHomeDir, isSubpath } from '../utils/paths.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
 import { findGitRoot } from '../utils/gitUtils.js';
 import { isLinkedWorktreeOfBase } from '../utils/workspace-artifact-path.js';
@@ -1178,7 +1178,9 @@ export class SkillManager {
           return configured.worktreePath;
         }
         const parent = path.dirname(cursor);
-        if (parent === cursor) {
+        // Stop at the repository boundary: an ancestor `.git` planted above the
+        // bound workspace must never become the project-skills anchor.
+        if (parent === cursor || !isSubpath(repoRoot, parent)) {
           return workspaceRoot;
         }
         cursor = parent;
