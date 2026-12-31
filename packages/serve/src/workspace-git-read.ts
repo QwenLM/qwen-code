@@ -8,15 +8,19 @@ import { spawn } from 'node:child_process';
 import { constants, createWriteStream } from 'node:fs';
 import {
   lstat,
+  mkdir,
   mkdtemp,
   open,
   readdir,
   readFile,
+  realpath,
   rm,
+  symlink,
   utimes,
+  writeFile,
 } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 import {
@@ -229,7 +233,17 @@ export function execGit(
 function reader(
   root: string,
   deadline: number,
-  { indexFile, signal }: { indexFile?: string; signal?: AbortSignal },
+  {
+    indexFile,
+    gitDir,
+    signal,
+    fatal = false,
+  }: {
+    indexFile?: string;
+    gitDir?: string;
+    signal?: AbortSignal;
+    fatal?: boolean;
+  },
 ): Git {
   return async (...args) => {
     const timeout = Math.min(5000, deadline - Date.now());
@@ -250,10 +264,11 @@ function reader(
       GIT_TERMINAL_PROMPT: '0',
       GIT_ALLOW_PROTOCOL: '',
       ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}),
+      ...(gitDir ? { GIT_COMMON_DIR: gitDir } : {}),
     };
     const output = await execGit(
       [
-        '--git-dir=.git',
+        `--git-dir=${gitDir ?? '.git'}`,
         '--work-tree=.',
         '--no-pager',
         '--no-optional-locks',
@@ -273,7 +288,9 @@ function reader(
       ],
       { cwd: root, timeout, env, signal, maxBytes: MAX_STDOUT_BYTES },
     );
-    return output.toString('utf8');
+    return fatal
+      ? new TextDecoder('utf-8', { fatal: true }).decode(output)
+      : output.toString('utf8');
   };
 }
 
@@ -301,7 +318,11 @@ async function canDiffFile(root: string, path: string) {
     current = join(current, segment);
     const info = await stat(current);
     // A deleted HEAD path can now be a directory or have a file as its parent.
-    if (!info || info.isFile()) break;
+    if (!info) break;
+    if (info.isFile()) {
+      if (info.nlink !== 1n) return false;
+      break;
+    }
     if (!info.isDirectory() || (await stat(join(current, '.git'))))
       return false;
   }
@@ -686,6 +707,126 @@ async function history(
   };
 }
 
+function isUnsafeIndexPath(entry: string): boolean {
+  if (entry.startsWith('/') || /^[a-z]:/i.test(entry)) return true;
+  for (const ch of entry) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code <= 0x1f || code === 0x7f || ch === '\\') return true;
+  }
+  return entry
+    .split('/')
+    .some(
+      (segment) =>
+        segment === '' ||
+        segment === '.' ||
+        segment === '..' ||
+        segment === '.git',
+    );
+}
+
+function isUnsafeGitKey(
+  key: string,
+  options?: ReadWorkspaceGitOptions,
+): boolean {
+  return (
+    /^(filter|include|includeif)\./i.test(key) ||
+    /^core\.(worktree|attributesfile|excludesfile|fsmonitor)$/i.test(key) ||
+    (!options?.allowOverriddenHooksPath && /^core\.hookspath$/i.test(key)) ||
+    (!options?.allowOfflinePartialClone &&
+      /^(extensions\.partialclone|remote\..*\.promisor)$/is.test(key)) ||
+    /^diff\.(external|orderfile|.*\.(command|textconv))$/is.test(key) ||
+    /^merge\..*\.driver$/is.test(key)
+  );
+}
+
+async function readPrivateSmallFile(file: string, maxBytes: number) {
+  let handle: Awaited<ReturnType<typeof openNoFollowWithParentIdentity>>;
+  try {
+    handle = await openNoFollowWithParentIdentity(file, { nonBlocking: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > maxBytes) throw new ReadError();
+    const bytes = Buffer.alloc(info.size);
+    if (info.size > 0 && (await handle.read(bytes)).bytesRead !== info.size)
+      throw new ReadError();
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function buildReadOverlay(
+  realGitDir: string,
+  indexTemp: string,
+): Promise<string> {
+  const gitDir = join(indexTemp, 'git');
+  const commondirText = await readPrivateSmallFile(
+    join(realGitDir, 'commondir'),
+    8192,
+  );
+  const commonDir = commondirText
+    ? await realpath(resolve(realGitDir, commondirText.toString('utf8').trim()))
+    : realGitDir;
+  await mkdir(join(gitDir, 'info'), { recursive: true, mode: 0o700 });
+  const link = async (target: string, name: string) => {
+    if (await stat(target)) await symlink(target, join(gitDir, name));
+  };
+  await link(join(commonDir, 'objects'), 'objects');
+  await link(join(commonDir, 'refs'), 'refs');
+  await link(join(commonDir, 'packed-refs'), 'packed-refs');
+  await link(join(commonDir, 'shallow'), 'shallow');
+  const worktreeReftable = commondirText
+    ? await stat(join(realGitDir, 'reftable'))
+    : null;
+  await link(
+    worktreeReftable
+      ? join(realGitDir, 'reftable')
+      : join(commonDir, 'reftable'),
+    'reftable',
+  );
+  if (await stat(join(commonDir, 'info', 'exclude')))
+    await symlink(
+      join(commonDir, 'info', 'exclude'),
+      join(gitDir, 'info', 'exclude'),
+    );
+  const infoAttributes =
+    (await readPrivateSmallFile(
+      join(commonDir, 'info', 'attributes'),
+      256 * 1024,
+    )) ?? Buffer.alloc(0);
+  const infoText = infoAttributes.toString('utf8');
+  await writeFile(
+    join(gitDir, 'info', 'attributes'),
+    `${infoText.endsWith('\n') || !infoText ? infoText : infoText + '\n'}* -filter\n`,
+    { mode: 0o600 },
+  );
+  if (commondirText)
+    await writeFile(join(gitDir, 'commondir'), `${commonDir}\n`, {
+      mode: 0o600,
+    });
+  const head = await readPrivateSmallFile(join(realGitDir, 'HEAD'), 64 * 1024);
+  const config = await readPrivateSmallFile(
+    join(commonDir, 'config'),
+    4 * 1024 * 1024,
+  );
+  if (!head || !config) throw new ReadError();
+  await writeFile(join(gitDir, 'HEAD'), head, { mode: 0o600 });
+  await writeFile(join(gitDir, 'config'), config, { mode: 0o600 });
+  const worktreeConfig = await readPrivateSmallFile(
+    join(realGitDir, 'config.worktree'),
+    4 * 1024 * 1024,
+  );
+  if (worktreeConfig)
+    await writeFile(join(gitDir, 'config.worktree'), worktreeConfig, {
+      mode: 0o600,
+    });
+  return gitDir;
+}
+
 export async function checkedGitDirectory(
   root: string,
   deadline: number,
@@ -700,16 +841,7 @@ export async function checkedGitDirectory(
     await scanGit('config', '--no-includes', '--name-only', '--list', '-z'),
   );
   for (const key of keys) {
-    if (
-      /^(filter|include|includeif)\./i.test(key) ||
-      /^core\.(worktree|attributesfile|excludesfile|fsmonitor)$/i.test(key) ||
-      (!options?.allowOverriddenHooksPath && /^core\.hookspath$/i.test(key)) ||
-      (!options?.allowOfflinePartialClone &&
-        /^(extensions\.partialclone|remote\..*\.promisor)$/is.test(key)) ||
-      /^diff\.(external|orderfile|.*\.(command|textconv))$/is.test(key) ||
-      /^merge\..*\.driver$/is.test(key)
-    )
-      throw new ReadError();
+    if (isUnsafeGitKey(key, options)) throw new ReadError();
   }
   return (await scanGit('rev-parse', '--absolute-git-dir')).trimEnd();
 }
@@ -736,12 +868,26 @@ export const readWorkspaceGit: GitReader = async (
     const dir = await checkedGitDirectory(root, deadline, undefined, options);
     // git diff can rewrite stat-dirty index entries even with optional locks off.
     indexTemp = await mkdtemp(join(tmpdir(), 'qwen-git-read-'));
+    const realGitDir = await realpath(dir);
+    const overlayDir = await buildReadOverlay(realGitDir, indexTemp);
     const indexFile = join(indexTemp, 'index');
-    const git = reader(root, deadline, { indexFile });
+    const git = reader(root, deadline, {
+      indexFile,
+      gitDir: overlayDir,
+      fatal: options?.verifyHeadAndIndex,
+    });
+    for (const key of records(
+      await git('config', '--no-includes', '--name-only', '--list', '-z'),
+    )) {
+      if (isUnsafeGitKey(key, options)) throw new ReadError();
+    }
     const before = options?.verifyHeadAndIndex
       ? await headAndIndexSnapshot(dir, git)
       : undefined;
     await copyIndex(dir, indexFile);
+    for (const entry of (await git('ls-files', '--cached', '-z')).split('\0')) {
+      if (entry && isUnsafeIndexPath(entry)) throw new ReadError();
+    }
     const result = await readGitData(root, dir, git, query, deadline);
     if (
       before !== undefined &&

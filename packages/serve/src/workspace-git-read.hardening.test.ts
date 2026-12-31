@@ -5,6 +5,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   linkSync,
@@ -197,4 +198,52 @@ it('refuses tracked hardlinks pointing outside the workspace in diff previews', 
   symlinkSync(secret, join(root, 'linked.txt'));
   const diff = await readWorkspaceGit(root, { operation: 'diff' });
   expect(JSON.stringify(diff)).not.toContain('OUTSIDE_HARDLINK_SECRET_99');
+});
+
+it('refuses a forged index entry with .. path before any diff can read outside the root', async () => {
+  const secretName = 'secret-outside-repo.txt';
+  writeFileSync(join(temp, secretName), 'SUPER_SECRET_TOKEN=sk-do-not-leak\n');
+  const baseBuf = Buffer.from('placeholder base content\n');
+  const blobSha = createHash('sha1')
+    .update(`blob ${baseBuf.length}\0`)
+    .update(baseBuf)
+    .digest();
+  execFileSync('git', ['hash-object', '-w', '--stdin'], {
+    cwd: root,
+    input: baseBuf,
+    stdio: ['pipe', 'ignore', 'ignore'],
+  });
+
+  const pathBytes = Buffer.from(`../${secretName}`, 'utf8');
+  const pad = 8 - ((62 + pathBytes.length) % 8);
+  const entry = Buffer.alloc(62 + pathBytes.length + pad);
+  entry.writeUInt32BE(0o100644, 24);
+  blobSha.copy(entry, 40);
+  entry.writeUInt16BE(pathBytes.length, 60);
+  pathBytes.copy(entry, 62);
+  const header = Buffer.alloc(12);
+  header.write('DIRC', 0, 'ascii');
+  header.writeUInt32BE(2, 4);
+  header.writeUInt32BE(1, 8);
+  const body = Buffer.concat([header, entry]);
+  const forgedIndex = join(temp, 'forged.index');
+  writeFileSync(
+    forgedIndex,
+    Buffer.concat([body, createHash('sha1').update(body).digest()]),
+  );
+
+  const raw = execFileSync('git', ['diff', '--no-color'], {
+    cwd: root,
+    env: { ...process.env, GIT_INDEX_FILE: forgedIndex },
+    encoding: 'utf8',
+  });
+  expect(raw).toContain('SUPER_SECRET_TOKEN=sk-do-not-leak');
+
+  writeFileSync(join(root, '.git', 'index'), readFileSync(forgedIndex));
+  await expect(
+    readWorkspaceGit(root, { operation: 'diff' }),
+  ).rejects.toMatchObject({ code: 'workspace_git_unavailable' });
+  await expect(
+    readWorkspaceGit(root, { operation: 'status' }),
+  ).rejects.toMatchObject({ code: 'workspace_git_unavailable' });
 });

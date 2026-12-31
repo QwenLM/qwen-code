@@ -20,6 +20,8 @@ The proxy requests `includeRemoved` when it needs to distinguish a confirmed rem
 
 Both Worker `diff` and Serve `readWorkspaceGit` refuse tracked regular files with link count `nlink !== 1` so hard-linked content outside the workspace never appears in `diff` files or hunks; numstat line totals may still count hidden paths, and a Worker diff fails closed when any cached index path or changed status path does not decode as UTF-8. Serve `readWorkspaceGit` runs all post-preflight git commands against a private temporary git-dir overlay whose `config` and `config.worktree` are single-read non-following copies scanned from those exact overlay files, its `info/attributes` appends `* -filter`, and overlay commands set `GIT_COMMON_DIR` to the overlay; linked worktrees keep `commondir` and `reftable` links, so swapping the live `.git/config` after preflight cannot load a filter driver on ordinary or linked checkouts.
 
+The shared Java EXTERNAL Git path speaks Worker Git protocol version 1. The Serve-managed worker menu endpoint keeps its earlier request shape through a separate legacy Worker handler selected by the absence of `protocolVersion`, so both the generic managed Git read and the workspace menu stay functional.
+
 Only a confirmed removal clears the matching selection outside a session. A missing list entry alone may indicate pagination. Git normalizes the comparison booleans for the overlay and preserves the special `core.autocrlf=input` mode.
 
 ## Acceptance
