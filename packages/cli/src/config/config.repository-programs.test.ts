@@ -112,11 +112,51 @@ describe('MCP servers and hooks of the repository', () => {
     },
   );
 
+  it('honors main checkout MCP rejections when launched from a subdirectory', async () => {
+    const server = { command: 'fixture' };
+    await loadMcpApprovals().setState(main, 'blocked', server, 'rejected');
+    fs.writeFileSync(
+      path.join(cwd, '.mcp.json'),
+      JSON.stringify({ mcpServers: { blocked: server } }),
+    );
+    const worktreeRoots = {
+      projectRoot: path.join(main, 'subdirectory'),
+      mainCheckoutRoot: main,
+    };
+
+    const config = await load(['-p', 'hello'], {}, worktreeRoots);
+
+    expect(config.isMcpServerPendingApproval('blocked')).toBe(true);
+  });
+
   const block = (command: string) => {
     const hooks = { SessionStart: [{ hooks: [{ type: 'command', command }] }] };
     const env = { files: {}, settings: null };
     return { root: main, hooks, resolved: hooks, env };
   };
+
+  it('withholds source checkout hooks when the target worktree is untrusted', async () => {
+    fs.writeFileSync(
+      path.join(dir, 'trustedFolders.json'),
+      JSON.stringify({
+        [fs.realpathSync(main)]: 'TRUST_FOLDER',
+        [fs.realpathSync(cwd)]: 'DO_NOT_TRUST',
+      }),
+    );
+    const approval = block('fixture');
+    const config = await load(
+      ['-p', 'hello'],
+      { security: { folderTrust: { enabled: true } } },
+      { projectHooks: approval.hooks, projectHooksApproval: approval },
+    );
+
+    expect(config.isTrustedFolder()).toBe(false);
+    expect(config.getProjectHooks()).toBeUndefined();
+
+    config.setHooksFromSettings({ projectHooks: approval.hooks });
+    config.setProjectHooksApproval(approval, 'approved');
+    expect(config.getProjectHooks()).toBeUndefined();
+  });
 
   it.each([
     ...UNATTENDED.map(([label, flags]) => [label, flags, true, false]),

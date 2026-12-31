@@ -472,6 +472,17 @@ describe('hook-approvals (hash-bound approval store)', () => {
       expect(getProjectHooksApprovalState(subject(), true)).toBe('rejected');
     });
 
+    it('keeps the hooks off when the decisions path cannot be resolved', () => {
+      const parent = path.join(dir, 'not-a-directory');
+      fs.writeFileSync(parent, '');
+      process.env['QWEN_CODE_HOOK_APPROVALS_PATH'] = path.join(
+        parent,
+        HOOK_APPROVALS_FILENAME,
+      );
+
+      expect(getProjectHooksApprovalState(subject(), true)).toBe('rejected');
+    });
+
     it.each([
       ['unattended', false, false, [true, true]],
       ['interactive', true, false, [false, false]],

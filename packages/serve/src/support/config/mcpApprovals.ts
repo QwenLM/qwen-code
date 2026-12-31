@@ -13,6 +13,7 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { hashMcpServerConfig } from '@qwen-code/qwen-code-core/mcp/configHash.js';
 import { atomicWriteFile } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { readConfigFile } from '@qwen-code/settings/config/read-config-file.js';
 import stripJsonComments from 'strip-json-comments';
 import { normalizeProjectRoot } from './approval-project-root.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
@@ -211,17 +212,18 @@ export function resetMcpApprovalsForTesting(): void {
 }
 
 export function loadMcpApprovals(): LoadedMcpApprovals {
-  if (loadedMcpApprovals) {
-    return loadedMcpApprovals;
-  }
+  loadedMcpApprovals ??= readMcpApprovals();
+  return loadedMcpApprovals;
+}
 
+function readMcpApprovals(): LoadedMcpApprovals {
   const errors: McpApprovalsError[] = [];
   let config: McpApprovalsConfig = {};
   const filePath = getMcpApprovalsPath();
 
   try {
-    if (fs.existsSync(filePath)) {
-      const content = fs.readFileSync(filePath, 'utf-8');
+    const content = readConfigFile(filePath);
+    if (content !== undefined) {
       const parsed: unknown = JSON.parse(stripJsonComments(content));
       if (
         typeof parsed !== 'object' ||
@@ -240,14 +242,10 @@ export function loadMcpApprovals(): LoadedMcpApprovals {
     errors.push({ message: getErrorMessage(error), path: filePath });
   }
 
-  loadedMcpApprovals = new LoadedMcpApprovals(
-    { path: filePath, config },
-    errors,
-  );
   for (const error of errors) {
     writeStderrLine(`Warning: MCP approvals file error: ${error.message}`);
   }
-  return loadedMcpApprovals;
+  return new LoadedMcpApprovals({ path: filePath, config }, errors);
 }
 
 /**
@@ -281,13 +279,15 @@ export function getPendingGatedMcpServers(
  */
 export function getRejectedGatedMcpServers(
   mcpServers: Record<string, MCPServerConfig>,
-  projectRoots: readonly string[],
+  projectRoots: ReadonlyArray<string | undefined>,
 ): string[] {
-  const approvals = loadMcpApprovals();
+  const approvals = readMcpApprovals();
   return Object.keys(mcpServers).filter(
     (name) =>
       isGatedMcpScope(mcpServers[name].scope) &&
-      projectRoots.some((root) => approvals.isRejected(root, name)),
+      projectRoots.some(
+        (root) => root !== undefined && approvals.isRejected(root, name),
+      ),
   );
 }
 

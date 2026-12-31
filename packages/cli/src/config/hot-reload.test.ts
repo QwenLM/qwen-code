@@ -36,6 +36,7 @@ import {
   mcpGatingEqual,
 } from './hot-reload.js';
 import {
+  LoadedMcpApprovals,
   loadMcpApprovals,
   resetMcpApprovalsForTesting,
 } from './mcpApprovals.js';
@@ -641,30 +642,44 @@ describe('registerMcpHotReload', () => {
     }
   });
 
-  it('unattended: starts an undecided server but not a rejected one that changed', async () => {
+  it('unattended: reads new rejections from the worktree and main checkout', async () => {
     const fc = makeFakeConfig(cwd, {
       settingsMcp: {},
       gating: {},
       unattended: true,
     });
+    const mainCheckoutRoot = path.join(cwd, 'main');
     Object.assign(settings, {
-      workspace: { path: path.join(cwd, '.qwen', 'settings.json') },
+      workspace: {
+        path: path.join(
+          mainCheckoutRoot,
+          'subdirectory',
+          '.qwen',
+          'settings.json',
+        ),
+      },
     });
-    await loadMcpApprovals().setState(
-      cwd,
-      'old',
-      { command: 'v1' },
-      'rejected',
+    const { file } = loadMcpApprovals();
+    registerMcpHotReload(
+      watcher,
+      settings,
+      fc.config,
+      undefined,
+      mainCheckoutRoot,
     );
-    registerMcpHotReload(watcher, settings, fc.config, undefined);
+    const otherProcess = new LoadedMcpApprovals({ ...file, config: {} }, []);
+    const old = { command: 'v1' };
+    await otherProcess.setState(cwd, 'old', old, 'rejected');
+    await otherProcess.setState(mainCheckoutRoot, 'main', old, 'rejected');
 
     merged.mcpServers = {
       new: { command: 'new', scope: 'workspace' },
       old: { command: 'v2', scope: 'workspace' },
+      main: { command: 'v2', scope: 'workspace' },
     };
     await listener([]);
 
-    expect(fc.setPendingMcpServers).toHaveBeenCalledWith(['old']);
+    expect(fc.setPendingMcpServers).toHaveBeenCalledWith(['old', 'main']);
   });
 
   it('YOLO: does not compute pending or emit McpPendingApprovalChanged for gated servers', async () => {

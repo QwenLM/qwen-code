@@ -1536,6 +1536,8 @@ export interface ConfigParameters {
    * the YOLO exemption without mistaking an empty workspace for an approval.
    */
   projectHooksApproved?: boolean;
+  /** Unattended CLI sessions require folder trust even for approved project hooks. */
+  requireTrustedFolderForProjectHooks?: boolean;
   /**
    * The raw workspace hooks block for display only, supplied when the
    * settings layer withheld the workspace scope (feature on, folder
@@ -2625,6 +2627,7 @@ export class Config {
   private projectHooksPendingApproval?: boolean;
   private projectHooksRejected: boolean;
   private projectHooksApproved: boolean;
+  private readonly requireTrustedFolderForProjectHooks: boolean;
   private readonly projectHooksDisplayOnly?: Record<string, unknown>;
   private projectHooksApprovalSubject?: ConfigParameters['projectHooksApprovalSubject'];
   private readonly projectHooksYoloExempt: boolean;
@@ -3185,6 +3188,8 @@ export class Config {
     this.projectHooksPendingApproval = params.projectHooksPendingApproval;
     this.projectHooksRejected = params.projectHooksRejected ?? false;
     this.projectHooksApproved = params.projectHooksApproved ?? false;
+    this.requireTrustedFolderForProjectHooks =
+      params.requireTrustedFolderForProjectHooks ?? false;
     this.projectHooksDisplayOnly = params.projectHooksDisplayOnly;
     this.projectHooksApprovalSubject = params.projectHooksApprovalSubject;
     this.projectHooksYoloExempt = params.projectHooksYoloExempt ?? false;
@@ -12325,7 +12330,11 @@ export class Config {
   private readProjectHooks():
     | { [K in HookEventName]?: HookDefinition[] }
     | undefined {
-    if (this.getBareMode() || this.isSafeMode()) {
+    if (
+      this.getBareMode() ||
+      this.isSafeMode() ||
+      (this.requireTrustedFolderForProjectHooks && !this.isTrustedFolder())
+    ) {
       return undefined;
     }
     // Repo-supplied hooks run with either authority: a cleared approval gate
@@ -12334,8 +12343,8 @@ export class Config {
     // these hooks, not the folder's other executable settings — so the trust
     // gate must not swallow it. Without a cleared gate, explicit trust is
     // required in EVERY mode: a disabled folder-trust feature never
-    // authorizes repo hooks by itself. The CLI clears the gate for unattended
-    // runs, where only a rejection withholds the block; embedders approve.
+    // authorizes repo hooks by itself. For unattended CLI runs the approval
+    // check allows undecided hooks, subject to the folder trust check above.
     if (
       !this.isProjectHooksApprovalCleared() &&
       !this.isExplicitlyTrustedFolder()

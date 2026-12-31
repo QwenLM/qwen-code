@@ -24,6 +24,7 @@ import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import stripJsonComments from 'strip-json-comments';
 import { normalizeProjectRoot } from './approval-project-root.js';
 import { readProjectEnvFiles } from '@qwen-code/settings/config/environment.js';
+import { readConfigFile } from '@qwen-code/settings/config/read-config-file.js';
 import type { Settings } from '@qwen-code/settings/config/settingsSchema.js';
 import {
   clipToWidth,
@@ -186,7 +187,9 @@ export function getSeparatedHookSettings(
   const projectHooks = structuredClone(settings.getProjectHooks());
   const projectHooksApproval = getProjectHooksForApproval(settings);
   return {
-    ...(settings.workspace && { projectRoot: getProjectHooksRoot(settings) }),
+    ...(typeof settings.workspace?.path === 'string' && {
+      projectRoot: getProjectHooksRoot(settings),
+    }),
     systemHooks: settings.getSystemHooks(),
     userHooks: settings.getUserHooks(),
     projectHooks,
@@ -573,10 +576,9 @@ function readHookApprovals(filePath: string): {
   const errors: Array<{ message: string; path: string }> = [];
   let config: HookApprovalsConfig = Object.create(null);
   try {
-    if (fs.existsSync(filePath)) {
-      const parsed: unknown = JSON.parse(
-        stripJsonComments(fs.readFileSync(filePath, 'utf-8')),
-      );
+    const content = readConfigFile(filePath);
+    if (content !== undefined) {
+      const parsed: unknown = JSON.parse(stripJsonComments(content));
       if (isRecord(parsed)) {
         config = Object.assign(Object.create(null), parsed);
       } else {

@@ -103,6 +103,7 @@ export function recomputeMcpGating(
   bootAllowed: readonly string[] | undefined,
   isYolo: boolean,
   unattended = false,
+  mainCheckoutRoot?: string,
 ): McpGating {
   // Preserve `[]` (deny-all); only an absent key yields `undefined` (allow-all).
   const settingsAllowed = settings.merged.mcp?.allowed?.filter(Boolean);
@@ -120,6 +121,7 @@ export function recomputeMcpGating(
       ? getRejectedGatedMcpServers(assembled, [
           cwd,
           getProjectHooksRoot(settings),
+          mainCheckoutRoot,
         ])
       : isYolo
         ? undefined
@@ -146,6 +148,7 @@ export function registerMcpHotReload(
   settings: LoadedSettings,
   config: Config,
   topTierMcpServers: Record<string, MCPServerConfig> | undefined,
+  mainCheckoutRoot?: string,
 ): () => void {
   debugLogger.debug('registered MCP hot-reload listener on SettingsWatcher');
   return watcher.addChangeListener(async (events) => {
@@ -171,6 +174,7 @@ export function registerMcpHotReload(
             topTierMcpServers,
           );
     const isYolo = config.getApprovalMode() === ApprovalMode.YOLO;
+    const unattended = isUnattendedSession(config);
     // Same bare/safe guard as `next` above, applied to the admission lists:
     // `recomputeMcpGating` reads settings.merged.mcp.allowed/excluded
     // unconditionally, with no bare/safe check of its own — a live
@@ -193,7 +197,8 @@ export function registerMcpHotReload(
             cwd,
             bootAllowed,
             isYolo,
-            isUnattendedSession(config),
+            unattended,
+            mainCheckoutRoot,
           );
 
     const prevServers = config.getSettingsMcpServers();
@@ -238,7 +243,7 @@ export function registerMcpHotReload(
     // hash (issue #6 in the hot-reload review). The dialog's `computePending`
     // is the authoritative filter; this is only the "re-evaluate" nudge. See
     // #4615.
-    const promptable = getPromptableMcpServers(next, cwd);
+    const promptable = unattended ? [] : getPromptableMcpServers(next, cwd);
 
     try {
       // Materialize before changing admission lists so a lazy-worktree

@@ -1284,6 +1284,8 @@ export async function loadCliConfig(
   hooksConfig?: {
     /** The folder of the project settings; differs from `cwd` in a worktree. */
     projectRoot?: string;
+    /** Git root of the main checkout when launched with `--worktree`. */
+    mainCheckoutRoot?: string;
     systemHooks?: Record<string, unknown>;
     userHooks?: Record<string, unknown>;
     projectHooks?: Record<string, unknown>;
@@ -2362,7 +2364,8 @@ export async function loadCliConfig(
       : unattended
         ? getRejectedGatedMcpServers(mcpServers, [
             cwd,
-            hooksConfig?.projectRoot ?? cwd,
+            hooksConfig?.projectRoot,
+            hooksConfig?.mainCheckoutRoot,
           ])
         : approvalMode === ApprovalMode.YOLO
           ? undefined
@@ -2587,6 +2590,7 @@ export async function loadCliConfig(
     // The stored approval is authority even while command-line YOLO exempts
     // the gate; only a genuine approved decision sets this.
     projectHooksApproved,
+    requireTrustedFolderForProjectHooks: unattended,
     // The exact block the gate covers: mid-session decisions hash this
     // startup subject, so a decision persisted for a block that changed
     // since does not apply here.

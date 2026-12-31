@@ -620,6 +620,19 @@ describe('mcpApprovals (hash-bound approval store)', () => {
         ]),
       ).toEqual(['ws']);
     });
+
+    it('keeps gated servers off when the decisions path cannot be resolved', () => {
+      const parent = path.join(dir, 'not-a-directory');
+      fs.writeFileSync(parent, '');
+      process.env['QWEN_CODE_MCP_APPROVALS_PATH'] = path.join(
+        parent,
+        MCP_APPROVALS_FILENAME,
+      );
+
+      expect(getRejectedGatedMcpServers({ ws: server }, [projectRoot])).toEqual(
+        ['ws'],
+      );
+    });
   });
 
   describe('getPromptableMcpServers (strict-pending, drives the dialog)', () => {

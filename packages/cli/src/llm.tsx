@@ -1206,7 +1206,10 @@ export async function main() {
       process.cwd(),
       argv.extensions,
       // Pass separated hooks for proper source attribution
-      getSeparatedHookSettings(settings),
+      {
+        ...getSeparatedHookSettings(settings),
+        mainCheckoutRoot: startupWorktreeContext?.repoRoot,
+      },
       buildDisabledSkillNamesProvider(settings),
       undefined,
       settingsWatcher,
@@ -1282,6 +1285,7 @@ export async function main() {
         settings,
         config,
         config.getTopTierMcpServers(),
+        startupWorktreeContext?.repoRoot,
       );
       registerCleanup(disposeMcpHotReload);
 
