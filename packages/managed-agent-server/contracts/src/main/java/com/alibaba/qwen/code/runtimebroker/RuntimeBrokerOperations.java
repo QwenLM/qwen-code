@@ -65,7 +65,7 @@ public interface RuntimeBrokerOperations {
     public CompletionStage<RuntimeBindingRecord> warm(
             String harnessSessionId);
 
-    /** Whether this Session already holds a recently confirmed live binding. */
+    /** Whether this Session already holds a recently confirmed live binding, whose container was not deleted since. */
     default boolean isWarm(String harnessSessionId) {
         return false;
     }
@@ -176,9 +176,9 @@ public interface RuntimeBrokerOperations {
                 "Runtime Broker does not support Shell publisher detach.", false));
     }
 
-    public default CompletionStage<List<Map<String, Object>>> listStagedDeliveries(
+    public default CompletionStage<RuntimeStageStore.StagedDeliveries> listStagedDeliveries(
             String harnessSessionId, String writerId, long writerGeneration, RuntimeLifecycleAuthority authority) {
-        return CompletableFuture.completedFuture(List.of());
+        return CompletableFuture.completedFuture(new RuntimeStageStore.StagedDeliveries(List.of(), List.of()));
     }
 
     public default CompletionStage<Void> acknowledgeStagedDeliveries(

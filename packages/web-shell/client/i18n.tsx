@@ -101,6 +101,8 @@ export type MessageValue =
   | string
   | ((vars?: Record<string, string | number>) => string);
 
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 export type Messages = Record<string, MessageValue>;
 
 function actionCount(noun: string, verb = '', unit = noun): MessageValue {
@@ -3425,6 +3427,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'update.restarting': 'Restarting…',
   'update.readyTitle': (v) => `Update to v${v?.version} and restart`,
   'update.manualTitle': (v) => `Update to v${v?.version} (manual)`,
+  ...(typeof __QWEN_HTML_EXPORT__ === 'undefined'
+    ? {
+        'update.adoptTitle': (v: { version?: string } | undefined) =>
+          `Update to v${v?.version} (approval needed)`,
+        'update.retryTitle': (v: { version?: string } | undefined) =>
+          v?.version ? `Retry update to v${v.version}` : 'Retry update',
+        'update.adoptButton': 'Allow and prepare update',
+        'update.adoptHint':
+          'After the update, Local Managed will use the runtime from Qwen’s versioned cache. Your original runtime will not be modified.',
+      }
+    : {}),
   'update.manualHint':
     'This installation cannot be updated from the Web Shell. Update guidance:',
   'update.failed':
@@ -3971,11 +3984,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localCommand.prsUnsupported':
     'This daemon does not support listing pull requests.',
   'prCommand.usage':
-    'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+    'Usage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.noneBound': 'No PRs bound to this session.',
   'prCommand.boundList': (v) => `Bound PRs: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+    'Invalid PR reference. Usage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.resolveFailed': (v) =>
     `Could not resolve PR #${v?.number ?? ''} via gh. Pass the full PR URL instead.`,
   'prCommand.ghUnavailable':

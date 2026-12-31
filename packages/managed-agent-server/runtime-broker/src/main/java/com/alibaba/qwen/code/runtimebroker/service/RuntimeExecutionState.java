@@ -114,23 +114,30 @@ final class RuntimeExecutionState {
             if (updated != null) {
                 return true;
             }
-            ToolExecutionRecord adopted = attempt + 1 < MAX_CAS_ATTEMPTS
-                    ? executionRepository.adoptDispatch(
-                            executionCallId, brokerOwnerId, dispatchLeaseDuration)
-                    : null;
-            if (adopted != null && !adopted.isTerminal()
-                    && adopted.getState() != ToolExecutionRecord.State.UNKNOWN
-                    && ownsDispatch(adopted, dispatchGeneration)
-                    && adopted.sameIdentity(original)
-                    && adopted.sameAuthorization(original)) {
-                current = adopted;
-                continue;
-            }
             current = executionRepository.findByExecutionCallId(
                     executionCallId);
         }
         throw conflict("runtime_execution_state_conflict",
                 "Runtime execution changed while settling");
+    }
+
+    void settleFailedReadClaim(ToolExecutionRecord claim, RuntimeException failure) {
+        if (claim.getState() != ToolExecutionRecord.State.DISPATCHING || claim.isCancelRequested()
+                || claim.getAuthorizedDispatchGeneration() != null) {
+            return;
+        }
+        // Authorization may have committed before throwing. Only the original live claim can prove non-start.
+        try {
+            var result = RuntimeBrokerSupport.notStarted(claim, failure instanceof RuntimeBrokerException denied
+                    ? denied : RuntimeBrokerSupport.unavailable(
+                            "runtime_execution_dispatch_failed", "Runtime execution dispatch failed", null));
+            executionRepository.compareAndSet(claim, claim.withResult(result, claim.getLastSequence(), clock.instant()),
+                    brokerOwnerId, claim.getDispatchGeneration());
+        } catch (RuntimeException cleanup) {
+            if (cleanup != failure) {
+                failure.addSuppressed(cleanup);
+            }
+        }
     }
 
     void markUnknown(ToolExecutionRecord original) {

@@ -2,7 +2,7 @@
 
 [English](2026-12-28-managed-model-thinking-off.md) | [简体中文](2026-12-28-managed-model-thinking-off.zh-CN.md)
 
-状态：进行中。Harness 侧（第 4 至 7 节）已实现，服务端侧尚未实现。Issue：[#22945](https://github.com/QwenLM/qwen-code/issues/22945) 第二部分。本设计扩展了[会话级思考强度](2026-12-22-managed-session-reasoning-effort.zh-CN.md)。
+状态：已实现。[#23224](https://github.com/QwenLM/qwen-code/pull/23224) 加入了 Harness 侧（第 4 至 7 节）。[直接指定模型](2026-12-29-managed-direct-model-selection.zh-CN.md)加入了第 3 节的存储、声明的发送、复制到子会话，以及读回 `"none"`。把状态改为“已实现”的这次改动加入了目录中的声明和请求中的 `"none"`（第 1、2 节）。Issue：[#22945](https://github.com/QwenLM/qwen-code/issues/22945) 第二部分。本设计扩展了[会话级思考强度](2026-12-22-managed-session-reasoning-effort.zh-CN.md)。
 
 ## 问题与现状
 
@@ -83,14 +83,14 @@ Managed Agent 会话可以选择目录模型及其思考强度档位（`low` 到
 
 ### 3. 持久化
 
-一次迁移，编号取合并时的下一个可用编号（未合并的 PR #22383 已占用 V18）：
+迁移 V26，由直接指定模型加入：
 
 - 在 `ma_session` 和 `ma_turn` 中增加可空列 `model_reasoning VARCHAR(512)`，保存声明的规范化 JSON，冻结方式与 `model_reasoning_efforts` 相同；
-- 替换 `ck_ma_session_reasoning_effort` 和 `ck_ma_turn_reasoning_effort`，使其接受 `none`。
+- 替换 `ck_ma_session_reasoning_effort` 和 `ck_ma_turn_reasoning_effort`，使其在该行有声明时接受 `none`。
 
 该迁移不标记为 `compat_`：旧版本写入新 Turn 时会丢掉声明，旧版本读取时会拒绝 `"none"`。
 
-新工作仍像今天一样重新读取目录。如果条目不再允许已保存的 `"none"`，准入失败并返回 `409 model_unavailable`。已准入的 Turn 保留自己的快照。
+新工作仍像今天一样重新读取目录，并用条目的声明替换已保存的声明，条目没有声明时也一样。如果条目不再允许已保存的 `"none"`，准入失败并返回 `409 model_unavailable`。已准入的 Turn 保留自己的快照。对子会话的手动压缩遵循同一规则：子会话继承的声明描述的是父会话的模型，不一定是子会话自己的模型。
 
 ### 4. Harness 协议
 
@@ -151,7 +151,7 @@ Managed Agent 会话可以选择目录模型及其思考强度档位（`low` 到
 ## 约束与风险
 
 - **声明是宿主对自身网关的陈述。** Managed Agent 能检查声明的字段是否发出，但不能检查网关是否遵守。宿主应对每个条目的开启和关闭各实测一次。
-- **迁移会阻塞写入。** MySQL 8.4 通过复制整张表来添加 `CHECK` 约束，期间 `ma_session` 和 `ma_turn` 不能写入。V10 有同样的代价。对同一张表的所有改动放在一条 `ALTER TABLE` 中，使其只复制一次；发布说明提醒大型部署的运维人员安排维护窗口。
+- **迁移会阻塞写入。** MySQL 8.4 通过复制整张表来添加 `CHECK` 约束，期间 `ma_session` 和 `ma_turn` 不能写入。V10 有同样的代价。只有添加约束的那条语句会复制整张表，因此每张表只复制一次。迁移中每个动作单独写一条语句，因为 H2 不接受包含多个动作的 `ALTER TABLE`。发布说明提醒大型部署的运维人员安排维护窗口。
 - **服务端可能接受 Harness 会拒绝的 `"none"`。** 只有 Harness 知道某个模型必须思考时会出现这种情况。此时 Turn 以 `reasoning_effort_unsupported` 失败，不发送任何请求。宿主为该条目加上 `canDisable: false` 即可解决。
 - **同一 Turn 中的其他模型。** 上述保证只针对所选模型。回退模型，或 agent 定义指定的另一个模型，会得到“关闭”状态，但如何发送仍像今天一样由 core 根据 Harness 设置决定；对部分模型和协议，core 什么都不发。
 - **agent 要指定另一个模型，父会话的模型必须写在 Harness 设置中。** 如果 Turn 自己的模型只存在于宿主目录，Harness 无法为它查找第二个模型。这一限制早于本设计，与声明无关。
@@ -173,8 +173,8 @@ Managed Agent 会话可以选择目录模型及其思考强度档位（`low` 到
 6. **子会话。** 父 Turn 选择 `"none"`、选择档位和省略强度时，子会话都能运行，包括继承模型和 agent 定义指定另一个模型两种情况。继承模型且选择 `"none"` 的子会话，抓取到的请求带有该 profile 的“关闭”字段；网关要求思考时，子会话在一次请求后失败。
 7. **兼容性。** 旧 Harness 不会收到声明或 `"none"`。不含新字段的请求和摘要与今天逐字节一致。
 8. **真实进程。** 使用真实的服务端和 Harness 时，`"none"` 在 Harness 重启后以及上下文压缩中保持有效，之后改为某个档位会重新开启思考。
-9. **迁移。** 每张表恰好执行一条 `ALTER TABLE`，在 MySQL 8.4 上检查；发布说明写明维护窗口。
+9. **迁移。** 每张表恰好复制一次，在 MySQL 8.4 上检查；发布说明写明维护窗口。
 
 ## 未决问题
 
-- **第一版只支持 Chat Completions 是否足够？** 这取决于 #22945 提出者所用的模型和网关字段。如果其中有模型需要其他协议，core 需要先为该协议支持明确的“关闭”。
+无。#22945 的提出者已确认，第一版支持 Chat Completions 和这六种 profile 就够用。

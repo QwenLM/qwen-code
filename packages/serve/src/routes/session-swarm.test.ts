@@ -19,7 +19,11 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
-import { SWARM_MCP_SERVER_NAME, getSwarmOrchestrator } from '../swarm/index.js';
+import {
+  SWARM_MCP_SERVER_NAME,
+  getSwarmOrchestrator,
+  readSwarmDreamStopPolicy,
+} from '../swarm/index.js';
 import { resolveSseAdmissionCaps } from '../daemon-status.js';
 import { getSseOccupancy } from '../sse-occupancy.js';
 import {
@@ -718,9 +722,62 @@ describe('session-swarm routes', () => {
       body: JSON.stringify({}),
     });
   });
+
+  it('validates optional dreamConsolidation overrides on activate', async () => {
+    const unknownKeyRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Bad Dream Key',
+          dreamConsolidation: { enabled: true, bogus: 1 },
+        }),
+      },
+    );
+    expect(unknownKeyRes.status).toBe(400);
+    expect(await unknownKeyRes.json()).toMatchObject({
+      code: 'invalid_dream_consolidation',
+    });
+
+    const badMaxRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Bad Dream Max',
+          dreamConsolidation: { enabled: true, maxEntries: 999 },
+        }),
+      },
+    );
+    expect(badMaxRes.status).toBe(400);
+    expect(await badMaxRes.json()).toMatchObject({
+      code: 'invalid_dream_consolidation',
+    });
+
+    const okRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Dream Opt-In Swarm',
+          dreamConsolidation: { enabled: true, maxEntries: 12 },
+        }),
+      },
+    );
+    expect(okRes.status).toBe(200);
+
+    await fetch(`${baseUrl}/session/sess-secondary/swarm/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+  });
 });
 
-describe('readSwarmEnabled & readSwarmKvCacheWarmingConfig', () => {
+describe('readSwarmEnabled, readSwarmKvCacheWarmingConfig & readSwarmDreamStopPolicy', () => {
   let tmpDir: string;
 
   beforeEach(async () => {
@@ -733,12 +790,16 @@ describe('readSwarmEnabled & readSwarmKvCacheWarmingConfig', () => {
 
   const writeWorkspace = async (
     experimental: Record<string, unknown>,
+    memory?: Record<string, unknown>,
   ): Promise<WorkspaceRuntime> => {
     const cwd = path.join(tmpDir, 'ws');
     await fs.mkdir(path.join(cwd, '.qwen'), { recursive: true });
     await fs.writeFile(
       path.join(cwd, '.qwen', 'settings.json'),
-      JSON.stringify({ experimental }),
+      JSON.stringify({
+        experimental,
+        ...(memory ? { memory } : {}),
+      }),
     );
     await fs.writeFile(path.join(cwd, '.qwen', '.env'), 'SWARM_PROBE=blue\n');
     return {
@@ -793,5 +854,40 @@ describe('readSwarmEnabled & readSwarmKvCacheWarmingConfig', () => {
         }),
       ),
     ).toEqual({ enabled: false });
+  });
+
+  it('reads experimental.swarmDreamConsolidation and memory.enableTeamMemory stop policy without exporting .env and fails closed on invalid bounds', async () => {
+    const defaultRuntime = await writeWorkspace({ swarm: true });
+    expect(readSwarmDreamStopPolicy(defaultRuntime)).toEqual({
+      swarmEnabled: true,
+      teamMemoryEnabled: false,
+    });
+
+    const enabledRuntime = await writeWorkspace(
+      {
+        swarm: true,
+        swarmDreamConsolidation: { enabled: true, maxEntries: 15 },
+      },
+      { enableTeamMemory: true },
+    );
+    expect(readSwarmDreamStopPolicy(enabledRuntime)).toEqual({
+      swarmEnabled: true,
+      teamMemoryEnabled: true,
+      dreamConfig: { enabled: true, maxEntries: 15 },
+    });
+    expect(process.env['SWARM_PROBE']).toBeUndefined();
+
+    const invalidRuntime = await writeWorkspace(
+      {
+        swarm: true,
+        swarmDreamConsolidation: { enabled: true, maxEntries: 0 },
+      },
+      { enableTeamMemory: true },
+    );
+    expect(readSwarmDreamStopPolicy(invalidRuntime)).toEqual({
+      swarmEnabled: true,
+      teamMemoryEnabled: true,
+      dreamConfig: { enabled: false },
+    });
   });
 });

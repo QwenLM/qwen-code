@@ -34,6 +34,7 @@ import {
 } from './hosted-user-question.js';
 
 import { isHostedMemoryTool } from './hosted-memory-session.js';
+import { HOSTED_DELEGATION_TOOL } from './hosted-session-delegation.js';
 import { hostedRuntimeSessionId } from './hosted-workspace-broker.js';
 import {
   isHostedActivationHookOwner,
@@ -393,6 +394,7 @@ export async function readHostedApprovalContinuation(
         (plan.commandStep && item.call.name === 'skill') ||
         publicPlanExit ||
         (publicChildren && item.call.name === 'agent') ||
+        item.call.name === HOSTED_DELEGATION_TOOL.name ||
         item.call.name === 'run_shell_command'
       ) ||
       item.call.prompt_id !== promptId ||

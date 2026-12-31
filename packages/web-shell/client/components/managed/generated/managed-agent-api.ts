@@ -4268,10 +4268,10 @@ export interface components {
             sessionId: string;
             modelId: string;
             /**
-             * @description Optional reasoning effort tier for later Turns. Must be listed in the target model's reasoningEfforts. Omit or pass null to use the model/provider default.
+             * @description Optional reasoning effort for later Turns. A tier must be listed in the target model's reasoningEfforts. "none" turns thinking off and requires reasoning.canDisable on the target model. Omit or pass null to use the model/provider default.
              * @enum {string|null}
              */
-            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max" | null;
+            reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max" | null;
             /** Format: int64 */
             expectedRevision: number;
             idempotencyKey: string;
@@ -4459,10 +4459,10 @@ export interface components {
             /** @description Optional host-catalog model for a bound Session of the built-in qwen-code agent or a published AgentDefinition; it takes precedence over the model named by the definition. Requires modelSelectionSupported. Persisted atomically before the first Turn and included in creation idempotency; omission preserves the default model and old digest. */
             modelId?: string;
             /**
-             * @description Optional initial reasoning effort tier for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that declares this tier; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest.
+             * @description Optional initial reasoning effort for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that lists this tier or, for "none" (thinking off), has reasoning.canDisable; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest.
              * @enum {string}
              */
-            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
+            reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
             modelConfig?: components["schemas"]["SessionModelConfig"];
             /** @description The server enforces the bound in UTF-16 code units (Java String.length()), so an astral character counts as two: a title this schema's code-point maxLength accepts can still exceed the server's 256-unit bound and answer 400 invalid_title. */
             title?: string | null;
@@ -4829,16 +4829,29 @@ export interface components {
             contextWindowSize?: number;
             /** @description Optional reasoning effort tiers supported by this catalog model. Omitted when the model does not advertise reasoning effort selection. */
             reasoningEfforts?: ("low" | "medium" | "high" | "xhigh" | "max")[];
+            reasoning?: components["schemas"]["WebShellModelReasoning"];
+        };
+        /** @description How thinking can be controlled for this model. Present only when the host declared it. Thinking is then on unless "none" is selected. */
+        WebShellModelReasoning: {
+            /** @description Whether reasoningEffort "none" can be selected to turn thinking off. */
+            canDisable: boolean;
+            /** @description Whether thinking is only on or off, without effort tiers. */
+            toggleOnly: boolean;
+            /**
+             * @description The tier used when no reasoningEffort is selected. Omitted when toggleOnly is true.
+             * @enum {string}
+             */
+            defaultEffort?: "low" | "medium" | "high" | "xhigh" | "max";
         };
         WebShellModelSelection: {
             modelId?: string;
             /** Format: int64 */
             revision: number;
             /**
-             * @description Optional selected reasoning effort tier for later Turns. Omitted when using model/provider defaults.
+             * @description Optional selected reasoning effort for later Turns. Omitted when using model/provider defaults. "none" means that thinking is turned off.
              * @enum {string}
              */
-            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
+            reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
         };
         WebShellOperation: components["schemas"]["WebShellCwdOperation"] | components["schemas"]["WebShellCommandOperation"] | components["schemas"]["WebShellContextCompressionOperation"];
         WebShellOperationRequest: {

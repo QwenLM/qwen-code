@@ -364,6 +364,34 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
     ).toBeNull();
   });
 
+  it.each(['create_sub_session', 'NewEdit'])(
+    'says who reads the result only when %s delegates to another Workspace',
+    async (toolName) => {
+      const provider = makeProvider({
+        getSession: async () => ownerSummary(),
+        listPending: async () => [{ ...action, sessionId: 'owner', toolName }],
+      });
+      await renderWithHost(provider, 'owner');
+      const card = container.querySelector('[data-testid="managed-approval"]')!;
+      const notice = [...card.querySelectorAll('p')].find((item) =>
+        item.textContent?.startsWith('The result will be readable by everyone'),
+      );
+      const described =
+        card
+          .querySelector('[role="alertdialog"]')!
+          .getAttribute('aria-describedby')
+          ?.split(' ') ?? [];
+      if (toolName === 'NewEdit') {
+        expect(notice).toBeUndefined();
+      } else {
+        expect(notice?.textContent).toContain('only after you approve');
+        expect(described).toContain(notice!.id);
+      }
+      for (const id of described)
+        expect(document.getElementById(id)).not.toBeNull();
+    },
+  );
+
   it('explains a conflicting decision on remount without submitting it', async () => {
     const current = {
       ...action,
@@ -749,8 +777,13 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
     expect(
       [...document.querySelectorAll('button')].find(
         (button) => button.textContent === 'Permission rules',
-      )?.disabled,
-    ).toBe(true);
+      ),
+    ).toBeUndefined();
+    expect(captured.editorProps?.approvalMenuAction).toMatchObject({
+      label: 'Permission rules',
+      badge: 1,
+      disabled: true,
+    });
     expect(
       document
         .querySelector('[data-testid="mock-chat-editor"]')

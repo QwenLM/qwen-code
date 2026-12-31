@@ -932,4 +932,32 @@ describe('ChatContextHeader', () => {
     expect(slot?.className).toContain(styles.location);
     expect(slot?.matches(':empty')).toBe(true);
   });
+
+  it('renders renderTrailingAction at the end of the actions group with the shared action class', () => {
+    const view = mount({
+      rightPanelAvailable: true,
+      renderLeadingAction: (actionClassName) => (
+        <button
+          type="button"
+          className={actionClassName}
+          data-testid="leading-action"
+        >
+          L
+        </button>
+      ),
+      renderTrailingAction: (actionClassName) => (
+        <button
+          type="button"
+          className={actionClassName}
+          data-testid="trailing-action"
+        >
+          T
+        </button>
+      ),
+    });
+    const buttons = [...view.querySelectorAll(`.${styles.actions} button`)];
+    expect(buttons[0]?.getAttribute('data-testid')).toBe('leading-action');
+    expect(buttons.at(-1)?.getAttribute('data-testid')).toBe('trailing-action');
+    expect(buttons.at(-1)?.className).toContain(styles.action);
+  });
 });

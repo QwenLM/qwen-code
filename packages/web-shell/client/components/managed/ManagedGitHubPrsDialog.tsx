@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n';
-import { canonicalSessionPrUrl } from '../../utils/pr-command';
+import { canonicalSessionPrBindingUrl } from '../../utils/pr-command';
 import { DialogShell } from '../dialogs/DialogShell';
 import {
   GitHubPrsContent,
@@ -60,12 +60,17 @@ export function ManagedGitHubPrsDialog({
     for (const session of sessions) {
       if (
         session.workspace?.workspaceId !== workspaceId ||
-        !session.prs?.length
+        !Array.isArray(session.prs) ||
+        !session.prs.length
       )
         continue;
       for (const pr of session.prs) {
-        if (!pr.url) continue;
-        appendUniqueSession(map, canonicalSessionPrUrl(pr.url), {
+        if (!pr || typeof pr !== 'object' || typeof pr.url !== 'string') {
+          continue;
+        }
+        const key = canonicalSessionPrBindingUrl(pr.url);
+        if (!key) continue;
+        appendUniqueSession(map, key, {
           sessionId: session.sessionId,
           label: session.title || session.sessionId,
         });

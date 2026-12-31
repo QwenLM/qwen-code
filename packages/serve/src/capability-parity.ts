@@ -578,6 +578,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'a TUI writer timeout; Managed has no TUI writer',
   ),
   non_blocking_prompt: { standing: 'managed', evidence: 'surface:TURN_SUBMIT' },
+  caller_prompt_id: NO_MANAGED_EQUIVALENT(
+    'Managed turn IDs are assigned by the service',
+  ),
   session_language: NO_MANAGED_EQUIVALENT('no Managed language route'),
   user_language_sync: NO_MANAGED_EQUIVALENT('no Managed language route'),
   session_message_deletion: NO_MANAGED_EQUIVALENT(
@@ -948,6 +951,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'OPS_HARNESS_FLEET',
   'OPS_QUEUES_SUMMARY',
   'OPS_RECOVERY_INBOX',
+  'OPS_RUNTIME_WORK',
   'OPS_TENANTS_TOP',
   'OPS_TENANT_THROTTLE',
   'OPS_UI_INDEX',
@@ -1006,6 +1010,8 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SESSION_ACTIVITY_STATS',
   'SESSION_COMPONENT_TIMINGS',
   'SESSION_CONTEXT_COMPRESSION',
+  'SESSION_DISABLED_SKILLS_GET',
+  'SESSION_DISABLED_SKILLS_REPLACE',
   'SESSION_ENVIRONMENT_GET',
   'SESSION_ENVIRONMENT_REPLACE',
   'SESSION_INSTRUCTIONS_GET',

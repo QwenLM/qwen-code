@@ -5,29 +5,18 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
+import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-protocol/child/families/context-status.js';
+import type { SessionHooksResult } from '@qwen-code/acp-protocol/child/families/hooks.js';
 import {
   HookEventName,
   type HookRegistryEntry,
   type HookSystem,
 } from '@qwen-code/core';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
-import {
-  projectHookEntries,
-  type ServeHookEntry,
-} from './workspace-hooks-status.js';
-import {
-  STATUS_SCHEMA_VERSION,
-  type ServeStatusCell,
-} from './workspace-mcp-status.js';
+import { projectHookEntries } from './workspace-hooks-status.js';
 
-export interface ServeSessionHooksStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  workspaceCwd: string;
-  disabled: boolean;
-  hooks: ServeHookEntry[];
-  errors?: ServeStatusCell[];
-}
+export type ServeSessionHooksStatus = SessionHooksResult;
 
 export interface SessionHooksStatusHost {
   isLive(sessionId: string): boolean;
@@ -86,10 +75,11 @@ export function projectSessionHooksStatus(
 }
 
 export function handleSessionHooksStatus(
-  params: Record<string, unknown>,
+  params: { sessionId: string; includeHealth?: boolean },
   host: SessionHooksStatusHost,
 ): ServeSessionHooksStatus {
-  const rawSessionId = params['sessionId'];
+  const raw = asWireRecord(params);
+  const rawSessionId = raw['sessionId'];
   if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }

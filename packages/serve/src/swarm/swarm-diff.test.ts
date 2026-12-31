@@ -37,6 +37,14 @@ describe('swarm-diff path & branch validation', () => {
       ':(glob)src/*.ts',
       'src/foo\0.ts',
       '.',
+      'src/',
+      './src/',
+      'src//',
+      'src\\',
+      'src/*',
+      '*',
+      'src/a?.ts',
+      'src/[ab].ts',
     ]) {
       expect(() => validateSafeRepoRelativePath(bad)).toThrow();
     }
@@ -325,5 +333,63 @@ describe('inspectWorkerDiff and applyWorkerPatch', () => {
         workspaceMode: 'branch',
       }),
     ).rejects.toThrow(/through symlink/i);
+  });
+
+  it('rejects directory, trailing-slash, and wildcard pathspecs so peer subtrees and nested symlinks cannot be materialized', async () => {
+    await fs.mkdir(path.join(aliceWorktree, 'src', 'nested'), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(aliceWorktree, 'src', 'nested', 'extra.ts'),
+      'export const extra = 1;\n',
+    );
+    await fs.symlink(
+      '/etc/hosts',
+      path.join(aliceWorktree, 'src', 'nested', 'link.ts'),
+    );
+    await git(aliceWorktree, 'add', 'src/nested');
+    await git(aliceWorktree, 'commit', '-m', 'add nested tree with symlink');
+
+    for (const badPath of [
+      'src',
+      'src/',
+      './src/',
+      'src/.',
+      'src\\',
+      'src/*',
+      'src/a?.ts',
+      'src/[ab].ts',
+    ]) {
+      await expect(
+        applyWorkerPatch({
+          callerWorktreePath: bobWorktree,
+          targetBranch: ALICE_BRANCH,
+          paths: [badPath],
+          workspaceMode: 'branch',
+        }),
+      ).rejects.toThrow();
+    }
+
+    // Bob's worktree must remain untouched: no overwritten files, no added files, no materialized symlink.
+    await expect(
+      fs.readFile(path.join(bobWorktree, 'src', 'a.ts'), 'utf8'),
+    ).resolves.toBe('export const a = 1;\n');
+    await expect(
+      fs.access(path.join(bobWorktree, 'src', 'nested', 'extra.ts')),
+    ).rejects.toThrow();
+    await expect(
+      fs.lstat(path.join(bobWorktree, 'src', 'nested', 'link.ts')),
+    ).rejects.toThrow();
+
+    // inspectWorkerDiff also rejects trailing-slash and wildcard pathspecs.
+    for (const badPath of ['src/', 'src/*', 'src/a?.ts', 'src/[ab].ts']) {
+      await expect(
+        inspectWorkerDiff({
+          workspaceCwd: repoDir,
+          targetBranch: ALICE_BRANCH,
+          paths: [badPath],
+        }),
+      ).rejects.toThrow();
+    }
   });
 });
