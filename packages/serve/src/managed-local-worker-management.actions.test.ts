@@ -187,7 +187,10 @@ it('finishes interrupted removal on explicit rebind without reusing the old ID',
       body: JSON.stringify({ operation: 'remove' }),
     },
   ]);
-  expect(upstream.mock.calls[3]).toEqual(upstream.mock.calls[0]);
+  expect(upstream.mock.calls[3]?.[0]).toBe(upstream.mock.calls[0]?.[0]);
+  expect((upstream.mock.calls[3]?.[1] as RequestInit | undefined)?.body).toBe(
+    (upstream.mock.calls[0]?.[1] as RequestInit | undefined)?.body,
+  );
 });
 
 it('cleans Java-removed leftover Gateway rows on failed re-adds, offline or online', async () => {
@@ -232,6 +235,48 @@ it('cleans Java-removed leftover Gateway rows on failed re-adds, offline or onli
     .set('Authorization', 'Bearer test')
     .send({ nodeId: workspace.nodeId, path: workspace.canonicalRoot })
     .expect(200);
+});
+
+it('treats remove of a workspace already removed in both stores as idempotent 200', async () => {
+  upstream
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(
+      Response.json({ workspaceId: workspace.workspaceId, state: 'removed' }),
+    );
+  await post('manage', { operation: 'remove' }).expect(200, { ok: true });
+  expect(upstream).toHaveBeenCalledTimes(2);
+});
+
+it('still returns 404 on remove when Gateway 404 is not backed by Java removed state', async () => {
+  upstream
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(
+      Response.json({ workspaceId: workspace.workspaceId, state: 'active' }),
+    );
+  await post('manage', { operation: 'remove' }).expect(404);
+});
+
+it('uses a fresh timeout signal for the second remove forward attempt', async () => {
+  visible();
+  upstream
+    .mockResolvedValueOnce(
+      Response.json({
+        workspaceId: workspace.workspaceId,
+        operation: 'remove',
+      }),
+    )
+    .mockRejectedValueOnce(new Error('socket reset'))
+    .mockResolvedValueOnce(Response.json({ ok: true }));
+  await post('manage', { operation: 'remove' }).expect(200, { ok: true });
+  expect(upstream).toHaveBeenCalledTimes(5);
+  const firstSignal = (upstream.mock.calls[3]?.[1] as RequestInit | undefined)
+    ?.signal;
+  const secondSignal = (upstream.mock.calls[4]?.[1] as RequestInit | undefined)
+    ?.signal;
+  expect(firstSignal).toBeInstanceOf(AbortSignal);
+  expect(secondSignal).toBeInstanceOf(AbortSignal);
+  expect(secondSignal).not.toBe(firstSignal);
+  expect(secondSignal?.aborted).toBe(false);
 });
 
 it('accepts workspace IDs derived by the Gateway contract for every revision', async () => {

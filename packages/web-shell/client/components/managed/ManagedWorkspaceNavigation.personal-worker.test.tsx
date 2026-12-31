@@ -495,6 +495,42 @@ describe('Personal worker workspace navigation', () => {
       );
     });
 
+    it.each([
+      [
+        '409 workspace_git_unavailable',
+        new WorkerGatewayClientError(
+          409,
+          'workspace_git_unavailable',
+          'Git unavailable',
+        ),
+      ],
+      ['plain Error', new Error('status conflict')],
+    ])(
+      'shows Rename and Remove after a non-501 status failure (%s)',
+      async (_label, failure) => {
+        const readWorkspaceGit = vi.fn().mockRejectedValue(failure);
+        await render(
+          {},
+          { ...catalog, readWorkspaceGit, manageWorkspace: vi.fn() },
+        );
+        await act(async () => {
+          await new Promise((done) => setTimeout(done, 0));
+        });
+        await open();
+        await act(async () => {
+          await new Promise((done) => setTimeout(done, 0));
+        });
+        const labels = Array.from(
+          document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).map((el) => el.textContent);
+        expect(labels).toContain('Rename…');
+        expect(labels).toContain('Remove workspace');
+        expect(document.body.textContent).not.toContain(
+          'Renaming and removal are unavailable',
+        );
+      },
+    );
+
     it('keeps Rename and Remove hidden on reopen until a post-501 probe succeeds', async () => {
       const refresh = createDeferred<{ branch: string; changed: number }>();
       const readWorkspaceGit = vi

@@ -847,6 +847,22 @@ export function mountManagedLocalWorkerManagement(
           });
           if (!owned.ok) {
             await owned.body?.cancel();
+            if (owned.status === 404 && payload.operation === 'remove') {
+              try {
+                const state = await javaWorkspaceState(
+                  java,
+                  workspaceId,
+                  tenantId,
+                  actorId,
+                );
+                if (state === 'removed') {
+                  res.json({ ok: true });
+                  return;
+                }
+              } catch {
+                // Fall through to the original 404 on lookup errors.
+              }
+            }
             res.sendStatus(
               owned.status === 404 || owned.status === 403 ? 404 : 502,
             );
@@ -909,11 +925,13 @@ export function mountManagedLocalWorkerManagement(
             );
           }
         }
-        const forward = () =>
+        const forward = (
+          attemptSignal: AbortSignal = AbortSignal.timeout(30_000),
+        ) =>
           fetch(`${gateway.origin}${base}${req.path}${query}`, {
             method: req.method,
             redirect: 'error',
-            signal,
+            signal: attemptSignal,
             headers,
             body,
           });

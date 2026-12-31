@@ -1415,13 +1415,17 @@ export class WorkerService {
       physicalKey,
       registrationRevision,
     );
-    // Reserve room for `:storage` / `:workspace` suffixes within Java's 128-char limit.
+    // Materialize keeps caller-supplied keys to preserve per-request receipts.
     const idempotencyKey =
       registrationRevision === 1 &&
       params.idempotencyKey &&
       /^[A-Za-z0-9._:-]{1,116}$/.test(params.idempotencyKey.trim())
         ? params.idempotencyKey.trim()
         : `pw-reg-${workspaceId}`;
+    // Storage registration must converge across client keys after partial failure.
+    const storageIdempotencyKey = `pw-storage-${sha256Hex(
+      `${params.tenantId}\0${physicalKey}\0${workspaceId}`,
+    ).slice(0, 32)}`;
 
     if (this.#javaClient) {
       await this.#javaClient.registerExternalStorage({
@@ -1435,7 +1439,7 @@ export class WorkerService {
         isolationClass,
         privateOwnerActorId: params.actorId,
         ownerSelfRecovery: true,
-        idempotencyKey: `${idempotencyKey}:storage`,
+        idempotencyKey: storageIdempotencyKey,
         requestId: newRequestId(),
       });
 

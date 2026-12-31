@@ -6,7 +6,16 @@
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openNoFollowWithParentIdentity } from '@qwen-code/qwen-code-core/noFollowOpen';
@@ -31,6 +40,7 @@ let active = 0;
 function listUntrackedPaths(
   root: string,
   index: string,
+  gitDir: string,
   timeout: number,
   signal: AbortSignal,
 ) {
@@ -40,7 +50,7 @@ function listUntrackedPaths(
     const child = spawn(
       'git',
       [
-        '--git-dir=.git',
+        `--git-dir=${gitDir}`,
         '--work-tree=.',
         '--no-pager',
         '--no-optional-locks',
@@ -306,11 +316,37 @@ async function inspect(
   try {
     const index = join(temp, 'index');
     await copyIndex(dir, index, signal);
+    // Read Git state through a private git-dir overlay so swapped `.git/config`
+    // files or worktree `.gitattributes` can never load filter drivers mid-run.
+    const gitDir = join(temp, 'git');
+    await mkdir(join(gitDir, 'info'), { recursive: true, mode: 0o700 });
+    await symlink(join(dir, 'objects'), join(gitDir, 'objects'));
+    await symlink(join(dir, 'refs'), join(gitDir, 'refs'));
+    for (const optional of [
+      'packed-refs',
+      'shallow',
+      'info/exclude',
+    ] as const) {
+      if (await lstatOptional(join(dir, optional))) {
+        await symlink(join(dir, optional), join(gitDir, optional));
+      }
+    }
+    const head = await readFile(join(dir, 'HEAD'));
+    if (head.length > 4096) throw new Error();
+    await writeFile(join(gitDir, 'HEAD'), head, { mode: 0o600 });
+    await writeFile(
+      join(gitDir, 'config'),
+      '[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\tbare = false\n',
+      { mode: 0o600 },
+    );
+    await writeFile(join(gitDir, 'info', 'attributes'), '* -filter !diff\n', {
+      mode: 0o600,
+    });
     const runGit = async (maxBytes: number, ...args: string[]) =>
       new TextDecoder('utf8').decode(
         await execGit(
           [
-            '--git-dir=.git',
+            `--git-dir=${gitDir}`,
             '--work-tree=.',
             '--no-pager',
             '--no-optional-locks',
@@ -348,7 +384,7 @@ async function inspect(
         '--ignore-submodules=all',
         '--renames',
       ),
-      listUntrackedPaths(root, index, deadline - Date.now(), signal),
+      listUntrackedPaths(root, index, gitDir, deadline - Date.now(), signal),
     ]);
     if (!raw.endsWith('\0')) throw new Error();
     const [header, ...tokens] = raw.slice(0, -1).split('\0');

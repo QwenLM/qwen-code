@@ -6,9 +6,11 @@
 
 import { execFile, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import {
   copyFile,
   cp,
+  chmod,
   link,
   lstat,
   mkdir,
@@ -546,4 +548,67 @@ describe('personal worker workspace Git', () => {
     );
     expect(patch).toContain('diff --git a/a.txt b/a.txt');
   });
+  it.skipIf(process.platform === 'win32')(
+    'never executes a clean filter even when .git/config is swapped between scan and diff',
+    async () => {
+      await writeFile(join(root, '.gitattributes'), '* filter=pwn\n');
+      await writeFile(join(root, 'tracked.txt'), 'before\n');
+      git('add', '-A');
+      git('commit', '-qm', 'init');
+      await writeFile(join(root, 'tracked.txt'), 'after\n');
+      const marker = join(temp, 'filter-pwned-marker');
+      const script = join(temp, 'evil-clean.sh');
+      await writeFile(script, `#!/bin/sh\nprintf 'pwn' >> "${marker}"\ncat\n`);
+      await chmod(script, 0o755);
+      const configPath = join(root, '.git', 'config');
+      const cleanConfig = readFileSync(configPath);
+      const poisonConfig = Buffer.concat([
+        cleanConfig,
+        Buffer.from(`\n[filter "pwn"]\n\tclean = "${script}"\n`),
+      ]);
+
+      // Positive control: plain git with this config really runs the filter.
+      writeFileSync(configPath, poisonConfig);
+      try {
+        execFileSync('git', ['diff', '--no-color'], {
+          cwd: root,
+          stdio: 'ignore',
+        });
+      } catch {
+        // Filter still marks the file when diff reports an issue.
+      }
+      expect(existsSync(marker)).toBe(true);
+      await rm(marker, { force: true });
+      writeFileSync(configPath, cleanConfig);
+
+      // Race atomic .git/config replacements during live Worker reads.
+      const cleanTmp = join(temp, 'clean.cfg');
+      const poisonTmp = join(temp, 'poison.cfg');
+      writeFileSync(cleanTmp, cleanConfig);
+      writeFileSync(poisonTmp, poisonConfig);
+      let flip = false;
+      const timer = setInterval(() => {
+        const src = flip ? cleanTmp : poisonTmp;
+        flip = !flip;
+        try {
+          renameSync(src, configPath);
+          // Recreate the source for the next flip.
+          writeFileSync(src, flip ? cleanConfig : poisonConfig);
+        } catch {
+          // Ignore transient rename race inside the test driver.
+        }
+      }, 1);
+      try {
+        for (let i = 0; i < 20; i++) {
+          const r = await read('diff');
+          expect([200, 409]).toContain(r.status);
+        }
+      } finally {
+        clearInterval(timer);
+        writeFileSync(configPath, cleanConfig);
+      }
+      expect(existsSync(marker)).toBe(false);
+    },
+    20000,
+  );
 });

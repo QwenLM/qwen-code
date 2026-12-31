@@ -164,7 +164,10 @@ export function PersonalWorkerWorkspaceMenu({
   }, [git, operation, workspaceId, retryNonce, diffRetry]);
   const upgrade = legacyBinding || upgradeBlocked || status === 'upgrade';
   const manage =
-    supported && canonicalRoot && !upgrade && !(git && status === undefined)
+    supported &&
+    canonicalRoot &&
+    !upgrade &&
+    !(git && status === undefined && !failed)
       ? manageWorkspace
       : undefined;
   const unavailable =

@@ -365,15 +365,16 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
     expect(authHeaders).toContain('Bearer tok-v2');
   });
 
-  it('refreshes both workspace lists only after a confirmed change', async () => {
+  it('refreshes workspace lists on both success and failure and keeps server state', async () => {
     const ws = makePersonalWorkspace();
-    let busy = true;
+    let serverWorkspaces: PersonalWorkspaceRecord[] = [ws];
+    let succeed = false;
     const request: WorkerGatewayRequester = async (path) => {
       if (path.endsWith('/manage')) {
-        return busy ? jsonResponse({}, 409) : jsonResponse({ ok: true });
+        return succeed ? jsonResponse({ ok: true }) : jsonResponse({}, 409);
       }
       if (path.endsWith('/workspaces')) {
-        return jsonResponse({ workspaces: busy ? [ws] : [] });
+        return jsonResponse({ workspaces: serverWorkspaces });
       }
       return jsonResponse({ nodes: [makeWorkerNode()] });
     };
@@ -397,13 +398,27 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
       await flushMicrotasks();
       const remove = () =>
         latest.manageWorkspace!(ws.workspaceId, { operation: 'remove' });
-      await expect(remove()).rejects.toMatchObject({ status: 409 });
-      expect(refresh).not.toHaveBeenCalled();
-      expect(latest.workspaces).toEqual([ws]);
-      busy = false;
-      await act(remove);
+      await act(async () => {
+        await expect(remove()).rejects.toMatchObject({ status: 409 });
+      });
       await flushMicrotasks();
       expect(refresh).toHaveBeenCalledTimes(1);
+      expect(latest.workspaces).toEqual([ws]);
+
+      serverWorkspaces = [];
+      await act(async () => {
+        await expect(remove()).rejects.toMatchObject({ status: 409 });
+      });
+      await flushMicrotasks();
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(latest.workspaces).toEqual([]);
+
+      succeed = true;
+      await act(async () => {
+        await remove();
+      });
+      await flushMicrotasks();
+      expect(refresh).toHaveBeenCalledTimes(3);
       expect(latest.workspaces).toEqual([]);
     } finally {
       unsubscribe();
