@@ -397,15 +397,15 @@ export class HostedShellPublisher {
     if (this.closing) return;
     this.stagedSource = source;
     this.stagedReader ??= new HostedStagedDeliveryReader(
-      () => attachedRuns(this.session).length > 0,
+      () => hasAttachedRun(this.session),
       () => this.applyStaged(),
     );
     this.stagedReader.follow();
   }
 
-  /** Applies what the Broker holds by now, if it pulls for this Session. */
+  /** Applies what the Broker holds by now, if it pulls for a run that lives. */
   async readStaged(): Promise<void> {
-    await this.stagedReader?.read();
+    if (hasAttachedRun(this.session)) await this.stagedReader?.read();
   }
 
   private async applyStaged(): Promise<boolean> {
@@ -1537,20 +1537,24 @@ export class HostedShellPublisher {
   }
 }
 
-/** Background Shells and Monitors that started and have not ended. */
-function attachedRuns(session: ManagedSession): string[] {
-  return (['child_run', 'monitor_run'] as const).flatMap((domain) =>
-    session.authority.extensionRecordsInDomain(domain).flatMap((entry) => {
-      const run =
-        domain === 'child_run'
-          ? parseChildRun(entry.record)
-          : parseMonitorRun(entry.record);
-      return 'startReceiptRef' in run &&
-        run.startReceiptRef !== null &&
-        run.stopReason === null
-        ? [entry.recordId]
-        : [];
-    }),
+/**
+ * Whether a background Shell or Monitor started and has not ended. A live run
+ * is among the latest records, so the search starts there.
+ */
+function hasAttachedRun(session: ManagedSession): boolean {
+  return (['child_run', 'monitor_run'] as const).some(
+    (domain) =>
+      session.authority.extensionRecordsInDomain(domain).findLast((entry) => {
+        const run =
+          domain === 'child_run'
+            ? parseChildRun(entry.record)
+            : parseMonitorRun(entry.record);
+        return (
+          'startReceiptRef' in run &&
+          run.startReceiptRef !== null &&
+          run.stopReason === null
+        );
+      }) !== undefined,
   );
 }
 

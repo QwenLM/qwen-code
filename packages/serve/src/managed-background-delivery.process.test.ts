@@ -37,11 +37,15 @@ import {
 import type { WorkerBackgroundCaptureSink } from './managed-background-delivery.js';
 import { MANAGED_OBSERVATION_PULL_ROUTE } from './managed-runtime-route-definitions.js';
 import {
+  followStagedDeliveries,
   recoverStagedDeliveries,
   type BackgroundDeliveryRecoveryLane,
 } from './hosted-background-delivery-recovery.js';
 import type { StagedDeliverySource } from './hosted-staged-delivery-reader.js';
-import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
+import {
+  HostedWorkspaceBroker,
+  HostedWorkspaceBrokerRejection,
+} from './hosted-workspace-broker.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 
 /**
@@ -812,9 +816,71 @@ describe.skipIf(process.platform === 'win32')('real-process delivery', () => {
       run: { state: 'failed', execution: 'settled' },
     });
     expect(lost.outputRef).not.toBeNull();
-    // One more read finds nothing left to do.
+    // The close of the Session does not ask the Broker when no run is left.
+    broker.source.list = vi.fn().mockRejectedValue(new Error('unreachable'));
     await publishers[0]!.readStaged();
+    expect(broker.source.list).not.toHaveBeenCalled();
     expect(r.childRuns.record(EXECUTION)).toEqual(lost);
+  });
+
+  it('opens while the Broker cannot name the Worker, and reads as soon as it can', async () => {
+    const r = await rig({ external: true });
+    const refusal = (status: number, code: string) =>
+      new HostedWorkspaceBrokerRejection(status, code);
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'capabilityDigest',
+      'get',
+    ).mockReturnValue(MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST);
+    const probe = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'resolveCapabilities')
+      .mockRejectedValueOnce(refusal(400, 'runtime_request_invalid'))
+      .mockRejectedValueOnce(refusal(503, 'runtime_unavailable'))
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValue();
+    const list = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'listStagedDeliveries')
+      .mockResolvedValue({ entries: [], givenUp: [] });
+    const lane: BackgroundDeliveryRecoveryLane = {
+      resources: r.resources,
+      assertWritable: async () => {},
+    };
+    const recovery = {
+      managed: session!,
+      lane,
+      writerOwner: {
+        owner: async () => ({ writerId: 'worker-b', writerGeneration: 2 }),
+      },
+      brokerOptions: { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      childRuns: r.childRuns,
+      monitors: r.monitors,
+    };
+    await expect(recoverStagedDeliveries(recovery)).rejects.toMatchObject({
+      status: 400,
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      expect(await recoverStagedDeliveries(recovery)).toBeUndefined();
+      followStagedDeliveries(recovery);
+      publishers.push(lane.publisher!);
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(probe).toHaveBeenCalledTimes(3);
+      expect(list).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(list).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // A server without the route has nothing to read, and any other failure
+    // stops the close, because the last output would be lost.
+    list.mockRejectedValue(refusal(404, 'not_found'));
+    await lane.publisher!.readStaged();
+    list.mockRejectedValue(refusal(503, 'runtime_unavailable'));
+    await expect(lane.publisher!.readStaged()).rejects.toMatchObject({
+      status: 503,
+    });
   });
 
   it('leaves the output of a run without a start receipt with the Broker', async () => {

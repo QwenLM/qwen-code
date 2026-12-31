@@ -238,11 +238,13 @@ class RuntimeStageMySqlIT {
                     return stageStore.giveUpRun(claim, callId, "evidence-" + callId);
                 });
                 start.countDown();
-                staged.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                assertThat(staged.get(30, java.util.concurrent.TimeUnit.SECONDS).committed()).isTrue();
                 boolean gaveUp = lost.get(30, java.util.concurrent.TimeUnit.SECONDS);
                 ToolExecutionRecord process = executionRepo.findByExecutionCallId(callId + PROCESS_SUFFIX);
                 assertThat(process.getState()).isEqualTo(gaveUp
                         ? ToolExecutionRecord.State.ABANDONED : ToolExecutionRecord.State.SETTLED);
+                // Only the one that ended the run left its mark, whichever wrote last.
+                assertThat(process.getExecutionStatus()).isEqualTo(gaveUp ? null : "success");
                 if (gaveUp) {
                     givenUp.add(callId);
                 }
@@ -252,6 +254,16 @@ class RuntimeStageMySqlIT {
         assertThat(stageStore.giveUpRun(claim, "call-my-lost", "evidence")).isTrue();
         assertThat(stageStore.giveUpRun(claim, "call-my-lost", "evidence")).isFalse();
         givenUp.add("call-my-lost");
+        assertThat(stageStore.stageBatch(new StageBatchRequest(claim, TENANT, WORKSPACE, session, "call-my-lost",
+                List.of(terminalEntry("call-my-lost", 1L, "late", "success", false)))).committed()).isTrue();
+        assertThat(executionRepo.findByExecutionCallId("call-my-lost" + PROCESS_SUFFIX).getState())
+                .isEqualTo(ToolExecutionRecord.State.ABANDONED);
+        seedPreparedProcess("call-my-ended", Map.of("dispatchMode", "background_v3_process"));
+        stageStore.stageBatch(new StageBatchRequest(claim, TENANT, WORKSPACE, session, "call-my-ended",
+                List.of(terminalEntry("call-my-ended", 1L, "ended", "success", false))));
+        assertThat(stageStore.giveUpRun(claim, "call-my-ended", "evidence")).isFalse();
+        assertThat(executionRepo.findByExecutionCallId("call-my-ended" + PROCESS_SUFFIX).getState())
+                .isEqualTo(ToolExecutionRecord.State.SETTLED);
         assertThat(stageStore.listGivenUpRuns(TENANT, session)).containsExactlyInAnyOrderElementsOf(givenUp);
 
         seedPreparedProcess("call-my-kept", Map.of("dispatchMode", "background_v3_process"));

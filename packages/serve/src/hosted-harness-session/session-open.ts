@@ -3841,8 +3841,7 @@ export function registerHostedSessionOpenRoutes({
           fileHistory,
         );
       const followsStaged =
-        stagedInput !== undefined &&
-        (await recoverStagedDeliveries(stagedInput));
+        stagedInput && (await recoverStagedDeliveries(stagedInput));
       const deliveryRecoveryLane = session.backgroundLane ?? session.shell;
       // A resumed approval can share its park with a background hold. Restore
       // the publisher now so that hold can deliver its terminal to this resident.
@@ -3862,6 +3861,8 @@ export function registerHostedSessionOpenRoutes({
           monitors: session.monitors,
         });
       }
+      if (stagedInput && followsStaged === undefined)
+        followStagedDeliveries(stagedInput);
       if (
         brokerOptions &&
         hasHostedCleanupDebt(managed) &&
