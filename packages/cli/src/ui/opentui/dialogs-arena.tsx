@@ -51,6 +51,7 @@ import { dialogAreaWidth } from './dialogs-shared.js';
 import {
   clipToWidth,
   getCachedStringWidth,
+  sanitizeFilenameForDisplay,
   sanitizeTerminalLine,
   truncateToWidth,
 } from '../utils/textUtils.js';
@@ -680,7 +681,7 @@ function formatFileList(files: string[]): string {
     files.length > visible.length
       ? `, +${files.length - visible.length} more`
       : '';
-  return `${visible.join(', ')}${suffix}`;
+  return `${visible.map(sanitizeFilenameForDisplay).join(', ')}${suffix}`;
 }
 
 interface AgentPreviewRun {

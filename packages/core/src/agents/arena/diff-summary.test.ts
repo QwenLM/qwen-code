@@ -146,6 +146,56 @@ rename to new.txt`);
     ]);
   });
 
+  it.each([
+    ['a/a b/c b/a b/c', 'a b/c'],
+    ['i/src/file w/src/file', 'src/file'],
+    ['a/file a/file', 'a/file'],
+    ['two words two words', 'two words'],
+    [String.raw`"a/\344\270\200.txt" "b/\344\270\200.txt"`, '一.txt'],
+    [String.raw`"a/\344\270\200.txt" b/plain.txt`, 'plain.txt'],
+  ])('reads a mode-only header %s', (header, path) => {
+    const summary = summarizeUnifiedDiff(
+      `diff --git ${header}\nold mode 100644\nnew mode 100755`,
+    );
+    expect(summary.files).toEqual([{ path, additions: 0, deletions: 0 }]);
+  });
+
+  it('uses the old path for deletions and preserves trailing spaces before a tab', () => {
+    const summary = summarizeUnifiedDiff(
+      'diff --git a/a b/c  b/a b/c \n--- a/a b/c \t\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone',
+    );
+    expect(summary.files).toEqual([
+      { path: 'a b/c ', additions: 0, deletions: 1 },
+    ]);
+  });
+
+  it('keeps real directories named a and b in prefix-free diffs', () => {
+    const summary = summarizeUnifiedDiff(
+      'diff --git b/file b/file\n--- b/file\n+++ b/file\n@@ -0,0 +1 @@\n+line',
+    );
+    expect(summary.files).toEqual([
+      { path: 'b/file', additions: 1, deletions: 0 },
+    ]);
+  });
+
+  it('uses the copy target even when it contains a prefix-like substring', () => {
+    const summary = summarizeUnifiedDiff(
+      'diff --git a/old b/name b/file\ncopy from old\ncopy to name b/file',
+    );
+    expect(summary.files).toEqual([
+      { path: 'name b/file', additions: 0, deletions: 0 },
+    ]);
+  });
+
+  it('keeps paths in a plain unified diff without a Git header', () => {
+    const summary = summarizeUnifiedDiff(
+      '--- old.txt\n+++ new.txt\n@@ -1 +1 @@\n-old\n+new',
+    );
+    expect(summary.files).toEqual([
+      { path: 'new.txt', additions: 1, deletions: 1 },
+    ]);
+  });
+
   it('counts changed lines that look like file headers', () => {
     const summary = summarizeUnifiedDiff(`diff --git a/query.sql b/query.sql
 index 111..222 100644

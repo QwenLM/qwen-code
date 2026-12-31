@@ -777,10 +777,9 @@ describe('OpenTuiArenaDialog select pane charging', () => {
     expect(painted()).not.toContain('\x07');
     expect(painted()).not.toContain('\u202E');
 
-    // A taller region leaves the files run a row: the git-derived path is
-    // stripped the same way.
+    // A taller region leaves room to show the escaped filename.
     rerender(view(24));
-    expect(screen.getByText('src/tnp.ts')).toBeTruthy();
+    expect(screen.getByText('src/\\u202etnp.ts')).toBeTruthy();
     expect(painted()).not.toContain('\t');
     expect(painted()).not.toContain('\x07');
     expect(painted()).not.toContain('\u202E');

@@ -10,7 +10,7 @@ import type {
   ArenaFileChangeSummary,
 } from './types.js';
 import { isSuccessStatus } from '../runtime/agent-types.js';
-import { unquoteCStylePath } from '../../utils/gitDiff.js';
+import { extractFilePath, unquoteCStylePath } from '../../utils/gitDiff.js';
 
 const DIFF_GIT_PREFIX = 'diff --git ';
 
@@ -25,72 +25,36 @@ export function summarizeUnifiedDiff(
   }
 
   const files: ArenaFileChangeSummary[] = [];
-  let current: ArenaFileChangeSummary | undefined;
+  let header = '';
+  let metadata: string[] = [];
   let inHunk = false;
+  let additions = 0;
+  let deletions = 0;
 
   const finishFile = () => {
-    if (!current) return;
-    files.push(current);
-    current = undefined;
-  };
-
-  const ensureFile = (path: string) => {
-    if (!current) {
-      current = { path, additions: 0, deletions: 0 };
-      return;
-    }
-    current.path = path;
+    const { oldPrefix, newPrefix, fallback } = parseDiffGitPath(header);
+    const path =
+      extractFilePath(metadata, oldPrefix, newPrefix) ??
+      (header ? fallback : extractFilePath(metadata, '', ''));
+    if (path) files.push({ path, additions, deletions });
   };
 
   for (const line of diff.split('\n')) {
-    // Hunk content is always prefixed, so this is a file boundary everywhere.
     if (line.startsWith(DIFF_GIT_PREFIX)) {
       finishFile();
+      header = line.slice(DIFF_GIT_PREFIX.length);
+      metadata = [];
       inHunk = false;
-      const gitPath = parseDiffGitPath(line);
-      if (gitPath) {
-        current = { path: gitPath, additions: 0, deletions: 0 };
-      }
-      continue;
-    }
-
-    // The header is ambiguous for paths that contain " b/", these are not.
-    if (!inHunk) {
-      const renamedPath = parseRenameTarget(line);
-      if (renamedPath) {
-        ensureFile(renamedPath);
-        continue;
-      }
-    }
-
-    if (line.startsWith('@@ ')) {
+      additions = 0;
+      deletions = 0;
+    } else if (line.startsWith('@@ ')) {
       inHunk = true;
-      continue;
-    }
-
-    // Inside a hunk, `--- x` is a removed `-- x` line, not a file header.
-    if (!inHunk && line.startsWith('+++ ')) {
-      const path = normalizeDiffPath(line.slice(4));
-      if (path !== '/dev/null') {
-        ensureFile(path);
-      }
-      continue;
-    }
-
-    if (!inHunk && line.startsWith('--- ')) {
-      const path = normalizeDiffPath(line.slice(4));
-      if (!current && path !== '/dev/null') {
-        ensureFile(path);
-      }
-      continue;
-    }
-
-    if (!current) continue;
-
-    if (line.startsWith('+')) {
-      current.additions++;
+    } else if (!inHunk) {
+      metadata.push(line);
+    } else if (line.startsWith('+')) {
+      additions++;
     } else if (line.startsWith('-')) {
-      current.deletions++;
+      deletions++;
     }
   }
 
@@ -131,31 +95,38 @@ export function formatLineStats(additions: number, deletions: number): string {
   return `+${additions}/-${deletions}`;
 }
 
-function normalizeDiffPath(path: string): string {
-  const trimmed = path.trim();
-  if (trimmed === '/dev/null') {
-    return trimmed;
-  }
-  return unquoteCStylePath(trimmed).replace(/^[ab]\//, '');
-}
-
-function parseDiffGitPath(line: string): string | undefined {
-  // Git quotes each path separately, so check how the new path is written.
-  const separator = line.endsWith('"') ? ' "b/' : ' b/';
-  const separatorIndex = line.lastIndexOf(separator);
-  if (separatorIndex < 0) {
-    // No a/ and b/ prefixes (diff.noprefix). Let the ---/+++ lines name the file.
-    return undefined;
-  }
-  // No trim here: the path runs to the end of the line and may end in a space.
-  return unquoteCStylePath(line.slice(separatorIndex + 1)).replace(/^b\//, '');
-}
-
-function parseRenameTarget(line: string): string | undefined {
-  for (const prefix of ['rename to ', 'copy to ']) {
-    if (line.startsWith(prefix)) {
-      return unquoteCStylePath(line.slice(prefix.length));
+function parseDiffGitPath(header: string) {
+  // A mode-only or binary change repeats the same name on both sides.
+  // Split at the midpoint so a literal " b/" inside the name is harmless.
+  const middle = Math.floor(header.length / 2);
+  if (header[middle] === ' ') {
+    const left = unquoteCStylePath(header.slice(0, middle));
+    const right = unquoteCStylePath(header.slice(middle + 1));
+    if (left === right) {
+      return { oldPrefix: '', newPrefix: '', fallback: right };
+    }
+    if (
+      left[1] === '/' &&
+      right[1] === '/' &&
+      left.slice(2) === right.slice(2)
+    ) {
+      return {
+        oldPrefix: left.slice(0, 2),
+        newPrefix: right.slice(0, 2),
+        fallback: right.slice(2),
+      };
     }
   }
-  return undefined;
+
+  // For different names prefer rename/copy metadata over this fallback.
+  const separator = header.endsWith('"') ? ' "b/' : ' b/';
+  const index = header.lastIndexOf(separator);
+  return {
+    oldPrefix: 'a/',
+    newPrefix: 'b/',
+    fallback:
+      index < 0
+        ? undefined
+        : unquoteCStylePath(header.slice(index + 1)).slice(2),
+  };
 }
