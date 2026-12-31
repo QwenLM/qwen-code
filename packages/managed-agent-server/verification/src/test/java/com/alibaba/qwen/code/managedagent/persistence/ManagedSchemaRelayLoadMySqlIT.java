@@ -113,6 +113,50 @@ class ManagedSchemaRelayLoadMySqlIT {
     }
 
     @Test
+    void tenfoldFinishedHistoryDoesNotIncreaseChildScans() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(database.source());
+            var jdbc = new QueryRecorder(database.source());
+            var relay = new JdbcChildResultRelayStore(jdbc);
+            for (String id : List.of("running", "launch", "debt")) {
+                record(jdbc, "child_run", id, "planned", 20_000);
+            }
+            relay.claim("tenant", "sender", "running", "key", "worker", 30_000, 1_000);
+            relay.retainCloseDebt(relay.claim("tenant", "sender", "debt", "key", "worker", 30_000, 1_000), "worker",
+                    "done", "child", 0, null, 30_000, 1_000);
+            long previousScan = -1;
+            int first = 0;
+            for (int history : List.of(1000, 10_000)) {
+                history(jdbc, "child_run", "consumed", first, history);
+                jdbc.update("UPDATE ma_session_record SET task_kind = 'child_agent' WHERE task_kind IS NULL");
+                for (String kind : List.of("CHILD_SESSION_START", "CHILD_SESSION_CLOSE")) {
+                    int finished = jdbc.update("""
+                            INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_kind, operation_id,
+                                tenant_id, session_id, target_kind, target_id, request_digest, request_json, state,
+                                phase, gmt_create, gmt_modified)
+                            SELECT CONCAT(?, record_id), 'SESSION', session_id, ?, record_id, tenant_id, session_id,
+                                'CHILD_RUN', record_id, 'd', '{}', 'done', 'STARTING', gmt_create, gmt_create
+                            FROM ma_session_record WHERE gmt_create >= ? AND gmt_create < ?
+                            """, kind, kind, first, history);
+                    assertThat(finished).isEqualTo(history - first);
+                }
+                jdbc.queryForList("ANALYZE TABLE ma_operation, ma_session_record");
+                jdbc.recorded.clear();
+                assertThat(relay.findPendingChildren("worker", 50)).extracting(each -> each.childRunId())
+                        .containsExactly("running", "launch", "debt");
+                var plan = explain(database.source(), jdbc.recorded.getFirst());
+                long scanned = plan.scannedRows();
+                assertThat(scanned).as(plan.text()).isPositive().isLessThanOrEqualTo(100);
+                if (previousScan >= 0) {
+                    assertThat(scanned).as(plan.text()).isEqualTo(previousScan);
+                }
+                previousScan = scanned;
+                first = history;
+            }
+        }
+    }
+
+    @Test
     void tenfoldEndedHistoryDoesNotIncreaseDelegationScans() {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             ManagedSchema.initialize(database.source());

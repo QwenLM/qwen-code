@@ -47,6 +47,7 @@ import { t, localizeToolDisplayName } from '../../../i18n/index.js';
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import { formatDuration, formatTokenCount } from '../../utils/formatters.js';
 import { theme } from '../../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../../utils/surface-color.js';
 import { useSettings } from '../../contexts/SettingsContext.js';
 import type { LoadedSettings } from '../../../config/settings.js';
 
@@ -65,6 +66,7 @@ import {
   STATUS_INDICATOR_WIDTH,
 } from '../shared/ToolStatusIndicator.js';
 import { ToolElapsedTime } from '../shared/ToolElapsedTime.js';
+import { ShimmerText } from '../shared/ShimmerText.js';
 import { TerminalImage } from '../TerminalImage.js';
 import { formatInlineImageOverflow } from '../../utils/inline-image-parts.js';
 import { AdvisorMessage } from './AdvisorMessage.js';
@@ -1001,7 +1003,7 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
     <Box paddingY={0} flexDirection="column">
       <Box
         minHeight={1}
-        backgroundColor={headerHovered ? theme.background.surface : undefined}
+        backgroundColor={headerHovered ? getInteractiveSurfaceBg() : undefined}
       >
         <ToolStatusIndicator status={status} name={name} />
         <ToolInfo
@@ -1385,9 +1387,12 @@ const ToolInfo: React.FC<ToolInfo> = ({
   return (
     <Box flexGrow={1}>
       <Text wrap="wrap" strikethrough={status === ToolCallStatus.Canceled}>
-        <Text color={nameColor} bold>
-          {localizeToolDisplayName(name)}
-        </Text>
+        <ShimmerText
+          text={localizeToolDisplayName(name)}
+          active={status === ToolCallStatus.Executing}
+          color={nameColor}
+          bold
+        />
         {collapseHint && (
           <Text color={theme.text.accent}>{` · ${collapseHint}`}</Text>
         )}

@@ -15,6 +15,16 @@ const MESSAGES: Record<WebShellLanguage, string> = {
   ja: 'ワークスペースの空き待ち',
 };
 
-export function useManagedSessionProgressWaitText(): string {
-  return MESSAGES[useI18n().language];
+const WAITED: Record<WebShellLanguage, (seconds: number) => string> = {
+  en: (s) => `Waited ${s}s`,
+  'zh-CN': (s) => `已等待 ${s} 秒`,
+  'zh-TW': (s) => `已等待 ${s} 秒`,
+  ru: (s) => `Ожидание: ${s} с`,
+  ar: (s) => `وقت الانتظار: ${s} ث`,
+  ja: (s) => `待機時間: ${s} 秒`,
+};
+
+export function useManagedSessionProgressWaitText() {
+  const { language } = useI18n();
+  return { label: MESSAGES[language], waited: WAITED[language] };
 }
