@@ -454,30 +454,8 @@ public final class HostedGateTestSupport {
         return key;
     }
 
-    /** Publishes the package in {@code source} through a Harness and returns the pin a new Session selects. */
-    static Pin publishExtension(ConfigurableApplicationContext spring, String tenant, String workspace, Path source)
-            throws Exception {
-        Path archive = source.resolveSibling(source.getFileName() + ".tar.gz");
-        List<String> command = new ArrayList<>(List.of("tar", "-czf", archive.toString(), "-C", source.toString()));
-        try (var entries = Files.list(source)) {
-            entries.map(entry -> entry.getFileName().toString()).sorted().forEach(command::add);
-        }
-        ProcessBuilder archiveCommand = new ProcessBuilder(command);
-        archiveCommand.environment().put("COPYFILE_DISABLE", "1");
-        Process tar = archiveCommand.start();
-        assertThat(tar.waitFor(10, TimeUnit.SECONDS)).isTrue();
-        assertThat(tar.exitValue()).isZero();
-        String digest;
-        try (var input = Files.newInputStream(archive)) {
-            digest = DigestUtils.sha256Hex(input);
-        }
-        String platform = "Linux".equals(System.getProperty("os.name")) ? "linux" : "darwin";
-        Map<String, Object> scope = Map.of("tenantId", tenant, "workspaceId", workspace,
-                "actorKey", DigestUtils.sha256Hex("actor"));
-        var envelope = new LinkedHashMap<String, Object>(scope);
-        envelope.put("input", JSON.convertValue(new ImportMetadata("extension", new Target(platform, "any"), digest, 1, null),
-                JSON.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class)));
-        var service = spring.getBean(ManagedExtensionPackageService.class);
+    /** Serves the links through which a Harness fetches a package that it prepares. The caller stops the server. */
+    static HttpServer servePackageLinks(ConfigurableApplicationContext spring) throws IOException {
         Map<String, byte[]> linkObjects = new ConcurrentHashMap<>();
         HttpServer linkServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         linkServer.createContext("/", exchange -> {
@@ -502,48 +480,76 @@ public final class HostedGateTestSupport {
             }
         });
         linkServer.start();
+        int linkPort = linkServer.getAddress().getPort();
+        var linkStore = new ToolPublicationObjectStore() {
+            @Override
+            public void putIfAbsent(String key, byte[] bytes) {
+                linkObjects.putIfAbsent(key, bytes);
+            }
+
+            @Override
+            public URI presign(String key, String method, Instant expiresAt) {
+                return URI.create("http://127.0.0.1:" + linkPort + "/" + key);
+            }
+
+            @Override
+            public InputStream open(String key) {
+                byte[] bytes = linkObjects.get(key);
+                if (bytes == null) {
+                    throw new IllegalStateException("Missing staged object " + key);
+                }
+                return new ByteArrayInputStream(bytes);
+            }
+
+            @Override
+            public InputStream openRange(String key, long offset, long length, Runnable guard) {
+                guard.run();
+                byte[] bytes = linkObjects.get(key);
+                return new ByteArrayInputStream(bytes, (int) offset, (int) length);
+            }
+
+            @Override
+            public void deleteIfPresent(String key) {
+                linkObjects.remove(key);
+            }
+
+            @Override
+            public void validateConfiguration() {
+            }
+        };
+        ((HarnessPoolConnector) connectorOwning(spring.getBean(HarnessConnector.class)))
+                .usePackagePreparationLinks(linkStore, 120_000L);
+        spring.getBean(HarnessWorkPoll.class)
+                .usePackagePreparationLinks(linkStore);
+        return linkServer;
+    }
+
+    /** Publishes the package in {@code source} through a Harness and returns the pin a new Session selects. */
+    static Pin publishExtension(ConfigurableApplicationContext spring, String tenant, String workspace, Path source)
+            throws Exception {
+        Path archive = source.resolveSibling(source.getFileName() + ".tar.gz");
+        List<String> command = new ArrayList<>(List.of("tar", "-czf", archive.toString(), "-C", source.toString()));
+        try (var entries = Files.list(source)) {
+            entries.map(entry -> entry.getFileName().toString()).sorted().forEach(command::add);
+        }
+        ProcessBuilder archiveCommand = new ProcessBuilder(command);
+        archiveCommand.environment().put("COPYFILE_DISABLE", "1");
+        Process tar = archiveCommand.start();
+        assertThat(tar.waitFor(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(tar.exitValue()).isZero();
+        String digest;
+        try (var input = Files.newInputStream(archive)) {
+            digest = DigestUtils.sha256Hex(input);
+        }
+        String platform = "Linux".equals(System.getProperty("os.name")) ? "linux" : "darwin";
+        Map<String, Object> scope = Map.of("tenantId", tenant, "workspaceId", workspace,
+                "actorKey", DigestUtils.sha256Hex("actor"));
+        var envelope = new LinkedHashMap<String, Object>(scope);
+        envelope.put("input", JSON.convertValue(new ImportMetadata("extension", new Target(platform, "any"), digest, 1, null),
+                JSON.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class)));
+        var service = spring.getBean(ManagedExtensionPackageService.class);
+        HttpServer linkServer = servePackageLinks(spring);
         try {
-            int linkPort = linkServer.getAddress().getPort();
-            var linkStore = new ToolPublicationObjectStore() {
-                @Override
-                public void putIfAbsent(String key, byte[] bytes) {
-                    linkObjects.putIfAbsent(key, bytes);
-                }
-
-                @Override
-                public URI presign(String key, String method, Instant expiresAt) {
-                    return URI.create("http://127.0.0.1:" + linkPort + "/" + key);
-                }
-
-                @Override
-                public InputStream open(String key) {
-                    byte[] bytes = linkObjects.get(key);
-                    if (bytes == null) {
-                        throw new IllegalStateException("Missing staged object " + key);
-                    }
-                    return new ByteArrayInputStream(bytes);
-                }
-
-                @Override
-                public InputStream openRange(String key, long offset, long length, Runnable guard) {
-                    guard.run();
-                    byte[] bytes = linkObjects.get(key);
-                    return new ByteArrayInputStream(bytes, (int) offset, (int) length);
-                }
-
-                @Override
-                public void deleteIfPresent(String key) {
-                    linkObjects.remove(key);
-                }
-
-                @Override
-                public void validateConfiguration() {
-                }
-            };
-            ((HarnessPoolConnector) connectorOwning(spring.getBean(HarnessConnector.class)))
-                    .usePackagePreparationLinks(linkStore, 120_000L);
-            spring.getBean(HarnessWorkPoll.class)
-                    .usePackagePreparationLinks(linkStore);
             try (var input = Files.newInputStream(archive);
                     var prepared = spring.getBean(HarnessConnector.class).preparePackage(envelope, input)) {
                 JsonNode tree = JSON.valueToTree(prepared.descriptor());

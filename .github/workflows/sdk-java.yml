@@ -1728,7 +1728,8 @@ jobs:
     # 14667 s and Verify to 255 minutes; HostedSessionDelegationIT adds
     # 120 s (measured 119.1 s on Linux JDK 21 + MySQL 8.4; the setup
     # allowance below leaves no room for 2x), moving the fork to 14787 s
-    # and Verify to 257 minutes;
+    # and Verify to 257 minutes; its later cases take 402 s from classes
+    # that CI measured below their provisional budgets, so neither moves;
     # the Broker fault gates use 20,
     # and admission plus O4 keep per-fork ceilings) plus a 13-minute
     # allowance for the uncapped setup steps (Checkout.. cgroup delegation,
