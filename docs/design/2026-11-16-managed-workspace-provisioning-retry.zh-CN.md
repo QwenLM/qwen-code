@@ -38,7 +38,7 @@ future 等待和重试退避均切成不超过一秒的间隔，让循环能够�
 
 ## 热态 Turn 补充（#23371）
 
-Broker 现在为每个已认证的存活绑定记录有界的确认新鲜度时间戳（`DEFAULT_CONFIRM_FRESHNESS = 30s`，在 `EmbeddedRuntimeBroker` 上启用），仅在持久化认证或 `provisioner.confirm` 成功后更新。当存活绑定仍处于 `READY`、未在 drain、本地可用（`isUsable`）、部署证据有效且处于新鲜度窗口内时，`ensureBinding` 跳过冗余远端 `confirm()` 调用——消除 Java 预热、Harness 并行 `broker.warm()` 与随后 acquire 之间的重复远端探测。对于已经挂载的 Workspace Session（`harnessBootId != null`），`prepareRuntime` 会先检查 `RuntimeWarmer.isWarm(sessionId)`，若绑定已在窗口内确认就绪则立即返回，跳过阻塞预热以及重复的 `environment.provisioning`/`environment.ready` 事件。冷启动（`harnessBootId == null`）、过期或重启后的绑定、维护 CLI 工具以及默认/mock 的 `RuntimeWarmer` 实现仍保留完整的同步准备与实时确认。
+Broker 现在为每个已认证的存活绑定记录有界的确认新鲜度时间戳（`DEFAULT_CONFIRM_FRESHNESS = 30s`，在 `EmbeddedRuntimeBroker` 上启用），仅在持久化认证或 `provisioner.confirm` 成功后更新。当存活绑定仍处于 `READY`、未在 drain、本地可用（`isUsable`）、部署证据有效且处于新鲜度窗口内时，`ensureBinding` 跳过冗余远端 `confirm()` 调用——消除 Java 预热、Harness 并行 `broker.warm()` 与随后 acquire 之间的重复远端探测。对于已经挂载的 Workspace Session（`harnessBootId != null`），`prepareRuntime` 会先检查 `RuntimeWarmer.isWarm(sessionId)`，若绑定已在窗口内确认就绪则立即返回，跳过阻塞预热以及重复的 `environment.provisioning`/`environment.ready` 事件。对于共享的外部 Workspace，`isWarm` 仍会询问提供方容器此后是否已终止；如果已终止，则执行完整准备（见[终止设计](2026-12-27-managed-external-worker-termination.zh-CN.md#5-worker-没有回应时broker-主动询问)）。冷启动（`harnessBootId == null`）、过期或重启后的绑定、维护 CLI 工具以及默认/mock 的 `RuntimeWarmer` 实现仍保留完整的同步准备与实时确认。
 
 ## 验证与验收
 
