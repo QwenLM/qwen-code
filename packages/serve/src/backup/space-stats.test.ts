@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { spaceStats } from './space-stats.js';
 
 function row(snapshotId: string, logicalBytes: number, day = 1) {
@@ -34,14 +34,24 @@ it('compares chronological neighbors, breaking ties by ID', () => {
 });
 
 it('breaks same-millisecond ties by hex ID independent of locale', () => {
-  const a = row('aa' + '0'.repeat(30), 7, 2);
-  const b = row('ab' + '0'.repeat(30), 5, 2);
-  const { snapshots } = spaceStats([b, a]);
-  expect(snapshots.map((s) => s.snapshotId)).toEqual([
-    a.snapshotId,
-    b.snapshotId,
-  ]);
-  expect(snapshots.map((s) => s.growthBytes)).toEqual([null, -2]);
+  const collator = new Intl.Collator('da-DK');
+  const spy = vi
+    .spyOn(String.prototype, 'localeCompare')
+    .mockImplementation(function (this: string, that: string) {
+      return collator.compare(this, that);
+    });
+  try {
+    const a = row('aa' + '0'.repeat(30), 7, 2);
+    const b = row('ab' + '0'.repeat(30), 5, 2);
+    const { snapshots } = spaceStats([b, a]);
+    expect(snapshots.map((s) => s.snapshotId)).toEqual([
+      a.snapshotId,
+      b.snapshotId,
+    ]);
+    expect(snapshots.map((s) => s.growthBytes)).toEqual([null, -2]);
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it('never rounds an unsafe total', () => {
