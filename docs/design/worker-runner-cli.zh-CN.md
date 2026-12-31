@@ -26,9 +26,11 @@ qwen worker runner disable
 
 本机启用后，在本地服务状态中批准上报的配置。已有 Gateway 授权可能立即恢复执行。下线设备时先在 Web Shell 排空并确认清理，再卸载本地服务，最后断开配对。前台管理器需自行停止。使用 `journalctl --user -u qwen-worker-runner.service` 排查问题。
 
-同一系统账户下的所有 Worker 配置都必须让工作区根目录避开已安装 Runner 的配对、配置、运行模块、可执行文件搜索路径、systemd 服务单元和覆盖目录、状态、日志和 Docker 套接字。在 Linux 上，即使暂时读不到任何 Runner 服务单元，CLI 仍会保护这些服务文件和覆盖目录。其他配对可以单独断开。CLI 在配对前、保存配对前、添加工作区根目录及通过 `worker start --root` 临时覆盖根目录时，都会检查已安装 Runner 的私有路径。执行服务命令时请保持 `HOME` 和 `XDG_CONFIG_HOME` 一致。若 systemd 加载了其他服务文件，CLI 会提示其位置。启动或恢复服务后，CLI 会向 systemd 确认服务正在运行且已启用自启动。排空期间仍可查询状态。
+同一系统账户下的所有 Worker 配置都必须让工作区根目录避开已安装 Runner 的配对、配置、运行模块、可执行文件搜索路径、systemd 服务单元和覆盖目录、状态、日志和 Docker 套接字。在 Linux 上，即使尚未安装 Runner，工作区根目录也必须避开 systemd 服务单元目录、其子目录和用户管理器的配置目录（`environment.d` 和 `systemd/user.conf.d`）。其他配对可以单独断开。CLI 在配对前、保存配对前、添加工作区根目录及通过 `worker start --root` 临时覆盖根目录时，都会检查已安装 Runner 的私有路径。执行服务命令时请保持 `HOME` 和 `XDG_CONFIG_HOME` 一致。若 systemd 加载了其他服务文件，CLI 会提示其位置。启动或恢复服务后，CLI 会向 systemd 确认服务正在运行且已启用自启动。排空期间仍可查询状态。
 
-CLI 需要显式指定配对文件的绝对路径。动态参数、隐式配对、无法解析的包装命令或 systemd 覆盖配置可能导致 `worker connect`、`worker disconnect`、`worker roots add` 和 `worker start --root` 也被禁止操作其他配对。添加根目录时，CLI 也会检查手工修改过的服务单元中的 PATH。请只设置一次 PATH，并明确写出各项绝对路径。外部环境文件、动态占位符或搜索路径覆盖设置可能导致检查无法完成。请先停止 Runner，移除覆盖文件或手工修改的服务单元后重试。即使用户总线离线，CLI 也会检查登录用户和当前 shell 的主目录、共享用户服务以及按短横线前缀匹配的覆盖目录。改为启用 Shell 或远程明文 HTTP 的配对前，先卸载 Runner 服务。启用 Runner 之前，先停止通过 `--root` 临时覆盖根目录的前台 Worker，已安装的服务只能检查持久化的根目录。
+CLI 需要显式指定配对文件的绝对路径。动态参数、隐式配对、无法解析的包装命令或 systemd 覆盖配置可能导致 `worker connect`、`worker disconnect`、`worker roots add` 和 `worker start --root` 也被禁止操作其他配对。添加根目录时，CLI 也会检查手工修改过的服务单元中的 PATH。请只设置一次 PATH，并明确写出各项绝对路径。外部环境文件、动态占位符或搜索路径覆盖设置可能导致检查无法完成。请先停止 Runner，移除覆盖文件或手工修改的服务单元后重试。即使用户总线离线，CLI 也会检查登录用户和当前 shell 的主目录、共享用户服务、按短横线前缀匹配的覆盖目录和 `service.d`。改为启用 Shell 或远程明文 HTTP 的配对前，先卸载 Runner 服务。启用 Runner 之前，先停止通过 `--root` 临时覆盖根目录的前台 Worker，已安装的服务只能检查持久化的根目录。
+
+请使用已安装的 `qwen` 启动器，或用 Node.js 运行 `cli.js` 或 `index.js`。`start` 和 `enable` 都会检查当前 PATH，包括相对工作目录的路径。管理服务时只在 `/usr/bin` 和 `/bin` 中查找 `systemctl`。CLI 会检查 Node.js 解释器和 `env` 包装命令中明确写出的 PATH。显式指定 `--config` 时可以保留 `QWEN_PERSONAL_WORKER_CONFIG`，其他包装命令中的变量赋值可能阻止配对变更。
 
 修改管理器配置前先执行 `qwen worker runner disable`，改完后重新执行 `enable`，让 systemd 根据新的排空和关停时长生成停止超时设置。单独重启会沿用原有的超时时间。
 

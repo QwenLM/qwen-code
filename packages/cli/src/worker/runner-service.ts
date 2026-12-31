@@ -29,6 +29,9 @@ const exec = promisify(execFile);
 async function runSystemctl(args: string[], timeout: number) {
   try {
     const { stdout } = await exec('systemctl', ['--user', ...args], {
+      // Pairing and service management can run from inside a worker root.
+      // Never search its cwd, virtualenv or other caller-supplied directories.
+      env: { ...process.env, PATH: '/usr/bin:/bin' },
       timeout,
     });
     return stdout.trim();
@@ -226,10 +229,11 @@ function systemdArguments(
   const args: string[] = [];
   let quote: string | undefined;
   let word: Buffer[] = [];
+  // systemd delimits words with ASCII space, tab, LF and CR only.
   const tokens =
-    /\\(?:x[\da-fA-F]{2}|[0-7]{3}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|.)|["']|\s+|[^\s"'\\]+/g;
+    /\\(?:x[\da-fA-F]{2}|[0-7]{3}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|.)|["']|[ \t\n\r]+|[^ \t\n\r"'\\]+/gs;
   for (const [token] of (command + ' ').matchAll(tokens)) {
-    if (!quote && /^\s/.test(token)) {
+    if (!quote && /^[ \t\n\r]/.test(token)) {
       if (word.length) {
         args.push(Buffer.concat(word).toString());
         word = [];
@@ -258,14 +262,39 @@ function systemdArguments(
   return args;
 }
 
-function runnerArguments(command: string, managed: boolean) {
-  const args = systemdArguments(command);
+function supportedLauncher(launcher: string[]) {
+  if (!launcher.every((arg) => path.isAbsolute(arg))) return false;
+  const [program, entry] = launcher.map((arg) => path.basename(arg));
+  return (
+    (launcher.length === 1 &&
+      ['qwen', 'cli.js', 'index.js'].includes(program)) ||
+    (launcher.length === 2 &&
+      ['node', 'nodejs'].includes(program) &&
+      ['cli.js', 'index.js'].includes(entry))
+  );
+}
+
+function runnerArguments(
+  command: string,
+  managed: boolean,
+  roots?: readonly string[],
+) {
+  const words = systemdArguments(command);
+  // Only literal arguments can identify a pairing without evaluating the
+  // manager's environment. Doubled percent and dollar signs are literals.
+  const args = words.map((arg) =>
+    arg.replace(/%%|\$\$|[%$]/g, (token) => {
+      if (token.length === 1) refuseAmbiguousConfig();
+      return token[0];
+    }),
+  );
   if (managed) {
     // The checksum detects edits, but does not authenticate the launcher.
     // Even a marked unit must have the exact command shape we install.
     const index = args.indexOf('worker');
     if (
-      (index !== 1 && index !== 2) ||
+      index < 1 ||
+      !supportedLauncher(args.slice(0, index)) ||
       args[index + 1] !== 'runner' ||
       args[index + 2] !== 'start' ||
       args[index + 3] !== '--config' ||
@@ -289,10 +318,19 @@ function runnerArguments(command: string, managed: boolean) {
     let index = 0;
     if (path.basename(args[0]) === 'env') {
       index++;
-      while (/^[A-Za-z_]\w*=/.test(args[index])) index++;
+      while (/^[A-Za-z_]\w*=/.test(args[index])) {
+        const assignment = args[index++];
+        // The explicit --config takes precedence over this one assignment.
+        if (assignment.startsWith('QWEN_PERSONAL_WORKER_CONFIG=')) continue;
+        if (!assignment.startsWith('PATH=')) refuseAmbiguousConfig();
+        const search = assignment.slice(5);
+        if (search.split(':').some((dir) => !path.isAbsolute(dir)))
+          refuseAmbiguousConfig();
+        if (roots) assertRunnerSearchPath(search, roots);
+      }
     }
     const program = path.basename(args[index++] ?? '');
-    if (program === 'node') {
+    if (program === 'node' || program === 'nodejs') {
       if (!['cli.js', 'index.js'].includes(path.basename(args[index++] ?? '')))
         refuseAmbiguousConfig();
     } else if (program !== 'qwen') refuseAmbiguousConfig();
@@ -303,14 +341,7 @@ function runnerArguments(command: string, managed: boolean) {
     )
       refuseAmbiguousConfig();
   }
-  // Only literal arguments can identify a pairing without evaluating the
-  // manager's environment. Doubled percent and dollar signs are literals.
-  return args.map((arg) =>
-    arg.replace(/%%|\$\$|[%$]/g, (token) => {
-      if (token.length === 1) refuseAmbiguousConfig();
-      return token[0];
-    }),
-  );
+  return args;
 }
 
 function absoluteOption(args: string[], name: string) {
@@ -355,17 +386,22 @@ export function assertRunnerPaths(
 function assertPrivatePaths(
   privatePaths: readonly unknown[],
   roots: readonly string[],
-  resolvePath = resolvePhysicalConfigPath,
+  scope: 'path' | 'unit-tree' = 'path',
 ) {
   if (!roots.length) return;
+  const tree = scope === 'unit-tree';
+  const resolvePath = tree ? resolveUnitCandidate : resolvePhysicalConfigPath;
+  const overlaps = (candidate: string, dirs: readonly string[]) =>
+    isPathWithinRoots(candidate, dirs) ||
+    (tree && dirs.some((dir) => isPathWithinRoots(dir, [candidate])));
   const canonicalRoots = roots.map(resolvePhysicalConfigPath);
   const lexicalRoots = roots.map((root) => path.resolve(root));
   if (
     privatePaths.some((p) => {
       if (typeof p !== 'string' || !path.isAbsolute(p)) return true;
-      if (isPathWithinRoots(path.resolve(p), lexicalRoots)) return true;
+      if (overlaps(path.resolve(p), lexicalRoots)) return true;
       try {
-        return isPathWithinRoots(resolvePath(p), canonicalRoots);
+        return overlaps(resolvePath(p), canonicalRoots);
       } catch (cause) {
         throw new Error(
           `Cannot check runner path ${p}. Check permissions and symlinks before changing worker roots.`,
@@ -400,8 +436,24 @@ export function assertRunnerRuntime(runtime: string, roots: readonly string[]) {
   );
 }
 
-export function assertRunnerLauncher(entry: string, roots: readonly string[]) {
-  assertPrivatePaths([entry], roots);
+export function assertRunnerLauncher(
+  launcher: string[],
+  roots: readonly string[],
+) {
+  if (!supportedLauncher(launcher))
+    throw new Error(
+      'Use an installed qwen launcher or Node.js with cli.js or index.js for runner enable.',
+    );
+  checkLauncherPaths(launcher, roots);
+}
+
+function checkLauncherPaths(launcher: string[], roots: readonly string[]) {
+  assertPrivatePaths(
+    launcher.filter((arg) => path.isAbsolute(arg)),
+    roots,
+  );
+  const entry = launcher[launcher.length - 1];
+  if (!entry || !path.isAbsolute(entry)) return;
   const dir = path.dirname(resolvePhysicalConfigPath(entry));
   assertRunnerRuntime(path.join(dir, 'ephemeral-runner'), roots);
 }
@@ -428,7 +480,7 @@ function checkInstalledSearchPath(
   let seen = false;
   for (const line of lines) {
     const directive =
-      /^\s*(Environment|EnvironmentFile|ExecSearchPath|PassEnvironment|UnsetEnvironment)\s*=(.*)$/.exec(
+      /^\s*(Environment|EnvironmentFile|ExecSearchPath|PassEnvironment|UnsetEnvironment)\s*=(.*)$/s.exec(
         line,
       );
     if (!directive) continue;
@@ -446,6 +498,8 @@ function checkInstalledSearchPath(
           ambiguous();
         continue;
       }
+      if (/^(?:LD_\w+|NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV)=/.test(assignment))
+        ambiguous();
       if (!assignment.startsWith('PATH=')) continue;
       const raw = assignment.slice(5);
       if (seen || raw.replaceAll('%%', '').includes('%')) ambiguous();
@@ -469,7 +523,6 @@ function userUnitPaths() {
     ...(process.env['XDG_CONFIG_DIRS'] ?? '').split(path.delimiter),
     '/etc/xdg',
     '/etc',
-    process.env['XDG_RUNTIME_DIR'],
     '/run',
     process.env['XDG_DATA_HOME'],
     ...(process.env['XDG_DATA_DIRS'] ?? '').split(path.delimiter),
@@ -488,8 +541,13 @@ function userUnitPaths() {
     roots.push(path.join(home, '.config'), path.join(home, '.local/share'));
     control(path.join(home, '.config', 'systemd'));
   }
-  const runtime = process.env['XDG_RUNTIME_DIR'];
-  if (runtime && path.isAbsolute(runtime)) {
+  const uid = process.getuid?.();
+  for (const runtime of [
+    process.env['XDG_RUNTIME_DIR'],
+    uid === undefined ? undefined : `/run/user/${uid}`,
+  ]) {
+    if (!runtime || !path.isAbsolute(runtime)) continue;
+    roots.push(runtime);
     control(path.join(runtime, 'systemd'));
     for (const dir of [
       'transient',
@@ -509,7 +567,7 @@ function userUnitPaths() {
 
 // systemd also loads drop-ins for each dash-terminated prefix of the unit.
 function dropInNames() {
-  const names = [unit + '.d'];
+  const names = [unit + '.d', 'service.d'];
   for (const dash of unit.matchAll(/-/g)) {
     names.push(unit.slice(0, dash.index + 1) + '.service.d');
   }
@@ -537,15 +595,21 @@ export function assertRunnerUnitPaths(
   files = userUnitPaths(),
 ) {
   if (!roots.length) return;
-  const overrides = [...dropInNames(), 'service.d'];
-  assertPrivatePaths(
-    [...files].flatMap((file) => {
-      const dir = path.dirname(file);
-      return [dir, file, ...overrides.map((name) => path.join(dir, name))];
-    }),
-    roots,
-    resolveUnitCandidate,
-  );
+  const locations = new Set<string>();
+  const overrides = dropInNames();
+  for (const file of files) {
+    const dir = path.dirname(file);
+    locations.add(dir);
+    locations.add(file);
+    for (const name of overrides) locations.add(path.join(dir, name));
+    // The user manager can supply the environment to edited or shared units.
+    const systemd = path.dirname(dir);
+    locations.add(path.join(systemd, 'user.conf'));
+    locations.add(path.join(systemd, 'user.conf.d'));
+    locations.add(path.join(systemd, 'user-environment-generators'));
+    locations.add(path.join(path.dirname(systemd), 'environment.d'));
+  }
+  assertPrivatePaths([...locations], roots, 'unit-tree');
 }
 
 // A shell can inherit a foreign HOME or XDG path. A directory we cannot
@@ -650,11 +714,11 @@ async function inspectUnit(
   if (addedRoots?.length) checkInstalledSearchPath(lines, addedRoots, file);
   for (const line of lines) {
     const command =
-      /^\s*Exec(?:Condition|Start(?:Pre|Post)?|Reload|Stop(?:Post)?)\s*=(.*)$/.exec(
+      /^\s*Exec(?:Condition|Start(?:Pre|Post)?|Reload|Stop(?:Post)?)\s*=(.*)$/s.exec(
         line,
       )?.[1];
     if (!command) continue;
-    const args = runnerArguments(command, managed);
+    const args = runnerArguments(command, managed, addedRoots);
     if (!args) continue;
     const absolute = absoluteOption(args, '--config');
     // Disconnect and incompatible changes concern only the pairing in use.
@@ -681,10 +745,7 @@ async function inspectUnit(
     // A stable QWEN_CODE_CLI launcher can be a shell shim in a separate
     // bin directory. Protect the actual runtime used by prepare() as well.
     assertRunnerRuntime(runnerRuntimeDir(), addedRoots);
-    const entry = args[args.indexOf('worker') - 1];
-    if (entry && path.isAbsolute(entry)) {
-      assertRunnerLauncher(entry, addedRoots);
-    }
+    checkLauncherPaths(args.slice(0, args.indexOf('worker')), addedRoots);
   }
 
   return true;

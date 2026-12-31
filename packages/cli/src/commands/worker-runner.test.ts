@@ -171,6 +171,49 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       lockSpy.mockRestore();
     }
   });
+  it('cleans up foreground signals after a Fleet failure', async () => {
+    const counts = () =>
+      ['SIGTERM', 'SIGINT'].map((signal) => process.listenerCount(signal));
+    const before = counts();
+    const code = process.exitCode;
+    runFleet.mockRejectedValueOnce(new Error('fleet failed'));
+    await expect(parse('start', ...args)).rejects.toThrow(/fleet failed/);
+    expect(counts()).toEqual(before);
+    expect(process.exitCode).toBe(code);
+  });
+
+  it('forwards the pairing lock and the selected stable launcher to the installer', async () => {
+    const launcher = join(dir, 'qwen');
+    await writeFile(launcher, '#!/bin/sh\n', { mode: 0o755 });
+    vi.stubEnv('QWEN_CODE_CLI', launcher);
+    let loseLock: (() => void) | undefined;
+    const spy = vi
+      .spyOn(lockfile, 'lock')
+      .mockImplementationOnce(async (_, options) => {
+        loseLock = () => options?.onCompromised?.(new Error('lock lost'));
+        return async () => {};
+      });
+    try {
+      service.mockImplementationOnce(
+        async (_action, _start, _timeout, signal: AbortSignal) => {
+          expect(signal.aborted).toBe(false);
+          loseLock?.();
+          expect(signal.aborted).toBe(true);
+          return 'ok';
+        },
+      );
+      await expect(parse('enable', ...args)).rejects.toThrow(/lock lost/);
+      expect(service.mock.calls[0][1]).toEqual([
+        launcher,
+        'worker',
+        'runner',
+        'start',
+        ...args,
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it('preserves a clean foreground exit and removes both signal listeners', async () => {
     const term = process.listenerCount('SIGTERM');
     const interrupt = process.listenerCount('SIGINT');
@@ -228,14 +271,20 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     const managerLink = join(dir, 'manager-link.json');
     await symlink(worker, workerLink);
     await symlink(manager, managerLink);
-    await parse(
-      'enable',
-      '--config',
-      workerLink,
-      '--manager-config',
-      managerLink,
-      '--labels=-nightly,x64',
-    );
+    const spy = vi.spyOn(lockfile, 'lock');
+    try {
+      await parse(
+        'enable',
+        '--config',
+        workerLink,
+        '--manager-config',
+        managerLink,
+        '--labels=-nightly,x64',
+      );
+      expect(spy).toHaveBeenCalledWith(worker, expect.anything());
+    } finally {
+      spy.mockRestore();
+    }
     const launch = service.mock.calls[0][1] as string[];
     expect(launch.slice(5)).toEqual([...args, '--labels=-nightly,x64']);
     await rm(workerLink);
@@ -431,26 +480,31 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     );
     expect(service).not.toHaveBeenCalled();
   });
-  it('checks only the sanitized PATH for enable, but the effective PATH for start', async () => {
-    vi.stubEnv('PATH', '/usr/bin:relative:');
-    const workspace = join(dir, 'workspace');
-    await mkdir(workspace);
-    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(workspace);
-    try {
-      await writeFile(
-        worker,
-        JSON.stringify({ ...pairing, allowedRoots: [workspace] }),
-      );
-      await parse('enable', ...args);
-      expect(service).toHaveBeenCalledOnce();
-      await expect(parse('start', ...args)).rejects.toThrow(
-        /PATH entries.*outside worker roots/,
-      );
-      expect(runFleet).not.toHaveBeenCalled();
-    } finally {
-      cwd.mockRestore();
-    }
-  });
+  it.each(['bin:/usr/bin', ':/usr/bin'])(
+    'checks the effective PATH %s for both enable and start',
+    async (search) => {
+      vi.stubEnv('PATH', search);
+      const workspace = join(dir, 'workspace');
+      await mkdir(workspace);
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(workspace);
+      try {
+        await writeFile(
+          worker,
+          JSON.stringify({ ...pairing, allowedRoots: [workspace] }),
+        );
+        await expect(parse('enable', ...args)).rejects.toThrow(
+          /outside worker roots/,
+        );
+        expect(service).not.toHaveBeenCalled();
+        await expect(parse('start', ...args)).rejects.toThrow(
+          /PATH entries.*outside worker roots/,
+        );
+        expect(runFleet).not.toHaveBeenCalled();
+      } finally {
+        cwd.mockRestore();
+      }
+    },
+  );
   it('checks a state directory against both the root spelling and its symlink target', async () => {
     const workspace = join(dir, 'workspace');
     const outside = join(dir, 'outside');

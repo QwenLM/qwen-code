@@ -61,11 +61,17 @@ vi.mock('../worker/personal-worker-service.js', async (importOriginal) => {
 
 import { connectPersonalWorker, workerCommand } from './worker.js';
 
+// Never query the host's user manager, even with a fixed systemctl PATH.
+vi.mock('node:child_process', async (original) => ({
+  ...(await original<typeof import('node:child_process')>()),
+  execFile: () => {
+    throw new Error('User bus unavailable');
+  },
+}));
+
 const tempDirs: string[] = [];
 
 beforeEach(() => {
-  // Service fixtures must not query the host's systemd user manager.
-  vi.stubEnv('PATH', '');
   isolateRunnerUnits(tempDirs);
 });
 
@@ -130,6 +136,16 @@ function importActualService() {
   );
 }
 
+async function runnerUnitPath(base: string) {
+  const units = path.join(base, 'systemd', 'user');
+  await fs.mkdir(units, { recursive: true });
+  serviceMocks.getPersonalWorkerServiceTarget.mockReturnValue({
+    ...serviceMocks.getPersonalWorkerServiceTarget(),
+    servicePath: path.join(units, 'qwen-personal-worker.service'),
+  });
+  return path.join(units, 'qwen-worker-runner.service');
+}
+
 async function seedConfig(dir: string, roots: string[]): Promise<string> {
   const configPath = path.join(dir, 'personal-worker.json');
   const config: PersonalWorkerConfig = {
@@ -159,11 +175,7 @@ describe('worker roots subcommands', () => {
         manager,
         JSON.stringify({ stateDir: path.join(root, 'state'), logDir: base }),
       );
-      serviceMocks.getPersonalWorkerServiceTarget.mockReturnValue({
-        ...serviceMocks.getPersonalWorkerServiceTarget(),
-        servicePath: path.join(base, 'qwen-personal-worker.service'),
-      });
-      const unit = path.join(base, 'qwen-worker-runner.service');
+      const unit = await runnerUnitPath(base);
       const install = () =>
         fs.writeFile(
           unit,
@@ -240,12 +252,8 @@ describe('worker roots subcommands', () => {
           dockerSocket: path.join(socketDir, 'docker.sock'),
         }),
       );
-      serviceMocks.getPersonalWorkerServiceTarget.mockReturnValue({
-        ...serviceMocks.getPersonalWorkerServiceTarget(),
-        servicePath: path.join(base, 'qwen-personal-worker.service'),
-      });
       await fs.writeFile(
-        path.join(base, 'qwen-worker-runner.service'),
+        await runnerUnitPath(base),
         `[Service]\nExecStart=/bin/qwen worker runner start --config "${owner}" --manager-config "${manager}"\n`,
       );
       const add = (dir: string) =>
@@ -770,11 +778,7 @@ describe('worker service subcommands and connect --install-service', () => {
     async () => {
       const base = await makeTempDir('qwen-worker-disconnect-runner-');
       const configPath = await seedConfig(base, []);
-      serviceMocks.getPersonalWorkerServiceTarget.mockReturnValue({
-        ...serviceMocks.getPersonalWorkerServiceTarget(),
-        servicePath: path.join(base, 'qwen-personal-worker.service'),
-      });
-      const unit = path.join(base, 'qwen-worker-runner.service');
+      const unit = await runnerUnitPath(base);
       await fs.writeFile(
         unit,
         `[Service]\nExecStart=/bin/qwen worker runner start --config ${configPath}\nEnvironment=EXTRA=1\n`,

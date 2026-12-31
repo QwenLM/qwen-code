@@ -81,7 +81,7 @@ type Start = (
   signal: AbortSignal,
 ) => Promise<void>;
 
-async function prepare(options: Options, action: 'start' | 'enable') {
+async function prepare(options: Options) {
   if (process.platform !== 'linux' || isCompiledBun()) {
     throw new Error('Runner management requires the Linux Node.js CLI.');
   }
@@ -126,7 +126,7 @@ async function prepare(options: Options, action: 'start' | 'enable') {
 
   const runtime = runnerRuntimeDir();
   assertRunnerRuntime(runtime, worker.allowedRoots);
-  if (action === 'start' && process.env['PATH'] !== undefined) {
+  if (process.env['PATH'] !== undefined) {
     assertRunnerSearchPath(process.env['PATH'], worker.allowedRoots);
   }
   const {
@@ -154,7 +154,7 @@ export function runnerCommand(
           'Run the local manager in the foreground',
           runnerOptions,
           async (argv) => {
-            const { config, worker, runFleet } = await prepare(argv, 'start');
+            const { config, worker, runFleet } = await prepare(argv);
             const sig = signals();
             try {
               await runFleet(config, worker, sig.signal);
@@ -184,21 +184,12 @@ export function runnerCommand(
                   args,
                   config: manager,
                   worker,
-                } = await prepare(
-                  {
-                    ...argv,
-                    config,
-                  },
-                  'enable',
-                );
+                } = await prepare({ ...argv, config });
                 assertRunnerUnitPaths(worker.allowedRoots);
                 const launcher = resolveWorkerLauncher(
                   'qwen worker runner enable',
                 );
-                assertRunnerLauncher(
-                  launcher[launcher.length - 1],
-                  worker.allowedRoots,
-                );
+                assertRunnerLauncher(launcher, worker.allowedRoots);
                 assertRunnerSearchPath(
                   buildServicePathEnv(
                     launcher[0],

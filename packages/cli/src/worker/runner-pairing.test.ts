@@ -52,6 +52,37 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     );
   const add = (dir: string) => checkRunnerPairing('/tmp/other.json', [dir]);
 
+  it.each([
+    ["--config '/tmp/paired.json'", '/tmp/paired.json'],
+    ['--config "/tmp/paired.json"', '/tmp/paired.json'],
+    ['--config " /tmp/paired.json "', '/tmp/paired.json'],
+    ['--config /tmp/paired\\x20worker.json', '/tmp/paired worker.json'],
+    ['--config=/tmp/paired.json', '/tmp/paired.json'],
+    ...['\u00a0', '\u2028', '\ufeff', '\v', '\f'].map((space) => [
+      '--config /tmp/a' + space + 'b.json',
+      '/tmp/a' + space + 'b.json',
+    ]),
+    ['"--config=/tmp/paired worker.json"', '/tmp/paired worker.json'],
+    ['--config /tmp/paired\\sworker.json', '/tmp/paired worker.json'],
+    ['--config /tmp/paired\\040worker.json', '/tmp/paired worker.json'],
+    ['--config /tmp/\\xc3\\xa9.json', '/tmp/é.json'],
+    ['--config /tmp/\\u00e9.json', '/tmp/é.json'],
+    ['--config "/tmp/with \\"quotes\\".json"', '/tmp/with "quotes".json'],
+  ])(
+    'recognizes the systemd argument %s on disconnect',
+    async (option, config) => {
+      await fs.writeFile(
+        file,
+        `[Service]\nExecStart=/bin/qwen worker runner start ${option} --manager-config /tmp/runner.json\n`,
+      );
+      await expect(assertRunnerDisconnected(config)).rejects.toThrow(
+        'runner disable',
+      );
+      await assertRunnerDisconnected(config.slice(0, -1));
+      await assertRunnerDisconnected('/tmp/runner.json');
+    },
+  );
+
   it.each(['user.control', 'user'])(
     'inspects XDG_CONFIG_HOME/systemd/%s',
     async (name) => {
@@ -61,6 +92,56 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
       await expect(assertRunnerDisconnected(configPath)).rejects.toThrow(file);
     },
   );
+
+  it('reserves service and environment directories before any runner installation', async () => {
+    const dir = path.dirname(file);
+    for (const target of [
+      dir,
+      path.join(dir, 'default.target.wants'),
+      path.join(dir, 'x.requires'),
+      path.join(root, 'environment.d', 'nested'),
+      path.join(root, 'systemd', 'user.conf.d'),
+    ]) {
+      await expect(add(target)).rejects.toThrow(/outside worker roots/);
+    }
+    const alias = path.join(root, 'alias');
+    await fs.symlink(dir, alias);
+    await expect(add(path.join(alias, 'default.target.wants'))).rejects.toThrow(
+      /outside worker roots/,
+    );
+    await add(path.join(root, 'workspace'));
+  });
+
+  it('reserves the user manager runtime even without XDG_RUNTIME_DIR', async () => {
+    vi.stubEnv('XDG_RUNTIME_DIR', undefined);
+    await expect(
+      add(`/run/user/${process.getuid!()}/systemd/transient`),
+    ).rejects.toThrow(/outside worker roots/);
+  });
+
+  it.each(['PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'NODE_OPTIONS', 'OTHER'])(
+    'checks %s in env wrappers on edited units',
+    async (name) => {
+      const workspace = path.join(root, 'workspace');
+      await fs.writeFile(
+        file,
+        `[Service]\nExecStart=/usr/bin/env ${name}=${workspace}/bin:/usr/bin /bin/qwen worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
+      );
+      await expect(add(workspace)).rejects.toThrow(
+        name === 'PATH' ? /outside worker roots/ : /cannot determine/i,
+      );
+      if (name === 'PATH') await add(path.join(root, 'elsewhere'));
+    },
+  );
+
+  it('keeps the node interpreter outside roots even when the CLI is elsewhere', async () => {
+    const workspace = path.join(root, 'workspace');
+    await fs.writeFile(
+      file,
+      `[Service]\nExecStart="${workspace}/node" /opt/cli.js worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
+    );
+    await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
+  });
 
   it('protects transient units in the user runtime directory', async () => {
     const runtime = path.join(root, 'runtime');
@@ -154,7 +235,7 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     await expect(assertRunnerDisconnected(config)).rejects.toThrow(/drop-in/);
   });
 
-  it.each(['qwen-.service.d', 'qwen-worker-.service.d'])(
+  it.each(['qwen-.service.d', 'qwen-worker-.service.d', 'service.d'])(
     'protects a pairing overridden by %s while offline',
     async (name) => {
       await install();

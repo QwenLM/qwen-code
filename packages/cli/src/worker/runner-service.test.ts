@@ -25,9 +25,10 @@ vi.mock('node:child_process', async (original) => ({
   execFile: (
     command: string,
     args: string[],
-    options: { timeout: number },
+    options: { timeout: number; env: NodeJS.ProcessEnv },
     done: (error: unknown, result?: { stdout: string }) => void,
   ) => {
+    expect(options.env?.['PATH']).toBe('/usr/bin:/bin');
     timeouts.set(args[1], options.timeout);
     void run(command, ...args).then((stdout) => done(null, { stdout }), done);
   },
@@ -249,6 +250,8 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
       await expect(manageRunnerService(action, args)).rejects.toThrow(
         /lock lost/,
       );
+      if (action === 'enable')
+        await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
       if (forbidden === 'link') expect(link).not.toHaveBeenCalled();
       else if (forbidden === 'unlink')
         await expect(fs.stat(file)).resolves.toBeDefined();
@@ -508,14 +511,13 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     );
   });
 
-  it('does not trust a marked unit that wraps a different command', async () => {
-    await manageRunnerService('enable', [
-      '/bin/sh',
-      '-c',
-      '/opt/runner',
-      '--config',
-      '/tmp/other.json',
-    ]);
+  it.each([
+    ['/bin/sh', '-c', '/opt/runner'],
+    ['/usr/bin/env', 'PATH=/tmp/bin'],
+    ['/usr/bin/env'],
+    ['/bin/bash', '/opt/cli.js'],
+  ])('does not trust a marked unit that wraps %s', async (...launcher) => {
+    await manageRunnerService('enable', [...launcher, ...args.slice(2)]);
     await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
       /cannot determine/i,
     );
@@ -537,34 +539,6 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await fs.writeFile(file, '[Service]\n# ' + command);
     await assertRunnerDisconnected(args[6]);
   });
-
-  it.each([
-    ["--config '/tmp/paired.json'", '/tmp/paired.json'],
-    ['--config "/tmp/paired.json"', '/tmp/paired.json'],
-    ['--config " /tmp/paired.json "', '/tmp/paired.json'],
-    ['--config /tmp/paired\\x20worker.json', '/tmp/paired worker.json'],
-    ['--config=/tmp/paired.json', '/tmp/paired.json'],
-    ['"--config=/tmp/paired worker.json"', '/tmp/paired worker.json'],
-    ['--config /tmp/paired\\sworker.json', '/tmp/paired worker.json'],
-    ['--config /tmp/paired\\040worker.json', '/tmp/paired worker.json'],
-    ['--config /tmp/\\xc3\\xa9.json', '/tmp/é.json'],
-    ['--config /tmp/\\u00e9.json', '/tmp/é.json'],
-    ['--config "/tmp/with \\"quotes\\".json"', '/tmp/with "quotes".json'],
-  ])(
-    'recognizes the systemd argument %s on disconnect',
-    async (option, config) => {
-      await manageRunnerService('enable', args);
-      await fs.writeFile(
-        file,
-        `[Service]\nExecStart=/bin/qwen worker runner start ${option} --manager-config /tmp/runner.json\n`,
-      );
-      await expect(assertRunnerDisconnected(config)).rejects.toThrow(
-        'runner disable',
-      );
-      await assertRunnerDisconnected(config.slice(0, -1));
-      await assertRunnerDisconnected('/tmp/runner.json');
-    },
-  );
 
   it.each([
     '',
@@ -974,9 +948,10 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
   it('leaves installed units alone on drain failure', async () => {
     await manageRunnerService('enable', args);
     failures.push('disable');
-    await expect(manageRunnerService('disable')).rejects.toThrow(
-      'disable failed',
-    );
+    for (const action of ['drain', 'disable'] as const)
+      await expect(manageRunnerService(action)).rejects.toThrow(
+        'disable failed',
+      );
     expect((await fs.stat(file)).isFile()).toBe(true);
   });
 
