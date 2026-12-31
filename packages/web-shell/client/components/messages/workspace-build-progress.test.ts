@@ -328,7 +328,8 @@ it('accounts for stripped controls when a stale byte count hides lag', () => {
     const start = Math.max(0, readSize - buildTailBytes);
     const text = new TextDecoder()
       .decode(bytes.subarray(start, readSize))
-      .replace(/\u001b/g, '')
+      .split('\u001b')
+      .join('')
       .trimEnd();
     return {
       outputBytes: reportedSize,

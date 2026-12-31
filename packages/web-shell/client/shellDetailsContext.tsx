@@ -218,7 +218,7 @@ export function useShellDetailsValue({
       snapshotAt,
       getTaskRuntime: sessionActions.getTaskRuntime,
       runningShells: Array.from(taskMap.values()).filter(
-        (task) => task.isBackgrounded !== false && task.status === 'running',
+        (task) => task.isBackgrounded === true && task.status === 'running',
       ),
     };
   }, [

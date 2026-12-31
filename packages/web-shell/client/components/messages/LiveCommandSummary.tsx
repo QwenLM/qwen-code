@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildTailBytes,
   isWorkspaceBuild,
@@ -153,7 +153,6 @@ function WaitActivity({
     task && task.isBackgrounded !== false && task.status === 'running'
       ? task
       : undefined;
-  const runningId = running?.id;
   const { id, startTime, command } = running ?? {};
   const source = useMemo(
     () => ({
@@ -167,41 +166,92 @@ function WaitActivity({
     }),
     [command, id, startTime, sessionId],
   );
+  const targetKey = `${sessionId ?? ''}:${id ?? ''}:${startTime ?? ''}:${command ?? ''}`;
+  const lastTargetRef = useRef(targetKey);
+  const epochRef = useRef(0);
+  if (lastTargetRef.current !== targetKey) {
+    lastTargetRef.current = targetKey;
+    epochRef.current += 1;
+  }
   const [sample, setSample] = useState<{
     at: number;
     source: typeof source;
     progress?: { done: number; total: number };
+    epoch: number;
   }>();
+  const requestRef = useRef(0);
+  const mountedRef = useRef(false);
+  const [visible, setVisible] = useState(() => !document.hidden);
 
   useEffect(() => {
-    if (!runningId || !sessionId || !getTaskRuntime || document.hidden) return;
-    let disposed = false;
-    void getTaskRuntime(runningId, {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const update = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', update);
+    update();
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
+
+  useEffect(() => {
+    setSample(undefined);
+  }, [targetKey]);
+
+  useEffect(() => {
+    if (!running || !sessionId || !getTaskRuntime || !visible) return;
+    const taskId = running.id;
+    const epoch = epochRef.current;
+    const requestedAt = Date.now();
+    const requestId = ++requestRef.current;
+    const isCurrent = () =>
+      mountedRef.current &&
+      !document.hidden &&
+      epochRef.current === epoch &&
+      lastTargetRef.current === targetKey;
+    void getTaskRuntime(taskId, {
       tailBytes: source.parse ? buildTailBytes : 1,
     })
       .then((result) => {
-        if (disposed) return;
+        if (!isCurrent()) return;
         const { runtime } = result;
-        setSample(
-          result.sessionId === sessionId &&
-            result.taskId === runningId &&
-            runtime?.outputBytes &&
-            runtime.outputAgeMs !== undefined
-            ? {
-                source,
-                progress: source.parse?.(runtime),
-                at: Date.now() - runtime.outputAgeMs,
-              }
-            : undefined,
+        if (
+          result.sessionId !== sessionId ||
+          result.taskId !== taskId ||
+          !runtime?.outputBytes ||
+          runtime.outputAgeMs === undefined
+        ) {
+          if (requestId === requestRef.current) setSample(undefined);
+          return;
+        }
+        const at = requestedAt - runtime.outputAgeMs;
+        const progress = source.parse?.(runtime);
+        setSample((previous) =>
+          previous &&
+          previous.epoch === epoch &&
+          previous.source === source &&
+          previous.at >= at
+            ? previous
+            : { source, progress, at, epoch },
         );
       })
       .catch(() => {
-        if (!disposed) setSample(undefined);
+        if (isCurrent() && requestId === requestRef.current) {
+          setSample(undefined);
+        }
       });
-    return () => {
-      disposed = true;
-    };
-  }, [getTaskRuntime, runningId, sessionId, snapshotAt, source]);
+  }, [
+    getTaskRuntime,
+    running,
+    sessionId,
+    snapshotAt,
+    source,
+    targetKey,
+    visible,
+  ]);
 
   const timer = <WaitTrack fraction={fraction} />;
 
@@ -213,7 +263,10 @@ function WaitActivity({
   )
     return timer;
   const background = t('runningCommands.live.background');
-  const current = sample?.source === source ? sample : undefined;
+  const current =
+    sample && sample.epoch === epochRef.current && sample.source === source
+      ? sample
+      : undefined;
   const progress = current?.progress;
   const count = progress && (
     <>
@@ -331,7 +384,7 @@ export function LiveCommandSummary({
                   })}
                 </span>
                 <WaitActivity
-                  reason={formattedDescription}
+                  reason={description}
                   enabled={
                     commands.length === 1 &&
                     description !== undefined &&
