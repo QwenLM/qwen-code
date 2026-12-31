@@ -386,7 +386,7 @@ function computeActionFlags(
   const canEditLabels = actionsSupported && canTriage;
   const canConvertToDraft =
     canChangeState && isOpenOrDraft && !decision?.isDraft;
-  const canRetarget = retargetSupported && isOpenOrDraft;
+  const canRetarget = retargetSupported && isOpenOrDraft && canWrite;
   const canClosePr = canChangeState && isOpenOrDraft;
   const canReopenPr = canChangeState && decision?.state === 'closed';
   return {
@@ -3159,7 +3159,9 @@ export function PrPanelView({
                 branch: outcome.baseBranch ?? '',
               }),
             );
-            if (filesState.kind === 'ready') void loadFiles();
+            if (filesState.kind === 'ready' || filesState.kind === 'loading') {
+              void loadFiles();
+            }
           }}
         />
       )}

@@ -45,6 +45,7 @@ export interface RetargetPrDialogProps {
   retargetActions?: SessionPrRetargetHandlers;
   stackContext?: SessionPrStackRetargetContext;
   sessionId?: string;
+  sessionWorkspaceCwd?: string;
   onSendSyncFollowUp?: StackSyncFollowUpHandler;
   onRetargeted: (outcome: {
     mode: 'direct' | 'session_sync';
@@ -54,6 +55,14 @@ export interface RetargetPrDialogProps {
 }
 
 type RetargetMode = 'sync' | 'direct';
+
+function normalizeBranchName(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  return trimmed.startsWith('origin/')
+    ? trimmed.slice('origin/'.length)
+    : trimmed;
+}
 
 function isBaseMismatchError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
@@ -69,6 +78,7 @@ export function RetargetPrDialog({
   retargetActions,
   stackContext,
   sessionId,
+  sessionWorkspaceCwd,
   onSendSyncFollowUp,
   onRetargeted,
 }: RetargetPrDialogProps) {
@@ -200,11 +210,13 @@ export function RetargetPrDialog({
     if (!open) {
       requestGenRef.current += 1;
       actionGenRef.current += 1;
+      setData(undefined);
       setLoading(false);
       setLoadError(undefined);
       setSubmitError(undefined);
       setBaseMismatch(false);
       setBusyAction(null);
+      setSelectedBranch('');
       setCustomBranch('');
       setUseCustomBranch(false);
       return undefined;
@@ -239,6 +251,44 @@ export function RetargetPrDialog({
 
   const isTerminalPr = Boolean(data && data.state !== 'open');
 
+  // The sync target never inherits the direct-mode dropdown choice: it comes
+  // from the known upstream PR relationship (even when the branch list is
+  // truncated) so a live base change cannot redirect the prompt elsewhere.
+  const syncTargetBranch = useMemo(() => {
+    for (const candidate of [
+      stackContext?.recommendedBaseBranch,
+      stackContext?.upstreamPr?.baseRefName,
+    ]) {
+      const trimmed = candidate?.trim();
+      if (trimmed && isValidTargetBranchName(trimmed)) return trimmed;
+    }
+    return undefined;
+  }, [
+    stackContext?.recommendedBaseBranch,
+    stackContext?.upstreamPr?.baseRefName,
+  ]);
+
+  const liveBaseKey = normalizeBranchName(currentBase);
+  const upstreamHeadKey = normalizeBranchName(
+    stackContext?.upstreamPr?.headRefName,
+  );
+  const syncNoLongerNeeded =
+    canDirectApi &&
+    data !== undefined &&
+    stackContext?.isStackedTarget === true &&
+    upstreamHeadKey !== undefined &&
+    liveBaseKey !== undefined &&
+    liveBaseKey !== upstreamHeadKey;
+
+  const canSubmitSync =
+    canSessionSync &&
+    (!canDirectApi ||
+      (!loading &&
+        !loadError &&
+        data !== undefined &&
+        !isTerminalPr &&
+        !syncNoLongerNeeded));
+
   const canSubmitDirect =
     canDirectApi &&
     busyAction === null &&
@@ -250,10 +300,7 @@ export function RetargetPrDialog({
     Boolean(currentBase) &&
     targetBranchValid;
 
-  const effectiveSyncTarget =
-    (targetBranchValid ? targetBranch : undefined) ??
-    stackContext?.recommendedBaseBranch ??
-    data?.defaultBranch;
+  const effectiveSyncTarget = syncTargetBranch;
 
   const syncPrompt = useMemo(() => {
     if (
@@ -313,7 +360,7 @@ export function RetargetPrDialog({
       !sessionId ||
       !onSendSyncFollowUp ||
       busyAction ||
-      isTerminalPr
+      !canSubmitSync
     ) {
       return;
     }
@@ -321,7 +368,7 @@ export function RetargetPrDialog({
     setBusyAction('sync');
     setSubmitError(undefined);
     try {
-      await onSendSyncFollowUp(sessionId, syncPrompt);
+      await onSendSyncFollowUp(sessionId, syncPrompt, sessionWorkspaceCwd);
       if (actionGenRef.current !== generation) return;
       onRetargeted({
         mode: 'session_sync',
@@ -412,6 +459,7 @@ export function RetargetPrDialog({
           )}
 
           {!isTerminalPr &&
+            !syncNoLongerNeeded &&
             stackContext?.needsRetargetAfterUpstreamMerge &&
             stackContext.upstreamPr &&
             currentBase && (
@@ -499,12 +547,71 @@ export function RetargetPrDialog({
               className="flex flex-col gap-2"
               data-web-shell-retarget-sync-panel=""
             >
-              <div className="text-xs font-medium text-foreground">
-                {t('sidebar.sessionPrRetargetSyncPromptPreview')}
-              </div>
-              <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-lg border border-border/70 bg-muted/30 p-2.5 font-mono text-[11px] leading-relaxed text-foreground">
-                {syncPrompt}
-              </pre>
+              {canDirectApi && loading && (
+                <div
+                  className="flex items-center gap-2 py-3 text-xs text-muted-foreground"
+                  data-web-shell-retarget-loading=""
+                >
+                  <Spinner className="size-4" />
+                  <span>{t('sidebar.sessionPrRetargetLoading')}</span>
+                </div>
+              )}
+
+              {canDirectApi && !loading && loadError && (
+                <div
+                  role="alert"
+                  className="flex flex-col gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive"
+                  data-web-shell-retarget-load-error=""
+                >
+                  <div className="flex items-start gap-1.5 [overflow-wrap:anywhere]">
+                    <AlertCircleIcon
+                      className="mt-0.5 size-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {t('sidebar.sessionPrRetargetLoadFailed')} {loadError}
+                    </span>
+                  </div>
+                  <div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="max-md:min-h-11"
+                      onClick={() => void loadRetargetInfo()}
+                    >
+                      <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+                      {t('sidebar.sessionPrMergeRetry')}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {canDirectApi && !loading && !loadError && syncNoLongerNeeded && (
+                <div
+                  className="rounded-lg border border-border/60 bg-muted/40 p-2.5 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                  data-web-shell-retarget-sync-not-needed=""
+                >
+                  {t('sidebar.sessionPrRetargetSyncNotNeeded', {
+                    base: currentBase ?? '',
+                  })}
+                </div>
+              )}
+
+              {(!canDirectApi ||
+                (!loading &&
+                  !loadError &&
+                  data?.state === 'open' &&
+                  !syncNoLongerNeeded)) && (
+                <>
+                  <div className="text-xs font-medium text-foreground">
+                    {t('sidebar.sessionPrRetargetSyncPromptPreview')}
+                  </div>
+                  <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-lg border border-border/70 bg-muted/30 p-2.5 font-mono text-[11px] leading-relaxed text-foreground">
+                    {syncPrompt}
+                  </pre>
+                </>
+              )}
             </div>
           )}
 
@@ -554,6 +661,7 @@ export function RetargetPrDialog({
                       type="button"
                       variant="outline"
                       size="sm"
+                      className="max-md:min-h-11"
                       onClick={() => void loadRetargetInfo()}
                     >
                       <RefreshCwIcon className="size-3.5" aria-hidden="true" />
@@ -694,6 +802,7 @@ export function RetargetPrDialog({
                     type="button"
                     variant="outline"
                     size="sm"
+                    className="max-md:min-h-11"
                     data-web-shell-retarget-reload-after-mismatch=""
                     onClick={() => void loadRetargetInfo()}
                   >
@@ -710,6 +819,7 @@ export function RetargetPrDialog({
           <Button
             type="button"
             variant="outline"
+            className="max-md:min-h-11"
             disabled={busyAction !== null}
             onClick={() => onOpenChange(false)}
           >
@@ -718,7 +828,8 @@ export function RetargetPrDialog({
           {mode === 'sync' && canSessionSync ? (
             <Button
               type="button"
-              disabled={busyAction !== null || isTerminalPr}
+              className="max-md:min-h-11"
+              disabled={busyAction !== null || !canSubmitSync}
               data-web-shell-retarget-submit-sync=""
               onClick={() => void handleSyncSubmit()}
             >
@@ -736,6 +847,7 @@ export function RetargetPrDialog({
           ) : (
             <Button
               type="button"
+              className="max-md:min-h-11"
               disabled={!canSubmitDirect}
               data-web-shell-retarget-submit-direct=""
               onClick={() => void handleDirectSubmit()}

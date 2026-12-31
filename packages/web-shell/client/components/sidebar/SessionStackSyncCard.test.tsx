@@ -86,7 +86,11 @@ function renderCard(
   session: DaemonSessionSummary,
   overrides: {
     compact?: boolean;
-    onSendSyncFollowUp?: (id: string, prompt: string) => Promise<void>;
+    onSendSyncFollowUp?: (
+      id: string,
+      prompt: string,
+      workspaceCwd?: string,
+    ) => Promise<void>;
     withWorkspace?: boolean;
   } = {},
 ) {
@@ -270,8 +274,10 @@ describe('SessionStackSyncCard confirmation gate', () => {
       button('session-stack-sync-confirm')!.click();
     });
     expect(onSendSyncFollowUp).toHaveBeenCalledTimes(1);
-    const [targetId, prompt] = vi.mocked(onSendSyncFollowUp).mock.calls[0]!;
+    const [targetId, prompt, targetWorkspace] =
+      vi.mocked(onSendSyncFollowUp).mock.calls[0]!;
     expect(targetId).toBe('downstream-session');
+    expect(targetWorkspace).toBe('/repo');
     expect(prompt).toContain('git fetch origin refs/heads/feat/up');
     expect(prompt).toContain('FETCH_HEAD');
     expect(prompt).toContain(UPSTREAM_SHA);
@@ -551,13 +557,30 @@ describe('useStackSyncFollowUp', () => {
       ok: true;
       sessionId: string;
       message: string;
+      workspace?: string;
     }) => Promise<boolean>,
+    currentSession?: {
+      getCurrentSession: () => {
+        sessionId?: string;
+        workspaceCwd?: string;
+      };
+      submitCurrentSession: (prompt: string) => boolean;
+    },
   ) {
     let send:
-      | ((targetSessionId: string, prompt: string) => Promise<void>)
+      | ((
+          targetSessionId: string,
+          prompt: string,
+          targetWorkspaceCwd?: string,
+        ) => Promise<void>)
       | undefined;
     function Probe() {
-      send = useStackSyncFollowUp(runSendCommand, (key) => `t:${key}`);
+      send = useStackSyncFollowUp(
+        runSendCommand,
+        (key) => `t:${key}`,
+        currentSession?.getCurrentSession,
+        currentSession?.submitCurrentSession,
+      );
       return null;
     }
     const container = document.createElement('div');
@@ -589,5 +612,58 @@ describe('useStackSyncFollowUp', () => {
     await expect(
       send()('downstream-session', 'rebase please'),
     ).resolves.toBeUndefined();
+  });
+
+  it('routes a cross-workspace target with its explicit workspace', async () => {
+    const runSendCommand = vi.fn().mockResolvedValue(true);
+    const send = mountSend(runSendCommand, {
+      getCurrentSession: () => ({
+        sessionId: 'current-session',
+        workspaceCwd: '/repo',
+      }),
+      submitCurrentSession: vi.fn(() => true),
+    });
+
+    await send()('other-session', 'rebase please', '/other-repo');
+
+    expect(runSendCommand).toHaveBeenCalledWith({
+      ok: true,
+      sessionId: 'other-session',
+      message: 'rebase please',
+      workspace: '/other-repo',
+    });
+  });
+
+  it('submits through the normal prompt flow when targeting the current session', async () => {
+    const runSendCommand = vi.fn().mockResolvedValue(true);
+    const submitCurrentSession = vi.fn(() => true);
+    const send = mountSend(runSendCommand, {
+      getCurrentSession: () => ({
+        sessionId: 'downstream-session',
+        workspaceCwd: '/repo',
+      }),
+      submitCurrentSession,
+    });
+
+    await send()('downstream-session', 'rebase please', '/repo');
+
+    expect(submitCurrentSession).toHaveBeenCalledWith('rebase please');
+    expect(runSendCommand).not.toHaveBeenCalled();
+  });
+
+  it('rejects when the current-session prompt submission is refused', async () => {
+    const runSendCommand = vi.fn().mockResolvedValue(true);
+    const send = mountSend(runSendCommand, {
+      getCurrentSession: () => ({
+        sessionId: 'current-session',
+        workspaceCwd: '/repo',
+      }),
+      submitCurrentSession: vi.fn(() => false),
+    });
+
+    await expect(
+      send()('current-session', 'rebase please', '/repo'),
+    ).rejects.toThrow('t:sidebar.stackSync.refused');
+    expect(runSendCommand).not.toHaveBeenCalled();
   });
 });

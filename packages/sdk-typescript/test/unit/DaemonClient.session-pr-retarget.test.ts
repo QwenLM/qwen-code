@@ -114,6 +114,36 @@ describe('DaemonClient session & workspace PR retarget', () => {
     ).rejects.toThrow(/invalid PR retarget-info/i);
   });
 
+  it('rejects malformed retarget success payloads', async () => {
+    const bodies = [
+      { retargeted: true, previousBaseRefName: 'feat/parent' },
+      {
+        retargeted: false,
+        previousBaseRefName: 'feat/parent',
+        baseRefName: 'main',
+      },
+    ];
+    let index = 0;
+    const { fetch } = recordingFetch(() => jsonResponse(200, bodies[index++]!));
+    const client = new DaemonClient({
+      baseUrl: 'http://127.0.0.1:4123',
+      fetch,
+    });
+
+    await expect(
+      client.workspaceByCwd('/repo').retargetSessionPr('sess-1', 102, {
+        baseBranch: 'main',
+        expectedBaseRefName: 'feat/parent',
+      }),
+    ).rejects.toThrow(/invalid PR retarget response/i);
+    await expect(
+      retargetWorkspaceGitHubPr(client, '/repo', 102, {
+        baseBranch: 'main',
+        expectedBaseRefName: 'feat/parent',
+      }),
+    ).rejects.toThrow(/invalid PR retarget response/i);
+  });
+
   it('calls workspace-scoped GitHub PR retarget routes', async () => {
     const { fetch, calls } = recordingFetch((call) =>
       call.method === 'GET'

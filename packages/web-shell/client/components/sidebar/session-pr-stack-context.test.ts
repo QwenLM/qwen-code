@@ -192,6 +192,74 @@ describe('session-pr-stack-context', () => {
     expect(prompt).toContain('git status');
     expect(prompt).toContain('git fetch origin');
     expect(prompt).toContain('origin/main');
-    expect(prompt).toContain('before force-pushing');
+    const checksIndex = prompt.indexOf('4. Run the affected checks');
+    const confirmIndex = prompt.indexOf(
+      'Wait for explicit human confirmation before pushing or changing the PR base',
+    );
+    const retargetIndex = prompt.indexOf('retarget PR #102 to');
+    expect(checksIndex).toBeGreaterThan(-1);
+    expect(confirmIndex).toBeGreaterThan(checksIndex);
+    expect(retargetIndex).toBeGreaterThan(confirmIndex);
+    expect(prompt).toContain(
+      'Do not force-push without explicit human approval',
+    );
+  });
+
+  it('does not infer a stack from trunk heads such as a merged main to main fork PR', () => {
+    const mergedForkPr: DaemonSessionPrInfo = {
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'merged',
+      headRefName: 'main',
+      baseRefName: 'main',
+    };
+    const childPr: DaemonSessionPrInfo = {
+      number: 102,
+      url: 'https://github.com/QwenLM/qwen-code/pull/102',
+      state: 'open',
+      headRefName: 'feat/child',
+      baseRefName: 'main',
+    };
+    const fork = makeSession('s-fork', [mergedForkPr]);
+    const child = makeSession('s-child', [childPr]);
+
+    const ctx = deriveSessionPrStackRetargetContext(
+      [fork, child],
+      child,
+      childPr,
+    );
+    expect(ctx.isStackedTarget).toBe(false);
+    expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(ctx.targetsOpenUpstreamPr).toBe(false);
+    expect(ctx.syncFollowUpPrompt).toBeUndefined();
+  });
+
+  it('keeps a cleared dependency declaration from reviving branch-name inference', () => {
+    const upstreamPr: DaemonSessionPrInfo = {
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'merged',
+      headRefName: 'feat/parent',
+      baseRefName: 'main',
+    };
+    const clearedChildPr = {
+      number: 102,
+      url: 'https://github.com/QwenLM/qwen-code/pull/102',
+      state: 'open',
+      headRefName: 'feat/child',
+      baseRefName: 'feat/parent',
+      dependsOnPrsUpdatedAt: '2026-12-31T00:00:00Z',
+    } as DaemonSessionPrInfo;
+    const parent = makeSession('s-parent', [upstreamPr]);
+    const child = makeSession('s-child', [clearedChildPr]);
+
+    const ctx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      clearedChildPr,
+    );
+    expect(ctx.isStackedTarget).toBe(false);
+    expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(ctx.targetsOpenUpstreamPr).toBe(false);
   });
 });

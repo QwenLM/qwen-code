@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useMemo } from 'react';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import {
   getSessionCatalogStore,
@@ -20,6 +21,12 @@ import {
  * bundle never pulls `session-catalog-store` (and its daemon `availability.js`
  * value import) into its value-import graph.
  */
+export function useStackCatalogSessionsSource(
+  client: DaemonClient | undefined,
+): StackCatalogSessionsSource | undefined {
+  return useMemo(() => createStackCatalogSessionsSource(client), [client]);
+}
+
 export function createStackCatalogSessionsSource(
   client: DaemonClient | undefined,
 ): StackCatalogSessionsSource | undefined {

@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   AlertCircleIcon,
   ArrowLeftIcon,
@@ -180,6 +187,10 @@ export function GitHubPrDetailViewContent({
   const [filterQuery, setFilterQuery] = useState('');
   const [liveDecision, setLiveDecision] =
     useState<DaemonGitHubPrDecision | null>(null);
+  const handleDecisionMutated = useCallback(() => {
+    onDecisionMutated?.();
+    setReloadNonce((n) => n + 1);
+  }, [onDecisionMutated]);
 
   useEffect(() => {
     backButtonRef.current?.focus();
@@ -453,7 +464,7 @@ export function GitHubPrDetailViewContent({
           workspaceCwd,
           repo,
           now,
-          onDecisionMutated,
+          onDecisionMutated: handleDecisionMutated,
           onDecisionLoaded: setLiveDecision,
         })}
 

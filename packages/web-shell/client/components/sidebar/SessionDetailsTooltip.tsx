@@ -335,6 +335,7 @@ function SessionPrDetailGroup({
   };
   const rowActions = useSessionPrRowActions({
     sessionId: session.sessionId,
+    workspaceCwd: session.workspaceCwd,
     catalogPr,
     pr,
     attention,

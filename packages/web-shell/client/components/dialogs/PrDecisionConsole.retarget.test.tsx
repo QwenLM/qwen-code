@@ -162,6 +162,16 @@ describe('PrDecisionConsole retarget support', () => {
     ).toBeNull();
   });
 
+  it('hides Change base button for read-only viewers', async () => {
+    const response = sampleDecisionResponse();
+    response.decision.viewerPermission = 'read';
+    workspaceJsonRequest.mockResolvedValueOnce(response);
+    await renderConsole();
+    expect(
+      host.querySelector('[data-testid="pr-decision-retarget-btn"]'),
+    ).toBeNull();
+  });
+
   it('opens direct RetargetPrDialog, posts retarget, and reloads decision', async () => {
     let decisionLoads = 0;
     workspaceJsonRequest.mockImplementation(

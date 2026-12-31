@@ -237,6 +237,7 @@ interface SessionPrHeaderStatusProps {
   onSendSyncFollowUp?: (
     targetSessionId: string,
     prompt: string,
+    targetWorkspaceCwd?: string,
   ) => Promise<void>;
 }
 
@@ -718,6 +719,7 @@ export function renderSessionPrHeaderStatus(
     onSendSyncFollowUp?: (
       targetSessionId: string,
       prompt: string,
+      targetWorkspaceCwd?: string,
     ) => Promise<void>;
   },
 ) {

@@ -132,7 +132,14 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     `targetsOpenUpstreamPr`, `upstreamSession`, `upstreamPr`,
     `recommendedBaseBranch`, `syncFollowUpPrompt`, and `downstreamOpenPrs`.
     Only PRs with a known upstream PR relationship are flagged as stacked; no
-    hard-coded default-branch name heuristic is used.
+    hard-coded default-branch name heuristic is used. Branch-name fallback
+    matching honors the shared trunk exclusion and explicit cleared dependency
+    marker rules (`dependsOnPrsUpdatedAt`), so ordinary PRs and explicitly
+    cleared stacks are never revived as stacked targets.
+  - `sendStackSyncFollowUp` locates the target by workspace and session ID: the
+    active session submits through the normal prompt flow, while other sessions
+    call `/send` with the explicit target workspace (including cross-workspace
+    popovers), avoiding self-send refusals and wrong-workspace delivery.
   - The interactive entry supplies cached session pages through
     `StackCatalogSessionsContext` using `peekSessionCatalogWorkspaceSessions`
     and `subscribeCatalog`, so opening a popover never mints a new query key or
@@ -150,12 +157,21 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
   - Supports two modes when session sync is available:
     1. **Sync & retarget in session** (default when `needsRetargetAfterUpstreamMerge`
        is true): previews and dispatches a safe rebase + retarget prompt to the
-       downstream session; works even against older daemons without
-       `session_pr_retarget`.
+       target session; works even against older daemons without
+       `session_pr_retarget`. The sync target is derived independently from the
+       known upstream PR relationship (never from the direct-mode branch
+       dropdown) and is preserved even when the fetched branch list is
+       truncated. When live `retarget-info` is supported, submit waits for the
+       live check, blocks terminal PRs, and shows a “no sync needed” notice if
+       the live base no longer targets the upstream branch.
     2. **Change GitHub PR base only** (direct API): lets users select from
        recommended/fetched branches or enter a custom branch name when truncated,
        warns explicitly that local commits are not rebased, enforces
        `expectedBaseRefName`, and recovers cleanly on `409 pr_base_mismatch`.
+  - Both sync prompt builders share one safe order: check `git status` and fetch
+    → rebase locally → run targeted checks (stop on conflicts/failures) → stop
+    and wait for explicit human confirmation → only then push and change the
+    specified PR base. Footer actions keep a 44px touch target on mobile.
 - **`MergePrDialog.tsx`**:
   - Displays a stack guardrail warning when merging into an open upstream PR
     branch or a merged upstream branch (with a quick link to open
@@ -163,9 +179,14 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
   - After merging a PR that has known open downstream PRs in the workspace
     catalog, reports a concise non-blocking notice listing those downstream PRs.
 - **`PrDecisionConsole.tsx` & `PrPanelView.tsx`**:
-  - When `workspace_github_pr_retarget` is advertised and the PR is open/draft,
-    exposes `Change base…` opening `RetargetPrDialog` in direct API mode and
-    reloading decision/files/diff-links after mutation.
+  - When `workspace_github_pr_retarget` is advertised, the PR is open/draft, and
+    the viewer has write permission, exposes `Change base…` opening
+    `RetargetPrDialog` in direct API mode. Read-only viewers never see the
+    mutating entry.
+  - After a successful retarget, reloads decision/diff data and refetches the
+    files list: the detail view invalidates and refetches on decision mutation,
+    and the right panel reloads both ready and in-flight file requests so a
+    pre-retarget response cannot overwrite the new base diff.
 
 ## Design Decisions & Constraints
 
@@ -200,17 +221,30 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
    `pr_base_mismatch`, sidecar refresh & cache invalidation, and capability
    advertisement/exclusion invariants.
 3. **SDK & Web Shell tests** (`RetargetPrDialog.test.tsx`,
-   `session-pr-stack-context.test.ts`, `SessionPrActionControls` /
-   `MergePrDialog` / `PrDecisionConsole` / `i18n.stack.test.ts`):
+   `session-pr-stack-context.test.ts`, `SessionStackSyncCard.test.tsx`,
+   `GitHubPrDetailViewContent.files-reload.test.tsx`,
+   `PrPanelView.retarget.test.tsx`, `SessionPrActionControls` / `MergePrDialog` /
+   `PrDecisionConsole` / `i18n.stack.test.ts`):
    - Ordinary PRs — including repositories whose default branch is not a common
-     trunk name (`stable`) — show no extra stack noise or `Retarget…` button.
+     trunk name (`stable`) or have a merged trunk-headed fork PR — show no extra
+     stack noise or `Retarget…` button; cleared dependency declarations stay
+     clear.
    - Stacked / `upstream-merged-retarget` PRs show base cues, `Retarget…`,
-     default to safe session sync when upstream merged, and support direct base
-     change with `expectedBaseRefName` + 409 recovery.
+     default to safe session sync when upstream merged, keep the real merged
+     base when the branch list is truncated, block sync while the live check is
+     pending or the PR is terminal, and stop asking for sync when live base
+     already moved off the upstream branch. Direct base change supports
+     `expectedBaseRefName` + 409 recovery.
+   - Session sync dispatches the current session through the normal prompt flow
+     and includes the explicit workspace for cross-workspace targets.
+   - Both sync prompts order local rebase → checks → explicit confirmation →
+     push/retarget, and footer buttons meet mobile touch targets.
    - `MergePrDialog` warns when targeting an open or merged upstream branch and
      surfaces a post-merge downstream hint when applicable.
-   - `PrDecisionConsole` exposes `Change base…` gated by
-     `workspace_github_pr_retarget`.
+   - `PrDecisionConsole` and `PrPanelView` show `Change base…` only when
+     `workspace_github_pr_retarget` is advertised and the viewer can write, and
+     both reload file lists (discarding in-flight stale responses) after
+     retarget succeeds.
 4. **Full build, typecheck, lint, and real local daemon verification** against
    a real `qwen serve` instance with a fake `gh` shim verifying live HTTP
    `GET /retarget-info`, `POST /retarget`, `409 pr_base_mismatch`, and

@@ -41,6 +41,7 @@ export type SessionPrCompletedAction =
 
 export interface SessionPrRowActionsProps {
   sessionId: string;
+  workspaceCwd?: string;
   catalogPr: DaemonSessionPrInfo;
   pr: DaemonSessionPrInfo;
   attention: PrAttentionState;
@@ -72,6 +73,7 @@ export interface SessionPrRowActionsSlots {
 
 export function useSessionPrRowActions({
   sessionId,
+  workspaceCwd,
   catalogPr,
   pr,
   attention,
@@ -539,6 +541,7 @@ export function useSessionPrRowActions({
           retargetActions={retargetActions}
           stackContext={stackContext}
           sessionId={sessionId}
+          sessionWorkspaceCwd={workspaceCwd}
           onSendSyncFollowUp={onSendSyncFollowUp}
           onRetargeted={({ mode, baseBranch, pr: updatedPr }) => {
             if (updatedPr) {

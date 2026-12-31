@@ -64,7 +64,8 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
 
 - **`session-pr-stack-context.ts`**：
   - 通过 `StackSyncFollowUpContext` 将 `App.tsx` 中的 `sendStackSyncFollowUp` 透传给深层会话 PR 浮层，避免逐层传参。
-  - `deriveSessionPrStackRetargetContext(sessions, session, pr)` 复用 `session-stack-lifecycle.ts` 与 `session-stack.ts`，推导：`isStackedTarget`、`needsRetargetAfterUpstreamMerge`、`targetsOpenUpstreamPr`、`upstreamSession`、`upstreamPr`、`recommendedBaseBranch`、`syncFollowUpPrompt` 与 `downstreamOpenPrs`；仅当存在已知上游 PR 关系时判定为堆叠目标，不使用硬编码的默认分支名启发式。
+  - `deriveSessionPrStackRetargetContext(sessions, session, pr)` 复用 `session-stack-lifecycle.ts` 与 `session-stack.ts`，推导：`isStackedTarget`、`needsRetargetAfterUpstreamMerge`、`targetsOpenUpstreamPr`、`upstreamSession`、`upstreamPr`、`recommendedBaseBranch`、`syncFollowUpPrompt` 与 `downstreamOpenPrs`；仅当存在已知上游 PR 关系时判定为堆叠目标，不使用硬编码的默认分支名启发式。按分支名兜底匹配同样遵守共享的主干排除与显式清除依赖标记（`dependsOnPrsUpdatedAt`）规则，普通 PR 与已显式清除的堆叠关系不会被重新复活为堆叠目标。
+  - `sendStackSyncFollowUp` 使用工作区与会话 ID 一起定位目标：当前会话走正常提示词提交流程，其他会话调用 `/send` 并显式传入目标工作区（包括跨工作区浮层操作），避免当前会话自发送被拒或跨工作区发错。
   - 交互入口通过 `StackCatalogSessionsContext` 使用 `peekSessionCatalogWorkspaceSessions` 与 `subscribeCatalog` 被动读取已缓存的会话页，打开浮层不会新建查询 key 或触发额外会话列表请求，同时保持 `session-pr-stack-context.ts` 无任何 daemon 值导入，避免污染 managed-host 产物边界。
 - **`SessionPrStackHint.tsx` 与 `SessionPrActionControls.tsx`**：
   - 仅在存在已知上游 PR 关系时渲染紧凑的上游已合入 / 指向 open 上游提示（普通 PR 即使目标分支为 `stable` 等非主干默认分支也返回 `null`）。
@@ -72,13 +73,15 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
   - `RetargetPrDialog` 打开期间通过 `data-web-shell-session-pr-action-open="true"` 保活悬停浮层。
 - **`RetargetPrDialog.tsx`**：
   - 当具备当前会话同步能力时提供显式双路径切换：
-    1. **同步并改目标分支（交由当前会话）**（`needsRetargetAfterUpstreamMerge` 时默认选中）：预览并向当前下游会话发送安全的 rebase + retarget 同步指令；即使面对未升级 `session_pr_retarget` 的旧版 Daemon 仍可正常降级工作。
+    1. **同步并改目标分支（交由目标会话）**（`needsRetargetAfterUpstreamMerge` 时默认选中）：预览并向目标会话发送安全的 rebase + retarget 同步指令；即使面对未升级 `session_pr_retarget` 的旧版 Daemon 仍可正常降级工作。同步目标独立取自已知上游 PR 关系（不继承直连模式下拉框的预选值），分支列表截断时仍保留上游实际合入的分支；支持实时 `retarget-info` 时先等待实时检查完成再允许提交，终态 PR 禁止提交，实时 base 已不再指向上游分支时展示“无需同步”提示。
     2. **仅修改 GitHub PR 目标分支（直接 API）**：支持优先推荐分支选择、已拉取分支列表选择，以及在分支截断或需要其他远端分支时手动输入自定义分支名；显式提示不会 rebase 本地提交，携带 `expectedBaseRefName` 并在遇到 `409 pr_base_mismatch` 时提示重新加载最新状态。
+  - 两个同步指令构建器统一为安全顺序：检查 `git status` 并 fetch → 本地 rebase → 运行针对性检查（冲突或失败即停）→ 暂停等待用户明确确认 → 确认后才推送并修改指定 PR 的 base。弹窗底部按钮在移动端保持 44px 触控高度。
 - **`MergePrDialog.tsx`**：
   - 当目标分支指向同工作区 open 上游 PR 或已合入待 retarget 的上游分支时展示堆叠防呆提示（可用时附带直达 `RetargetPrDialog` 的快捷入口）。
   - 合并完成后，若工作区目录中已知存在以该分支为 base 的开放下游 PR，在成功反馈区给出非阻塞的下游受影响 PR 轻量提示。
 - **`PrDecisionConsole.tsx` 与 `PrPanelView.tsx`**：
-  - 当 Daemon 广播 `workspace_github_pr_retarget` 且 PR 为 open/draft 时，提供 `Change base…` 按钮打开 `RetargetPrDialog`（直连 API 模式），改基完成后自动刷新决策台、文件列表与分层 Diff 链接。
+  - 当 Daemon 广播 `workspace_github_pr_retarget`、PR 为 open/draft 且当前用户具备写权限时，提供 `Change base…` 按钮打开 `RetargetPrDialog`（直连 API 模式）；只读用户不显示该写操作入口。
+  - 改基成功后自动刷新决策台与文件列表：详情页在决策变更时废弃旧的文件请求并重新拉取；右侧面板对已加载（ready）与进行中（loading）的文件请求都重新拉取，避免改基前发起的旧响应覆盖新 base 的文件 Diff。
 
 ## 设计决策与约束
 
@@ -92,9 +95,11 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
 
 1. **Core 单元测试**（`github-pr-retarget.test.ts`）：分支名合法性校验、GraphQL `retarget-info` 解析与默认分支置顶、`base_mismatch` 检出、同仓 `head === base` 拦截、终态 PR 拦截及 `PATCH` 参数安全性。
 2. **Serve 路由与契约测试**（`session-pr-retarget-route.test.ts`、`workspace-github-pr-retarget.test.ts`、`capabilities-docs-contract.test.ts`、`capability-parity.test.ts`、`server.capability-registry.test.ts`、`rest-integration-docs-contract.test.ts`、`execution-sandbox/guards.test.ts`）：受信任工作区隔离、strict mutation、host 白名单、`409 pr_base_mismatch`、sidecar 刷新与缓存失效、以及能力广播/排除不变量。
-3. **SDK 与 Web Shell 测试**（`RetargetPrDialog.test.tsx`、`session-pr-stack-context.test.ts`、`SessionPrActionControls` / `MergePrDialog` / `PrDecisionConsole` / `i18n.stack.test.ts`）：
-   - 普通 PR（包括默认分支并非常见主干名的仓库，如 `stable`）不出现多余堆叠提示或 `Retarget…` 按钮；
-   - 堆叠 / `upstream-merged-retarget` PR 显示基线提示与 `Retarget…`，上游已合入时默认选中安全同步路径，并支持带 `expectedBaseRefName` 与 409 恢复的直接改基；
+3. **SDK 与 Web Shell 测试**（`RetargetPrDialog.test.tsx`、`session-pr-stack-context.test.ts`、`SessionStackSyncCard.test.tsx`、`GitHubPrDetailViewContent.files-reload.test.tsx`、`PrPanelView.retarget.test.tsx`、`SessionPrActionControls` / `MergePrDialog` / `PrDecisionConsole` / `i18n.stack.test.ts`）：
+   - 普通 PR（包括默认分支并非常见主干名的仓库，如 `stable`，以及同工作区存在 `main → main` 的已合入 fork PR）不出现多余堆叠提示或 `Retarget…` 按钮；已清除依赖声明不会再次被推断成堆叠；
+   - 堆叠 / `upstream-merged-retarget` PR 显示基线提示与 `Retarget…`，上游已合入时默认选中安全同步路径，分支列表截断时仍保留实际合入分支，实时检查进行中或 PR 为终态时禁止提交，实时 base 已偏离上游分支时停止要求同步；直接改基支持 `expectedBaseRefName` 与 409 恢复；
+   - 会话同步对当前会话走正常提示词提交流程，对其他工作区目标显式携带目标工作区；
+   - 两个同步指令均按「本地 rebase → 检查 → 明确确认 → 推送/改基」排序，弹窗底部按钮满足移动端触控高度；
    - `MergePrDialog` 对指向 open/merged 上游分支给出防呆警示，合并后在存在开放下游 PR 时展示非阻塞提醒；
-   - `PrDecisionConsole` 按 `workspace_github_pr_retarget` 门控露出 `Change base…`。
+   - `PrDecisionConsole` 与 `PrPanelView` 仅在广播 `workspace_github_pr_retarget` 且用户可写时露出 `Change base…`，改基成功后都会重新拉取文件列表并丢弃改基前发起的在途旧响应。
 4. **全仓构建、类型检查、Lint 与真实本地 Daemon 端到端验证**：启动真实 `qwen serve` 并配合 fake `gh` shim，验证真实 HTTP `GET /retarget-info`、`POST /retarget`、`409 pr_base_mismatch` 与能力位端到端链路。

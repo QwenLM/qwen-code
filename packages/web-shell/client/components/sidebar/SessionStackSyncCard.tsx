@@ -21,6 +21,7 @@ import {
   type StackBlockedReason,
   type StackDownstream,
 } from './session-stack-lifecycle';
+import type { StackSyncFollowUpHandler } from './session-pr-stack-context';
 import styles from './SessionStackSyncCard.module.css';
 
 const STACK_POLL_INTERVAL_MS = 30_000;
@@ -50,10 +51,7 @@ export interface SessionStackSyncCardProps {
   /** The upstream anchor: the session whose header renders the card. */
   session: DaemonSessionSummary;
   compact?: boolean;
-  onSendSyncFollowUp: (
-    targetSessionId: string,
-    prompt: string,
-  ) => Promise<void>;
+  onSendSyncFollowUp: StackSyncFollowUpHandler;
 }
 
 /**
@@ -79,19 +77,48 @@ export function useStackSyncFollowUp(
     ok: true;
     sessionId: string;
     message: string;
+    workspace?: string;
   }) => Promise<boolean>,
   t: (key: string) => string,
-): (targetSessionId: string, prompt: string) => Promise<void> {
+  getCurrentSession?: () => {
+    sessionId?: string;
+    workspaceCwd?: string;
+  },
+  submitCurrentSession?: (prompt: string) => boolean,
+): StackSyncFollowUpHandler {
   return useCallback(
-    async (targetSessionId: string, prompt: string) => {
+    async (
+      targetSessionId: string,
+      prompt: string,
+      targetWorkspaceCwd?: string,
+    ) => {
+      const current = getCurrentSession?.();
+      const normalizeCwd = (value: string) =>
+        value.length > 1 ? value.replace(/\/+$/, '') : value;
+      const sameWorkspace =
+        targetWorkspaceCwd === undefined ||
+        (current?.workspaceCwd !== undefined &&
+          normalizeCwd(targetWorkspaceCwd) ===
+            normalizeCwd(current.workspaceCwd));
+      if (
+        submitCurrentSession &&
+        current?.sessionId === targetSessionId &&
+        sameWorkspace
+      ) {
+        if (submitCurrentSession(prompt) === false) {
+          throw new Error(t('sidebar.stackSync.refused'));
+        }
+        return;
+      }
       const sent = await runSendCommand({
         ok: true,
         sessionId: targetSessionId,
         message: prompt,
+        ...(targetWorkspaceCwd ? { workspace: targetWorkspaceCwd } : {}),
       });
       if (!sent) throw new Error(t('sidebar.stackSync.refused'));
     },
-    [runSendCommand, t],
+    [getCurrentSession, runSendCommand, submitCurrentSession, t],
   );
 }
 
@@ -174,10 +201,7 @@ function StackSyncPanel({
   downstream: StackDownstream;
   extraCount: number;
   compact?: boolean;
-  onSendSyncFollowUp: (
-    targetSessionId: string,
-    prompt: string,
-  ) => Promise<void>;
+  onSendSyncFollowUp: StackSyncFollowUpHandler;
   onSent: () => void;
 }) {
   const { t } = useI18n();
@@ -211,7 +235,7 @@ function StackSyncPanel({
     setSending(true);
     setError(undefined);
     try {
-      await onSendSyncFollowUp(target.sessionId, prompt);
+      await onSendSyncFollowUp(target.sessionId, prompt, target.workspaceCwd);
       setSent(true);
       onSent();
     } catch (sendError) {

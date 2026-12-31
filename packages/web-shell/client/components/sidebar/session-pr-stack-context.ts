@@ -15,7 +15,12 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { isDelivery, prRepoKey } from './session-stack';
+import {
+  isDelivery,
+  isStackTrunkBranch,
+  prRepoKey,
+  stackBranchInferenceSuppressed,
+} from './session-stack';
 import {
   buildStackSyncFollowUpPrompt,
   deriveStackLifecycle,
@@ -27,6 +32,7 @@ import {
 export type StackSyncFollowUpHandler = (
   targetSessionId: string,
   prompt: string,
+  targetWorkspaceCwd?: string,
 ) => Promise<void>;
 
 export const StackSyncFollowUpContext = createContext<
@@ -139,6 +145,14 @@ function sessionLabelOf(session: DaemonSessionSummary): string {
   return session.displayName?.trim() || session.sessionId.slice(0, 8);
 }
 
+function normalizedStackBranch(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  return trimmed.startsWith('origin/')
+    ? trimmed.slice('origin/'.length)
+    : trimmed;
+}
+
 function withDisplayedPr(
   session: DaemonSessionSummary,
   displayedPr: DaemonSessionPrInfo,
@@ -174,7 +188,11 @@ export function deriveSessionPrStackRetargetContext(
   // Always compute known open downstream PRs targeting this PR's head branch
   // so post-merge notices can alert the user without auto-cascading.
   const downstreamOpenPrs: DownstreamStackedPrRef[] = [];
-  if (headRefName && isDelivery(displayedPr)) {
+  if (
+    headRefName &&
+    isDelivery(displayedPr) &&
+    !isStackTrunkBranch(headRefName)
+  ) {
     const seenDownstream = new Set<string>();
     for (const candidate of sessions) {
       if (candidate.sessionId === session.sessionId) continue;
@@ -232,14 +250,28 @@ export function deriveSessionPrStackRetargetContext(
 
   // Match an open or merged upstream PR in the same workspace by branch name
   // only when lifecycle did not cover this displayed PR, so the lifecycle
-  // verdict for an explicit dependency edge is never contradicted.
-  if (!lifecycleAppliesToThisPr && !upstreamPr && baseRefName) {
+  // verdict for an explicit dependency edge is never contradicted. The
+  // fallback must also honor the shared trunk exclusion and explicit-cleared
+  // dependency marker rules instead of inventing a stack edge from names.
+  const normalizedBase = normalizedStackBranch(baseRefName);
+  const branchInferenceAllowed =
+    normalizedBase !== undefined &&
+    !isStackTrunkBranch(normalizedBase) &&
+    !stackBranchInferenceSuppressed(patchedSession);
+  if (!lifecycleAppliesToThisPr && !upstreamPr && branchInferenceAllowed) {
     for (const candidate of patchedSessions) {
       if (candidate.sessionId === session.sessionId) continue;
       if (candidate.workspaceCwd !== session.workspaceCwd) continue;
       for (const candidatePr of candidate.prs ?? []) {
         if (!isDelivery(candidatePr)) continue;
-        if (candidatePr.headRefName?.trim() !== baseRefName) continue;
+        const candidateHead = normalizedStackBranch(candidatePr.headRefName);
+        if (
+          !candidateHead ||
+          candidateHead !== normalizedBase ||
+          isStackTrunkBranch(candidateHead)
+        ) {
+          continue;
+        }
         if (prRepo && prRepoKey(candidatePr) !== prRepo) continue;
         if (candidatePr.state === 'closed') continue;
         upstreamSession = candidate as StackSession;
@@ -250,20 +282,26 @@ export function deriveSessionPrStackRetargetContext(
     }
   }
 
+  const baseIsTrunk = isStackTrunkBranch(normalizedBase);
+  const upstreamHead = normalizedStackBranch(upstreamPr?.headRefName);
+  const upstreamHeadMatchesBase =
+    !baseIsTrunk &&
+    normalizedBase !== undefined &&
+    upstreamHead !== undefined &&
+    !isStackTrunkBranch(upstreamHead) &&
+    upstreamHead === normalizedBase;
+
   const needsRetargetAfterUpstreamMerge =
     (lifecycleAppliesToThisPr &&
       lifecycle?.state === 'upstream-merged-retarget') ||
-    (upstreamPr?.state === 'merged' &&
-      baseRefName !== undefined &&
-      upstreamPr.headRefName?.trim() === baseRefName);
+    (upstreamPr?.state === 'merged' && upstreamHeadMatchesBase);
 
   const targetsOpenUpstreamPr =
     !needsRetargetAfterUpstreamMerge &&
     upstreamPr !== undefined &&
     upstreamPr.state !== 'merged' &&
     upstreamPr.state !== 'closed' &&
-    baseRefName !== undefined &&
-    upstreamPr.headRefName?.trim() === baseRefName;
+    upstreamHeadMatchesBase;
 
   const isStackedTarget =
     needsRetargetAfterUpstreamMerge || targetsOpenUpstreamPr;
@@ -341,8 +379,8 @@ export function buildManualRetargetSyncPrompt(
         : '3. Verify the target base branch and rebase this branch onto it.';
 
   const retargetStep = safeTarget
-    ? `5. Stop and ask me before force-pushing; once confirmed, push the rebased branch and retarget PR #${pr.number} to \`${safeTarget}\` (e.g. \`gh pr edit ${pr.number} --base ${safeTarget}\`).`
-    : `5. Stop and ask me before force-pushing; once confirmed, push the rebased branch and retarget PR #${pr.number} to the new base branch.`;
+    ? `5. Report the result and stop. Wait for explicit human confirmation before pushing or changing the PR base; once the user confirms, push the rebased branch and retarget PR #${pr.number} to \`${safeTarget}\` (e.g. \`gh pr edit ${pr.number} --base ${safeTarget}\`). Do not force-push without explicit human approval.`
+    : `5. Report the result and stop. Wait for explicit human confirmation before pushing or changing the PR base; once the user confirms, push the rebased branch and retarget PR #${pr.number} to the new base branch. Do not force-push without explicit human approval.`;
 
   return [
     `${upstreamNote} Please update this branch and retarget the PR:`,

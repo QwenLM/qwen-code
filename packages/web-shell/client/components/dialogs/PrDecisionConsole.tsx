@@ -609,7 +609,7 @@ export function PrDecisionConsole({
   const canChangeState =
     actionsSupported && canWrite && decision.state !== 'merged';
   const canEditLabels = actionsSupported && canTriage;
-  const canRetarget = retargetSupported && isOpenOrDraft;
+  const canRetarget = retargetSupported && isOpenOrDraft && canWrite;
 
   const gateTone = mergeGateTone(decision.mergeStateStatus, decision.mergeable);
   const gatePillClass =

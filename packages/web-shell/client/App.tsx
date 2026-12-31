@@ -321,7 +321,7 @@ import { resolveAppSessionHeaderTitle } from './utils/session-header-title';
 import { useSidebarCreations } from './components/sidebar/PendingSessions';
 import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
 import { renderSessionStackHeaderEntry } from './components/SessionStackHeaderEntry';
-import { useStackSyncFollowUp } from './components/sidebar/SessionStackSyncCard';
+import { useAppStackSyncFollowUp } from './components/sidebar/use-app-stack-sync-follow-up';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
   filterBackendToolbarActions,
@@ -453,7 +453,7 @@ import {
   StackCatalogSessionsContext,
   StackSyncFollowUpContext,
 } from './components/sidebar/session-pr-stack-context';
-import { createStackCatalogSessionsSource } from './session-catalog/use-stack-catalog-sessions';
+import { useStackCatalogSessionsSource } from './session-catalog/use-stack-catalog-sessions';
 import { useHostSessionPrRefreshFactory } from './components/sidebar/session-pr-refresh';
 import {
   restoreSessionStatusSummary,
@@ -4411,9 +4411,8 @@ export function App({
   }, []);
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const workspace = useWorkspace();
-  const stackCatalogSessionsSource = useMemo(
-    () => createStackCatalogSessionsSource(workspace.client),
-    [workspace.client],
+  const stackCatalogSessionsSource = useStackCatalogSessionsSource(
+    workspace.client,
   );
   const personalWorkerBridge = useAppPersonalWorkerBridge({
     managedAgentProvider,
@@ -13238,7 +13237,6 @@ export function App({
       workspace.client,
     ],
   );
-  const sendStackSyncFollowUp = useStackSyncFollowUp(runSendCommand, t);
   const notifyControlledSplitClose = useCallback(() => {
     if (externalSplitControlled) {
       onSplitSessionIdsChangeRef.current?.([]);
@@ -25190,6 +25188,15 @@ export function App({
 
   const handleSubmitRef = useRef(handleSubmit);
   handleSubmitRef.current = handleSubmit;
+  const sendStackSyncFollowUp = useAppStackSyncFollowUp({
+    runSendCommand,
+    t,
+    connectionRef,
+    handleSubmitRef,
+    prepareSubmitRef,
+    onSubmitBeforeRef,
+    createSessionPromiseRef,
+  });
   const handleEditorSubmit = useCallback(
     (
       text: string,
