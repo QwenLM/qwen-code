@@ -4791,17 +4791,17 @@ export class CoreToolScheduler {
             // a call matching a user `permissions.ask` rule (`pmForcedAsk`),
             // which always asks. Keyed on the rule, not on `ask` in general,
             // so tools whose own default is `ask` (edits) stay auto-approved.
+            // In a one-shot run, a Shell edit preview still needs approval.
+            const isHeadless =
+              resolveInteractionMode(this.config) === 'headless';
             if (
               !requiresUserInteraction &&
               !needsRuleOrHook &&
               !preToolUseAsk &&
               !pmForcedAsk &&
               !planShellRequiresConfirmation &&
-              isAutoEditApproved(
-                approvalMode,
-                confirmationDetails,
-                resolveInteractionMode(this.config) === 'headless',
-              )
+              !(isHeadless && canonicalName === ToolNames.SHELL) &&
+              isAutoEditApproved(approvalMode, confirmationDetails, isHeadless)
             ) {
               this.setToolCallOutcome(
                 reqInfo.callId,
@@ -5173,8 +5173,7 @@ export class CoreToolScheduler {
                   'not_started',
                 ),
                 // No approval mode answers for a hook or Mod that asked a person.
-                ...(!preToolUseAsk &&
-                  !needsRuleOrHook && { approvalRequired: true as const }),
+                ...(!preToolUseAsk && { approvalRequired: true as const }),
               });
               setToolSpanApproval(toolSpan, 'denied', 'policy');
               setToolSpanFailure(

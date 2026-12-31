@@ -23,7 +23,7 @@ import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement } from '../../utils/dom';
 import { findScrollContainer } from './use-sidebar-order-freeze';
-import { RunningRingIcon } from './SessionStatusIcon';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from './WebShellSidebar.module.css';
 import {
   getSessionCatalogStore,

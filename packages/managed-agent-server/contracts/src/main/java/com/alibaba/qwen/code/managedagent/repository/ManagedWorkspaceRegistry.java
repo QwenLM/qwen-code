@@ -69,6 +69,11 @@ public interface ManagedWorkspaceRegistry {
         return Set.of();
     }
 
+    /** Whether this binding targets a registered EXTERNAL workspace storage. */
+    default boolean isExternal(ContextBinding binding) {
+        return false;
+    }
+
     /** Whether this binding still identifies a registered, shared external package Workspace. */
     default boolean isExternalPackageWorkspace(ContextBinding binding) { return false; }
 

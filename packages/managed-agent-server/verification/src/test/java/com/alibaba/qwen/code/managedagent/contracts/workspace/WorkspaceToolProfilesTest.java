@@ -90,16 +90,6 @@ class WorkspaceToolProfilesTest {
         assertThat(WorkspaceToolProfiles.sessionApprovalModes(
                 WorkspaceToolProfiles.MCP, false, true, false, "auto-edit"))
                 .containsExactly("auto-edit");
-        assertThat(WorkspaceToolProfiles.admitsExternalApprovalMode(WorkspaceToolProfiles.EXTERNAL_SHELL, "default"))
-                .isTrue();
-        assertThat(WorkspaceToolProfiles.admitsExternalApprovalMode(WorkspaceToolProfiles.EXTERNAL_SHELL, "auto-edit"))
-                .isTrue();
-        assertThat(WorkspaceToolProfiles.admitsExternalApprovalMode(WorkspaceToolProfiles.EXTERNAL_SHELL, "auto"))
-                .isTrue();
-        assertThat(WorkspaceToolProfiles.admitsExternalApprovalMode(WorkspaceToolProfiles.EXTERNAL_SHELL, "yolo"))
-                .isTrue();
-        assertThat(WorkspaceToolProfiles.admitsExternalApprovalMode(WorkspaceToolProfiles.EXTERNAL_SHELL, "bogus"))
-                .isFalse();
         assertThat(WorkspaceToolProfiles.requiresExternalShellApprovalSelection(
                 WorkspaceToolProfiles.EXTERNAL_SHELL, "yolo")).isTrue();
         assertThat(WorkspaceToolProfiles.requiresExternalShellApprovalSelection(

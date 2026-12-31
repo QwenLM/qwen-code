@@ -13262,13 +13262,18 @@ export function App({
       openPanel('sessions');
     }
   }, [notifyControlledSplitClose, openPanel, returnToChat]);
-  const { canOpenLocalControlSettings, canOpenDaemonStatus } =
-    resolveSettingsCrossLinkGates({
-      settingsAvailable,
-      managedMode,
-      hostFooter: hostSidebar?.footer,
-      settingsPresentation,
-    });
+  const {
+    canOpenLocalControlSettings,
+    canOpenDaemonStatus,
+    canAddModelInSettings,
+    canOpenModelManagement,
+  } = resolveSettingsCrossLinkGates({
+    settingsAvailable,
+    managedMode,
+    hostFooter: hostSidebar?.footer,
+    settingsPresentation,
+    allowAddModel: modelManagementPolicy.allowAdd,
+  });
   // Built-in per-pane actions follow the same opt-ins as the chat header.
   // Hosts can override via `renderPaneHeaderActions` to replace or extend it.
   const defaultPaneHeaderActions = useCallback<PaneHeaderActionsRenderer>(
@@ -26846,8 +26851,7 @@ export function App({
       canAdd:
         modelDialogMode !== null &&
         settingsDialogKeyRef.current === `${modelDialogMode}Model` &&
-        modelManagementPolicy.allowAdd &&
-        isItemVisible('builtin:model-management', settingsPresentation) &&
+        canAddModelInSettings &&
         isSettingVisible(settingsDialogKeyRef.current, settingsPresentation),
     });
 
@@ -29239,13 +29243,7 @@ export function App({
             initialFocusRef={focusRefs.headingRef}
             onSettingsDirtyChange={onSettingsDirtyChange}
             onOpenModelSettings={
-              standalone &&
-              !managedMode &&
-              projectFeaturesAvailable &&
-              modelManagementPolicy.allowAdd &&
-              hostSidebar?.footer !== false &&
-              (hostSidebar?.footer?.items?.includes('settings') ?? true) &&
-              isItemVisible('builtin:model-management', settingsPresentation)
+              standalone && projectFeaturesAvailable && canOpenModelManagement
                 ? handleOpenModelSettings
                 : undefined
             }

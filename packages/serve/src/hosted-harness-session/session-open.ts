@@ -248,6 +248,7 @@ import {
 } from './tool-recovery.js';
 import {
   hostedOriginalPromptText,
+  hostedTurnModelSelection,
   hostedTurnSkills,
   startHostedRecoveredTurn,
 } from './turn.js';
@@ -3006,6 +3007,12 @@ export function registerHostedSessionOpenRoutes({
             sessionId,
             modelConfig: session.modelConfig,
             model: session.agentDefinition?.model,
+            // A child's route names the endpoint of its model, which the
+            // review cannot take: it stays on the definition's model.
+            modelSelection: async (turnId) =>
+              session.publicChildModelRoute
+                ? undefined
+                : await hostedTurnModelSelection(session, turnId),
           }),
         },
       );

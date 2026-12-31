@@ -73,6 +73,8 @@ describe('idle suspension', () => {
     const toolProfile = shell
       ? 'hosted-workspace-shell/1'
       : 'hosted-workspace-files/1';
+    const modelSelection = { modelId: 'session-model', revision: 3 };
+    state.turnSettings.set(turnId, { modelSelection });
     await mockWakeApproval(turnId, shell);
     const waiting = vi.spyOn(HostedApprovalWaiters.prototype, 'wait');
     const saved = vi.spyOn(
@@ -221,7 +223,10 @@ describe('idle suspension', () => {
         shell ? 'run_shell_command' : 'write_file',
       );
       expect(state.model).toHaveBeenLastCalledWith(
-        expect.objectContaining({ resumeFromToolResults: expect.any(Array) }),
+        expect.objectContaining({
+          resumeFromToolResults: expect.any(Array),
+          modelSelection,
+        }),
       );
       expect(
         (await read()).events.some(
