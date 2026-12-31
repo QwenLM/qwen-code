@@ -100,12 +100,17 @@ export function RetargetPrDialog({
   const [baseMismatch, setBaseMismatch] = useState(false);
 
   const requestGenRef = useRef(0);
+  const actionGenRef = useRef(0);
   const retargetActionsRef = useRef(retargetActions);
   retargetActionsRef.current = retargetActions;
   const prRef = useRef(pr);
   prRef.current = pr;
   const recommendedRef = useRef(stackContext?.recommendedBaseBranch);
   recommendedRef.current = stackContext?.recommendedBaseBranch;
+  const canDirectApiRef = useRef(canDirectApi);
+  canDirectApiRef.current = canDirectApi;
+  const initialModeRef = useRef(initialMode);
+  initialModeRef.current = initialMode;
 
   const candidateBranches = useMemo(() => {
     const currentBase = data?.baseRefName ?? pr.baseRefName;
@@ -113,6 +118,7 @@ export function RetargetPrDialog({
       data?.isCrossRepository === false
         ? (data.headRefName ?? pr.headRefName)
         : undefined;
+    const liveBranches = new Set(data?.branches ?? []);
     const ordered: string[] = [];
     const seen = new Set<string>();
     const add = (branch: string | undefined) => {
@@ -123,7 +129,13 @@ export function RetargetPrDialog({
       seen.add(trimmed);
       ordered.push(trimmed);
     };
-    add(stackContext?.recommendedBaseBranch);
+    if (
+      stackContext?.recommendedBaseBranch &&
+      (liveBranches.has(stackContext.recommendedBaseBranch) ||
+        stackContext.recommendedBaseBranch === data?.defaultBranch)
+    ) {
+      add(stackContext.recommendedBaseBranch);
+    }
     add(data?.defaultBranch);
     for (const branch of data?.branches ?? []) {
       add(branch);
@@ -157,6 +169,7 @@ export function RetargetPrDialog({
         result.isCrossRepository === false
           ? (result.headRefName ?? prRef.current.headRefName)
           : undefined;
+      const liveBranches = new Set(result.branches);
       const preferredCandidates = [
         recommendedRef.current,
         result.defaultBranch,
@@ -165,6 +178,7 @@ export function RetargetPrDialog({
         (item): item is string =>
           typeof item === 'string' &&
           item.trim().length > 0 &&
+          (liveBranches.has(item) || item === result.defaultBranch) &&
           item !== currentBase &&
           (!sameRepoHead || item !== sameRepoHead),
       );
@@ -185,6 +199,7 @@ export function RetargetPrDialog({
   useEffect(() => {
     if (!open) {
       requestGenRef.current += 1;
+      actionGenRef.current += 1;
       setLoading(false);
       setLoadError(undefined);
       setSubmitError(undefined);
@@ -192,19 +207,24 @@ export function RetargetPrDialog({
       setBusyAction(null);
       setCustomBranch('');
       setUseCustomBranch(false);
-      return;
+      return undefined;
     }
-    setMode(initialMode());
+    actionGenRef.current += 1;
+    setMode(initialModeRef.current());
     setData(undefined);
     setSelectedBranch('');
     setCustomBranch('');
     setUseCustomBranch(false);
     setSubmitError(undefined);
     setBaseMismatch(false);
-    if (canDirectApi) {
+    if (canDirectApiRef.current) {
       void loadRetargetInfo();
     }
-  }, [open, pr.number, pr.url, canDirectApi, initialMode, loadRetargetInfo]);
+    return () => {
+      requestGenRef.current += 1;
+      actionGenRef.current += 1;
+    };
+  }, [open, pr.number, pr.url, loadRetargetInfo]);
 
   const currentBase = data?.baseRefName ?? pr.baseRefName;
   const currentHead = data?.headRefName ?? pr.headRefName;
@@ -254,7 +274,7 @@ export function RetargetPrDialog({
 
   const handleDirectSubmit = async () => {
     if (!canSubmitDirect || !retargetActions || !currentBase) return;
-    const generation = requestGenRef.current;
+    const generation = actionGenRef.current;
     setBusyAction('direct');
     setSubmitError(undefined);
     setBaseMismatch(false);
@@ -263,7 +283,7 @@ export function RetargetPrDialog({
         baseBranch: targetBranch,
         expectedBaseRefName: currentBase,
       });
-      if (requestGenRef.current !== generation) return;
+      if (actionGenRef.current !== generation) return;
       onRetargeted({
         mode: 'direct',
         baseBranch: result.baseRefName,
@@ -271,7 +291,7 @@ export function RetargetPrDialog({
       });
       onOpenChange(false);
     } catch (error) {
-      if (requestGenRef.current !== generation) return;
+      if (actionGenRef.current !== generation) return;
       if (isBaseMismatchError(error)) {
         setBaseMismatch(true);
         setSubmitError(t('sidebar.sessionPrRetargetBaseMismatch'));
@@ -281,7 +301,7 @@ export function RetargetPrDialog({
         );
       }
     } finally {
-      if (requestGenRef.current === generation) {
+      if (actionGenRef.current === generation) {
         setBusyAction(null);
       }
     }
@@ -297,24 +317,24 @@ export function RetargetPrDialog({
     ) {
       return;
     }
-    const generation = requestGenRef.current;
+    const generation = actionGenRef.current;
     setBusyAction('sync');
     setSubmitError(undefined);
     try {
       await onSendSyncFollowUp(sessionId, syncPrompt);
-      if (requestGenRef.current !== generation) return;
+      if (actionGenRef.current !== generation) return;
       onRetargeted({
         mode: 'session_sync',
         ...(effectiveSyncTarget ? { baseBranch: effectiveSyncTarget } : {}),
       });
       onOpenChange(false);
     } catch (error) {
-      if (requestGenRef.current !== generation) return;
+      if (actionGenRef.current !== generation) return;
       setSubmitError(
         `${t('sidebar.sessionPrRetargetSyncFailed')} ${extractPrActionErrorMessage(error)}`,
       );
     } finally {
-      if (requestGenRef.current === generation) {
+      if (actionGenRef.current === generation) {
         setBusyAction(null);
       }
     }

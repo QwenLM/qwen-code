@@ -12,6 +12,7 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionPrMergeInfo,
   DaemonSessionPrRetargetInfo,
+  DaemonSessionPrRetargetResult,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
@@ -271,6 +272,9 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       baseBranch: 'main',
       expectedBaseRefName: 'release/1.0',
     });
+    expect(
+      portal.querySelector('[data-web-shell-retarget-pr-dialog="102"]'),
+    ).toBeNull();
 
     // After retargeting to main, the upstream-merged hint clears immediately.
     expect(
@@ -476,5 +480,81 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
         '[data-web-shell-session-pr-action-feedback="success"]',
       )?.textContent,
     ).toContain('#102');
+  });
+
+  it('completes an in-flight direct retarget when parent rerenders with changed stack context', async () => {
+    const parentPr = makePr({
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'merged',
+      headRefName: 'feat/parent',
+      baseRefName: 'main',
+    });
+    const childPr = makePr();
+    const parent = makeSession('s-parent', [parentPr]);
+    const child = makeSession('s-child', [childPr]);
+    let resolveRetarget!: (value: DaemonSessionPrRetargetResult) => void;
+    const getRetargetInfo = vi.fn(async () => makeRetargetInfo());
+    const retarget = vi.fn(
+      () =>
+        new Promise<DaemonSessionPrRetargetResult>((resolve) => {
+          resolveRetarget = resolve;
+        }),
+    );
+    const prActions: SessionPrActionHandlers = {
+      retarget: { getRetargetInfo, retarget },
+    };
+
+    await renderDetails({
+      session: child,
+      label: 'Child session',
+      stackSessions: [parent, child],
+      prActions,
+    });
+    const retargetBtn = host.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-retarget="${childPr.url}"]`,
+    );
+    await act(async () => {
+      retargetBtn?.click();
+    });
+    const directRadio = portal.querySelector<HTMLInputElement>(
+      '[data-web-shell-retarget-mode="direct"]',
+    );
+    await act(async () => {
+      directRadio?.click();
+    });
+    const submitDirect = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-retarget-submit-direct]',
+    );
+    await act(async () => {
+      submitDirect?.click();
+    });
+    expect(retarget).toHaveBeenCalledTimes(1);
+
+    // Parent updates stack context while the retarget POST is still in flight.
+    await renderDetails({
+      session: child,
+      label: 'Child session',
+      stackSessions: [child],
+      prActions,
+    });
+    expect(getRetargetInfo).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveRetarget({
+        retargeted: true,
+        previousBaseRefName: 'feat/parent',
+        baseRefName: 'main',
+        headRefName: 'feat/child',
+      });
+    });
+    expect(
+      portal.querySelector('[data-web-shell-retarget-pr-dialog="102"]'),
+    ).toBeNull();
+    expect(
+      host.querySelector(
+        '[data-web-shell-session-pr-action-feedback="success"]',
+      )?.textContent,
+    ).toContain('main');
   });
 });
