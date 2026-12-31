@@ -199,6 +199,12 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
     )!;
   }
 
+  function refreshButton() {
+    return Array.from(container!.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Refresh'),
+    )!;
+  }
+
   beforeEach(() => {
     vi.clearAllMocks();
     onOpenSession.mockReset();
@@ -272,9 +278,7 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
       expect(container!.querySelectorAll('[role="alert"]')).toHaveLength(1);
       expect(container!.textContent).not.toContain('private catalog detail');
 
-      const refresh = Array.from(container!.querySelectorAll('button')).find(
-        (button) => button.textContent?.includes('Refresh'),
-      )!;
+      const refresh = refreshButton();
       const beforeRetry = targetListRequests();
       await act(async () => refresh.click());
       expect(targetListRequests()).toBe(beforeRetry + 1);
@@ -282,6 +286,35 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
       expect(container!.querySelector('[role="alert"]')).toBeNull();
     },
   );
+
+  it('keeps manual retry available when reconnecting during catalog backoff', async () => {
+    targetCwd = secondary;
+    await renderPanel();
+    const restored = restoredClient(secondary);
+    workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+    failForCwd = secondary;
+    await act(async () => restoreButton().click());
+
+    const beforeRetry = targetListRequests();
+    workspaceClient.getWorkspaceSessionLiveState.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(workspaceClient.getWorkspaceSessionLiveState).toHaveBeenCalledWith(
+      secondary,
+    );
+    expect(targetListRequests()).toBe(beforeRetry);
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Snapshot restored, but the session did not open.',
+    );
+    const refresh = refreshButton();
+    expect(refresh.disabled).toBe(false);
+    await act(async () => refresh.click());
+    expect(targetListRequests()).toBe(beforeRetry + 1);
+    expect(container!.querySelector('[role="alert"]')).toBeNull();
+    expect(workspaceActions.restoreWorktreeSession).toHaveBeenCalledOnce();
+    expect(restored.detach).toHaveBeenCalledOnce();
+  });
 
   it('retries only the catalog and clears the parent dialog alert after a secondary refresh failure', async () => {
     targetCwd = secondary;

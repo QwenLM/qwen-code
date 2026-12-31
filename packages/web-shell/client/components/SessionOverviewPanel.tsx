@@ -1287,13 +1287,18 @@ function SessionOverviewPanelInner({
   const startRefresh = useCallback(
     (interactive: boolean) => {
       if (refreshing) return false;
-      setActionError(null);
-      setRefreshing(true);
+      // A background refresh can wait through backoff. Keep manual retry available.
+      if (interactive) {
+        setActionError(null);
+        setRefreshing(true);
+      }
       setOverviewRefreshVersion((version) => version + 1);
       void Promise.all([
         reloadData({ interactive }),
         managedEnabled ? reloadManaged() : Promise.resolve(),
-      ]).finally(() => setRefreshing(false));
+      ]).finally(() => {
+        if (interactive) setRefreshing(false);
+      });
       return true;
     },
     [managedEnabled, refreshing, reloadData, reloadManaged],
