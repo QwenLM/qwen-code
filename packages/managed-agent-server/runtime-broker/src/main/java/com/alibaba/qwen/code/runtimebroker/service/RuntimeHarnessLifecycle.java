@@ -86,14 +86,12 @@ final class RuntimeHarnessLifecycle {
                 || binding.isDrainRequested() || binding.getOperationOwner() != null
                 || !tenant.equals(binding.getRequest().getScope().getTenantId()) || !storage.equals(binding.getRequest().getStorageId())
                 || !lease.equals(binding.getLease().getLeaseId()) || !runtime.equals(binding.getLease().getRuntimeInstanceId())
-                || !WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
-                || !"session".equals(binding.getRequest().getScope().getIsolationClass())
-                || !WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(binding.getRequest().getScope().getCapabilityDigest())) {
+                || !WorkspaceExecutionProfile.isSessionFilesRequest(binding.getRequest())) {
             return CompletableFuture.completedFuture(false);
         }
         return drainCoordinator.drainBinding(binding, null, null, null, true).thenApply(ignored -> true)
                 .exceptionallyCompose(error -> RuntimeBrokerSupport.unwrap(error) instanceof RuntimeBrokerException failure
-                        && "runtime_close_claim_pending".equals(failure.getCode())
+                        && "runtime_idle_drain_refused".equals(failure.getCode())
                                 ? CompletableFuture.completedFuture(false) : CompletableFuture.failedFuture(error));
     }
 

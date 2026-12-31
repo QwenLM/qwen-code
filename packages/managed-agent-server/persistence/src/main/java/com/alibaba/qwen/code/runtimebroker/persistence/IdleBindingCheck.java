@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 
@@ -47,6 +48,24 @@ final class IdleBindingCheck {
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_stage g WHERE g.binding_id = ?)
             """;
 
+    private static boolean personalHolder(Connection connection, RuntimeBindingRecord binding) throws SQLException {
+        try {
+            var owner = JdbcExternalWorkspaceOwnership.lockOwner(connection, binding);
+            if (owner.fenced() || !owner.registration().ownerSelfRecovery()
+                    || !"local-user".equals(owner.registration().privateOwnerActorId())
+                    || !binding.getBindingId().equals(owner.bindingId())) {
+                return false;
+            }
+            JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, binding);
+            return true;
+        } catch (RuntimeBrokerException refusal) {
+            if ("workspace_busy".equals(refusal.getCode()) || "workspace_close_identity_unverified".equals(refusal.getCode())) {
+                return false;
+            }
+            throw refusal;
+        }
+    }
+
     static boolean allowed(Connection connection, RuntimeBindingRecord binding) throws SQLException {
         var request = binding.getRequest();
         if (connection.getTransactionIsolation() != Connection.TRANSACTION_READ_COMMITTED
@@ -56,18 +75,9 @@ final class IdleBindingCheck {
                 || !request.getProvisionerKind().equals(binding.getResourceHandle().getKind())) {
             return false;
         }
-        if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)) {
-            if (connection.getAutoCommit() || !WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(request.getScope().getCapabilityDigest())) {
-                return false;
-            }
-            var owner = JdbcExternalWorkspaceOwnership.lockOwner(connection, binding);
-            if (owner.fenced() || owner.registration().ephemeral() || !owner.registration().ownerSelfRecovery()
-                    || !"local-user".equals(owner.registration().privateOwnerActorId())
-                    || !binding.getBindingId().equals(owner.bindingId()) || !JdbcExternalWorkspaceOwnership.hasHolder(connection, owner, binding)) {
-                return false;
-            }
-            JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, binding);
-        } else if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(request.getProvisionerKind())) {
+        if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(request.getProvisionerKind())
+                && (!WorkspaceExecutionProfile.isSessionFilesRequest(request) || connection.getAutoCommit()
+                        || !personalHolder(connection, binding))) {
             return false;
         }
         try (var statement = connection.prepareStatement(IDLE)) {

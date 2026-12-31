@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.api;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedLocalResources;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
@@ -10,6 +11,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -41,17 +43,32 @@ class ManagedLocalResourcesTest {
     }
 
     @Test
-    void personalDrainRequiresInternalAuthenticationAndTheExactLeaseTuple() throws Exception {
+    void personalDrainRequiresInternalAuthenticationAndTheExactLeaseTuple() {
         var settings = new ManagedAgentProperties();
         settings.getHarness().setToken("secret");
         var broker = mock(RuntimeBrokerService.class);
         var controller = new ManagedLocalResourcesController(settings, null, broker, "tenant");
         Map<String, Object> body = Map.of("storageId", "store", "leaseId", "lease", "runtimeInstanceId", "runtime");
+        assertThat(controller.supportsPersonalFilesDrain()).isTrue();
+        assertThat(new ManagedLocalResourcesController(settings, null, null, "tenant").supportsPersonalFilesDrain()).isFalse();
+        assertThat(new ManagedLocalResourcesController(settings, null, broker, " ").supportsPersonalFilesDrain()).isFalse();
         assertThatThrownBy(() -> controller.drainPersonalFiles(null, body)).isInstanceOf(ManagedAgentException.class);
+        for (String key : body.keySet()) {
+            var invalid = new HashMap<>(body);
+            invalid.put(key, " ");
+            assertThatThrownBy(() -> controller.drainPersonalFiles("Bearer secret", invalid))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(400));
+        }
         assertThatThrownBy(() -> controller.drainPersonalFiles("Bearer secret", Map.of("leaseId", "lease")))
                 .isInstanceOf(ManagedAgentException.class);
-        when(broker.drainPersonalFiles("tenant", "store", "lease", "runtime")).thenReturn(CompletableFuture.completedFuture(false));
+        var fenced = new RuntimeBrokerException(503, "runtime_close_claim_pending", "Drain completion was fenced", true);
+        when(broker.drainPersonalFiles("tenant", "store", "lease", "runtime"))
+                .thenReturn(CompletableFuture.completedFuture(false))
+                .thenReturn(CompletableFuture.completedFuture(true))
+                .thenReturn(CompletableFuture.failedFuture(fenced));
         assertThat(controller.drainPersonalFiles("Bearer secret", body).getBody()).containsEntry("released", false);
+        assertThat(controller.drainPersonalFiles("Bearer secret", body).getBody()).containsEntry("released", true);
+        assertThatThrownBy(() -> controller.drainPersonalFiles("Bearer secret", body)).isSameAs(fenced);
     }
 
     @Test

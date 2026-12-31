@@ -181,6 +181,8 @@ export class ManagedLocalPersonalWorker {
           QWEN_HOME: this.home,
           QWEN_MANAGED_WORKER_IPC: args[0] === 'start' ? '1' : undefined,
         },
+        // The launcher drains the worker before forwarding termination.
+        detached: args[0] === 'start' && process.platform !== 'win32',
         stdio:
           args[0] === 'start'
             ? ['ignore', 'ignore', 'ignore', 'ipc']
@@ -320,12 +322,20 @@ export class ManagedLocalPersonalWorker {
     }
   }
 
+  private async drainAndTerminate() {
+    try {
+      await this.drainFiles();
+    } finally {
+      await this.terminate();
+    }
+  }
+
   private async disable() {
     try {
       this.checkDirectory();
       rmSync(this.enabled, { force: true });
     } finally {
-      await this.terminate();
+      await this.drainAndTerminate();
     }
   }
 
@@ -338,8 +348,12 @@ export class ManagedLocalPersonalWorker {
 
   disconnect(): Promise<WorkerStatus> {
     return this.serialize(async () => {
-      await this.disable();
-      rmSync(this.config, { force: true });
+      try {
+        await this.disable();
+      } finally {
+        this.checkDirectory();
+        rmSync(this.config, { force: true });
+      }
       return this.status();
     });
   }
@@ -347,8 +361,10 @@ export class ManagedLocalPersonalWorker {
   private async drainFiles() {
     const child = this.child;
     const broker = this.broker;
-    if (!broker || !child?.connected || this.gatewayState !== 'online') return;
-    const signal = AbortSignal.timeout(10000);
+    if (!broker || !child?.connected) return;
+    const deadline = AbortSignal.timeout(50_000);
+    const requestSignal = () =>
+      AbortSignal.any([deadline, AbortSignal.timeout(10_000)]);
     const leases = await new Promise<unknown[]>((resolve) => {
       const finish = (items: unknown[]) => {
         clearTimeout(timer);
@@ -379,7 +395,7 @@ export class ManagedLocalPersonalWorker {
       headers: { Authorization: authorization },
       redirect: 'error',
       cache: 'no-store',
-      signal,
+      signal: requestSignal(),
     });
     await status.body?.cancel();
     if (!status.ok) {
@@ -390,7 +406,6 @@ export class ManagedLocalPersonalWorker {
     if (status.headers.get('X-Qwen-Personal-Files-Drain') !== '1') return;
     let failure: Error | undefined;
     for (const lease of leases) {
-      if (signal.aborted || !child.connected || !broker.isAlive()) break;
       if (!lease || typeof lease !== 'object') continue;
       const { storageId, leaseId, runtimeInstanceId } = lease as Record<
         string,
@@ -398,25 +413,34 @@ export class ManagedLocalPersonalWorker {
       >;
       if (
         ![storageId, leaseId, runtimeInstanceId].every(
-          (id) => typeof id === 'string' && id.length > 0 && id.length <= 2048,
+          (id) =>
+            typeof id === 'string' && id.length <= 2048 && id.trim() !== '',
         )
       )
         continue;
-      const response = await fetch(`${ops}/resources/drain-personal-files`, {
-        method: 'POST',
-        redirect: 'error',
-        signal,
-        headers: {
-          Authorization: authorization,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ storageId, leaseId, runtimeInstanceId }),
-      });
-      await response.body?.cancel();
-      if (!response.ok)
-        failure ??= new Error(
-          `Personal worker drain failed (HTTP ${response.status}).`,
-        );
+      if (deadline.aborted || !child.connected || !broker.isAlive()) {
+        failure ??= new Error('Personal worker drain was interrupted.');
+        break;
+      }
+      try {
+        const response = await fetch(`${ops}/resources/drain-personal-files`, {
+          method: 'POST',
+          redirect: 'error',
+          signal: requestSignal(),
+          headers: {
+            Authorization: authorization,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ storageId, leaseId, runtimeInstanceId }),
+        });
+        if (!response.ok)
+          failure ??= new Error(
+            `Personal worker drain failed (HTTP ${response.status}).`,
+          );
+        await response.body?.cancel();
+      } catch (error) {
+        failure ??= error instanceof Error ? error : new Error(String(error));
+      }
     }
     if (failure) throw failure;
   }
@@ -425,9 +449,7 @@ export class ManagedLocalPersonalWorker {
     if (!this.closed) {
       this.closed = true;
       this.pairing?.kill('SIGKILL');
-      this.queue = this.queue
-        .then(() => this.drainFiles())
-        .finally(() => this.terminate());
+      this.queue = this.queue.then(() => this.drainAndTerminate());
     }
     return this.queue;
   }

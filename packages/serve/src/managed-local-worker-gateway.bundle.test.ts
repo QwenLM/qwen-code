@@ -34,6 +34,7 @@ vi.mock('@qwen-code/qwen-code-core/utils/bundlePaths.js', async () => {
 import {
   isManagedWorkerGatewayEntry,
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
+  startManagedLocalWorkerGateway,
   resolveDefaultManagedWorkerGatewayEntry,
   resolveManagedLocalWorkerGatewayConfig,
 } from './managed-local-worker-gateway.js';
@@ -78,6 +79,37 @@ describe('bundled worker-gateway resolution, trust anchor, and token auto-genera
     expect(config.managementToken).toMatch(/^wg_mgmt_[0-9a-f]{48}$/);
     expect(config.managementTokenExplicit).toBe(false);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'isolates the bundled gateway from foreground signals and keeps parent IPC',
+    async () => {
+      bundleState.dir = await makeTempDir('wg-signals-');
+      const entry = path.join(bundleState.dir, 'worker-gateway', 'cli.js');
+      await mkdir(path.dirname(entry));
+      await writeFile(
+        entry,
+        "if (process.connected) { process.on('disconnect', () => process.exit(0)); process.stdout.write('connected'); }",
+      );
+      const config = resolveManagedLocalWorkerGatewayConfig(
+        { enabled: true, dbPath: ':memory:' },
+        {},
+      );
+      const output = vi.fn();
+      const gateway = await startManagedLocalWorkerGateway(config, {
+        onOutput: output,
+        waitForReady: false,
+      });
+      try {
+        await vi.waitFor(() =>
+          expect(output).toHaveBeenCalledWith('stdout', 'connected'),
+        );
+        expect(gateway.pid).toBeDefined();
+        expect(process.kill(-gateway.pid!, 0)).toBe(true);
+      } finally {
+        await gateway.stop();
+      }
+    },
+  );
 
   it('preserves an explicit management token with managementTokenExplicit=true', async () => {
     const installDir = await makeTempDir('wg-explicit-tok-');

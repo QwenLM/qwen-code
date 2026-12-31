@@ -556,8 +556,7 @@ public final class JdbcExternalWorkspaceOwnership {
             RuntimeSessionRecord session) throws SQLException {
         // A cancelled waiter has handed back its Worker session but never joined the holder.
         if (session.getState() == RuntimeSessionRecord.State.RELEASING
-                && !binding.isDrainRequested() && "session".equals(binding.getRequest().getScope().getIsolationClass())
-                && WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(binding.getRequest().getScope().getCapabilityDigest())
+                && !binding.isDrainRequested() && WorkspaceExecutionProfile.isSessionFilesRequest(binding.getRequest())
                 && !owner.empty() && !binding.getBindingId().equals(owner.bindingId())
                 && !member(connection, binding, session, owner.registration().ownerKey(), false)) {
             var saved = JdbcRuntimeSessionRepository.selectSession(connection, binding.getRequest().getScope(), session.getRuntimeSessionId(), true);
