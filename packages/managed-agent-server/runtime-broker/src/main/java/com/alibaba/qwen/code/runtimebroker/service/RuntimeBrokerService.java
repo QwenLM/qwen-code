@@ -153,7 +153,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             String harnessId = BrokerValues.requirePathSafe(
                     BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId"), "harnessSessionId");
             RuntimeScope scope = resolveScope(harnessId, true, null).toCompletableFuture().join();
-            return bindingRegistry.isBindingWarm(bindingRepository.findLatestForRequest(provisionRequest(scope, harnessId)));
+            return termination.isWarm(bindingRepository.findLatestForRequest(provisionRequest(scope, harnessId)));
         } catch (RuntimeException unavailable) {
             return false;
         }
