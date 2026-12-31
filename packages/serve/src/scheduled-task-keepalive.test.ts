@@ -21,6 +21,10 @@ import {
   rehydrateScheduledTaskSessions,
 } from './scheduled-task-keepalive.js';
 import { registerScheduledTaskDelivery } from './routes/scheduled-tasks.js';
+import {
+  getScheduledTaskWebhooksFilePath,
+  getScheduledTaskWebhookDeliveriesFilePath,
+} from './scheduled-task-webhooks.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 
 function task(over: Partial<DurableCronTask>): DurableCronTask {
@@ -74,6 +78,36 @@ describe('scheduled-task keepalive', () => {
     Storage.setRuntimeBaseDir(null);
     await fsp.rm(scratch, { recursive: true, force: true });
   });
+
+  it.each([
+    ['config', getScheduledTaskWebhooksFilePath],
+    ['deliveries', getScheduledTaskWebhookDeliveriesFilePath],
+  ] as const)(
+    'reconciles a webhook %s change before the next heartbeat',
+    async (_, resolveFile) => {
+      const runtimeBaseDir = path.join(scratch, 'pinned');
+      const file = Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
+        resolveFile(workspace),
+      );
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      const onTasksRead = vi.fn();
+      const keepalive = startScheduledTaskKeepalive({
+        bridge,
+        boundWorkspace: workspace,
+        runtimeBaseDir,
+        intervalMs: 60_000,
+        onTasksRead,
+      });
+      try {
+        await fsp.writeFile(file, '{}');
+        await vi.waitFor(() => expect(onTasksRead).toHaveBeenCalledWith([]), {
+          timeout: 2500,
+        });
+      } finally {
+        keepalive.stop();
+      }
+    },
+  );
 
   it('heartbeats each distinct bound session, skipping unbound tasks', async () => {
     const onTasksRead = vi.fn();

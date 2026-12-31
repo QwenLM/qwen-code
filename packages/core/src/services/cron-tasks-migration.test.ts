@@ -3,6 +3,8 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -135,10 +137,74 @@ describe('durable scheduled task storage', () => {
     });
   });
 
-  it('ignores a stale symlink loop in tmp when deleting a migrated task', async () => {
+  it('cleans up a sidecar left after its write without rolling back newer history', async () => {
+    await seedLegacy();
+    const newer = JSON.stringify({
+      version: 2,
+      watermark: 10,
+      entries: [['old', 10]],
+    });
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(`${file}.deletions`, newer);
+    expect(await readCronTasks(tmpDir)).toEqual([task]);
+    expect(await fs.readFile(`${file}.deletions`, 'utf8')).toBe(newer);
+    expect(await fs.readdir(path.dirname(legacy))).toEqual([]);
+  });
+
+  it('finishes source cleanup after a crash between publication and unlink', async () => {
+    await seedLegacy();
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, raw);
+    await fs.writeFile(`${file}.deletions`, state);
+    expect(await removeCronTasks(tmpDir, [task.id])).toBe(1);
+    await fs.unlink(file);
+    expect(await readCronTasks(tmpDir)).toEqual([]);
+    expect(await fs.readdir(path.dirname(legacy))).toEqual([]);
+  });
+
+  it('preserves both sources when the durable file needs repair', async () => {
+    await seedLegacy();
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, 'bad json');
+    await expect(removeCronTasks(tmpDir, [task.id])).rejects.toThrow(
+      /Malformed JSON/,
+    );
+    expect(await fs.readFile(legacy, 'utf8')).toBe(raw);
+    expect(await fs.readFile(`${legacy}.deletions`, 'utf8')).toBe(state);
+  });
+
+  it('does not overwrite a new writer or release its lock after replacement', async () => {
     await writeCronTasks(tmpDir, [task]);
-    await fs.symlink(legacy, legacy);
+    const lock = `${legacy}.lock`;
+    const replacement = `${process.pid}:${randomUUID()}`;
+    const newer = [{ ...task, id: 'other' }];
+    await expect(
+      updateCronTasks(
+        tmpDir,
+        () => {
+          writeFileSync(lock, replacement);
+          writeFileSync(file, JSON.stringify(newer));
+          return [];
+        },
+        { deletionIds: [task.id] },
+      ),
+    ).rejects.toThrow(/lost.*lock/i);
+    expect(await readCronTasks(tmpDir)).toEqual(newer);
+    expect(await fs.readFile(lock, 'utf8')).toBe(replacement);
+    await expect(fs.stat(`${file}.deletions`)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it('unlinks a stale symlink without following it when deleting a migrated task', async () => {
+    await writeCronTasks(tmpDir, [task]);
+    const other = path.join(tmpDir, 'other.json');
+    await fs.writeFile(other, 'keep');
+    await fs.symlink(other, legacy);
+    expect((await fs.lstat(legacy)).isSymbolicLink()).toBe(true);
     expect(await removeCronTasks(tmpDir, ['test001'])).toBe(1);
+    await expect(fs.lstat(legacy)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(other, 'utf8')).toBe('keep');
     expect(await readCronTasks(tmpDir)).toEqual([]);
   });
 

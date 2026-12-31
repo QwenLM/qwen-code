@@ -6,12 +6,13 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, fstatSync, readFileSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { Mutex } from 'async-mutex';
 
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
-import { openNoFollow } from '../utils/no-follow-open.js';
+import { openNoFollow, openSyncNoFollow } from '../utils/no-follow-open.js';
 import { getProjectHash } from '../utils/paths.js';
 import { Storage } from '../config/storage.js';
 
@@ -634,7 +635,7 @@ export async function hasCronTasksFile(projectRoot: string): Promise<boolean> {
   return (await fileExists(legacyPath)) || (await fileExists(filePath));
 }
 
-async function readLegacyFile(filePath: string): Promise<Buffer | undefined> {
+async function readRegularFile(filePath: string): Promise<Buffer | undefined> {
   const handle = await openNoFollow(filePath, { nonBlocking: true }).catch(
     (error) => {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
@@ -662,16 +663,30 @@ type WriteCronFile = (
 async function migrateLegacyFiles(
   { filePath, legacyPath }: CronPaths,
   write: WriteCronFile,
+  assertCanCommit: () => void,
 ): Promise<void> {
-  if (await fileExists(filePath)) return;
-  const tasks = await readLegacyFile(legacyPath);
+  const oldHistory = `${legacyPath}.deletions`;
+  if (await fileExists(filePath)) {
+    // A crash can leave the source behind after publication. Only a valid durable
+    // schedule supersedes the old pair. Never mix in stale deletion history.
+    if (!(await fileExists(legacyPath))) return;
+    const current = await readRegularFile(filePath);
+    if (!current) return;
+    parseCronTasks(current.toString('utf8'), filePath);
+    assertCanCommit();
+    await fs.rm(oldHistory, { force: true });
+    await fs.rm(legacyPath, { force: true });
+    return;
+  }
+  const tasks = await readRegularFile(legacyPath);
   if (tasks) parseCronTasks(tasks.toString('utf8'), legacyPath);
-  if (!(await fileExists(`${filePath}.deletions`))) {
-    const deletions = await readLegacyFile(`${legacyPath}.deletions`);
-    if (deletions) {
-      await write(deletions, '.deletions');
-      await fs.rm(`${legacyPath}.deletions`, { force: true });
+  if (await fileExists(oldHistory)) {
+    if (!(await fileExists(`${filePath}.deletions`))) {
+      const deletions = await readRegularFile(oldHistory);
+      if (deletions) await write(deletions, '.deletions');
     }
+    assertCanCommit();
+    await fs.rm(oldHistory, { force: true });
   }
   if (tasks) {
     await write(tasks);
@@ -685,26 +700,35 @@ async function withCronUpdateLock<T>(
   assertCanCommit?: () => void,
 ): Promise<T> {
   const { filePath, updateLockPath, tempDir } = paths;
-  const write: WriteCronFile = async (data, suffix = '') => {
-    assertCanCommit?.();
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    const bytes = Buffer.isBuffer(data) ? data : JSON.stringify(data, null, 2);
-    await atomicWriteFile(filePath + suffix, bytes, {
-      tempDir,
-      mode: 0o600,
-      noFollow: true,
-      assertCanCommit,
-    });
-  };
-
   return getUpdateMutex(filePath).runExclusive(async () => {
     // Keep the old lock path so upgrades serialize with in-flight writes.
-    const release = await acquireUpdateLock(updateLockPath);
+    const lock = await acquireUpdateLock(updateLockPath);
+    const check = () => {
+      assertCanCommit?.();
+      if (!lock.owned()) {
+        throw new Error(
+          `Lost scheduled-tasks lock (${updateLockPath}). Retry the operation.`,
+        );
+      }
+    };
+    const write: WriteCronFile = async (data, suffix = '') => {
+      check();
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const bytes = Buffer.isBuffer(data)
+        ? data
+        : JSON.stringify(data, null, 2);
+      await atomicWriteFile(filePath + suffix, bytes, {
+        tempDir,
+        mode: 0o600,
+        noFollow: true,
+        assertCanCommit: check,
+      });
+    };
     try {
-      await migrateLegacyFiles(paths, write);
+      await migrateLegacyFiles(paths, write, check);
       return await action(write);
     } finally {
-      await release();
+      if (lock.owned()) await fs.unlink(updateLockPath).catch(() => {});
     }
   });
 }
@@ -800,6 +824,8 @@ export function parseCronTasks(
   return normalized;
 }
 
+/** Replaces the schedule under the same cross-process lock as updateCronTasks,
+ * migrating legacy data first. Do not call from inside an update callback. */
 export async function writeCronTasks(
   projectRoot: string,
   tasks: DurableCronTask[],
@@ -815,11 +841,27 @@ export async function writeCronTasks(
 /**
  * Acquires the project update lock via exclusive create, retrying until the
  * holder releases it. Locks older than UPDATE_LOCK_STALE_MS belong to a
- * crashed holder and are stolen. Returns a release function.
+ * crashed holder and are stolen.
  */
-async function acquireUpdateLock(
-  lockPath: string,
-): Promise<() => Promise<void>> {
+async function acquireUpdateLock(lockPath: string) {
+  const token = `${process.pid}:${randomUUID()}`;
+  // A tmp cleanup can remove our lock while another process recreates it.
+  // Verify ownership at commit and release, even for a lock with the same PID.
+  function owned(): boolean {
+    try {
+      const fd = openSyncNoFollow(lockPath, { nonBlocking: true });
+      try {
+        return (
+          fstatSync(fd).size === token.length &&
+          readFileSync(fd, 'utf8') === token
+        );
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      return false;
+    }
+  }
   await fs.mkdir(path.dirname(lockPath), { recursive: true });
   const deadline = Date.now() + UPDATE_LOCK_TIMEOUT_MS;
 
@@ -831,10 +873,8 @@ async function acquireUpdateLock(
     }
 
     try {
-      await fs.writeFile(lockPath, String(process.pid), { flag: 'wx' });
-      return async () => {
-        await fs.unlink(lockPath).catch(() => {});
-      };
+      await fs.writeFile(lockPath, token, { flag: 'wx' });
+      return { owned };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     }
