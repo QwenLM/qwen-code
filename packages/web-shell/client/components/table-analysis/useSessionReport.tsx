@@ -3,7 +3,8 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { lazy, Suspense, useState } from 'react';
+import { lazy, useState } from 'react';
+import { PageBoundary } from '../PageBoundary';
 import type { Block, ReportTarget } from './session-report';
 
 const Editor = lazy(() => import('./SessionReport'));
@@ -11,13 +12,14 @@ const Editor = lazy(() => import('./SessionReport'));
 export function useSessionReport(
   target: (ReportTarget & { cwd: string }) | undefined,
   paused = false,
-  dismissAnalysis?: () => void,
+  hidden = false,
 ) {
   const [request, setRequest] = useState<{
     owner: ReportTarget & { cwd: string };
     blocks: Block[];
   }>();
   const owner = request?.owner;
+  // Transcript reloads replace the session client without changing the report owner.
   const current =
     owner &&
     owner.api === target?.api &&
@@ -26,29 +28,26 @@ export function useSessionReport(
     owner.isCurrent();
   if (request && !current) setRequest(undefined);
   const open =
-    target && !paused
+    target && !paused && !hidden
       ? (blocks: Block[] = []) => {
-          if (target.isCurrent()) setRequest({ owner: target, blocks });
+          if (target.isCurrent())
+            setRequest((prev) => prev ?? { owner: target, blocks });
         }
       : undefined;
   return {
     open,
-    openFromHeader: open
-      ? () => {
-          dismissAnalysis?.();
-          open();
-        }
-      : undefined,
+    openFromHeader: open ? () => open() : undefined,
     editor:
       current && request ? (
-        <Suspense fallback={null}>
+        <PageBoundary onBack={() => setRequest(undefined)}>
           <Editor
             target={owner}
-            paused={paused}
+            paused={paused || hidden}
+            hidden={hidden}
             additions={request.blocks}
             close={() => setRequest(undefined)}
           />
-        </Suspense>
+        </PageBoundary>
       ) : null,
   };
 }

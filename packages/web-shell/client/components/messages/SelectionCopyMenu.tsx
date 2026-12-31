@@ -7,7 +7,7 @@ import {
 } from 'react';
 import { CopyIcon, FileCodeIcon, QuoteIcon } from 'lucide-react';
 import { Button } from '../ui/button';
-import { useTableComposer } from '../table-selection/TableSelectionAction';
+import { useTableTarget } from '../table-selection/TableSelectionAction';
 import { reportLabels } from '../table-analysis/session-report';
 import { randomUUID } from '../../utils/random-uuid';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
@@ -72,7 +72,7 @@ export function SelectionCopyMenu({
   onQuote,
 }: SelectionCopyMenuProps) {
   const { t, language } = useI18n();
-  const target = useTableComposer();
+  const target = useTableTarget();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const setBodyRef = useCallback(
     (node: HTMLDivElement | null) => {

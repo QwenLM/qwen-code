@@ -28312,52 +28312,52 @@ export function App({
     drawer: isCoarsePointer || !isLargeScreen || !canDockArtifactPanel,
     fullscreen: artifactPanelFullscreen,
   });
+  const sessionReadyForWrites =
+    connected &&
+    !connection.catchingUp &&
+    !sessionWriteBlocked &&
+    !connection.runtimeStopped &&
+    !pendingSessionContext &&
+    !sidebarSwitchingSessionId;
+  const reportSessionId = connection.sessionId;
   const sessionReport = useSessionReport(
     !managedMode &&
-      chatActive &&
-      !sessionWriteBlocked &&
-      !pendingSessionContext &&
-      !sidebarSwitchingSessionId &&
-      !connection.runtimeStopped &&
-      !showMissingSessionState &&
-      !projectHooksApprovalActive &&
       connection.sessionContext?.kind !== 'standalone' &&
-      connection.sessionId &&
+      reportSessionId &&
       panelWorkspaceCwd &&
       panelWorkspaceCwd === activeWorkspaceCwd &&
       activeWorkspaceTrusted &&
       workspace.client?.sessionReport
       ? {
           api: workspace.client.sessionReport,
-          sessionId: connection.sessionId,
+          sessionId: reportSessionId,
           cwd: panelWorkspaceCwd,
-          isCurrent: sessionOwnerGuard.capture().isCurrent,
+          isCurrent: () =>
+            connectionRef.current.sessionId === reportSessionId &&
+            connectionRef.current.workspaceCwd === panelWorkspaceCwd,
         }
       : undefined,
-    !connected || !!connection.catchingUp,
-    () => analysis.chat?.dismiss.current?.(),
+    !sessionReadyForWrites,
+    !chatActive || projectHooksApprovalActive,
   );
+  const openHeaderReport = chatHeaderItems.includes('sessionReport')
+    ? sessionReport.openFromHeader
+    : undefined;
+  const tableActionsEnabled =
+    sessionReadyForWrites &&
+    !activePanel &&
+    !composerUnavailable &&
+    !showMissingSessionState &&
+    !projectHooksApprovalActive &&
+    (!workspaceContextActive || panelWorkspaceCwd === composerWorkspaceCwd);
   const tableComposer: TableComposer | undefined =
     !managedMode && mainView === 'chat' && panelStateKey
       ? {
           scope: panelStateKey,
           analysis: analysis.chat,
-          openReport: sessionReport.open,
+          openReport: tableActionsEnabled ? sessionReport.open : undefined,
           editor: editorRef,
-          enabled:
-            connected &&
-            !activePanel &&
-            !composerUnavailable &&
-            !composerShellMode &&
-            !pendingSessionContext &&
-            !sidebarSwitchingSessionId &&
-            !connection.loadingTranscript &&
-            !connection.catchingUp &&
-            !connection.runtimeStopped &&
-            !showMissingSessionState &&
-            !projectHooksApprovalActive &&
-            (!workspaceContextActive ||
-              panelWorkspaceCwd === composerWorkspaceCwd),
+          enabled: tableActionsEnabled && !composerShellMode,
           isCurrent: sessionOwnerGuard.capture().isCurrent,
           reveal: expandMobileComposerIfCollapsed,
         }
@@ -30371,6 +30371,7 @@ export function App({
                                 ),
                             }
                           : {}),
+                        onOpenReport: openHeaderReport,
                         ...artifactsHeaderEntry,
                         scheduledTaskCount:
                           scheduledTasksHeaderItemVisible
@@ -30513,7 +30514,7 @@ export function App({
                               )
                           : undefined
                       }
-                      onOpenReport={sessionReport.openFromHeader}
+                      onOpenReport={openHeaderReport}
                       onOpenTokenUsage={
                         tokenUsageHeaderItemVisible && connection.sessionId
                           ? () =>

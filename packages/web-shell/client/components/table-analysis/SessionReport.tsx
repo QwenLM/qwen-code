@@ -6,7 +6,9 @@
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { ArrowDownIcon, ArrowUpIcon, Trash2Icon } from 'lucide-react';
+import { usePreserveImeEscape } from '../../hooks/usePreserveImeEscape';
 import { useI18n } from '../../i18n';
+import { useManagedDialogFocus } from '../managed/use-managed-dialog-focus';
 import { randomUUID } from '../../utils/random-uuid';
 import { triggerBlobDownload } from '../artifacts/artifact-download-utils';
 import { Button } from '../ui/button';
@@ -26,9 +28,10 @@ import {
 } from './session-report';
 import { handleShadowDialogTab } from './shadow-dialog-tab';
 
-type Draft =
-  | { revision: number; document: ReportDocumentV1 | null }
-  | { revision: number; document: undefined; incoming: Block[] };
+type Draft = {
+  revision: number;
+  document: ReportDocumentV1 | null | undefined;
+};
 
 function replacementRevision(error: unknown) {
   if (!(error instanceof DaemonHttpError) || error.status !== 422) return;
@@ -76,9 +79,14 @@ function focusRecovery(element: HTMLElement | null) {
 const fits = (s: string) =>
   s.length <= 4000 || (s.length <= 8000 && Array.from(s).length <= 4000);
 
+const blank = /^[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]*$/u;
+
 function firstOversizedCell(blocks: Block[]) {
   for (const [i, block] of blocks.entries()) {
     if (block.type !== 'table') continue;
+    const header = block.columns.findIndex((column) => !fits(column.label));
+    if (header !== -1)
+      return { block: i + 1, column: header + 1, row: undefined };
     for (const [r, row] of block.rows.entries()) {
       const c = row.findIndex(
         (cell) => typeof cell === 'string' && !fits(cell),
@@ -90,13 +98,15 @@ function firstOversizedCell(blocks: Block[]) {
 
 function valid(doc: ReportDocumentV1) {
   return (
-    doc.title.trim() &&
+    !blank.test(doc.title) &&
     fits(doc.title) &&
     fits(doc.description) &&
     doc.blocks.length <= 30 &&
     doc.blocks.every(
       (b) =>
-        b.title.trim() && fits(b.title) && (b.type !== 'text' || fits(b.text)),
+        !blank.test(b.title) &&
+        fits(b.title) &&
+        (b.type === 'text' ? fits(b.text) : fits(b.scope.selection)),
     ) &&
     new Blob([JSON.stringify(doc)]).size <= 5 * 1024 * 1024
   );
@@ -104,15 +114,19 @@ function valid(doc: ReportDocumentV1) {
 
 export default function SessionReport({
   target,
-  additions,
+  additions: initialAdditions,
   paused = false,
+  hidden = false,
   close,
 }: {
   paused?: boolean;
+  hidden?: boolean;
   target: ReportTarget;
   additions: Block[];
   close: () => void;
 }) {
+  usePreserveImeEscape(!hidden);
+  const focus = useManagedDialogFocus();
   const { language, t } = useI18n();
   const [name, , text] = reportLabels[language];
   const m = reportMessages[language];
@@ -120,6 +134,7 @@ export default function SessionReport({
   const { api, sessionId, isCurrent } = target;
   const [controller, setController] = useState(() => new AbortController());
   const { signal } = controller;
+  const [additions, setAdditions] = useState(initialAdditions);
   const [saved, setSaved] = useState<Draft>();
   const [draft, setDraft] = useState<ReportDocumentV1>();
   const [busy, setBusy] = useState<'get' | 'put' | 'delete' | 'preview'>();
@@ -129,7 +144,7 @@ export default function SessionReport({
   const [html, setHtml] = useState('');
   const [automatic, setAutomatic] = useState(false);
   const [due, setDue] = useState(0);
-  const legacy = saved && 'incoming' in saved;
+  const legacy = saved && saved.document === undefined;
   const dirty = draft !== saved?.document && !!draft;
   const current = useCallback(
     () => !signal.aborted && isCurrent(),
@@ -153,15 +168,18 @@ export default function SessionReport({
   );
   const [initialTitle] = useState(name);
   const load = useCallback(
-    async (incoming: Block[], keepOnFailure = false) => {
+    async (discardDraft = false) => {
       if (!current()) return;
+      const incoming = discardDraft ? [] : additions;
       setBusy('get');
       setHtml('');
-      if (!keepOnFailure) setSaved(undefined);
+      if (!discardDraft) setSaved(undefined);
       try {
         const next = await api.get<ReportDocumentV1>(sessionId, { signal });
         if (!current()) return;
         const doc = next.document;
+        setAdditions(incoming);
+        setDue(0);
         setSaved({ revision: next.revision, document: doc });
         setDraft(
           !doc
@@ -177,27 +195,29 @@ export default function SessionReport({
         if (!current()) return;
         const revision = replacementRevision(err);
         if (revision !== undefined) {
-          setSaved({ revision, document: undefined, incoming });
+          setAdditions(incoming);
+          setSaved({ revision, document: undefined });
           setDraft(undefined);
           setAutomatic(false);
           setDue(0);
           setError(undefined);
           setBusy(undefined);
-        } else if (keepOnFailure) {
+        } else if (discardDraft) {
           setError('conflict');
           setBusy(undefined);
         } else failure(err);
       }
     },
-    [current, api, sessionId, signal, initialTitle, failure],
+    [current, api, sessionId, signal, initialTitle, failure, additions],
   );
   useLayoutEffect(() => {
     if (signal.aborted) setController(new AbortController());
     return () => controller.abort();
   }, [controller, signal]);
   useEffect(() => {
-    queueMicrotask(() => void load(additions));
-  }, [load, additions]);
+    if (paused || busy || saved || error) return;
+    queueMicrotask(() => void load());
+  }, [load, paused, busy, saved, error]);
   const save = useCallback(
     async (doc: ReportDocumentV1, revision: number) => {
       if (!current()) return;
@@ -267,8 +287,12 @@ export default function SessionReport({
     setHtml('');
     try {
       if (kind === 'delete') {
-        await api.delete(sessionId, saved.revision, { signal });
-        if (current()) close();
+        const result = await api.delete(sessionId, saved.revision, { signal });
+        if (!current()) return;
+        if (!legacy || !additions.length) return close();
+        setSaved(result);
+        setDraft(newDocument(result.revision, initialTitle, additions));
+        setBusy(undefined);
       } else {
         const result = await api.preview(sessionId, saved.revision, { signal });
         if (!current()) return;
@@ -280,22 +304,28 @@ export default function SessionReport({
       failure(err);
     }
   }
-  const confirmDiscard = () =>
-    !dirty ||
-    (!automatic && !additions.length && !due) ||
-    window.confirm(m.discard);
+  const pendingChanges = draft
+    ? dirty && (automatic || additions.length > 0 || due > 0)
+    : additions.length > 0;
+  const confirmDiscard = () => !pendingChanges || window.confirm(m.discard);
+  const writing = busy === 'put' || busy === 'delete';
   const field =
     'min-w-0 w-full rounded-md border bg-background px-2 py-1.5 text-base sm:text-sm';
   return (
     <Dialog
-      open
+      open={!hidden}
       onOpenChange={(open) => {
-        if (!open && busy !== 'put' && busy !== 'delete' && confirmDiscard())
-          close();
+        if (!open && !writing && confirmDiscard()) close();
       }}
     >
       <DialogContent
         data-web-shell-session-report=""
+        showCloseButton={!writing}
+        aria-busy={!!busy}
+        onOpenAutoFocus={focus.onOpenAutoFocus}
+        onCloseAutoFocus={(event) => {
+          if (isCurrent()) focus.onCloseAutoFocus(event);
+        }}
         onKeyDown={handleShadowDialogTab}
         className="grid-cols-1 sm:max-w-2xl"
       >
@@ -303,6 +333,7 @@ export default function SessionReport({
           <DialogTitle>{name}</DialogTitle>
           <DialogDescription>{m.notice}</DialogDescription>
         </div>
+        {busy === 'delete' && <span role="status">{t('delete.deleting')}</span>}
         {legacy && error !== 'conflict' && (
           <div className="grid gap-2">
             <p
@@ -319,7 +350,7 @@ export default function SessionReport({
                   variant="outline"
                   disabled={paused || !!busy}
                   onClick={() => {
-                    void load(saved.incoming);
+                    void load();
                   }}
                 >
                   {m.reload}
@@ -329,7 +360,7 @@ export default function SessionReport({
                   onClick={() => {
                     setError(undefined);
                     setDraft(
-                      newDocument(saved.revision, initialTitle, saved.incoming),
+                      newDocument(saved.revision, initialTitle, additions),
                     );
                   }}
                 >
@@ -353,7 +384,7 @@ export default function SessionReport({
           >
             {typeof error === 'string'
               ? m[error]
-              : m.cellLimit
+              : (error.row === undefined ? m.headerLimit : m.cellLimit)
                   .replace('{block}', String(error.block))
                   .replace('{row}', String(error.row))
                   .replace('{column}', String(error.column))}
@@ -362,8 +393,7 @@ export default function SessionReport({
                 disabled={paused || !!busy}
                 variant="outline"
                 onClick={() => {
-                  if (confirmDiscard())
-                    void load(draft ? [] : additions, !!draft);
+                  if (!draft || confirmDiscard()) void load(!!draft);
                 }}
               >
                 {saved ? m.reload : t('history.retry')}
@@ -447,12 +477,21 @@ export default function SessionReport({
                 <p className="text-muted-foreground">{m.empty}</p>
               )}
               {draft.blocks.map((block, i) => {
+                const oversized = block.type === 'text' && !fits(block.text);
                 const update = (next: Block) =>
                   change({
                     ...draft,
                     blocks: draft.blocks.map((b) => (b === block ? next : b)),
                   });
                 const move = (delta: number) => {
+                  if (
+                    !delta &&
+                    (!window.confirm(
+                      m.removeBlock.replace('{block}', String(i + 1)),
+                    ) ||
+                      !current())
+                  )
+                    return;
                   const blocks = [...draft.blocks];
                   blocks.splice(i, 1);
                   if (delta) blocks.splice(i + delta, 0, block);
@@ -496,15 +535,23 @@ export default function SessionReport({
                       </div>
                     </div>
                     {block.type === 'text' ? (
-                      <textarea
-                        rows={3}
-                        aria-label={`${text} ${i + 1}`}
-                        className={field}
-                        value={block.text}
-                        onChange={(e) =>
-                          update({ ...block, text: e.target.value })
-                        }
-                      />
+                      <>
+                        {oversized && (
+                          <span role="alert" className="text-destructive">
+                            {m.textLimit.replace('{block}', String(i + 1))}
+                          </span>
+                        )}
+                        <textarea
+                          aria-invalid={oversized}
+                          rows={3}
+                          aria-label={`${text} ${i + 1}`}
+                          className={field}
+                          value={block.text}
+                          onChange={(e) =>
+                            update({ ...block, text: e.target.value })
+                          }
+                        />
+                      </>
                     ) : (
                       <>
                         <p className="whitespace-pre-line text-xs text-muted-foreground [overflow-wrap:anywhere]">

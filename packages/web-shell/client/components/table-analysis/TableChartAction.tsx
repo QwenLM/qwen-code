@@ -60,7 +60,7 @@ export function TableChartAction({
   analysis?: TableComposer['analysis'];
   resolveSelection: (button: HTMLElement) => TableSelection;
   isCurrent: () => boolean;
-  onAdd: (point: TableSelection | AnalysisDraft) => (() => void) | undefined;
+  onAdd?: (point: TableSelection | AnalysisDraft) => (() => void) | undefined;
 }) {
   const afterClose = useRef<(() => void) | undefined>(undefined);
   const { language } = useI18n();
@@ -226,9 +226,9 @@ export function TableChartAction({
     if (panel) closePanel();
     else setChart(null);
   };
-  const add = (draft: Parameters<typeof onAdd>[0]) => {
+  const add = (draft: TableSelection | AnalysisDraft) => {
     if (!matchesSelection() || !available()) return 'unavailable' as const;
-    const reveal = onAdd(draft);
+    const reveal = onAdd?.(draft);
     if (!reveal) return false;
     finish(reveal);
     return true;
@@ -370,8 +370,10 @@ export function TableChartAction({
         <TableChart
           selection={chart.selection}
           canExport={canExport}
-          onAdd={sameRange ? add : undefined}
-          onDraft={sameRange ? (draft) => add(draft) === true : undefined}
+          onAdd={sameRange && onAdd ? add : undefined}
+          onDraft={
+            sameRange && onAdd ? (draft) => add(draft) === true : undefined
+          }
           highlighted={(index) => {
             const offset =
               (chart.selection.startRow ?? 0) +

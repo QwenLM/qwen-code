@@ -78,7 +78,7 @@ export async function snapshotBlocks(
     actualRows: rows.length,
     actualColumns: columns.length,
     availableRows: s.totalRows ?? null,
-    availableColumns: s.inputColumns,
+    availableColumns: s.totalColumns ?? null,
     sampled: !!(s.omittedRows || s.omittedColumns),
     truncated: !!s.previewTruncated,
   };
@@ -121,7 +121,13 @@ export async function snapshotBlocks(
       id: randomUUID(),
       title: chartTitle,
       type: 'chart',
-      scope,
+      scope:
+        scale < 1
+          ? {
+              ...scope,
+              selection: `${scope.selection}\nPNG ${image.naturalWidth} × ${image.naturalHeight} → ${canvas.width} × ${canvas.height}`,
+            }
+          : scope,
       alt: chartTitle,
       image: { kind: 'png-data-uri', dataUri },
     });

@@ -31,6 +31,11 @@ export const reportMessages = {
     failed: 'Request failed. Check permissions and limits.',
     limit:
       'Check titles and limits: 30 blocks, 4,000 characters per field, 5 MiB total.',
+    removeBlock: 'Delete block {block}?',
+    headerLimit:
+      'Block {block}, column {column} has a header longer than 4,000 characters.',
+    textLimit:
+      'Block {block} exceeds 4,000 characters. Shorten the text before saving.',
     cellLimit:
       'Block {block}, row {row}, column {column} exceeds 4,000 characters. Remove this block or shorten the source text and add the table again.',
     available: 'Available',
@@ -55,6 +60,9 @@ export const reportMessages = {
     reload: '重新加载服务端版本',
     failed: '请求失败，请检查权限和容量限制。',
     limit: '请检查标题和限制：最多 30 块，每项 4,000 字，总计 5 MiB。',
+    removeBlock: '删除第 {block} 块？',
+    headerLimit: '第 {block} 块第 {column} 列的表头超过 4,000 个字符。',
+    textLimit: '第 {block} 块超过 4,000 个字符，请缩短文本后再保存。',
     cellLimit:
       '第 {block} 块第 {row} 行第 {column} 列超过 4,000 个字符。请移除此块，如需保留表格，请缩短源文本后重新添加。',
     available: '可用',
@@ -80,6 +88,9 @@ export const reportMessages = {
     failed: '請求失敗，請檢查權限和容量限制。',
     limit: '請檢查標題和限制：最多 30 塊，每項 4,000 字，總計 5 MiB。',
     available: '可用',
+    removeBlock: '刪除第 {block} 個區塊？',
+    headerLimit: '第 {block} 個區塊第 {column} 欄的標題超過 4,000 個字元。',
+    textLimit: '第 {block} 個區塊超過 4,000 個字元，請縮短文字後再儲存。',
     cellLimit:
       '第 {block} 個區塊第 {row} 列第 {column} 欄超過 4,000 個字元。請移除此區塊，如需保留表格，請縮短原文後重新加入。',
     empty: '在回覆中選取文字，或從表格分析加入快照。',
@@ -108,6 +119,11 @@ export const reportMessages = {
     reload: 'サーバー版を再読み込み',
     failed: '権限と上限を確認してください。',
     limit: 'タイトルと上限を確認：30 ブロック、各 4,000 文字、合計 5 MiB。',
+    removeBlock: 'ブロック {block} を削除しますか？',
+    headerLimit:
+      'ブロック {block} の {column} 列目の見出しが 4,000 文字を超えています。',
+    textLimit:
+      'ブロック {block} が 4,000 文字を超えています。保存する前にテキストを短くしてください。',
     cellLimit:
       'ブロック {block} の {row} 行 {column} 列のセルが 4,000 文字を超えています。このブロックを削除し、必要なら元のテキストを短くして表を追加し直してください。',
     available: '利用可能',
@@ -138,6 +154,11 @@ export const reportMessages = {
     failed: 'Ошибка запроса. Проверьте права и лимиты.',
     limit:
       'Проверьте заголовки и лимиты: 30 блоков, 4000 символов на поле, всего 5 МиБ.',
+    removeBlock: 'Удалить блок {block}?',
+    headerLimit:
+      'Блок {block}, столбец {column}: заголовок длиннее 4000 символов.',
+    textLimit:
+      'В блоке {block} больше 4000 символов. Сократите текст перед сохранением.',
     cellLimit:
       'Блок {block}, строка {row}, столбец {column}: более 4000 символов. Удалите блок. Если таблица нужна, сократите исходный текст и добавьте её снова.',
     available: 'Доступно',
@@ -167,6 +188,9 @@ export const reportMessages = {
     failed: 'فشل الطلب. تحقق من الأذونات والحدود.',
     limit:
       'تحقق من العناوين والحدود: 30 كتلة، 4000 حرف لكل حقل، 5 MiB إجمالاً.',
+    removeBlock: 'هل تريد حذف الكتلة {block}؟',
+    headerLimit: 'يتجاوز عنوان العمود {column} في الكتلة {block} حد 4000 حرف.',
+    textLimit: 'تتجاوز الكتلة {block} حد 4000 حرف. اختصر النص قبل الحفظ.',
     cellLimit:
       'الكتلة {block}، الصف {row}، العمود {column}: تتجاوز الخلية 4000 حرف. احذف الكتلة، وإذا احتجت إلى الجدول فاختصر النص الأصلي وأضف الجدول مجددًا.',
     available: 'المتاح',
