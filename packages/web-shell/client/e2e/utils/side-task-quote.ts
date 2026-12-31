@@ -22,6 +22,7 @@ interface OpenSideTaskAnswersOptions {
   sessionId?: string;
   displayName?: string;
   clientId?: string;
+  answers?: readonly string[];
 }
 
 export async function openSideTaskAnswers(
@@ -33,14 +34,15 @@ export async function openSideTaskAnswers(
   const sessionId = options.sessionId ?? 'previous-session';
   const displayName = options.displayName ?? 'Build check';
   const clientId = options.clientId ?? 'side-client';
-  const events = [
-    userTextEvent('Check build', { sessionId, id: 1 }),
-    assistantTextEvent('Build passed\n/review', { sessionId, id: 2 }),
-    turnCompleteEvent('first', { sessionId, id: 3 }),
-    userTextEvent('Check tests', { sessionId, id: 4 }),
-    assistantTextEvent('Tests passed', { sessionId, id: 5 }),
-    turnCompleteEvent('second', { sessionId, id: 6 }),
-  ];
+  const answers = options.answers ?? ['Build passed\n/review', 'Tests passed'];
+  const events = answers.flatMap((answer, index) => [
+    userTextEvent(index === 0 ? 'Check build' : `Check ${index + 1}`, {
+      sessionId,
+      id: index * 3 + 1,
+    }),
+    assistantTextEvent(answer, { sessionId, id: index * 3 + 2 }),
+    turnCompleteEvent(`turn-${index + 1}`, { sessionId, id: index * 3 + 3 }),
+  ]);
   const scenario = createWebShellDaemonScenario({
     branch: { sessionId, displayName, events },
   });
@@ -67,9 +69,9 @@ export async function openSideTaskAnswers(
   await parent.locator('[data-web-shell-composer-submit]').click();
   await completeReplay(page, daemon, sessionId, events.length);
   const child = page.getByTestId('chat-pane');
-  await expect(child).toContainText('Tests passed');
+  await expect(child).toContainText(answers[answers.length - 1]!);
   const quote = page.getByRole('button', { name: 'Quote to main chat' });
-  await expect(quote).toHaveCount(2);
+  await expect(quote).toHaveCount(answers.length);
   const writes = () =>
     daemon.requests.filter((request) => {
       if (request.method === 'GET') return false;

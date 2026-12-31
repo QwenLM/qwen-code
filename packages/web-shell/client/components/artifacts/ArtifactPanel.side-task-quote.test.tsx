@@ -5,7 +5,7 @@
  */
 
 // @vitest-environment jsdom
-import { act, type ReactNode } from 'react';
+import { act, type ComponentProps, type ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import {
@@ -21,10 +21,14 @@ import {
   type SideTaskQuoteSelectionContextValue,
 } from '../reply-quote-bridge';
 import { ArtifactPanel, type ArtifactPanelTab } from './ArtifactPanel';
+import { useSideTaskQuoteSelectionCache } from './use-side-task-quote-selection-cache';
 
 const quoteAnswers = vi.hoisted(() => ({
   first: 'First\r\n/review',
   second: 'Second',
+}));
+const quotePaneConfig = vi.hoisted(() => ({
+  hideSecond: false,
 }));
 const connection = vi.hoisted(() => ({
   sessionId: 'child',
@@ -67,11 +71,13 @@ vi.mock('../ChatPane', async () => {
           content={quoteAnswers.first}
           showFooterActions
         />
-        <MockAssistantMessage
-          messageId="second"
-          content={quoteAnswers.second}
-          showFooterActions
-        />
+        {!quotePaneConfig.hideSecond && (
+          <MockAssistantMessage
+            messageId="second"
+            content={quoteAnswers.second}
+            showFooterActions
+          />
+        )}
         <MockAssistantMessage
           messageId="streaming"
           content="Streaming"
@@ -91,6 +97,9 @@ vi.mock('../ChatPane', async () => {
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 afterEach(() => {
   cleanupReact();
+  document
+    .querySelectorAll('[data-test-shadow-host]')
+    .forEach((element) => element.remove());
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -98,6 +107,7 @@ afterEach(() => {
 beforeEach(() => {
   quoteAnswers.first = 'First\r\n/review';
   quoteAnswers.second = 'Second';
+  quotePaneConfig.hideSecond = false;
   connection.sessionId = 'child';
   connection.workspaceCwd = '/work';
   connection.status = 'connected';
@@ -127,42 +137,79 @@ function createComposerTarget(scope = 'parent') {
   return { editor, isCurrent, target };
 }
 
-function setup() {
+function sideTaskTab(
+  overrides: Partial<Extract<ArtifactPanelTab, { kind: 'side_task' }>> = {},
+): ArtifactPanelTab {
+  return {
+    kind: 'side_task',
+    id: 'task',
+    sessionId: 'child',
+    parentSessionId: 'parent',
+    workspaceCwd: '/work',
+    title: 'Old title',
+    ...overrides,
+  };
+}
+
+const pendingTab: ArtifactPanelTab = {
+  id: 'pending-tab',
+  kind: 'pending',
+  title: 'Pending',
+  targetKind: 'review',
+  sourceSessionId: 'parent',
+};
+
+function SideTaskQuotePanelHost({
+  open = true,
+  ...props
+}: ComponentProps<typeof ArtifactPanel> & { open?: boolean }) {
+  const { initialSelectedQuotes, onSelectedQuotesChange } =
+    useSideTaskQuoteSelectionCache(
+      props.tabs,
+      props.activeTabId,
+      props.currentSessionId,
+      props.workspaceCwd,
+    );
+  if (!open) return null;
+  return (
+    <ArtifactPanel
+      {...props}
+      initialSideTaskSelectedQuotes={initialSelectedQuotes}
+      onSideTaskSelectedQuotesChange={onSelectedQuotesChange}
+    />
+  );
+}
+
+function setup(options: { shadowRoot?: boolean } = {}) {
   const { editor, isCurrent, target } = createComposerTarget();
   const panel = (
     parent = 'parent',
     cwd = '/work',
     split = false,
-    options: {
+    panelOptions: {
       tabId?: string;
       tabs?: ArtifactPanelTab[];
       activeTabId?: string;
       tableComposer?: typeof target | null;
+      open?: boolean;
     } = {},
   ) => {
-    const tabId = options.tabId ?? 'task';
-    const tabs = options.tabs ?? [
-      {
-        kind: 'side_task',
-        id: tabId,
-        sessionId: 'child',
-        parentSessionId: parent,
-        workspaceCwd: '/work',
-        title: 'Old title',
-      },
+    const tabId = panelOptions.tabId ?? 'task';
+    const tabs = panelOptions.tabs ?? [
+      sideTaskTab({ id: tabId, parentSessionId: parent }),
     ];
     return (
       <I18nProvider language="en">
-        <ArtifactPanel
+        <SideTaskQuotePanelHost
           artifacts={[]}
           tabs={tabs}
           currentSessionId={parent}
           workspaceCwd={cwd}
-          activeTabId={options.activeTabId ?? tabId}
+          activeTabId={panelOptions.activeTabId ?? tabId}
           tableComposer={
-            split || options.tableComposer === null
+            split || panelOptions.tableComposer === null
               ? undefined
-              : (options.tableComposer ?? target)
+              : (panelOptions.tableComposer ?? target)
           }
           reviewChanges={[]}
           selectedReviewPath={null}
@@ -170,11 +217,23 @@ function setup() {
           onCloseTab={vi.fn()}
           onOpenFilePreview={vi.fn()}
           onClose={vi.fn()}
+          open={panelOptions.open ?? true}
         />
       </I18nProvider>
     );
   };
-  const container = mountReact(panel());
+  let container: HTMLElement;
+  if (options.shadowRoot) {
+    const host = document.createElement('div');
+    host.dataset.testShadowHost = '';
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const shadowContainer = document.createElement('div');
+    shadow.appendChild(shadowContainer);
+    container = mountReact(panel(), { container: shadowContainer });
+  } else {
+    container = mountReact(panel());
+  }
   const buttons = () =>
     container.querySelectorAll<HTMLButtonElement>(
       '[data-web-shell-message-footer] button[aria-label="Quote to main chat"]',
@@ -287,7 +346,7 @@ it.each(['current', 'replaced', 'stale'])(
 );
 
 it('rejects unavailable, shell and disabled editors', () => {
-  const { editor, target, buttons, container, panel } = setup();
+  const { editor, target, buttons, selectButtons, container, panel } = setup();
   target.editor.current = null;
   act(() => buttons()[0]!.click());
   expect(container.querySelector('[role="status"]')).toBeNull();
@@ -304,22 +363,41 @@ it('rejects unavailable, shell and disabled editors', () => {
   expect(target.reveal).not.toHaveBeenCalled();
   rerenderReact(container, panel());
   expect(buttons()).toHaveLength(0);
+  expect(selectButtons()).toHaveLength(0);
 });
 
 it('hides quotes when the parent owner guard or editor becomes unavailable', () => {
-  const { editor, target, container, panel, buttons, isCurrent } = setup();
+  const {
+    editor,
+    target,
+    container,
+    panel,
+    buttons,
+    selectButtons,
+    isCurrent,
+  } = setup();
   isCurrent.mockReturnValue(false);
   rerenderReact(container, panel());
   expect(buttons()).toHaveLength(0);
+  expect(selectButtons()).toHaveLength(0);
   isCurrent.mockReturnValue(true);
   target.editor.current = null;
   rerenderReact(container, panel());
   expect(buttons()).toHaveLength(0);
+  expect(selectButtons()).toHaveLength(0);
   target.editor.current = editor;
 });
 
 it('only appends the clicked completed answer to its current parent', () => {
-  const { editor, target, buttons, container, panel, isCurrent } = setup();
+  const {
+    editor,
+    target,
+    buttons,
+    selectButtons,
+    container,
+    panel,
+    isCurrent,
+  } = setup();
   act(() => buttons()[0]!.click());
   expect(editor.insertText).toHaveBeenCalledWith(
     '\n\n> Side task: Build\n> First\n> /review\n\n',
@@ -331,12 +409,15 @@ it('only appends the clicked completed answer to its current parent', () => {
   expect(editor.insertText).toHaveBeenCalledOnce();
   isCurrent.mockReturnValue(true);
   for (const view of [
-    panel('other', '/work', false, { tableComposer: null }),
+    panel('other', '/work', false, {
+      tabs: [sideTaskTab({ parentSessionId: 'parent' })],
+    }),
     panel('parent', '/elsewhere'),
     panel('parent', '/work', true),
   ]) {
     rerenderReact(container, view);
     expect(buttons()).toHaveLength(0);
+    expect(selectButtons()).toHaveLength(0);
   }
 });
 
@@ -347,12 +428,13 @@ it.each([
   { loadingTranscript: true },
   { catchingUp: true },
 ])('hides quotes when the child is not ready: %o', (change) => {
-  const { container, panel, buttons } = setup();
+  const { container, panel, buttons, selectButtons } = setup();
   const original = { ...connection };
   try {
     Object.assign(connection, change);
     rerenderReact(container, panel());
     expect(buttons()).toHaveLength(0);
+    expect(selectButtons()).toHaveLength(0);
   } finally {
     Object.assign(connection, original);
   }
@@ -423,6 +505,14 @@ it('shows a distinct refusal notice for command and oversized batches', () => {
 
   act(() => appendButton()?.click());
   expect(notice()?.textContent).toBe(TOO_LONG_MESSAGE);
+  act(() => {
+    document.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(notice()).toBeNull();
+  expect(selectionBar()).not.toBeNull();
+
+  act(() => appendButton()?.click());
+  expect(notice()?.textContent).toBe(TOO_LONG_MESSAGE);
   act(() => selectButtons()[1]!.click());
   expect(notice()).toBeNull();
   expect(selectionBar()).not.toBeNull();
@@ -461,12 +551,15 @@ it('removes a selected answer and clears selections when the task changes', () =
   expect(selectionBar()).toBeNull();
 });
 
-it('clears a batch selection when the parent session changes', () => {
-  const { container, panel, selectButtons, selectionBar } = setup();
-  act(() => {
-    selectButtons()[0]!.click();
-    selectButtons()[1]!.click();
-  });
+it('clears a batch selection on parent, workspace, and scope changes and on return', () => {
+  const { container, panel, selectButtons, selectionBar, editor } = setup();
+  const selectTwo = () => {
+    act(() => {
+      selectButtons()[0]!.click();
+      selectButtons()[1]!.click();
+    });
+  };
+  selectTwo();
   expect(selectionBar()).not.toBeNull();
   const other = createComposerTarget('other');
   rerenderReact(
@@ -475,6 +568,25 @@ it('clears a batch selection when the parent session changes', () => {
   );
   expect(selectionBar()).toBeNull();
   expect(selectButtons()).toHaveLength(2);
+  rerenderReact(container, panel('parent', '/work', false));
+  expect(selectionBar()).toBeNull();
+  expect(editor.insertText).not.toHaveBeenCalled();
+
+  selectTwo();
+  expect(selectionBar()).not.toBeNull();
+  rerenderReact(container, panel('parent', '/elsewhere'));
+  expect(selectionBar()).toBeNull();
+  rerenderReact(container, panel('parent', '/work'));
+  expect(selectionBar()).toBeNull();
+
+  selectTwo();
+  rerenderReact(
+    container,
+    panel('parent', '/work', false, {
+      tabs: [sideTaskTab({ sessionId: 'child-2' })],
+    }),
+  );
+  expect(selectionBar()).toBeNull();
 });
 
 it('keeps a batch selection when the parent composer is temporarily withheld', () => {
@@ -552,6 +664,146 @@ it('keeps batch selection across a right-panel tab switch', () => {
   expect(editor.insertText).toHaveBeenCalledOnce();
 });
 
+it('clears the selection when switching between side-task tabs and back', () => {
+  const { container, panel, selectButtons, selectionBar } = setup();
+  act(() => selectButtons()[0]!.click());
+  expect(selectionBar()).not.toBeNull();
+  const tabs = [
+    sideTaskTab({ id: 'task', title: 'A' }),
+    sideTaskTab({ id: 'other-side', sessionId: 'child-2', title: 'B' }),
+  ];
+  rerenderReact(
+    container,
+    panel('parent', '/work', false, {
+      tabs,
+      activeTabId: 'other-side',
+    }),
+  );
+  expect(selectionBar()).toBeNull();
+  rerenderReact(
+    container,
+    panel('parent', '/work', false, { tabs, activeTabId: 'task' }),
+  );
+  expect(selectionBar()).toBeNull();
+});
+
+it('does not restore selection into another child session on the same tab id', () => {
+  const { container, panel, selectButtons, selectionBar } = setup();
+  act(() => selectButtons()[0]!.click());
+  rerenderReact(
+    container,
+    panel('parent', '/work', false, {
+      tabs: [sideTaskTab({ sessionId: 'child-a' }), pendingTab],
+      activeTabId: 'pending-tab',
+    }),
+  );
+  expect(selectionBar()).toBeNull();
+  rerenderReact(
+    container,
+    panel('parent', '/work', false, {
+      tabs: [sideTaskTab({ sessionId: 'child-b' }), pendingTab],
+      activeTabId: 'task',
+    }),
+  );
+  expect(selectionBar()).toBeNull();
+});
+
+it('evicts cached selection when its side-task tab is closed and recreated', () => {
+  const { container, panel, selectButtons, selectionBar } = setup();
+  act(() => selectButtons()[0]!.click());
+  rerenderReact(
+    container,
+    panel('parent', '/work', false, {
+      tabs: [pendingTab],
+      activeTabId: 'pending-tab',
+    }),
+  );
+  expect(selectionBar()).toBeNull();
+  rerenderReact(
+    container,
+    panel('parent', '/work', false, {
+      tabs: [sideTaskTab()],
+      activeTabId: 'task',
+    }),
+  );
+  expect(selectionBar()).toBeNull();
+});
+
+it('keeps cached selection across right-panel close and reopen', () => {
+  const {
+    container,
+    panel,
+    selectButtons,
+    appendButton,
+    selectionBar,
+    editor,
+  } = setup();
+  act(() => {
+    selectButtons()[1]!.click();
+    selectButtons()[0]!.click();
+  });
+  rerenderReact(container, panel('parent', '/work', false, { open: false }));
+  expect(selectionBar()).toBeNull();
+  rerenderReact(container, panel('parent', '/work', false, { open: true }));
+  expect(selectionBar()).not.toBeNull();
+  expect(
+    container.querySelector('[data-side-task-quote-order]')?.textContent,
+  ).toContain('1. Second');
+  act(() => appendButton()?.click());
+  expect(editor.insertText).toHaveBeenCalledOnce();
+});
+
+it('evicts the cached selection after append, remove-last, and clear', () => {
+  const { container, panel, selectButtons, appendButton, selectionBar } =
+    setup();
+  const tabs = [sideTaskTab(), pendingTab];
+  const away = () =>
+    rerenderReact(
+      container,
+      panel('parent', '/work', false, {
+        tabs,
+        activeTabId: 'pending-tab',
+      }),
+    );
+  const back = () =>
+    rerenderReact(
+      container,
+      panel('parent', '/work', false, { tabs, activeTabId: 'task' }),
+    );
+
+  act(() => {
+    selectButtons()[0]!.click();
+    selectButtons()[1]!.click();
+  });
+  act(() => appendButton()?.click());
+  expect(selectionBar()).toBeNull();
+  away();
+  back();
+  expect(selectionBar()).toBeNull();
+
+  act(() => selectButtons()[0]!.click());
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove from batch quote 1"]',
+      )
+      ?.click(),
+  );
+  away();
+  back();
+  expect(selectionBar()).toBeNull();
+
+  act(() => selectButtons()[0]!.click());
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('button[aria-label="Clear selection"]')
+      ?.click(),
+  );
+  away();
+  back();
+  expect(selectionBar()).toBeNull();
+});
+
 it('places the batch bar after transcript controls in DOM keyboard order', () => {
   const { container, selectButtons } = setup();
   act(() => selectButtons()[1]!.click());
@@ -620,6 +872,77 @@ it('restores focus after removing the last item or clearing the selection', () =
   expect(container.contains(document.activeElement)).toBe(true);
 });
 
+it('clamps focus to the previous remove control when removing the last displayed item', () => {
+  const { container, selectButtons } = setup();
+  act(() => {
+    selectButtons()[0]!.click();
+    selectButtons()[1]!.click();
+  });
+  const removeSecond = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Remove from batch quote 2"]',
+  )!;
+  removeSecond.focus();
+  act(() => removeSecond.click());
+  expect(document.activeElement).toBe(
+    container.querySelector('button[aria-label="Remove from batch quote 1"]'),
+  );
+});
+
+it('focuses the panel root with a focus-visible ring when clearing a withheld composer selection', () => {
+  const { container, panel, selectButtons } = setup();
+  act(() => selectButtons()[0]!.click());
+  rerenderReact(container, panel('parent', '/work', true));
+  const clear = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Clear selection"]',
+  )!;
+  clear.focus();
+  act(() => clear.click());
+  const panelRoot = container.querySelector<HTMLElement>(
+    '[data-side-task-panel-root]',
+  )!;
+  expect(document.activeElement).toBe(panelRoot);
+  expect(panelRoot.classList.contains('focus-visible:ring-1')).toBe(true);
+  expect(panelRoot.classList.contains('focus-visible:outline-none')).toBe(true);
+  expect(panelRoot.classList.contains('outline-none')).toBe(false);
+});
+
+it('falls back to the panel root when the removed quote has no transcript toggle', () => {
+  const { container, panel, selectButtons, selectionBar } = setup();
+  act(() => selectButtons()[1]!.click());
+  quotePaneConfig.hideSecond = true;
+  rerenderReact(container, panel());
+  const remove = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Remove from batch quote 1"]',
+  )!;
+  remove.focus();
+  act(() => remove.click());
+  const panelRoot = container.querySelector<HTMLElement>(
+    '[data-side-task-panel-root]',
+  )!;
+  expect(selectionBar()).toBeNull();
+  expect(document.activeElement).toBe(panelRoot);
+  expect(document.activeElement).not.toBe(document.body);
+});
+
+it('restores focus to the removed answer toggle inside a shadow-root panel', () => {
+  const { container, selectButtons } = setup({ shadowRoot: true });
+  act(() => selectButtons()[1]!.click());
+  const remove = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Remove from batch quote 1"]',
+  )!;
+  remove.focus();
+  act(() => remove.click());
+  const toggle = container.querySelector(
+    'button[data-side-task-quote-select="second"]',
+  );
+  const shadowRoot = container.getRootNode() as ShadowRoot & {
+    activeElement?: Element | null;
+  };
+  const active = shadowRoot.activeElement ?? document.activeElement;
+  expect(toggle).not.toBeNull();
+  expect(active).toBe(toggle);
+});
+
 it('keeps a batch selection when the parent owner or editor becomes invalid', () => {
   const {
     editor,
@@ -632,6 +955,13 @@ it('keeps a batch selection when the parent owner or editor becomes invalid', ()
   act(() => selectButtons()[0]!.click());
   act(() => selectButtons()[1]!.click());
 
+  target.editor.current = null;
+  expect(appendButton()?.disabled).toBe(false);
+  act(() => appendButton()?.click());
+  expect(editor.insertText).not.toHaveBeenCalled();
+  expect(selectionBar()).not.toBeNull();
+
+  target.editor.current = editor;
   isCurrent.mockReturnValue(false);
   act(() => appendButton()?.click());
   expect(editor.insertText).not.toHaveBeenCalled();
@@ -645,12 +975,6 @@ it('keeps a batch selection when the parent owner or editor becomes invalid', ()
 
   editor.isShellMode.mockReturnValue(false);
   target.enabled = false;
-  act(() => appendButton()?.click());
-  expect(editor.insertText).not.toHaveBeenCalled();
-  expect(selectionBar()).not.toBeNull();
-
-  target.enabled = true;
-  target.editor.current = null;
   act(() => appendButton()?.click());
   expect(editor.insertText).not.toHaveBeenCalled();
   expect(selectionBar()).not.toBeNull();
@@ -700,13 +1024,14 @@ it('appends a single answer even when the batch length limit would reject', () =
 });
 
 it('uses the shared preview formatter once and strips control characters', () => {
-  quoteAnswers.second = `${'a'.repeat(130)}\u0007line`;
+  quoteAnswers.second = `${'a'.repeat(50)}\u0007${'b'.repeat(80)}`;
   const { container, selectButtons } = setup();
   act(() => selectButtons()[1]!.click());
   const previewText =
     container.querySelector('[data-side-task-quote-order] li span')
       ?.textContent ?? '';
   expect(previewText).toContain('…');
+  expect(previewText).toContain(' ');
   expect(previewText).not.toContain('\u0007');
   expect(previewText.length).toBeLessThanOrEqual(123);
 });

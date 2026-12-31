@@ -63,7 +63,7 @@ import {
   NetworkIcon,
 } from 'lucide-react';
 import { Button } from '../ui/button';
-import { useSideTaskQuoteSelectionCache } from './use-side-task-quote-selection-cache';
+import type { SideTaskQuoteSelection } from '../reply-quote-bridge';
 import { SessionSourceNavigation } from '../sources/session-source-navigation';
 import { sourceLocation } from '../sources/sourceEntries';
 import { ErrorBoundary } from '../ErrorBoundary';
@@ -610,6 +610,10 @@ interface ArtifactPanelProps {
   onOpenFiles?: () => void;
   onReferenceFile?: (path: string) => void;
   tableComposer?: TableComposer;
+  initialSideTaskSelectedQuotes?: readonly SideTaskQuoteSelection[];
+  onSideTaskSelectedQuotesChange?: (
+    quotes: readonly SideTaskQuoteSelection[],
+  ) => void;
   onOpenWebPreview?: () => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
   onInsertPreviewContext?: (text: string) => void;
@@ -885,6 +889,8 @@ export function ArtifactPanel({
   onOpenFiles,
   onReferenceFile,
   tableComposer,
+  initialSideTaskSelectedQuotes,
+  onSideTaskSelectedQuotesChange,
   onOpenWebPreview,
   onWebPreviewChange,
   onInsertPreviewContext,
@@ -982,8 +988,6 @@ export function ArtifactPanel({
     [],
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
-  const { initialSelectedQuotes, onSelectedQuotesChange } =
-    useSideTaskQuoteSelectionCache(activeTab, currentSessionId, workspaceCwd);
   const liveSnapshotBelongsToActiveTask =
     activeTab?.kind !== 'scheduled_task' ||
     !activeTab.sourceSessionId ||
@@ -1924,8 +1928,9 @@ export function ArtifactPanel({
                   ? tableComposer
                   : undefined
               }
-              initialSelectedQuotes={initialSelectedQuotes}
-              onSelectedQuotesChange={onSelectedQuotesChange}
+              initialSelectedQuotes={initialSideTaskSelectedQuotes}
+              onSelectedQuotesChange={onSideTaskSelectedQuotesChange}
+              selectionOwnerKey={`${currentSessionId ?? ''}:${workspaceCwd ?? ''}`}
               workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
               title={activeTab.title}
               shouldNameFromFirstPrompt={activeTab.nameFromFirstPrompt}

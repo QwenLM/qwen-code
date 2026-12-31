@@ -82,3 +82,40 @@ test('tap batch side answers, remove one, and append both into the parent textar
   await expect(page.locator('[data-side-task-quote-selection]')).toHaveCount(0);
   expect(writes()).toEqual(before);
 });
+
+test('caps the mobile selection list height and keeps the transcript visible', async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const answers = Array.from(
+    { length: 18 },
+    (_, index) => `Batch answer ${index + 1}`,
+  );
+  const { writes } = await openSideTaskAnswers(page, String(baseURL), 'dark', {
+    sessionId: 'batch-quote-mobile-scroll',
+    displayName: 'Batch mobile scroll',
+    clientId: 'batch-mobile-scroll-client',
+    answers,
+  });
+  const select = page.locator('button[data-side-task-quote-select]');
+  await expect(select).toHaveCount(answers.length);
+  const before = writes();
+  for (let index = 0; index < answers.length; index += 1) {
+    await select.nth(index).tap();
+  }
+  const order = page.locator('[data-side-task-quote-order]');
+  await expect(order).toContainText('18. Batch answer 18');
+  const metrics = await order.evaluate((element) => ({
+    scrollHeight: element.scrollHeight,
+    clientHeight: element.clientHeight,
+    overflowY: getComputedStyle(element).overflowY,
+  }));
+  expect(metrics.overflowY).toBe('auto');
+  expect(metrics.clientHeight).toBeGreaterThan(0);
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+  const transcript = page.locator('[data-testid="chat-pane"]:visible');
+  const transcriptBox = await transcript.boundingBox();
+  expect(transcriptBox?.height ?? 0).toBeGreaterThan(0);
+  expect(writes()).toEqual(before);
+});

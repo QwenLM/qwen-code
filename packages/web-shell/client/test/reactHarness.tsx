@@ -3,9 +3,12 @@ import { createRoot, type Root } from 'react-dom/client';
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 
-export function mountReact(node: ReactNode): HTMLElement {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
+export function mountReact(
+  node: ReactNode,
+  options?: { container?: HTMLElement },
+): HTMLElement {
+  const container = options?.container ?? document.createElement('div');
+  if (!options?.container) document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
     root.render(node);

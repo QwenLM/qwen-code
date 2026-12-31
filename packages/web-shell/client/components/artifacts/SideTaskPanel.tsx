@@ -57,6 +57,7 @@ interface SideTaskPanelProps {
   parentComposer?: TableComposer;
   initialSelectedQuotes?: readonly SideTaskQuoteSelection[];
   onSelectedQuotesChange?: (quotes: readonly SideTaskQuoteSelection[]) => void;
+  selectionOwnerKey?: string;
   workspaceCwd?: string;
   title: string;
   shouldNameFromFirstPrompt?: boolean;
@@ -194,6 +195,7 @@ export function SideTaskPanel({
   parentComposer,
   initialSelectedQuotes,
   onSelectedQuotesChange,
+  selectionOwnerKey,
   workspaceCwd,
   title,
   shouldNameFromFirstPrompt,
@@ -242,6 +244,7 @@ export function SideTaskPanel({
         parentComposer={parentComposer}
         initialSelectedQuotes={initialSelectedQuotes}
         onSelectedQuotesChange={onSelectedQuotesChange}
+        selectionOwnerKey={selectionOwnerKey}
         tabId={tabId}
         title={title}
         shouldNameFromFirstPrompt={shouldNameFromFirstPrompt}
@@ -355,6 +358,7 @@ function SideTaskSession({
   parentComposer,
   initialSelectedQuotes,
   onSelectedQuotesChange,
+  selectionOwnerKey,
   tabId,
   title,
   shouldNameFromFirstPrompt,
@@ -564,7 +568,7 @@ function SideTaskSession({
     messageId: string;
     index: number;
   } | null>(null);
-  const selectionScopeKey = `${parentSessionId}:${sessionId ?? ''}:${tabId}:${workspaceCwd ?? ''}`;
+  const selectionScopeKey = `${parentSessionId}:${sessionId ?? ''}:${tabId}:${workspaceCwd ?? ''}:${selectionOwnerKey ?? ''}`;
   const previousSelectionScopeRef = useRef(selectionScopeKey);
   useEffect(() => {
     if (previousSelectionScopeRef.current === selectionScopeKey) return;
@@ -601,9 +605,9 @@ function SideTaskSession({
       return;
     }
     const toggles = Array.from(
-      document.querySelectorAll<HTMLButtonElement>(
+      panelRef.current?.querySelectorAll<HTMLButtonElement>(
         '[data-side-task-quote-select]',
-      ),
+      ) ?? [],
     );
     const fallback =
       toggles.find(
@@ -728,7 +732,8 @@ function SideTaskSession({
         <div
           ref={panelRef}
           tabIndex={-1}
-          className="flex h-full min-h-0 flex-col outline-none"
+          data-side-task-panel-root=""
+          className="flex h-full min-h-0 flex-col focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
           <div className="min-h-0 flex-1">
             <ChatPane
@@ -755,7 +760,7 @@ function SideTaskSession({
               data-side-task-quote-selection=""
             >
               <ol
-                className="flex min-w-0 max-w-full flex-1 flex-wrap gap-x-3 gap-y-1"
+                className="flex max-h-40 min-w-0 max-w-full flex-1 flex-wrap gap-x-3 gap-y-1 overflow-y-auto"
                 aria-label={t('sideTask.selectedQuotes', {
                   count: selectedQuotes.length,
                 })}
