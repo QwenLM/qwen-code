@@ -125,10 +125,10 @@ impl Fixture {
         Ok((meta.dev(), meta.ino()))
     }
 
-    fn finish(mut self, handle: &OwnedFd) -> io::Result<()> {
+    fn finish(mut self, handle: &OwnedFd, timeout_ms: i32) -> io::Result<()> {
         verify_live_handle(&self.child, handle)?;
         self.child.stdin.take().unwrap().write_all(b"Q")?;
-        if !exited(handle, 2000)? {
+        if !exited(handle, timeout_ms)? {
             return Err(io::Error::other("pidfd exit not observed"));
         }
         if !self.child.wait()?.success() {
@@ -178,6 +178,9 @@ fn fixture(mode: &str) -> io::Result<()> {
         input.read_exact(&mut command)?;
     }
     assert_eq!(command, *b"Q");
+    if mode == "--fixture-slow-exit" {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
     if mode == "--fixture-bad-exit" {
         return Err(io::Error::other("requested nonzero fixture exit"));
     }
@@ -214,12 +217,12 @@ fn supervise() -> io::Result<()> {
     let (other, second) = Fixture::launch("--fixture")?;
     exercise_sockets(&mut child)?;
     assert!(!exited(&first, 0)?);
-    child.finish(&first)?;
+    child.finish(&first, 2000)?;
     assert!(!exited(&second, 0)?);
     let (replacement, fresh) = Fixture::launch("--fixture")?;
     assert!(exited(&first, 0)? && !exited(&fresh, 0)?);
-    replacement.finish(&fresh)?;
-    other.finish(&second)?;
+    replacement.finish(&fresh, 2000)?;
+    other.finish(&second, 2000)?;
     println!("listener=closed accepted=retained pidfd=exited peer=live-at-exit restart=distinct domain=unconfirmed");
     Ok(())
 }
@@ -273,29 +276,37 @@ fn requires_distinct_socket_evidence() {
 }
 
 #[test]
+fn supervise_completes_lifecycle() -> io::Result<()> {
+    supervise()
+}
+
+#[test]
 fn rejects_wrong_pidfd_and_false_socket_reports() -> io::Result<()> {
     let (a, ha) = Fixture::launch("--fixture-alias")?;
     let (b, hb) = Fixture::launch("--fixture")?;
     assert!(!exited(&ha, 50)? && !exited(&hb, 0)?);
     assert_eq!(handle_pid(&ha)?, a.child.id());
     assert!(verify_live_handle(&a.child, &hb).is_err());
-    assert!(a.finish(&hb).is_err());
+    assert!(a.finish(&hb, 2000).is_err());
     assert!(exited(&ha, 1000)?);
     assert!(!exited(&hb, 0)?);
-    b.finish(&hb)?;
+    b.finish(&hb, 2000)?;
 
     let (bad_exit, h_bad) = Fixture::launch("--fixture-bad-exit")?;
-    assert!(bad_exit.finish(&h_bad).is_err());
+    assert!(bad_exit.finish(&h_bad, 2000).is_err());
+
+    let (slow, h_slow) = Fixture::launch("--fixture-slow-exit")?;
+    assert!(slow.finish(&h_slow, 40).is_err());
 
     let (mut dead, h_dead) = Fixture::launch("--fixture")?;
     dead.child.stdin.take().unwrap().write_all(b"Q")?;
     assert!(exited(&h_dead, 1000)?);
     assert!(verify_live_handle(&dead.child, &h_dead).is_err());
-    assert!(dead.finish(&h_dead).is_err());
+    assert!(dead.finish(&h_dead, 2000).is_err());
 
     let (mut good, hg) = Fixture::launch("--fixture")?;
     exercise_sockets(&mut good)?;
-    good.finish(&hg)?;
+    good.finish(&hg, 2000)?;
 
     let (mut alias, h_alias) = Fixture::launch("--fixture-alias")?;
     assert!(exercise_sockets(&mut alias).is_err());
