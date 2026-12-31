@@ -21,7 +21,6 @@ export type RelayKind =
   | 'LIST_DIR'
   | 'WORKSPACE_GIT'
   | 'REGISTER_STORAGE'
-  | 'WORKSPACE_GIT'
   | 'PROVISION'
   | 'OBSERVE'
   | 'STOP'

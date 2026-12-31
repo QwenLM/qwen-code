@@ -129,6 +129,34 @@ describe('personal worker workspace Git', () => {
       changed: 2,
     });
   });
+  it('reads reftable checkouts through the private overlay', async (ctx) => {
+    await rm(join(root, '.git'), { recursive: true, force: true });
+    try {
+      git('init', '-q', '--ref-format=reftable');
+    } catch {
+      ctx.skip('git init lacks --ref-format');
+    }
+    await writeFile(join(root, 'a.txt'), 'before\n');
+    git('add', 'a.txt');
+    git('commit', '-qm', 'reftable');
+    await writeFile(join(root, 'a.txt'), 'after\n');
+    expect(JSON.parse((await read()).body!)).toMatchObject({ changed: 1 });
+    expect(JSON.parse((await read('diff')).body!).diff).toContain('+after');
+  });
+  it('reads sha256 object-format checkouts through the private overlay', async (ctx) => {
+    await rm(join(root, '.git'), { recursive: true, force: true });
+    try {
+      git('init', '-q', '--object-format=sha256');
+    } catch {
+      ctx.skip('git init lacks --object-format');
+    }
+    await writeFile(join(root, 'a.txt'), 'before\n');
+    git('add', 'a.txt');
+    git('commit', '-qm', 'sha256');
+    await writeFile(join(root, 'a.txt'), 'after\n');
+    expect(JSON.parse((await read()).body!)).toMatchObject({ changed: 1 });
+    expect(JSON.parse((await read('diff')).body!).diff).toContain('+after');
+  });
   it('handles unborn HEAD, renames, and missing repositories without parent discovery', async () => {
     expect(JSON.parse((await read('diff')).body!)).toEqual({
       branch: 'main',
@@ -248,7 +276,7 @@ describe('personal worker workspace Git', () => {
       await writeFile(outside, 'outside contents');
       await symlink(outside, join(root, 'file'));
       const reply = await read('diff');
-      expect(reply.status).toBe(409);
+      expect(reply.status).toBe(200);
       expect(reply.body).not.toContain('outside contents');
       await rename(join(root, '.git'), join(temp, 'metadata'));
       await symlink(join(temp, 'metadata'), join(root, '.git'));
@@ -261,7 +289,11 @@ describe('personal worker workspace Git', () => {
     const replies = await Promise.all([read(), read(), read()]);
     expect(replies.map((r) => r.status)).toEqual([200, 200, 429]);
     await writeFile(join(root, 'large'), 'x'.repeat(300000));
-    expect((await read('diff')).status).toBe(409);
+    const bounded = await read('diff');
+    expect(bounded.status).toBe(200);
+    expect(JSON.parse(bounded.body!).diff).toContain(
+      'untracked files omitted from diff preview',
+    );
     expect((await read()).status).toBe(200);
   });
   it('counts huge untracked trees without the 256 KiB status cap and skips non-UTF-8 text in diff', async () => {
@@ -348,19 +380,32 @@ describe('personal worker workspace Git', () => {
     expect(patch).not.toContain('Binary');
   });
   it.skipIf(process.platform === 'win32')(
-    'still refuses symlinks, hard links and oversized untracked files in diff',
+    'skips symlinks, hard links and oversized untracked files without failing the preview',
     async () => {
       const outside = join(temp, 'outside');
       await writeFile(outside, 'secret');
       await symlink(outside, join(root, 'a-symlink'));
       await writeFile(join(root, 'b-readable.txt'), 'readable\n');
-      expect((await read('diff')).status).toBe(409);
+      const symlinked = await read('diff');
+      expect(symlinked.status).toBe(200);
+      const symlinkPatch = JSON.parse(symlinked.body!).diff as string;
+      expect(symlinkPatch).toContain('+readable');
+      expect(symlinkPatch).not.toContain('secret');
+      expect(symlinkPatch).toContain(
+        'untracked files omitted from diff preview',
+      );
       await rm(join(root, 'a-symlink'));
       await link(outside, join(root, 'a-hardlink'));
-      expect((await read('diff')).status).toBe(409);
+      const hardlinked = await read('diff');
+      expect(hardlinked.status).toBe(200);
+      expect(JSON.parse(hardlinked.body!).diff).not.toContain('secret');
       await rm(join(root, 'a-hardlink'));
       await writeFile(join(root, 'a-large.txt'), 'x'.repeat(300_000));
-      expect((await read('diff')).status).toBe(409);
+      const oversized = await read('diff');
+      expect(oversized.status).toBe(200);
+      expect(JSON.parse(oversized.body!).diff).toContain(
+        'untracked files omitted from diff preview',
+      );
       expect((await read()).status).toBe(200);
     },
   );

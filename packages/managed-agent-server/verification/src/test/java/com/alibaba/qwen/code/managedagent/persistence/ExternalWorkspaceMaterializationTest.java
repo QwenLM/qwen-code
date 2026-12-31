@@ -1556,7 +1556,11 @@ class ExternalWorkspaceMaterializationTest {
         mvc.perform(operator(route).content(remove)).andExpect(status().isConflict());
         jdbc.update("UPDATE ma_session SET status = 'ARCHIVED' WHERE session_id = 'history'");
         mvc.perform(operator(route).content(remove)).andExpect(status().isOk());
-        assertThat(registry.listReadable("tenant", "owner", null, 10)).isEmpty();
+        assertThat(registry.listReadable("tenant", "owner", null, 10)).singleElement()
+                .satisfies(row -> {
+                    assertThat(row.workspaceId()).isEqualTo("personal");
+                    assertThat(row.state()).isEqualTo("REMOVED");
+                });
         assertThat(registry.findReadable("tenant", "owner", "personal").canCreateSession()).isFalse();
         var discovery = new WorkspaceDiscoveryController(new WorkspaceDiscoveryService(registry, json), null, properties, null);
         var owner = new TenantContext("tenant", "owner");
@@ -1576,7 +1580,9 @@ class ExternalWorkspaceMaterializationTest {
         registerPrivate("third", 3);
         assertThat(registrations.find("tenant", "third").orElseThrow().registrationRevision()).isEqualTo(3L);
         assertThat(store.findByPhysicalKey("tenant", "provider", "private-root").orElseThrow().workspaceId()).isEqualTo("third");
-        assertThat(registry.listReadable("tenant", "owner", null, 10)).singleElement()
+        assertThat(registry.listReadable("tenant", "owner", null, 10))
+                .filteredOn(row -> "ACTIVE".equals(row.state()))
+                .singleElement()
                 .satisfies(row -> assertThat(row.workspaceId()).isEqualTo("third"));
     }
 
@@ -1618,6 +1624,25 @@ class ExternalWorkspaceMaterializationTest {
         jdbc.update("UPDATE ma_session_record SET state = 'decided' WHERE record_id = 'act-1'");
         store.manage("tenant", "busy", "owner", "remove", null, "busy-remove-3");
         assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'busy'", String.class))
+                .isEqualTo("REMOVED");
+    }
+
+    @Test
+    void removalIgnoresExpiredImportOperationsAndRecoveryBlockedTurns() {
+        registerPrivate("personal", 1);
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id, workspace_generation,"
+                + " workspace_storage_id, cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref, status)"
+                + " VALUES ('tenant', 'history', 'agent', 1, 1, 'personal', 1, 'personal', '.', 'ctx', 1, 'cfg', 'policy', 'ARCHIVED')");
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                        + " tenant_id, session_id, workspace_id, target_kind, target_id, request_digest, request_json, state, phase,"
+                        + " delivery_state, gmt_create, gmt_modified)"
+                        + " VALUES ('import-ref', 'SESSION', 'history', 'import-op', 'SESSION_IMPORT', 'tenant', 'history', 'personal',"
+                        + " 'SESSION', ?, 'digest', '{}', 'EXPIRED', 'PENDING', 'PENDING', 1, 1)", "e".repeat(64));
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
+                        + " error_code, gmt_create, gmt_modified) VALUES ('tenant', 'history', 'turn', 'prompt', '{}', ?,"
+                        + " 'ACCEPTED', 'hosted_workflow_recovery_blocked', 1, 1)", "f".repeat(71));
+        store.manage("tenant", "personal", "owner", "remove", null, "remove-expired");
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'personal'", String.class))
                 .isEqualTo("REMOVED");
     }
 

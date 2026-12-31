@@ -19,6 +19,7 @@ import {
   symlink,
   utimes,
   writeFile,
+  copyFile,
 } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -802,7 +803,7 @@ function isUnsafeIndexPath(entry: string): boolean {
         segment === '' ||
         segment === '.' ||
         segment === '..' ||
-        segment === '.git',
+        segment.toLowerCase() === '.git',
     );
 }
 
@@ -841,6 +842,18 @@ async function readPrivateSmallFile(file: string, maxBytes: number) {
   }
 }
 
+export async function linkPrivateEntry(
+  target: string,
+  link: string,
+  kind: 'dir' | 'file',
+) {
+  // Windows symlinks need SeCreateSymbolicLinkPrivilege and fail on default
+  // consumer installs; junctions for directories and copies for files do not.
+  if (process.platform !== 'win32') return symlink(target, link);
+  if (kind === 'dir') return symlink(target, link, 'junction');
+  await copyFile(target, link, constants.COPYFILE_EXCL);
+}
+
 async function buildReadOverlay(
   realGitDir: string,
   indexTemp: string,
@@ -854,13 +867,14 @@ async function buildReadOverlay(
     ? await realpath(resolve(realGitDir, commondirText.toString('utf8').trim()))
     : realGitDir;
   await mkdir(join(gitDir, 'info'), { recursive: true, mode: 0o700 });
-  const link = async (target: string, name: string) => {
-    if (await stat(target)) await symlink(target, join(gitDir, name));
+  const link = async (target: string, name: string, kind: 'dir' | 'file') => {
+    if (await stat(target))
+      await linkPrivateEntry(target, join(gitDir, name), kind);
   };
-  await link(join(commonDir, 'objects'), 'objects');
-  await link(join(commonDir, 'refs'), 'refs');
-  await link(join(commonDir, 'packed-refs'), 'packed-refs');
-  await link(join(commonDir, 'shallow'), 'shallow');
+  await link(join(commonDir, 'objects'), 'objects', 'dir');
+  await link(join(commonDir, 'refs'), 'refs', 'dir');
+  await link(join(commonDir, 'packed-refs'), 'packed-refs', 'file');
+  await link(join(commonDir, 'shallow'), 'shallow', 'file');
   const worktreeReftable = commondirText
     ? await stat(join(realGitDir, 'reftable'))
     : null;
@@ -869,11 +883,13 @@ async function buildReadOverlay(
       ? join(realGitDir, 'reftable')
       : join(commonDir, 'reftable'),
     'reftable',
+    'dir',
   );
   if (await stat(join(commonDir, 'info', 'exclude')))
-    await symlink(
+    await linkPrivateEntry(
       join(commonDir, 'info', 'exclude'),
       join(gitDir, 'info', 'exclude'),
+      'file',
     );
   const infoAttributes =
     (await readPrivateSmallFile(

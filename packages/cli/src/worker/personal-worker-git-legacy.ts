@@ -12,7 +12,6 @@ import {
   mkdtemp,
   realpath,
   rm,
-  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
@@ -21,7 +20,11 @@ import { openNoFollowWithParentIdentity } from '@qwen-code/qwen-code-core/noFoll
 import { parseStatusBranchLine } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import { isWorkspaceFilePath } from '@qwen-code/serve/managed-workspace-files.js';
-import { copyIndex, execGit } from '@qwen-code/serve/workspace-git-read.js';
+import {
+  copyIndex,
+  execGit,
+  linkPrivateEntry,
+} from '@qwen-code/serve/workspace-git-read.js';
 import type { RelayedWorkerRequest } from './personal-worker-agent.js';
 
 // Legacy protocol support for the Serve-managed worker Git endpoint
@@ -185,14 +188,18 @@ async function checkedPersonalGitDir(
   }
   const headInfo = await lstat(join(dir, 'HEAD'), { bigint: true });
   if (!headInfo.isFile()) throw new Error();
-  for (const rel of [
-    'objects/info',
-    'objects/pack',
-    'refs/heads',
-    'refs/tags',
-  ]) {
+  const reftable = await lstatOptional(join(dir, 'reftable'));
+  if (reftable && !reftable.isDirectory()) throw new Error();
+  for (const rel of ['objects/info', 'objects/pack']) {
     const info = await lstatOptional(join(dir, rel));
     if (info && !info.isDirectory()) throw new Error();
+  }
+  // A reftable repository keeps placeholder files at refs/heads and refs/tags.
+  if (!reftable) {
+    for (const rel of ['refs/heads', 'refs/tags']) {
+      const info = await lstatOptional(join(dir, rel));
+      if (info && !info.isDirectory()) throw new Error();
+    }
   }
   for (const rel of ['config', 'config.worktree', 'index', 'packed-refs']) {
     const info = await lstatOptional(join(dir, rel));
@@ -269,6 +276,7 @@ async function checkedPersonalGitDir(
   return {
     dir,
     gitSig: `${dirInfo.dev}:${dirInfo.ino}:${dirInfo.birthtimeNs}`,
+    reftable: Boolean(reftable),
   };
 }
 
@@ -293,22 +301,24 @@ async function untrackedDiff(root: string, name: string, remaining: number) {
   } catch {
     return undefined;
   }
-  if (listing.isDirectory()) return undefined;
-  if ((await realpath(file)) !== file) throw new Error();
-  const handle = await openNoFollowWithParentIdentity(file, {
-    nonBlocking: true,
-  });
+  if (listing.isDirectory() || listing.isSymbolicLink()) return undefined;
+  if ((await realpath(file).catch(() => undefined)) !== file) return undefined;
+  let handle: Awaited<ReturnType<typeof openNoFollowWithParentIdentity>>;
+  try {
+    handle = await openNoFollowWithParentIdentity(file, {
+      nonBlocking: true,
+    });
+  } catch {
+    return undefined;
+  }
   try {
     const info = await handle.stat();
-    if (
-      !info.isFile() ||
-      info.nlink !== 1 ||
-      info.size > remaining ||
-      (await realpath(file)) !== file
-    )
-      throw new Error();
+    if (!info.isFile() || info.nlink !== 1 || info.size > remaining)
+      return undefined;
+    if ((await realpath(file).catch(() => undefined)) !== file)
+      return undefined;
     const bytes = Buffer.alloc(info.size);
-    if ((await handle.read(bytes)).bytesRead !== info.size) throw new Error();
+    if ((await handle.read(bytes)).bytesRead !== info.size) return undefined;
     if (bytes.includes(0))
       return `diff --git a/${name} b/${name}\nBinary file b/${name} added\n`;
     const decoded = new TextDecoder('utf8', { fatal: true });
@@ -364,7 +374,11 @@ async function inspect(
   deadline: number,
 ) {
   const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
-  const { dir, gitSig } = await checkedPersonalGitDir(root, deadline, signal);
+  const { dir, gitSig, reftable } = await checkedPersonalGitDir(
+    root,
+    deadline,
+    signal,
+  );
   const temp = await mkdtemp(join(tmpdir(), 'qwen-worker-git-'));
   try {
     const index = join(temp, 'index');
@@ -373,16 +387,31 @@ async function inspect(
     // files or worktree `.gitattributes` can never load filter drivers mid-run.
     const gitDir = join(temp, 'git');
     await mkdir(join(gitDir, 'info'), { recursive: true, mode: 0o700 });
-    await symlink(join(dir, 'objects'), join(gitDir, 'objects'));
-    await symlink(join(dir, 'refs'), join(gitDir, 'refs'));
+    await linkPrivateEntry(
+      join(dir, 'objects'),
+      join(gitDir, 'objects'),
+      'dir',
+    );
+    await linkPrivateEntry(join(dir, 'refs'), join(gitDir, 'refs'), 'dir');
     for (const optional of [
       'packed-refs',
       'shallow',
       'info/exclude',
     ] as const) {
       if (await lstatOptional(join(dir, optional))) {
-        await symlink(join(dir, optional), join(gitDir, optional));
+        await linkPrivateEntry(
+          join(dir, optional),
+          join(gitDir, optional),
+          'file',
+        );
       }
+    }
+    if (reftable) {
+      await linkPrivateEntry(
+        join(dir, 'reftable'),
+        join(gitDir, 'reftable'),
+        'dir',
+      );
     }
     const head = await readSmallFileSafe(join(dir, 'HEAD'), 4096, signal);
     if (!head) throw new Error();
@@ -432,11 +461,50 @@ async function inspect(
         // Unset or non-boolean setting: keep the safe default.
       }
     }
+    const extensions: string[] = [];
+    const extensionKeys: Array<[string, string[]]> = [
+      ['extensions.objectformat', ['sha1', 'sha256']],
+      ['extensions.refstorage', ['files', 'reftable']],
+    ];
+    for (const [key, allowed] of extensionKeys) {
+      try {
+        const value = new TextDecoder('utf8', { fatal: true })
+          .decode(
+            await execGit(
+              [
+                '--git-dir=.git',
+                '--work-tree=.',
+                '--no-pager',
+                '--no-optional-locks',
+                'config',
+                '--no-includes',
+                '--get',
+                key,
+              ],
+              {
+                cwd: root,
+                maxBytes: 64,
+                timeout: deadline - Date.now(),
+                signal,
+                env: gitReaderEnv(),
+              },
+            ),
+          )
+          .trim()
+          .toLowerCase();
+        if (allowed.includes(value)) {
+          extensions.push(`\t${key.slice('extensions.'.length)} = ${value}`);
+        }
+      } catch {
+        // Unset: keep git's default.
+      }
+    }
     await writeFile(
       join(gitDir, 'config'),
       '[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\tbare = false\n' +
         carried.join('\n') +
-        (carried.length ? '\n' : ''),
+        (carried.length ? '\n' : '') +
+        (extensions.length ? `[extensions]\n${extensions.join('\n')}\n` : ''),
       { mode: 0o600 },
     );
     const infoAttributes = await readSmallFileSafe(
@@ -576,8 +644,9 @@ async function inspect(
         signal.throwIfAborted();
         const addition = await untrackedDiff(root, name, remaining);
         if (addition === undefined) continue;
-        remaining -= Buffer.byteLength(addition);
-        if (remaining < 0) throw new Error();
+        const size = Buffer.byteLength(addition);
+        if (size > remaining) continue;
+        remaining -= size;
         patches.push(addition);
         shown++;
       }

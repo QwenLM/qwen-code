@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -177,7 +178,7 @@ export function ManagedWorkspaceNavigation({
   }, [provider, clientId]);
   const removedButtonRef = useRef<HTMLButtonElement>(null);
   const fallbackFocusRef = useRef<HTMLSpanElement>(null);
-  const restoreFocusAfterMutation = () => {
+  const restoreFocusAfterMutation = useCallback(() => {
     // Radix restores focus from a timeout scheduled during unmount, so a
     // single 0ms timeout would be overridden and leave focus on the body.
     setTimeout(() => {
@@ -198,7 +199,7 @@ export function ManagedWorkspaceNavigation({
         focusApplied(fallbackFocusRef.current);
       }, 0);
     }, 0);
-  };
+  }, []);
   const [dataScope, setDataScope] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
@@ -269,12 +270,20 @@ export function ManagedWorkspaceNavigation({
           setWorkspaces((current) =>
             current.filter((item) => item.workspaceId !== removedId),
           );
+          mutationRevision.current++;
           callbacks.current.onWorkspaceRemoved?.(removedId);
           if (removedId === workspaceId && !sessionId) onClearWorkspace?.();
+          restoreFocusAfterMutation();
         }
         setExternalRevision((current) => current + 1);
       }),
-    [provider.storageKey, workspaceId, sessionId, onClearWorkspace],
+    [
+      provider.storageKey,
+      workspaceId,
+      sessionId,
+      onClearWorkspace,
+      restoreFocusAfterMutation,
+    ],
   );
 
   useEffect(() => {

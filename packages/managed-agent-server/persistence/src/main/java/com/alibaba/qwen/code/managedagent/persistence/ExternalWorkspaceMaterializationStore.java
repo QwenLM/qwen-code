@@ -320,14 +320,13 @@ public final class ExternalWorkspaceMaterializationStore {
                     + " LIMIT 1 FOR UPDATE", tenant, session).isEmpty());
         }
         require(jdbc.queryForList("SELECT 1 FROM ma_turn t JOIN ma_session s ON s.tenant_id = t.tenant_id AND s.session_id = t.session_id"
-                + " WHERE s.tenant_id = ? AND s.workspace_id = ? AND t.status NOT IN ('COMPLETED','FAILED','CANCELLED')"
+                + " WHERE s.tenant_id = ? AND s.workspace_id = ? AND " + WorkspaceCreationStore.LIVE_TURN
                 + " LIMIT 1 FOR UPDATE", tenant, workspace).isEmpty());
-        require(jdbc.queryForList("SELECT 1 FROM ma_operation o LEFT JOIN ma_session s ON s.tenant_id = o.tenant_id"
-                + " AND s.session_id = o.session_id WHERE o.tenant_id = ? AND (o.workspace_id = ? OR o.storage_id = ? OR s.workspace_id = ?)"
-                + " AND o.state NOT IN ('COMPLETED','FAILED','CANCELLED','SUPERSEDED','READY','SUCCEEDED','RETURNED','SUPPRESSED','REMOVED')"
-                + " AND NOT (o.operation_kind IN ('CHILD_SESSION_START','CHILD_SESSION_CLOSE') AND o.state IN ('done','orphaned','unknown'))"
-                + " AND NOT (o.operation_kind = 'CHANNEL_INGRESS' AND o.state = 'admitted')"
-                + " LIMIT 1 FOR UPDATE", tenant, workspace, workspace, workspace).isEmpty());
+        require(jdbc.queryForList("SELECT 1 FROM ma_operation WHERE tenant_id = ? AND (workspace_id = ? OR storage_id = ?"
+                + " OR session_id IN (SELECT session_id FROM ma_session WHERE tenant_id = ? AND workspace_id = ?))"
+                + " AND state NOT IN (" + WorkspaceCreationStore.TERMINAL_OPERATION_STATES + ")"
+                + WorkspaceCreationStore.TERMINAL_OPERATION_KINDS
+                + " LIMIT 1 FOR UPDATE", tenant, workspace, workspace, tenant, workspace).isEmpty());
         require(jdbc.update("DELETE FROM ma_storage_owner WHERE physical_id = ? AND tenant_id = ? AND storage_id = ?"
                 + " AND storage_kind = 'EXTERNAL' AND mount_root = ? AND mount_revision = ? AND mount_state = 'UNVERIFIED'"
                 + " AND holder_id IS NULL AND binding_id IS NULL AND runtime_generation IS NULL AND runtime_session_id IS NULL"

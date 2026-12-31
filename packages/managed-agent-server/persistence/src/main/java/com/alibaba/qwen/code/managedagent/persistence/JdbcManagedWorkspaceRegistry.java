@@ -323,7 +323,6 @@ public class JdbcManagedWorkspaceRegistry
                         + " LEFT JOIN ma_storage s ON s.tenant_id = r.tenant_id AND s.storage_id = r.storage_id"
                         + " WHERE r.tenant_id = ? AND a.actor_id = ? AND a.role IN ('READER', 'OPERATOR', 'OWNER')"
                         + " AND r.workspace_id > ?" + removedClause
-                        + " AND NOT (r.state = 'REMOVED' AND s.storage_kind IS NOT NULL AND s.storage_kind = 'EXTERNAL' AND s.registration_state = 'RETIRED')"
                         + privateClause + " ORDER BY r.workspace_id LIMIT ?",
                 (result, row) -> workspaceRow(result), arguments.toArray());
         return withDefaults(tenantId, summarize(tenantId, rows));
