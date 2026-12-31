@@ -161,6 +161,58 @@ it('switches only a linked bar to package counts and reverts on data loss', asyn
   expect(width()).toBeCloseTo(83.33);
 });
 
+it('uses the newer settled snapshot even when its output age is older', async () => {
+  const task = { ...build, command: 'npm run build' };
+  const firstTail =
+    'Scope: 2 of 2 workspace projects\npackages/a build$ tsc\npackages/a build: Done\npackages/b build$ tsc';
+  const secondTail = `${firstTail}\npackages/b build: Done`;
+  const first =
+    Promise.withResolvers<
+      Awaited<ReturnType<DaemonSessionActions['getTaskRuntime']>>
+    >();
+  const second =
+    Promise.withResolvers<
+      Awaited<ReturnType<DaemonSessionActions['getTaskRuntime']>>
+    >();
+  getTaskRuntime
+    .mockReset()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  await renderWait([task]);
+  act(() => vi.advanceTimersByTime(3000));
+  await renderWait([{ ...task }]);
+  await act(async () => {
+    first.resolve({
+      ...runtime,
+      runtime: {
+        ...runtime.runtime,
+        outputBytes: firstTail.length + 1,
+        outputAgeMs: 3000,
+        outputTail: firstTail,
+      },
+    });
+    await Promise.resolve();
+  });
+  expect(container.querySelector('button')?.textContent).toContain(
+    'Packages built 1/2',
+  );
+  await act(async () => {
+    second.resolve({
+      ...runtime,
+      runtime: {
+        ...runtime.runtime,
+        outputBytes: secondTail.length + 1,
+        outputAgeMs: 6100,
+        outputTail: secondTail,
+      },
+    });
+    await Promise.resolve();
+  });
+  expect(container.querySelector('button')?.textContent).toContain(
+    'Packages built 2/2',
+  );
+});
+
 it('replaces cached progress with terminal status', async () => {
   const task = { ...build, command: 'npm run build' };
   const outputTail =
@@ -357,6 +409,77 @@ it('anchors a slow runtime response to its request time', async () => {
   expect(container.querySelector('button')?.textContent).toContain(
     'Last output 9s ago',
   );
+});
+
+it('does not revive an older sample after a newer response cleared it', async () => {
+  const first = Promise.withResolvers<typeof runtime>();
+  const second = Promise.withResolvers<typeof runtime>();
+  getTaskRuntime
+    .mockReset()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  await renderWait([build]);
+  await renderWait([{ ...build }]);
+  await act(async () => {
+    second.resolve({
+      ...runtime,
+      runtime: { outputBytes: 0, outputAgeMs: 9000 },
+    });
+    await Promise.resolve();
+  });
+  await act(async () => {
+    first.resolve(runtime);
+    await Promise.resolve();
+  });
+  expect(container.querySelector('button')?.textContent).not.toContain(
+    'Last output',
+  );
+});
+
+it('ignores replies requested before the tab was hidden', async () => {
+  let hidden = false;
+  const descriptor = Object.getOwnPropertyDescriptor(document, 'hidden');
+  Object.defineProperty(document, 'hidden', {
+    configurable: true,
+    get: () => hidden,
+  });
+  const first = Promise.withResolvers<typeof runtime>();
+  const second = Promise.withResolvers<typeof runtime>();
+  try {
+    getTaskRuntime
+      .mockReset()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    await renderWait([build]);
+    hidden = true;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(getTaskRuntime).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      first.resolve(runtime);
+      await Promise.resolve();
+    });
+    expect(container.querySelector('button')?.textContent).not.toContain(
+      'Last output',
+    );
+    await act(async () => {
+      second.resolve({
+        ...runtime,
+        runtime: { ...runtime.runtime, outputAgeMs: 1000 },
+      });
+      await Promise.resolve();
+    });
+    expect(container.querySelector('button')?.textContent).toContain(
+      'Last output 1s ago',
+    );
+  } finally {
+    if (descriptor) Object.defineProperty(document, 'hidden', descriptor);
+  }
 });
 
 it('ignores stale replies, mismatched sessions and empty output', async () => {

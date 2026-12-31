@@ -140,6 +140,7 @@ import { findMonitorTaskForTool } from '../utils/monitorTasks';
 import {
   getTaskActivityKey,
   hasActiveTaskActivity,
+  hasActiveTimedWait,
 } from '../utils/taskActivity';
 import {
   invokeSlashCommandHandler,
@@ -579,12 +580,13 @@ export function ChatPane({
     () => hasActiveTaskActivity(messages, { workflowsEnabled }),
     [messages, workflowsEnabled],
   );
+  const waitActivity = useMemo(() => hasActiveTimedWait(messages), [messages]);
   const sessionTasks = useBackgroundTasks(
     connection.sessionId,
     taskActivityKey,
     taskActivityActive,
     supportsTasks && connection.status === 'connected',
-    0,
+    waitActivity ? 1 : 0,
     workflowsEnabled,
     undefined,
     undefined,

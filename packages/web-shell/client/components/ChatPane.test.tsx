@@ -2053,21 +2053,28 @@ describe('ChatPane', () => {
     expect(stopped?.querySelector('button')).toBeNull();
   });
 
-  it('fetches tasks for a cold-restored pane whose summary has running background tasks', async () => {
+  it('fetches tasks for a cold-restored pane with an active wait', async () => {
     getTasks.mockResolvedValue({
       v: 1,
       sessionId: 'sess-1',
       now: 1,
       tasks: [],
     });
-    messagesState = [{ id: 'm1', role: 'user', content: 'hi' }];
-    render({
-      sessionSummary: {
-        sessionId: 'sess-1',
-        createdAt: '2026-01-01T00:00:00Z',
-        hasRunningBackgroundTasks: true,
+    messagesState = [
+      {
+        id: 'wait-group',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'wait-call',
+            toolName: 'run_shell_command',
+            status: 'in_progress',
+            args: { command: 'sleep 6', description: 'Wait' },
+          },
+        ],
       },
-    });
+    ];
+    render();
     await act(async () => {
       await Promise.resolve();
     });
