@@ -39,7 +39,6 @@ function filesPayload(path: string): DaemonGitHubPullRequestFiles {
     v: 1,
     workspaceCwd: '/repo',
     available: true,
-    number: 108,
     files: [{ path, additions: 1, deletions: 0 }],
     hiddenCount: 0,
     additions: 1,
@@ -91,7 +90,7 @@ describe('GitHubPrDetailViewContent file reload on decision mutation', () => {
     root = createRoot(container);
     await act(async () => {
       root.render(
-        <I18nProvider initialLanguage="en">
+        <I18nProvider language="en">
           <GitHubPrDetailViewContent
             pr={samplePr()}
             workspaceCwd="/repo"
@@ -106,7 +105,7 @@ describe('GitHubPrDetailViewContent file reload on decision mutation', () => {
               <button
                 type="button"
                 data-testid="mutate-decision"
-                onClick={() => mutated?.()}
+                onClick={() => mutated?.(true)}
               >
                 Change base
               </button>
@@ -128,6 +127,7 @@ describe('GitHubPrDetailViewContent file reload on decision mutation', () => {
     });
     expect(onDecisionMutated).toHaveBeenCalledTimes(1);
     expect(listFiles).toHaveBeenCalledTimes(2);
+    expect(onDecisionMutated.mock.calls[0]?.[0]).toBe(true);
 
     await act(async () => {
       resolveFirst(filesPayload('packages/web-shell/old-base-file.ts'));
@@ -141,5 +141,55 @@ describe('GitHubPrDetailViewContent file reload on decision mutation', () => {
     await flush();
     expect(container.textContent).toContain('new-base-file.ts');
     expect(container.textContent).not.toContain('old-base-file.ts');
+  });
+
+  it('does not refetch files for a non-diff decision mutation', async () => {
+    const listFiles = vi
+      .fn()
+      .mockResolvedValue(filesPayload('packages/web-shell/kept-file.ts'));
+    const onDecisionMutated = vi.fn();
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <GitHubPrDetailViewContent
+            pr={samplePr()}
+            workspaceCwd="/repo"
+            repo="org/repo"
+            now={1_800_000_000}
+            onBack={vi.fn()}
+            onDecisionMutated={onDecisionMutated}
+            listFiles={listFiles}
+            decisionSupported
+            readOnly={false}
+            renderDecisionConsole={({ onDecisionMutated: mutated }) => (
+              <button
+                type="button"
+                data-testid="mutate-labels"
+                onClick={() => mutated?.()}
+              >
+                Add label
+              </button>
+            )}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    expect(listFiles).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('kept-file.ts');
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="mutate-labels"]')!
+        .click();
+    });
+    await flush();
+    expect(onDecisionMutated).toHaveBeenCalledTimes(1);
+    expect(listFiles).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('kept-file.ts');
   });
 });

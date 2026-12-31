@@ -270,10 +270,8 @@ export interface DaemonSessionPrDisableAutoMergeResult {
 
 export interface DaemonSessionPrRetargetInfo {
   state: 'open' | 'merged' | 'closed';
-  isDraft: boolean;
   isCrossRepository?: boolean;
   title?: string;
-  headSha?: string;
   headRefName?: string;
   baseRefName?: string;
   defaultBranch?: string;

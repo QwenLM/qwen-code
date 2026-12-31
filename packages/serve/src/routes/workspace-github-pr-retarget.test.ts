@@ -91,7 +91,6 @@ describe('workspace-github-pr-retarget route', () => {
     const getRetargetInfo = vi.fn(async () => ({
       kind: 'ok' as const,
       state: 'open' as const,
-      isDraft: false,
       baseRefName: 'feat/parent',
       headRefName: 'feat/child',
       defaultBranch: 'main',
@@ -179,5 +178,84 @@ describe('workspace-github-pr-retarget route', () => {
       });
     expect(badBody.status).toBe(400);
     expect(retargetPr).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 for closed generations without invoking GitHub work', async () => {
+    const closed = createRuntimeWithDirs(tmpRoot, 'closed', true, true, true);
+    const getRetargetInfo = vi.fn();
+    const retargetPr = vi.fn();
+    const { app } = createApp({
+      runtimes: [closed],
+      getRetargetInfo,
+      retargetPr,
+    });
+    const base = `/workspaces/${encodeURIComponent(closed.workspaceCwd)}/github/prs/102`;
+
+    const infoRes = await request(app).get(`${base}/retarget-info`);
+    expect(infoRes.status).toBe(503);
+    expect(infoRes.body.code).toBe('workspace_runtime_unavailable');
+    expect(getRetargetInfo).not.toHaveBeenCalled();
+
+    const retargetRes = await request(app)
+      .post(`${base}/retarget`)
+      .send({ baseBranch: 'main', expectedBaseRefName: 'feat/parent' });
+    expect(retargetRes.status).toBe(503);
+    expect(retargetRes.body.code).toBe('workspace_runtime_unavailable');
+    expect(retargetPr).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 when the generation closes during a failing GitHub outcome', async () => {
+    const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
+    const getApp = createApp({
+      runtimes: [primary],
+      getRetargetInfo: vi.fn(async () => {
+        primary.generationGuard?.close();
+        return {
+          kind: 'error' as const,
+          reason: 'forbidden' as const,
+          message: 'denied',
+        };
+      }),
+    });
+    const infoRes = await request(getApp.app).get(
+      `/workspaces/${encodeURIComponent(primary.workspaceCwd)}/github/prs/102/retarget-info`,
+    );
+    expect(infoRes.status).toBe(503);
+    expect(infoRes.body.code).toBe('workspace_runtime_unavailable');
+
+    const postRuntime = createRuntimeWithDirs(
+      tmpRoot,
+      'post-runtime',
+      true,
+      true,
+    );
+    const retargetPr = vi.fn(async () => {
+      postRuntime.generationGuard?.close();
+      return {
+        kind: 'error' as const,
+        reason: 'forbidden' as const,
+        message: 'denied',
+      };
+    });
+    const postApp = createApp({ runtimes: [postRuntime], retargetPr });
+    const retargetRes = await request(postApp.app)
+      .post(
+        `/workspaces/${encodeURIComponent(postRuntime.workspaceCwd)}/github/prs/102/retarget`,
+      )
+      .send({ baseBranch: 'main', expectedBaseRefName: 'feat/parent' });
+    expect(retargetRes.status).toBe(503);
+    expect(retargetRes.body.code).toBe('workspace_runtime_unavailable');
+    expect(retargetPr).toHaveBeenCalledTimes(1);
+  });
+
+  it('stamps read headers on non-200 retarget-info responses', async () => {
+    const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
+    const { app } = createApp({ runtimes: [primary] });
+    const res = await request(app).get(
+      `/workspaces/${encodeURIComponent(primary.workspaceCwd)}/github/prs/not-a-number/retarget-info`,
+    );
+    expect(res.status).toBe(400);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
   });
 });

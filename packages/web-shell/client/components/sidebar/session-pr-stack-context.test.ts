@@ -206,7 +206,7 @@ describe('session-pr-stack-context', () => {
     );
   });
 
-  it('keeps prompt-safe branch tokens for #, @, and quoted unsafe names', () => {
+  it('keeps prompt-safe branch names and drops unsafe shell refs', () => {
     const pr: DaemonSessionPrInfo = {
       number: 102,
       url: 'https://github.com/QwenLM/qwen-code/pull/102',
@@ -219,10 +219,61 @@ describe('session-pr-stack-context', () => {
       expect(prompt).toContain(`\`${branch}\``);
       expect(prompt).toContain(`origin/${branch}`);
     }
-    const unsafe = 'fix/a`b';
-    const quotedPrompt = buildManualRetargetSyncPrompt(pr, unsafe);
-    expect(quotedPrompt).toContain(unsafe);
-    expect(quotedPrompt).not.toContain('repository default branch');
+    const unsafePrompt = buildManualRetargetSyncPrompt(
+      pr,
+      'fix/a`b$(agent-injected)',
+    );
+    expect(unsafePrompt).not.toContain('fix/a`b');
+    expect(unsafePrompt).not.toContain('agent-injected');
+    expect(unsafePrompt).toContain('repository default branch');
+  });
+
+  it('treats the resolved repository default branch as trunk when provided', () => {
+    const promotionPr: DaemonSessionPrInfo = {
+      number: 950,
+      url: 'https://github.com/QwenLM/qwen-code/pull/950',
+      state: 'merged',
+      headRefName: 'stable',
+      baseRefName: 'production',
+    };
+    const displayedPr: DaemonSessionPrInfo = {
+      number: 951,
+      url: 'https://github.com/QwenLM/qwen-code/pull/951',
+      state: 'open',
+      headRefName: 'feat/child',
+      baseRefName: 'stable',
+    };
+    const promotion = makeSession('s-promotion', [promotionPr]);
+    const displayed = makeSession('s-displayed', [displayedPr]);
+    const sessions = [promotion, displayed];
+
+    for (const trunkOptions of [
+      'stable',
+      { defaultBranch: 'stable' },
+      { defaultBranch: 'origin/stable' },
+    ] as const) {
+      const ctx = deriveSessionPrStackRetargetContext(
+        sessions,
+        displayed,
+        displayedPr,
+        trunkOptions,
+      );
+      expect(ctx.isStackedTarget).toBe(false);
+      expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
+      expect(ctx.recommendedBaseBranch).toBeUndefined();
+    }
+    const viaPrHelper = deriveSessionPrStackRetargetContextForPr(
+      sessions,
+      {
+        number: displayedPr.number,
+        url: displayedPr.url,
+        headRefName: 'feat/child',
+        baseRefName: 'stable',
+        state: 'open',
+      },
+      { defaultBranch: 'stable' },
+    );
+    expect(viaPrHelper?.isStackedTarget).toBe(false);
   });
 
   it('does not match a trunk-base PR against a sibling merged main to production PR', () => {
@@ -271,7 +322,14 @@ describe('session-pr-stack-context', () => {
       };
       return makeSession(id, [pr]);
     };
-    const displayed = makeSession('s-target', [displayedPr]);
+    const secondPr: DaemonSessionPrInfo = {
+      number: 911,
+      url: 'https://github.com/QwenLM/qwen-code/pull/911',
+      state: 'open',
+      headRefName: 'feat/secondary',
+      baseRefName: 'main',
+    };
+    const displayed = makeSession('s-target', [displayedPr, secondPr]);
     const first = deriveSessionPrStackRetargetContext(
       [
         makeMerged('s-z', 920, 'staging'),

@@ -33,6 +33,7 @@ import {
 } from './session-pr-actions';
 import {
   buildManualRetargetSyncPrompt,
+  isStackSyncDeliveryUncertainError,
   isValidTargetBranchName,
   type SessionPrStackRetargetContext,
   type StackSyncFollowUpHandler,
@@ -76,7 +77,7 @@ export function RetargetPrDialog({
   onOpenChange,
   pr,
   retargetActions,
-  stackContext,
+  stackContext: stackContextProp,
   sessionId,
   sessionWorkspaceCwd,
   onSendSyncFollowUp,
@@ -88,14 +89,14 @@ export function RetargetPrDialog({
 
   const initialMode = useCallback((): RetargetMode => {
     if (!canDirectApi && canSessionSync) return 'sync';
-    if (canSessionSync && stackContext?.needsRetargetAfterUpstreamMerge) {
+    if (canSessionSync && stackContextProp?.needsRetargetAfterUpstreamMerge) {
       return 'sync';
     }
     return 'direct';
   }, [
     canDirectApi,
     canSessionSync,
-    stackContext?.needsRetargetAfterUpstreamMerge,
+    stackContextProp?.needsRetargetAfterUpstreamMerge,
   ]);
 
   const [mode, setMode] = useState<RetargetMode>(initialMode);
@@ -108,6 +109,7 @@ export function RetargetPrDialog({
   const [busyAction, setBusyAction] = useState<'direct' | 'sync' | null>(null);
   const [submitError, setSubmitError] = useState<string>();
   const [baseMismatch, setBaseMismatch] = useState(false);
+  const [syncDeliveryUnknown, setSyncDeliveryUnknown] = useState(false);
 
   const requestGenRef = useRef(0);
   const actionGenRef = useRef(0);
@@ -115,8 +117,8 @@ export function RetargetPrDialog({
   retargetActionsRef.current = retargetActions;
   const prRef = useRef(pr);
   prRef.current = pr;
-  const recommendedRef = useRef(stackContext?.recommendedBaseBranch);
-  recommendedRef.current = stackContext?.recommendedBaseBranch;
+  const recommendedRef = useRef(stackContextProp?.recommendedBaseBranch);
+  recommendedRef.current = stackContextProp?.recommendedBaseBranch;
   const canDirectApiRef = useRef(canDirectApi);
   canDirectApiRef.current = canDirectApi;
   const initialModeRef = useRef(initialMode);
@@ -140,11 +142,11 @@ export function RetargetPrDialog({
       ordered.push(trimmed);
     };
     if (
-      stackContext?.recommendedBaseBranch &&
-      (liveBranches.has(stackContext.recommendedBaseBranch) ||
-        stackContext.recommendedBaseBranch === data?.defaultBranch)
+      stackContextProp?.recommendedBaseBranch &&
+      (liveBranches.has(stackContextProp.recommendedBaseBranch) ||
+        stackContextProp.recommendedBaseBranch === data?.defaultBranch)
     ) {
-      add(stackContext.recommendedBaseBranch);
+      add(stackContextProp.recommendedBaseBranch);
     }
     add(data?.defaultBranch);
     for (const branch of data?.branches ?? []) {
@@ -159,7 +161,7 @@ export function RetargetPrDialog({
     data?.isCrossRepository,
     pr.baseRefName,
     pr.headRefName,
-    stackContext?.recommendedBaseBranch,
+    stackContextProp?.recommendedBaseBranch,
   ]);
 
   const loadRetargetInfo = useCallback(async (keepSelection = false) => {
@@ -216,6 +218,7 @@ export function RetargetPrDialog({
       setLoadError(undefined);
       setSubmitError(undefined);
       setBaseMismatch(false);
+      setSyncDeliveryUnknown(false);
       setBusyAction(null);
       setSelectedBranch('');
       setCustomBranch('');
@@ -230,6 +233,7 @@ export function RetargetPrDialog({
     setUseCustomBranch(false);
     setSubmitError(undefined);
     setBaseMismatch(false);
+    setSyncDeliveryUnknown(false);
     if (canDirectApiRef.current) {
       void loadRetargetInfo();
     }
@@ -241,6 +245,19 @@ export function RetargetPrDialog({
 
   const currentBase = data?.baseRefName ?? pr.baseRefName;
   const currentHead = data?.headRefName ?? pr.headRefName;
+  const stackContext = useMemo(() => {
+    if (!stackContextProp) return undefined;
+    const defaultBranch = normalizeBranchName(data?.defaultBranch);
+    if (
+      defaultBranch &&
+      (normalizeBranchName(currentBase) === defaultBranch ||
+        normalizeBranchName(stackContextProp.upstreamPr?.headRefName) ===
+          defaultBranch)
+    ) {
+      return undefined;
+    }
+    return stackContextProp;
+  }, [currentBase, data?.defaultBranch, stackContextProp]);
   const targetBranch = useCustomBranch
     ? customBranch.trim()
     : selectedBranch.trim();
@@ -256,33 +273,24 @@ export function RetargetPrDialog({
   // from the known upstream PR relationship (even when the branch list is
   // truncated) so a live base change cannot redirect the prompt elsewhere.
   const syncTargetBranch = useMemo(() => {
-    for (const candidate of [
-      stackContext?.recommendedBaseBranch,
-      stackContext?.upstreamPr?.baseRefName,
-    ]) {
-      const trimmed = candidate?.trim();
-      if (trimmed && isValidTargetBranchName(trimmed)) return trimmed;
-    }
-    return undefined;
-  }, [
-    stackContext?.recommendedBaseBranch,
-    stackContext?.upstreamPr?.baseRefName,
-  ]);
+    const trimmed = stackContext?.recommendedBaseBranch?.trim();
+    return trimmed && isValidTargetBranchName(trimmed) ? trimmed : undefined;
+  }, [stackContext?.recommendedBaseBranch]);
 
   const liveBaseKey = normalizeBranchName(currentBase);
   const upstreamHeadKey = normalizeBranchName(
-    stackContext?.upstreamPr?.headRefName,
+    stackContextProp?.upstreamPr?.headRefName,
   );
   const syncNoLongerNeeded =
     canDirectApi &&
     data !== undefined &&
-    stackContext?.isStackedTarget === true &&
+    stackContextProp?.isStackedTarget === true &&
     upstreamHeadKey !== undefined &&
     liveBaseKey !== undefined &&
     liveBaseKey !== upstreamHeadKey;
 
   const syncTargetMissing =
-    !stackContext?.isStackedTarget ||
+    !stackContext?.needsRetargetAfterUpstreamMerge ||
     !stackContext.upstreamPr ||
     !syncTargetBranch;
   const syncReady =
@@ -293,7 +301,7 @@ export function RetargetPrDialog({
         data !== undefined &&
         !isTerminalPr &&
         !syncNoLongerNeeded));
-  const canSubmitSync = syncReady && !syncTargetMissing;
+  const canSubmitSync = syncReady && !syncTargetMissing && !syncDeliveryUnknown;
 
   const canSubmitDirect =
     canDirectApi &&
@@ -371,6 +379,7 @@ export function RetargetPrDialog({
     const generation = actionGenRef.current;
     setBusyAction('sync');
     setSubmitError(undefined);
+    setSyncDeliveryUnknown(false);
     try {
       await onSendSyncFollowUp(sessionId, syncPrompt, sessionWorkspaceCwd);
       if (actionGenRef.current !== generation) return;
@@ -381,9 +390,14 @@ export function RetargetPrDialog({
       onOpenChange(false);
     } catch (error) {
       if (actionGenRef.current !== generation) return;
-      setSubmitError(
-        `${t('sidebar.sessionPrRetargetSyncFailed')} ${extractPrActionErrorMessage(error)}`,
-      );
+      if (isStackSyncDeliveryUncertainError(error)) {
+        setSyncDeliveryUnknown(true);
+        setSubmitError(t('sidebar.stackSync.deliveryUncertain'));
+      } else {
+        setSubmitError(
+          `${t('sidebar.sessionPrRetargetSyncFailed')} ${extractPrActionErrorMessage(error)}`,
+        );
+      }
     } finally {
       if (actionGenRef.current === generation) {
         setBusyAction(null);
@@ -702,10 +716,13 @@ export function RetargetPrDialog({
                         {t('sidebar.sessionPrRetargetBranchLabel')}
                       </label>
                       {candidateBranches.length > 0 && (
-                        <button
+                        <Button
                           type="button"
-                          className="text-xs text-primary underline-offset-2 hover:underline"
+                          variant="link"
+                          size="sm"
+                          className="h-auto max-md:min-h-11 px-0 text-xs"
                           data-web-shell-retarget-custom-toggle=""
+                          aria-expanded={useCustomBranch}
                           disabled={busyAction !== null}
                           onClick={() => {
                             setUseCustomBranch((prev) => !prev);
@@ -713,7 +730,7 @@ export function RetargetPrDialog({
                           }}
                         >
                           {t('sidebar.sessionPrRetargetCustomToggle')}
-                        </button>
+                        </Button>
                       )}
                     </div>
 

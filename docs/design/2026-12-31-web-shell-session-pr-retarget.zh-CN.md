@@ -64,8 +64,8 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
 
 - **`session-pr-stack-context.ts`**：
   - 通过 `StackSyncFollowUpContext` 将 `App.tsx` 中的 `sendStackSyncFollowUp` 透传给深层会话 PR 浮层，避免逐层传参。
-  - `deriveSessionPrStackRetargetContext(sessions, session, pr)` 复用 `session-stack-lifecycle.ts` 与 `session-stack.ts`，推导：`isStackedTarget`、`needsRetargetAfterUpstreamMerge`、`targetsOpenUpstreamPr`、`upstreamSession`、`upstreamPr`、`recommendedBaseBranch`、`syncFollowUpPrompt` 与 `downstreamOpenPrs`；仅当存在已知上游 PR 关系时判定为堆叠目标，不使用硬编码的默认分支名启发式。按分支名兜底匹配同样遵守共享的主干排除与显式清除依赖标记（`dependsOnPrsUpdatedAt`）规则，普通 PR 与已显式清除的堆叠关系不会被重新复活为堆叠目标。
-  - `sendStackSyncFollowUp` 使用工作区与会话 ID 一起定位目标：当前会话走正常提示词提交流程，其他会话调用 `/send` 并显式传入目标工作区（包括跨工作区浮层操作），避免当前会话自发送被拒或跨工作区发错。同步保留编辑器草稿，只有 Daemon 接收指令或当前会话成功入队后才提示成功。宿主在准备阶段拒绝提交时，弹窗保持打开，允许重试。
+  - `deriveSessionPrStackRetargetContext(sessions, session, pr, trunkOptions?)` 复用 `session-stack-lifecycle.ts` 与 `session-stack.ts`，推导：`isStackedTarget`、`needsRetargetAfterUpstreamMerge`、`targetsOpenUpstreamPr`、`upstreamSession`、`upstreamPr`、`recommendedBaseBranch`、`syncFollowUpPrompt` 与 `downstreamOpenPrs`；仅当存在已知上游 PR 关系时判定为堆叠目标，不使用硬编码的默认分支名启发式。推导可接收解析后的仓库默认分支（字符串或选项对象）并视为主干，仅在缺少默认分支数据时回退共享名称表；按分支名兜底匹配同样遵守共享的主干排除、确定性 tie-break 与显式清除依赖标记（`dependsOnPrsUpdatedAt`）规则，普通 PR 与已显式清除的堆叠关系不会被重新复活为堆叠目标。
+  - `sendStackSyncFollowUp` 使用工作区与会话 ID 一起定位目标：当前会话走正常提示词提交流程，其他会话调用 `/send` 并显式传入目标工作区（包括跨工作区浮层操作），避免当前会话自发送被拒或跨工作区发错。同步保留编辑器草稿，只有 Daemon 接收指令或当前会话成功入队后才提示成功。拒绝、送达未知（已开始准入但结果丢失）与已接受是三种独立结果；送达未知会明确提示并不鼓励盲目重试。
   - 交互入口通过 `StackCatalogSessionsContext` 使用 `peekSessionCatalogWorkspaceSessions` 与 `subscribeCatalog` 被动读取已缓存的会话页，打开浮层不会新建查询 key 或触发额外会话列表请求，同时保持 `session-pr-stack-context.ts` 无任何 daemon 值导入，避免污染 managed-host 产物边界。
 - **`SessionPrStackHint.tsx` 与 `SessionPrActionControls.tsx`**：
   - 仅在存在已知上游 PR 关系时渲染紧凑的上游已合入 / 指向 open 上游提示（普通 PR 即使目标分支为 `stable` 等非主干默认分支也返回 `null`）。
@@ -73,7 +73,7 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
   - `RetargetPrDialog` 打开期间通过 `data-web-shell-session-pr-action-open="true"` 保活悬停浮层。
 - **`RetargetPrDialog.tsx`**：
   - 当具备当前会话同步能力时提供显式双路径切换：
-    1. **同步并改目标分支（交由目标会话）**（`needsRetargetAfterUpstreamMerge` 时默认选中）：预览并向目标会话发送安全的 rebase + retarget 同步指令；即使面对未升级 `session_pr_retarget` 的旧版 Daemon 仍可正常降级工作。同步目标独立取自已知上游 PR 关系（不继承直连模式下拉框的预选值），分支列表截断时仍保留上游实际合入的分支；支持实时 `retarget-info` 时先等待实时检查完成再允许提交，终态 PR 禁止提交，实时 base 已不再指向上游分支时展示“无需同步”提示。若目录中不再有上游关系或无法确认目标分支，弹窗会移除预览并禁用同步。已经发出的直接改基请求可正常完成。
+    1. **同步并改目标分支（交由目标会话）**（`needsRetargetAfterUpstreamMerge` 时默认选中）：预览并向目标会话发送安全的 rebase + retarget 同步指令；即使面对未升级 `session_pr_retarget` 的旧版 Daemon 仍可正常降级工作。同步目标独立取自已知上游 PR 关系（不继承直连模式下拉框的预选值），分支列表截断时仍保留上游实际合入的分支；open-upstream PR 没有已合入目标分支时展示“缺少同步目标”并禁用发送；带 shell 元字符的 ref 不会写入指令（直接丢弃而非转义）；支持实时 `retarget-info` 时先等待实时检查完成再允许提交，终态 PR 禁止提交，实时 base 已不再指向上游分支时展示“无需同步”提示；送达未知时禁用重试直到重新打开弹窗。已经发出的直接改基请求可正常完成。
     2. **仅修改 GitHub PR 目标分支（直接 API）**：支持优先推荐分支选择、已拉取分支列表选择，以及在分支截断或需要其他远端分支时手动输入自定义分支名；显式提示不会 rebase 本地提交，携带 `expectedBaseRefName` 并在遇到 `409 pr_base_mismatch` 时提示重新加载最新状态。
   - 两个同步指令构建器统一为安全顺序：检查 `git status` 并 fetch → 本地 rebase → 运行针对性检查（冲突或失败即停）→ 暂停等待用户明确确认 → 确认后才推送并修改指定 PR 的 base。弹窗底部按钮在移动端保持 44px 触控高度。
 - **`MergePrDialog.tsx`**：
@@ -81,7 +81,7 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
   - 合并完成后，若工作区目录中已知存在以该分支为 base 的开放下游 PR，在成功反馈区给出非阻塞的下游受影响 PR 轻量提示。
 - **`PrDecisionConsole.tsx` 与 `PrPanelView.tsx`**：
   - 当 Daemon 广播 `workspace_github_pr_retarget`、PR 为 open/draft 且当前用户具备写权限时，提供 `Change base…` 按钮打开 `RetargetPrDialog`（直连 API 模式）；只读用户不显示该写操作入口。
-  - 改基成功后自动刷新决策台与文件列表：详情页在决策变更时废弃旧的文件请求并重新拉取；右侧面板对已加载（ready）与进行中（loading）的文件请求都重新拉取，避免改基前发起的旧响应覆盖新 base 的文件 Diff。
+  - 改基成功后自动刷新决策台与文件列表：详情页仅在会改变 diff 的 mutation（改基 / 更新分支）时废弃旧文件请求并重新拉取，同时所有 mutation 仍刷新父级 PR 列表；右侧面板对已加载（ready）与进行中（loading）的文件请求都重新拉取，避免改基前发起的旧响应覆盖新 base 的文件 Diff。
   - 两个入口还会从工作区会话目录推导同一份堆叠上下文并传给 `MergePrDialog`，确保 open-upstream / upstream-merged 合并防呆与直达 Retarget 快捷入口在会话浮层之外同样生效。
 
 ## 设计决策与约束

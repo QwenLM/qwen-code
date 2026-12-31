@@ -12,7 +12,6 @@ import {
   GH_BLOCKING_REVIEWS_TIMEOUT_MS,
   ghHostDispatch,
   GITHUB_API_HEADERS,
-  isValidGitHubHeadSha,
   parseGitHubPullRequestTarget,
   type GitHubPrActionFailureReason,
 } from './github-pr-actions.js';
@@ -32,10 +31,8 @@ const RETARGET_BRANCH_LIMIT = 50;
 
 export interface GitHubPullRequestRetargetInfo {
   state: SessionPrState;
-  isDraft: boolean;
   isCrossRepository?: boolean;
   title?: string;
-  headSha?: string;
   headRefName?: string;
   baseRefName?: string;
   defaultBranch?: string;
@@ -81,6 +78,10 @@ export type RetargetGitHubPullRequestBaseResult =
       binary?: string;
     };
 
+// prettier-ignore
+// eslint-disable-next-line no-control-regex
+const INVALID_REF_CHARS = /[\x00-\x20\x7f-\x9f\u200b-\u200d\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff~^:?*[\\]/;
+
 function hasAnyControlChar(value: string): boolean {
   for (const ch of value) {
     const code = ch.charCodeAt(0);
@@ -93,8 +94,7 @@ export function isValidGitHubBaseBranchName(value: string): boolean {
   if (
     value.length === 0 ||
     value.length > GITHUB_PR_BASE_REF_MAX ||
-    hasAnyControlChar(value) ||
-    /\s/.test(value)
+    INVALID_REF_CHARS.test(value)
   ) {
     return false;
   }
@@ -225,10 +225,8 @@ const GH_RETARGET_INFO_QUERY = `query($owner: String!, $repo: String!, $number: 
     }
     pullRequest(number: $number) {
       state
-      isDraft
       isCrossRepository
       title
-      headRefOid
       headRefName
       baseRefName
       viewerCanUpdate
@@ -330,11 +328,6 @@ function parseRetargetInfoResponse(stdout: string):
     typeof pr['title'] === 'string'
       ? sanitizeBoundedText(pr['title'], TITLE_MAX) || undefined
       : undefined;
-  const headSha =
-    typeof pr['headRefOid'] === 'string' &&
-    isValidGitHubHeadSha(pr['headRefOid'].trim())
-      ? pr['headRefOid'].trim()
-      : undefined;
   const viewerCanUpdate =
     typeof pr['viewerCanUpdate'] === 'boolean'
       ? pr['viewerCanUpdate']
@@ -366,10 +359,8 @@ function parseRetargetInfoResponse(stdout: string):
     kind: 'ok',
     data: {
       state,
-      isDraft: pr['isDraft'] === true,
       ...(isCrossRepository !== undefined ? { isCrossRepository } : {}),
       ...(title ? { title } : {}),
-      ...(headSha ? { headSha } : {}),
       ...(headRefName ? { headRefName } : {}),
       ...(baseRefName ? { baseRefName } : {}),
       ...(defaultBranch ? { defaultBranch } : {}),

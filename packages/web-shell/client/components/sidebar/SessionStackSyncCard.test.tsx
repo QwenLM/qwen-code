@@ -564,7 +564,9 @@ describe('useStackSyncFollowUp', () => {
         sessionId?: string;
         workspaceCwd?: string;
       };
-      submitCurrentSession: (prompt: string) => boolean;
+      submitCurrentSession: (
+        prompt: string,
+      ) => 'accepted' | 'refused' | 'uncertain';
     },
   ) {
     let send:
@@ -621,7 +623,7 @@ describe('useStackSyncFollowUp', () => {
         sessionId: 'current-session',
         workspaceCwd: '/repo',
       }),
-      submitCurrentSession: vi.fn(() => true),
+      submitCurrentSession: vi.fn(() => 'accepted' as const),
     });
 
     await send()('other-session', 'rebase please', '/other-repo');
@@ -636,7 +638,7 @@ describe('useStackSyncFollowUp', () => {
 
   it('submits through the normal prompt flow when targeting the current session', async () => {
     const runSendCommand = vi.fn().mockResolvedValue(true);
-    const submitCurrentSession = vi.fn(() => true);
+    const submitCurrentSession = vi.fn(() => 'accepted' as const);
     const send = mountSend(runSendCommand, {
       getCurrentSession: () => ({
         sessionId: 'downstream-session',
@@ -658,12 +660,28 @@ describe('useStackSyncFollowUp', () => {
         sessionId: 'current-session',
         workspaceCwd: '/repo',
       }),
-      submitCurrentSession: vi.fn(() => false),
+      submitCurrentSession: vi.fn(() => 'refused' as const),
     });
 
     await expect(
       send()('current-session', 'rebase please', '/repo'),
     ).rejects.toThrow('t:sidebar.stackSync.refused');
+    expect(runSendCommand).not.toHaveBeenCalled();
+  });
+
+  it('reports delivery-unknown when the current-session outcome is uncertain', async () => {
+    const runSendCommand = vi.fn().mockResolvedValue(true);
+    const send = mountSend(runSendCommand, {
+      getCurrentSession: () => ({
+        sessionId: 'current-session',
+        workspaceCwd: '/repo',
+      }),
+      submitCurrentSession: vi.fn(() => 'uncertain' as const),
+    });
+
+    await expect(
+      send()('current-session', 'rebase please', '/repo'),
+    ).rejects.toThrow('t:sidebar.stackSync.deliveryUncertain');
     expect(runSendCommand).not.toHaveBeenCalled();
   });
 });

@@ -80,7 +80,6 @@ function filesPayload(
     v: 1,
     workspaceCwd: '/repo',
     available: true,
-    number: 108,
     files: [
       {
         path: 'packages/core/src/utils/github-pr-template.ts',

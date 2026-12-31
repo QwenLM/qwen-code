@@ -146,6 +146,7 @@ describe('PrDecisionConsole retarget support', () => {
             <PrDecisionConsole
               pr={samplePr()}
               workspaceCwd="/repo"
+              now={1_800_000_000}
               stackSessions={stackSessions}
               onDecisionMutated={onDecisionMutated}
             />
@@ -206,10 +207,8 @@ describe('PrDecisionConsole retarget support', () => {
         if (path.includes('/retarget-info')) {
           return {
             state: 'open',
-            isDraft: false,
             isCrossRepository: false,
             title: 'feat(web-shell): stacked PR in console',
-            headSha: HEAD_SHA,
             headRefName: 'feat/child',
             baseRefName: 'feat/parent',
             defaultBranch: 'main',
@@ -273,10 +272,8 @@ describe('PrDecisionConsole retarget support', () => {
         if (path.includes('/retarget-info')) {
           return {
             state: 'open',
-            isDraft: false,
             isCrossRepository: false,
             title: 'feat(web-shell): stacked PR in console',
-            headSha: HEAD_SHA,
             headRefName: 'feat/child',
             baseRefName: 'feat/parent',
             defaultBranch: 'main',
@@ -317,6 +314,7 @@ describe('PrDecisionConsole retarget support', () => {
     });
 
     expect(onMutated).toHaveBeenCalledTimes(1);
+    expect(onMutated).toHaveBeenCalledWith(true);
     await vi.waitFor(() => {
       expect(decisionLoads).toBeGreaterThanOrEqual(2);
     });

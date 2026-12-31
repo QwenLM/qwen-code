@@ -167,7 +167,6 @@ describe('session-pr-retarget-route', () => {
     const getRetargetInfo = vi.fn(async () => ({
       kind: 'ok' as const,
       state: 'open' as const,
-      isDraft: false,
       isCrossRepository: false,
       title: 'Stacked child PR',
       headRefName: 'feat/child',
@@ -379,5 +378,111 @@ describe('session-pr-retarget-route', () => {
     expect(merged.status).toBe(409);
     expect(merged.body.code).toBe('pr_terminal');
     expect(retargetPr).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 when the workspace generation is already closed', async () => {
+    const closed = createRuntimeWithDirs(tmpRoot, 'closed', true, true, true);
+    seedSessionWithPrs(closed, sessionId, [
+      {
+        number: 102,
+        url: 'https://github.com/QwenLM/qwen-code/pull/102',
+        state: 'open',
+        headRefName: 'feat/child',
+        baseRefName: 'feat/parent',
+      },
+    ]);
+    const getRetargetInfo = vi.fn();
+    const retargetPr = vi.fn();
+    const { app } = createApp({
+      runtimes: [closed],
+      getRetargetInfo,
+      retargetPr,
+    });
+    const base = `/workspaces/${encodeURIComponent(closed.workspaceCwd)}/session/${sessionId}/prs/102`;
+
+    const infoRes = await request(app).get(`${base}/retarget-info`);
+    expect(infoRes.status).toBe(503);
+    expect(infoRes.body.code).toBe('workspace_runtime_unavailable');
+    expect(getRetargetInfo).not.toHaveBeenCalled();
+
+    const retargetRes = await request(app)
+      .post(`${base}/retarget`)
+      .send({ baseBranch: 'main', expectedBaseRefName: 'feat/parent' });
+    expect(retargetRes.status).toBe(503);
+    expect(retargetRes.body.code).toBe('workspace_runtime_unavailable');
+    expect(retargetPr).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 when the generation closes during a failing GitHub outcome', async () => {
+    const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
+    seedSessionWithPrs(primary, sessionId, [
+      {
+        number: 102,
+        url: 'https://github.com/QwenLM/qwen-code/pull/102',
+        state: 'open',
+        headRefName: 'feat/child',
+        baseRefName: 'feat/parent',
+      },
+    ]);
+    const getApp = createApp({
+      runtimes: [primary],
+      getRetargetInfo: vi.fn(async () => {
+        primary.generationGuard?.close();
+        return {
+          kind: 'error' as const,
+          reason: 'forbidden' as const,
+          message: 'denied',
+        };
+      }),
+    });
+    const base = `/workspaces/${encodeURIComponent(primary.workspaceCwd)}/session/${sessionId}/prs/102`;
+    const infoRes = await request(getApp.app).get(`${base}/retarget-info`);
+    expect(infoRes.status).toBe(503);
+    expect(infoRes.body.code).toBe('workspace_runtime_unavailable');
+
+    const postRuntime = createRuntimeWithDirs(
+      tmpRoot,
+      'post-runtime',
+      true,
+      true,
+    );
+    seedSessionWithPrs(postRuntime, sessionId, [
+      {
+        number: 102,
+        url: 'https://github.com/QwenLM/qwen-code/pull/102',
+        state: 'open',
+        headRefName: 'feat/child',
+        baseRefName: 'feat/parent',
+      },
+    ]);
+    const retargetPr = vi.fn(async () => {
+      postRuntime.generationGuard?.close();
+      return {
+        kind: 'error' as const,
+        reason: 'forbidden' as const,
+        message: 'denied',
+      };
+    });
+    const postApp = createApp({ runtimes: [postRuntime], retargetPr });
+    const retargetRes = await request(postApp.app)
+      .post(
+        `/workspaces/${encodeURIComponent(postRuntime.workspaceCwd)}/session/${sessionId}/prs/102/retarget`,
+      )
+      .send({ baseBranch: 'main', expectedBaseRefName: 'feat/parent' });
+    expect(retargetRes.status).toBe(503);
+    expect(retargetRes.body.code).toBe('workspace_runtime_unavailable');
+    expect(retargetPr).toHaveBeenCalledTimes(1);
+  });
+
+  it('stamps no-store and nosniff headers on read errors', async () => {
+    const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
+    seedSessionWithPrs(primary, sessionId, []);
+    const { app } = createApp({ runtimes: [primary] });
+    const res = await request(app).get(
+      `/workspaces/${encodeURIComponent(primary.workspaceCwd)}/session/${sessionId}/prs/102/retarget-info`,
+    );
+    expect(res.status).toBe(404);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
   });
 });

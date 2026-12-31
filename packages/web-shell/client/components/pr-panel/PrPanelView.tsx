@@ -673,7 +673,7 @@ export function PrPanelView({
   const decision = decisionResponse?.decision;
   const catalogSessions = useStackCatalogSessions(
     workspaceCwd,
-    retargetSupported && decision !== undefined,
+    (retargetSupported || actionsSupported) && decision !== undefined,
   );
   const effectivePrUrl = decision?.url || discussion?.url || prUrl;
   const target = useMemo(

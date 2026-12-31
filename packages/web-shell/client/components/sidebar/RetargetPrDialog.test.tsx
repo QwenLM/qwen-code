@@ -19,6 +19,7 @@ import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { SessionDetailsContent } from './SessionDetailsTooltip';
 import type { SessionPrActionHandlers } from './session-pr-actions';
+import { StackSyncDeliveryUncertainError } from './session-pr-stack-context';
 
 const HEAD_SHA = 'a'.repeat(40);
 
@@ -62,10 +63,8 @@ function makeRetargetInfo(
 ): DaemonSessionPrRetargetInfo {
   return {
     state: 'open',
-    isDraft: false,
     isCrossRepository: false,
     title: 'feat: stacked child PR',
-    headSha: HEAD_SHA,
     headRefName: 'feat/child',
     baseRefName: 'feat/parent',
     defaultBranch: 'main',
@@ -405,7 +404,9 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       stackSessions: [parent, child],
       prActions: {
         merge: {
-          getMergeInfo: vi.fn(async () => makeMergeInfo()),
+          getMergeInfo: vi.fn(async () =>
+            makeMergeInfo({ baseRefName: 'origin/feat/parent' }),
+          ),
           merge: vi.fn(),
           enableAutoMerge: vi.fn(),
           disableAutoMerge: vi.fn(),
@@ -965,9 +966,12 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       '[data-web-shell-retarget-custom-toggle]',
     );
     expect(customToggle).not.toBeNull();
+    expect(customToggle?.className).toContain('max-md:min-h-11');
+    expect(customToggle?.getAttribute('aria-expanded')).toBe('false');
     await act(async () => {
       customToggle?.click();
     });
+    expect(customToggle?.getAttribute('aria-expanded')).toBe('true');
     const input = portal.querySelector<HTMLInputElement>(
       '[data-web-shell-retarget-branch-input]',
     );
@@ -1018,6 +1022,131 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       baseBranch: 'release/9.9',
       expectedBaseRefName: 'main',
     });
+  });
+
+  it('disables session sync for an open upstream PR without a merged retarget target', async () => {
+    const parentPr = makePr({
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'open',
+      headRefName: 'feat/parent',
+      baseRefName: 'main',
+    });
+    const childPr = makePr();
+    const parent = makeSession('s-parent', [parentPr]);
+    const child = makeSession('s-child', [childPr]);
+    const sendSync = vi.fn(async () => {});
+
+    await renderDetails({
+      session: child,
+      label: 'Child session',
+      stackSessions: [parent, child],
+      prActions: {
+        retarget: {
+          getRetargetInfo: vi.fn(async () =>
+            makeRetargetInfo({
+              baseRefName: 'feat/parent',
+              branches: ['main', 'feat/parent'],
+            }),
+          ),
+          retarget: vi.fn(),
+        },
+      },
+      onSendSyncFollowUp: sendSync,
+    });
+    const retargetBtn = host.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-retarget="${childPr.url}"]`,
+    );
+    await act(async () => {
+      retargetBtn?.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const syncRadio = portal.querySelector<HTMLInputElement>(
+      '[data-web-shell-retarget-mode="sync"]',
+    );
+    expect(syncRadio).not.toBeNull();
+    await act(async () => {
+      syncRadio?.click();
+    });
+    const syncPanel = portal.querySelector(
+      '[data-web-shell-retarget-sync-panel]',
+    );
+    expect(syncPanel?.textContent).not.toContain('origin/main');
+    expect(
+      portal.querySelector('[data-web-shell-retarget-sync-target-missing]'),
+    ).not.toBeNull();
+    const sendBtn = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-retarget-submit-sync]',
+    );
+    expect(sendBtn?.disabled).toBe(true);
+    await act(async () => {
+      sendBtn?.click();
+    });
+    expect(sendSync).not.toHaveBeenCalled();
+  });
+
+  it('reports delivery-unknown and blocks retry when sync admission is uncertain', async () => {
+    const parentPr = makePr({
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'merged',
+      headRefName: 'feat/parent',
+      baseRefName: 'main',
+    });
+    const childPr = makePr();
+    const parent = makeSession('s-parent', [parentPr]);
+    const child = makeSession('s-child', [childPr]);
+    const sendSync = vi.fn(async () => {
+      throw new StackSyncDeliveryUncertainError(
+        'Delivery could not be confirmed; check the session before retrying.',
+      );
+    });
+
+    await renderDetails({
+      session: child,
+      label: 'Child session',
+      stackSessions: [parent, child],
+      prActions: {
+        retarget: {
+          getRetargetInfo: vi.fn(async () => makeRetargetInfo()),
+          retarget: vi.fn(),
+        },
+      },
+      onSendSyncFollowUp: sendSync,
+    });
+    const retargetBtn = host.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-retarget="${childPr.url}"]`,
+    );
+    await act(async () => {
+      retargetBtn?.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const sendBtn = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-retarget-submit-sync]',
+    );
+    await act(async () => {
+      sendBtn?.click();
+    });
+    expect(sendSync).toHaveBeenCalledTimes(1);
+    const dialog = portal.querySelector(
+      '[data-web-shell-retarget-pr-dialog="102"]',
+    );
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain('Delivery could not be confirmed');
+    const blocked = dialog?.querySelector<HTMLButtonElement>(
+      '[data-web-shell-retarget-submit-sync]',
+    );
+    expect(blocked?.disabled).toBe(true);
+    await act(async () => {
+      blocked?.click();
+    });
+    expect(sendSync).toHaveBeenCalledTimes(1);
   });
 
   it('keeps action feedback visible after the PR becomes terminal', async () => {

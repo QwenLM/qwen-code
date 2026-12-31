@@ -83,6 +83,11 @@ describe('github-pr-retarget', () => {
         'HEAD',
         '@',
         'a'.repeat(256),
+        'feat/\u202espoof',
+        'feat/\u2066isolate',
+        'feat/\u200bzero',
+        'feat/\u0085c1',
+        'feat/\u2028line',
       ]) {
         expect({ bad, valid: isValidGitHubBaseBranchName(bad) }).toEqual({
           bad,
@@ -131,10 +136,8 @@ describe('github-pr-retarget', () => {
       expect(res).toEqual({
         kind: 'ok',
         state: 'open',
-        isDraft: false,
         isCrossRepository: false,
         title: 'feat: stacked child PR',
-        headSha: 'b'.repeat(40),
         headRefName: 'feat/downstream',
         baseRefName: 'feat/upstream',
         defaultBranch: 'main',
@@ -178,7 +181,7 @@ describe('github-pr-retarget', () => {
       expect(res.kind).toBe('ok');
       if (res.kind === 'ok') {
         expect(res.branches).toEqual(['main', 'feat/upstream']);
-        expect(res.isDraft).toBe(true);
+        expect(res.isCrossRepository).toBe(true);
       }
     });
 
@@ -217,6 +220,43 @@ describe('github-pr-retarget', () => {
         tmpDir,
       );
       expect(internal).toMatchObject({ kind: 'error', reason: 'failed' });
+
+      const typeOnlyCases = [
+        { type: 'FORBIDDEN', reason: 'forbidden' },
+        { type: 'UNPROCESSABLE', reason: 'unprocessable' },
+      ] as const;
+      for (const entry of typeOnlyCases) {
+        mockExecOnce({
+          stdout: JSON.stringify({
+            data: { repository: { pullRequest: null } },
+            errors: [{ type: entry.type, message: 'Not permitted' }],
+          }),
+        });
+        const parsed = await fetchGitHubPullRequestRetargetInfo(
+          'https://github.com/QwenLM/qwen-code/pull/999',
+          tmpDir,
+        );
+        expect(parsed).toMatchObject({
+          kind: 'error',
+          reason: entry.reason,
+        });
+
+        mockExecOnce({
+          error: new Error('gh exited with status 1'),
+          stdout: JSON.stringify({
+            data: { repository: { pullRequest: null } },
+            errors: [{ type: entry.type, message: 'Not permitted' }],
+          }),
+        });
+        const failedExit = await fetchGitHubPullRequestRetargetInfo(
+          'https://github.com/QwenLM/qwen-code/pull/999',
+          tmpDir,
+        );
+        expect(failedExit).toMatchObject({
+          kind: 'error',
+          reason: entry.reason,
+        });
+      }
     });
 
     it('maps GraphQL not-found errors', async () => {

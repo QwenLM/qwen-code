@@ -116,10 +116,8 @@ function stubRetargetRoutes() {
       if (path.includes('/retarget-info')) {
         return Promise.resolve({
           state: 'open',
-          isDraft: false,
           isCrossRepository: false,
           title: 'feat(web-shell): retarget files',
-          headSha: SAMPLE_HEAD_SHA,
           headRefName: 'feat/child',
           baseRefName: 'feat/parent',
           defaultBranch: 'main',
@@ -199,6 +197,24 @@ describe('PrPanelView retarget support', () => {
     expect(warning?.textContent).toContain('#101');
     expect(warning?.textContent).toContain('feat/parent');
   }
+
+  it('derives the merge guardrail from the catalog when retarget capability is absent', async () => {
+    workspaceMockState.features = [
+      'workspace_github_pr_decision',
+      'workspace_github_pr_actions',
+    ];
+    stubRetargetRoutes();
+    mount(makeStackedPrSessions());
+    await flush();
+
+    await act(async () => byId('pr-panel-merge-btn')!.click());
+    await flush();
+    const warning = document.body.querySelector(
+      '[data-web-shell-merge-pr-stack-warning="open-upstream"]',
+    );
+    expect(warning?.textContent).toContain('#101');
+    expect(warning?.textContent).toContain('feat/parent');
+  });
 
   it('reports the open downstream PR after merging', async () => {
     await openStackedMerge();

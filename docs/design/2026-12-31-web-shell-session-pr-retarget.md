@@ -68,13 +68,14 @@ retargeting:
 ### 1. Core GitHub Primitive (`packages/core/src/utils/github-pr-retarget.ts`)
 
 - `isValidGitHubBaseBranchName(raw)`: validates ref syntax (`1..255` chars, no
-  control chars, whitespace, `~ ^ : ? * [ \`, `..`, `@{`, leading `-`/`.`/`/`,
-  trailing `.`/`/`/`.lock`, `//`, `@`, or `HEAD`).
+  control chars, whitespace, bidi/zero-width/C1 controls, `~ ^ : ? * [ \`, `..`,
+  `@{`, leading `-`/`.`/`/`, trailing `.`/`/`/`.lock`, `//`, `@`, or `HEAD`).
 - `fetchGitHubPullRequestRetargetInfo(url, cwd, options)`: single bounded
-  GraphQL query returning `state`, `isDraft`, `title`, `headSha`, `headRefName`,
-  `baseRefName`, `defaultBranch`, up to 50 repository branch names (alphabetical
-  with `defaultBranch` hoisted first), `branchesTruncated`, `viewerLogin`, and
-  `viewerCanUpdate`.
+  GraphQL query returning `state`, `title`, `headRefName`, `baseRefName`,
+  `defaultBranch`, up to 50 repository branch names (alphabetical with
+  `defaultBranch` hoisted first), `branchesTruncated`, `viewerLogin`, and
+  `viewerCanUpdate`; GraphQL errors are typed first and message-matched as a
+  fallback.
 - `retargetGitHubPullRequestBase(url, cwd, options)`:
   - Validates URL, `cwd`, `baseBranch`, `expectedBaseRefName`, and rejects
     no-op changes (`baseBranch === expectedBaseRefName`).
@@ -100,7 +101,8 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
   - `GET /workspaces/:workspace/session/:id/prs/:number/retarget-info`
   - `POST /workspaces/:workspace/session/:id/prs/:number/retarget`
   - Enforces trusted workspace, bound non-terminal GitHub PR lookup, host
-    allowlist, generation guard, abort scope, and `deps.mutate({ strict: true })`
+    allowlist, generation guard before branching on GitHub outcomes, abort scope,
+    read-response headers before validation, and `deps.mutate({ strict: true })`
     on `POST`. A successful retarget invalidates the selected workspace's PR
     caches even when the head SHA stays the same. The route then attempts to
     refresh the bound PR sidecar and returns the refreshed `pr` when available.
@@ -133,8 +135,11 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     `targetsOpenUpstreamPr`, `upstreamSession`, `upstreamPr`,
     `recommendedBaseBranch`, `syncFollowUpPrompt`, and `downstreamOpenPrs`.
     Only PRs with a known upstream PR relationship are flagged as stacked; no
-    hard-coded default-branch name heuristic is used. Branch-name fallback
-    matching honors the shared trunk exclusion and explicit cleared dependency
+    hard-coded default-branch name heuristic is used. The derivation accepts an
+    optional resolved repository default branch (string or options object) and
+    treats it as trunk, falling back to the shared name list only when no
+    default branch is available. Branch-name fallback matching honors the shared
+    trunk exclusion, deterministic tie-breaks, and explicit cleared dependency
     marker rules (`dependsOnPrsUpdatedAt`), so ordinary PRs and explicitly
     cleared stacks are never revived as stacked targets.
   - `sendStackSyncFollowUp` locates the target by workspace and session ID: the
@@ -142,8 +147,10 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     call `/send` with the explicit target workspace (including cross-workspace
     popovers), avoiding self-send refusals and wrong-workspace delivery.
     Sync leaves the editor draft untouched. It reports success only after the
-    daemon accepts the prompt or the active session queues it. A refusal during
-    host preparation keeps the dialog open for retry.
+    daemon accepts the prompt or the active session queues it. Refusal,
+    delivery-unknown (admission started but outcome lost), and accepted are
+    distinct outcomes; delivery-unknown is reported without inviting a blind
+    retry.
   - The interactive entry supplies cached session pages through
     `StackCatalogSessionsContext` using `peekSessionCatalogWorkspaceSessions`
     and `subscribeCatalog`, so opening a popover never mints a new query key or
@@ -165,9 +172,13 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
        `session_pr_retarget`. The sync target is derived independently from the
        known upstream PR relationship (never from the direct-mode branch
        dropdown) and is preserved even when the fetched branch list is
-       truncated. When live `retarget-info` is supported, submit waits for the
-       live check, blocks terminal PRs, and shows a “no sync needed” notice if
-       the live base no longer targets the upstream branch. If the catalog loses
+       truncated; open-upstream PRs without a merged target branch show
+       “sync target missing” and disable dispatch. Unsafe shell-looking refs
+       are dropped from prompts rather than escaped. When live `retarget-info`
+       is supported, submit waits for the live check, blocks terminal PRs, and
+       shows a “no sync needed” notice if the live base no longer targets the
+       upstream branch; delivery-unknown disables retry until the dialog is
+       reopened. If the catalog loses
        the upstream relationship or its target branch, the dialog removes the
        preview and disables sync. A direct change already in flight can finish.
     2. **Change GitHub PR base only** (direct API): lets users select from
@@ -190,9 +201,11 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     `RetargetPrDialog` in direct API mode. Read-only viewers never see the
     mutating entry.
   - After a successful retarget, reloads decision/diff data and refetches the
-    files list: the detail view invalidates and refetches on decision mutation,
-    and the right panel reloads both ready and in-flight file requests so a
-    pre-retarget response cannot overwrite the new base diff.
+    files list: the detail view invalidates and refetches only for diff-changing
+    mutations (retarget / update-branch) while still refreshing the parent PR
+    list for every mutation, and the right panel reloads both ready and
+    in-flight file requests so a pre-retarget response cannot overwrite the new
+    base diff.
   - Both surfaces also derive the same stack context from the workspace session
     catalog for `MergePrDialog`, so open-upstream / upstream-merged guardrails
     and the shortcut into retargeting are never inert outside session popovers.

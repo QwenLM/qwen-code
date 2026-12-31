@@ -46,7 +46,6 @@ describe('DaemonClient session & workspace PR retarget', () => {
       if (call.method === 'GET') {
         return jsonResponse(200, {
           state: 'open',
-          isDraft: false,
           isCrossRepository: false,
           title: 'Stacked child PR',
           headRefName: 'feat/child',
@@ -103,7 +102,7 @@ describe('DaemonClient session & workspace PR retarget', () => {
 
   it('rejects malformed retarget-info payloads', async () => {
     const { fetch } = recordingFetch(() =>
-      jsonResponse(200, { state: 'open', isDraft: false, branches: 'bad' }),
+      jsonResponse(200, { state: 'open', branches: 'bad' }),
     );
     const client = new DaemonClient({
       baseUrl: 'http://127.0.0.1:4123',
@@ -149,7 +148,6 @@ describe('DaemonClient session & workspace PR retarget', () => {
       call.method === 'GET'
         ? jsonResponse(200, {
             state: 'open',
-            isDraft: false,
             baseRefName: 'feat/parent',
             defaultBranch: 'main',
             branches: ['main', 'feat/parent'],

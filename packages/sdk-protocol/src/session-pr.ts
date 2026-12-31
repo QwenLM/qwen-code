@@ -792,7 +792,6 @@ export function isDaemonSessionPrRetargetInfo(
   const branches = v['branches'];
   return (
     (state === 'open' || state === 'merged' || state === 'closed') &&
-    typeof v['isDraft'] === 'boolean' &&
     Array.isArray(branches) &&
     branches.length <= 100 &&
     branches.every(isRefName) &&
@@ -802,9 +801,6 @@ export function isDaemonSessionPrRetargetInfo(
       (typeof v['title'] === 'string' &&
         v['title'].length <= 512 &&
         !hasControlCharacter(v['title']))) &&
-    (v['headSha'] === undefined ||
-      (typeof v['headSha'] === 'string' &&
-        HEAD_SHA_PATTERN.test(v['headSha']))) &&
     (v['headRefName'] === undefined || isRefName(v['headRefName'])) &&
     (v['baseRefName'] === undefined || isRefName(v['baseRefName'])) &&
     (v['defaultBranch'] === undefined || isRefName(v['defaultBranch'])) &&

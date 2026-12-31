@@ -36,6 +36,8 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': 'Sync request sent',
   'sidebar.stackSync.failed': (v) => `Send failed: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'not accepted; retry in a moment',
+  'sidebar.stackSync.deliveryUncertain':
+    'Delivery could not be confirmed; check the session before retrying.',
   'sidebar.stackSync.close': 'Close',
   'sidebar.sessionPrStackUpstreamMergedHint': (v) =>
     `Upstream PR #${v?.['number'] ?? ''} merged · still targets ${v?.['base'] ?? ''}`,
@@ -130,6 +132,8 @@ export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
     `送信に失敗しました: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused':
     '受理されませんでした。しばらくしてから再試行してください',
+  'sidebar.stackSync.deliveryUncertain':
+    '配信を確認できませんでした。再試行する前にセッションを確認してください。',
   'sidebar.stackSync.close': '閉じる',
   'sidebar.sessionPrStackUpstreamMergedHint': (v) =>
     `上流 PR #${v?.['number'] ?? ''} マージ済み · 現在の対象: ${v?.['base'] ?? ''}`,
@@ -222,6 +226,8 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': '同步请求已发送',
   'sidebar.stackSync.failed': (v) => `发送失败：${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': '未被接受，请稍后重试',
+  'sidebar.stackSync.deliveryUncertain':
+    '无法确认是否已发送，请先检查会话再重试。',
   'sidebar.stackSync.close': '关闭',
   'sidebar.sessionPrStackUpstreamMergedHint': (v) =>
     `上游 PR #${v?.['number'] ?? ''} 已合入 · 当前仍指向 ${v?.['base'] ?? ''}`,
@@ -312,6 +318,8 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': '同步請求已傳送',
   'sidebar.stackSync.failed': (v) => `傳送失敗：${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': '未被接受，請稍後重試',
+  'sidebar.stackSync.deliveryUncertain':
+    '無法確認是否已傳送，請先檢查工作階段再重試。',
   'sidebar.stackSync.close': '關閉',
   'sidebar.sessionPrStackUpstreamMergedHint': (v) =>
     `上游 PR #${v?.['number'] ?? ''} 已合併 · 目前仍指向 ${v?.['base'] ?? ''}`,
@@ -405,6 +413,8 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': 'Запрос отправлен',
   'sidebar.stackSync.failed': (v) => `Ошибка отправки: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'не принято; повторите через мгновение',
+  'sidebar.stackSync.deliveryUncertain':
+    'Не удалось подтвердить доставку; проверьте сессию перед повтором.',
   'sidebar.stackSync.close': 'Закрыть',
   'sidebar.sessionPrStackUpstreamMergedHint': (v) =>
     `Верхний PR #${v?.['number'] ?? ''} слит · текущая база ${v?.['base'] ?? ''}`,
@@ -500,6 +510,8 @@ export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': 'تم إرسال طلب المزامنة',
   'sidebar.stackSync.failed': (v) => `فشل الإرسال: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'غير مقبول؛ أعد المحاولة بعد قليل',
+  'sidebar.stackSync.deliveryUncertain':
+    'تعذر تأكيد التسليم؛ تحقق من الجلسة قبل إعادة المحاولة.',
   'sidebar.stackSync.close': 'إغلاق',
   'sidebar.sessionPrStackUpstreamMergedHint': (v) =>
     `تم دمج PR المنبع #${v?.['number'] ?? ''} · ما زال يستهدف ${v?.['base'] ?? ''}`,

@@ -449,11 +449,8 @@ import {
   PrConsoleOpenerContext,
   type PrConsoleOpenRequest,
 } from './components/SessionPrBadge';
-import {
-  StackCatalogSessionsContext,
-  StackSyncFollowUpContext,
-} from './components/sidebar/session-pr-stack-context';
-import { useStackCatalogSessionsSource } from './session-catalog/use-stack-catalog-sessions';
+import type { StackSyncSubmitOutcome } from './components/sidebar/session-pr-stack-context';
+import { StackSyncContextProviders } from './components/sidebar/stack-sync-context-providers';
 import { useHostSessionPrRefreshFactory } from './components/sidebar/session-pr-refresh';
 import {
   restoreSessionStatusSummary,
@@ -4411,9 +4408,6 @@ export function App({
   }, []);
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const workspace = useWorkspace();
-  const stackCatalogSessionsSource = useStackCatalogSessionsSource(
-    workspace.client,
-  );
   const personalWorkerBridge = useAppPersonalWorkerBridge({
     managedAgentProvider,
     managedProviderKey,
@@ -16349,7 +16343,7 @@ export function App({
       inputAnnotations?: DaemonInputAnnotation[],
       submittedPrompt = text,
       onPromptAdmitted?: () => void,
-      onStackSyncResult?: (accepted: boolean) => void,
+      onStackSyncResult?: (outcome: StackSyncSubmitOutcome) => void,
     ) => {
       const normalizedInputAnnotations = inputAnnotations
         ? [...inputAnnotations]
@@ -16502,7 +16496,7 @@ export function App({
               reportError(err, 'Message could not be submitted');
             }
           } finally {
-            onStackSyncResult?.(queued);
+            onStackSyncResult?.(queued ? 'accepted' : 'refused');
           }
         })();
         lastSubmitDeferredRef.current = true;
@@ -23379,7 +23373,7 @@ export function App({
       files?: PromptFile[],
       commitComposerAccepted?: ComposerSubmitCommit,
       metadata?: ComposerSubmitMetadata,
-      onStackSyncResult?: (accepted: boolean) => void,
+      onStackSyncResult?: (outcome: StackSyncSubmitOutcome) => void,
     ) => {
       const submission = resolveComposerSubmission(submittedText, metadata);
       const { text, promptAnnotations } = submission;
@@ -23512,6 +23506,7 @@ export function App({
         let submittedExtraBlocks: PromptContentBlock[] | undefined;
         let admitted = false;
         let admissionStarted = false;
+        let stackSyncUncertain = false;
         let earlyAllocatedSessionId: string | undefined;
         const submissionIdempotencyKey = createPromptIdempotencyKey();
         const link = promptLinkAttribution.resolve(promptText, admissionOwner);
@@ -23532,7 +23527,6 @@ export function App({
           files: promptFiles,
           getText: () => submittedPromptText,
           getInputAnnotations: () => submittedInputAnnotations,
-          // A refused stack sync has no editor draft to restore.
           getEditor: () => (onStackSyncResult ? null : editorRef.current),
           owner: admissionOwner,
           getCurrentSessionId: () => connectionRef.current.sessionId,
@@ -23605,7 +23599,7 @@ export function App({
               },
               onAdmitted: () => {
                 admitted = true;
-                onStackSyncResult?.(true);
+                onStackSyncResult?.('accepted');
                 acknowledgeReminder?.();
                 commitPr?.();
                 if (recovering && !earlyCommit.committed)
@@ -23688,6 +23682,7 @@ export function App({
               });
             }
             if (admissionUncertain) {
+              stackSyncUncertain = true;
               pushToast(
                 'warning',
                 formatDeliveryUncertainToast(
@@ -23713,9 +23708,9 @@ export function App({
           markPastedImagesSubmitted(promptImages);
         void attempt().finally(() => {
           releaseUnusedImages();
-          if (!admitted) onStackSyncResult?.(false);
+          if (!admitted)
+            onStackSyncResult?.(stackSyncUncertain ? 'uncertain' : 'refused');
         });
-        // Stack sync waits for admission even without a host preflight.
         lastSubmitDeferredRef.current =
           clearComposerOnPromptStart || onStackSyncResult !== undefined;
         return clearComposerOnPromptStart ? false : true;
@@ -25201,25 +25196,12 @@ export function App({
 
   const handleSubmitRef = useRef(handleSubmit);
   handleSubmitRef.current = handleSubmit;
-  const submitStackSync = useCallback(
-    (prompt: string, onStackSyncResult: (accepted: boolean) => void) =>
-      // A stack action submits its own text and must not commit the editor draft.
-      handleSubmitRef.current(
-        prompt,
-        undefined,
-        undefined,
-        NOOP,
-        undefined,
-        onStackSyncResult,
-      ),
-    [],
-  );
   const sendStackSyncFollowUp = useAppStackSyncFollowUp({
     runSendCommand,
     t,
     connectionRef,
     lastSubmitDeferredRef,
-    submit: submitStackSync,
+    handleSubmitRef,
   });
   const handleEditorSubmit = useCallback(
     (
@@ -29407,11 +29389,11 @@ export function App({
           <PrConsoleOpenerContext.Provider
             value={projectFeaturesAvailable ? openPrDecisionConsole : undefined}
           >
-          <StackSyncFollowUpContext.Provider
-            value={projectFeaturesAvailable ? sendStackSyncFollowUp : undefined}
-          >
-          <StackCatalogSessionsContext.Provider
-            value={stackCatalogSessionsSource}
+          <StackSyncContextProviders
+            stackSyncFollowUp={
+              projectFeaturesAvailable ? sendStackSyncFollowUp : undefined
+            }
+            workspaceClient={workspace.client}
           >
         <div
           ref={appRootRef}
@@ -33106,8 +33088,7 @@ export function App({
           </PromptLinkFeature>
           </GeneratedUiRuntimeProvider>
         </div>
-          </StackCatalogSessionsContext.Provider>
-          </StackSyncFollowUpContext.Provider>
+          </StackSyncContextProviders>
           </PrConsoleOpenerContext.Provider>
         <FontScaleRootSync rootRef={appRootRef} portalRoot={portalRoot} />
         </FontScaleProvider>

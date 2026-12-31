@@ -79,7 +79,7 @@ export interface PrDecisionConsoleProps {
   repo?: string;
   now: number;
   stackSessions?: readonly DaemonSessionSummary[];
-  onDecisionMutated?: () => void;
+  onDecisionMutated?: (diffChanged?: boolean) => void;
   onDecisionLoaded?: (decision: DaemonGitHubPrDecision) => void;
 }
 
@@ -409,12 +409,16 @@ export function PrDecisionConsole({
   );
 
   const handleAfterMutation = useCallback(
-    (resultText?: string, kind: 'success' | 'error' = 'success') => {
+    (
+      resultText?: string,
+      kind: 'success' | 'error' = 'success',
+      diffChanged = false,
+    ) => {
       if (resultText) {
         setFeedback({ kind, text: resultText });
       }
       setConfirmCloseOpen(false);
-      onDecisionMutatedRef.current?.();
+      onDecisionMutatedRef.current?.(diffChanged);
       void loadDecision(true);
     },
     [loadDecision],
@@ -513,10 +517,11 @@ export function PrDecisionConsole({
     setFeedback(null);
     try {
       const result = await fn();
+      const diffChanged = actionKey === 'update-branch';
       if (typeof result === 'string') {
-        handleAfterMutation(result);
+        handleAfterMutation(result, 'success', diffChanged);
       } else {
-        handleAfterMutation(result.text, result.kind);
+        handleAfterMutation(result.text, result.kind, diffChanged);
       }
     } catch (err) {
       setFeedback({
@@ -1783,6 +1788,8 @@ export function PrDecisionConsole({
               t('prDecision.actions.baseUpdated', {
                 branch: outcome.baseBranch ?? '',
               }),
+              'success',
+              true,
             )
           }
         />

@@ -145,6 +145,14 @@ export function registerSessionPrRetargetRoutes(
         route,
       );
       if (!runtime) return;
+      applyReadHeaders(res);
+      try {
+        runtime.generationGuard?.assertOpen();
+      } catch (err) {
+        if (sendGenerationClosedError(res, err)) return;
+        deps.sendBridgeError(res, err, { route });
+        return;
+      }
       const ids = validateSessionAndPr(req, res);
       if (!ids) return;
       const abortScope = createRequestAbortScope(res);
@@ -173,6 +181,7 @@ export function registerSessionPrRetargetRoutes(
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
           return;
         }
+        runtime.generationGuard?.assertOpen();
         if (outcome.kind === 'error') {
           sendActionError(
             res,
@@ -190,9 +199,7 @@ export function registerSessionPrRetargetRoutes(
           );
           return;
         }
-        runtime.generationGuard?.assertOpen();
         const { kind: _kind, ...info } = outcome;
-        applyReadHeaders(res);
         res.status(200).json(info);
       } catch (err) {
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
@@ -218,6 +225,13 @@ export function registerSessionPrRetargetRoutes(
         route,
       );
       if (!runtime) return;
+      try {
+        runtime.generationGuard?.assertOpen();
+      } catch (err) {
+        if (sendGenerationClosedError(res, err)) return;
+        deps.sendBridgeError(res, err, { route });
+        return;
+      }
       const ids = validateSessionAndPr(req, res);
       if (!ids) return;
       const parsedBody = parseRetargetBody(req, res);
@@ -256,6 +270,7 @@ export function registerSessionPrRetargetRoutes(
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
           return;
         }
+        runtime.generationGuard?.assertOpen();
         if (outcome.kind === 'error') {
           sendActionError(
             res,
@@ -283,7 +298,6 @@ export function registerSessionPrRetargetRoutes(
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
           return;
         }
-        runtime.generationGuard?.assertOpen();
         res.status(200).json({
           retargeted: true,
           previousBaseRefName: outcome.previousBaseRefName,

@@ -67,6 +67,7 @@ export function registerWorkspaceGitHubPrRetargetRoutes(
         'GET /workspaces/:workspace/github/prs/:number/retarget-info';
       const runtime = resolveTrustedRuntimeOrRespond(deps, req, res, route);
       if (!runtime) return;
+      applyReadHeaders(res);
       const prNumber = parsePrNumberParam(req, res);
       if (prNumber === null) return;
       const repoResult = parseRepoSelector(req, undefined, res);
@@ -88,6 +89,7 @@ export function registerWorkspaceGitHubPrRetargetRoutes(
             signal,
           });
           if (signal.aborted || res.writableEnded || res.destroyed) return;
+          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (outcome.kind === 'error') {
             sendMappedActionFailure(
               res,
@@ -99,9 +101,7 @@ export function registerWorkspaceGitHubPrRetargetRoutes(
             );
             return;
           }
-          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           const { kind: _kind, ...info } = outcome;
-          applyReadHeaders(res);
           res.status(200).json(info);
         },
       );
@@ -173,6 +173,7 @@ export function registerWorkspaceGitHubPrRetargetRoutes(
             deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           }
           if (signal.aborted || res.writableEnded || res.destroyed) return;
+          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (outcome.kind === 'error') {
             sendMappedActionFailure(
               res,
@@ -184,7 +185,6 @@ export function registerWorkspaceGitHubPrRetargetRoutes(
             );
             return;
           }
-          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             retargeted: true,
             previousBaseRefName: outcome.previousBaseRefName,

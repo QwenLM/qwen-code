@@ -5,7 +5,10 @@
  */
 
 import { useCallback, type RefObject } from 'react';
-import type { StackSyncFollowUpHandler } from './session-pr-stack-context';
+import type {
+  StackSyncFollowUpHandler,
+  StackSyncSubmitOutcome,
+} from './session-pr-stack-context';
 import { useStackSyncFollowUp } from './SessionStackSyncCard';
 
 export interface AppStackSyncFollowUpOptions {
@@ -21,10 +24,16 @@ export interface AppStackSyncFollowUpOptions {
     workspaceCwd?: string;
   }>;
   lastSubmitDeferredRef: { current: boolean };
-  submit: (
-    prompt: string,
-    onStackSyncResult: (accepted: boolean) => void,
-  ) => boolean;
+  handleSubmitRef: RefObject<
+    (
+      prompt: string,
+      images?: undefined,
+      files?: undefined,
+      commitComposerAccepted?: () => void,
+      metadata?: undefined,
+      onStackSyncResult?: (outcome: StackSyncSubmitOutcome) => void,
+    ) => boolean
+  >;
 }
 
 export function useAppStackSyncFollowUp({
@@ -32,7 +41,7 @@ export function useAppStackSyncFollowUp({
   t,
   connectionRef,
   lastSubmitDeferredRef,
-  submit,
+  handleSubmitRef,
 }: AppStackSyncFollowUpOptions): StackSyncFollowUpHandler {
   const getCurrentSession = useCallback(
     () => ({
@@ -43,12 +52,28 @@ export function useAppStackSyncFollowUp({
   );
   const submitCurrentSession = useCallback(
     (prompt: string) =>
-      new Promise<boolean>((resolve) => {
+      new Promise<StackSyncSubmitOutcome>((resolve) => {
         lastSubmitDeferredRef.current = false;
-        const accepted = submit(prompt, resolve);
-        if (!lastSubmitDeferredRef.current) resolve(accepted);
+        let settled = false;
+        const finish = (outcome: StackSyncSubmitOutcome) => {
+          if (settled) return;
+          settled = true;
+          resolve(outcome);
+        };
+        // A stack action submits its own text and must not commit the editor draft.
+        const returned = handleSubmitRef.current(
+          prompt,
+          undefined,
+          undefined,
+          () => undefined,
+          undefined,
+          finish,
+        );
+        if (!lastSubmitDeferredRef.current) {
+          finish(returned ? 'accepted' : 'refused');
+        }
       }),
-    [lastSubmitDeferredRef, submit],
+    [handleSubmitRef, lastSubmitDeferredRef],
   );
   return useStackSyncFollowUp(
     runSendCommand,

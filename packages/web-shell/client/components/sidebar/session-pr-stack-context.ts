@@ -35,6 +35,21 @@ export type StackSyncFollowUpHandler = (
   targetWorkspaceCwd?: string,
 ) => Promise<void>;
 
+export type StackSyncSubmitOutcome = 'accepted' | 'refused' | 'uncertain';
+
+export class StackSyncDeliveryUncertainError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StackSyncDeliveryUncertainError';
+  }
+}
+
+export function isStackSyncDeliveryUncertainError(
+  error: unknown,
+): error is StackSyncDeliveryUncertainError {
+  return error instanceof StackSyncDeliveryUncertainError;
+}
+
 export const StackSyncFollowUpContext = createContext<
   StackSyncFollowUpHandler | undefined
 >(undefined);
@@ -180,6 +195,24 @@ function withDisplayedPr(
   return { ...session, prs: nextPrs } as StackSession;
 }
 
+export type StackTrunkOptions = string | { defaultBranch?: string } | undefined;
+
+function resolveDefaultBranch(options: StackTrunkOptions): string | undefined {
+  const raw = typeof options === 'string' ? options : options?.defaultBranch;
+  return normalizedStackBranch(raw);
+}
+
+export function isSameStackBranchRef(
+  left: string | undefined,
+  right: string | undefined,
+): boolean {
+  const normalizedLeft = normalizedStackBranch(left);
+  return (
+    normalizedLeft !== undefined &&
+    normalizedLeft === normalizedStackBranch(right)
+  );
+}
+
 /**
  * Derives stack retargeting signals for one displayed PR inside a session
  * popover or merge dialog using existing stack-lifecycle rules.
@@ -188,21 +221,25 @@ export function deriveSessionPrStackRetargetContext(
   sessions: readonly DaemonSessionSummary[],
   session: DaemonSessionSummary,
   displayedPr: DaemonSessionPrInfo,
+  trunkOptions?: StackTrunkOptions,
 ): SessionPrStackRetargetContext {
   const prRepo = prRepoKey(displayedPr);
   const baseRefName = displayedPr.baseRefName?.trim() || undefined;
   const headRefName = displayedPr.headRefName?.trim() || undefined;
+  const normalizedDefaultBranch = resolveDefaultBranch(trunkOptions);
+  const isTrunkBranch = (value: string | undefined) =>
+    isStackTrunkBranch(value) ||
+    (normalizedDefaultBranch !== undefined &&
+      normalizedStackBranch(value) === normalizedDefaultBranch);
   const isTerminal =
     displayedPr.state === 'merged' || displayedPr.state === 'closed';
+  const baseIsResolvedTrunk =
+    baseRefName !== undefined && isTrunkBranch(baseRefName);
 
   // Always compute known open downstream PRs targeting this PR's head branch
   // so post-merge notices can alert the user without auto-cascading.
   const downstreamOpenPrs: DownstreamStackedPrRef[] = [];
-  if (
-    headRefName &&
-    isDelivery(displayedPr) &&
-    !isStackTrunkBranch(headRefName)
-  ) {
+  if (headRefName && isDelivery(displayedPr) && !isTrunkBranch(headRefName)) {
     const seenDownstream = new Set<string>();
     for (const candidate of sessions) {
       if (candidate.sessionId === session.sessionId) continue;
@@ -212,7 +249,9 @@ export function deriveSessionPrStackRetargetContext(
         if (candidatePr.state === 'merged' || candidatePr.state === 'closed') {
           continue;
         }
-        if (candidatePr.baseRefName?.trim() !== headRefName) continue;
+        if (!isSameStackBranchRef(candidatePr.baseRefName, headRefName)) {
+          continue;
+        }
         if (prRepo && prRepoKey(candidatePr) !== prRepo) continue;
         if (seenDownstream.has(candidatePr.url)) continue;
         seenDownstream.add(candidatePr.url);
@@ -226,7 +265,7 @@ export function deriveSessionPrStackRetargetContext(
     }
   }
 
-  if (isTerminal || !isDelivery(displayedPr)) {
+  if (isTerminal || !isDelivery(displayedPr) || baseIsResolvedTrunk) {
     return {
       isStackedTarget: false,
       ...(baseRefName ? { baseRefName } : {}),
@@ -266,7 +305,7 @@ export function deriveSessionPrStackRetargetContext(
   const normalizedBase = normalizedStackBranch(baseRefName);
   const branchInferenceAllowed =
     normalizedBase !== undefined &&
-    !isStackTrunkBranch(normalizedBase) &&
+    !isTrunkBranch(normalizedBase) &&
     !stackBranchInferenceSuppressed(patchedSession);
   if (!lifecycleAppliesToThisPr && !upstreamPr && branchInferenceAllowed) {
     const matches: Array<{ session: StackSession; pr: StackPrInfo }> = [];
@@ -279,7 +318,7 @@ export function deriveSessionPrStackRetargetContext(
         if (
           !candidateHead ||
           candidateHead !== normalizedBase ||
-          isStackTrunkBranch(candidateHead)
+          isTrunkBranch(candidateHead)
         ) {
           continue;
         }
@@ -306,13 +345,13 @@ export function deriveSessionPrStackRetargetContext(
     }
   }
 
-  const baseIsTrunk = isStackTrunkBranch(normalizedBase);
+  const baseIsTrunk = isTrunkBranch(normalizedBase);
   const upstreamHead = normalizedStackBranch(upstreamPr?.headRefName);
   const upstreamHeadMatchesBase =
     !baseIsTrunk &&
     normalizedBase !== undefined &&
     upstreamHead !== undefined &&
-    !isStackTrunkBranch(upstreamHead) &&
+    !isTrunkBranch(upstreamHead) &&
     upstreamHead === normalizedBase;
 
   const needsRetargetAfterUpstreamMerge =
@@ -369,10 +408,10 @@ export function deriveSessionPrStackRetargetContext(
 function promptBranchToken(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
-  if (!isValidTargetBranchName(trimmed)) return undefined;
-  return SAFE_BRANCH_RE.test(trimmed)
-    ? `\`${trimmed}\``
-    : JSON.stringify(trimmed);
+  // Git accepts `$`, `;`, backticks and friends in a ref, and this prompt puts
+  // refs in a command position. A ref outside this safe set is dropped rather
+  // than escaped, matching buildStackSyncFollowUpPrompt's refToken rule.
+  return SAFE_BRANCH_RE.test(trimmed) ? `\`${trimmed}\`` : undefined;
 }
 
 function promptOriginBranchToken(raw: string | undefined): string | undefined {
@@ -452,6 +491,7 @@ export interface StackRetargetDisplayPr {
 export function deriveSessionPrStackRetargetContextForPr(
   sessions: readonly DaemonSessionSummary[] | undefined,
   pr: StackRetargetDisplayPr,
+  trunkOptions?: StackTrunkOptions,
 ): SessionPrStackRetargetContext | undefined {
   if (!sessions?.length) return undefined;
   const normalizedState: DaemonSessionPrInfo['state'] | undefined =
@@ -487,5 +527,6 @@ export function deriveSessionPrStackRetargetContextForPr(
     sessions,
     matched.session,
     displayedPr,
+    trunkOptions,
   );
 }

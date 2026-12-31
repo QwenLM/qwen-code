@@ -21,7 +21,11 @@ import {
   type StackBlockedReason,
   type StackDownstream,
 } from './session-stack-lifecycle';
-import type { StackSyncFollowUpHandler } from './session-pr-stack-context';
+import {
+  StackSyncDeliveryUncertainError,
+  type StackSyncFollowUpHandler,
+  type StackSyncSubmitOutcome,
+} from './session-pr-stack-context';
 import styles from './SessionStackSyncCard.module.css';
 
 const STACK_POLL_INTERVAL_MS = 30_000;
@@ -84,7 +88,9 @@ export function useStackSyncFollowUp(
     sessionId?: string;
     workspaceCwd?: string;
   },
-  submitCurrentSession?: (prompt: string) => boolean | Promise<boolean>,
+  submitCurrentSession?: (
+    prompt: string,
+  ) => StackSyncSubmitOutcome | Promise<StackSyncSubmitOutcome>,
 ): StackSyncFollowUpHandler {
   return useCallback(
     async (
@@ -105,7 +111,13 @@ export function useStackSyncFollowUp(
         current?.sessionId === targetSessionId &&
         sameWorkspace
       ) {
-        if (!(await submitCurrentSession(prompt))) {
+        const outcome = await submitCurrentSession(prompt);
+        if (outcome === 'uncertain') {
+          throw new StackSyncDeliveryUncertainError(
+            t('sidebar.stackSync.deliveryUncertain'),
+          );
+        }
+        if (outcome !== 'accepted') {
           throw new Error(t('sidebar.stackSync.refused'));
         }
         return;

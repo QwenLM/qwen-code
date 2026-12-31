@@ -75,6 +75,22 @@ describe('App stack sync in the current session', () => {
     expect(testState.prompt).toBe('');
   });
 
+  it('reports delivery-unknown when admission started and the connection drops', async () => {
+    mockSessionActions.sendPrompt.mockImplementationOnce(
+      async (_text, options) => {
+        options.onAdmissionStarted?.();
+        throw new Error('socket closed');
+      },
+    );
+    renderApp({ language: 'en' });
+    await flush();
+    await act(async () => {
+      await expect(sync()).rejects.toThrow('Delivery could not be confirmed');
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
+    expect(editorClear).not.toHaveBeenCalled();
+  });
+
   it('reports an early refusal even when host preparation is configured', async () => {
     mockConnection.loadingTranscript = true;
     const prepareSubmit = vi.fn(async () => undefined);

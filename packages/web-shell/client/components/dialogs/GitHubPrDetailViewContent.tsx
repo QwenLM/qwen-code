@@ -127,7 +127,7 @@ export interface PrDecisionConsoleRenderArgs {
   repo?: string;
   now: number;
   stackSessions?: readonly DaemonSessionSummary[];
-  onDecisionMutated?: () => void;
+  onDecisionMutated?: (diffChanged?: boolean) => void;
   onDecisionLoaded: (decision: DaemonGitHubPrDecision | null) => void;
 }
 
@@ -141,7 +141,7 @@ export interface GitHubPrDetailViewProps {
   now: number;
   onBack: () => void;
   onActionTriggered?: () => void;
-  onDecisionMutated?: () => void;
+  onDecisionMutated?: (diffChanged?: boolean) => void;
   /** Extension slot reserved for follow-up PR mutation actions (e.g. #20346). */
   extraActions?: ReactNode;
   /** Extension slot reserved for follow-up detail panels (e.g. #20282). */
@@ -188,10 +188,13 @@ export function GitHubPrDetailViewContent({
   const [filterQuery, setFilterQuery] = useState('');
   const [liveDecision, setLiveDecision] =
     useState<DaemonGitHubPrDecision | null>(null);
-  const handleDecisionMutated = useCallback(() => {
-    onDecisionMutated?.();
-    setReloadNonce((n) => n + 1);
-  }, [onDecisionMutated]);
+  const handleDecisionMutated = useCallback(
+    (diffChanged = false) => {
+      onDecisionMutated?.(diffChanged);
+      if (diffChanged) setReloadNonce((n) => n + 1);
+    },
+    [onDecisionMutated],
+  );
 
   useEffect(() => {
     backButtonRef.current?.focus();

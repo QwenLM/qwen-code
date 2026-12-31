@@ -26,7 +26,10 @@ import {
   extractPrActionErrorMessage,
   type SessionPrMergeHandlers,
 } from './session-pr-actions';
-import type { SessionPrStackRetargetContext } from './session-pr-stack-context';
+import {
+  isSameStackBranchRef,
+  type SessionPrStackRetargetContext,
+} from './session-pr-stack-context';
 
 export interface MergePrDialogProps {
   open: boolean;
@@ -568,9 +571,10 @@ export function MergePrDialog({
             {(stackContext?.needsRetargetAfterUpstreamMerge ||
               stackContext?.targetsOpenUpstreamPr) &&
               stackContext.upstreamPr &&
-              (data.baseRefName ?? stackContext.baseRefName) &&
-              (data.baseRefName ?? stackContext.baseRefName) ===
-                stackContext.upstreamPr.headRefName?.trim() && (
+              isSameStackBranchRef(
+                data.baseRefName ?? stackContext.baseRefName,
+                stackContext.upstreamPr.headRefName,
+              ) && (
                 <div
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300"
                   data-web-shell-merge-pr-stack-warning={
