@@ -289,6 +289,7 @@ export function childAgentsOf(session: HostedSession) {
         const active = session.active;
         if (!active) return () => undefined;
         active.childWaits = (active.childWaits ?? 0) + 1;
+        active.childWaitStarted?.();
         return () => {
           active.childWaits = (active.childWaits ?? 1) - 1;
         };
