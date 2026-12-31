@@ -364,6 +364,22 @@ class SessionDelegationRelayTest extends SessionDelegationFixture {
     }
 
     @Test
+    void runningDelegationsTakeTurns() {
+        String session = session("ws-a", "default");
+        for (int each = 0; each < 3; each++) {
+            delegate(session, "run-" + each, "ws-b", "sent", promptOf(session));
+            dispatches.settle(tenant, session, "run-" + each);
+        }
+        elapse(10_000);
+        var first = delegations.findRunning("anyone", 2);
+        assertThat(first).extracting(Pending::childRunId).containsExactly("run-0", "run-1");
+        first.forEach(relay::relay);
+        elapse(10_000);
+        assertThat(delegations.findRunning("anyone", 2)).extracting(Pending::childRunId)
+                .containsExactly("run-2", "run-0");
+    }
+
+    @Test
     void scansReachAFreeSessionBehindMoreBusyOnesThanAPageHolds() {
         String busy = session("ws-b", "default");
         String free = session("ws-b", "default");
