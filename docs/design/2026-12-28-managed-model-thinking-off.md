@@ -2,7 +2,7 @@
 
 [English](2026-12-28-managed-model-thinking-off.md) | [简体中文](2026-12-28-managed-model-thinking-off.zh-CN.md)
 
-Status: in progress. The Harness side (sections 4 to 7) is implemented. On the server, [direct model selection](2026-12-29-managed-direct-model-selection.md) added the storage of section 3, sending the declaration, the copy to child Sessions and the readback of `"none"`. Declarations in the catalog and `"none"` in requests (sections 1 and 2) are not implemented. Issue: [#22945](https://github.com/QwenLM/qwen-code/issues/22945), part 2. Extends [per-session reasoning effort](2026-12-22-managed-session-reasoning-effort.md).
+Status: implemented. [#23224](https://github.com/QwenLM/qwen-code/pull/23224) added the Harness side (sections 4 to 7). [Direct model selection](2026-12-29-managed-direct-model-selection.md) added the storage of section 3, sending the declaration, the copy to child Sessions and the readback of `"none"`. The change that sets this status added declarations in the catalog and `"none"` in requests (sections 1 and 2). Issue: [#22945](https://github.com/QwenLM/qwen-code/issues/22945), part 2. Extends [per-session reasoning effort](2026-12-22-managed-session-reasoning-effort.md).
 
 ## Problem and current state
 
@@ -90,7 +90,7 @@ Migration V26, which direct model selection added:
 
 It is not marked `compat_`: an older writer would drop the declaration of a new Turn, and an older reader refuses `"none"`.
 
-New work re-reads the catalog as it does today. If the entry no longer allows the stored `"none"`, admission fails with `409 model_unavailable`. Admitted Turns keep their snapshot.
+New work re-reads the catalog as it does today, and the declaration of the entry replaces the stored one, also when the entry has none. If the entry no longer allows the stored `"none"`, admission fails with `409 model_unavailable`. Admitted Turns keep their snapshot. A manual compression of a child Session follows the same rule: the declaration that the child inherited describes the model of its parent, which may not be the model of the child.
 
 ### 4. Harness protocol
 
@@ -177,4 +177,4 @@ The implementation is complete when:
 
 ## Open questions
 
-- **Is Chat Completions enough for the first version?** That depends on the models and the gateway field that the requester of #22945 uses. If one of them needs another protocol, core has to learn an explicit "off" for it first.
+None. The requester of #22945 confirmed that Chat Completions and the six profiles are enough for the first version.

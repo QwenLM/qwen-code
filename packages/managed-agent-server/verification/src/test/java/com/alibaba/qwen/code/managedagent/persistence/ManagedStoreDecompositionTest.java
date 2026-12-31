@@ -141,9 +141,9 @@ class ManagedStoreDecompositionTest {
                 findCommand/3:- hasExternalPackageChildAdmission/2:- externalPackageChildAdmissions/2:- findSession/2:- findSessionById/1:-
                 listSessions/5:- listSessions/6:- listSessions/7:- searchSessions/7:-
                 findLatestLifecycleOperations/2:- findTurn/3:- findActiveTurns/2:-
-                findLatestTurns/2:- findModelContexts/2:- modelOptions/0:- modelOptions/2:- modelOptions/3:-
+                findLatestTurns/2:- findModelContexts/2:- modelOptions/0:- modelOptions/2:- modelOptions/4:-
                 findModelSelections/2:- findTurnModelSelection/3:- findTurnModelSnapshot/3:- findSessionModelSnapshot/2:-
-                changeSessionModel/8::REQUIRED:DEFAULT:false changeSessionModel/11::REQUIRED:DEFAULT:false changeSessionModelDirectly/8::REQUIRED:DEFAULT:false
+                changeSessionModel/8::REQUIRED:DEFAULT:false changeSessionModel/12::REQUIRED:DEFAULT:false changeSessionModelDirectly/8::REQUIRED:DEFAULT:false
                 findApprovalSelections/2:- findApprovalOwners/3:- findTurnApprovalSelection/3:-
                 changeSessionApproval/9::REQUIRED:DEFAULT:false changeSessionApproval/11::REQUIRED:DEFAULT:false changeSessionApproval/12::REQUIRED:DEFAULT:false
                 changeSessionApproval/15::REQUIRED:DEFAULT:false listTurns/5:- findTurnSummary/3:-
@@ -232,7 +232,7 @@ class ManagedStoreDecompositionTest {
                 "findChildLineage/2:-", "findChildLineages/2:-", "hasCompletedWorkspaceClose/2:-", "completedWorkspaceCloses/2:-",
                 "listSessions/5:-", "listSessions/6:-", "listSessions/7:-", "searchSessions/7:-",
                 "findLatestLifecycleOperations/2:-", "findTurn/3:-", "findActiveTurns/2:-",
-                "findLatestTurns/2:-", "findModelContexts/2:-", "modelOptions/0:-", "modelOptions/2:-", "modelOptions/3:-",
+                "findLatestTurns/2:-", "findModelContexts/2:-", "modelOptions/0:-", "modelOptions/2:-", "modelOptions/4:-",
                 "findModelSelections/2:-", "findTurnModelSelection/3:-",
                 "findTurnModelSnapshot/3:-", "findSessionModelSnapshot/2:-",
                 "findApprovalSelections/2:-", "findApprovalOwners/3:-", "findTurnApprovalSelection/3:-",

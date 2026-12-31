@@ -58,6 +58,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTranscript;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellWorkspace;
 import com.alibaba.qwen.code.managedagent.model.DirectModelSelection;
+import com.alibaba.qwen.code.managedagent.model.ReasoningDeclaration;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
@@ -180,7 +181,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     private ObjectProvider<SessionRecoveryService> recoveryServices;
     private WorkerEnvironmentRouting workerEnvironments;
 
-    @Autowired
+    @Autowired(required = false)
     void setWorkerEnvironments(WorkerEnvironmentRouting environments) {
         workerEnvironments = environments;
     }
@@ -522,7 +523,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         requireModelActor(actorId);
         var options = store.workspaceSessionOptions(tenantId, agentId);
         List<WebShellModelOption> catalog = store.modelOptions(
-                tenantId, actorId, harness.supportsHostModelCatalog());
+                tenantId, actorId, harness.supportsHostModelCatalog(), harness.supportsModelReasoning());
         if (externalFilesConfiguration && !externalExecutionConfiguration) {
             boolean modelSelection = (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
                     && !catalog.isEmpty() && harness.supportsModelSelection();
@@ -556,7 +557,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         requireModelActor(actorId);
         SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
         List<WebShellModelOption> catalog = store.modelOptions(
-                tenantId, actorId, harness.supportsHostModelCatalog());
+                tenantId, actorId, harness.supportsHostModelCatalog(), harness.supportsModelReasoning());
         boolean supported = session.modelConfigDigest() == null && session.workspace() != null && store.workspaceFilesEnabled()
                 && !catalog.isEmpty() && harness.supportsModelSelection();
         return new WebShellSessionModels(catalog,
@@ -574,7 +575,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             String sessionId, String key, String modelId, long expectedRevision, String reasoningEffort) {
         requireModelActor(actorId);
         validateIdempotencyKey(key);
-        if (reasoningEffort != null && !SessionModelConfig.isValidReasoningEffort(reasoningEffort)) {
+        if (reasoningEffort != null && !ReasoningDeclaration.isSelectableEffort(reasoningEffort)) {
             throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
         }
         Map<String, Object> semantic = new LinkedHashMap<>(Map.of("sessionId", sessionId, "modelId", modelId,
@@ -585,7 +586,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         String digest = digests.digest(semantic);
         return store.changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId,
                 expectedRevision, harness.supportsModelSelection(), reasoningEffort,
-                harness.supportsReasoningEffort(), harness.supportsHostModelCatalog());
+                harness.supportsReasoningEffort(), harness.supportsHostModelCatalog(),
+                harness.supportsModelReasoning());
     }
 
     /**
@@ -987,7 +989,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             throw new ManagedAgentException(400, "invalid_reasoning_effort",
                     "Reasoning effort requires selecting a catalog model.");
         }
-        if (reasoningEffort != null && !SessionModelConfig.isValidReasoningEffort(reasoningEffort)) {
+        if (reasoningEffort != null && !ReasoningDeclaration.isSelectableEffort(reasoningEffort)) {
             throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
         }
         var additions = AgentDefinitionExtensions.sessionSkills(skills);
@@ -1216,6 +1218,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .reasoningEffort(reasoningEffort)
                     .reasoningEffortSupported(harness.supportsReasoningEffort())
                     .hostModelCatalogSupported(harness.supportsHostModelCatalog())
+                    .modelReasoningSupported(harness.supportsModelReasoning())
                     .extensionPins(extensionPins)
                     .extensionSelection(extensionSelection)
                     .extensionLifecycleProfiles(extensionLifecycleProfiles)
@@ -2350,7 +2353,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         Map<String, List<WebShellSessionPr>> sessionPrs = sessionPrStore == null
                 ? Map.of() : sessionPrStore.findSessionPrs(tenantId, ids);
         boolean modelSelectionSupported = !boundIds.isEmpty() && harness.supportsModelSelection()
-                && !store.modelOptions(tenantId, actorId, harness.supportsHostModelCatalog()).isEmpty();
+                && !store.modelOptions(tenantId, actorId, harness.supportsHostModelCatalog(),
+                        harness.supportsModelReasoning()).isEmpty();
         // Deliberately Harness-bound: the advertisement reports whether the
         // journal copy can stay in sync, not whether the SQL rename can succeed
         // (it succeeds offline too). Do not relax this to always-true.

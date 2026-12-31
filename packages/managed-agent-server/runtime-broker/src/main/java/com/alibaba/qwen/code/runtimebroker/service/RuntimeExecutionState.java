@@ -114,18 +114,6 @@ final class RuntimeExecutionState {
             if (updated != null) {
                 return true;
             }
-            ToolExecutionRecord adopted = attempt + 1 < MAX_CAS_ATTEMPTS
-                    ? executionRepository.adoptDispatch(
-                            executionCallId, brokerOwnerId, dispatchLeaseDuration)
-                    : null;
-            if (adopted != null && !adopted.isTerminal()
-                    && adopted.getState() != ToolExecutionRecord.State.UNKNOWN
-                    && ownsDispatch(adopted, dispatchGeneration)
-                    && adopted.sameIdentity(original)
-                    && adopted.sameAuthorization(original)) {
-                current = adopted;
-                continue;
-            }
             current = executionRepository.findByExecutionCallId(
                     executionCallId);
         }

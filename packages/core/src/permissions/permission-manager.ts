@@ -762,6 +762,13 @@ export class PermissionManager {
     );
   }
 
+  hasRestrictiveReadRules(): boolean {
+    return (
+      this.hasDenyOrAskRuleForTool(ToolNames.READ_FILE) ||
+      this.hasDenyOrAskRuleForTool(ToolNames.LS)
+    );
+  }
+
   /**
    * Evaluate a compound command by splitting it into sub-commands,
    * evaluating each independently, and returning the most restrictive result.
@@ -1211,7 +1218,13 @@ export class PermissionManager {
     if (this.config.getShellExecutionSandbox?.()) return 'ask';
     try {
       if (
-        await isUnpromptedShellRead(command, cwd ?? process.cwd(), this.canRead)
+        await isUnpromptedShellRead(
+          command,
+          cwd ?? process.cwd(),
+          (filePath, context) =>
+            (context !== 'leading-glob' || !this.hasRestrictiveReadRules()) &&
+            this.canRead(filePath),
+        )
       ) {
         return 'allow';
       }

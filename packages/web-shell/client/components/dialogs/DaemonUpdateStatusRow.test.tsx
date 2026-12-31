@@ -39,7 +39,10 @@ function makeClient() {
   return {
     daemonUpdateStatus:
       vi.fn<(refresh?: boolean) => Promise<DaemonUpdateStatus>>(),
-    prepareDaemonUpdate: vi.fn<() => Promise<DaemonUpdateStatus>>(),
+    prepareDaemonUpdate:
+      vi.fn<
+        (options?: { adoptRuntime: true }) => Promise<DaemonUpdateStatus>
+      >(),
   };
 }
 
@@ -148,6 +151,20 @@ describe('DaemonUpdateStatusRow', () => {
     expect(container.querySelector('[data-daemon-update-prepare]')).toBeNull();
   });
 
+  it('does not report a background check error as a failed preparation', async () => {
+    const client = makeClient();
+    client.daemonUpdateStatus.mockResolvedValue({
+      ...available,
+      state: 'error',
+      canInstall: false,
+      message: 'registry unreachable',
+    });
+    const container = render(client);
+    await flushReact();
+    expect(container.textContent).toContain('Automatic update unavailable');
+    expect(container.querySelector('[data-daemon-update-error]')).toBeNull();
+  });
+
   it('shows manual update guidance without a prepare button', async () => {
     const client = makeClient();
     client.daemonUpdateStatus.mockResolvedValue(manual);
@@ -204,6 +221,193 @@ describe('DaemonUpdateStatusRow', () => {
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  it('prepares an adoptable explicit runtime with adoption consent', async () => {
+    const client = makeClient();
+    client.daemonUpdateStatus.mockResolvedValue({
+      ...available,
+      canInstall: false,
+      canAdoptRuntime: true,
+    });
+    client.prepareDaemonUpdate.mockResolvedValue({
+      ...available,
+      state: 'ready',
+      canInstall: false,
+      canAdoptRuntime: false,
+    });
+    const container = render(client);
+    await flushReact();
+    expect(container.textContent).toContain(
+      'Update to v0.31.0 (approval needed)',
+    );
+    expect(container.textContent).toContain(
+      'Local Managed will use the runtime from Qwen’s versioned cache.',
+    );
+    expect(container.textContent).not.toContain('Manual update required');
+    const prepareButton = container.querySelector<HTMLButtonElement>(
+      '[data-daemon-update-prepare]',
+    )!;
+    expect(prepareButton.textContent).toContain('Allow and prepare update');
+    expect(prepareButton.title).toContain(
+      'Local Managed will use the runtime from Qwen’s versioned cache.',
+    );
+    await act(async () => {
+      prepareButton.click();
+    });
+    await flushReact();
+    expect(client.prepareDaemonUpdate).toHaveBeenCalledExactlyOnceWith({
+      adoptRuntime: true,
+    });
+    expect(container.textContent).toContain(
+      '0.31.0 ready — restart from the sidebar',
+    );
+  });
+
+  it('surfaces a failed preparation and keeps the retry action available', async () => {
+    const client = makeClient();
+    client.daemonUpdateStatus.mockResolvedValue({
+      ...available,
+      canInstall: false,
+      canAdoptRuntime: true,
+    });
+    client.prepareDaemonUpdate.mockRejectedValueOnce(new Error('conflict'));
+    const container = render(client);
+    await flushReact();
+    const prepareButton = container.querySelector<HTMLButtonElement>(
+      '[data-daemon-update-prepare]',
+    )!;
+    await act(async () => {
+      prepareButton.click();
+    });
+    await flushReact();
+    expect(container.textContent).toContain(
+      'Update could not finish. Check the service connection and retry.',
+    );
+    expect(
+      container.querySelector('[data-daemon-update-prepare]'),
+    ).not.toBeNull();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-daemon-update-check]')!
+        .click();
+    });
+    await flushReact();
+    expect(container.textContent).not.toContain(
+      'Update could not finish. Check the service connection and retry.',
+    );
+  });
+
+  it('polls an installing update to completion or error', async () => {
+    vi.useFakeTimers();
+    const client = makeClient();
+    client.daemonUpdateStatus.mockResolvedValueOnce({
+      ...available,
+      canInstall: false,
+      canAdoptRuntime: true,
+    });
+    client.prepareDaemonUpdate.mockResolvedValueOnce({
+      ...available,
+      state: 'installing',
+      canInstall: false,
+    });
+    client.daemonUpdateStatus.mockResolvedValueOnce({
+      ...available,
+      state: 'error',
+      canInstall: false,
+      message: 'mirror unavailable',
+    });
+    const container = render(client);
+    await flushReact();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-daemon-update-prepare]')!
+        .click();
+    });
+    await flushReact();
+    expect(container.textContent).toContain('Preparing update 0.31.0');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    await flushReact();
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain(
+      'Update could not finish. Check the service connection and retry.',
+    );
+  });
+
+  it('surfaces an explicit check failure while the row shows installing', async () => {
+    const client = makeClient();
+    client.daemonUpdateStatus.mockResolvedValueOnce(available);
+    client.prepareDaemonUpdate.mockResolvedValueOnce({
+      ...available,
+      state: 'installing',
+      canInstall: false,
+    });
+    client.daemonUpdateStatus.mockRejectedValueOnce(new Error('offline'));
+    const container = render(client);
+    await flushReact();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-daemon-update-prepare]')!
+        .click();
+    });
+    await flushReact();
+    expect(container.textContent).toContain('Preparing update 0.31.0');
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-daemon-update-check]')!
+        .click();
+    });
+    await flushReact();
+    expect(container.textContent).toContain('Update check failed');
+    expect(
+      container.querySelector('[data-daemon-update-status="unavailable"]'),
+    ).not.toBeNull();
+  });
+
+  it('keeps polling through a transient status request failure', async () => {
+    vi.useFakeTimers();
+    const client = makeClient();
+    client.daemonUpdateStatus.mockResolvedValueOnce({
+      ...available,
+      canInstall: false,
+      canAdoptRuntime: true,
+    });
+    client.prepareDaemonUpdate.mockResolvedValueOnce({
+      ...available,
+      state: 'installing',
+      canInstall: false,
+    });
+    client.daemonUpdateStatus.mockRejectedValueOnce(new Error('offline'));
+    client.daemonUpdateStatus.mockResolvedValueOnce({
+      ...available,
+      state: 'ready',
+      canInstall: false,
+    });
+    const container = render(client);
+    await flushReact();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-daemon-update-prepare]')!
+        .click();
+    });
+    await flushReact();
+    expect(container.textContent).toContain('Preparing update 0.31.0');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    await flushReact();
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('Preparing update 0.31.0');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    await flushReact();
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain(
+      '0.31.0 ready — restart from the sidebar',
+    );
   });
 
   it('renders localized copy in Chinese', async () => {
