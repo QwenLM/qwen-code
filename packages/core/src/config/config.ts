@@ -2397,6 +2397,10 @@ export class Config {
   >();
   private pendingSessionRestoreProjection?: SessionRestoreProjection;
   private sessionRestoreRuntime?: SessionRuntimeResumeState;
+  /** Only the local daemon host can resolve its own session attachments. */
+  restoreSessionImages?: (
+    history: SessionRuntimeResumeState['apiHistory'],
+  ) => Promise<void>;
   private sessionRestoreProjectionSource?: ConfigParameters['sessionRestoreProjectionSource'];
   private readonly sessionExecutionEngine?: SessionExecutionEngine;
   private readonly managedRuntimeEnvironmentFactory?: (

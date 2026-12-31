@@ -54,6 +54,7 @@ import {
 import * as stdio from './support/utils/stdioHelpers.js';
 import { findHostedApprovalContinuation } from './hosted-approval-continuation.js';
 import { HOSTED_QUESTION_POLICY } from './hosted-user-question.js';
+import type { HostedSession } from './hosted-harness-session/session-state.js';
 
 describe('Hosted Harness tool approvals', () => {
   useToolApprovals();
@@ -394,11 +395,18 @@ describe('Hosted Harness tool approvals', () => {
         decided ? 'decided' : undefined,
         5000,
       );
+      state.ephemeralTextDeltas = true;
       f.acquire.mockRejectedValue(
         new HostedWorkspaceBrokerRejection(409, 'workspace_busy'),
       );
       const authorize = await f.load();
-      await waitFor(() => expect(f.acquire).toHaveBeenCalled());
+      const { session } = wakeDeps.last as { session: HostedSession };
+      const waitStatuses = () =>
+        session.ephemeralDeltas
+          ?.get(PROMPT_ID)
+          ?.unacknowledged(0, 0)
+          .flatMap((delta) => delta.toolUpdate?.status ?? []);
+      await waitFor(() => expect(waitStatuses()).toEqual(['queued']));
       if (outcome === 'expired')
         vi.spyOn(Date, 'now').mockReturnValue(f.expiresAt + 1);
       else
@@ -417,6 +425,7 @@ describe('Hosted Harness tool approvals', () => {
         });
       });
       expect(f.acquire).toHaveBeenCalledOnce();
+      expect(waitStatuses()).toEqual(['queued', 'pending']);
       expect(f.warm).not.toHaveBeenCalled();
       expect(f.releaseMount).not.toHaveBeenCalled();
       if (decided) {
@@ -425,9 +434,7 @@ describe('Hosted Harness tool approvals', () => {
       } else expect(state.model).not.toHaveBeenCalled();
       expect(f.calls).not.toContain('model');
       expect(HostedWorkspaceBroker.prototype.execute).not.toHaveBeenCalled();
-      const managed = (
-        wakeDeps.last as { session: { managed: ManagedSession } }
-      ).session.managed;
+      const { managed } = session;
       expect(managed.authority.action(f.requestId)?.state).toBe(
         decided ? 'decided' : outcome,
       );

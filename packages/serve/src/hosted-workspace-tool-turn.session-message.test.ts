@@ -344,6 +344,7 @@ it('continues a completed child and answers the new task id', async () => {
       byteLength: 5,
       digest: 'a'.repeat(64),
     },
+    disabledSkills: ['export'],
   };
   const responses = await execute(
     createTurn(0, undefined, 'prompt', undefined, undefined, turnSettings),

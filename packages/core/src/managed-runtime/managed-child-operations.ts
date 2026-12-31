@@ -5,6 +5,7 @@
  */
 
 import {
+  type AcceptedResultRun,
   type ChildAgentRun,
   type ChildAgentStopReason,
   type ChildCompletion,
@@ -317,6 +318,7 @@ export interface ChildLaunchEnvelope extends ManagedTurnSettings {
 const TURN_SETTINGS_KEYS: readonly string[] = [
   'shellEnvironment',
   'hostInstructionsRef',
+  'disabledSkills',
 ];
 
 function parsePublicChildLaunch(value: unknown): PublicChildLaunchSnapshot {
@@ -409,6 +411,7 @@ export function encodeChildLaunchEnvelope(
           }),
       shellEnvironment: envelope.shellEnvironment,
       hostInstructionsRef: envelope.hostInstructionsRef,
+      disabledSkills: envelope.disabledSkills,
     }),
     'utf8',
   );
@@ -500,6 +503,7 @@ export function encodeWorkflowLaunchEnvelope(
         args: envelope.args ?? null,
         shellEnvironment: envelope.shellEnvironment,
         hostInstructionsRef: envelope.hostInstructionsRef,
+        disabledSkills: envelope.disabledSkills,
       },
       // JSON.stringify silently DROPS function- and symbol-valued members
       // and rewrites a non-finite number as null instead of throwing;
@@ -795,14 +799,14 @@ export function childAttachBody(
 
 /** `commitChildResult`: the unique logical terminal result, with the
  * parent-held copies and the delivery handed to accepting in one step. */
-export function childSettleCompletedBody(
-  previous: ChildSessionRun,
+export function childSettleCompletedBody<Run extends AcceptedResultRun>(
+  previous: Run,
   params: {
     readonly resultRef: ManagedSessionDurableRef;
     readonly terminalReceiptRef: ManagedSessionDurableRef;
   },
-): ChildSessionRun {
-  return Object.freeze({
+): Run {
+  const next: Run = {
     ...previous,
     stopReason: 'completed',
     resultRef: params.resultRef,
@@ -813,7 +817,8 @@ export function childSettleCompletedBody(
       execution: 'settled',
       delivery: Object.freeze({ target: 'session', state: 'accepting' }),
     }),
-  });
+  };
+  return Object.freeze(next);
 }
 
 /** Whether a settlement's naming of the minted Session is replay-safe:
@@ -871,10 +876,11 @@ export function childFailBody(
 }
 
 /** A stop was requested of the owner; set once, never cleared. */
-export function childStopRequestedBody(
-  previous: ChildSessionRun,
-): ChildSessionRun {
-  return Object.freeze({ ...previous, stopRequested: true });
+export function childStopRequestedBody<Run extends AcceptedResultRun>(
+  previous: Run,
+): Run {
+  const next: Run = { ...previous, stopRequested: true };
+  return Object.freeze(next);
 }
 
 /**
@@ -938,22 +944,23 @@ export function childRecoveryBlockedBody(
 
 /** One delivery step on an ended run: accepting → accepted → consumed, or
  * a pre-acceptance step into unknown (the relay's retry vocabulary). */
-export function childDeliveryBody(
-  previous: ChildSessionRun,
+export function childDeliveryBody<Run extends AcceptedResultRun>(
+  previous: Run,
   state: 'accepted' | 'consumed' | 'unknown',
-): ChildSessionRun {
-  return Object.freeze({
+): Run {
+  const next: Run = {
     ...previous,
     run: Object.freeze({
       ...previous.run,
       delivery: Object.freeze({ target: 'session', state }),
     }),
-  });
+  };
+  return Object.freeze(next);
 }
 
 /** `acceptChildResult` revision 1: the settled, already-accepted receipt. */
 export function childAcceptanceBody(
-  child: ChildSessionRun,
+  child: AcceptedResultRun,
   params: {
     readonly contentRef: ManagedSessionDurableRef;
     readonly terminalReceiptRef: ManagedSessionDurableRef;
