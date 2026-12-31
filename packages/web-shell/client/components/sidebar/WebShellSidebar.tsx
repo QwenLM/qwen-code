@@ -10441,6 +10441,7 @@ export function WebShellSidebar({
                     label={primaryNavOptions?.newTaskLabel}
                     icon={primaryNavOptions?.newTaskIcon}
                     showLabel={railLayout || !collapsed}
+                    data-web-shell-new-task-button
                     disabled={newSessionDisabled}
                     onClick={() => handleNewSession()}
                   />
@@ -10718,6 +10719,7 @@ export function WebShellSidebar({
                     label={t('sidebar.pinnedSessions')}
                     expanded={pinnedExpanded}
                     onToggle={() => setPinnedExpanded((expanded) => !expanded)}
+                    buttonProps={{ 'data-web-shell-pinned-header': '' }}
                   />
                   {pinnedExpanded && (
                     <div

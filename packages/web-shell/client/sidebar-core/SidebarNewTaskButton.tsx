@@ -4,16 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ButtonHTMLAttributes } from 'react';
 import { PlusIcon, SquarePenIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
 
-export interface SidebarNewTaskButtonProps {
+export interface SidebarNewTaskButtonProps
+  extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'title'> {
   label?: string;
   icon?: 'pen' | 'plus';
   showLabel: boolean;
-  disabled?: boolean;
-  onClick: () => void;
 }
 
 export function SidebarNewTaskButton({
@@ -22,11 +22,13 @@ export function SidebarNewTaskButton({
   showLabel,
   disabled,
   onClick,
+  ...rest
 }: SidebarNewTaskButtonProps) {
   const { t } = useI18n();
   const resolvedLabel = label || t('sidebar.newTask');
   return (
     <button
+      {...rest}
       className={styles.newChatButton}
       type="button"
       title={resolvedLabel}
