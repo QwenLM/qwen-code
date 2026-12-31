@@ -696,6 +696,7 @@ describe('web-shell i18n catalog', () => {
           './i18n-catalogs.js',
         );
       expect(AUTO_APPROVAL_MESSAGE_KEYS).toContain('autoApproval.title');
+      const english = getTranslator('en');
       for (const language of WEB_SHELL_LANGUAGES) {
         if (language === 'en') continue;
         const catalog = await lazyCatalogs.get(language)?.();
@@ -706,6 +707,16 @@ describe('web-shell i18n catalog', () => {
           language,
           keys: [...AUTO_APPROVAL_MESSAGE_KEYS].sort(),
         });
+        for (const key of AUTO_APPROVAL_MESSAGE_KEYS) {
+          const value = catalog?.[key];
+          expect(typeof value, `${language}: ${key}`).toBe('string');
+          expect(value, `${language}: ${key}`).not.toBe(english(key));
+          if (language === 'zh-TW') {
+            expect(`${key}: ${String(value)}`).not.toMatch(
+              SIMPLIFIED_ONLY_GLYPHS,
+            );
+          }
+        }
       }
     },
   );

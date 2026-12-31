@@ -9,7 +9,9 @@ import { render } from 'ink-testing-library';
 import { Text } from 'ink';
 import type chalk from 'chalk';
 import { createRequire } from 'node:module';
-import { theme } from '../../semantic-colors.js';
+import { autoApprovalColor, theme } from '../../semantic-colors.js';
+import { autoApprovalDisplay } from '../../opentui/auto-approval-ui.js';
+import type { AutoApprovalSnapshot } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
 import {
   CompactToolGroupDisplay,
   buildToolSummary,
@@ -127,6 +129,56 @@ describe('<CompactToolGroupDisplay /> — Auto', () => {
     } finally {
       inkChalk.level = previous;
     }
+  });
+
+  it.each([
+    ['green', theme.status.success],
+    ['yellow', theme.status.warning],
+    ['red', theme.status.error],
+    ['dim', theme.text.secondary],
+  ] as const)(
+    'maps the %s approval tone to its semantic colour',
+    (tone, colour) => {
+      expect(autoApprovalColor(tone)).toBe(colour);
+    },
+  );
+
+  it('gives a reviewing approval the yellow tone once its delay elapses', () => {
+    expect(
+      autoApprovalDisplay(
+        {
+          id: 'reviewing',
+          source: 'classifier',
+          result: 'reviewing',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'fast-model',
+              status: 'running',
+              startedAt: 0,
+            },
+          ],
+        },
+        500,
+      ),
+    ).toMatchObject({ tone: 'yellow' });
+  });
+
+  it.each([
+    ['approved', 'green'],
+    ['fallback', 'yellow'],
+    ['blocked', 'red'],
+    ['cancelled', 'red'],
+    ['unknown', 'dim'],
+  ] as const)('gives a %s approval the %s tone', (result, tone) => {
+    expect(
+      autoApprovalDisplay({
+        id: 'tone',
+        source: 'policy',
+        result: result as unknown as AutoApprovalSnapshot['result'],
+        stages: [],
+      }),
+    ).toMatchObject({ tone });
   });
 
   it('counts known outcomes even when the first snapshot is missing', () => {

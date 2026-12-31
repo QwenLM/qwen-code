@@ -34,6 +34,7 @@ export default {
   fast: 'schnell',
   main: 'Haupt',
   input: 'Eingabe',
+  output: 'Ausgabe',
   total: 'Gesamt',
   result: 'Ergebnis',
   reason: 'Grund',
