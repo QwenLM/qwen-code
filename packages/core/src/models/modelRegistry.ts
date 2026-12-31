@@ -5,7 +5,10 @@
  */
 
 import { AuthType } from '../core/contentGenerator.js';
-import { defaultModalities } from '../core/modalityDefaults.js';
+import {
+  defaultModalities,
+  withVisionCapability,
+} from '../core/modalityDefaults.js';
 import { tokenLimit } from '../core/tokenLimits.js';
 import { DEFAULT_OPENAI_BASE_URL } from '../core/openaiContentGenerator/constants.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
@@ -369,7 +372,9 @@ export class ModelRegistry {
         description: model.description,
         capabilities: model.capabilities,
         authType: model.authType,
-        isVision: model.capabilities?.vision ?? false,
+        isVision:
+          model.capabilities.vision === true &&
+          model.generationConfig.modalities?.image === true,
         contextWindowSize:
           model.generationConfig.contextWindowSize ?? tokenLimit(model.id),
         // `modalities` is auto-filled in `resolveModelConfig`, so it is
@@ -466,13 +471,20 @@ export class ModelRegistry {
     if (
       generationConfig.modalities === undefined ||
       (authType !== AuthType.QWEN_SUBSCRIPTION &&
-        shouldUseCanonicalModalities(config.id))
+        shouldUseCanonicalModalities(config.id) &&
+        generationConfig.modalities.image !== false)
     ) {
       generationConfig.modalities = defaultModalities(config.id);
     }
+    const previous = generationConfig.modalities;
+    generationConfig.modalities = withVisionCapability(
+      previous,
+      config.capabilities?.vision,
+    );
 
     return {
       ...config,
+      visionCapabilityApplied: generationConfig.modalities !== previous,
       authType,
       name: config.name || config.id,
       baseUrl: config.baseUrl || this.getDefaultBaseUrl(authType),

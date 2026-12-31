@@ -178,18 +178,40 @@ describe('ModelsConfig', () => {
   });
 
   it('applies capabilities.vision to session modalities on model switch', async () => {
-    // Session modalities must agree with the per-request path
-    // (BaseLlmClient.resolveForModel): a catalog-unknown model declared
-    // vision-capable gets image input without a generationConfig.modalities
-    // entry, so the vision-bridge gate stays off after a switch.
     const modelsConfig = openaiConfig([
       { id: 'chat-model' },
-      { id: 'custom-vlm', capabilities: { vision: true } },
+      {
+        id: 'custom-vlm',
+        capabilities: { vision: true },
+        generationConfig: { modalities: { video: true } },
+      },
     ]);
 
     const gc = await switchOpenAI(modelsConfig, 'custom-vlm');
 
-    expect(gc.modalities?.image).toBe(true);
+    expect(gc.modalities).toEqual({ video: true, image: true });
+    expect(modelsConfig.getGenerationConfigSources()['modalities']).toEqual(
+      providerSrc('custom-vlm', 'capabilities.vision'),
+    );
+  });
+
+  it('respects a provider image opt-out through switch and refresh', async () => {
+    const modelsConfig = openaiConfig([
+      { id: 'chat-model' },
+      {
+        id: 'custom-text',
+        capabilities: { vision: true },
+        generationConfig: { modalities: { image: false } },
+      },
+    ]);
+
+    const switched = await switchOpenAI(modelsConfig, 'custom-text');
+    expect(switched.modalities).toEqual({ image: false });
+    const refreshed = refreshOpenAI(modelsConfig, 'custom-text');
+    expect(refreshed.modalities).toEqual({ image: false });
+    expect(modelsConfig.getGenerationConfigSources()['modalities']).toEqual(
+      providerSrc('custom-text', 'generationConfig.modalities'),
+    );
   });
 
   it('applies capabilities.vision to session modalities on auth refresh', () => {

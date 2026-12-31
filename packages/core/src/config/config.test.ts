@@ -76,6 +76,7 @@ import {
   logStartSession,
   logSessionEnd,
 } from '../telemetry/index.js';
+import { shouldRunVisionBridge } from '../services/visionBridge/vision-bridge-service.js';
 import type {
   ContentGenerator,
   ContentGeneratorConfig,
@@ -9001,6 +9002,44 @@ describe('Server Config (config.ts)', () => {
         expect(config.getCompactionModel()).toBe(expected);
       });
     });
+    it('stops bridging images after switching to a vision-capable provider model', async ({
+      onTestFinished,
+    }) => {
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const actual = await vi.importActual<
+        typeof import('../core/contentGenerator.js')
+      >('../core/contentGenerator.js');
+      vi.mocked(resolveContentGeneratorConfigWithSources).mockImplementation(
+        actual.resolveContentGeneratorConfigWithSources,
+      );
+      stubContentGenerator();
+      vi.stubEnv('TEXT_KEY', 'text-key');
+      vi.stubEnv('VISION_KEY', 'vision-key');
+      const config = makeConfig({
+        authType: AuthType.USE_OPENAI,
+        model: 'custom-text',
+        modelProvidersConfig: {
+          openai: [
+            route('custom-text', OPENAI_URL, 'TEXT_KEY'),
+            route('custom-vlm', OPENAI_URL, 'VISION_KEY', {
+              capabilities: { vision: true },
+            }),
+            openaiRoute('bridge-model', { capabilities: { vision: true } }),
+          ],
+        },
+      });
+
+      await config.refreshAuth(AuthType.USE_OPENAI);
+      expect(shouldRunVisionBridge(config)).toBe(true);
+
+      await config.switchModel(AuthType.USE_OPENAI, 'custom-vlm');
+      expect(config.getDefaultVisionBridgeModel()).toBeDefined();
+      expect(config.getEffectiveInputModalities()).toEqual({ image: true });
+      expect(shouldRunVisionBridge(config)).toBe(false);
+    });
+
     it('should refresh auth when switching to model with different envKey', async () => {
       // Guards switching between modelProvider models with different envKeys
       // (e.g. deepseek-chat with DEEPSEEK_API_KEY).

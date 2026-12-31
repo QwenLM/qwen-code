@@ -772,6 +772,26 @@ describe('modelConfigResolver', () => {
       expect(result.config.modalities).toEqual({ video: true, image: true });
     });
 
+    it.each(['modelProviders', 'settings'] as const)(
+      'preserves explicit image: false and its source from %s',
+      (kind) => {
+        const generationConfig = { modalities: { image: false, video: true } };
+        const result = resolve({
+          modelProvider: visionProvider(
+            kind === 'modelProviders' ? generationConfig : undefined,
+          ),
+          settings: kind === 'settings' ? { generationConfig } : {},
+          env: PROVIDER_ENV,
+        });
+
+        expect(result.config.modalities).toEqual({ image: false, video: true });
+        expect(result.sources['modalities'].kind).toBe(kind);
+        expect(result.sources['modalities'].detail).not.toBe(
+          'capabilities.vision',
+        );
+      },
+    );
+
     it('leaves modalities untouched without the vision capability', () => {
       const result = resolve({
         modelProvider: visionProvider(undefined, false),

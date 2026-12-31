@@ -27,7 +27,10 @@ import {
   QWEN_SUBSCRIPTION_MODEL,
   QWEN_SUBSCRIPTION_TOKEN_PLACEHOLDER,
 } from '../qwen/oauth-config.js';
-import { defaultModalities } from '../core/modalityDefaults.js';
+import {
+  defaultModalities,
+  withVisionCapability,
+} from '../core/modalityDefaults.js';
 import { knownTokenLimit } from '../core/tokenLimits.js';
 import {
   resolveField,
@@ -491,12 +494,9 @@ function resolveGenerationConfig(
     sources['modalities'] = computedSource('auto-detected from model');
   }
 
-  // capabilities.vision declares image input support. BaseLlmClient
-  // .resolveForModel already merges it per request; apply the same merge here
-  // so session-level consumers (the vision-bridge gate, media slimming) agree
-  // with the request path for models the built-in catalog does not know.
-  if (visionCapability && result.modalities?.image !== true) {
-    result.modalities = { ...result.modalities, image: true };
+  const modalities = withVisionCapability(result.modalities, visionCapability);
+  if (modalities !== result.modalities) {
+    result.modalities = modalities;
     if (authType && modelId) {
       sources['modalities'] = modelProvidersSource(
         authType,
