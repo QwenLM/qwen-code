@@ -71,7 +71,7 @@ function hookWorkspace() {
   vi.spyOn(
     HostedWorkspaceBroker.prototype,
     'listStagedDeliveries',
-  ).mockResolvedValue([]);
+  ).mockResolvedValue({ entries: [], givenUp: [] });
   const catalog: ManagedHookCatalog = {
     ...hookPin,
     hooks: [

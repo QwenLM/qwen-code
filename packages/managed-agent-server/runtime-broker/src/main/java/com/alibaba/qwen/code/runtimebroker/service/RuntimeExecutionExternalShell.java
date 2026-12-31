@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationVerifier;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
@@ -7,6 +8,7 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication;
+import com.alibaba.qwen.code.runtimebroker.transport.ManagedHoldFamily;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -23,6 +25,7 @@ import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.invalid;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isDetachedCapture;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
 
@@ -77,6 +80,16 @@ final class RuntimeExecutionExternalShell {
             ToolExecutionRecord execution) {
         return WorkspaceExecutionProfile.usesExternalBrokerPull(context.binding().getRequest())
                 && isPublicationV3(execution.getReference());
+    }
+
+    /** Whether the placement takes this Tool v3 payload. The payload admission has asked what the worker declared. */
+    static boolean runs(RuntimeProvisionRequest request, Map<String, Object> payload) {
+        if (ManagedHoldFamily.startedBy(payload) != null) {
+            return WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(request);
+        }
+        return payload != null && "run_shell_command".equals(payload.get("toolName"))
+                && payload.get("input") instanceof Map<?, ?> input
+                && !Boolean.TRUE.equals(input.get("is_monitor"));
     }
 
     void entered(SessionContext context, ToolExecutionRecord executing) {
@@ -244,9 +257,10 @@ final class RuntimeExecutionExternalShell {
         boolean captured = started
                 && result.get("capture") instanceof Map<?, ?> capture
                 && "complete".equals(capture.get("captureStatus"));
-        if (!started) {
+        if (!started || isDetachedCapture(result)) {
             // The process never ran, so no channel holds bytes. This is the one
-            // started-less outcome the Harness can record as not-started.
+            // started-less outcome the Harness can record as not-started. Work
+            // that outlives its call has no channel either: its output is pulled.
             return CompletableFuture.completedFuture(result);
         }
         if (!captured) {

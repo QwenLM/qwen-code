@@ -9,9 +9,14 @@ import type {
   AgentSideConnection,
   ContentBlock,
 } from '@agentclientprotocol/sdk';
+import type {
+  MidTurnInputWaitResult,
+  MidTurnQueueDrainResult,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { MID_TURN_QUEUE_DRAIN_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import type { AppPlugin } from '@qwen-code/cli';
 import type { ModelInputContentBlock } from '@qwen-code/core';
+import { requestDaemon } from './child-protocol.js';
 
 type MidTurnHook = Extract<
   ReturnType<NonNullable<AppPlugin['getHooks']>>[number],
@@ -159,9 +164,11 @@ export class DaemonMidTurnPlugin implements AppPlugin {
     sessionId: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    const answered = this.connection!.extMethod(MID_TURN_QUEUE_DRAIN_METHOD, {
-      sessionId,
-    }).then(
+    const answered = requestDaemon(
+      this.connection!,
+      MID_TURN_QUEUE_DRAIN_METHOD,
+      { sessionId },
+    ).then(
       (reply) => {
         // Parallel tools can all time out on one slow answer.
         this.timeouts = 0;
@@ -230,8 +237,11 @@ export class DaemonMidTurnPlugin implements AppPlugin {
 }
 
 /** Reads `items`, or from an older host the plain `messages`. */
-function parseReply(reply: Record<string, unknown>): MidTurnContent[] {
-  const { items, messages } = reply;
+function parseReply(
+  reply: MidTurnQueueDrainResult | MidTurnInputWaitResult,
+): MidTurnContent[] {
+  if (!reply || typeof reply !== 'object') return [];
+  const { items, messages } = reply as Partial<MidTurnQueueDrainResult>;
   const contents = Array.isArray(items)
     ? items.map((item: { content?: ContentBlock[] } | null) =>
         (item?.content ?? []).map(toModelBlock),

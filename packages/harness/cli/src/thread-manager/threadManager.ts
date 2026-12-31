@@ -24,7 +24,9 @@ import {
   clearStartupMilestones,
   deleteFileCheckpointSession,
   getErrorMessage,
+  isSubpath,
   markStartupMilestone,
+  resolveToRealPath,
   runLogger,
   raceWithAbortSignal,
   ResumeReadError,
@@ -54,6 +56,8 @@ import type {
   ThreadGoalResult,
   ThreadInterruptResult,
   ThreadMcpReloadOutcome,
+  ThreadSettingsReloadOptions,
+  ThreadSettingsReloadOutcome,
   ThreadPlanModeResult,
   ThreadProxyResult,
   ThreadLanguageOutcome,
@@ -1311,6 +1315,70 @@ export class ThreadManager {
             ...(result.response ? { response: result.response } : {}),
           }
         : { sessionId, ok: false, error: result.error };
+    });
+  }
+
+  /**
+   * Reloads selected settings scopes from disk across live sessions, optionally
+   * restricted to sessions under `options.cwd`. Each session reloads its own
+   * `LoadedSettings` snapshot and runs independently; one failure does not
+   * block the remaining sessions.
+   */
+  async reloadSettingsForAllSessions(
+    options: ThreadSettingsReloadOptions,
+  ): Promise<ThreadSettingsReloadOutcome[]> {
+    const targetRoot =
+      options.cwd !== undefined ? resolveToRealPath(options.cwd) : undefined;
+    const targets = [...this.sessions.entries()].filter(([, { session }]) => {
+      if (targetRoot === undefined) return true;
+      if (!session.cwd) return false;
+      try {
+        if (isSubpath(targetRoot, resolveToRealPath(session.cwd))) {
+          return true;
+        }
+        const projectRoot = session.getProjectRoot?.();
+        return (
+          projectRoot !== undefined &&
+          projectRoot !== session.cwd &&
+          isSubpath(targetRoot, resolveToRealPath(projectRoot))
+        );
+      } catch {
+        return false;
+      }
+    });
+    const settled = await Promise.allSettled(
+      targets.map(([, { session }]) =>
+        session.reloadSettingsFromDisk(
+          undefined,
+          options.scopes,
+          options.onBusy,
+        ),
+      ),
+    );
+    return settled.map((outcome, index) => {
+      const [sessionId] = targets[index]!;
+      if (outcome.status === 'rejected') {
+        return {
+          sessionId,
+          ok: false,
+          error: getErrorMessage(outcome.reason),
+          failedScopes: [...new Set(options.scopes)],
+        };
+      }
+      const result = outcome.value;
+      return result.ok
+        ? {
+            sessionId,
+            ok: true,
+            applied: result.applied,
+            skipped: result.skipped,
+          }
+        : {
+            sessionId,
+            ok: false,
+            error: result.error,
+            failedScopes: result.failedScopes,
+          };
     });
   }
 

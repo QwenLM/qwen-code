@@ -230,6 +230,29 @@ async function openManagedSession(
   await page.goto(entry);
 }
 
+for (const managedOnly of [true, false]) {
+  test(`keeps the entire Managed menu clickable in the ${managedOnly ? 'standalone' : 'unified'} sidebar @smoke`, async ({
+    page,
+  }) => {
+    await openManagedSession(page, { managedOnly });
+    const row = page.locator('aside [data-managed-session-id="two"]');
+    const title = row.locator('[data-web-shell-session-title]');
+    const menu = row.locator('button[aria-haspopup="menu"]');
+    await expect(title).toBeVisible();
+    const width = await title.evaluate((el) => el.clientWidth);
+    await title.hover();
+    await expect(page.getByRole('dialog', { name: 'Task two' })).toBeVisible();
+    expect(await title.evaluate((el) => el.clientWidth)).toBe(width);
+    const box = (await menu.boundingBox())!;
+    const bounds = (await row.boundingBox())!;
+    expect(box.x + box.width - (bounds.x + bounds.width)).toBeCloseTo(
+      managedOnly ? 0 : 8,
+    );
+    await page.mouse.click(box.x + box.width - 4, box.y + box.height / 2);
+    await expect(page.getByRole('menu')).toBeVisible();
+  });
+}
+
 const managedBadge = (id: string) =>
   `[data-managed-session-id="${id}"] [data-web-shell-pr-badge]`;
 
