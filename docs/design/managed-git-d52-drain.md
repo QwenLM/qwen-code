@@ -4,7 +4,7 @@
 
 ## Boundary
 
-[D51](managed-git-d51-ownership.md) (V26) consumes a permit but cannot establish quiescence. Existing publishers do not lock that gate. Only a dedicated Clone catalog, one tenant and actor, offline handover and unchanged published registrations are supported. Generation-zero provisioning requires an empty catalog and no Clone jobs; D54 must complete first provisioning before clone admission opens. No online cutoff, production bean, cleanup, retry or new public protocol.
+[D51](managed-git-d51-ownership.md) (V27) consumes a permit but cannot establish quiescence. Existing publishers do not lock that gate. Only a dedicated Clone catalog, one tenant and actor, offline handover and unchanged published registrations are supported. Generation-zero provisioning requires an empty catalog and no Clone jobs; D54 must complete first provisioning before clone admission opens. No online cutoff, production bean, cleanup, retry or new public protocol.
 
 ## Evidence before SQL
 
