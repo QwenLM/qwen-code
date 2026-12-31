@@ -278,6 +278,7 @@ import type {
   DaemonGitWorktreeStatus,
   DaemonGitWorktreeArtifactReleasePreviewResult,
   DaemonGitWorktreeArtifactReleaseResult,
+  DaemonGitWorktreeHibernatePreviewResult,
   DaemonGitWorktreeStatusesResult,
   DaemonGitWorktreeRemoveResult,
   DaemonGitPushResult,
@@ -10243,6 +10244,17 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       '/git/worktrees/artifacts/release',
       'POST /workspaces/:workspace/git/worktrees/artifacts/release',
       { method: 'POST', body: { path, planId }, mode: 'rest' },
+    );
+  }
+
+  workspaceGitWorktreeHibernatePreview(
+    path: string,
+  ): Promise<DaemonGitWorktreeHibernatePreviewResult> {
+    return this.client.workspaceJsonRequest<DaemonGitWorktreeHibernatePreviewResult>(
+      this.workspaceSelector,
+      '/git/worktrees/hibernate/preview',
+      'POST /workspaces/:workspace/git/worktrees/hibernate/preview',
+      { method: 'POST', body: { path }, mode: 'rest' },
     );
   }
   workspaceGitWorktreeStatuses(

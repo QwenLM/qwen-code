@@ -1102,7 +1102,7 @@ export interface ManagedAgentProvider {
     ): Promise<components['schemas']['WebShellWorkspaceDirectoryPage']>;
     getSessionOptions?(
       agentId: string,
-      options: ManagedAgentRequestOptions,
+      options: ManagedAgentRequestOptions & { workspaceId?: string },
     ): Promise<ManagedSessionOptions>;
     createEmpty(
       request: {
