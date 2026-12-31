@@ -128,11 +128,14 @@ describe('recordGoalState pending-write window', () => {
     await svc.flush();
 
     const goals = goalWrites();
+    expect(goals).toHaveLength(2);
+    expect(goals.at(-1)?.uuid).not.toBe('goal-after');
     expect(goals.at(-1)?.systemPayload).toEqual(
       expect.objectContaining({
         snapshot: expect.objectContaining({
           goal: expect.objectContaining({
             objective: 'after pending write',
+            evidenceCursor: { recordId: goals.at(-1)?.uuid },
           }),
         }),
       }),
@@ -156,13 +159,11 @@ describe('recordGoalState pending-write window', () => {
     await expect(svc.flush()).rejects.toBe(writeError);
     expect(jsonl.writeLine).toHaveBeenCalledOnce();
     expect(
-      goalWrites()
-        .filter((record) => record.uuid !== 'goal-after')
-        .some(
-          (record) =>
-            (record.systemPayload as GoalStateRecordPayloadV2).snapshot.goal
-              ?.objective === 'rejected snapshot',
-        ),
-    ).toBe(false);
+      (
+        svc as unknown as {
+          goalBranch: { state: { payload?: GoalStateRecordPayloadV2 } };
+        }
+      ).goalBranch.state.payload?.snapshot.goal?.objective,
+    ).toBe('before rewind');
   });
 });

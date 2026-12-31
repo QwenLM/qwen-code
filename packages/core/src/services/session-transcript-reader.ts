@@ -162,6 +162,11 @@ import {
   SessionTurnStateAccumulator,
 } from './session-turn-state.js';
 import {
+  goalStateRecordingFields,
+  goalStateTurnCountFromHints,
+  goalStateTurnCountFromRecords,
+} from './goal-state-rewind.js';
+import {
   isGoalRecoveryCandidate,
   normalizeGoalRecoveryRecord,
   selectGoalRecoveryFromRecords,
@@ -478,6 +483,7 @@ export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
     sessionWorkflowMode?: SessionWorkflowModeRecordPayload;
     sessionAutomaticMemory?: SessionAutomaticMemoryRecordPayload;
     goalState?: GoalStateRecordPayloadV2;
+    goalStateAnchor?: { recordUuid: string; turnCount: number };
     lastAssistantModel?: string;
     executionEngine?: SessionExecutionEngine;
   };
@@ -633,9 +639,9 @@ function buildManagedSessionRestoreProjection(
         ? { sourceId: sessionSource.sourceId }
         : {}),
       ...(lastAssistantModel !== undefined ? { lastAssistantModel } : {}),
-      ...(goalRecovery.recovery.kind === 'v2'
-        ? { goalState: goalRecovery.recovery.payload }
-        : {}),
+      ...goalStateRecordingFields(goalRecovery, (sourceUuid) =>
+        goalStateTurnCountFromRecords(records, input.sessionId, sourceUuid),
+      ),
       ...(input.executionEngine.status === 'verified' &&
       input.executionEngine.recorded
         ? { executionEngine: input.executionEngine.engine }
@@ -6471,11 +6477,16 @@ export class SessionTranscriptReader {
         ...(sessionAutomaticMemory !== undefined
           ? { sessionAutomaticMemory }
           : {}),
-        ...(goalRecovery.selectedGoalRecovery.recovery.kind === 'v2'
-          ? {
-              goalState: goalRecovery.selectedGoalRecovery.recovery.payload,
-            }
-          : {}),
+        ...goalStateRecordingFields(
+          goalRecovery.selectedGoalRecovery,
+          (sourceUuid) =>
+            goalStateTurnCountFromHints(
+              index.runtimeUuids,
+              (uuid) => index.byUuid.get(uuid)?.turnHint,
+              sessionId,
+              sourceUuid,
+            ),
+        ),
         ...(lastAssistantModel !== undefined ? { lastAssistantModel } : {}),
         ...(index.executionEngine.status === 'verified' &&
         index.executionEngine.recorded

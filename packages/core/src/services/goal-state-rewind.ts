@@ -4,10 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { selectGoalRecoveryFromRecords } from '../goals/goal-persistence.js';
 import { parseGoalStateRecordPayloadV2 } from '../goals/goal-reducer.js';
 import type { GoalStateRecordPayloadV2 } from '../goals/goal-protocol.js';
 import type { ChatRecord } from './chatRecordingService.js';
-import { SessionTurnStateAccumulator } from './session-turn-state.js';
+import {
+  SessionTurnStateAccumulator,
+  type SessionTurnRecordHint,
+} from './session-turn-state.js';
 
 type GoalStateReappendBase = Omit<
   ChatRecord,
@@ -19,6 +23,118 @@ export interface GoalStateBranchState {
   recordUuid: string | undefined;
   turnCount: number | undefined;
   chainComplete: boolean;
+}
+
+export function goalStateRecordingFields(
+  selection: {
+    recovery: { kind: string; payload?: GoalStateRecordPayloadV2 };
+    sourceUuid?: string;
+  },
+  countTurns: (sourceUuid: string) => number | undefined,
+): {
+  goalState?: GoalStateRecordPayloadV2;
+  goalStateAnchor?: { recordUuid: string; turnCount: number };
+} {
+  if (selection.recovery.kind !== 'v2' || !selection.sourceUuid) return {};
+  const payload = selection.recovery.payload;
+  const turnCount = countTurns(selection.sourceUuid);
+  if (!payload || turnCount === undefined) return { goalState: payload };
+  return {
+    goalState: payload,
+    goalStateAnchor: { recordUuid: selection.sourceUuid, turnCount },
+  };
+}
+
+export function persistedGoalStatePayload(
+  payload: GoalStateRecordPayloadV2,
+  recordUuid: string,
+  chainComplete: boolean,
+  records: readonly ChatRecord[],
+): GoalStateRecordPayloadV2 {
+  const snapshot = { ...payload.snapshot, activity: 'idle' as const };
+  const goal = snapshot.goal;
+  const cursorId = goal?.evidenceCursor.recordId;
+  if (
+    goal &&
+    typeof cursorId === 'string' &&
+    cursorId !== recordUuid &&
+    chainComplete &&
+    !records.some((record) => record.uuid === cursorId)
+  ) {
+    snapshot.goal = { ...goal, evidenceCursor: { recordId: recordUuid } };
+  }
+  return { ...payload, snapshot };
+}
+
+export class GoalStateBranch {
+  state: GoalStateBranchState = emptyGoalStateBranch();
+
+  reset(chainComplete = true): void {
+    this.state = emptyGoalStateBranch(chainComplete);
+  }
+
+  restoreProjected(state: {
+    goalState?: GoalStateRecordPayloadV2;
+    goalStateAnchor?: { recordUuid: string; turnCount: number };
+  }): void {
+    this.reset(false);
+    this.state.payload = parseGoalStateRecordPayloadV2(state.goalState);
+    this.state.recordUuid = state.goalStateAnchor?.recordUuid;
+    this.state.turnCount = state.goalStateAnchor?.turnCount;
+  }
+
+  seed(records: readonly ChatRecord[] | undefined): void {
+    this.state = seedGoalStateBranch(
+      this.state,
+      records,
+      records?.[0]?.sessionId ?? '',
+    );
+  }
+
+  startWrite(
+    payload: GoalStateRecordPayloadV2,
+    recordUuid: string,
+    records: readonly ChatRecord[],
+    turnCount: number,
+  ): { payload: GoalStateRecordPayloadV2; previous: GoalStateBranchState } {
+    const persisted = persistedGoalStatePayload(
+      payload,
+      recordUuid,
+      this.state.chainComplete,
+      records,
+    );
+    const previous = this.state;
+    this.state = goalBranchAfterWrite(
+      previous,
+      persisted,
+      recordUuid,
+      turnCount,
+    );
+    return { payload: persisted, previous };
+  }
+
+  restore(previous: GoalStateBranchState): void {
+    this.state = previous;
+  }
+
+  releaseMirror(): void {
+    this.state = { ...this.state, chainComplete: false };
+  }
+
+  takeReappend(
+    records: readonly ChatRecord[],
+    turnCount: number,
+    base: GoalStateReappendBase,
+    targetTurnIndex?: number,
+  ): ChatRecord | undefined {
+    return takeGoalStateReappend(
+      this.state,
+      records,
+      turnCount,
+      base,
+      targetTurnIndex,
+    );
+  }
 }
 
 export function goalBranchAfterWrite(
@@ -47,23 +163,67 @@ export function seedGoalStateBranch(
   sessionId: string,
 ): GoalStateBranchState {
   if (!records) return state;
+  const selection = selectGoalRecoveryFromRecords(records);
+  if (selection.recovery.kind !== 'v2' || !selection.sourceUuid) return state;
+  const turnCount = goalStateTurnCountFromRecords(
+    records,
+    sessionId,
+    selection.sourceUuid,
+  );
+  return {
+    ...state,
+    payload: selection.recovery.payload,
+    recordUuid: selection.sourceUuid,
+    turnCount,
+  };
+}
+
+export function activeTranscriptChain(
+  records: readonly ChatRecord[],
+  leafUuid: string,
+): ChatRecord[] {
+  const byUuid = new Map(records.map((record) => [record.uuid, record]));
+  const chain: ChatRecord[] = [];
+  const seen = new Set<string>();
+  let uuid: string | null = leafUuid;
+  while (uuid && !seen.has(uuid)) {
+    seen.add(uuid);
+    const record = byUuid.get(uuid);
+    if (!record) break;
+    chain.push(record);
+    uuid = record.parentUuid;
+  }
+  return chain.reverse();
+}
+
+export function goalStateTurnCountFromRecords(
+  records: readonly ChatRecord[],
+  sessionId: string,
+  sourceUuid: string,
+): number | undefined {
   const turns = new SessionTurnStateAccumulator(sessionId);
-  let next = state;
   for (const record of records) {
     turns.add(record);
-    const payload =
-      record.subtype === 'goal_state'
-        ? parseGoalStateRecordPayloadV2(record.systemPayload)
-        : undefined;
-    if (!payload) continue;
-    next = {
-      ...next,
-      payload,
-      recordUuid: record.uuid,
-      turnCount: turns.finish().turnParentUuids.length,
-    };
+    if (record.uuid === sourceUuid) {
+      return turns.finish().turnParentUuids.length;
+    }
   }
-  return next;
+  return undefined;
+}
+
+export function goalStateTurnCountFromHints(
+  uuids: readonly string[],
+  hintOf: (uuid: string) => SessionTurnRecordHint | undefined,
+  sessionId: string,
+  sourceUuid: string,
+): number | undefined {
+  const turns = new SessionTurnStateAccumulator(sessionId);
+  for (const uuid of uuids) {
+    const hint = hintOf(uuid);
+    if (hint) turns.addHint(hint);
+    if (uuid === sourceUuid) return turns.finish().turnParentUuids.length;
+  }
+  return undefined;
 }
 
 export function planGoalStateReappend(
@@ -77,15 +237,20 @@ export function planGoalStateReappend(
   const onChain =
     state.recordUuid !== undefined &&
     records.some((record) => record.uuid === state.recordUuid);
-  const survivedByTurn =
-    !state.chainComplete &&
-    targetTurnIndex !== undefined &&
-    state.turnCount !== undefined &&
-    state.turnCount <= targetTurnIndex;
-  if (onChain || survivedByTurn) return undefined;
+  if (onChain) return undefined;
+  if (!state.chainComplete) {
+    if (
+      targetTurnIndex === undefined ||
+      state.turnCount === undefined ||
+      state.turnCount <= targetTurnIndex
+    ) {
+      return undefined;
+    }
+  }
   const goal = state.payload.snapshot.goal;
   const cursorId = goal?.evidenceCursor.recordId;
   const cursorSurvives =
+    state.chainComplete &&
     typeof cursorId === 'string' &&
     records.some((record) => record.uuid === cursorId);
   const payload =

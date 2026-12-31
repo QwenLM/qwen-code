@@ -5,7 +5,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import type * as fsp from 'node:fs/promises';
+import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { createRootAgentToolOwnerResolver } from '../agents/agent-transcript.js';
@@ -75,6 +75,10 @@ import { SessionFileHistoryAccumulator } from './session-file-history-state.js';
 import { ResumeTokenCountsAccumulator } from './session-resume-token-counts.js';
 import { restoreSessionSources } from './session-sources.js';
 import { getLatestSessionPromptTurn } from './session-turn-state.js';
+import {
+  activeTranscriptChain,
+  goalStateTurnCountFromRecords,
+} from './goal-state-rewind.js';
 import {
   SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
   createSessionScanInactivityWatchdog,
@@ -1826,6 +1830,12 @@ export async function tryReadRestoreProjectionWithRustSelect(
 
   const resolvedStartTime = raw.startTime ?? lastUpdated;
   const restoreStartTime = raw.firstRecordTimestamp ?? resolvedStartTime;
+  const goalStateTurnCount = await goalStateTurnCountFromNativeTranscript(
+    filePath,
+    sessionId,
+    raw.leafUuid,
+    selectedGoalRecovery.sourceUuid,
+  );
 
   const runtime: SessionRuntimeResumeState = {
     apiHistory: apiHistory.finish(),
@@ -1852,7 +1862,18 @@ export async function tryReadRestoreProjectionWithRustSelect(
       ...(sessionApprovalMode !== undefined ? { sessionApprovalMode } : {}),
       ...(sessionWorkflowMode !== undefined ? { sessionWorkflowMode } : {}),
       ...(selectedGoalRecovery.recovery.kind === 'v2'
-        ? { goalState: selectedGoalRecovery.recovery.payload }
+        ? {
+            goalState: selectedGoalRecovery.recovery.payload,
+            ...(goalStateTurnCount !== undefined &&
+            selectedGoalRecovery.sourceUuid
+              ? {
+                  goalStateAnchor: {
+                    recordUuid: selectedGoalRecovery.sourceUuid,
+                    turnCount: goalStateTurnCount,
+                  },
+                }
+              : {}),
+          }
         : {}),
       ...(lastAssistantModel !== undefined ? { lastAssistantModel } : {}),
       ...(executionEngine.status === 'verified' && executionEngine.recorded
@@ -2516,4 +2537,24 @@ export async function tryReadPageWithRustSelect(
         : {}),
     },
   };
+}
+
+async function goalStateTurnCountFromNativeTranscript(
+  filePath: string,
+  sessionId: string,
+  leafUuid: string,
+  sourceUuid: string | undefined,
+): Promise<number | undefined> {
+  if (!sourceUuid) return undefined;
+  const text = await fsp.readFile(filePath, 'utf8');
+  const records: ChatRecord[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    records.push(JSON.parse(line) as ChatRecord);
+  }
+  return goalStateTurnCountFromRecords(
+    activeTranscriptChain(records, leafUuid),
+    sessionId,
+    sourceUuid,
+  );
 }

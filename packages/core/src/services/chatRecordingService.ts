@@ -229,14 +229,7 @@ import type {
   AgentMentionRecordPayload,
   AgentMessageRecordPayload,
 } from '../agents/session-agents/contract.js';
-import { parseGoalStateRecordPayloadV2 } from '../goals/goal-reducer.js';
-import {
-  emptyGoalStateBranch,
-  goalBranchAfterWrite,
-  seedGoalStateBranch,
-  takeGoalStateReappend,
-  type GoalStateBranchState,
-} from './goal-state-rewind.js';
+import { GoalStateBranch } from './goal-state-rewind.js';
 import type {
   GoalRecord,
   GoalStateRecordPayloadV2,
@@ -1106,6 +1099,7 @@ export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
   sessionWorkflowMode?: SessionWorkflowModeRecordPayload;
   sessionAutomaticMemory?: autoMem.SessionAutomaticMemoryRecordPayload;
   goalState?: GoalStateRecordPayloadV2;
+  goalStateAnchor?: { recordUuid: string; turnCount: number };
 }
 
 /**
@@ -1246,7 +1240,7 @@ export class ChatRecordingService {
   private currentSessionApprovalMode:
     | SessionApprovalModeRecordPayload
     | undefined;
-  private goalBranch: GoalStateBranchState = emptyGoalStateBranch();
+  private readonly goalBranch = new GoalStateBranch();
   private readonly userDisplayTextsForTitle: Array<string | null | undefined> =
     [];
   /**
@@ -2424,7 +2418,7 @@ export class ChatRecordingService {
     this.currentSessionModel = undefined;
     this.currentSessionApprovalMode = undefined;
     this.currentSessionWorkflowMode = undefined;
-    this.goalBranch = emptyGoalStateBranch();
+    this.goalBranch.reset();
     this.activeBranchRecords = [];
     this.summaries.restore();
     this.activeBranchBaseUuid = null;
@@ -2494,7 +2488,7 @@ export class ChatRecordingService {
         }
       }
     }
-    this.seedGoalBranch(sessionData.conversation.messages);
+    this.goalBranch.seed(sessionData.conversation.messages);
     if (persistedTitleInfo !== undefined) {
       this.currentCustomTitle = persistedTitleInfo.title;
       this.currentTitleSource = persistedTitleInfo.source;
@@ -2576,8 +2570,7 @@ export class ChatRecordingService {
     this.currentSessionApprovalMode = state.sessionApprovalMode
       ? normalizeSessionApprovalModePayload(state.sessionApprovalMode)
       : undefined;
-    this.goalBranch = emptyGoalStateBranch(false);
-    this.goalBranch.payload = parseGoalStateRecordPayloadV2(state.goalState);
+    this.goalBranch.restoreProjected(state);
     if (this.currentCustomTitle) {
       this.bytesSinceTitleAnchor = METADATA_REANCHOR_BYTES;
     }
@@ -2606,7 +2599,7 @@ export class ChatRecordingService {
     this.binding = { sessionId: lease.sessionId, lease };
     if (restoreState) {
       this.restoreProjectedState(restoreState);
-      this.seedGoalBranch(sessionData?.conversation.messages);
+      this.goalBranch.seed(sessionData?.conversation.messages);
     } else {
       this.restoreSessionState(sessionData, persistedTitleInfo);
     }
@@ -3591,7 +3584,13 @@ export class ChatRecordingService {
     return this.binding !== undefined && !this.binding.lease.isReleased;
   }
 
-  /** Keep late writes on this session after Config rotates to a new id. */
+  /**
+   * Pins this recorder to the given session identity so late writes keep
+   * targeting that session's transcript even after `Config.startNewSession()`
+   * rotates the shared Config to a new session id. Called on the outgoing
+   * recorder at rotation time; a lease binding already owns the identity and
+   * is never overridden.
+   */
   pinSessionIdentity(sessionId: string): void {
     if (this.binding === undefined) {
       if (this.pinnedSessionId !== sessionId) {
@@ -3677,54 +3676,50 @@ export class ChatRecordingService {
     recordUuid: string,
     payload: GoalStateRecordPayloadV2,
   ): Promise<ChatRecord> {
+    const write = this.goalBranch.startWrite(
+      payload,
+      recordUuid,
+      this.activeBranchRecords,
+      this.turnParentUuids.length,
+    );
     const record: ChatRecord = {
       ...this.createBaseRecord('system'),
       uuid: recordUuid,
       type: 'system',
       subtype: 'goal_state',
       provenance: 'goal_control',
-      systemPayload: {
-        ...payload,
-        snapshot: { ...payload.snapshot, activity: 'idle' },
-      },
+      systemPayload: write.payload,
     };
-    const previous = this.goalBranch;
-    this.goalBranch = goalBranchAfterWrite(
-      previous,
-      record.systemPayload as GoalStateRecordPayloadV2,
-      recordUuid,
-      this.turnParentUuids.length,
-    );
     try {
       await this.appendRecordStrict(record);
     } catch (error) {
-      this.goalBranch = previous;
+      this.goalBranch.restore(write.previous);
       throw error;
     }
     this.refreshGoalProjection(payload.snapshot.goal);
     return record;
   }
 
-  private seedGoalBranch(records: readonly ChatRecord[] | undefined): void {
-    this.goalBranch = seedGoalStateBranch(
-      this.goalBranch,
-      records,
-      this.getSessionId(),
-    );
-  }
-
   private reappendAbandonedGoalState(targetTurnIndex?: number): void {
-    const record = takeGoalStateReappend(
-      this.goalBranch,
+    const next = this.goalBranch.takeReappend(
       this.activeBranchRecords,
       this.turnParentUuids.length,
       this.createBaseRecord('system'),
       targetTurnIndex,
     );
-    if (record) this.appendRecord(record);
+    if (next) this.appendRecord(next);
   }
-
-  /** Best-effort sidecar for the session catalog's Goal marker. */
+  /**
+   * Keeps the sidebar goal marker independent of the live-only Goals
+   * listing: the session catalog reads this sidecar from disk, so unloaded
+   * and archived sessions show their marker too. Best-effort by contract —
+   * the transcript stays canonical, and a sidecar failure only delays the
+   * marker until the next transition or load (the same lag the PR badge
+   * accepts). Called by the journal hook on every transition and once by
+   * Config after goal restore, so sessions journaled before the sidecar
+   * existed gain a marker on their next load. Managed logs own their
+   * metadata and are skipped.
+   */
   refreshGoalProjection(goal: GoalRecord | null): void {
     if (this.managedSink) return;
     const sessionId = this.getSessionId();
@@ -5175,7 +5170,13 @@ export class ChatRecordingService {
     }
   }
 
-  /** Rebuild rewind boundaries from a reconstructed message list. */
+  /**
+   * Rebuilds `turnParentUuids` from a reconstructed message list.
+   *
+   * Call this after resuming a session so that subsequent rewinds within
+   * the resumed session have correct boundary data. Also updates
+   * `lastRecordUuid` to the last record in the chain.
+   */
   rebuildTurnBoundaries(
     messages: ChatRecord[],
     lastRecordUuidOverride?: string | null,
@@ -5238,6 +5239,7 @@ export class ChatRecordingService {
     const count = this.activeBranchRecords.length;
     this.activeBranchRecords = [];
     this.activeBranchBaseUuid = this.lastRecordUuid;
+    this.goalBranch.releaseMirror();
     this.idleTrimState.markBranchTrimmed();
     this.resetExternalRecordIndex();
     return count;

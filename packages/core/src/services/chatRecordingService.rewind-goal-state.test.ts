@@ -399,4 +399,169 @@ describe('rewindRecording goal_state cold restore', () => {
       recovery,
     );
   });
+
+  it('does not duplicate a surviving goal after a projection resume', async () => {
+    const recorder = new ChatRecordingService(makeConfig(), undefined, false);
+    recorder.recordUserMessage([{ text: 'first prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'first answer' }],
+    });
+    await recorder.recordGoalState(
+      'goal-create',
+      goalPayload('keep across projection', 'goal-create'),
+    );
+    recorder.recordUserMessage([{ text: 'second prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'second answer' }],
+    });
+    await recorder.flush();
+
+    const projection = await new SessionService(root, {
+      runtimeBaseDir,
+    }).readRestoreProjection(SESSION_ID, { replay: { kind: 'none' } });
+    const resumed = new ChatRecordingService(
+      makeConfig(),
+      undefined,
+      false,
+      projection!.runtime.recording,
+    );
+    resumed.rewindRecording(1, { truncatedCount: 1 });
+    await resumed.flush();
+
+    const loaded = await loadSession();
+    expect(goalStateRecords(loaded.conversation.messages)).toBe(1);
+    const recovery = recoverGoalFromRecords(loaded.conversation.messages);
+    expect(recovery.kind).toBe('v2');
+    if (recovery.kind === 'v2') {
+      expect(recovery.payload.snapshot.goal?.evidenceCursor.recordId).toBe(
+        'goal-create',
+      );
+    }
+  });
+
+  it('does not duplicate a surviving goal after idle branch release', async () => {
+    const recorder = new ChatRecordingService(makeConfig(), undefined, false);
+    recorder.recordUserMessage([{ text: 'first prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'first answer' }],
+    });
+    await recorder.recordGoalState(
+      'goal-create',
+      goalPayload('keep across idle release', 'goal-create'),
+    );
+    recorder.recordUserMessage([{ text: 'second prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'second answer' }],
+    });
+    await recorder.flush();
+
+    expect(recorder.releaseIdleBranchRecords()).toBeGreaterThan(0);
+    recorder.recordUserMessage([{ text: 'third prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'third answer' }],
+    });
+    recorder.rewindRecording(2, { truncatedCount: 1 });
+    await recorder.flush();
+
+    const loaded = await loadSession();
+    expect(goalStateRecords(loaded.conversation.messages)).toBe(1);
+    const recovery = recoverGoalFromRecords(loaded.conversation.messages);
+    expect(recovery.kind).toBe('v2');
+    if (recovery.kind === 'v2') {
+      expect(recovery.payload.snapshot.goal?.evidenceCursor.recordId).toBe(
+        'goal-create',
+      );
+    }
+  });
+
+  it('reseeds goal state from a full replay resume and keeps it across rewind', async () => {
+    const recorder = new ChatRecordingService(makeConfig(), undefined, false);
+    recorder.recordUserMessage([{ text: 'first prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'first answer' }],
+    });
+    recorder.recordUserMessage([{ text: 'second prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'second answer' }],
+    });
+    await recorder.recordGoalState(
+      'goal-create',
+      goalPayload('keep me across resume', 'goal-create'),
+    );
+    recorder.recordUserMessage([{ text: 'third prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'third answer' }],
+    });
+    await recorder.flush();
+
+    const loadedBefore = await loadSession();
+    const resumedConfig = {
+      ...makeConfig(),
+      getResumedSessionData: () => loadedBefore,
+    } as unknown as Config;
+    const resumed = new ChatRecordingService(resumedConfig, undefined, false);
+    resumed.rewindRecording(1, { truncatedCount: 2 });
+    await resumed.flush();
+
+    const loaded = await loadSession();
+    const recovery = recoverGoalFromRecords(loaded.conversation.messages);
+    expect(recovery).toEqual({
+      kind: 'v2',
+      payload: expect.objectContaining({
+        snapshot: expect.objectContaining({
+          goal: expect.objectContaining({
+            objective: 'keep me across resume',
+          }),
+        }),
+      }),
+    });
+    expectCursorResolves(
+      loaded.conversation.messages as GoalEvidenceRecord[],
+      recovery,
+    );
+  });
+
+  it('re-anchors a stale cursor on the next goal_state write after rewind', async () => {
+    const recorder = new ChatRecordingService(makeConfig(), undefined, false);
+    recorder.recordUserMessage([{ text: 'first prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'first answer' }],
+    });
+    recorder.recordUserMessage([{ text: 'second prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'second answer' }],
+    });
+    await recorder.recordGoalState(
+      'goal-create',
+      goalPayload('reanchor after turn', 'goal-create'),
+    );
+    recorder.recordUserMessage([{ text: 'third prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'third answer' }],
+    });
+
+    recorder.rewindRecording(1, { truncatedCount: 2 });
+    const finished = goalPayload('reanchor after turn', 'goal-create');
+    finished.cause = 'turn_finished';
+    await recorder.recordGoalState('goal-turn', finished);
+    await recorder.flush();
+
+    const loaded = await loadSession();
+    const recovery = recoverGoalFromRecords(loaded.conversation.messages);
+    expectCursorResolves(
+      loaded.conversation.messages as GoalEvidenceRecord[],
+      recovery,
+    );
+  });
 });
