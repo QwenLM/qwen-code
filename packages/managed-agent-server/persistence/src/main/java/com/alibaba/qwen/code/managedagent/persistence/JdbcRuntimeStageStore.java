@@ -8,14 +8,14 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRequestKeys;
 import com.alibaba.qwen.code.runtimebroker.RuntimeStageStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
-import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.BackgroundRunRows;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -24,7 +24,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.sql.DataSource;
 
 import java.nio.charset.StandardCharsets;
-import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -383,6 +382,20 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     }
 
     @Override
+    public boolean giveUpRun(PullerClaim claim, String executionCallId, String evidenceId) {
+        return Boolean.TRUE.equals(transactions.execute(status -> verifyPullerClaim(claim, databaseNowMillis())
+                && Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection ->
+                        BackgroundRunRows.giveUp(connection, claim.bindingId(), claim.runtimeGeneration(),
+                                executionCallId, evidenceId)))));
+    }
+
+    @Override
+    public List<String> listGivenUpRuns(String tenantId, String harnessSessionId) {
+        return jdbc.execute((ConnectionCallback<List<String>>) connection ->
+                BackgroundRunRows.findGivenUp(connection, tenantId, harnessSessionId));
+    }
+
+    @Override
     public List<Map<String, Object>> listStagedDeliveries(
             String tenantId,
             String harnessSessionId,
@@ -721,38 +734,10 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     }
 
     private void settleProcessInTx(String executionCallId, Map<String, Object> terminalEntry) {
-        // A close requires this status to equal the Worker's output manifest, so a requested stop is
-        // recorded by how the process exited. That it was requested is kept in the task record.
-        Object rawStatus = terminalEntry.get("executionStatus");
-        Object evidence = terminalEntry.get("evidence");
-        String executionStatus;
-        if ("cancelled".equals(rawStatus)) {
-            executionStatus = "cancelled";
-        } else if ("not_started".equals(rawStatus)) {
-            executionStatus = "not_started";
-        } else if (evidence instanceof Map<?, ?> ev && ev.containsKey("exitCode")) {
-            Object exitCode = ev.get("exitCode");
-            boolean zeroExit = exitCode instanceof Number num && num.intValue() == 0;
-            executionStatus = zeroExit && !"error".equals(rawStatus) ? "success" : "error";
-        } else {
-            executionStatus = "success".equals(rawStatus) ? "success" : "error";
-        }
-        Map<String, Object> settledResult = new LinkedHashMap<>();
-        settledResult.put("state", "not_started".equals(executionStatus) ? "not_started" : "exited");
-        settledResult.put("evidence", evidence);
-        settledResult.put("executionStatus", executionStatus);
-
-        Connection connection = DataSourceUtils.getConnection(dataSource);
-        try {
-            JdbcToolExecutionRepository.settleBackgroundProcessOnConnection(
-                    connection,
-                    executionCallId + PROCESS_SUFFIX,
-                    settledResult);
-        } catch (SQLException error) {
-            throw new IllegalStateException("Failed to settle staged background process row", error);
-        } finally {
-            DataSourceUtils.releaseConnection(connection, dataSource);
-        }
+        jdbc.execute((ConnectionCallback<Void>) connection -> {
+            BackgroundRunRows.settle(connection, executionCallId, terminalEntry);
+            return null;
+        });
     }
 
     private long databaseNowMillis() {

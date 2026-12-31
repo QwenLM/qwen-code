@@ -176,9 +176,9 @@ public interface RuntimeBrokerOperations {
                 "Runtime Broker does not support Shell publisher detach.", false));
     }
 
-    public default CompletionStage<List<Map<String, Object>>> listStagedDeliveries(
+    public default CompletionStage<RuntimeStageStore.StagedDeliveries> listStagedDeliveries(
             String harnessSessionId, String writerId, long writerGeneration, RuntimeLifecycleAuthority authority) {
-        return CompletableFuture.completedFuture(List.of());
+        return CompletableFuture.completedFuture(new RuntimeStageStore.StagedDeliveries(List.of(), List.of()));
     }
 
     public default CompletionStage<Void> acknowledgeStagedDeliveries(

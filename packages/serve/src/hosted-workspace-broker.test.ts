@@ -372,6 +372,47 @@ it('pins a child prompt acquisition to the verified shared external process Runt
   expect(requests.at(-1)).not.toHaveProperty('recoveryBindingId');
 });
 
+it('learns from each acquire whether the Worker supervises background work', async () => {
+  let declared: unknown = true;
+  const broker = await fixture(() => ({
+    body: {
+      ...runtimeResponse('external-workspace'),
+      ...(declared === undefined ? {} : { backgroundWork: declared }),
+    },
+  }));
+  await broker.warm();
+  expect(broker.backgroundWork).toBe(false);
+  await broker.acquire();
+  expect(broker.backgroundWork).toBe(true);
+  declared = undefined;
+  await broker.acquire();
+  expect(broker.backgroundWork).toBe(false);
+});
+
+it('reads the runs that the Broker gave up beside the staged entries', async () => {
+  let answer: Record<string, unknown> = { entries: [], givenUp: ['lost'] };
+  const broker = await fixture((path) => {
+    expect(path).toContain('/staged-deliveries/list');
+    return {
+      body: { protocolVersion: 1, harnessSessionId: 'session', ...answer },
+    };
+  });
+  const writer = { writerId: 'writer', writerGeneration: 1 };
+  expect(await broker.listStagedDeliveries(writer)).toEqual({
+    entries: [],
+    givenUp: ['lost'],
+  });
+  answer = { entries: [] };
+  expect(await broker.listStagedDeliveries(writer)).toEqual({
+    entries: [],
+    givenUp: [],
+  });
+  answer = { entries: [], givenUp: [1] };
+  await expect(broker.listStagedDeliveries(writer)).rejects.toThrow(
+    'staged deliveries response is invalid',
+  );
+});
+
 it.each(['local-process', 'ssh-process', 'external-workspace'])(
   'reads %s provider metadata through HTTP warm and recovery acquire without extending identity',
   async (provider) => {
