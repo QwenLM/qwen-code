@@ -882,6 +882,13 @@ describe('diagnoseAutoModeConfig', () => {
 
     const report = diagnoseAutoModeConfig(config);
 
+    expect(report.stages.mainFallback).toMatchObject({
+      enabled: false,
+      disabledReason: 'no_main_model',
+    });
+    expect(report.findings.map((f) => f.code)).not.toContain(
+      'stage1_same_as_main_no_fallback',
+    );
     expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(true);
     expect(report.findings.map((f) => f.code)).toContain(
       'cross_provider_data_flow',
