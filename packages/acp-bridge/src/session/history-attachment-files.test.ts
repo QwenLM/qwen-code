@@ -13,6 +13,7 @@ import {
   HistoryAttachmentUnsafeError,
   listHistoryAttachments,
   readHistoryAttachment,
+  readHistoryAttachmentWithPath,
   SESSION_ATTACHMENT_MAX_ITEM_BYTES,
   SessionAttachmentStore,
 } from './sessionAttachments.js';
@@ -63,6 +64,19 @@ describe('read-only history attachments', () => {
     for (const id of ['../note.ts', 'a\\note.ts', ' note.ts', 'con']) {
       expect(await read(id)).toBeUndefined();
     }
+  });
+
+  it('checks the recorded size before opening the file and keeps paths local', async () => {
+    await put(directory, 'data');
+    const open = vi.spyOn(noFollow, 'openNoFollowWithParentIdentity');
+    await expect(
+      readHistoryAttachmentWithPath(primary(), ids, name, legacy(), 3),
+    ).rejects.toThrow(HistoryAttachmentUnsafeError);
+    expect(open).not.toHaveBeenCalled();
+    expect(
+      await readHistoryAttachmentWithPath(primary(), ids, name, legacy(), 4),
+    ).toMatchObject({ absolutePath: file });
+    expect(await read()).not.toHaveProperty('absolutePath');
   });
 
   it('preserves store metadata, upload order and per-ID precedence', async () => {
