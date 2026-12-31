@@ -317,35 +317,56 @@ it.skipIf(process.platform === 'win32')(
 );
 
 it.skipIf(process.platform === 'win32')(
-  'keeps the larger usage object when a malformed oversized JSON body is unclosed',
+  'keeps the top-level usage object in malformed oversized JSON bodies',
   async ({ onTestFinished }) => {
-    const f = await fixture(3, 1000);
+    const f = await fixture(5, 2000);
     onTestFinished(f.close);
-    const body =
-      `{"choices":[{"message":{"role":"assistant","content":"${'x'.repeat(1_200_000)}"}}],` +
-      '"usage":{"prompt_tokens":100,"completion_tokens":200,' +
-      `"bloat":"${'z'.repeat(300)}","total_tokens":300},` +
-      '"echo":{"usage":{"prompt_tokens":1,"completion_tokens":2,' +
-      '"total_tokens":99999}';
-    f.upstream
-      .mockResolvedValueOnce(
+    const realPadded =
+      `{"prompt_tokens":100,"completion_tokens":200,` +
+      `"bloat":"${'z'.repeat(300)}","total_tokens":300}`;
+    const realPlain =
+      '{"prompt_tokens":100,"completion_tokens":200,"total_tokens":300}';
+    const decoy =
+      '{"prompt_tokens":1,"completion_tokens":2,"total_tokens":99999}';
+    const decoyPadded =
+      `{"prompt_tokens":1,"completion_tokens":2,` +
+      `"bloat":"${'y'.repeat(500)}","total_tokens":99999}`;
+    const decoyRich =
+      '{"prompt_tokens":1,"completion_tokens":2,' +
+      '"prompt_tokens_details":{},"total_tokens":99999}';
+    const prefix =
+      `{"choices":[{"message":{"role":"assistant",` +
+      `"content":"${'x'.repeat(1_200_000)}"}}],`;
+    const bodies = [
+      `${prefix}"usage":${realPadded},"echo":{"usage":${decoy}}`,
+      `${prefix}"usage":${realPadded},"echo":{"usage":${decoyPadded}}`,
+      `${prefix}"usage":${realPlain},"echo":{"usage":${decoyRich}}`,
+      `${prefix}"echo":{"usage":${decoyPadded}},"usage":${realPlain}`,
+    ];
+    for (const body of bodies) {
+      f.upstream.mockResolvedValueOnce(
         new Response(body, {
           headers: { 'content-type': 'application/json' },
         }),
-      )
-      .mockResolvedValueOnce(new Response('{"usage":{"total_tokens":1}}'));
-    expect(await f.send()).toEqual({ status: 200, body });
-    expect(f.snapshots[0]).toMatchObject({
-      requests: 1,
+      );
+    }
+    for (let index = 0; index < bodies.length; index++) {
+      expect(await f.send()).toEqual({ status: 200, body: bodies[index] });
+      expect(f.records[index].request).toEqual({
+        inputTokens: 100,
+        outputTokens: 200,
+        cachedTokens: null,
+        totalTokens: 300,
+      });
+    }
+    expect(f.snapshots[3]).toMatchObject({
+      requests: 4,
       unknownRequests: 0,
-      totalTokens: 300,
+      totalTokens: 1200,
     });
-    expect(f.records[0].request).toEqual({
-      inputTokens: 100,
-      outputTokens: 200,
-      cachedTokens: null,
-      totalTokens: 300,
-    });
+    f.upstream.mockResolvedValueOnce(
+      new Response('{"usage":{"total_tokens":1}}'),
+    );
     expect(await f.send()).toMatchObject({ status: 200 });
     expect(f.onBudgetDenied).not.toHaveBeenCalled();
   },

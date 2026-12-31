@@ -52,12 +52,10 @@ function parseUsage(text: string): ParsedUsage | undefined {
   }
 }
 
-const MAX_TAIL_USAGE_CANDIDATES = 64;
-
 function parseUsageObjectAt(
   text: string,
   start: number,
-): { parsed: ParsedUsage; span: number } | undefined {
+): ParsedUsage | undefined {
   let depth = 0;
   let inString = false;
   let escaped = false;
@@ -74,17 +72,20 @@ function parseUsageObjectAt(
     } else if (ch === '}') {
       depth--;
       if (depth === 0) {
-        const parsed = parseUsage(`{"usage":${text.slice(start, end + 1)}}`);
-        return parsed ? { parsed, span: end - start } : undefined;
+        return parseUsage(`{"usage":${text.slice(start, end + 1)}}`);
       }
     }
   }
   return undefined;
 }
 
-function findTopLevelUsageObject(text: string): number | undefined {
-  let depth = 0;
-  let inString = false;
+function findTopLevelUsageObject(
+  text: string,
+  initialDepth: number,
+  initialInString: boolean,
+): number | undefined {
+  let depth = initialDepth;
+  let inString = initialInString;
   let stringEnd = -1;
   for (let i = text.length - 1; i >= 0; i--) {
     const ch = text.charAt(i);
@@ -121,40 +122,19 @@ function findTopLevelUsageObject(text: string): number | undefined {
   return undefined;
 }
 
-function extractTailUsage(text: string): ParsedUsage | undefined {
-  const topLevelStart = findTopLevelUsageObject(text);
-  if (topLevelStart !== undefined) {
-    const found = parseUsageObjectAt(text, topLevelStart);
-    if (found) return found.parsed;
-  }
-  let best: ParsedUsage | undefined;
-  let bestSpan = 0;
-  let searchEnd = text.length;
-  for (
-    let candidate = 0;
-    candidate < MAX_TAIL_USAGE_CANDIDATES && searchEnd > 0;
-    candidate++
-  ) {
-    const index = text.lastIndexOf('"usage"', searchEnd - 1);
-    if (index < 0) break;
-    searchEnd = index;
-    let backslashes = 0;
-    for (let i = index - 1; i >= 0 && text.charAt(i) === '\\'; i--)
-      backslashes++;
-    if (backslashes % 2 === 1) continue;
-    let pos = index + '"usage"'.length;
-    while (pos < text.length && /\s/.test(text.charAt(pos))) pos++;
-    if (text.charAt(pos) !== ':') continue;
-    pos++;
-    while (pos < text.length && /\s/.test(text.charAt(pos))) pos++;
-    if (text.charAt(pos) !== '{') continue;
-    const found = parseUsageObjectAt(text, pos);
-    if (found && found.span > bestSpan) {
-      best = found.parsed;
-      bestSpan = found.span;
-    }
-  }
-  return best;
+function extractTailUsage(
+  text: string,
+  finalDepth: number,
+  finalInString: boolean,
+): ParsedUsage | undefined {
+  const topLevelStart = findTopLevelUsageObject(
+    text,
+    finalDepth,
+    finalInString,
+  );
+  return topLevelStart === undefined
+    ? undefined
+    : parseUsageObjectAt(text, topLevelStart);
 }
 
 function mergeUsage(
@@ -227,13 +207,35 @@ export function createPrBudget(options: {
     let overflow = false;
     let truncated = false;
     let flushed = false;
+    let jsonDepth = 0;
+    let jsonInString = false;
+    let jsonEscaped = false;
+    function trackJson(text: string) {
+      for (let i = 0; i < text.length; i++) {
+        const ch = text.charAt(i);
+        if (jsonInString) {
+          if (jsonEscaped) jsonEscaped = false;
+          else if (ch === '\\') jsonEscaped = true;
+          else if (ch === '"') jsonInString = false;
+        } else if (ch === '"') {
+          jsonInString = true;
+        } else if (ch === '{') {
+          jsonDepth++;
+        } else if (ch === '}') {
+          jsonDepth--;
+        }
+      }
+    }
     function consume(part: string, end: boolean) {
       if (!stream) {
+        trackJson(part);
         if (pending.length + part.length > MAX_CHARS) truncated = true;
         pending = (pending + part).slice(-MAX_CHARS);
         if (!end) return;
         last = parseUsage(pending);
-        if (!last && truncated) last = extractTailUsage(pending);
+        if (!last && truncated) {
+          last = extractTailUsage(pending, jsonDepth, jsonInString);
+        }
         pending = '';
         return;
       }
@@ -353,6 +355,9 @@ export function createPrBudget(options: {
         overflow = false;
         truncated = false;
         flushed = false;
+        jsonDepth = 0;
+        jsonInString = false;
+        jsonEscaped = false;
         last = undefined;
         meter = createMeter();
       },
