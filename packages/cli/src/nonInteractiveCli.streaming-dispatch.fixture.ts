@@ -57,6 +57,7 @@ export const STREAMING_DISPATCH_GATE_ROWS = [
 function makeModToolHookSession(): ModSession {
   return {
     hasToolHooks: true,
+    hearsTool: () => true,
     initialize: vi.fn().mockResolvedValue(undefined),
     flushLogs: vi.fn(),
     flushOutput: vi.fn().mockResolvedValue(undefined),

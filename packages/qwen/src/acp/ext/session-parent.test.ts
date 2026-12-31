@@ -31,10 +31,10 @@ describe('createSessionParentController', () => {
     });
 
     await expect(
-      controller.handle({ sessionId: 'child-1' }),
+      controller.handle({ sessionId: 'child-1' } as never),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
-      controller.handle({ parentSessionId: 'parent-1' }),
+      controller.handle({ parentSessionId: 'parent-1' } as never),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
       controller.handle({ sessionId: 'missing', parentSessionId: 'parent-1' }),

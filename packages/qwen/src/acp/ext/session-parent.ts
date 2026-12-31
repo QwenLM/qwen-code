@@ -8,7 +8,9 @@ import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
+import type { SessionParentResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import { runLogger } from '@qwen-code/core';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
 export interface SessionParentHost {
@@ -17,8 +19,13 @@ export interface SessionParentHost {
   getWorkspaceCwd(sessionId: string): string | undefined;
 }
 
+export interface SessionParentParams {
+  sessionId: string;
+  parentSessionId: string;
+}
+
 export interface SessionParentController {
-  handle(params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  handle(params: SessionParentParams): Promise<SessionParentResult>;
   clearSession(sessionId: string): void;
 }
 
@@ -78,17 +85,16 @@ export function createSessionParentController(
   };
 
   return {
-    async handle(
-      params: Record<string, unknown>,
-    ): Promise<Record<string, unknown>> {
-      const rawSessionId = params['sessionId'];
+    async handle(params: SessionParentParams): Promise<SessionParentResult> {
+      const raw = asWireRecord(params);
+      const rawSessionId = raw['sessionId'];
       if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
         throw RequestError.invalidParams(
           undefined,
           'Invalid or missing sessionId',
         );
       }
-      const parentSessionId = params['parentSessionId'];
+      const parentSessionId = raw['parentSessionId'];
       if (typeof parentSessionId !== 'string' || parentSessionId.length === 0) {
         throw RequestError.invalidParams(
           undefined,

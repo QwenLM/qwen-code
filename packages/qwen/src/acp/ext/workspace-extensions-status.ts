@@ -4,66 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-protocol/child/families/context-status.js';
+import type {
+  ExtensionStatusEntry,
+  ServeExtensionCapabilities,
+  ServeExtensionDetails,
+  ServeExtensionInstallType,
+  WorkspaceExtensionsResult,
+} from '@qwen-code/acp-protocol/child/families/extensions.js';
 import type { LoadedPlugin, SkillDefinition } from '@qwen-code/core';
-import {
-  sanitizeUrlCredentials,
-  STATUS_SCHEMA_VERSION,
-  type ServeStatusCell,
-} from './workspace-mcp-status.js';
+import { asWireRecord } from '../child-protocol.js';
+import { sanitizeUrlCredentials } from './workspace-mcp-status.js';
 
-export type ServeExtensionInstallType =
-  | 'git'
-  | 'local'
-  | 'link'
-  | 'github-release'
-  | 'npm'
-  | 'archive-url'
-  | 'snapshot';
-
-export interface ServeExtensionCapabilities {
-  mcpServerCount: number;
-  skillCount: number;
-  agentCount: number;
-  hookCount: number;
-  commandCount: number;
-  contextFileCount: number;
-  channelCount: number;
-  hasSettings: boolean;
-}
-
-export interface ServeExtensionDetails {
-  mcpServers: string[];
-  commands: string[];
-  skills: string[];
-  agents: string[];
-  contextFiles: string[];
-  settings: string[];
-}
-
-export interface ServeExtensionEntry {
-  kind: 'extension';
-  id: string;
-  name: string;
-  displayName?: string;
-  description?: string;
-  version: string;
-  isActive: boolean;
-  path: string;
-  source?: string;
-  installType?: ServeExtensionInstallType;
-  ref?: string;
-  updateState?: 'not updatable' | 'unknown';
-  capabilities: ServeExtensionCapabilities;
-  details?: ServeExtensionDetails;
-}
-
-export interface ServeWorkspaceExtensionsStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  initialized: boolean;
-  extensions: ServeExtensionEntry[];
-  errors?: ServeStatusCell[];
-}
+export type {
+  ServeExtensionCapabilities,
+  ServeExtensionDetails,
+  ServeExtensionInstallType,
+};
+export type ServeExtensionEntry = ExtensionStatusEntry;
+export type ServeWorkspaceExtensionsStatus = WorkspaceExtensionsResult;
 
 export interface WorkspaceExtensionsHost {
   resolve(params: Record<string, unknown>): {
@@ -224,10 +183,10 @@ export function projectWorkspaceExtensionsStatus(
 }
 
 export function handleWorkspaceExtensionsStatus(
-  params: Record<string, unknown>,
+  rawParams: { cwd?: string },
   host: WorkspaceExtensionsHost,
 ): ServeWorkspaceExtensionsStatus {
-  const resolved = host.resolve(params);
+  const resolved = host.resolve(asWireRecord(rawParams));
   if (!resolved.hasSession || !resolved.getPlugins) {
     return {
       v: STATUS_SCHEMA_VERSION,

@@ -64,6 +64,10 @@ const child: ChildUnderTest = {
     }),
     promptLater: (input) => ({ name: 'CronCreate', input: { ...input } }),
     useSkill: ({ name }) => ({ name: 'Skill', input: { skill: name } }),
+    startAgent: ({ background, ...input }) => ({
+      name: 'Agent',
+      input: { ...input, run_in_background: background },
+    }),
     startTeammate: ({ name, prompt }) => ({
       name: 'Agent',
       input: { name, prompt, description: `Starts ${name}` },
@@ -88,8 +92,10 @@ const child: ChildUnderTest = {
       [SERVE_CONTROL_EXT_METHODS.sessionManagedConversationBindingRelease]:
         NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionSource]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.workspaceChange]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.workspaceReload]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceChange]:
+        'only handles directories and settings kinds yet',
+      [SERVE_CONTROL_EXT_METHODS.workspaceReload]:
+        'modelPreferencesOnly and generatedUiOnly shortcuts not ported yet',
       [RESTRICTED_TURN_METHOD]: NOT_YET,
       [TURN_SKILL_LEASE_METHOD]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionModelUsage]: NOT_YET,

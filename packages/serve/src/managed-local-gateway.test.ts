@@ -454,6 +454,13 @@ describe('managed-local pure gateway', () => {
     expect(readDaemonDiscoveries(discoveryDir).entries).toEqual([]);
   });
 
+  it('persists the team restart marker in discovery', async () => {
+    gateway = await startGateway({ team: true });
+    expect(
+      readDaemonDiscoveries(discoveryDir).entries[0]?.record.managedLocal,
+    ).toMatchObject({ team: true, managedOnly: true, dataDirectory: dataDir });
+  });
+
   it('honors QWEN_DAEMON_LOG_FILE=off in managed-only mode', async () => {
     vi.stubEnv('QWEN_DAEMON_LOG_FILE', 'off');
     gateway = await startGateway();

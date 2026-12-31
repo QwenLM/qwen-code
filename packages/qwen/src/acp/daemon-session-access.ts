@@ -33,6 +33,7 @@ import {
   type Config,
 } from '@qwen-code/core';
 import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
+import { asWireRecord, requestDaemon } from './child-protocol.js';
 import { normalizeSessionId } from './session-id.js';
 
 type AccessHook = Extract<
@@ -156,18 +157,24 @@ export async function resolveAccessScope(
     const directory = stats?.isDirectory()
       ? canonical
       : path.dirname(canonical);
-    const response = await Promise.race([
-      connection.extMethod(SERVE_CONTROL_EXT_METHODS.resolveSessionAccess, {
-        callerSessionId: sessionId,
-        directory,
-      }),
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('resolve-session-access timed out')),
-          RESOLVE_ACCESS_TIMEOUT_MS,
-        );
-      }),
-    ]);
+    const response = asWireRecord(
+      await Promise.race([
+        requestDaemon(
+          connection,
+          SERVE_CONTROL_EXT_METHODS.resolveSessionAccess,
+          {
+            callerSessionId: sessionId,
+            directory,
+          },
+        ),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('resolve-session-access timed out')),
+            RESOLVE_ACCESS_TIMEOUT_MS,
+          );
+        }),
+      ]),
+    );
     const root = response['root'];
     const generation = response['generation'];
     if (
