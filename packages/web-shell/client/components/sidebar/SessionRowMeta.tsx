@@ -204,8 +204,7 @@ export function SessionRowMeta({
     retryingNode ??
     loadingSpinner;
   const showStack = Boolean(stackMarker && (!useActionSheet || showSecondary));
-  const showSchedule = Boolean(scheduledTaskMarker && !compactStatus);
-  const showBranch = !compactStatus && !hasPrBadge && !goalMarker;
+  const showBranch = !hasPrBadge && !goalMarker;
   const hasStatusSecondary = Boolean(
     attention ||
       retryingBadge ||
@@ -232,17 +231,7 @@ export function SessionRowMeta({
         )}
         style={metaStyle}
       >
-        {!showSecondary && (
-          <>
-            {compactStatus}
-            {showSchedule && scheduledTaskMarker}
-            {showBranch && !running && gitIcon && (
-              <span className={styles.sessionGitIcon} title={gitTitle}>
-                {gitIcon}
-              </span>
-            )}
-          </>
-        )}
+        {!showSecondary && (compactStatus ?? (showBranch && branchIconNode))}
         {details && loadingSpinner}
         {actionsContent}
       </div>
@@ -278,7 +267,7 @@ export function SessionRowMeta({
             </span>
           )}
           {goalMarker}
-          {(details || showSchedule) && scheduledTaskMarker}
+          {scheduledTaskMarker}
           {details && (
             <>
               {attentionNode}

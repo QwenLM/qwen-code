@@ -558,6 +558,17 @@ export function StandaloneRecents({
     workspace.client,
   ]);
 
+  const canShowInlineError = useCallback(
+    (sessionId: string) =>
+      sessionsRef.current.some((entry) => entry.sessionId === sessionId) &&
+      isStandaloneSessionListed(
+        { sessionId },
+        getSessionCatalogStore(workspace.client),
+        archiveState,
+      ),
+    [archiveState, workspace.client],
+  );
+
   const run = useCallback(
     async (
       sessionId: string,
@@ -582,9 +593,7 @@ export function StandaloneRecents({
           setDeleteCandidate((current) =>
             current?.sessionId === sessionId ? undefined : current,
           );
-          if (
-            sessionsRef.current.some((entry) => entry.sessionId === sessionId)
-          ) {
+          if (canShowInlineError(sessionId)) {
             setSessionError({
               sessionId,
               kind: 'action',
@@ -605,7 +614,7 @@ export function StandaloneRecents({
         setBusySessionId(undefined);
       }
     },
-    [onError, t],
+    [canShowInlineError, onError, t],
   );
 
   const removeMutated = useCallback(
@@ -622,16 +631,28 @@ export function StandaloneRecents({
     [onMutated, reportListed],
   );
 
+  const reportMissing = useCallback(
+    (sessionId: string, message: string) => {
+      markStandaloneSessionCatalogDeleted(workspace.client, [sessionId]);
+      removeMutated(sessionId);
+      onError(new Error(message), message);
+    },
+    [onError, removeMutated, workspace.client],
+  );
+
   const archiveSession = useCallback(
     async (session: DaemonSessionSummary) => {
       await run(session.sessionId, async () => {
         const result = await workspace.client.archiveStandaloneSessions([
           session.sessionId,
         ]);
+        if (result.notFound?.includes(session.sessionId)) {
+          reportMissing(session.sessionId, t('sidebar.archiveFailed'));
+          return;
+        }
         if (
           result.archived.includes(session.sessionId) ||
-          result.alreadyArchived.includes(session.sessionId) ||
-          result.notFound?.includes(session.sessionId)
+          result.alreadyArchived.includes(session.sessionId)
         ) {
           markSessionCatalogArchived(workspace.client, [session.sessionId]);
           removeMutated(session.sessionId);
@@ -646,7 +667,7 @@ export function StandaloneRecents({
         );
       });
     },
-    [removeMutated, run, t, workspace.client],
+    [removeMutated, reportMissing, run, t, workspace.client],
   );
 
   const unarchiveSession = useCallback(
@@ -655,10 +676,13 @@ export function StandaloneRecents({
         const result = await workspace.client.unarchiveStandaloneSessions([
           session.sessionId,
         ]);
+        if (result.notFound?.includes(session.sessionId)) {
+          reportMissing(session.sessionId, t('sidebar.unarchiveFailed'));
+          return;
+        }
         if (
           result.unarchived.includes(session.sessionId) ||
-          result.alreadyActive.includes(session.sessionId) ||
-          result.notFound?.includes(session.sessionId)
+          result.alreadyActive.includes(session.sessionId)
         ) {
           unmarkSessionCatalogArchived(workspace.client, [session.sessionId]);
           removeMutated(session.sessionId);
@@ -673,7 +697,7 @@ export function StandaloneRecents({
         );
       });
     },
-    [removeMutated, run, t, workspace.client],
+    [removeMutated, reportMissing, run, t, workspace.client],
   );
 
   const deleteSession = useCallback(
@@ -723,9 +747,7 @@ export function StandaloneRecents({
         if (generation !== openGenerationRef.current) return;
         if (isSessionWriterBlockedCode(getDaemonErrorCode(error))) return;
         console.warn('[web-shell] standalone session load failed:', error);
-        if (
-          sessionsRef.current.some((entry) => entry.sessionId === sessionId)
-        ) {
+        if (canShowInlineError(sessionId)) {
           setSessionError({
             sessionId,
             kind: 'open',
@@ -739,7 +761,7 @@ export function StandaloneRecents({
         }
       }
     },
-    [onError, onLoadSession, t],
+    [canShowInlineError, onError, onLoadSession, t],
   );
 
   const lastEmittedSessionIdsRef = useRef<ReadonlySet<string> | null>(null);

@@ -106,9 +106,22 @@ it('patches cached rows whose workspace path differs only by separator normaliza
   };
   const unsubscribe = store.subscribe(query, vi.fn(), { autoLoad: true });
   for (let i = 0; i < 8; i++) await Promise.resolve();
-  store.markSessionsArchived(['chat'], '/ws-a/');
-  expect(store.isSessionArchived('chat', '/ws-a')).toBe(true);
-  store.patchSession('/ws-a', 'chat', { displayName: 'Renamed' });
+  const fromAlias = vi.fn();
+  const fromCanonical = vi.fn();
+  const unsubscribeAlias = store.subscribeWorkspacePages('/ws-a/', fromAlias);
+  const unsubscribeCanonical = store.subscribeWorkspacePages(
+    '/ws-a',
+    fromCanonical,
+  );
+  store.markSessionsArchived(['chat'], '/ws-a');
+  expect(fromAlias).toHaveBeenCalledOnce();
+  expect(store.isSessionArchived('chat', '/ws-a/')).toBe(true);
+  fromCanonical.mockClear();
+  unsubscribeAlias();
+  store.patchSession('/ws-a/', 'chat', { displayName: 'Renamed' });
+  expect(fromCanonical).toHaveBeenCalledOnce();
+  expect(fromAlias).toHaveBeenCalledOnce();
+  unsubscribeCanonical();
   expect(store.peekWorkspaceSessions('/ws-a', 'chat')[0]).toMatchObject({
     displayName: 'Renamed',
     isArchived: true,
@@ -152,6 +165,64 @@ it('only reconciles marks from active pages requested after the archive', async 
   store.markSessionsArchived(['one', 'two'], '/ws');
   expect(onPage).toHaveBeenCalledTimes(1);
   unsubscribe();
+  store.dispose();
+});
+
+it('only publishes restored sessions after every staged page has committed', async () => {
+  const list = vi.fn().mockResolvedValue({
+    sessions: [
+      {
+        sessionId: 's',
+        workspaceCwd: '/ws',
+        isArchived: false,
+        displayName: 'old',
+      },
+    ],
+  });
+  const store = new SessionCatalogStore({
+    listWorkspaceSessionsPage: list,
+  } as unknown as DaemonClient);
+  const queries = [10, 20].map(
+    (pageSize): SessionCatalogQuery => ({
+      routeKind: 'legacy',
+      workspaceCwd: '/ws',
+      options: { archiveState: 'active', pageSize },
+    }),
+  );
+  const observations: string[][] = [];
+  const observe = () => {
+    if (!store.isSessionArchived('s', '/ws'))
+      observations.push(
+        queries.map(
+          (query) =>
+            store.getSnapshot(query).page?.sessions[0]?.displayName ?? '',
+        ),
+      );
+  };
+  const stops = queries.map((query) =>
+    store.subscribe(query, observe, { autoLoad: false }),
+  );
+  await Promise.all(queries.map((query) => store.refresh(query)));
+  store.markSessionsArchived(['s'], '/ws');
+  list.mockResolvedValue({
+    sessions: [
+      {
+        sessionId: 's',
+        workspaceCwd: '/ws',
+        isArchived: false,
+        displayName: 'new',
+      },
+    ],
+  });
+  const staged = await store.stageWorkspaceRefresh('/ws');
+  expect(store.isSessionArchived('s', '/ws')).toBe(true);
+  observations.length = 0;
+  expect(store.commitWorkspaceRefresh(staged)).toBe(true);
+  expect(observations).toEqual([
+    ['new', 'new'],
+    ['new', 'new'],
+  ]);
+  stops.forEach((stop) => stop());
   store.dispose();
 });
 

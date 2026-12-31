@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import { RecentSessions } from './RecentSessions';
 
 const { t } = vi.hoisted(() => ({ t: vi.fn((key: string) => key) }));
@@ -72,6 +73,31 @@ afterEach(async () => {
 });
 
 describe('recent sessions standalone attention reporting', () => {
+  it('never republishes archived or deleted standalone waits on workspace wakes', async () => {
+    const wait = { sessionId: 'wait', isWaitingForPermission: true };
+    listStandaloneSessionsPage.mockResolvedValue({ sessions: [wait] });
+    const report = vi.fn();
+    const extra = {
+      onStandaloneSessionsChange: report,
+      consumeLiveStateDirtyWorkspaces: () => new Set(['/project']),
+    };
+    await render(extra);
+    expect(report).toHaveBeenLastCalledWith([wait]);
+    const store = getSessionCatalogStore(client);
+    report.mockClear();
+    act(() => store.markSessionsArchived(['wait'], '/project'));
+    expect(report).not.toHaveBeenCalled();
+    act(() => store.markSessionsArchived(['wait']));
+    expect(report).toHaveBeenLastCalledWith([]);
+    await render({ ...extra, liveStateChangeToken: 1 });
+    expect(report).toHaveBeenCalledTimes(1);
+    act(() => store.unmarkSessionsArchived(['wait']));
+    expect(report).toHaveBeenLastCalledWith([wait]);
+    act(() => store.markStandaloneSessionsDeleted(['wait']));
+    expect(report).toHaveBeenLastCalledWith([]);
+    expect(listStandaloneSessionsPage).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps reporting null on a targeted reload after a rejected standalone fetch', async () => {
     const reports: Array<readonly DaemonSessionSummary[] | null> = [];
     let dirty: ReadonlySet<string> = new Set(['/project']);

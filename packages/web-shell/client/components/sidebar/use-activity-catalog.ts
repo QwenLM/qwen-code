@@ -267,12 +267,10 @@ export function useActivityCatalog({
             : [...result.unarchived, ...result.alreadyActive];
         if (!succeeded.includes(entry.session.sessionId))
           throw new Error('Session archive operation failed.');
-        store.patchSession(
-          entry.session.workspaceCwd,
-          entry.session.sessionId,
-          { isArchived: !undo },
-        );
-        store.invalidateWorkspace(entry.session.workspaceCwd);
+        const { sessionId, workspaceCwd } = entry.session;
+        if (undo) store.unmarkSessionsArchived([sessionId], workspaceCwd);
+        else store.markSessionsArchived([sessionId], workspaceCwd);
+        store.invalidateWorkspace(workspaceCwd);
         if (
           !undo &&
           latest.current.owner === owner &&
@@ -281,17 +279,6 @@ export function useActivityCatalog({
             latest.current.currentKey === undefined)
         )
           latest.current.onArchivedCurrent(entry);
-        if (undo) {
-          store.unmarkSessionsArchived(
-            [entry.session.sessionId],
-            entry.session.workspaceCwd,
-          );
-        } else {
-          store.markSessionsArchived(
-            [entry.session.sessionId],
-            entry.session.workspaceCwd,
-          );
-        }
         return entry;
       });
       return {

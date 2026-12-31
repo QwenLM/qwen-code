@@ -303,6 +303,15 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     expect(primary.textContent).toContain('Primary 5');
     expect(recent.textContent).not.toContain('Primary 5');
     expect(list).not.toHaveBeenCalled();
+    await act(async () =>
+      click(second.querySelector('button[aria-expanded]')!),
+    );
+    expect(recent.textContent).not.toContain('Other workspace');
+    expect(
+      recent
+        .querySelector('[data-focus-key="toggle"]')
+        ?.getAttribute('aria-description'),
+    ).toBeNull();
   });
 
   it('routes open, archive, and pin for a Recent row from a second trusted workspace through its workspace scope', async () => {

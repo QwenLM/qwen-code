@@ -718,6 +718,7 @@ export function RecentSessions({
   const [catalog, setCatalog] = useState<{
     client: DaemonClient;
     entries: RecentSessionEntry[];
+    standalone?: RecentSessionEntry[];
   }>({ client, entries: [] });
   const rawEntries = catalog.entries;
   const workspaceCwds = useMemo(
@@ -796,6 +797,38 @@ export function RecentSessions({
   // restarts the load/poll effect.
   const onStandaloneSessionsChangeRef = useRef(onStandaloneSessionsChange);
   onStandaloneSessionsChangeRef.current = onStandaloneSessionsChange;
+  const reportedRows = useRef<DaemonSessionSummary[] | null>(null);
+  useEffect(() => {
+    if (!onStandaloneSessionsChangeRef.current) return;
+    const store = getSessionCatalogStore(client);
+    const listed =
+      catalog.client === client && includeStandalone && catalog.standalone
+        ? catalog.standalone.flatMap(({ session }) =>
+            session.isArchived ||
+            store.isSessionArchived(session.sessionId) ||
+            store.isSessionDeleted(session.sessionId)
+              ? []
+              : [session],
+          )
+        : null;
+    const previous = reportedRows.current;
+    if (
+      listed === previous ||
+      (listed &&
+        previous &&
+        listed.length === previous.length &&
+        listed.every((row, i) => row === previous[i]))
+    )
+      return;
+    reportedRows.current = listed;
+    onStandaloneSessionsChangeRef.current(listed);
+  }, [
+    client,
+    includeStandalone,
+    catalog.client,
+    catalog.standalone,
+    catalogVersion,
+  ]);
   if (!batchCatalogEnabled && batchUnsupportedClientRef.current === client) {
     batchUnsupportedClientRef.current = undefined;
   }
@@ -833,6 +866,7 @@ export function RecentSessions({
     setFailed(false);
     setLoading(true);
     setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
+    reportedRows.current = null;
     onStandaloneSessionsChangeRef.current?.(null);
   }, [
     client,
@@ -1119,6 +1153,10 @@ export function RecentSessions({
         // visits from those scopes, never feeding them back into activity.
         const currentVisits = visitsRef.current;
         const partial = new Set(partialScopes);
+        const standaloneRows =
+          includeStandalone && !standaloneCacheInvalid
+            ? standaloneEntriesCache
+            : undefined;
         setCatalog((previous) => {
           const retained =
             previous.client === client && partial.size
@@ -1139,6 +1177,7 @@ export function RecentSessions({
               : [];
           return {
             client,
+            standalone: standaloneRows,
             entries: [
               ...allEntries,
               ...retained.map((entry) => ({ ...entry, stale: true })),
@@ -1148,11 +1187,6 @@ export function RecentSessions({
         setEntries(sortRecentSessions(allEntries, sortBy));
         setFailed(failedScopes.size > 0 || standaloneCacheInvalid);
         setLoading(false);
-        onStandaloneSessionsChangeRef.current?.(
-          includeStandalone && !standaloneCacheInvalid
-            ? standaloneEntriesCache.map((entry) => entry.session)
-            : null,
-        );
       } finally {
         inFlight = undefined;
         lastLoadCompletedAt = Date.now();
@@ -1243,27 +1277,6 @@ export function RecentSessions({
   const inScope = (entry: RecentSessionEntry) =>
     catalog.client === client &&
     isRecentEntryInScope(entry, client, includeStandalone, workspaceCwds);
-  const visibleWorkspaceRows = useVisibleWorkspaceRows(
-    expanded &&
-      !selectionMode &&
-      !editingRecent &&
-      !currentSessionId &&
-      !visits.length
-      ? workspaceListRef
-      : undefined,
-  );
-  const scopedEntries: RecentSessionEntry[] = [];
-  for (const entry of entries) {
-    if (!inScope(entry)) continue;
-    if (
-      visibleWorkspaceRows?.has(
-        JSON.stringify([entry.workspaceCwd, entry.session.sessionId]),
-      )
-    )
-      continue;
-    scopedEntries.push(entry);
-    if (scopedEntries.length === LIMIT) break;
-  }
   const isAmbiguousEntry = (entry: RecentSessionEntry): boolean => {
     const scopes = ambiguousScopes.get(entry.session.sessionId);
     if (!scopes) return false;
@@ -1309,13 +1322,28 @@ export function RecentSessions({
     : [];
   const hasRenderableVisits = visitRows.length > 0;
   const continuing = !showActivity && hasRenderableVisits;
-  const renderableRows = continuing
-    ? expanded
-      ? visitRows
-      : []
-    : expanded
-      ? scopedEntries.map(renderRow).filter((row) => row.node !== null)
-      : [];
+  const visibleWorkspaceRows = useVisibleWorkspaceRows(
+    expanded && !selectionMode && !editingRecent && !hasRenderableVisits
+      ? workspaceListRef
+      : undefined,
+  );
+  const renderableRows = expanded && continuing ? visitRows : [];
+  let hasScopedEntries = false;
+  if (expanded && !continuing) {
+    for (const entry of entries) {
+      if (!inScope(entry)) continue;
+      hasScopedEntries = true;
+      if (
+        visibleWorkspaceRows?.has(
+          JSON.stringify([entry.workspaceCwd, entry.session.sessionId]),
+        )
+      )
+        continue;
+      const row = renderRow(entry);
+      if (row.node !== null) renderableRows.push(row);
+      if (renderableRows.length === LIMIT) break;
+    }
+  }
   const partitionedRows = partitionWorkingEntries(
     renderableRows,
     (row) =>
@@ -1360,11 +1388,7 @@ export function RecentSessions({
     editingRowIndex >= visibleCount ? editingRowIndex + 1 : visibleCount;
   const rows = continuing ? activeRows : activeRows.slice(0, previewLimit);
   const showEmpty =
-    expanded &&
-    !loading &&
-    !failed &&
-    !continuing &&
-    renderableRows.length === 0;
+    expanded && !loading && !failed && !continuing && !hasScopedEntries;
   const visibleWorkingRows = workingFold.expanded
     ? workingRows.slice(0, workingVisibleCount)
     : [];

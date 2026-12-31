@@ -222,10 +222,13 @@ it.each([false, true])(
     act(() => markSessionCatalogDeleted(client, ['0'], '/one'));
     expect(await render()).toEqual(expected);
     const fail = new Error('transient 500');
-    (batchCatalogEnabled ? batch : list).mockRejectedValue(fail);
-    standalone.mockRejectedValue(fail);
+    const workspaceRead = batchCatalogEnabled ? batch : list;
+    workspaceRead.mockClear().mockRejectedValue(fail);
+    standalone.mockClear().mockRejectedValue(fail);
     refreshKey++;
     expect(await render()).toEqual(expected);
+    expect(workspaceRead).toHaveBeenCalledTimes(batchCatalogEnabled ? 1 : 2);
+    expect(standalone).toHaveBeenCalledOnce();
     const retry = container.querySelector<HTMLButtonElement>(
       '[data-focus-key="retry"]',
     )!;
@@ -368,6 +371,13 @@ it('keeps the Recent view when the row renderer suppresses a visit', async () =>
       (button) => button.textContent?.trim() === 'sidebar.recentActivity',
     ),
   ).toBe(false);
+});
+
+it('does not announce an empty catalog when the only row is suppressed', async () => {
+  list.mockResolvedValue({ sessions: [session('0')] });
+  expect(await render(one, false, true, { hideSessionId: '0' })).toEqual([]);
+  const toggle = container.querySelector('[data-focus-key="toggle"]')!;
+  expect(toggle.getAttribute('aria-description')).toBeNull();
 });
 
 it('keeps the Resume title and view switch while collapsed', async () => {

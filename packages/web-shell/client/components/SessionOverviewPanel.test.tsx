@@ -2834,6 +2834,7 @@ describe('SessionOverviewPanel', () => {
       '[data-slot="alert-dialog-action"]',
     ) as HTMLElement;
     act(() => click(confirm));
+    otherWorkspaceSessions['/wsB'] = [];
     await flushAsync();
     expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
     // The mutation and the following catalog reload each build a fresh client

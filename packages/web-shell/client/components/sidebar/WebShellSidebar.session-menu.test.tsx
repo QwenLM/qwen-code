@@ -759,11 +759,22 @@ describe('WebShellSidebar session menu P0', () => {
       ],
     });
 
-    renderSidebar(
-      { canOpenSplitView: true, onAddSessionToSplitView: vi.fn() },
-      { navBasePath: '/app', enableNav: true },
-    );
+    const renderWithSplit = () =>
+      renderSidebar(
+        { canOpenSplitView: true, onAddSessionToSplitView: vi.fn() },
+        { navBasePath: '/app', enableNav: true },
+      );
+    connection.sessionId = primarySolo.sessionId;
+    renderWithSplit();
+    await flushSidebar();
     const recentSelector = '[data-testid="recent-sessions"]';
+    const toggle = container.querySelector<HTMLButtonElement>(
+      `${recentSelector} [data-focus-key="switch"]`,
+    )!;
+    expect(toggle.textContent).toBe('Recent activity');
+    act(() => click(toggle));
+    connection.sessionId = 'twin';
+    renderWithSplit();
     await vi.waitFor(() => {
       const text = container.querySelector(recentSelector)?.textContent ?? '';
       expect(text).toContain('Secondary recent twin');

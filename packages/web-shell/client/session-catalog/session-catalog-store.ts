@@ -538,7 +538,7 @@ export class SessionCatalogStore {
         if (
           sessionMatches &&
           sessionIds.has(session.sessionId) &&
-          session.isArchived !== isArchived
+          Boolean(session.isArchived) !== isArchived
         ) {
           changed = true;
           return {
@@ -2310,7 +2310,7 @@ export class SessionCatalogStore {
       entry.snapshot = {
         page: this.applyPendingSessionTitlesToPage(
           staged.workspaceCwd,
-          this.reconcileArchivePage(
+          this.applyInFlightArchiveMarks(
             entry.query,
             stagedPage.page,
             entry.stagedArchiveRevision ?? 0,
@@ -2320,6 +2320,14 @@ export class SessionCatalogStore {
         stale: false,
         updatedAt: Date.now(),
       };
+    }
+    // Clearing marks can notify other pages. Install the whole stage first.
+    for (const { entry, stagedPage } of entries) {
+      this.reconcileCommittedPage(
+        entry.query,
+        stagedPage.page,
+        entry.stagedArchiveRevision ?? 0,
+      );
     }
     for (const { entry, stagedPage } of entries) {
       for (const subscriber of entry.subscribers) subscriber.listener();
@@ -2681,7 +2689,7 @@ export class SessionCatalogStore {
               entry.invalidated = false;
               entry.contentInvalidated = false;
               entry.retryAt = undefined;
-              page = this.reconcileArchivePage(
+              page = this.applyInFlightArchiveMarks(
                 entry.query,
                 page,
                 archiveRevision,
@@ -2696,6 +2704,7 @@ export class SessionCatalogStore {
                 },
                 { notifyWorkspacePages: true },
               );
+              this.reconcileCommittedPage(entry.query, page, archiveRevision);
               this.clearLiveStateError(entry.query.workspaceCwd);
               this.resolveWaiters(entry, page);
             }
@@ -2794,29 +2803,37 @@ export class SessionCatalogStore {
     });
   }
 
-  private reconcileArchivePage(
+  private reconcileCommittedPage(
+    query: SessionCatalogQuery,
+    page: DaemonSessionListPage,
+    archiveRevision: number,
+  ): void {
+    if ((query.options.archiveState ?? 'active') === 'active') {
+      this.reconcileActiveSessions(
+        page.sessions,
+        archiveRevision,
+        query.workspaceCwd,
+      );
+    }
+  }
+
+  private applyInFlightArchiveMarks(
     query: SessionCatalogQuery,
     page: DaemonSessionListPage,
     archiveRevision: number,
   ): DaemonSessionListPage {
     if (
+      this.archiveMarkRevision === archiveRevision ||
       !this.archivedSessionIdsByWorkspace.size ||
       (query.options.archiveState ?? 'active') !== 'active'
     )
       return page;
-    this.reconcileActiveSessions(
-      page.sessions,
-      archiveRevision,
-      query.workspaceCwd,
-    );
-    if (this.archiveMarkRevision === archiveRevision) return page;
+    const cwd = normalizeWorkspaceRouteCwd(query.workspaceCwd);
     return {
       ...page,
       sessions: page.sessions.map((row) =>
-        this.isSessionArchived(
-          row.sessionId,
-          row.workspaceCwd || query.workspaceCwd,
-        )
+        normalizeWorkspaceRouteCwd(row.workspaceCwd) === cwd &&
+        this.getSessionArchivedRevision(row.sessionId, cwd) > archiveRevision
           ? { ...row, isArchived: true }
           : row,
       ),

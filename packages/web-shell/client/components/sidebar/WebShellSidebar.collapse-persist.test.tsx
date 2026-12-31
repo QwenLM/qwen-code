@@ -3493,6 +3493,7 @@ describe('Recent sessions shared rows', () => {
 
   it('resumes the catalog when session loading fails while still connecting', async () => {
     enableRecentSessions();
+    writeWorkspaceExpanded('projects', false);
     connection.status = 'connecting';
     connection.sessionId = 'session-a';
     workspace.client.listWorkspaceSessionsPage.mockResolvedValue({

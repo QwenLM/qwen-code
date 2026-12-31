@@ -616,11 +616,19 @@ test('A touch embedded host sizes dense rows by its own width', async ({
       name: 'Workspace sidebar',
     });
     await expect(sidebar).toHaveAttribute('data-narrow', '');
+    const title = 'Embedded narrow row with PR and goal metadata';
     const row = sidebar
       .getByTestId('recent-sessions')
       .locator('[data-web-shell-session-title]')
-      .filter({ hasText: 'Embedded narrow row with PR and goal metadata' })
+      .filter({ hasText: title })
       .locator('..');
+    await expect(
+      sidebar.locator('[data-sidebar-workspace]').getByText(title),
+    ).toBeVisible();
+    await expect(row).toHaveCount(0);
+    await sidebar
+      .getByRole('button', { name: 'Workspaces', exact: true })
+      .tap();
     const previewPr = row.locator('button[data-web-shell-pr-badge]');
     await expect(previewPr).toBeVisible();
     await expect(previewPr).toHaveText('#52484 +1');
@@ -667,23 +675,30 @@ test('A touch embedded host sizes dense rows by its own width', async ({
     await expect(crowdedRow.locator('[class*="sessionLoading"]')).toHaveCount(
       0,
     );
-    await expect(
-      crowdedRow.locator('[data-web-shell-scheduled-task-session]'),
-    ).toHaveCount(0);
+    const scheduledSource = crowdedRow.locator(
+      '[data-web-shell-scheduled-task-session]',
+    );
+    await expect(scheduledSource).toBeVisible();
+    await expect(scheduledSource.locator('svg')).toHaveAttribute(
+      'aria-label',
+      'Scheduled Tasks',
+    );
     const scheduledDot = crowdedRow.locator('[data-web-shell-session-running]');
     const scheduledTitle = crowdedRow.locator('[data-web-shell-session-title]');
     await expect(scheduledDot).toBeVisible();
     await crowdedRow.scrollIntoViewIfNeeded();
-    const [scheduledDotBox, scheduledTitleBox] = await Promise.all([
+    const [scheduledDotBox, scheduledTitleBox, sourceBox] = await Promise.all([
       scheduledDot.boundingBox(),
       scheduledTitle.boundingBox(),
+      scheduledSource.boundingBox(),
     ]);
-    if (!scheduledDotBox || !scheduledTitleBox)
+    if (!scheduledDotBox || !scheduledTitleBox || !sourceBox)
       throw new Error('The scheduled row is not laid out.');
     await testInfo.attach('embedded-scheduled-geometry', {
       body: JSON.stringify({
         scheduledDotBox,
         scheduledTitleBox,
+        sourceBox,
       }),
       contentType: 'application/json',
     });
@@ -719,7 +734,7 @@ test('A touch embedded host sizes dense rows by its own width', async ({
       contentType: 'application/json',
     });
     expectWrappedMetadataLayout(
-      [scheduledTitleBox, crowdedPrBox, goalBox, attentionBox],
+      [scheduledTitleBox, crowdedPrBox, goalBox, attentionBox, sourceBox],
       crowdedRowBox,
       crowdedMoreBox,
       'embedded-crowded-density',

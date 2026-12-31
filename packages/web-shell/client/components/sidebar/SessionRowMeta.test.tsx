@@ -121,8 +121,18 @@ describe('SessionRowMeta compact cue priority', () => {
     retryingBadge: { short: '2/5', full: 'Retrying' },
   };
 
+  it('keeps the scheduled origin on the line it opens while waiting for input', () => {
+    render({
+      useActionSheet: true,
+      scheduledTaskMarker: crowded.scheduledTaskMarker,
+      attention: crowded.attention,
+      needsUserInput: true,
+    });
+    expect(secondary()?.textContent).toBe('InputScheduled');
+  });
+
   it.each([false, true])(
-    'keeps controls and one passive cue (touch: %s)',
+    'keeps controls, structural markers and input status (touch: %s)',
     (useActionSheet) => {
       render({
         ...crowded,
@@ -135,7 +145,7 @@ describe('SessionRowMeta compact cue priority', () => {
       expect(container.querySelectorAll('button')).toHaveLength(3);
       expect(pill()).not.toBeNull();
       expect(container.textContent?.replace(/PR|Goal|More/g, '')).toBe(
-        useActionSheet ? 'Input2/3' : '2/3ScheduledInput2/5Error',
+        useActionSheet ? 'Input2/3Scheduled' : '2/3ScheduledInput2/5Error',
       );
       expect(
         container.querySelector('[aria-label="Waiting for input"]'),
@@ -146,11 +156,11 @@ describe('SessionRowMeta compact cue priority', () => {
   it('keeps the structural stack pill beside failure and retry cues on touch', () => {
     const failed = { ...crowded, attention: null, needsUserInput: false };
     render({ ...failed, useActionSheet: true });
-    expect(container.textContent).toBe('Error2/3');
+    expect(container.textContent).toBe('Error2/3feat/topicScheduled');
     expect(pill()).not.toBeNull();
     const retry = { ...failed, secondaryStatusBadge: null };
     render({ ...retry, useActionSheet: true });
-    expect(container.textContent).toBe('2/52/3');
+    expect(container.textContent).toBe('2/52/3feat/topicScheduled');
     expect(pill()).not.toBeNull();
   });
 
@@ -209,7 +219,7 @@ describe('SessionRowMeta compact cue priority', () => {
     });
     expect(container.querySelector('[aria-label="Running"]')).not.toBeNull();
     expect(pill()).not.toBeNull();
-    expect(container.textContent).toBe('2/3');
+    expect(container.textContent).toBe('2/3feat/topic');
   });
 
   it('keeps a status-only touch row single-line even when it is stacked', () => {

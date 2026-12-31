@@ -11,6 +11,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { createSidebarMocks } from '../../test/sidebarHarness';
 import {
+  isSessionCatalogDeleted,
   markSessionCatalogArchived,
   markStandaloneSessionCatalogDeleted,
   unmarkSessionCatalogArchived,
@@ -915,6 +916,40 @@ describe('StandaloneRecents', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it.each(['active', 'archived'] as const)(
+    'removes a missing %s row without claiming the mutation succeeded',
+    async (archiveState) => {
+      const restore = archiveState === 'archived';
+      const mutate = restore ? unarchive : archive;
+      mutate.mockResolvedValue({
+        archived: [],
+        alreadyArchived: [],
+        unarchived: [],
+        alreadyActive: [],
+        notFound: [archiveState],
+        errors: [],
+      });
+      const { onError, onMutated } = await render({ archiveState });
+      const action = restore ? 'sidebar.unarchive' : 'sidebar.archive';
+      const button = [...container.querySelectorAll('button')].find(
+        (item) => item.textContent === action,
+      )!;
+      await act(async () => button.click());
+      expect(onError).toHaveBeenCalledWith(
+        expect.any(Error),
+        `${action}Failed`,
+      );
+      expect(isSessionCatalogDeleted(workspace.client, archiveState)).toBe(
+        true,
+      );
+      expect(
+        isSessionCatalogDeleted(workspace.client, archiveState, '/tmp/project'),
+      ).toBe(false);
+      expect(onMutated).toHaveBeenCalledOnce();
+      expect(container.querySelector('section')).toBeNull();
+    },
+  );
+
   it('treats an already active row as a completed restore', async () => {
     unarchive.mockResolvedValue({
       unarchived: [],
@@ -1328,6 +1363,38 @@ describe('StandaloneRecents', () => {
       await render({ onError });
       expect(container.querySelector('[role="alert"]')?.textContent).toContain(
         'ZH:session.writerBlocked',
+      );
+    },
+  );
+
+  it.each(['open', 'archive'])(
+    'reports a late %s failure after another view hides the row',
+    async (action) => {
+      const failure = Object.assign(new Error('failed'), {
+        body: action === 'archive' ? { code: 'session_writer_conflict' } : {},
+      });
+      const onLoadSession = vi.fn();
+      const request = action === 'archive' ? archive : onLoadSession;
+      let reject!: (error: Error) => void;
+      request.mockReturnValueOnce(
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+      );
+      const { onError } = await render({ onLoadSession });
+      const label = action === 'archive' ? 'sidebar.archive' : 'Active chat';
+      await act(async () =>
+        [...container.querySelectorAll('button')]
+          .find((item) => item.textContent === label)!
+          .click(),
+      );
+      expect(request).toHaveBeenCalledOnce();
+      act(() => markSessionCatalogArchived(workspace.client, ['active']));
+      await act(async () => reject(failure));
+      expect(container.querySelector('section')).toBeNull();
+      expect(onError).toHaveBeenCalledWith(
+        failure,
+        action === 'archive' ? 'session.writerBlocked' : 'session.loadFailed',
       );
     },
   );

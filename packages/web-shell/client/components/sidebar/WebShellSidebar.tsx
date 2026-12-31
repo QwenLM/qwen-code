@@ -7574,7 +7574,7 @@ export function WebShellSidebar({
             busy && styles.busySession,
           )}
           data-focus-key={recent ? recentKey : undefined}
-          data-workspace-row={tree ? recentKey : undefined}
+          data-workspace-row={recent || standalone ? undefined : recentKey}
           data-session-tree-depth={tree ? tree.depth : undefined}
           data-session-tree-last-child={tree?.isLastChild ? 'true' : undefined}
           data-has-tree-toggle={
