@@ -96,6 +96,8 @@ it('intersects active session visibility with exact workspace and only locates r
   expect(catalog.saved.mock.calls).toEqual([['visible']]);
   expect(dialog.textContent).toContain('Saved tabs shown: 2');
   expect(dialog.textContent).toContain('Running count unknown');
+  expect(dialog.textContent).not.toContain('Some sessions are not shown');
+  expect(dialog.textContent).not.toContain('Loading...');
   expect(dialog.textContent).not.toMatch(/Foreign|Hidden|Files/);
   expect(dialog.querySelectorAll('li button')).toHaveLength(3);
   act(() =>
@@ -284,6 +286,13 @@ it('restores only the requested owner and tab once, ignoring superseded navigati
     routeKind: 'legacy',
   })!;
   expect(scoped.routeKind).toBe('legacy');
+  const currentOnly = jump.scope({
+    ...options,
+    enabled: true,
+    client: undefined,
+  })!;
+  expect(currentOnly).toMatchObject({ cwd, sessionId: 'current' });
+  expect(currentOnly.catalog).toBeUndefined();
   const remote = scoped.catalog!;
   expect(remote.saved('other')).toEqual([tab]);
   remote.locate('other', tab.id);

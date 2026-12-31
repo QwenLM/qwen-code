@@ -9615,7 +9615,7 @@ export function App({
     };
   }, [artifactPanelOpen, artifactPanelFullscreen]);
   const closeArtifactPanelTabs = useCallback(
-    (tabIds: ReadonlySet<string>) => {
+    (tabIds: ReadonlySet<string>, keepPanelOpen = false) => {
       if (!tabIds.size || !canCloseTabs(tabIds)) return;
       for (const tab of artifactPanelTabsRef.current) {
         if (tabIds.has(tab.id) && tab.kind === 'terminal') {
@@ -9626,7 +9626,8 @@ export function App({
         const nextTabs = tabs.filter((tab) => !tabIds.has(tab.id));
         if (nextTabs.length === tabs.length) return tabs;
         if (nextTabs.length === 0) {
-          resetEmptyArtifactPanel();
+          if (keepPanelOpen) setActiveArtifactPanelTabId(null);
+          else resetEmptyArtifactPanel();
           return nextTabs;
         }
         if (
@@ -9666,7 +9667,8 @@ export function App({
     ],
   );
   const closeArtifactPanelTab = useCallback(
-    (tabId: string) => closeArtifactPanelTabs(new Set([tabId])),
+    (tabId: string, keepPanelOpen = false) =>
+      closeArtifactPanelTabs(new Set([tabId]), keepPanelOpen),
     [closeArtifactPanelTabs],
   );
   const removeSideTaskTabs = useCallback(

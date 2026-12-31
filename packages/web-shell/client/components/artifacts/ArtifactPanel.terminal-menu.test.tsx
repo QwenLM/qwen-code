@@ -45,7 +45,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderMenu(openMenu = true) {
+function renderMenu(openMenu = true, empty = false) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const create = vi.fn();
   const rename = vi.fn();
@@ -56,17 +56,21 @@ function renderMenu(openMenu = true) {
       <I18nProvider language="en">
         <ArtifactPanel
           artifacts={[]}
-          tabs={[
-            {
-              id: 'term',
-              kind: 'terminal',
-              title: 'Shell',
-              workspaceCwd: '/workspace',
-            },
-          ]}
+          tabs={
+            empty
+              ? []
+              : [
+                  {
+                    id: 'term',
+                    kind: 'terminal',
+                    title: 'Shell',
+                    workspaceCwd: '/workspace',
+                  },
+                ]
+          }
           terminalScope={{ cwd: '/workspace' }}
           workspaceCwd="/workspace"
-          activeTabId="term"
+          activeTabId={empty ? null : 'term'}
           reviewChanges={[]}
           selectedReviewPath={null}
           onCreateTerminal={create}
@@ -115,6 +119,25 @@ it('returns focus to Add panel when Escape dismisses the terminal manager', asyn
   expect(document.activeElement).toBe(
     container.querySelector('button[aria-label="Add panel"]'),
   );
+});
+
+it('offers the terminal manager from an empty panel and restores focus', async () => {
+  renderMenu(false, true);
+  const manage = Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent?.includes('Manage terminals'),
+  )!;
+  expect(manage).toBeDefined();
+  act(() => manage.click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog).not.toBeNull();
+  await act(async () => {
+    dialog.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(manage);
 });
 
 it('returns focus to Add panel for a transient capacity alert trigger', async () => {

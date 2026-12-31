@@ -176,6 +176,7 @@ export function TerminalPanel({
   const [exitCode, setExitCode] = useState('?');
   const [attempt, setAttempt] = useState(0);
   const [runtimeAttempt, setRuntimeAttempt] = useState(0);
+  const capacityOnRetryRef = useRef<'busy' | 'limit' | undefined>(undefined);
   const [term, setTerm] = useState<Terminal | null>(null);
   useLayoutEffect(() => {
     // OSC 8 can hide a different destination behind the selected text. Never
@@ -295,7 +296,9 @@ export function TerminalPanel({
     });
     surfaceRef.current = surface;
     setTerm(surface.terminal);
-    setCapacity(undefined);
+    const retryCapacity = capacityOnRetryRef.current;
+    capacityOnRetryRef.current = undefined;
+    setCapacity(retryCapacity);
     setStatus('connecting');
 
     const initialTerm = surface.terminal;
@@ -363,14 +366,16 @@ export function TerminalPanel({
         awaitingFirstFrame = true;
         if (wsRef.current !== ws) return;
         inputPaused = false;
-        setCapacity(undefined);
         setStatus('restoring');
         surface.armSnapshot();
         surface.sendResize();
       };
 
       ws.onmessage = (event) => {
-        awaitingFirstFrame = false;
+        if (awaitingFirstFrame) {
+          awaitingFirstFrame = false;
+          setCapacity(undefined);
+        }
         surface.handleMessage(event, ws);
       };
 
@@ -546,6 +551,7 @@ export function TerminalPanel({
                     void availability.check(true);
                     if (status === 'reconnecting') return;
                   }
+                  if (capacity === 'busy') capacityOnRetryRef.current = 'busy';
                   setAttempt((n) => n + 1);
                 }}
               >
@@ -559,7 +565,9 @@ export function TerminalPanel({
         capacity &&
         (capacity === 'limit'
           ? status === 'failed'
-          : status === 'reconnecting') && (
+          : status === 'connecting' ||
+            status === 'reconnecting' ||
+            status === 'restoring') && (
           <div
             role="alert"
             className="flex flex-wrap items-center gap-2 bg-muted p-2 text-sm text-foreground"

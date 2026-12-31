@@ -11,7 +11,14 @@ import {
   PlusIcon,
   ShrinkIcon,
 } from 'lucide-react';
-import { Fragment, useEffect, useId, useRef, type ReactNode } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
 import { languageDirection, useI18n } from '../../i18n';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
 import {
@@ -75,7 +82,7 @@ export interface RightPanelEmptyAction {
   busy?: boolean;
   testId?: string;
   chevronStrokeWidth?: number;
-  onSelect?: () => void;
+  onSelect?: (event?: MouseEvent<HTMLButtonElement>) => void;
   /** Host-rendered replacement for the standard action button. */
   node?: ReactNode;
 }
@@ -418,7 +425,7 @@ export function RightPanelShell({
                     disabled={action.disabled}
                     aria-busy={action.busy}
                     data-testid={action.testId}
-                    onClick={action.onSelect}
+                    onClick={(event) => action.onSelect?.(event)}
                   >
                     <span className={styles.emptyActionIcon} aria-hidden="true">
                       {action.icon}

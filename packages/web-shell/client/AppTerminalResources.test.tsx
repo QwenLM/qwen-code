@@ -233,6 +233,71 @@ it('shows a localized message when opening a remote terminal fails', async () =>
   );
 });
 
+it('keeps the manager mounted when closing the last local terminal tab', async () => {
+  mockConnection.capabilities.features = ['web_terminal'];
+  mockWorkspace.capabilities = {
+    workspaceCwd: cwd,
+    features: ['workspace_qualified_rest_core'],
+    workspaces: [{ id: 'primary', cwd, primary: true, trusted: true }],
+  } as typeof mockWorkspace.capabilities;
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...mockWorkspace.client.workspaceByCwd(),
+    listWorkspaceSessions: async () => [
+      { sessionId: 'session-2', workspaceCwd: cwd, displayName: 'Project B' },
+    ],
+  });
+  localStorage.setItem(
+    storageKey,
+    JSON.stringify({
+      v: 1,
+      [`${cwd}\0session-1`]: {
+        open: true,
+        activeTabId: 'terminal:Source',
+        tabs: [terminal('Source')],
+      },
+      [targetKey]: {
+        open: false,
+        activeTabId: 'terminal:Build',
+        tabs: [terminal('Build'), terminal('Tests')],
+      },
+    }),
+  );
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  act(() => {
+    document
+      .querySelector('button[aria-label="Add panel"]')!
+      .dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+  });
+  await flush();
+  act(() => {
+    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      .find((node) => node.textContent === 'Manage terminals')!
+      .click();
+  });
+  await flush();
+  const content = document.querySelector<HTMLElement>(
+    '[data-slot="dialog-content"]',
+  )!;
+  const closeLocal = content.querySelector<HTMLButtonElement>(
+    'button[aria-label="Terminate and close: Source"]',
+  )!;
+  closeLocal.focus();
+  act(() => closeLocal.click());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(confirm).toHaveBeenCalled();
+  expect(
+    document.querySelector('button[aria-label="Open: Project B · Tests"]'),
+  ).not.toBeNull();
+  expect(document.activeElement).toBe(content);
+  confirm.mockRestore();
+});
+
 it('keeps a terminal manually opened while the jump target is restoring', async () => {
   const startRestore = await jumpToTests();
   startRestore();

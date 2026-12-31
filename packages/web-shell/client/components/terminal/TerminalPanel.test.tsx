@@ -258,6 +258,70 @@ describe('TerminalPanel', () => {
     },
   );
 
+  it('keeps the busy notice mounted across retry connects until the first frame', async () => {
+    const manage = vi.fn();
+    act(() =>
+      root.render(
+        <TerminalPanel terminalId="terminal:one" onManage={manage} />,
+      ),
+    );
+    await act(async () => vi.dynamicImportSettled());
+    const first = FakeWebSocket.instances[0]!;
+    act(() => {
+      first.open();
+      first.closeWith(1013, 'Terminal is being created');
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'may have been reached',
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    const retry = FakeWebSocket.instances[1]!;
+    act(() => retry.open());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'may have been reached',
+    );
+    act(() =>
+      retry.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      ),
+    );
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('keeps the busy notice through a manual retry until the first frame', async () => {
+    const manage = vi.fn();
+    act(() =>
+      root.render(
+        <TerminalPanel terminalId="terminal:one" onManage={manage} />,
+      ),
+    );
+    await act(async () => vi.dynamicImportSettled());
+    const first = FakeWebSocket.instances[0]!;
+    act(() => {
+      first.open();
+      first.closeWith(1013, 'Terminal is being created');
+    });
+    const retryButton = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'common.retry',
+    )!;
+    act(() => retryButton.click());
+    await act(async () => vi.dynamicImportSettled());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'may have been reached',
+    );
+    const retry = FakeWebSocket.instances[1]!;
+    act(() => retry.open());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'may have been reached',
+    );
+    act(() =>
+      retry.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      ),
+    );
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
   async function render(active = true): Promise<FakeWebSocket> {
     act(() => {
       root.render(

@@ -210,6 +210,7 @@ import type {
 import { TerminalPanel } from '../terminal/TerminalPanel';
 import {
   TerminalManagerHost,
+  terminalManagerEmptyActions,
   terminalManagerMenuEntries,
   type TerminalScope,
   useTerminalManager,
@@ -588,7 +589,7 @@ interface ArtifactPanelProps {
     promptLabel?: string,
   ) => void;
   onSelectTab: (tabId: string) => void;
-  onCloseTab: (tabId: string) => void;
+  onCloseTab: (tabId: string, keepPanelOpen?: boolean) => void;
   onOpenFilePreview: (
     change: TurnOutputFileChange | string,
     workspaceCwd?: string,
@@ -1526,6 +1527,7 @@ export function ArtifactPanel({
           },
         ]
       : []),
+    ...terminalManagerEmptyActions(manager, addButtonRef.current),
   ];
 
   const panelComposer =
@@ -2144,7 +2146,7 @@ export function ArtifactPanel({
           scope={terminalScope}
           tabs={tabs}
           onSelect={onSelectTab}
-          onClose={onCloseTab}
+          onClose={(id) => onCloseTab(id, true)}
           fallbackFocus={addButtonRef.current}
         />
       )}

@@ -3,7 +3,8 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { SquareTerminalIcon } from 'lucide-react';
 import type {
   DaemonClient,
   DaemonSessionListPage,
@@ -46,10 +47,13 @@ export function useTerminalManager(scope?: TerminalScope) {
     [scope?.cwd, scope?.sessionId, scope?.catalog?.client],
   );
   const show = (trigger?: HTMLElement | null) => {
+    const active = document.activeElement;
     returnFocus.current =
       trigger ??
-      (document.activeElement instanceof HTMLElement
-        ? document.activeElement
+      (active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+        ? active
         : null);
     setOpen(true);
   };
@@ -79,6 +83,23 @@ export function terminalManagerMenuEntries(
     : [];
 }
 
+export function terminalManagerEmptyActions(
+  manager: ReturnType<typeof useTerminalManager>,
+  trigger: HTMLElement | null,
+) {
+  return manager.item
+    ? [
+        {
+          key: manager.item.key,
+          icon: <SquareTerminalIcon strokeWidth={1.6} aria-hidden="true" />,
+          title: manager.item.label,
+          onSelect: (event?: MouseEvent<HTMLButtonElement>) =>
+            manager.show(event?.currentTarget ?? trigger),
+        },
+      ]
+    : [];
+}
+
 export function TerminalManagerHost({
   manager,
   scope,
@@ -97,7 +118,10 @@ export function TerminalManagerHost({
   const restoreFocus = () => {
     const returnTarget = manager.returnFocus.current;
     const target =
-      returnTarget && !returnTarget.closest('[role="alert"]')
+      returnTarget &&
+      returnTarget !== document.body &&
+      returnTarget !== document.documentElement &&
+      !returnTarget.closest('[role="alert"]')
         ? returnTarget
         : fallbackFocus;
     if (target?.isConnected) target.focus();
@@ -210,6 +234,7 @@ export function TerminalResources({
 }) {
   const { t, language } = useI18n();
   const afterClose = useRef<(() => void) | undefined>(undefined);
+  const contentRef = useRef<HTMLDivElement>(null);
   const m = terminalResources[language];
   const { cwd, sessionId, catalog } = scope;
   const routeKind = scope.routeKind ?? 'qualified';
@@ -292,6 +317,8 @@ export function TerminalResources({
       }}
     >
       <DialogContent
+        ref={contentRef}
+        tabIndex={-1}
         className="grid-cols-1 sm:max-w-lg"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
@@ -343,7 +370,13 @@ export function TerminalResources({
                     size="sm"
                     variant="ghost"
                     aria-label={`${t('terminal.tabs.close')}: ${tab.title}`}
-                    onClick={() => onClose(tab.id)}
+                    onClick={() => {
+                      onClose(tab.id);
+                      setTimeout(() => {
+                        if (document.activeElement === document.body)
+                          contentRef.current?.focus();
+                      }, 0);
+                    }}
                   >
                     {t('terminal.tabs.close')}
                   </Button>
