@@ -741,13 +741,18 @@ function findAnswerStartIndex(
   return answerStartIdx;
 }
 
-function isTurnFromSession(data: unknown): boolean {
-  if (!data || typeof data !== 'object' || !('backgroundTask' in data)) {
-    return false;
-  }
-  const task = (data as { backgroundTask?: { fromSession?: unknown } })
-    .backgroundTask;
-  return !!task?.fromSession;
+function isReplyTurn(msg: Extract<Message, { role: 'system' }>): boolean {
+  const data = msg.data as
+    | {
+        kind?: unknown;
+        backgroundTask?: { fromSession?: unknown };
+      }
+    | undefined;
+  return (
+    msg.backgroundTurn?.kind === 'teammate' ||
+    data?.kind === 'teammate' ||
+    !!data?.backgroundTask?.fromSession
+  );
 }
 
 /**
@@ -777,10 +782,10 @@ function isHideableStep(
       if (item.message.source === 'background_notification') {
         return !isFinalAnswer;
       }
-      // A turn another session's reply started keeps its source in view.
+      // Keep the sender visible when collapsing steps in a message exchange.
       if (
         item.message.source === 'background_notification_turn_started' &&
-        isTurnFromSession(item.message.data)
+        isReplyTurn(item.message)
       ) {
         return false;
       }
@@ -2002,7 +2007,7 @@ export function applyTurnCollapse(
     };
     let promptAnswerEnd: number | undefined;
     let exchangeStart = start;
-    let exchangeFromSession = false;
+    let isMessageExchange = false;
     for (let i = start + 1; i <= end; i++) {
       const item = items[i]!;
       if (
@@ -2012,15 +2017,15 @@ export function applyTurnCollapse(
       ) {
         continue;
       }
-      const nextFromSession = isTurnFromSession(item.message.data);
+      const nextIsMessage = isReplyTurn(item.message);
       if (exchangeStart === start) promptAnswerEnd = i - 1;
-      if (nextFromSession && promptAnswerEnd !== undefined) {
+      if (nextIsMessage && promptAnswerEnd !== undefined) {
         keepExchangeAnswer(start, promptAnswerEnd);
         promptAnswerEnd = undefined;
       }
-      if (exchangeFromSession) keepExchangeAnswer(exchangeStart, i - 1);
+      if (isMessageExchange) keepExchangeAnswer(exchangeStart, i - 1);
       exchangeStart = i;
-      exchangeFromSession = nextFromSession;
+      isMessageExchange = nextIsMessage;
     }
     const isAnswerAt = (i: number) =>
       (i >= answerStartIdx && i <= answerIdx) ||
@@ -2322,15 +2327,14 @@ function backgroundSystemNoticeStatus(data: unknown): string | undefined {
 function isBackgroundMessageTurn(
   msg: Extract<Message, { role: 'system' }>,
 ): boolean {
-  const kind = msg.backgroundTurn?.kind;
-  if (isTurnFromSession(msg.data) || kind === 'peer' || kind === 'teammate') {
+  if (isReplyTurn(msg) || msg.backgroundTurn?.kind === 'peer') {
     return true;
   }
   if (!msg.data || typeof msg.data !== 'object' || Array.isArray(msg.data)) {
     return false;
   }
   const rec = msg.data as { fromSession?: unknown; kind?: unknown };
-  if (rec.kind === 'peer' || rec.kind === 'teammate') return true;
+  if (rec.kind === 'peer') return true;
   return (
     typeof rec.fromSession === 'object' &&
     rec.fromSession !== null &&

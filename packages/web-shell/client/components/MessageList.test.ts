@@ -3265,6 +3265,38 @@ describe('background completion markers', () => {
     };
   }
 
+  it('keeps teammate reports and their replies when collapsing tool steps', () => {
+    const report = (id: string): Message => ({
+      id,
+      role: 'system',
+      source: 'background_notification_turn_started',
+      variant: 'info',
+      content: id,
+      backgroundTurn: { ...backgroundTurn(id), kind: 'teammate' },
+    });
+    const items = groupParallelAgents([
+      makeUserMessage('user-1'),
+      makeMultiToolGroup('launch-tools'),
+      makeAssistantMessage('launch-ack'),
+      report('first'),
+      makeThinkingMessage('thinking'),
+      makeAssistantMessage('first-reply'),
+      report('second'),
+      makeMultiToolGroup('comparison-tools'),
+      makeAssistantMessage('second-reply'),
+    ]);
+    const collapsed = collapseItems(items);
+    expect(rowIds(collapsed)).toEqual([
+      'user-1',
+      'tc-user-1',
+      'launch-ack',
+      'first',
+      'first-reply',
+      'second',
+      'second-reply',
+    ]);
+  });
+
   it('hides completion markers and keeps only the last parent reply when collapsed', () => {
     const messages: Message[] = [
       makeUserMessage('user-1'),
