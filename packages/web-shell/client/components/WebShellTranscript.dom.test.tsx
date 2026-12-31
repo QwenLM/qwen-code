@@ -586,6 +586,71 @@ describe('WebShellTranscript DOM integration', () => {
     expect(container.textContent).toContain('Skill');
   });
 
+  it.each([
+    { preview: { kind: 'generic' as const, summary: 'Skills review' } },
+    { preview: { kind: 'generic' as const, summary: 'Deferred skill call' } },
+    { preview: { kind: 'generic' as const, summary: 'Tool call: skill' } },
+    {
+      preview: {
+        kind: 'key_value' as const,
+        rows: [{ label: 'skill', value: 'review' }],
+      },
+    },
+    { preview: { kind: 'generic' as const } },
+    { preview: undefined },
+  ])('drops deferred Skill instructions for %j', ({ preview }) => {
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        documentExpanded
+        blocks={[
+          block({
+            id: 'skill-shape',
+            kind: 'tool',
+            toolCallId: 'call',
+            toolName: 'tool_call',
+            title: 'Tool',
+            status: 'completed',
+            ...(preview ? { preview } : {}),
+            resultPreview: {
+              kind: 'text',
+              text: 'PRIVATE_SKILL_INSTRUCTIONS',
+            },
+          }),
+        ]}
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(/PRIVATE_SKILL_INSTRUCTIONS/);
+  });
+
+  it('restores a generic deferred Skill identifier from rawInput', () => {
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        documentExpanded
+        blocks={[
+          block({
+            id: 'skill-generic-id',
+            kind: 'tool',
+            toolCallId: 'call',
+            toolName: 'tool_call',
+            title: 'Tool',
+            status: 'completed',
+            rawInput: {
+              name: 'skill',
+              arguments: { skill: 'review' },
+            },
+            preview: { kind: 'generic', summary: 'skill' },
+            resultPreview: { kind: 'text', text: 'PRIVATE_SKILL_BODY' },
+          }),
+        ]}
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(/PRIVATE_SKILL_BODY/);
+    expect(container.textContent).toContain('review');
+    expect(container.querySelector('pre')?.textContent).toBe('review');
+  });
+
   it('restores a deferred inner Skill identifier when rawInput is present', () => {
     const { container } = render(
       <WebShellTranscript

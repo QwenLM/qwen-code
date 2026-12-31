@@ -870,7 +870,7 @@ function skillDisplay(tool: ACPToolCall): string {
     // Even when replay omits args, quoted output may contain a truncated query.
     /["“‘]|(?:^|\s)['’][^'’]+['’]/u.test(text) ||
     // Keep inline so the portable-HTML build can prune the whole guard.
-    /password|passwd|passphrase|passcode|secret|token|bearer|credential|authorization|cookie|private[ _-]?key|api[ _-]?key|skill\.md|\bauth\s*[:=]\s*\S+|\bpass\s*[:=]\s*\S+|\bp4ssw0rd\b|\botp\b|\b(?:verification|confirmation|security|access)[ _-]?codes?\b|\b(?:recovery|backup|seed|mnemonic)[ _-]?(?:codes?|phrases?|words?)\b|\bpin\b\s*[:=]?\s*\d{3,}|\b\d{3}-\d{2}-\d{4}\b|\b(?:\d{4}[ -]){3}\d{4}\b|\b\d{12,}\b|[a-z0-9]{32}|[\p{C}\p{Zl}\p{Zp}]/iu.test(
+    /password|passwd|passphrase|passcode|secret|token|bearer|credential|authorization|cookie|private[ _-]?key|api[ _-]?key|skill\.md|\bauth\s*[:=]\s*\S+|\bpass\s*[:=]\s*(?=[^\s,;]*[A-Za-z])[^\s,;]+|\bp4ssw0rd\b|\b(?:totp|otp|2fa|mfa)\b[^.\n]{0,25}\d{3,}|\b(?:auth|authentication|authenticator)\s+codes?\b|\b(?:one[ _-]?time|verification|confirmation|security|access)\s+(?:pass)?codes?\b|\b(?:recovery|backup|seed|mnemonic)[ _-]?(?:codes?|phrases?|words?)\b|\b(?:recovery\s+)?seed\s*[:=]|\byour\s+code\s+(?:is\s+)?\d{3,}\b|\bpin\b\s*[:=]?\s*\d{3,}\b(?=\s*(?:$|[,.;!?]|(?:unlocks?|for|is|to|code|access|card|login|required|needed)\b))|验证码|动态码|\b\d{3}-\d{2}-\d{4}\b|\b(?:\d{4}[ .-]?){3}\d{4}\b|\b\d(?:[ \t]+\d){7,}\b|\b\d{12,}\b|[a-z0-9]{32}|[\p{C}\p{Zl}\p{Zp}]/iu.test(
       text,
     )
   )
