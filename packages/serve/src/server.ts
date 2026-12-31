@@ -688,7 +688,11 @@ export interface ServeAppDeps
   disableChannels?: boolean;
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
   mountHostedHarnessSubsystem?: typeof MountHostedHarnessSubsystemFn;
-  restartForUpdate?: (launcher: string) => Promise<void>;
+  restartForUpdate?: (
+    launcher: string,
+    recoveryStamp?: string,
+  ) => Promise<void>;
+  managedUpdate?: import('./managed-local-update.js').ManagedUpdate;
   daemonUpdateManualOnlyInstructions?: (
     latestVersion: string,
   ) => readonly string[];
@@ -3283,6 +3287,7 @@ export function createServeApp(
     hostedHarness: Boolean(hostedHarness),
     isPrimaryWorkspaceTrusted,
     restartForUpdate: deps.restartForUpdate,
+    managedUpdate: deps.managedUpdate,
     daemonUpdateManualOnlyInstructions: deps.daemonUpdateManualOnlyInstructions,
     mutate,
     serveAppLifecycle,

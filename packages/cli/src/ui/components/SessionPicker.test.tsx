@@ -43,7 +43,7 @@ describe('SessionPicker floating layout', () => {
     view.stdin.write('\u0002');
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(view.lastFrame()).toContain('(branch:');
-    expect(view.lastFrame()?.split('\n')[2]).toContain('Press /');
+    expect(view.lastFrame()?.split('\n')[2]).toContain('/ Search sessions…');
     expect(view.lastFrame()).toContain('BRANCH-SESSION-3');
     view.unmount();
   });

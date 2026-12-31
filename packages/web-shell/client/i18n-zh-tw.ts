@@ -3138,6 +3138,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'update.restarting': '重啟中…',
   'update.readyTitle': (v) => `更新至 v${v?.version} 並重啟`,
   'update.manualTitle': (v) => `更新至 v${v?.version}（手動）`,
+  'update.adoptTitle': (v) => `更新至 v${v?.version}（需授權）`,
+  'update.retryTitle': (v) =>
+    v?.version ? `重試更新至 v${v.version}` : '重試更新',
+  'update.adoptButton': '授權並準備更新',
+  'update.adoptHint':
+    '更新後，Local Managed 將使用 Qwen 按版本快取的執行環境，不會修改原執行環境。',
   'update.manualHint': '當前安裝方式無法在 Web Shell 中更新。更新指引：',
   'update.failed': '未能完成更新，請檢查服務連線後重試。',
 
@@ -3784,11 +3790,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localCommand.prsNoWorkspace': '當前還沒有可用於檢視拉取請求的工作區。',
   'localCommand.prsUnsupported': '當前 daemon 不支援檢視拉取請求。',
   'prCommand.usage':
-    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
+    '用法：/pr [編號|url|~編號|unbind <編號|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.noneBound': '本會話尚未綁定 PR。',
   'prCommand.boundList': (v) => `已綁定 PR：${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
+    '無效的 PR 引用。用法：/pr [編號|url|~編號|unbind <編號|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.resolveFailed': (v) =>
     `無法透過 gh 解析 PR #${v?.number ?? ''}。請改用完整 PR URL。`,
   'prCommand.ghUnavailable':

@@ -104,6 +104,33 @@ class SessionDelegationDispatchMySqlIT extends SessionDelegationDispatchTest {
     }
 
     @Test
+    void competingFollowUpsAndAStopLeaveAtMostOneTurnEach() throws Exception {
+        long deadlocks = MySqlLockProbe.innodbDeadlocks(jdbc);
+        String target = session("ws-b", "default");
+        int turns = 1;
+        for (int round = 0; round < ROUNDS; round++) {
+            idle(target);
+            String session = session("ws-a", "default");
+            followUp(session, RUN, "ws-b", target);
+            boolean stops = round % 2 == 0;
+            List<Object> answers = race(() -> dispatches.settle(tenant, session, RUN),
+                    () -> dispatches.settle(tenant, session, RUN),
+                    () -> stops ? stop(session) : dispatches.settle(tenant, session, RUN));
+            Row row = delegations.find(tenant, session, RUN);
+            turns += row.hasTarget() ? 1 : 0;
+            assertThat(turnsOf(target)).hasSize(turns);
+            if (row.hasTarget()) {
+                assertThat(turnsOf(target)).last().isEqualTo(row.targetTurnId());
+            }
+            assertThat(answers).filteredOn(Row.class::isInstance).allSatisfy(answer ->
+                    assertThat(((Row) answer).targetTurnId()).isEqualTo(row.targetTurnId()));
+        }
+        assertThat(turns).isGreaterThan(ROUNDS / 2);
+        assertThat(sessionsOf("ws-b")).containsExactly(target);
+        assertThat(MySqlLockProbe.innodbDeadlocks(jdbc)).isEqualTo(deadlocks);
+    }
+
+    @Test
     void oppositeDelegationsDoNotDeadlock() throws Exception {
         long deadlocks = MySqlLockProbe.innodbDeadlocks(jdbc);
         for (int round = 0; round < ROUNDS; round++) {

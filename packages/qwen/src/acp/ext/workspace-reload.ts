@@ -7,7 +7,10 @@
 import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
-import type { WorkspaceReloadResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type {
+  WorkspaceReloadParams,
+  WorkspaceReloadResult,
+} from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import type { AcpServerParams } from '@qwen-code/cli/acp';
 import {
@@ -20,6 +23,7 @@ import {
   customDeepMerge,
   type MergeableObject,
 } from '@qwen-code/settings/utils/deepMerge.js';
+import { asWireRecord } from '../child-protocol.js';
 import { isWorkspaceSettingsActive, readSettingsObject } from './language.js';
 
 function isOwnWorkspace(root: string, cwd: string): boolean {
@@ -68,9 +72,10 @@ export function createWorkspaceReload(
   }
 
   async function reload(
-    params: Record<string, unknown>,
+    rawParams: WorkspaceReloadParams,
     tightening = false,
   ): Promise<WorkspaceReloadResult> {
+    const params = asWireRecord(rawParams);
     if (
       params['modelPreferencesOnly'] === true ||
       params['generatedUiOnly'] === true

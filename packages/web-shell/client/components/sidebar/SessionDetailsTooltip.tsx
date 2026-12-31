@@ -99,7 +99,9 @@ import {
   SidebarHoverSuppressionContext,
   dismissPrBadgeTooltips,
   getSessionDetailsFocus,
+  preemptSessionDetailsHover,
   subscribeSessionDetailsHoverDismiss,
+  subscribeSessionDetailsHoverPreempt,
 } from './sidebar-hover-suppression';
 
 export interface SessionDetailsParentInfo {
@@ -1351,6 +1353,23 @@ export function SessionDetailsContent({
   );
 }
 
+function getTriggerSideOffset(anchor: HTMLElement | null): number {
+  if (!anchor) return 0;
+  const anchorRect = anchor.getBoundingClientRect();
+  let offset = 0;
+  for (const button of anchor.querySelectorAll('button')) {
+    const rect = button.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    // Leave a pixel for arrow hit testing, even when the button is flush.
+    offset = Math.max(
+      offset,
+      rect.right - anchorRect.right + 1,
+      anchorRect.left - rect.left + 1,
+    );
+  }
+  return Math.ceil(offset);
+}
+
 interface SessionDetailsTooltipProps {
   session: DaemonSessionSummary;
   label: string;
@@ -1401,6 +1420,7 @@ export function SessionDetailsTooltip({
   children,
 }: SessionDetailsTooltipProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const [popoverSideOffset, setPopoverSideOffset] = useState(0);
   const open = controlledOpen ?? uncontrolledOpen;
   const setOpen = onOpenChange ?? setUncontrolledOpen;
   const openTimerRef = useRef<number | undefined>(undefined);
@@ -1482,6 +1502,9 @@ export function SessionDetailsTooltip({
     cancelClose();
     if (hoverSuppressedRef.current || open) return;
     cancelOpenTimer();
+    // An older focus timer must not cancel a newer hover when it fires.
+    preemptSessionDetailsHover();
+    const desktop = anchorRef.current?.querySelector('[data-desktop-title]');
     openTimerRef.current = window.setTimeout(() => {
       openTimerRef.current = undefined;
       if (hoverSuppressedRef.current) return;
@@ -1495,6 +1518,7 @@ export function SessionDetailsTooltip({
       }
       dismissPrBadgeTooltips();
       keyboardOwnedRef.current = false;
+      setPopoverSideOffset(desktop ? getTriggerSideOffset(anchor) : 0);
       setOpen(true);
     }, 300);
   };
@@ -1516,14 +1540,6 @@ export function SessionDetailsTooltip({
     return subscribeSessionDetailsHoverDismiss(dismissForNavigation);
   }, [openOnClick, dismissForNavigation]);
 
-  useEffect(() => {
-    if (hoverSuppressionActive) {
-      cancelOpenTimer();
-    }
-    if (!hoverSuppressionActive || openOnClick || !open) return;
-    close();
-  }, [cancelOpenTimer, close, hoverSuppressionActive, open, openOnClick]);
-
   const hasOpenPrActionOverlay = useCallback(
     () =>
       Boolean(
@@ -1542,6 +1558,33 @@ export function SessionDetailsTooltip({
       ),
     [],
   );
+
+  useEffect(() => {
+    if (openOnClick) return undefined;
+    return subscribeSessionDetailsHoverPreempt(() => {
+      cancelOpenTimer();
+      if (keyboardOwnedRef.current) return;
+      if (hasActiveSubOverlay()) return;
+      if (sidebarRow && contentRef.current?.querySelector(':focus-visible'))
+        return;
+      dismissForNavigation();
+    });
+  }, [
+    cancelOpenTimer,
+    dismissForNavigation,
+    hasActiveSubOverlay,
+    openOnClick,
+    sidebarRow,
+  ]);
+
+  useEffect(() => {
+    if (hoverSuppressionActive) {
+      cancelOpenTimer();
+    }
+    if (!hoverSuppressionActive || openOnClick || !open) return;
+    close();
+  }, [cancelOpenTimer, close, hoverSuppressionActive, open, openOnClick]);
+
   const closeAfterDelay = useCallback(() => {
     cancelOpenTimer();
     cancelClose();
@@ -1553,6 +1596,7 @@ export function SessionDetailsTooltip({
       if (
         sidebarRow &&
         (contentRef.current?.querySelector(':focus-visible') ||
+          anchorRef.current?.matches(':focus-visible') ||
           (keyboardOwnedRef.current &&
             anchorRef.current?.querySelector(
               '[data-web-shell-pr-badge]:focus-visible',
@@ -1646,6 +1690,12 @@ export function SessionDetailsTooltip({
     if (nextOpen) {
       restoreFocusRef.current = false;
       dismissPrBadgeTooltips();
+      const anchor = anchorRef.current;
+      setPopoverSideOffset(
+        anchor?.querySelector('[data-desktop-title]')
+          ? getTriggerSideOffset(anchor)
+          : 0,
+      );
       setOpen(true);
     } else if (!hasOpenPrActionOverlay()) {
       close();
@@ -1673,6 +1723,24 @@ export function SessionDetailsTooltip({
               anchorRef.current = node;
             }}
             asChild
+            onFocus={(event) => {
+              if (
+                event.target === event.currentTarget &&
+                event.currentTarget.matches(':focus-visible') &&
+                event.currentTarget.querySelector('[data-desktop-title]')
+              ) {
+                openAfterDelay();
+              }
+            }}
+            onBlur={(event) => {
+              if (
+                event.target === event.currentTarget &&
+                !pointerInsideRef.current &&
+                event.currentTarget.querySelector('[data-desktop-title]')
+              ) {
+                dismissForNavigation();
+              }
+            }}
             onPointerEnter={(event) => {
               if (event.pointerType === 'touch') return;
               pointerInsideRef.current = true;
@@ -1733,7 +1801,7 @@ export function SessionDetailsTooltip({
         ref={setPopoverContentRef}
         side={side}
         align="start"
-        sideOffset={0}
+        sideOffset={popoverSideOffset}
         collisionBoundary={collisionBoundary ?? undefined}
         collisionPadding={8}
         updatePositionStrategy="always"
@@ -1833,6 +1901,7 @@ export function SessionDetailsTooltip({
               }
         }
         onClick={(event) => event.stopPropagation()}
+        data-trigger-overhang={popoverSideOffset ? '' : undefined}
         className={`${styles.sessionDetailsTooltip} max-h-(--radix-popover-content-available-height)`}
       >
         <SessionDetailsContent

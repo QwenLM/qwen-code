@@ -42,12 +42,15 @@ const ref = (kind: string, digit: string) =>
     },
     kind,
   );
-const envelope = {
+const wire = {
+  schemaVersion: 1,
   sourcePromptId: 'turn-1',
   targetWorkspaceId: 'workspace-2',
   name: null,
   prompt: 'audit the module',
 };
+const { schemaVersion, ...fields } = wire;
+const envelope = { ...fields, targetSessionId: null };
 const target = {
   targetSessionId: '0d7f3c2e-5b6a-4e1f-8a9b-abcdef012345',
   targetTurnId: 'turn-9',
@@ -77,6 +80,18 @@ describe('delegation launch envelope', () => {
     }
   });
 
+  it('keeps the prompt of a follow-up where only a server that knows it looks', () => {
+    const followUp = { ...envelope, targetSessionId: 'session-9' };
+    const bytes = encodeDelegationLaunchEnvelope(followUp);
+    expect(JSON.parse(bytes.toString('utf8'))).toEqual({
+      schemaVersion,
+      sourcePromptId: 'turn-1',
+      targetWorkspaceId: 'workspace-2',
+      followUp: { targetSessionId: 'session-9', prompt: 'audit the module' },
+    });
+    expect(decodeDelegationLaunchEnvelope(bytes)).toEqual(followUp);
+  });
+
   it('refuses an envelope beyond the shared launch bound', () => {
     expect(() =>
       encodeDelegationLaunchEnvelope({
@@ -87,10 +102,25 @@ describe('delegation launch envelope', () => {
   });
 
   it.each([
-    { ...envelope, schemaVersion: 2 },
-    { ...envelope, schemaVersion: 1, extra: true },
-    { ...envelope, schemaVersion: 1, name: 7 },
-    { ...envelope, schemaVersion: 1, prompt: null },
+    { ...wire, schemaVersion: 2 },
+    { ...wire, extra: true },
+    { ...wire, name: 7 },
+    { ...wire, prompt: null },
+    { ...wire, targetSessionId: 'session-9' },
+    { ...wire, followUp: { targetSessionId: 'session-9', prompt: 'x' } },
+    ...[
+      null,
+      'session-9',
+      { prompt: 'x' },
+      { targetSessionId: null, prompt: 'x' },
+      { targetSessionId: 'session-9', prompt: 7 },
+      { targetSessionId: 'session-9', prompt: 'x', name: 'Audit' },
+    ].map((followUp) => ({
+      schemaVersion,
+      sourcePromptId: 'turn-1',
+      targetWorkspaceId: 'workspace-2',
+      followUp,
+    })),
   ])('refuses a body that is not the closed shape (%#)', (body) => {
     expect(() =>
       decodeDelegationLaunchEnvelope(Buffer.from(JSON.stringify(body))),

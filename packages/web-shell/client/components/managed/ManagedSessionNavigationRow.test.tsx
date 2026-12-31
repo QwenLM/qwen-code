@@ -230,6 +230,31 @@ describe('Managed session navigation row', () => {
     });
   }
 
+  it('reserves the PR slot only when a PR badge can render', async () => {
+    props.actions = <button type="button">Action</button>;
+    props.session.prs = [
+      { number: 23, url: 'local://not-external', state: 'open' },
+    ];
+    await render();
+    const slot = row().querySelector<HTMLElement>(
+      `.${styles.sessionMetaSlot}`,
+    )!;
+    expect(slot.classList.contains(styles.sessionMetaSlotReserved)).toBe(false);
+    expect(row().querySelector('[data-web-shell-pr-badge]')).toBeNull();
+
+    props.session.prs = [
+      { number: 23, url: 'https://github.com/o/r/pull/23', state: 'open' },
+    ];
+    await render();
+    const reserved = row().querySelector<HTMLElement>(
+      `.${styles.sessionMetaSlot}`,
+    )!;
+    expect(reserved.classList.contains(styles.sessionMetaSlotReserved)).toBe(
+      true,
+    );
+    expect(row().querySelector('[data-web-shell-pr-badge]')).not.toBeNull();
+  });
+
   it('keeps mouse and keyboard actions independent from opening the session', async () => {
     const action = vi.fn();
     const rowDoubleClick = vi.fn();

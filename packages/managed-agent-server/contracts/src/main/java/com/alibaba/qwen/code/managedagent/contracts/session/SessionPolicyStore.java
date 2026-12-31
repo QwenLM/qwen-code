@@ -39,7 +39,7 @@ public interface SessionPolicyStore {
     }
 
     public default List<WebShellModelOption> modelOptions(
-            String tenantId, String actorId, boolean hostModelCatalogSupported) {
+            String tenantId, String actorId, boolean hostModelCatalogSupported, boolean modelReasoningSupported) {
         return modelOptions(tenantId, actorId);
     }
 
@@ -55,7 +55,7 @@ public interface SessionPolicyStore {
     public default WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
             String sessionId, String key, String digest, String modelId, long expectedRevision,
             boolean supported, String reasoningEffort, boolean reasoningEffortSupported,
-            boolean hostModelCatalogSupported) {
+            boolean hostModelCatalogSupported, boolean modelReasoningSupported) {
         if (reasoningEffort != null) {
             throw new UnsupportedOperationException("Reasoning effort selection is unavailable");
         }
