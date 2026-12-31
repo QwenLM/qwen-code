@@ -205,7 +205,7 @@ describe('PermissionRequest hook in a one-shot run', () => {
       expect(undecided.asked).toBe(1);
       expect(undecided.executed).toEqual([]);
       expect(undecided.error).toContain('was not run: it needs the user');
-      expect(undecided.approvalRequired).toBeUndefined();
+      expect(undecided.approvalRequired).toBe(true);
 
       const approved = await runOnce(call, {
         mode,

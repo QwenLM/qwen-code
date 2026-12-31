@@ -5172,8 +5172,7 @@ export class CoreToolScheduler {
                   'not_started',
                 ),
                 // No approval mode answers for a hook or Mod that asked a person.
-                ...(!preToolUseAsk &&
-                  !needsRuleOrHook && { approvalRequired: true as const }),
+                ...(!preToolUseAsk && { approvalRequired: true as const }),
               });
               setToolSpanApproval(toolSpan, 'denied', 'policy');
               setToolSpanFailure(
