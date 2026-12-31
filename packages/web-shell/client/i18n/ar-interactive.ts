@@ -2682,6 +2682,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'update.readyTitle': (v) =>
     `التحديث إلى v${v?.['version'] ?? ''} وإعادة التشغيل`,
   'update.manualTitle': (v) => `التحديث إلى v${v?.['version'] ?? ''} (يدوي)`,
+  'update.adoptTitle': (v) =>
+    `التحديث إلى v${v?.['version'] ?? ''} (يلزم السماح)`,
+  'update.retryTitle': (v) =>
+    v?.['version']
+      ? `إعادة محاولة التحديث إلى v${v['version']}`
+      : 'إعادة محاولة التحديث',
+  'update.adoptButton': 'السماح وتحضير التحديث',
+  'update.adoptHint':
+    'بعد التحديث، سيستخدم Local Managed بيئة التشغيل من ذاكرة Qwen المؤقتة المقسّمة حسب الإصدار. لن تتغير بيئة التشغيل الأصلية.',
   'update.manualHint':
     'لا يمكن تحديث هذا التثبيت من Web Shell. إرشادات التحديث:',
   'update.failed': 'تعذر إتمام التحديث. تحقق من اتصال الخدمة وأعد المحاولة.',

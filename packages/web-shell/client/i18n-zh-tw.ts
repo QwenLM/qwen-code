@@ -3137,6 +3137,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'update.restarting': '重啟中…',
   'update.readyTitle': (v) => `更新至 v${v?.version} 並重啟`,
   'update.manualTitle': (v) => `更新至 v${v?.version}（手動）`,
+  'update.adoptTitle': (v) => `更新至 v${v?.version}（需授權）`,
+  'update.retryTitle': (v) =>
+    v?.version ? `重試更新至 v${v.version}` : '重試更新',
+  'update.adoptButton': '授權並準備更新',
+  'update.adoptHint':
+    '更新後，Local Managed 將使用 Qwen 按版本快取的執行環境，不會修改原執行環境。',
   'update.manualHint': '當前安裝方式無法在 Web Shell 中更新。更新指引：',
   'update.failed': '未能完成更新，請檢查服務連線後重試。',
 
