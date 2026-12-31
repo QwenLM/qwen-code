@@ -125,7 +125,7 @@ Stage 1 timeout fallback to the main session model runs only when:
 
 ## Design decisions and rationale
 
-- **Single shared resolver in `classifier.ts`**: Keeping stage model parsing/normalization in one place prevents drift between runtime classification and `diagnoseAutoModeConfig`.
+- **Single shared resolver in `classifier.ts`**: Keeping stage model parsing/normalization in one place prevents drift between runtime classification and `diagnoseAutoModeConfig`. Main-route identity delegates to `BaseLlmClient`'s `isMainRouteSelector` so the classifier, timeout fallback, and diagnostics agree on endpoint pins and main `authType`.
 - **Omit `options.model` when no explicit override applies**: Preserves exact compatibility with `runSideQuery`'s existing default path and avoids breaking existing mocks or call-site expectations.
 - **Warn-and-fallback for blank or syntactically invalid overrides**: Mirrors `resolveTimeoutMs`'s existing fail-safe pattern in `classifier.ts` so a typo in `settings.json` degrades cleanly instead of breaking every Auto Mode tool call, while `diagnoseAutoModeConfig` surfaces the problem clearly.
 - **Do not reject unregistered bare model IDs at runtime**: Users on custom OpenAI-compatible endpoints without `modelProviders` entries rely on `BaseLlmClient`'s pass-through to the active generator. Diagnostics still warn when a non-empty registry lacks the configured ID.

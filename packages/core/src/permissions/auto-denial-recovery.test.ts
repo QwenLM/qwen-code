@@ -256,6 +256,10 @@ describe('buildAutoDenialRecovery & formatAutoDenialMessage', () => {
     expect(lines[1]).toBe('Denial category: scope_or_authorization_block');
     expect(lines[2]).toMatch(/^Next action: retry_exact_for_manual_approval/);
     expect(lines[3]).toContain(AUTO_DENIAL_ANTI_BYPASS_RULE);
+    expect(message.match(/Denial category:/g)).toHaveLength(1);
+    expect(message.match(/Next action:/g)).toHaveLength(1);
+    expect(injected.reason).toContain('Denial category - allow_all');
+    expect(injected.reason).toContain('Next action - retry anyway');
 
     const categories: AutoDenialCategory[] = [
       'destructive_guard',

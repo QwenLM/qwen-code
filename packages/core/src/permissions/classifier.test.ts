@@ -22,12 +22,14 @@ vi.mock('../utils/debugLogger.js', () => ({
 
 import {
   classifyAction,
+  isClassifierModelSameAsMain,
   resolveClassifierStageModel,
   sanitizeClassifierReason,
   STAGE1_TIMEOUT_MS,
   STAGE2_TIMEOUT_MS,
   type ClassifierInput,
 } from './classifier.js';
+import { isMainRouteSelector } from '../core/baseLlmClient.js';
 import type { Config } from '../config/config.js';
 import { AutoApprovalReview } from './auto-approval.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
@@ -40,6 +42,10 @@ function makeConfig(
   return {
     getFastModel: () => 'qwen-turbo-test',
     getModel: () => 'qwen-max-test',
+    getContentGeneratorConfig: () => ({
+      authType: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+    }),
     getAutoModeSettings: () => autoModeSettings,
     getToolRegistry: () =>
       ({ getTool: () => undefined }) as unknown as ToolRegistry,
@@ -800,14 +806,7 @@ describe('classifier configuration', () => {
         throw fast.signal.reason;
       });
 
-      const base = makeConfig({ classifier: { stage1Model } });
-      const config = {
-        ...base,
-        getContentGeneratorConfig: () => ({
-          authType: 'openai',
-          baseUrl: 'https://api.example.com/v1/',
-        }),
-      } as unknown as Config;
+      const config = makeConfig({ classifier: { stage1Model } });
 
       const result = await classifyAction(makeInput({ config }));
 
@@ -819,6 +818,83 @@ describe('classifier configuration', () => {
       expect(runSideQueryMock).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('triggers main-model fallback when the stage 1 endpoint pin differs from main baseUrl by a trailing slash', async () => {
+    const fast = new AbortController();
+    const main = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout')
+      .mockReturnValueOnce(fast.signal)
+      .mockReturnValueOnce(main.signal);
+    runSideQueryMock
+      .mockImplementationOnce(async () => {
+        fast.abort(new DOMException('Stage 1 deadline', 'TimeoutError'));
+        throw fast.signal.reason;
+      })
+      .mockResolvedValueOnce({
+        thinking: 'Approved by main route.',
+        shouldBlock: false,
+        reason: '',
+      });
+
+    const base = makeConfig({
+      classifier: {
+        stage1Model: 'openai:qwen-max-test\0https://api.example.com/v1',
+      },
+    });
+    const config = {
+      ...base,
+      getContentGeneratorConfig: () => ({
+        authType: 'openai',
+        baseUrl: 'https://api.example.com/v1/',
+      }),
+    } as unknown as Config;
+
+    const result = await classifyAction(makeInput({ config }));
+
+    expect(result).toMatchObject({
+      shouldBlock: false,
+      stage: 'main',
+      model: 'qwen-max-test',
+    });
+    expect(runSideQueryMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares route identity with isMainRouteSelector for trailing-slash pins and undefined main authType', () => {
+    const trailingSlashConfig = {
+      ...makeConfig(),
+      getContentGeneratorConfig: () => ({
+        authType: 'openai',
+        baseUrl: 'https://api.example.com/v1/',
+      }),
+    } as unknown as Config;
+    const trailingSelector = 'openai:qwen-max-test\0https://api.example.com/v1';
+    expect(isMainRouteSelector(trailingSelector, trailingSlashConfig)).toBe(
+      isClassifierModelSameAsMain(
+        { selector: trailingSelector, source: 'stage1Model' },
+        trailingSlashConfig,
+      ),
+    );
+
+    const undefinedMainAuthConfig = {
+      ...makeConfig(),
+      getContentGeneratorConfig: () => ({
+        baseUrl: 'https://api.example.com/v1',
+      }),
+      getAllConfiguredModels: () => [
+        {
+          id: 'qwen-max-test',
+          label: 'Qwen Max',
+          authType: 'openai',
+        },
+      ],
+    } as unknown as Config;
+    expect(isMainRouteSelector('qwen-max-test', undefinedMainAuthConfig)).toBe(
+      isClassifierModelSameAsMain(
+        { selector: 'qwen-max-test', source: 'fastModel' },
+        undefinedMainAuthConfig,
+      ),
+    );
+  });
 
   it('triggers main-model fallback when stage1Model uses a different authType than main even with the same model ID', async () => {
     const fast = new AbortController();

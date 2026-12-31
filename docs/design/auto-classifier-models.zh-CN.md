@@ -125,7 +125,7 @@ Stage 1 超时触发主会话模型复核的条件为同时满足：
 
 ## 设计决策与理由
 
-- **在 `classifier.ts` 中维护唯一共享解析器**：运行时分类与 `diagnoseAutoModeConfig` 复用同一解析实现，避免行为与诊断漂移。
+- **在 `classifier.ts` 中维护唯一共享解析器**：运行时分类与 `diagnoseAutoModeConfig` 复用同一解析实现，避免行为与诊断漂移。主路由判定直接委托 `BaseLlmClient` 的 `isMainRouteSelector`，使分类器、超时回退与诊断在端点 pin 和主 `authType` 上保持一致。
 - **未配置显式覆盖时省略 `options.model`**：与 `runSideQuery` 既有默认路径保持 100% 兼容，不破坏既有调用契约与测试。
 - **空白或语法非法覆盖采取告警并安全回退**：延续 `classifier.ts` 中 `resolveTimeoutMs` 的容错模式，避免单条拼写错误瘫痪全部 Auto 模式审批，同时由 `diagnoseAutoModeConfig` 明确暴露问题。
 - **运行时不拒绝未注册的裸模型 ID**：使用自定义 OpenAI 兼容端点且未配 `modelProviders` 的用户依赖 `BaseLlmClient` 透传到当前 generator；当注册表非空时由诊断给出 `unregistered_model_override` 告警。

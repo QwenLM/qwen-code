@@ -129,13 +129,23 @@ type MatchedRegistryModel = Pick<
   | 'visionOnly'
 > & {
   realtimeOnly?: boolean;
+  videoOnly?: boolean;
 };
 
 const KNOWN_AUTH_TYPES = new Set<string>(Object.values(AuthType));
 const ALL_AUTH_TYPES: readonly AuthType[] = Object.values(AuthType);
 
 const BROAD_SHELL_ALLOW_HINT_PATTERN =
-  /\b(all\s+shell(\s+commands?)?|every\s+shell(\s+command)?|any\s+shell(\s+command)?|read[- ]?only\s+(shell|commands?))\b/i;
+  /\b(?:(?:all|any|every)\s+(?:the\s+)?(?:(?:shell|bash|terminal|sh)\s+)?commands?\b|read[- ]?only\s+(?:shell\s+)?commands?\b)/i;
+const RESTRICTIVE_SHELL_HINT_PATTERN =
+  /\b(?:never|not|no|don[’']?t|do\s+not|cannot|can[’']?t|must\s+not|should\s+not|avoid|forbid|prohibit|deny|block|(?<!read-)only|except|require|requires|confirm|confirmation)\b/i;
+
+function isBroadShellAllowHint(entry: string): boolean {
+  return (
+    BROAD_SHELL_ALLOW_HINT_PATTERN.test(entry) &&
+    !RESTRICTIVE_SHELL_HINT_PATTERN.test(entry)
+  );
+}
 
 const SHELL_LIKE_CANONICAL_TOOLS: ReadonlySet<string> = new Set<string>([
   ToolNames.SHELL,
@@ -411,17 +421,24 @@ function resolveRouteSummary(
         matchedModel.registryBaseUrl ?? pin ?? matchedModel.baseUrl,
       ) ?? authType;
   } else {
-    authType = spelledAuthType ?? resolved?.authType ?? mainAuthType;
-    const isForeignUnregistered =
-      registered === false &&
+    const spelledForeignAuth =
       spelledAuthType !== undefined &&
       mainAuthType !== undefined &&
       spelledAuthType !== mainAuthType;
+    const pinDiffersFromMain = pin !== undefined && pin !== mainConfig?.baseUrl;
+    const isForeignUnregistered =
+      registered === false && (spelledForeignAuth || pinDiffersFromMain);
     fallsBackToMainGenerator = isForeignUnregistered;
+    authType = isForeignUnregistered
+      ? mainAuthType
+      : (spelledAuthType ?? resolved?.authType ?? mainAuthType);
     baseUrl = isForeignUnregistered
-      ? sanitizeBaseUrl(pin)
+      ? mainBaseUrl
       : (sanitizeBaseUrl(pin) ?? mainBaseUrl);
-    provider = authType;
+    provider = isForeignUnregistered
+      ? (resolveProviderId(config, authType, modelId, mainConfig?.baseUrl) ??
+        authType)
+      : authType;
   }
 
   return {
@@ -480,21 +497,26 @@ function collectStageModelFindings(
     return;
   }
 
+  if (selection.source !== stageKey) return;
+
   const matched = resolved.matchedModel;
   if (
     matched &&
     (matched.voiceOnly ||
       matched.imageOnly ||
       matched.visionOnly ||
-      matched.realtimeOnly)
+      matched.realtimeOnly ||
+      matched.videoOnly)
   ) {
-    const capabilityFlag = matched.voiceOnly
-      ? 'voiceOnly'
-      : matched.imageOnly
-        ? 'imageOnly'
-        : matched.visionOnly
-          ? 'visionOnly'
-          : 'realtimeOnly';
+    const capabilityFlag = matched.videoOnly
+      ? 'videoOnly'
+      : matched.voiceOnly
+        ? 'voiceOnly'
+        : matched.imageOnly
+          ? 'imageOnly'
+          : matched.visionOnly
+            ? 'visionOnly'
+            : 'realtimeOnly';
     findings.push({
       code: 'incompatible_model_override',
       severity: 'error',
@@ -506,8 +528,6 @@ function collectStageModelFindings(
     });
     return;
   }
-
-  if (selection.source !== stageKey) return;
 
   const trimmedConfigured = selection.configuredModel?.trim();
   if (trimmedConfigured === 'inherit' || trimmedConfigured === 'fast') return;
@@ -632,8 +652,8 @@ function collectShellAndHintFindings(
       SHELL_LIKE_CANONICAL_TOOLS.has(parseRule(rule).toolName),
     );
     const broadShellAllowHints = allowHints.filter(
-      (entry) =>
-        typeof entry === 'string' && BROAD_SHELL_ALLOW_HINT_PATTERN.test(entry),
+      (entry): entry is string =>
+        typeof entry === 'string' && isBroadShellAllowHint(entry),
     );
     if (shellAllowRules.length > 0 || broadShellAllowHints.length > 0) {
       const reasons: string[] = [];
@@ -907,21 +927,18 @@ function endpointMatchesMain(
 ): boolean {
   if (
     candidate.authType !== undefined &&
-    mainRoute.authType !== undefined &&
     candidate.authType !== mainRoute.authType
   ) {
     return false;
   }
   if (
     candidate.baseUrl !== undefined &&
-    mainRoute.baseUrl !== undefined &&
     candidate.baseUrl !== mainRoute.baseUrl
   ) {
     return false;
   }
   if (
     candidate.provider !== undefined &&
-    mainRoute.provider !== undefined &&
     candidate.provider !== mainRoute.provider
   ) {
     return false;
@@ -1046,13 +1063,30 @@ function getSpelledAuthType(modelPart: string): AuthType | undefined {
   return KNOWN_AUTH_TYPES.has(candidate) ? (candidate as AuthType) : undefined;
 }
 
+function sanitizeModelDisplayPart(model: string): string {
+  let safe = '';
+  for (const char of model) {
+    const code = char.charCodeAt(0);
+    if (code > 0x1f && code !== 0x7f) safe += char;
+  }
+  return safe.slice(0, 80);
+}
+
 function sanitizeConfiguredModel(raw: string): string {
   const { model, baseUrl } = splitModelEndpointPin(raw);
+  const safeModel = sanitizeModelDisplayPart(model);
   if (baseUrl !== undefined) {
     const sanitizedBaseUrl = sanitizeBaseUrl(baseUrl);
-    return sanitizedBaseUrl ? `${model}\0${sanitizedBaseUrl}` : model;
+    return sanitizedBaseUrl ? `${safeModel}\0${sanitizedBaseUrl}` : safeModel;
   }
-  return raw.includes('\0') ? model : raw;
+  return raw.includes('\0') ? safeModel : sanitizeModelDisplayPart(raw);
+}
+
+function stripUserinfoPrefix(raw: string): string {
+  return raw.replace(
+    /^([^/?#]*?:\/\/|\/+|[^/?#]*\/+)?[^/?#]*@/,
+    (_match, prefix: string | undefined) => prefix ?? '',
+  );
 }
 
 function sanitizeBaseUrl(raw: string | undefined): string | undefined {
@@ -1071,16 +1105,13 @@ function sanitizeBaseUrl(raw: string | undefined): string | undefined {
     if (parsed.host) {
       return `${parsed.protocol}//${parsed.host}${pathname}`;
     }
-    // Opaque schemes (e.g. "user:secret@host") put credential-shaped text in
-    // pathname with origin "null"; expose only the scheme, never the path.
-    return parsed.protocol;
+    // Opaque URLs put host/port (or credential-shaped text) in pathname with
+    // origin "null"; strip any userinfo prefix but keep distinct endpoints.
+    return `${parsed.protocol}${stripUserinfoPrefix(pathname)}`;
   } catch {
     return (
-      trimmed
-        .replace(/[?#].*$/, '')
-        .replace(/^([a-z0-9][a-z0-9+.-]*:\/\/|\/\/+)[^/@]*@/i, '$1')
-        .replace(/^[^/?#]*@/, '')
-        .replace(/\/+$/, '') || undefined
+      stripUserinfoPrefix(trimmed.replace(/[?#].*$/, '')).replace(/\/+$/, '') ||
+      undefined
     );
   }
 }

@@ -23,7 +23,7 @@ import type {
   GenerateContentResponseUsageMetadata,
 } from '@google/genai';
 import type { Config } from '../config/config.js';
-import { AuthType } from '../utils/auth-type.js';
+import { isMainRouteSelector } from '../core/baseLlmClient.js';
 import { isContextLengthExceededError } from '../utils/contextLengthError.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isAbortError } from '../utils/errors.js';
@@ -31,7 +31,6 @@ import {
   buildModelIdContext,
   MAX_BARE_MODEL_ID_LENGTH,
   resolveModelId,
-  type ResolvedModelId,
 } from '../utils/modelId.js';
 import { runSideQuery } from '../utils/sideQuery.js';
 import type { AutoApprovalReview } from './auto-approval.js';
@@ -482,20 +481,12 @@ function resolveTimeoutMs(value: number | undefined, fallback: number): number {
     : fallback;
 }
 
-const KNOWN_AUTH_TYPES = new Set<string>(Object.values(AuthType));
-
 function hasAsciiControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
     if (code <= 0x1f || code === 0x7f) return true;
   }
   return false;
-}
-
-function hasSpelledAuthType(modelPart: string): boolean {
-  const colonIndex = modelPart.indexOf(':');
-  if (colonIndex === -1) return false;
-  return KNOWN_AUTH_TYPES.has(modelPart.slice(0, colonIndex).trim());
 }
 
 export function splitModelEndpointPin(selector: string): {
@@ -654,49 +645,20 @@ export function isClassifierModelSameAsMain(
   selection: Pick<ResolvedClassifierStageModel, 'selector' | 'source'>,
   config: Config,
 ): boolean {
-  const mainModel = config.getModel?.()?.trim() || undefined;
-  if (!mainModel) return false;
   if (selection.source === 'mainModel') return true;
   if (!selection.selector) return false;
-
-  const { model: modelPart, baseUrl: pin } = splitModelEndpointPin(
-    selection.selector,
-  );
-  if (!modelPart) return false;
-
-  let resolved: ResolvedModelId | undefined;
-  try {
-    resolved = resolveModelId(modelPart, buildModelIdContext(config));
-  } catch {
-    return false;
+  if (typeof config.getContentGeneratorConfig !== 'function') {
+    const { model } = splitModelEndpointPin(selection.selector);
+    const mainModel = config.getModel?.();
+    if (!model || !mainModel) return false;
+    try {
+      const resolved = resolveModelId(model, buildModelIdContext(config));
+      return (resolved?.modelId ?? model) === mainModel;
+    } catch {
+      return false;
+    }
   }
-  if (!resolved || resolved.modelId !== mainModel) return false;
-
-  const main = config.getContentGeneratorConfig?.();
-  const mainAuthType = main?.authType;
-  const mainBaseUrl = main?.baseUrl;
-
-  if (hasSpelledAuthType(modelPart)) {
-    if (!mainAuthType || resolved.authType !== mainAuthType) return false;
-  } else if (
-    resolved.authType !== undefined &&
-    mainAuthType !== undefined &&
-    resolved.authType !== mainAuthType
-  ) {
-    return false;
-  }
-
-  if (
-    pin !== undefined &&
-    normalizePinBaseUrl(pin) !== normalizePinBaseUrl(mainBaseUrl)
-  ) {
-    return false;
-  }
-  return true;
-}
-
-function normalizePinBaseUrl(url: string | undefined): string | undefined {
-  return url?.trim().replace(/\/+$/, '') || undefined;
+  return isMainRouteSelector(selection.selector, config);
 }
 
 function trackStageResponse(

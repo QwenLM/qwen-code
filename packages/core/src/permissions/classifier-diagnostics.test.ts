@@ -253,7 +253,7 @@ describe('diagnoseAutoModeConfig', () => {
       }),
     );
 
-    expect(report.stages.stage1.baseUrl).toBe('user:');
+    expect(report.stages.stage1.baseUrl).toBe('user:api.example.com/v1');
     expect(JSON.stringify(report)).not.toContain('sekret');
   });
 
@@ -262,6 +262,11 @@ describe('diagnoseAutoModeConfig', () => {
     '//user:sekret@host',
     '///user:sekret@host/v1',
     '123://user:sekret@host/v1',
+    '1//user:sekret@host/v1',
+    'x//user:sekret@host/v1',
+    '123//user:sekret@host/v1',
+    '../user:sekret@host/v1',
+    'underscore_scheme://user:sekret@host/v1',
   ])('sanitizes non-parsing userinfo baseUrl shape %s', (shape) => {
     const report = diagnoseAutoModeConfig(
       makeMockConfig({
@@ -579,6 +584,324 @@ describe('diagnoseAutoModeConfig', () => {
       expect.objectContaining({
         code: 'classify_all_shell_allow_conflict',
         message: expect.stringContaining('2 shell permissions.allow rule(s)'),
+      }),
+    );
+  });
+
+  it('applies polarity to broad shell allow hints', () => {
+    const restrictive = diagnoseAutoModeConfig(
+      makeMockConfig({
+        fastModel: 'qwen-turbo',
+        autoMode: {
+          classifyAllShell: true,
+          hints: {
+            allow: [
+              'never run any shell command without asking',
+              'Never auto-approve read-only commands',
+              'read-only commands only inside the repo',
+            ],
+          },
+        },
+      }),
+    );
+    expect(restrictive.findings.map((f) => f.code)).not.toContain(
+      'classify_all_shell_allow_conflict',
+    );
+
+    for (const hint of [
+      'Allow read-only shell commands',
+      'every shell command is safe',
+      'all bash commands are fine',
+      'any command is fine',
+    ]) {
+      const report = diagnoseAutoModeConfig(
+        makeMockConfig({
+          fastModel: 'qwen-turbo',
+          autoMode: { classifyAllShell: true, hints: { allow: [hint] } },
+        }),
+      );
+      expect(report.findings.map((f) => f.code)).toContain(
+        'classify_all_shell_allow_conflict',
+      );
+      expect(report.findings.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('does not blame unset stage override keys for a voice-only fastModel', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        fastModel: 'whisper-voice',
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+          },
+          {
+            id: 'whisper-voice',
+            label: 'Whisper Voice',
+            authType: AuthType.USE_OPENAI,
+            voiceOnly: true,
+          },
+        ],
+      }),
+    );
+
+    expect(report.stages.stage1.source).toBe('fastModel');
+    expect(report.findings.map((f) => f.path)).not.toContain(
+      'permissions.autoMode.classifier.stage1Model',
+    );
+    expect(report.findings.map((f) => f.path)).not.toContain(
+      'permissions.autoMode.classifier.stage2Model',
+    );
+  });
+
+  it('resolves a pinned stage model against the matching registry endpoint', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://main.example.com/v1',
+        autoMode: {
+          classifier: {
+            stage1Model: 'openai:shared-model\0https://b.example.com/v1',
+          },
+        },
+        resolvedModels: [
+          {
+            id: 'shared-model',
+            name: 'Shared A',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://a.example.com/v1',
+            registryBaseUrl: 'https://a.example.com/v1',
+          },
+          {
+            id: 'shared-model',
+            name: 'Shared B',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://b.example.com/v1',
+            registryBaseUrl: 'https://b.example.com/v1',
+          },
+        ] as unknown as ResolvedModelConfig[],
+        modelProviders: {
+          providerA: [
+            { id: 'shared-model', baseUrl: 'https://a.example.com/v1' },
+          ],
+          providerB: [
+            { id: 'shared-model', baseUrl: 'https://b.example.com/v1' },
+          ],
+        },
+        providerProtocol: { providerA: 'openai', providerB: 'openai' },
+      }),
+    );
+
+    expect(report.stages.stage1).toMatchObject({
+      registered: true,
+      baseUrl: 'https://b.example.com/v1',
+      provider: 'providerB',
+    });
+  });
+
+  it('reports a distinct classifier endpoint when the main baseUrl is unknown', () => {
+    const base = makeMockConfig({
+      model: 'qwen-max',
+      authType: AuthType.USE_OPENAI,
+      configuredModels: [
+        {
+          id: 'qwen-max',
+          label: 'Qwen Max',
+          authType: AuthType.USE_OPENAI,
+        },
+        {
+          id: 'qwen-turbo',
+          label: 'Qwen Turbo',
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'http://127.0.0.1:8000/v1',
+          registryBaseUrl: 'http://127.0.0.1:8000/v1',
+        },
+      ],
+      autoMode: {
+        classifier: {
+          stage1Model: 'openai:qwen-turbo\0http://127.0.0.1:8000/v1',
+        },
+      },
+    });
+    const config = {
+      ...base,
+      getContentGeneratorConfig: () => ({
+        authType: AuthType.USE_OPENAI,
+      }),
+    } as unknown as Config;
+
+    const report = diagnoseAutoModeConfig(config);
+
+    expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(true);
+    expect(report.findings.map((f) => f.code)).toContain(
+      'cross_provider_data_flow',
+    );
+  });
+
+  it('reports a pinned unregistered selector as falling back to the main base URL', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://main.example.com/v1',
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+          },
+        ],
+        autoMode: {
+          classifier: {
+            stage1Model: 'qwen-turbo\0http://127.0.0.1:8000/v1',
+          },
+        },
+      }),
+    );
+
+    expect(report.stages.stage1).toMatchObject({
+      registered: false,
+      baseUrl: 'https://main.example.com/v1',
+    });
+    expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(false);
+    expect(report.findings.map((f) => f.code)).not.toContain(
+      'cross_provider_data_flow',
+    );
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'unregistered_model_override',
+        path: 'permissions.autoMode.classifier.stage1Model',
+      }),
+    );
+  });
+
+  it('flags a registered foreign route as distinct even when getModel is undefined', () => {
+    const base = makeMockConfig({
+      model: 'qwen-max',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://main.example.com/v1',
+      configuredModels: [
+        {
+          id: 'claude-haiku-4-5',
+          label: 'Claude Haiku',
+          authType: AuthType.USE_ANTHROPIC,
+          baseUrl: 'https://api.anthropic.com/v1',
+        },
+      ],
+      modelProviders: {
+        anthropic: [{ id: 'claude-haiku-4-5' }],
+      },
+      providerProtocol: { anthropic: 'anthropic' },
+      autoMode: {
+        classifier: { stage1Model: 'anthropic:claude-haiku-4-5' },
+      },
+    });
+    const config = {
+      ...base,
+      getModel: () => undefined,
+    } as unknown as Config;
+
+    const report = diagnoseAutoModeConfig(config);
+
+    expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(true);
+    expect(report.findings.map((f) => f.code)).toContain(
+      'cross_provider_data_flow',
+    );
+  });
+
+  it('sanitizes control characters and bounds configuredModel model text', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        autoMode: {
+          classifier: {
+            stage1Model: 'qwen-max\n\u001b[2J\u001b[31m',
+            stage2Model: 'q'.repeat(1000),
+          },
+        },
+      }),
+    );
+
+    const hasControlChar = (value: string) =>
+      [...value].some((char) => {
+        const code = char.charCodeAt(0);
+        return code <= 0x1f || code === 0x7f;
+      });
+    for (const stage of [report.stages.stage1, report.stages.stage2]) {
+      expect(stage.configuredModel).toBeDefined();
+      expect(hasControlChar(stage.configuredModel ?? '')).toBe(false);
+      expect(stage.configuredModel?.length).toBeLessThanOrEqual(80);
+    }
+  });
+
+  it('keeps opaque host and port so distinct endpoints stay distinct', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'localhost:8000/v1',
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'localhost:8000/v1',
+          },
+          {
+            id: 'stage-model',
+            label: 'Stage',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'localhost:9000/v1',
+          },
+        ],
+        autoMode: {
+          classifier: {
+            stage1Model: 'openai:stage-model\0localhost:9000/v1',
+          },
+        },
+      }),
+    );
+
+    expect(report.stages.mainFallback.route.baseUrl).toBe('localhost:8000/v1');
+    expect(report.stages.stage1.baseUrl).toBe('localhost:9000/v1');
+    expect(report.dataFlow.endpoints.length).toBeGreaterThanOrEqual(2);
+    expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(true);
+  });
+
+  it('flags videoOnly stage models as incompatible', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+          },
+          {
+            id: 'video-model',
+            label: 'Video Model',
+            authType: AuthType.USE_OPENAI,
+            videoOnly: true,
+          } as unknown as AvailableModel,
+        ],
+        autoMode: {
+          classifier: { stage1Model: 'openai:video-model' },
+        },
+      }),
+    );
+
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'incompatible_model_override',
+        severity: 'error',
+        path: 'permissions.autoMode.classifier.stage1Model',
+        message: expect.stringContaining('videoOnly'),
       }),
     );
   });
