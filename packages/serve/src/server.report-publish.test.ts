@@ -660,14 +660,17 @@ it('reports registration failure when the owner changes during upload', async ()
   authorize.mockReturnValue(ossGrant);
   vi.stubEnv('OSS_ACCESS_KEY_ID', 'fixture');
   vi.stubEnv('OSS_ACCESS_KEY_SECRET', 'fixture');
-  const pendingPut = Promise.withResolvers<Response>();
-  const put = vi.fn<typeof fetch>(() => pendingPut.promise);
+  let resolvePut!: (value: globalThis.Response) => void;
+  const pendingPut = new Promise<globalThis.Response>((resolve) => {
+    resolvePut = resolve;
+  });
+  const put = vi.fn<typeof fetch>(() => pendingPut);
   vi.stubGlobal('fetch', put);
   const { body } = await prepare().expect(200);
   const pending = confirm(body.publicationId).then((response) => response);
   await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
   owner.generation = 'replacement';
-  pendingPut.resolve(new Response(null));
+  resolvePut(new Response(null));
   const response = await pending;
   expect(response.status).toBe(200);
   expect(response.body).toMatchObject({
@@ -702,8 +705,11 @@ it('releases the shared archive guard before uploading a publication', async () 
   authorize.mockReturnValue(ossGrant);
   vi.stubEnv('OSS_ACCESS_KEY_ID', 'fixture');
   vi.stubEnv('OSS_ACCESS_KEY_SECRET', 'fixture');
-  const pendingPut = Promise.withResolvers<Response>();
-  const put = vi.fn<typeof fetch>(() => pendingPut.promise);
+  let resolvePut!: (value: globalThis.Response) => void;
+  const pendingPut = new Promise<globalThis.Response>((resolve) => {
+    resolvePut = resolve;
+  });
+  const put = vi.fn<typeof fetch>(() => pendingPut);
   vi.stubGlobal('fetch', put);
   const { body } = await prepare().expect(200);
   const pending = confirm(body.publicationId).then((response) => response);
@@ -711,7 +717,7 @@ it('releases the shared archive guard before uploading a publication', async () 
   await expect(
     coordinator.runExclusiveMany([id], async () => 'ok'),
   ).resolves.toBe('ok');
-  pendingPut.resolve(new Response(null));
+  resolvePut(new Response(null));
   await expect(pending).resolves.toMatchObject({ status: 200 });
 });
 
@@ -756,12 +762,12 @@ it('aborts an in-flight upload when the response closes', async () => {
   vi.stubEnv('OSS_ACCESS_KEY_ID', 'fixture');
   vi.stubEnv('OSS_ACCESS_KEY_SECRET', 'fixture');
   const put = vi.fn<typeof fetch>(
-    (_url, init) =>
-      new Promise<Response>((_resolve, reject) => {
+    ((_url, init) =>
+      new Promise((_resolve, reject) => {
         const abort = () => reject(new Error('aborted'));
         if (init?.signal?.aborted) abort();
         else init?.signal?.addEventListener('abort', abort, { once: true });
-      }),
+      })) as typeof fetch,
   );
   vi.stubGlobal('fetch', put);
   const preflight = new ReportPublicationPreflight();

@@ -175,6 +175,7 @@ export function ReportPublication({
     | 'unsafe'
     | 'prepareFailed'
     | 'rejected'
+    | undefined
   >(() => (unknownPublication ? 'unknown' : undefined));
   const pending = useRef(false);
   const content = useRef<HTMLDivElement>(null);

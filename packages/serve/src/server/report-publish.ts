@@ -292,7 +292,7 @@ export async function handlePublication(options: {
       ),
     );
     if (!result) return failure(404, 'report_not_found');
-    if ('delivery' in result)
+    if ('delivery' in result && typeof result.delivery === 'function')
       return { status: 200, body: await result.delivery() };
     return result;
   } catch (error) {
