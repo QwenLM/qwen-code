@@ -142,6 +142,39 @@ async function prepare(options: Options) {
   return { args, runFleet, config, worker };
 }
 
+async function enableRunner(options: Options, interrupt: AbortSignal) {
+  const config = await realpath(resolveRawConfigPath(options.config)).catch(
+    (error: NodeJS.ErrnoException) => {
+      throw new Error(
+        error.code === 'ENOENT' ? pairingRequired : unreadableConfig,
+      );
+    },
+  );
+  return withPersonalWorkerLock(config, 'config', async (lock) => {
+    const signal = AbortSignal.any([lock, interrupt]);
+    signal.throwIfAborted();
+    const {
+      args,
+      config: manager,
+      worker,
+    } = await prepare({ ...options, config });
+    const launcher = resolveWorkerLauncher('qwen worker runner enable');
+    assertRunnerLauncher(launcher, worker.allowedRoots);
+    assertRunnerSearchPath(
+      buildServicePathEnv(launcher[0], process.env['PATH'], 'linux'),
+      worker.allowedRoots,
+    );
+    signal.throwIfAborted();
+    return manageRunnerService(
+      'enable',
+      [...launcher, 'worker', 'runner', 'start', ...args],
+      Number(manager['drainTimeoutSeconds'] ?? 0) +
+        Number(manager['shutdownGraceSeconds']),
+      signal,
+    );
+  });
+}
+
 export function runnerCommand(
   signals: () => { signal: AbortSignal; dispose(): void; exitCode(): number },
 ): CommandModule {
@@ -170,45 +203,19 @@ export function runnerCommand(
           'Install and start the user service; Gateway approval is still required',
           runnerOptions,
           async (argv) => {
-            const config = await realpath(
-              resolveRawConfigPath(argv.config),
-            ).catch((error: NodeJS.ErrnoException) => {
-              throw new Error(
-                error.code === 'ENOENT' ? pairingRequired : unreadableConfig,
+            const sig = signals();
+            try {
+              const message = await enableRunner(argv, sig.signal);
+              if (!sig.signal.aborted) process.stdout.write(message + '\n');
+            } catch (error) {
+              if (!sig.signal.aborted) throw error;
+              process.stderr.write(
+                (error instanceof Error ? error.message : String(error)) + '\n',
               );
-            });
-            const message = await withPersonalWorkerLock(
-              config,
-              'config',
-              async (signal) => {
-                const {
-                  args,
-                  config: manager,
-                  worker,
-                } = await prepare({ ...argv, config });
-                const launcher = resolveWorkerLauncher(
-                  'qwen worker runner enable',
-                );
-                assertRunnerLauncher(launcher, worker.allowedRoots);
-                assertRunnerSearchPath(
-                  buildServicePathEnv(
-                    launcher[0],
-                    process.env['PATH'],
-                    'linux',
-                  ),
-                  worker.allowedRoots,
-                );
-                signal.throwIfAborted();
-                return manageRunnerService(
-                  'enable',
-                  [...launcher, 'worker', 'runner', 'start', ...args],
-                  Number(manager['drainTimeoutSeconds'] ?? 0) +
-                    Number(manager['shutdownGraceSeconds']),
-                  signal,
-                );
-              },
-            );
-            process.stdout.write(`${message}\n`);
+            } finally {
+              if (sig.signal.aborted) process.exitCode = sig.exitCode();
+              sig.dispose();
+            }
           },
         );
       for (const [action, description] of [

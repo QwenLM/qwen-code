@@ -299,7 +299,13 @@ export async function leaveFleetSlot(t) {
       return f.command(program, args, options);
     },
   });
-  await previous.start();
+  let timedOut = false;
+  const watchdog = setTimeout(() => {
+    timedOut = true;
+    previous.stop();
+  }, 5_000);
+  await previous.start().finally(() => clearTimeout(watchdog));
+  assert.ok(!timedOut, 'fleet slot did not start within 5 seconds');
   assert.equal(f.networkIds().length, 1);
   assert.equal(f.runnerList().length, 1);
   assert.match(

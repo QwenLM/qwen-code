@@ -179,6 +179,16 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     'GIT_CONFIG',
     'GIT_CONFIG_GLOBAL',
     'GIT_CONFIG_SYSTEM',
+    'NODE_EXTRA_CA_CERTS',
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+    'GIT_SSL_CAINFO',
+    'GIT_SSL_CAPATH',
+    'CURL_CA_BUNDLE',
+    'REQUESTS_CA_BUNDLE',
+    'PIP_CERT',
+    'npm_config_cafile',
+    'TMPDIR',
   ])('keeps installed %s outside worker roots', async (name) => {
     const workspace = path.join(root, 'workspace');
     await install(`Environment=PATH=/usr/bin "${name}=${workspace}/settings"`);
@@ -190,7 +200,7 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     );
   });
 
-  it.each(['XDG_CONFIG_DIRS', 'XDG_DATA_DIRS'])(
+  it.each(['XDG_CONFIG_DIRS', 'XDG_DATA_DIRS', 'SSL_CERT_DIR'])(
     'checks each directory in the installed %s list',
     async (name) => {
       const workspace = path.join(root, 'workspace');
@@ -335,6 +345,9 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
 
   it.each([
     'Environment=',
+    'Environment=OPENSSL_CONF=/etc/ssl/openssl.cnf',
+    'Environment=BUN_OPTIONS=--preload=/opt/module',
+    'Environment=npm_config_userconfig=/etc/npmrc',
     'Environment=LD_PRELOAD=/opt/tool.so',
     'Environment=LD_LIBRARY_PATH=/opt/lib',
     'Environment=NODE_OPTIONS=--require=/opt/module',
@@ -342,10 +355,13 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     'Environment=BASH_ENV=/opt/startup',
     'Environment=ENV=/opt/startup',
     'Environment=GIT_CONFIG_COUNT=1',
+    'Environment=GIT_CONFIG_VALUE_0=/opt/tool',
     'EnvironmentFile=-/etc/runner',
     'ExecSearchPath=/opt/bin',
     'PassEnvironment=LANG PATH',
     'PassEnvironment=HOME',
+    'PassEnvironment=NODE_EXTRA_CA_CERTS',
+    'UnsetEnvironment=SSL_CERT_FILE=/etc/ca.pem',
     'UnsetEnvironment=PATH',
     'UnsetEnvironment=PATH=/opt/tools',
     'UnsetEnvironment=DOCKER_CONFIG=/opt/docker',
@@ -355,6 +371,15 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
       `Check the ${setting.split('=', 1)[0]} directive`,
     );
     await assertRunnerDisconnected('/tmp/other.json');
+  });
+
+  it('checks absolute paths for tool-specific variables without blocking ordinary values', async () => {
+    const workspace = path.join(root, 'workspace');
+    await install(
+      `Environment=PATH=/usr/bin OTHER=v "TOOL_SETTINGS=${workspace}/settings"`,
+    );
+    await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
+    await add(path.join(root, 'other'));
   });
 
   it('allows unrelated manager variables alongside a literal PATH', async () => {
@@ -509,23 +534,27 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     },
   );
 
-  it('refuses a user drop-in that overrides a shared unit while offline', async () => {
-    const shared = path.join(root, 'shared');
-    vi.stubEnv('XDG_CONFIG_DIRS', shared);
-    const dir = path.join(shared, 'systemd', 'user');
-    await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(
-      path.join(dir, unit),
-      '[Service]\nExecStart=/bin/true\n',
-    );
-    const override = `${file}.d`;
-    await fs.mkdir(override, { recursive: true });
-    await fs.writeFile(
-      path.join(override, 'override.conf'),
-      '[Service]\nExecStart=/bin/qwen worker runner start --config /tmp/other.json\n',
-    );
-    await expect(assertRunnerDisconnected('/tmp/other.json')).rejects.toThrow(
-      /drop-in/,
-    );
-  });
+  it.each(['user', 'shared'])(
+    'refuses a %s drop-in that overrides a shared unit while offline',
+    async (location) => {
+      const shared = path.join(root, 'shared');
+      vi.stubEnv('XDG_CONFIG_DIRS', shared);
+      const dir = path.join(shared, 'systemd', 'user');
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(
+        path.join(dir, unit),
+        '[Service]\nExecStart=/bin/true\n',
+      );
+      const override =
+        (location === 'user' ? file : path.join(dir, unit)) + '.d';
+      await fs.mkdir(override, { recursive: true });
+      await fs.writeFile(
+        path.join(override, 'override.conf'),
+        '[Service]\nExecStart=/bin/qwen worker runner start --config /tmp/other.json\n',
+      );
+      await expect(assertRunnerDisconnected('/tmp/other.json')).rejects.toThrow(
+        /drop-in/,
+      );
+    },
+  );
 });

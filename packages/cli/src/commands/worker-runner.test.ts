@@ -215,6 +215,49 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       spy.mockRestore();
     }
   });
+  it.each([
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ] as const)(
+    'forwards %s to the installer and suppresses the success summary',
+    async (name, code) => {
+      const counts = () =>
+        ['SIGINT', 'SIGTERM'].map((key) => process.listenerCount(key));
+      const before = counts();
+      const listeners = process.rawListeners(name);
+      const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        service.mockImplementationOnce(
+          async (_action, _args, _timeout, signal: AbortSignal) => {
+            // Invoke just the CLI's once wrapper, leaving the test runner alone.
+            const interrupt = process
+              .rawListeners(name)
+              .find((fn) => !listeners.includes(fn));
+            expect(interrupt).toBeDefined();
+            interrupt?.call(process, name);
+            if (signal.aborted && name === 'SIGINT')
+              throw new Error('Rollback failed. Unit retained.');
+            return 'enabled and started';
+          },
+        );
+        await parse('enable', ...args);
+        expect(service.mock.calls[0][3].aborted).toBe(true);
+        expect(process.exitCode).toBe(code);
+        if (name === 'SIGINT') {
+          expect(stderr).toHaveBeenCalledWith(
+            'Rollback failed. Unit retained.\n',
+          );
+        }
+        expect(stdout).not.toHaveBeenCalledWith('enabled and started\n');
+        expect(counts()).toEqual(before);
+      } finally {
+        stdout.mockRestore();
+        stderr.mockRestore();
+      }
+    },
+  );
+
   it('preserves a clean foreground exit and removes both signal listeners', async () => {
     const term = process.listenerCount('SIGTERM');
     const interrupt = process.listenerCount('SIGINT');

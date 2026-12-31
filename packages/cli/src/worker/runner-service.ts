@@ -12,6 +12,10 @@ import path from 'node:path';
 import { promisify, stripVTControlCharacters } from 'node:util';
 import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import {
+  isLoaderEnvKey,
+  isUntrustedSubprocessEnvKey,
+} from '@qwen-code/qwen-code-core/utils/untrusted-env-keys.js';
+import {
   isPathWithinRoots,
   resolvePhysicalConfigPath,
   withPersonalWorkerLock,
@@ -540,25 +544,36 @@ function checkInstalledSearchPath(
     if (name === 'Environment' && !value.trim()) ambiguous();
     for (const assignment of systemdArguments(value, ambiguous)) {
       const [key] = assignment.split('=', 1);
-      const config =
-        /^(?:HOME|XDG_(?:CONFIG_HOME|CONFIG_DIRS|DATA_HOME|DATA_DIRS|STATE_HOME|CACHE_HOME|RUNTIME_DIR)|DOCKER_CONFIG|GIT_CONFIG(?:_GLOBAL|_SYSTEM)?)$/.test(
+      // Loader options and Git's inline configuration are not path lists.
+      // Even an absolute value cannot establish what they will execute.
+      if (
+        isLoaderEnvKey(key) ||
+        /^(?:LD_\w+|ENV)$/.test(key) ||
+        (key.startsWith('GIT_CONFIG_') &&
+          key !== 'GIT_CONFIG_GLOBAL' &&
+          key !== 'GIT_CONFIG_SYSTEM')
+      )
+        ambiguous();
+      const raw = assignment.slice(key.length + 1);
+      // Include the shared trust/configuration policy, runner-specific paths
+      // and absolute paths from tools that the CLI does not know by name.
+      if (
+        !isUntrustedSubprocessEnvKey(key) &&
+        !/^(?:PATH|HOME|XDG_(?:CONFIG_DIRS|DATA_HOME|DATA_DIRS|STATE_HOME|RUNTIME_DIR)|DOCKER_CONFIG|GIT_CONFIG)$/.test(
           key,
-        );
-      const loader =
-        /^(?:LD_\w+|NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV|GIT_CONFIG_\w+)$/.test(
-          key,
-        );
-      if (!config && !loader && key !== 'PATH') continue;
-      if (name !== 'Environment' || (loader && !config)) ambiguous();
+        ) &&
+        !(name === 'Environment' && path.isAbsolute(raw))
+      )
+        continue;
+      if (name !== 'Environment') ambiguous();
       if (key === 'PATH') {
         if (seen) ambiguous();
         seen = true;
       }
-      const raw = assignment.slice(key.length + 1);
       if (raw.replaceAll('%%', '').includes('%')) ambiguous();
       const literal = raw.replaceAll('%%', '%');
       const paths =
-        key === 'PATH' || key.endsWith('_DIRS')
+        key === 'PATH' || key === 'SSL_CERT_DIR' || key.endsWith('_DIRS')
           ? literal.split(':')
           : [literal];
       if (paths.some((dir) => !path.isAbsolute(dir))) ambiguous();
