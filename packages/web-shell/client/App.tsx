@@ -30264,8 +30264,9 @@ export function App({
                       return;
                     }
                     if (target === 'settings') {
-                      setSettingsWorkspaceCwd(workspaceCwd);
-                      openPanel('settings');
+                      if (openPanel('settings')) {
+                        setSettingsWorkspaceCwd(workspaceCwd);
+                      }
                       return;
                     }
                     if (target === 'context') {

@@ -5,8 +5,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { flush, mockWorkspace, renderApp, testState } from './test/app-fixture';
-import { act } from 'react';
+import {
+  flush,
+  mockConnection,
+  mockWorkspace,
+  renderApp,
+  testState,
+} from './test/app-fixture';
+import { act, type ReactElement } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as panels from './components/panels/InlinePanelHost';
 import * as sidebar from './components/sidebar/WebShellSidebar';
@@ -80,6 +86,54 @@ it.each([
     expect(panel.onOpenModelSettings).toBeUndefined();
   }
 });
+
+it.each([false, true])(
+  'only switches the settings workspace after confirming Inbox departure (confirm: %s)',
+  async (accept) => {
+    const primary = '/work/primary';
+    const secondary = '/work/secondary';
+    mockWorkspace.workspaceCwd = primary;
+    mockConnection.workspaceCwd = primary;
+    mockConnection.sessionContext = { kind: 'workspace', cwd: primary };
+    mockWorkspace.capabilities = {
+      workspaceCwd: primary,
+      features: ['workspace_settings', 'workspace_qualified_rest_core'],
+      workspaces: [
+        { id: 'primary', cwd: primary, primary: true, trusted: true },
+        { id: 'secondary', cwd: secondary, primary: false, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    const loadSecondary = vi.fn().mockResolvedValue({ models: [] });
+    const byCwd = mockWorkspace.client.workspaceByCwd;
+    const original = byCwd.getMockImplementation();
+    byCwd.mockImplementation((cwd: string) => ({
+      ...original?.(cwd),
+      ...(cwd === secondary ? { modelConfigurations: loadSecondary } : {}),
+    }));
+    const { container, inbox, actions } = await openInbox();
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(accept)
+      .mockReturnValue(true);
+    act(() => inbox.mock.lastCall![0].onSettingsDirtyChange!(true));
+    act(() => actions().onOpenWorkspaceManagement!('settings', secondary));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    if (!accept) {
+      expect(
+        container.querySelector('[data-testid="settings-message"]'),
+      ).toBeNull();
+      act(() => inbox.mock.lastCall![0].onOpenModelSettings!());
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(testState.latestSettingsInitialCategory).toBe('Model');
+    }
+    await flush();
+    const control = testState.latestSettingsWorkspaceControl as ReactElement<{
+      value: string;
+    }>;
+    expect(control.props.value).toBe(accept ? secondary : primary);
+    expect(loadSecondary).toHaveBeenCalledTimes(accept ? 1 : 0);
+  },
+);
 
 it.each([true, false])(
   'opens the right category without a navigation controller (confirm: %s)',
