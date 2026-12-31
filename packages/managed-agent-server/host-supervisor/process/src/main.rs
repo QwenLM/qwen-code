@@ -1,12 +1,13 @@
 // Copyright 2026 Qwen Team
 // SPDX-License-Identifier: Apache-2.0
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
 #[repr(C)]
@@ -19,6 +20,11 @@ struct PollFd {
 unsafe extern "C" {
     fn pidfd_open(pid: i32, flags: u32) -> i32;
     fn poll(fds: *mut PollFd, count: usize, timeout: i32) -> i32;
+    fn pipe2(fds: *mut i32, flags: i32) -> i32;
+    fn dup2(oldfd: i32, newfd: i32) -> i32;
+    fn close(fd: i32) -> i32;
+    fn dup(fd: i32) -> i32;
+    fn fcntl(fd: i32, cmd: i32) -> i32;
 }
 
 fn exited(handle: &OwnedFd, timeout: i32) -> io::Result<bool> {
@@ -34,42 +40,85 @@ fn exited(handle: &OwnedFd, timeout: i32) -> io::Result<bool> {
     }
 }
 
-struct Fixture(Child);
+fn handle_pid(handle: &OwnedFd) -> io::Result<u32> {
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", handle.as_raw_fd()))?;
+    info.lines()
+        .find_map(|line| line.strip_prefix("Pid:\t")?.parse().ok())
+        .ok_or_else(|| io::Error::other("pidfd fdinfo lacks Pid"))
+}
+
+struct Fixture {
+    child: Child,
+    output: File,
+}
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
 impl Fixture {
-    fn launch() -> io::Result<(Self, OwnedFd)> {
-        let child = Self(Command::new("/proc/self/exe")
-            .arg("--fixture")
-            .env_clear()
+    fn launch(mode: &str) -> io::Result<(Self, OwnedFd)> {
+        let mut fds = [0; 2];
+        // SAFETY: fds points to two writable integers; O_CLOEXEC stops sibling fixtures inheriting pipe ends.
+        if unsafe { pipe2(fds.as_mut_ptr(), 0o2000000) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fresh pipe descriptors are owned solely by us here.
+        let (r_pipe, w_pipe) = unsafe {
+            (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))
+        };
+        let mut command = Command::new("/proc/self/exe");
+        if cfg!(test) {
+            command.args(["--exact", "fixture_child_entry", "--ignored", "--quiet"]);
+            command.env_clear().env("D62_FIXTURE_MODE", mode);
+        } else {
+            command.arg(mode).env_clear();
+        }
+        let (rfd, wfd) = (fds[0], fds[1]);
+        // SAFETY: closure only dup2/closes already-valid inherited integers and
+        // runs before exec in the spawned child.
+        unsafe {
+            command.pre_exec(move || {
+                if dup2(wfd, 3) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if wfd != 3 {
+                    close(wfd);
+                }
+                if rfd != 3 {
+                    close(rfd);
+                }
+                Ok(())
+            });
+        }
+        let child = command
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?);
-        // SAFETY: our unreaped direct child blocks on stdin until explicitly released.
-        let fd = unsafe { pidfd_open(child.0.id() as i32, 0) };
-        if fd < 0 {
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        drop(w_pipe);
+        let fixture = Self { child, output: File::from(r_pipe) };
+        let pidfd = unsafe { pidfd_open(fixture.child.id() as i32, 0) };
+        if pidfd < 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: pidfd_open returned a fresh descriptor with no other owner.
-        let handle = unsafe { OwnedFd::from_raw_fd(fd) };
+        let handle = unsafe { OwnedFd::from_raw_fd(pidfd) };
         assert!(!exited(&handle, 0)?);
-        Ok((child, handle))
+        Ok((fixture, handle))
     }
 
     fn receive<const N: usize>(&mut self) -> io::Result<[u8; N]> {
         let mut bytes = [0; N];
-        self.0.stdout.as_mut().unwrap().read_exact(&mut bytes)?;
+        self.output.read_exact(&mut bytes)?;
         Ok(bytes)
     }
 
     fn socket(&self, slot: i32) -> io::Result<(u64, u64)> {
-        let meta = fs::metadata(format!("/proc/{}/fd/{slot}", self.0.id()))?;
+        let meta = fs::metadata(format!("/proc/{}/fd/{slot}", self.child.id()))?;
         if !meta.file_type().is_socket() {
             return Err(io::Error::other("not a socket"));
         }
@@ -77,29 +126,51 @@ impl Fixture {
     }
 
     fn finish(mut self, handle: &OwnedFd) -> io::Result<()> {
-        self.0.stdin.take().unwrap().write_all(b"Q")?;
-        assert!(exited(handle, 2000)?);
-        assert!(self.0.wait()?.success());
+        verify_live_handle(&self.child, handle)?;
+        self.child.stdin.take().unwrap().write_all(b"Q")?;
+        if !exited(handle, 2000)? {
+            return Err(io::Error::other("pidfd exit not observed"));
+        }
+        if !self.child.wait()?.success() {
+            return Err(io::Error::other("child exited nonzero"));
+        }
         Ok(())
     }
 }
 
-fn fixture() -> io::Result<()> {
+fn fixture(mode: &str) -> io::Result<()> {
+    // F_GETFD: refuse external --fixture runs that lack a valid fd 3 pipe.
+    if unsafe { fcntl(3, 1) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fcntl confirmed fd 3 is open and Fixture::launch binds it to the protocol pipe.
+    let mut output = unsafe { File::from_raw_fd(3) };
     let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
     let mut command = [0];
     input.read_exact(&mut command)?;
     if command == *b"L" {
         let listener = UnixListener::bind("")?;
         output.write_all(listener.local_addr()?.as_abstract_name().unwrap())?;
         output.write_all(&listener.as_raw_fd().to_ne_bytes())?;
-        output.flush()?;
         let (mut stream, _) = listener.accept()?;
-        output.write_all(&stream.as_raw_fd().to_ne_bytes())?;
+        let alias_fd = if mode == "--fixture-alias" {
+            // SAFETY: duplicate listener fd so the slot number differs while the
+            // underlying socket object stays identical and survives listener close.
+            let fd = unsafe { dup(listener.as_raw_fd()) };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            fd
+        } else {
+            stream.as_raw_fd()
+        };
+        output.write_all(&alias_fd.to_ne_bytes())?;
         output.flush()?;
         input.read_exact(&mut command)?;
         assert_eq!(command, *b"C");
-        drop(listener);
+        if mode != "--fixture-open" {
+            drop(listener);
+        }
         stream.write_all(b"C")?;
         stream.read_exact(&mut command)?;
         assert_eq!(command, *b"P");
@@ -107,13 +178,14 @@ fn fixture() -> io::Result<()> {
         input.read_exact(&mut command)?;
     }
     assert_eq!(command, *b"Q");
+    if mode == "--fixture-bad-exit" {
+        return Err(io::Error::other("requested nonzero fixture exit"));
+    }
     Ok(())
 }
 
-fn supervise() -> io::Result<()> {
-    let (mut child, first) = Fixture::launch()?;
-    let (other, second) = Fixture::launch()?;
-    child.0.stdin.as_mut().unwrap().write_all(b"L")?;
+fn exercise_sockets(child: &mut Fixture) -> io::Result<()> {
+    child.child.stdin.as_mut().unwrap().write_all(b"L")?;
     // Linux autobind chooses five hexadecimal bytes in the abstract namespace.
     let address = SocketAddr::from_abstract_name(child.receive::<5>()?)?;
     let listener = i32::from_ne_bytes(child.receive()?);
@@ -122,23 +194,40 @@ fn supervise() -> io::Result<()> {
     let accepted = i32::from_ne_bytes(child.receive()?);
     let connected = accepted_object(original, child.socket(accepted))?;
     assert_eq!(child.socket(listener)?, original);
-    child.0.stdin.as_mut().unwrap().write_all(b"C")?;
+    child.child.stdin.as_mut().unwrap().write_all(b"C")?;
     let mut reply = [0];
     client.read_exact(&mut reply)?;
     assert_eq!(reply, *b"C");
-    assert_eq!(child.socket(listener).unwrap_err().kind(), io::ErrorKind::NotFound);
+    match child.socket(listener) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        _ => return Err(io::Error::other("listener slot still open")),
+    }
     assert_eq!(child.socket(accepted)?, connected);
     client.write_all(b"P")?;
     client.read_exact(&mut reply)?;
     assert_eq!(reply, *b"A");
+    Ok(())
+}
+
+fn supervise() -> io::Result<()> {
+    let (mut child, first) = Fixture::launch("--fixture")?;
+    let (other, second) = Fixture::launch("--fixture")?;
+    exercise_sockets(&mut child)?;
     assert!(!exited(&first, 0)?);
     child.finish(&first)?;
     assert!(!exited(&second, 0)?);
-    let (replacement, fresh) = Fixture::launch()?;
+    let (replacement, fresh) = Fixture::launch("--fixture")?;
     assert!(exited(&first, 0)? && !exited(&fresh, 0)?);
     replacement.finish(&fresh)?;
     other.finish(&second)?;
     println!("listener=closed accepted=retained pidfd=exited peer=live-at-exit restart=distinct domain=unconfirmed");
+    Ok(())
+}
+
+fn verify_live_handle(child: &Child, handle: &OwnedFd) -> io::Result<()> {
+    if handle_pid(handle)? != child.id() || exited(handle, 0)? {
+        return Err(io::Error::other("stale or mismatched pidfd"));
+    }
     Ok(())
 }
 
@@ -157,9 +246,16 @@ fn main() -> io::Result<()> {
 fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
     match args {
         [] => supervise(),
-        [mode] if mode == "--fixture" => fixture(),
+        [mode] if mode == "--fixture" => fixture(mode.to_str().unwrap()),
         _ => Err(io::Error::other("no external targets")),
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore]
+fn fixture_child_entry() -> io::Result<()> {
+    fixture(&std::env::var("D62_FIXTURE_MODE").map_err(io::Error::other)?)
 }
 
 #[test]
@@ -174,4 +270,41 @@ fn requires_distinct_socket_evidence() {
     assert!(accepted_object(listener, Err(io::ErrorKind::NotFound.into())).is_err());
     assert!(accepted_object(listener, Ok(listener)).is_err());
     assert_eq!(accepted_object(listener, Ok((1, 3))).unwrap(), (1, 3));
+}
+
+#[test]
+fn rejects_wrong_pidfd_and_false_socket_reports() -> io::Result<()> {
+    let (a, ha) = Fixture::launch("--fixture-alias")?;
+    let (b, hb) = Fixture::launch("--fixture")?;
+    assert!(!exited(&ha, 50)? && !exited(&hb, 0)?);
+    assert_eq!(handle_pid(&ha)?, a.child.id());
+    assert!(verify_live_handle(&a.child, &hb).is_err());
+    assert!(a.finish(&hb).is_err());
+    assert!(exited(&ha, 1000)?);
+    assert!(!exited(&hb, 0)?);
+    b.finish(&hb)?;
+
+    let (bad_exit, h_bad) = Fixture::launch("--fixture-bad-exit")?;
+    assert!(bad_exit.finish(&h_bad).is_err());
+
+    let (mut dead, h_dead) = Fixture::launch("--fixture")?;
+    dead.child.stdin.take().unwrap().write_all(b"Q")?;
+    assert!(exited(&h_dead, 1000)?);
+    assert!(verify_live_handle(&dead.child, &h_dead).is_err());
+    assert!(dead.finish(&h_dead).is_err());
+
+    let (mut good, hg) = Fixture::launch("--fixture")?;
+    exercise_sockets(&mut good)?;
+    good.finish(&hg)?;
+
+    let (mut alias, h_alias) = Fixture::launch("--fixture-alias")?;
+    assert!(exercise_sockets(&mut alias).is_err());
+    drop(alias);
+    assert!(exited(&h_alias, 1000)?);
+
+    let (mut open, h_open) = Fixture::launch("--fixture-open")?;
+    assert!(exercise_sockets(&mut open).is_err());
+    drop(open);
+    assert!(exited(&h_open, 1000)?);
+    Ok(())
 }
