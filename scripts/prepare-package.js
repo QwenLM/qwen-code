@@ -1010,10 +1010,9 @@ function writeDistPackageJson(
       rootPackageJson.version;
     if (semver.valid(resolvedNextVersion) !== resolvedNextVersion) {
       throw new Error(
-        `Invalid @qwen-code/qwen-code-next version "${resolvedNextVersion}"; expected a canonical semver string`,
+        `Invalid next package version "${resolvedNextVersion}"; expected a canonical semver string`,
       );
     }
-    distPackageJson.name = '@qwen-code/qwen-code-next';
     distPackageJson.version = resolvedNextVersion;
     distPackageJson.description =
       'Qwen Code Next - Dual-engine CLI (1.x default with --engine=legacy fallback)';

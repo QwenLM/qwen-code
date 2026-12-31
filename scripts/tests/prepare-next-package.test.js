@@ -179,7 +179,7 @@ afterEach(() => {
   }
 });
 
-describe('preparePackage for @qwen-code/qwen-code-next', () => {
+describe('preparePackage for dual-engine @qwen-code/qwen-code next prereleases', () => {
   it('keeps @qwen-code/qwen-code budget constant at 172 MiB and sets next budget to 220 MiB', () => {
     expect(DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES).toBe(172 * 1024 * 1024);
     expect(DEFAULT_MAX_NEXT_NPM_PACKAGE_UNPACKED_BYTES).toBe(220 * 1024 * 1024);
@@ -215,7 +215,7 @@ describe('preparePackage for @qwen-code/qwen-code-next', () => {
     });
   });
 
-  it('writes @qwen-code/qwen-code-next manifest while keeping audio-capture pinned to root 0.x version', () => {
+  it('keeps @qwen-code/qwen-code package name while pinning audio-capture to root 0.x version', () => {
     const rootDir = createPreparedFixture();
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -231,7 +231,7 @@ describe('preparePackage for @qwen-code/qwen-code-next', () => {
     const manifest = JSON.parse(
       readFileSync(path.join(rootDir, 'dist', 'package.json'), 'utf8'),
     );
-    expect(manifest.name).toBe('@qwen-code/qwen-code-next');
+    expect(manifest.name).toBe('@qwen-code/qwen-code');
     expect(manifest.version).toBe('1.0.0-beta.1');
     expect(manifest.description).toBe(
       'Qwen Code Next - Dual-engine CLI (1.x default with --engine=legacy fallback)',
@@ -280,7 +280,7 @@ describe('preparePackage for @qwen-code/qwen-code-next', () => {
     const manifest = JSON.parse(
       readFileSync(path.join(rootDir, 'dist', 'package.json'), 'utf8'),
     );
-    expect(manifest.name).toBe('@qwen-code/qwen-code-next');
+    expect(manifest.name).toBe('@qwen-code/qwen-code');
     expect(manifest.version).toBe('1.0.0-beta.1');
     expect(manifest.files).not.toContain('native-modifiers');
     for (const nativePkg of NATIVE_PLATFORM_PACKAGES) {
@@ -310,7 +310,7 @@ describe('preparePackage for @qwen-code/qwen-code-next', () => {
           npmDistribution: false,
           requireNativeAudioCapture: false,
         }),
-      ).toThrow(/Invalid @qwen-code\/qwen-code-next version/);
+      ).toThrow(/Invalid next package version/);
     },
   );
 

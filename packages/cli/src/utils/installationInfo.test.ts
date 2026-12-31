@@ -652,19 +652,24 @@ describe('getInstallationInfo', () => {
     expect(info.isGlobal).toBe(true);
   });
 
-  it('keeps preview updates on the installed package and out of the stable updater', () => {
-    process.argv[1] = '/usr/lib/node_modules/@qwen-code/qwen-code-next/cli.js';
+  it('keeps dual-engine @qwen-code/qwen-code installs out of the 0.x managed updater', () => {
+    process.argv[1] = '/usr/lib/node_modules/@qwen-code/qwen-code/cli.js';
     mockedRealPathSync.mockReturnValue(process.argv[1]);
+    mockedExistsSync.mockImplementation(
+      (target) =>
+        String(target).replaceAll('\\', '/') ===
+        '/usr/lib/node_modules/@qwen-code/qwen-code/qwen-next.js',
+    );
     mockedReadFileSync.mockReturnValue(
       JSON.stringify({
-        name: '@qwen-code/qwen-code-next',
+        name: '@qwen-code/qwen-code',
         bin: { qwen: 'cli-entry.js' },
       }),
     );
     const info = getInstallationInfo(projectRoot, true);
     expect(info.updateCommand).toBeUndefined();
     expect(formatUpdateInstructions(info, '1.0.0-beta.2').join(' ')).toContain(
-      'npm install -g @qwen-code/qwen-code-next@1.0.0-beta.2',
+      'npm install -g @qwen-code/qwen-code@1.0.0-beta.2',
     );
   });
 

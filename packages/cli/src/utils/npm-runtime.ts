@@ -7,6 +7,7 @@
 import {
   accessSync,
   constants,
+  existsSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -37,10 +38,12 @@ function executableFile(file: string): string {
   return realPath;
 }
 
-export function getNpmCliPackage(
-  script: string,
-):
-  | { root: string; name: '@qwen-code/qwen-code' | '@qwen-code/qwen-code-next' }
+export function getNpmCliPackage(script: string):
+  | {
+      root: string;
+      name: '@qwen-code/qwen-code';
+      isDualEngine: boolean;
+    }
   | undefined {
   if (basename(script) !== 'cli.js') return undefined;
   try {
@@ -57,12 +60,15 @@ export function getNpmCliPackage(
       bin?: { qwen?: unknown };
     };
     if (
-      (manifest.name !== '@qwen-code/qwen-code' &&
-        manifest.name !== '@qwen-code/qwen-code-next') ||
+      manifest.name !== '@qwen-code/qwen-code' ||
       manifest.bin?.qwen !== 'cli-entry.js'
     )
       return undefined;
-    return { root, name: manifest.name };
+    return {
+      root,
+      name: manifest.name,
+      isDualEngine: existsSync(join(root, 'qwen-next.js')),
+    };
   } catch {
     return undefined;
   }

@@ -4,19 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to publish for @qwen-code/qwen-code-next (e.g. 1.0.0-beta.1).'
+        description: 'Prerelease version to publish for @qwen-code/qwen-code (e.g. 1.0.0-beta.1 or 1.0.0-rc.1).'
         required: true
         default: '1.0.0-beta.1'
         type: 'string'
       npm_tag:
-        description: 'npm dist-tag for publishing.'
+        description: 'npm prerelease dist-tag for publishing (never latest/preview/nightly).'
         required: true
-        default: 'beta'
+        default: 'next'
         type: 'choice'
         options:
-          - 'beta'
           - 'next'
-          - 'latest'
+          - 'beta'
+          - 'rc'
       dry_run:
         description: 'Build, smoke-test both engines, and upload tarball without publishing to npm.'
         required: true
@@ -53,12 +53,12 @@ jobs:
           DRY_RUN: '${{ inputs.dry_run }}'
         run: |-
           set -euo pipefail
-          [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
-            echo "::error::Invalid version: ${VERSION}"
+          [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(beta|next|rc)\.(0|[1-9][0-9]*)$ ]] || {
+            echo "::error::Invalid prerelease version: ${VERSION} (expected X.Y.Z-(beta|next|rc).N)"
             exit 1
           }
-          [[ "${NPM_TAG}" =~ ^(beta|next|latest)$ ]] || {
-            echo "::error::Invalid npm_tag: ${NPM_TAG}"
+          [[ "${NPM_TAG}" =~ ^(next|beta|rc)$ ]] || {
+            echo "::error::Invalid npm_tag: ${NPM_TAG} (expected next, beta, or rc)"
             exit 1
           }
           [[ "${DRY_RUN}" =~ ^(true|false)$ ]] || {
@@ -137,7 +137,7 @@ jobs:
           set -euo pipefail
           QWEN_BUNDLE_NEXT=1 QWEN_NEXT_VERSION="$VERSION" npm run bundle
 
-      - name: 'Prepare and pack @qwen-code/qwen-code-next'
+      - name: 'Prepare and pack @qwen-code/qwen-code (next)'
         id: 'pack'
         env:
           VERSION: '${{ steps.validate.outputs.version }}'
@@ -265,8 +265,8 @@ jobs:
           set -euo pipefail
           [[ "${RELEASE_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid release_sha: ${RELEASE_SHA}"; exit 1; }
           [[ "${ARTIFACT_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid artifact_sha256: ${ARTIFACT_SHA256}"; exit 1; }
-          [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::Invalid version: ${VERSION}"; exit 1; }
-          [[ "${NPM_TAG}" =~ ^(beta|next|latest)$ ]] || { echo "::error::Invalid npm_tag: ${NPM_TAG}"; exit 1; }
+          [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(beta|next|rc)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::Invalid prerelease version: ${VERSION}"; exit 1; }
+          [[ "${NPM_TAG}" =~ ^(next|beta|rc)$ ]] || { echo "::error::Invalid npm_tag: ${NPM_TAG}"; exit 1; }
 
       - name: 'Checkout verified candidate commit'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
@@ -320,13 +320,13 @@ jobs:
           tar -xOf qwen-code-next.tgz package/package.json | node -e '
             const fs = require("node:fs");
             const pkg = JSON.parse(fs.readFileSync(0, "utf8"));
-            if (pkg.name !== "@qwen-code/qwen-code-next" || pkg.version !== process.env.VERSION) {
+            if (pkg.name !== "@qwen-code/qwen-code" || pkg.version !== process.env.VERSION) {
               console.error("::error::Unexpected tarball manifest: " + pkg.name + "@" + pkg.version);
               process.exit(1);
             }
           '
 
-      - name: 'Publish @qwen-code/qwen-code-next'
+      - name: 'Publish @qwen-code/qwen-code'
         env:
           VERSION: '${{ needs.build.outputs.version }}'
           NPM_TAG: '${{ needs.build.outputs.npm_tag }}'
@@ -334,17 +334,17 @@ jobs:
           set -euo pipefail
           tarball="${RUNNER_TEMP}/qwen-next-npm-release/qwen-code-next.tgz"
           local_integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
-          if remote_integrity=$(npm view "@qwen-code/qwen-code-next@${VERSION}" dist.integrity --json 2>"${RUNNER_TEMP}/qwen-next-npm-error"); then
+          if remote_integrity=$(npm view "@qwen-code/qwen-code@${VERSION}" dist.integrity --json 2>"${RUNNER_TEMP}/qwen-next-npm-error"); then
             [[ "$(jq -r . <<< "$remote_integrity")" == "$local_integrity" ]] || {
-              echo '::error::@qwen-code/qwen-code-next version already exists with different bytes'
+              echo '::error::@qwen-code/qwen-code version already exists with different bytes'
               exit 1
             }
-            tagged=$(npm view "@qwen-code/qwen-code-next@${VERSION}" "dist-tags.${NPM_TAG}" --json | jq -r .)
+            tagged=$(npm view "@qwen-code/qwen-code@${VERSION}" "dist-tags.${NPM_TAG}" --json | jq -r .)
             [[ "$tagged" == "$VERSION" ]] || {
               echo "::error::Version $VERSION already exists but $NPM_TAG points to ${tagged:-no version}. Promote it separately."
               exit 1
             }
-            echo "@qwen-code/qwen-code-next@$VERSION is already published under $NPM_TAG."
+            echo "@qwen-code/qwen-code@$VERSION is already published under $NPM_TAG."
           elif grep -q 'E404' "${RUNNER_TEMP}/qwen-next-npm-error"; then
             npm publish "$tarball" --ignore-scripts --provenance --access public --tag="$NPM_TAG"
           else

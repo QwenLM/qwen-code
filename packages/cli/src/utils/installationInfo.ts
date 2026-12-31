@@ -269,12 +269,12 @@ export function getInstallationInfo(
       return standaloneInfo;
     }
 
-    const npmPackage =
-      getNpmCliPackage(realPath)?.name ?? '@qwen-code/qwen-code';
-    const isPreview = npmPackage === '@qwen-code/qwen-code-next';
+    const npmCliPackage = getNpmCliPackage(realPath);
+    const npmPackage = npmCliPackage?.name ?? '@qwen-code/qwen-code';
+    const isDualEngine = npmCliPackage?.isDualEngine ?? false;
 
     // Check for Homebrew
-    if (process.platform === 'darwin' && !isPreview) {
+    if (process.platform === 'darwin' && !isDualEngine) {
       try {
         // We do not support homebrew for now, keep forward compatibility for future use
         childProcess.execSync('brew list -1 | grep -q "^qwen-code$"', {
@@ -387,10 +387,10 @@ export function getInstallationInfo(
     return {
       packageManager: PackageManager.NPM,
       isGlobal: true,
-      // The managed npm updater stages only the stable package.
-      updateCommand: isPreview ? undefined : updateCommand,
+      // The managed npm updater stages only the single-engine 0.x package.
+      updateCommand: isDualEngine ? undefined : updateCommand,
       updateMessage:
-        isAutoUpdateEnabled && !isPreview
+        isAutoUpdateEnabled && !isDualEngine
           ? 'Installed with npm. Attempting to automatically update now...'
           : `Please run ${updateCommand} to update`,
     };

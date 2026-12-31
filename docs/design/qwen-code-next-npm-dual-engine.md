@@ -1,8 +1,8 @@
-# Dual-Engine `@qwen-code/qwen-code-next` npm Distribution and Engine Switching
+# Dual-Engine `@qwen-code/qwen-code` (`@next` / `@beta` / `@rc`) npm Distribution and Engine Switching
 
 [English](qwen-code-next-npm-dual-engine.md) | [简体中文](qwen-code-next-npm-dual-engine.zh-CN.md)
 
-- **Status**: Implemented (pending release bootstrap)
+- **Status**: Implemented (pending npm Trusted Publisher binding for `release-qwen-next-npm.yml`)
 - **Date**: 2026-12-31
 - **Issue**: [#23450](https://github.com/QwenLM/qwen-code/issues/23450)
 - **Related PR**: [#22480](https://github.com/QwenLM/qwen-code/pull/22480)
@@ -21,10 +21,10 @@ In practice, major dogfooding and production environments depend on standard Nod
 
 ### Goals
 
-- Publish a single unified npm package `@qwen-code/qwen-code-next` containing both the `1.x` (`next`) and `0.x` (`legacy`) Node bundles behind one `qwen` (and `qwen-next`) entry wrapper.
+- Publish dual-engine `1.x` prereleases under the existing `@qwen-code/qwen-code` npm package name (tagged `@next` / `@beta` / `@rc`, e.g. `1.0.0-beta.1` or `1.0.0-rc.1`), containing both the `1.x` (`next`) and `0.x` (`legacy`) Node bundles behind one `qwen` (and `qwen-next`) entry wrapper.
 - Provide a unified `--engine=next|legacy` CLI flag (also `--engine next|legacy`) and `QWEN_ENGINE=next|legacy` environment variable:
-  - Defaults to `next` inside `@qwen-code/qwen-code-next`.
-  - Defaults to `legacy` in the standard `@qwen-code/qwen-code` `0.x` package and in `scripts/dev.js` / `scripts/daemon-dev.js` when unspecified, preserving backwards compatibility.
+  - Defaults to `next` inside dual-engine `@qwen-code/qwen-code` prerelease installations (detected by the presence of `qwen-next.js`).
+  - Defaults to `legacy` in single-engine `0.x` `@qwen-code/qwen-code` packages and in `scripts/dev.js` / `scripts/daemon-dev.js` when unspecified, preserving backwards compatibility.
 - Lock all spawned child processes (`--acp` session workers, `qwen daemon` background daemons, channel workers, and managed runtime workers) to the selected engine without leaking `--engine` into downstream strict flag parsers.
 - Reuse existing `@qwen-code/native-*` and `@qwen-code/audio-capture` packages at the repository's current `0.x` version rather than republishing six native platform packages on every `next` beta.
 - Keep `packages/harness/**` source files untouched so upstream kernel syncs remain conflict-free.
@@ -63,15 +63,15 @@ Placing `dist/qwen-next.js` at the root of `dist/` lets both engines share `dist
 
 ### 4. Manifest Generation and OIDC Release Workflow (`scripts/prepare-package.js`, `.github/workflows/release-qwen-next-npm.yml`)
 
-`npm run prepare:package -- --next-package --package-version <version>` emits `dist/package.json` for `@qwen-code/qwen-code-next` with `bin: { qwen, "qwen-next" }`, pins `@qwen-code/native-*` and `@qwen-code/audio-capture` to `rootPackageJson.version`, adds exact-pinned `@silvia-odwyer/photon-node` and `@crosscopy/clipboard` to `optionalDependencies`, and applies a dedicated `220 MiB` unpacked size budget (`@qwen-code/qwen-code` remains at `172 MiB`). `.github/workflows/release-qwen-next-npm.yml` builds the dual-engine tarball, installs it into an isolated prefix to smoke-test both `next` and `legacy` modes, and publishes via `production-release` OIDC provenance.
+`npm run prepare:package -- --next-package --package-version <version>` keeps `dist/package.json` under `@qwen-code/qwen-code` with `bin: { qwen, "qwen-next" }`, pins `@qwen-code/native-*` and `@qwen-code/audio-capture` to `rootPackageJson.version`, adds exact-pinned `@silvia-odwyer/photon-node` and `@crosscopy/clipboard` to `optionalDependencies`, and applies a dedicated `220 MiB` unpacked size budget (single-engine `0.x` `@qwen-code/qwen-code` remains at `172 MiB`). `.github/workflows/release-qwen-next-npm.yml` restricts versions to `X.Y.Z-(beta|next|rc).N` and `npm_tag` to `next` / `beta` / `rc` (never `latest`, `preview`, or `nightly`, so ongoing `0.x` releases and `get-release-version.js` channels stay completely isolated), builds the dual-engine tarball, installs it into an isolated prefix to smoke-test both `next` and `legacy` modes, and publishes via `production-release` OIDC provenance.
 
-The workflow pins the Managed JAR and SHA-256 from the release matching the bundled 0.x dependencies and builds Web Shell with the preview version. A retry succeeds only if both the tarball and the requested npm tag match. Legacy uses the preview package for OpenTUI and offers manual npm updates because the managed updater installs the stable package.
+The workflow pins the Managed JAR and SHA-256 from the release matching the bundled 0.x dependencies and builds Web Shell with the prerelease version. A retry succeeds only if both the tarball and the requested npm tag match. Legacy detects dual-engine installations by checking for `qwen-next.js` alongside `cli.js`, uses the installed package for OpenTUI, and offers manual npm updates because the managed updater stages only the single-engine 0.x package.
 
 ## Constraints, Risks, and Acceptance Criteria
 
 - **Constraints & Risks**:
-  - Because `@qwen-code/qwen-code-next` does not yet exist on npmjs, a maintainer with `@qwen-code` npm organization access must publish an initial `0.0.0` placeholder once and bind `.github/workflows/release-qwen-next-npm.yml` (`production-release` environment) under npm Trusted Publishers before running `dry_run=false`.
-  - Dual-engine bundling increases `@qwen-code/qwen-code-next` unpacked tarball size by roughly the `1.x` JS + PDFium WASM payload (~25–30 MiB); `@qwen-code/qwen-code` is unaffected.
+  - Keeping `@qwen-code/qwen-code` avoids two global packages competing for the `qwen` binary and requires no placeholder package on npmjs; before running `dry_run=false`, a maintainer with `@qwen-code` npm organization access only needs to add `.github/workflows/release-qwen-next-npm.yml` (`production-release` environment) to `@qwen-code/qwen-code`'s npm Trusted Publishers list.
+  - Dual-engine bundling increases the prerelease unpacked tarball size by roughly the `1.x` JS + PDFium WASM payload (~25–30 MiB); single-engine `0.x` `@qwen-code/qwen-code` releases are unaffected.
 - **Validation & Acceptance Criteria**:
   - Unit and contract tests verify `cli-entry.js` routing/stripping, `dev.js` / `daemon-dev.js` engine switching, `prepare-package.js --next-package` manifest invariants, and `release-qwen-next-npm.yml` security/smoke-test contracts.
   - Installing the packed tarball globally exposes `qwen` and `qwen-next`, runs `1.x` by default, switches cleanly to `0.x` via `--engine=legacy` or `QWEN_ENGINE=legacy` without `yargs.strict()` errors, and rejects unknown `--engine` values with exit code `1`.

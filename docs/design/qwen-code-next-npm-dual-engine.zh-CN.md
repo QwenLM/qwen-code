@@ -1,8 +1,8 @@
-# `@qwen-code/qwen-code-next` 双引擎 npm 分发与引擎切换设计
+# `@qwen-code/qwen-code`（`@next` / `@beta` / `@rc`）双引擎 npm 分发与引擎切换设计
 
 [English](qwen-code-next-npm-dual-engine.md) | [简体中文](qwen-code-next-npm-dual-engine.zh-CN.md)
 
-- **状态**：已实现（待首次 npm 包初始化绑定）
+- **状态**：已实现（待在 npm Trusted Publishers 绑定 `release-qwen-next-npm.yml`）
 - **日期**：2026-12-31
 - **关联 Issue**：[#23450](https://github.com/QwenLM/qwen-code/issues/23450)
 - **关联 PR**：[#22480](https://github.com/QwenLM/qwen-code/pull/22480)
@@ -21,10 +21,10 @@
 
 ### 目标
 
-- 发布统一的双引擎 npm 包 `@qwen-code/qwen-code-next`，在同一启动壳（`qwen` 与 `qwen-next`）后同时封装 `1.x`（`next`）与 `0.x`（`legacy`）两套 Node 运行时产物。
+- 继续沿用现有 npm 包名 `@qwen-code/qwen-code` 发布双引擎 `1.x` 预发布版（挂在 `@next` / `@beta` / `@rc` dist-tag 下，如 `1.0.0-beta.1` 或 `1.0.0-rc.1`），在同一启动壳（`qwen` 与 `qwen-next`）后同时封装 `1.x`（`next`）与 `0.x`（`legacy`）两套 Node 运行时产物。
 - 提供统一的 `--engine=next|legacy` 命令行参数（兼容 `--engine next|legacy`）与 `QWEN_ENGINE=next|legacy` 环境变量：
-  - 在 `@qwen-code/qwen-code-next` 发布包中默认走 `next`。
-  - 在标准 `@qwen-code/qwen-code` `0.x` 主包及未显式传参的 `scripts/dev.js` / `scripts/daemon-dev.js` 中保持默认 `legacy`，保证向后兼容。
+  - 在双引擎 `@qwen-code/qwen-code` 预发布安装中（通过同目录存在 `qwen-next.js` 判定）默认走 `next`。
+  - 在单引擎 `0.x` `@qwen-code/qwen-code` 主包及未显式传参的 `scripts/dev.js` / `scripts/daemon-dev.js` 中保持默认 `legacy`，保证向后兼容。
 - 将所有派生的子进程（`--acp` 会话子进程、`qwen daemon` 后台守护进程、渠道 worker 与托管运行时 worker）锁定在所选引擎上，且不向严格校验未知参数的下游解析器泄露 `--engine`。
 - 直接复用仓库当前 `0.x` 版本已发布的 `@qwen-code/native-*` 与 `@qwen-code/audio-capture` 包，避免每次发布 `next` 预发布版都重发 6 个平台原生包。
 - 不直接修改 `packages/harness/**` 源码，保持上游内核同步零冲突。
@@ -63,15 +63,15 @@
 
 ### 4. 发布清单生成与 OIDC 发布流水线（`scripts/prepare-package.js`、`.github/workflows/release-qwen-next-npm.yml`）
 
-`npm run prepare:package -- --next-package --package-version <version>` 生成 `@qwen-code/qwen-code-next` 的 `dist/package.json`（含 `bin: { qwen, "qwen-next" }`），将 `@qwen-code/native-*` 与 `@qwen-code/audio-capture` 固定为 `rootPackageJson.version`，在 `optionalDependencies` 中精确固定 `@silvia-odwyer/photon-node` 与 `@crosscopy/clipboard`，并采用独立的 `220 MiB` 解压体积上限（`@qwen-code/qwen-code` 主包维持 `172 MiB` 不变）。`.github/workflows/release-qwen-next-npm.yml` 负责构建双引擎 tarball、在隔离前缀下全局安装并对 `next` 与 `legacy` 双模式执行冒烟校验，随后通过 `production-release` 环境 OIDC provenance 发布。
+`npm run prepare:package -- --next-package --package-version <version>` 保持 `dist/package.json` 的包名为 `@qwen-code/qwen-code`（含 `bin: { qwen, "qwen-next" }`），将 `@qwen-code/native-*` 与 `@qwen-code/audio-capture` 固定为 `rootPackageJson.version`，在 `optionalDependencies` 中精确固定 `@silvia-odwyer/photon-node` 与 `@crosscopy/clipboard`，并采用独立的 `220 MiB` 解压体积上限（单引擎 `0.x` `@qwen-code/qwen-code` 主包维持 `172 MiB` 不变）。`.github/workflows/release-qwen-next-npm.yml` 强制限定版本号为 `X.Y.Z-(beta|next|rc).N` 且 `npm_tag` 仅允许 `next` / `beta` / `rc`（严禁 `latest`、`preview`、`nightly`，确保后续 `0.x` 发布与 `get-release-version.js` 通道完全隔离），负责构建双引擎 tarball、在隔离前缀下全局安装并对 `next` 与 `legacy` 双模式执行冒烟校验，随后通过 `production-release` 环境 OIDC provenance 发布。
 
-发布流程从与包内 0.x 依赖版本匹配的 Release 固定 Managed JAR 和 SHA-256，并使用预览版版本号构建 Web Shell。重复发布需要同时匹配 tarball 和目标 npm 标签。legacy 从预览包加载 OpenTUI。托管更新器安装的是稳定包，因此预览包提供手动 npm 升级指引。
+发布流程从与包内 0.x 依赖版本匹配的 Release 固定 Managed JAR 和 SHA-256，并使用预发布版本号构建 Web Shell。重复发布需要同时匹配 tarball 和目标 npm 标签。legacy 通过检查 `cli.js` 同目录是否存在 `qwen-next.js` 识别双引擎安装，继续从当前安装包加载 OpenTUI；由于托管更新器仅安装单引擎 0.x 包，双引擎安装提供手动 npm 升级指引。
 
 ## 约束、风险与验收标准
 
 - **约束与风险**：
-  - 由于 `@qwen-code/qwen-code-next` 尚未在 npmjs 创建，首次执行 `dry_run=false` 正式发包前，需由具备 `@qwen-code` npm 组织权限的维护者本地发布一次 `0.0.0` 占位包，并在 npm Trusted Publishers 中绑定 `.github/workflows/release-qwen-next-npm.yml`（`production-release` 环境）。
-  - 双引擎合包会使 `@qwen-code/qwen-code-next` 的解压体积增加 `1.x` JS 与 PDFium WASM 载荷（约 25–30 MiB）；`@qwen-code/qwen-code` 主包不受影响。
+  - 沿用 `@qwen-code/qwen-code` 可避免两个全局包争抢 `qwen` 二进制且无需在 npmjs 初始化占位包；首次执行 `dry_run=false` 正式发包前，具备 `@qwen-code` npm 组织权限的维护者只需在 `@qwen-code/qwen-code` 的 npm Trusted Publishers 列表中新增绑定 `.github/workflows/release-qwen-next-npm.yml`（`production-release` 环境）。
+  - 双引擎合包会使预发布版的解压体积增加 `1.x` JS 与 PDFium WASM 载荷（约 25–30 MiB）；单引擎 `0.x` `@qwen-code/qwen-code` 正式包不受影响。
 - **验证与验收标准**：
   - 单测与契约测试覆盖 `cli-entry.js` 路由与参数剥离、`dev.js` / `daemon-dev.js` 引擎切换、`prepare-package.js --next-package` 清单不变量，以及 `release-qwen-next-npm.yml` 安全与冒烟测试契约。
   - 全局安装打包产物后同时提供 `qwen` 与 `qwen-next` 命令，默认运行 `1.x` 引擎，传入 `--engine=legacy` 或设置 `QWEN_ENGINE=legacy` 时无严格参数报错地完整切回 `0.x` 引擎，传入未知引擎值时以退出码 `1` 报错拦截。

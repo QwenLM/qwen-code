@@ -37,9 +37,12 @@ describe('release-qwen-next-npm workflow', () => {
     });
     expect(inputs.npm_tag).toMatchObject({
       type: 'choice',
-      options: ['beta', 'next', 'latest'],
-      default: 'beta',
+      options: ['next', 'beta', 'rc'],
+      default: 'next',
     });
+    expect(inputs.npm_tag.options).not.toContain('latest');
+    expect(inputs.npm_tag.options).not.toContain('preview');
+    expect(inputs.npm_tag.options).not.toContain('nightly');
     expect(inputs.dry_run).toMatchObject({
       type: 'boolean',
       required: true,
@@ -84,8 +87,13 @@ describe('release-qwen-next-npm workflow', () => {
     }
   });
 
-  it('builds the dual-engine bundle, packs @qwen-code/qwen-code-next, and smoke-tests both engines', () => {
+  it('builds the dual-engine bundle, packs @qwen-code/qwen-code, guards prerelease tags, and smoke-tests both engines', () => {
     const buildJob = getWorkflowJob(rawWorkflow, 'build');
+    const validateStep = getWorkflowStep(buildJob, 'Validate release inputs');
+    expect(validateStep).toContain(
+      '^[0-9]+\\.[0-9]+\\.[0-9]+-(beta|next|rc)\\.(0|[1-9][0-9]*)$',
+    );
+    expect(validateStep).toContain('^(next|beta|rc)$');
     const buildStep = getWorkflowStep(
       buildJob,
       'Install dependencies and build packages',
@@ -97,7 +105,7 @@ describe('release-qwen-next-npm workflow', () => {
     const bundleStep = getWorkflowStep(buildJob, 'Bundle dual-engine CLI');
     const packStep = getWorkflowStep(
       buildJob,
-      'Prepare and pack @qwen-code/qwen-code-next',
+      'Prepare and pack @qwen-code/qwen-code (next)',
     );
     const smokeTestStep = getWorkflowStep(
       buildJob,
@@ -145,15 +153,23 @@ describe('release-qwen-next-npm workflow', () => {
 
   it('gates publish on main and non-dry-run, requires production-release OIDC, verifies SHA256SUMS, and publishes with provenance', () => {
     const publishJob = getWorkflowJob(rawWorkflow, 'publish');
+    const metadataStep = getWorkflowStep(
+      publishJob,
+      'Validate candidate SHA and artifact metadata',
+    );
     const verifyStep = getWorkflowStep(
       publishJob,
       'Verify artifact SHA-256 digests',
     );
     const publishStep = getWorkflowStep(
       publishJob,
-      'Publish @qwen-code/qwen-code-next',
+      'Publish @qwen-code/qwen-code',
     );
 
+    expect(metadataStep).toContain(
+      '^[0-9]+\\.[0-9]+\\.[0-9]+-(beta|next|rc)\\.(0|[1-9][0-9]*)$',
+    );
+    expect(metadataStep).toContain('^(next|beta|rc)$');
     expect(workflow.jobs.publish.needs).toEqual(['build']);
     expect(workflow.jobs.publish['runs-on']).toBe('ubuntu-24.04');
     expect(workflow.jobs.publish.environment).toEqual({
@@ -175,8 +191,9 @@ describe('release-qwen-next-npm workflow', () => {
 
     expect(verifyStep).toContain('SHA256SUMS');
     expect(verifyStep).toContain('sha256sum -c SHA256SUMS');
+    expect(verifyStep).toContain('pkg.name !== "@qwen-code/qwen-code"');
     expect(publishStep).toContain(
-      'npm view "@qwen-code/qwen-code-next@${VERSION}" dist.integrity --json',
+      'npm view "@qwen-code/qwen-code@${VERSION}" dist.integrity --json',
     );
     expect(publishStep).toContain('"dist-tags.${NPM_TAG}"');
     expect(publishStep).toContain('[[ "$tagged" == "$VERSION" ]]');

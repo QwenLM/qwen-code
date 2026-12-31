@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requiredOpenTuiAssetKeys } from './opentui-assets.js';
-import { selectNpmBunHandoff } from './npm-runtime.js';
+import { getNpmCliPackage, selectNpmBunHandoff } from './npm-runtime.js';
 import { isInteractiveInvocation } from './interactive-mode.js';
 import { NPM_RUNTIME_CONTEXT } from './env-provenance.js';
 import { selectTuiRenderer } from '../ui/opentui/renderer-selection.js';
@@ -110,8 +110,11 @@ describe('npm Bun runtime admission', () => {
     },
   );
 
-  it('admits the legacy entry of the dual-engine npm package', () => {
-    const f = fixture({ packageName: 'qwen-code-next' });
+  it('admits the legacy entry of the dual-engine @qwen-code/qwen-code package and flags isDualEngine', () => {
+    const f = fixture();
+    expect(getNpmCliPackage(f.script)?.isDualEngine).toBe(false);
+    file(join(f.root, 'qwen-next.js'));
+    expect(getNpmCliPackage(f.script)?.isDualEngine).toBe(true);
     expect(selectNpmBunHandoff(f.options)?.interpreter.command).toBe(
       realpathSync(f.bun),
     );
