@@ -101,6 +101,7 @@ export const MOD_WORKER_CLOSURE = [
   'mods/discovery',
   'mods/dispatch',
   'mods/guest',
+  'mods/mod-root',
   'mods/module-loader',
   'mods/render-tree',
   'mods/tool-dialect',

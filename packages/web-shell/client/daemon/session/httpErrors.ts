@@ -150,6 +150,19 @@ export function isClosingSessionLoadError(
   );
 }
 
+export function isRetainedWorktreeLoadError(
+  error: unknown,
+  sessionId: string,
+): boolean {
+  return (
+    error instanceof DaemonHttpError &&
+    error.status === 409 &&
+    isRecord(error.body) &&
+    error.body['code'] === 'worktree_restore_unavailable' &&
+    error.body['sessionId'] === sessionId
+  );
+}
+
 export function isRestoreInProgressLoadError(
   error: unknown,
 ): error is DaemonHttpError {

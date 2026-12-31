@@ -958,6 +958,7 @@ export function WorkspaceSelector({
                 ref={triggerRef}
                 type="button"
                 className={className}
+                data-web-shell-context-picker-trigger
                 aria-label={triggerAriaLabel}
                 {...triggerTouchDownGuard}
                 onPointerEnter={() => {

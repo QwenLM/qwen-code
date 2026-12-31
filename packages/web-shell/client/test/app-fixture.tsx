@@ -289,6 +289,7 @@ type StreamingState = 'idle' | 'responding';
 type MockConnection = {
   status: 'connected' | 'connecting' | 'disconnected' | 'error';
   sessionId: string | undefined;
+  retainedWorktree?: { sessionId: string; workspaceCwd: string };
   runtimeStopped?: boolean;
   context?: DaemonSessionContextStatus;
   clientId: string;
@@ -875,6 +876,7 @@ const {
   const mockSessionActions = {
     getContext: vi.fn(),
     refreshModels: vi.fn().mockResolvedValue(undefined),
+    restoreWorktreeSession: vi.fn(),
     setDaemonActivePrompt: vi.fn(),
     sendPrompt: vi.fn().mockResolvedValue(undefined),
     sendDetachedPrompt: vi.fn().mockResolvedValue({ promptId: 'prompt-1' }),
@@ -1169,6 +1171,9 @@ const {
             workspaces: unknown[];
             canCreateWorkspace?: boolean;
           }) => void)
+        | undefined,
+      latestSidebarOnLoadSession: undefined as
+        | ((id: string, cwd: string) => Promise<void> | void)
         | undefined,
       latestSidebarOnSelectWorkspace: undefined as
         | ((workspaceCwd: string | undefined) => void)
@@ -2827,6 +2832,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
     }) => {
       testState.latestCommandPalette = props.commandPalette ?? null;
       testState.latestSidebarSelectedWorkspaceCwd = props.selectedWorkspaceCwd;
+      testState.latestSidebarOnLoadSession = props.onLoadSession;
       testState.latestSidebarOnSelectWorkspace = props.onSelectWorkspace;
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
       testState.onOpenGitPrs = props.onOpenGitPrs;
@@ -4721,6 +4727,7 @@ beforeEach(() => {
   mockConnection.context = undefined;
   mockConnection.workspaceCwd = '/tmp/project';
   mockConnection.status = 'connected';
+  mockConnection.retainedWorktree = undefined;
   mockConnection.runtimeStopped = false;
   mockConnection.displayName = 'Session One';
   mockConnection.titleSource = undefined;
@@ -5003,6 +5010,7 @@ beforeEach(() => {
   testState.latestChatEditorProps = null;
   testState.latestCommandPalette = null;
   testState.latestSidebarSelectedWorkspaceCwd = undefined;
+  testState.latestSidebarOnLoadSession = undefined;
   testState.latestSidebarOnSelectWorkspace = undefined;
   testState.latestModelPicker = undefined;
   testState.latestArtifactCustomization = undefined;

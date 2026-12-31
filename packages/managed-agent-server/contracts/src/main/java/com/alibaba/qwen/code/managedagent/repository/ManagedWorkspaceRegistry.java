@@ -40,6 +40,11 @@ public interface ManagedWorkspaceRegistry {
     public List<WorkspaceSummary> listReadable(String tenantId,
             String actorId, String afterId, int limit);
 
+    default List<WorkspaceSummary> listReadable(String tenantId,
+            String actorId, String afterId, int limit, boolean includeRemoved) {
+        return listReadable(tenantId, actorId, afterId, limit);
+    }
+
     public WorkspaceSummary findReadable(String tenantId, String actorId,
             String workspaceId);
 

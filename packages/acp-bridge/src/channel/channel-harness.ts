@@ -739,9 +739,6 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
       cwd: string,
       onOutput: (event: ShellOutputEvent) => void,
       signal: AbortSignal,
-      shellOptions?: {
-        sessionRoot?: string;
-      },
     ) {
       return ShellExecutionService.execute(
         command,
@@ -749,13 +746,7 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
         onOutput,
         signal,
         false,
-        {
-          terminalWidth: 120,
-          terminalHeight: 40,
-          ...(shellOptions?.sessionRoot && shellOptions.sessionRoot !== cwd
-            ? { sessionRoot: shellOptions.sessionRoot }
-            : {}),
-        },
+        { terminalWidth: 120, terminalHeight: 40 },
         { streamStdout: true },
       );
     },

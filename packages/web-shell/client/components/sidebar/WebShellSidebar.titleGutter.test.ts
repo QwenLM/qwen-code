@@ -16,7 +16,11 @@ const css = readFileSync(
 const root = postcss.parse(css);
 
 function matchingRules(pattern: RegExp) {
-  const rules: { selector: string; decls: Record<string, string> }[] = [];
+  const rules: {
+    selector: string;
+    selectors: string[];
+    decls: Record<string, string>;
+  }[] = [];
   root.walkRules((rule) => {
     const selector = rule.selector.replace(/\s+/g, ' ').trim();
     if (!pattern.test(selector)) return;
@@ -24,7 +28,11 @@ function matchingRules(pattern: RegExp) {
     rule.walkDecls((decl) => {
       decls[decl.prop] = decl.value;
     });
-    rules.push({ selector, decls });
+    rules.push({
+      selector,
+      selectors: rule.selectors.map((s) => s.replace(/\s+/g, ' ').trim()),
+      decls,
+    });
   });
   return rules;
 }
@@ -57,5 +65,22 @@ describe('sidebar title gutter rules', () => {
         /^\.sessionText:dir\(ltr\) \.sessionTextInner\[data-desktop-title\]\[data-title-suffix\]:dir\(rtl\), \.sessionText:dir\(rtl\) \.sessionTextInner\[data-desktop-title\]\[data-title-suffix\]:dir\(ltr\)$/,
       )[0]?.decls['justify-content'],
     ).toBe('flex-end');
+  });
+
+  it('scopes single-action flex-basis overrides to .sessionActionButton instead of bare button', () => {
+    const singleActionRules = matchingRules(
+      /\.sessionActions:only-child > \.sessionActionButton:only-child/,
+    );
+    expect(singleActionRules).toHaveLength(1);
+    expect(singleActionRules[0]?.decls['flex-basis']).toBe('24px');
+    expect(singleActionRules[0]?.selectors).toHaveLength(3);
+    for (const selector of singleActionRules[0]!.selectors) {
+      expect(selector).toMatch(
+        /> \.sessionActions:only-child > \.sessionActionButton:only-child$/,
+      );
+    }
+    expect(
+      matchingRules(/\.sessionActions:only-child > button:only-child(?=,|$)/),
+    ).toEqual([]);
   });
 });
