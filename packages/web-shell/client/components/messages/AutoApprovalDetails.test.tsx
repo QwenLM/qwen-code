@@ -392,10 +392,27 @@ describe('AutoApprovalDetails', () => {
     expect(container.textContent).toContain('Manual fallback');
     expect(container.textContent).toContain('Review unavailable');
     expect(container.textContent).toContain('Main model');
-    expect(container.textContent).toContain('0 tokens');
+    expect(container.textContent).toContain('Input tokens0');
+    expect(container.textContent).not.toContain('0 tokens');
     expect(container.textContent).not.toContain('Output tokens');
     expect(container.textContent).not.toContain('Total tokens');
     expect(container.textContent).toContain('0s');
+  });
+
+  it('uses the selected locale for counts without repeating an English unit', () => {
+    const review = snapshot();
+    review.stages[0].inputTokens = 12345;
+    const view = render(
+      <I18nProvider language="ru">
+        <AutoApprovalDetails snapshot={review} />
+      </I18nProvider>,
+    );
+    const label = [...view.querySelectorAll('span')].find(
+      (span) => span.textContent === 'Входные токены',
+    );
+    expect(label?.nextElementSibling?.textContent).toBe(
+      (12345).toLocaleString('ru'),
+    );
   });
 
   it('shows the shell fast path without a classifier stage', () => {

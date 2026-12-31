@@ -7,7 +7,6 @@
 import { useEffect, useState } from 'react';
 import type { AutoApprovalSnapshot } from '@qwen-code/sdk-protocol';
 import { useI18n } from '../../i18n';
-import { formatTokenCount } from './toolFormatting';
 import { formatDurationMs } from './tools/toolDisplay';
 import styles from './tools/ToolChrome.module.css';
 
@@ -123,7 +122,7 @@ export function AutoApprovalDetails({
   snapshot: AutoApprovalSnapshot;
   collapsible?: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const visible = useAutoApprovalReviewVisible(snapshot);
   if (!visible) return null;
 
@@ -184,7 +183,7 @@ export function AutoApprovalDetails({
             stage[field] !== undefined ? (
               <div className={styles.autoApprovalMeta} key={field}>
                 <span>{t(label)}</span>
-                <span>{formatTokenCount(stage[field]!)}</span>
+                <span>{stage[field].toLocaleString(language)}</span>
               </div>
             ) : null,
           )}
