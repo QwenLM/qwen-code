@@ -24,12 +24,17 @@ vi.mock('./lib/gh.js', async (importOriginal) => ({
   ensureAuthenticated: () => {},
 }));
 
-vi.mock('./lib/git.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./lib/git.js')>()),
-  repoRoot: () => mocks.root,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/git.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/commands/review/lib/git.js')
+    >()),
+    repoRoot: () => mocks.root,
+  }),
+);
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLineSafe: () => {},
 }));

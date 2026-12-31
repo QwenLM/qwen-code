@@ -39,13 +39,13 @@ class ManagedSchemaJournalAtomicityTest {
                 "jdbc:h2:mem:atomic32-"
                         + UUID.randomUUID()
                         + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         var source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new FaultJdbc(source);
         automationLedger = new JdbcAutomationLedgerStore(jdbc);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(source));

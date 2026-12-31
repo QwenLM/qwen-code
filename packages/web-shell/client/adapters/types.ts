@@ -85,6 +85,7 @@ export interface TurnCollapseHead {
 export interface ContentBlock {
   type: 'text' | 'image' | 'diff';
   text?: string;
+  autoModeFallback?: { reason: string; detail?: string; inPlan?: true };
   path?: string;
   oldText?: string;
   newText?: string;
@@ -108,6 +109,8 @@ export interface PermissionRequest {
   sessionId?: string;
   toolCallId?: string;
   title?: string;
+  /** Producer provenance for `title`: true when it is machine-framed text. */
+  titleIsMachine?: boolean;
   toolKind?: string;
   /** Canonical tool name (from the ACP frame's `_meta.toolName`). */
   toolName?: string;

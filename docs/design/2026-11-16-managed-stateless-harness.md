@@ -64,7 +64,7 @@ Reusing it for idle Sessions would cancel queued and deferred inputs that the us
 - **Re-attaching a vanished reference.** #17521 landed the admission-only 404 retry, the per-reference atomic attachment/marker rule and pool reselection; #17680 added the continuation drive for the epoch-less resubmission arm. Plain loads can still be refused for resident Sessions, so the rules in Reopening remain the contract.
 - **Transient closing.** `hosted_session_closing` is classified transient (`HarnessConflictCodes`); public routes surface it as a retryable 503, and the session-message, child-result and lifecycle paths already treat it as retryable.
 - **Placement takeover.** The store admits a takeover on one of two paths: the placement is `RELEASED` with a release receipt and the head is sealed, or the writer lease has lapsed and the activation is known and released, revoked or expired. Sealing alone does not shorten `writer_lease_until`, so a Phase 1 suspension — which retains the placement and writes no receipt — leaves the Session takeover-eligible only once its lease lapses, up to the 60-second default. Until then the request is refused with `harness_owner_still_live`, which the pool-ownership wait codes already classify as a wait.
-- **Drain release.** `releaseIdleOwner` in `packages/cli/src/serve/hosted-harness-session.ts` already releases a Session without cancelling its inputs, but only on a draining pool instance: it returns at once while the instance accepts work. It refuses while any of its busy checks holds, some of them instance-wide, and while a pending input is not a wake input or was already attempted by a wake. It then stops renewal, releases the activation and releases the placement through a Store receipt (`quiesceOwnership`, `prepareOwnershipRelease`, `releaseOwnership`); a failed release keeps the Session attached and is retried with the same operation id and commit proof. Finally it closes the wake scheduler, event streams, the local Store client and the client-files registration and removes the Session. It does not close Hook or MCP owners or release the Runtime lease.
+- **Drain release.** `releaseIdleOwner` in `packages/cli/src/serve/hosted-harness-session.ts` already releases a Session without cancelling its inputs, but only on a draining pool instance: it returns at once while the instance accepts work. It refuses while any of its busy checks holds, some of them instance-wide, and while a pending input is not a wake input or was already attempted by a wake. It then stops renewal, releases the activation and releases the placement through a Store receipt (`quiesceOwnership`, `prepareOwnershipRelease`, `releaseOwnership`); a failed release keeps the Session attached and is retried with the same operation id and commit proof. Finally it closes the wake scheduler, event streams, the local Store client and the client-files registration and removes the Session. It does not close Hook or MCP owners or release the Runtime lease. (Since [2026-12-24-hosted-drain-hook-mcp-handover](2026-12-24-hosted-drain-hook-mcp-handover.md) it also closes the Hook and MCP owners.)
 
 ## Goals and non-goals
 
@@ -72,7 +72,7 @@ Goals:
 
 - Release the per-Session resources of an eligible idle Session without cancelling its inputs or losing history.
 - Reopen a cleanly suspended Session on the next request, wake input or lifecycle operation. Expose failed suspension as recovery work, rather than silently reopening an uncertain writer.
-- Add no supported configuration key and no capability negotiation; the Harness and the control plane are released and upgraded together. The only override is the test-only idle period described below.
+- ~~Add no supported configuration key and no capability negotiation~~; the Harness and the control plane are released and upgraded together. The only override is the test-only idle period described below. (This was the Phase 1 constraint; the [suspension placement-release addendum](2026-11-26-managed-suspension-placement-release.md) adds a writer-grant capability for mixed-version safety but still adds no configuration key.)
 - Define the target architecture, a Harness that holds no Session between requests, and the boundaries of the steps that lead there.
 
 Non-goals for Phase 1:
@@ -80,7 +80,7 @@ Non-goals for Phase 1:
 - Redesigning journal restore. Phase 1 measures its current cost before enabling suspension; a failed cost gate requires targeted load improvements first. Phase 2 removes the MCP/Hook reconnect component, not all history-dependent restore cost.
 - Moving the wake scheduler, approval waits or observation loops out of the Harness. Sessions that need them stay resident in Phase 1.
 - Adopting the earlier proposal's Store park transaction or changing the writer lease protocol without evidence that the existing protocol cannot satisfy the failure gates.
-- Releasing placements of suspended Sessions.
+- ~~Releasing placements of suspended Sessions~~ (superseded by the [suspension placement-release addendum](2026-11-26-managed-suspension-placement-release.md); pull scheduling remains a separate design).
 
 ## Target architecture
 

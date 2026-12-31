@@ -95,7 +95,7 @@ describe('useAtCompletion with peer sessions', () => {
       getFileFilteringDisableFuzzySearch: () => false,
       getFileFilteringEnableFuzzySearch: () => true,
       getAgentsSettings: () => ({}),
-      getMcpClientManager: vi.fn().mockReturnValue({
+      getSessionMcpManager: vi.fn().mockReturnValue({
         getResources: () => [],
       }),
       getAgentRegistry: () => ({ getAllDefinitions: () => [] }),

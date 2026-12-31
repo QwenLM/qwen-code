@@ -5,22 +5,46 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { isCodeModeDisplay } from '../tools/tools.js';
 import { CodeModeCell } from './cells.js';
 import { CoreToolCallStatus } from '../tool-executor/types.js';
 import type { ScriptCallSummary } from './types.js';
 import type { CodeModeChildDisplay } from '../tools/tools.js';
 
+const newCell = () =>
+  new CodeModeCell(
+    {
+      signal: new AbortController().signal,
+      cleanups: new Set(),
+      admissionGuards: new Set(),
+    },
+    () => {},
+  );
+
+describe('CodeMode poll', () => {
+  it('shows script output to the poller while it waits', async () => {
+    const cell = newCell();
+    cell.start(() => new Promise(() => {}));
+    const onUpdate = vi.fn();
+    const polling = cell.poll({
+      yieldMs: 20,
+      signal: new AbortController().signal,
+      onUpdate,
+    });
+    cell.print('step 1 done');
+    const slice = await polling;
+    expect(slice.waitReason).toBe('timer');
+    expect(slice.output).toEqual(['step 1 done']);
+    const shown = onUpdate.mock.calls.map(([output]) => output);
+    expect(shown).toHaveLength(1);
+    expect(isCodeModeDisplay(shown[0]) && shown[0].summary).toBe('step 1 done');
+  });
+});
+
 describe('CodeMode poll receipts', () => {
   it('shares child deltas with persistence, including edited args and terminal updates', () => {
-    const cell = new CodeModeCell(
-      {
-        signal: new AbortController().signal,
-        cleanups: new Set(),
-        admissionGuards: new Set(),
-      },
-      () => {},
-    );
+    const cell = newCell();
     const call: ScriptCallSummary = {
       callId: 'read',
       name: 'Read',

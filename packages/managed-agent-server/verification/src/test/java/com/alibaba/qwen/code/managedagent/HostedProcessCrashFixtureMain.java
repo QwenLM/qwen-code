@@ -1,6 +1,6 @@
 package com.alibaba.qwen.code.managedagent;
 
-import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -46,19 +47,31 @@ public final class HostedProcessCrashFixtureMain {
                 "--qwen.managed-agent.session-store.enabled=true"));
         if (coordinatorRestart) {
             String port = args[5];
+            String sharedStore = System.getenv("FG6C_STORE_URL");
+            String storeUrl = sharedStore == null ? "http://127.0.0.1:" + port : sharedStore;
+            boolean harnessRecovery = Boolean.parseBoolean(System.getenv("FG6C_HARNESS_RECOVERY"));
+            String lease = harnessRecovery ? "10s" : sharedStore == null ? "3s" : "45s";
             arguments.addAll(List.of(
                     "--server.port=" + port,
-                    "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
+                    "--qwen.managed-agent.session-store.base-url=" + storeUrl,
+                    "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                     "--qwen.managed-agent.session-store.workspace-id=coordinator-restart",
                     "--qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
                     "--qwen.managed-agent.harness.enabled=true",
-                    "--qwen.managed-agent.harness.base-url=" + args[6],
                     "--qwen.managed-agent.harness.token=hosted-process-fixture-token",
                     "--qwen.managed-agent.harness.capability-digest=sha256:" + "a".repeat(64),
                     "--qwen.managed-agent.runtime-broker.enabled=false",
-                    "--qwen.managed-agent.dispatch.scan-delay=100ms",
-                    "--qwen.managed-agent.dispatch.lease-duration=3s",
+                    "--qwen.managed-agent.event-transport.enabled=false",
+                    "--qwen.managed-agent.events.poll-interval=100ms",
+                    "--qwen.managed-agent.dispatch.scan-delay=" + System.getenv().getOrDefault("FG6C_SCAN_DELAY", "100ms"),
+                    "--qwen.managed-agent.dispatch.lease-duration=" + lease,
                     "--qwen.managed-agent.dispatch.lease-renew-interval=1s"));
+            if (harnessRecovery) {
+                arguments.add("--qwen.managed-agent.session-store.writer-lease-duration=7s");
+            }
+            if (sharedStore != null) {
+                arguments.add("--qwen.managed-agent.events.stream-timeout=35s");
+            }
         } else {
             Path worker = root.resolve("fixture-worker.mjs");
             Path cliPath = Path.of(cli).toAbsolutePath().normalize();
@@ -68,11 +81,10 @@ public final class HostedProcessCrashFixtureMain {
                     + ");\nprocess.argv[1] = " + mapper.writeValueAsString(cliPath.toString())
                     + ";\nawait import(" + mapper.writeValueAsString(cliPath.toUri().toString()) + ");\n");
             arguments.addAll(List.of(
-                    "--server.port=" + (settlement ? args[5] : "0"),
+                    "--server.port=" + (brokerOnly ? args[7] : args[5]),
                     "--qwen.managed-agent.harness.enabled=" + settlement,
                     "--qwen.managed-agent.harness.capability-digest=sha256:" + "a".repeat(64),
                     "--qwen.managed-agent.runtime-broker.enabled=true",
-                    "--qwen.managed-agent.runtime-broker.port=" + (brokerOnly ? args[7] : "0"),
                     "--qwen.managed-agent.runtime-broker.token=hosted-tools-broker-token",
                     "--qwen.managed-agent.runtime-broker.durable-local-process=" + workspaceRecovery,
                     "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -90,17 +102,16 @@ public final class HostedProcessCrashFixtureMain {
                     "--qwen.managed-agent.runtime-broker.workspace-mounts[0].root=" + workspace));
             if (settlement) {
                 arguments.addAll(List.of(
-                        "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + args[5],
+                        "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + args[6],
+                        "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                         "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                         "--qwen.managed-agent.session-store.writer-lease-duration=30s",
                         "--qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
-                        "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + args[6],
                         "--qwen.managed-agent.harness.token=hosted-process-fixture-token",
                         "--qwen.managed-agent.harness.workspace-files-enabled=true",
                         "--qwen.managed-agent.harness.approval-mode=yolo",
-                        "--qwen.managed-agent.runtime-broker.session-create-warm=false",
                         "--qwen.managed-agent.dispatch.scan-delay=100ms",
-                        "--qwen.managed-agent.dispatch.lease-duration=3s",
+                        "--qwen.managed-agent.dispatch.lease-duration=10s",
                         "--qwen.managed-agent.dispatch.lease-renew-interval=1s"));
             }
         }
@@ -129,7 +140,7 @@ public final class HostedProcessCrashFixtureMain {
         if (brokerOnly) {
             Path ready = root.resolve("broker-ready.tmp");
             mapper.writeValue(ready.toFile(), Map.of(
-                    "brokerUrl", spring.getBean(EmbeddedRuntimeBroker.class).getBaseUri().toString()));
+                    "brokerUrl", "http://127.0.0.1:" + spring.getWebServer().getPort()));
             Files.move(ready, root.resolve("broker-ready.json"), StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING);
             return;
@@ -144,7 +155,8 @@ public final class HostedProcessCrashFixtureMain {
         }
         Path saved = root.resolve("session-id");
         String sessionId;
-        if (Files.exists(saved)) {
+        boolean restarting = Files.exists(saved);
+        if (restarting) {
             sessionId = Files.readString(saved);
         } else {
             JdbcTemplate jdbc = spring.getBean("managedJdbcTemplate", JdbcTemplate.class);
@@ -170,8 +182,21 @@ public final class HostedProcessCrashFixtureMain {
                 "directory", workspace.resolve("child").toString(), "fault", fault,
                 "storeUrl", "http://127.0.0.1:" + spring.getWebServer().getPort(),
                 "brokerUrl", settlement ? "http://127.0.0.1:" + args[7]
-                        : spring.getBean(EmbeddedRuntimeBroker.class).getBaseUri().toString()));
+                        : "http://127.0.0.1:" + spring.getWebServer().getPort()));
         Files.move(ready, root.resolve("ready.json"), StandardCopyOption.ATOMIC_MOVE,
                 StandardCopyOption.REPLACE_EXISTING);
+        if (settlement && !restarting) {
+            // Pull sessions no longer send heartbeats. Drop the cached attachment only
+            // after the driver has observed the running tool, leaving its stream alive.
+            long deadline = System.nanoTime() + Duration.ofSeconds(120).toNanos();
+            while (!Files.exists(root.resolve("evict-attachment"))) {
+                if (System.nanoTime() >= deadline) {
+                    throw new IllegalStateException("Timed out waiting for attachment eviction request");
+                }
+                Thread.sleep(30);
+            }
+            spring.getBean(HarnessConnector.class).discardManagedRecovery(tenant, sessionId);
+            Files.createFile(root.resolve("attachment-evicted"));
+        }
     }
 }

@@ -33,14 +33,16 @@ import type { TeamContext } from '../agents/team/types.js';
 import type { FakeBackend } from '../agents/team/test-utils/fake-backend.js';
 import type { FakeAgent } from '../agents/team/test-utils/fake-agent.js';
 import { formatAgentId } from '../agents/team/teamHelpers.js';
-import { updateTask } from '../agents/team/tasks.js';
+import { getTask, updateTask } from '../agents/team/tasks.js';
+import { runWithTeammateIdentity } from '../agents/team/identity.js';
 
 // ─── Mock Storage ──────────────────────────────────────────
 
-vi.mock('../config/storage.js', () => {
+vi.mock('../config/storage.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../config/storage.js')>();
   let mockDir = '/tmp/test';
   return {
-    QWEN_DIR: '.qwen',
+    ...actual,
     Storage: {
       getGlobalQwenDir: () => mockDir,
     },
@@ -434,5 +436,106 @@ describe('Team lifecycle E2E', () => {
     expect(prompt).toContain('You are a code reviewer.');
     expect(prompt).toContain('You are agent');
     expect(prompt).toContain('custom');
+  });
+
+  it('does not let a teammate complete a new task after the highest task is deleted', async () => {
+    const config = makeConfig();
+    await exec(new TeamCreateTool(config), { team_name: 'no-id-reuse' });
+    const manager = config.getTeamManager()!;
+    const backend = capturedBackend!;
+
+    try {
+      const taskCreateTool = new TaskCreateTool(config);
+      const taskUpdateTool = new TaskUpdateTool(config);
+
+      const w1Id = formatAgentId('worker-1', 'no-id-reuse');
+      const w2Id = formatAgentId('worker-2', 'no-id-reuse');
+      let finishWorker2OldTask!: () => void;
+      const worker2Gate = new Promise<void>((resolve) => {
+        finishWorker2OldTask = resolve;
+      });
+      let worker2Messages = 0;
+      backend.setScript(w1Id, { onMessage: () => 'stay_running' });
+      backend.setScript(w2Id, {
+        onMessage: () =>
+          ++worker2Messages === 1 ? worker2Gate : 'stay_running',
+      });
+
+      await manager.spawnTeammate({ name: 'worker-1', cwd: tmpDir });
+      await manager.spawnTeammate({ name: 'worker-2', cwd: tmpDir });
+
+      const w1 = backend.getAgent(w1Id) as FakeAgent;
+      const w2 = backend.getAgent(w2Id) as FakeAgent;
+
+      await exec(taskCreateTool, { subject: 'Task 1', description: 'Work 1' });
+      await exec(taskCreateTool, { subject: 'Task 2', description: 'Work 2' });
+      await exec(taskUpdateTool, {
+        taskId: '1',
+        status: 'in_progress',
+        owner: 'worker-1',
+      });
+      await exec(taskUpdateTool, {
+        taskId: '2',
+        status: 'in_progress',
+        owner: 'worker-2',
+      });
+      await w1.waitForMessageCount(1);
+      await w2.waitForMessageCount(1);
+
+      // Leader deletes highest task #2 while both teammates are still busy, then
+      // creates dependent release tasks.
+      const deleteRes = await exec(taskUpdateTool, {
+        taskId: '2',
+        status: 'deleted',
+      });
+      expect(deleteRes.error).toBeUndefined();
+
+      const reviewRes = await exec(taskCreateTool, {
+        subject: 'Run security review',
+        description: 'Audit before release',
+      });
+      expect(reviewRes.error).toBeUndefined();
+      expect(reviewRes.llmContent).toContain('Task #3 created');
+
+      const publishRes = await exec(taskCreateTool, {
+        subject: 'Publish release',
+        description: 'Ship after security review',
+        blockedBy: ['3'],
+      });
+      expect(publishRes.error).toBeUndefined();
+      expect(publishRes.llmContent).toContain('Task #4 created');
+
+      // Stale teammate finishes old task #2 and attempts to complete #2.
+      const staleComplete = await runWithTeammateIdentity(
+        {
+          agentId: w2Id,
+          agentName: 'worker-2',
+          teamName: 'no-id-reuse',
+          isTeamLead: false,
+        },
+        () =>
+          exec(taskUpdateTool, {
+            taskId: '2',
+            status: 'completed',
+          }),
+      );
+      expect(staleComplete.error?.message).toContain('Task #2 not found.');
+
+      // Once worker-2 goes idle, it receives the security review (not Publish
+      // release), and Publish release remains pending and blocked by #3.
+      finishWorker2OldTask();
+      await w2.waitForMessageCount(2);
+      expect(w2.getReceivedMessages()[1]).toContain('Run security review');
+
+      const review = await getTask('no-id-reuse', '3');
+      const publish = await getTask('no-id-reuse', '4');
+      expect(review?.status).toBe('in_progress');
+      expect(review?.owner).toBe('worker-2');
+      expect(publish?.status).toBe('pending');
+      expect(publish?.owner).toBeUndefined();
+      expect(publish?.blockedBy).toEqual(['3']);
+    } finally {
+      await manager.cleanup();
+    }
   });
 });

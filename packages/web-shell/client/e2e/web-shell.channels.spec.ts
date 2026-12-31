@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -181,7 +181,7 @@ test('shows channel sessions in the sidebar channel catalog', async ({
   await expect(page.getByRole('tab', { name: 'Channels' })).toHaveCount(0);
   await expect(column.getByRole('button', { name: 'Settings' })).toHaveCount(0);
   await expect(
-    page.getByRole('heading', { name: 'Settings', exact: true }),
+    page.getByRole('heading', { name: 'Channels', exact: true }),
   ).toBeVisible();
   await channelNav.click();
   await expect(page.getByTestId('inline-panel')).toBeVisible();
@@ -210,7 +210,7 @@ test('shows channel sessions in the sidebar channel catalog', async ({
   ).toHaveCount(0);
 });
 
-test('creates and deletes a typed Channel configuration', async ({
+test('creates and deletes a typed Channel configuration @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -357,18 +357,45 @@ test('creates and deletes a typed Channel configuration', async ({
   await expect(page.getByText('Loading...')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Channels', exact: true }).click();
+  await page.setViewportSize({ width: 1366, height: 200 });
   await page.getByRole('button', { name: 'Configure DingTalk' }).click();
-  await expect(
-    page.getByRole('heading', { name: 'Configure DingTalk' }),
-  ).toBeVisible();
   const editor = page.getByRole('dialog');
+  const title = editor.getByRole('heading', { name: 'Configure DingTalk' });
+  await expect(title).toBeVisible();
+  const instanceName = editor.getByLabel('Instance name');
+  const save = editor.getByRole('button', { name: 'Save' });
+  await instanceName.scrollIntoViewIfNeeded();
+  await expect(instanceName).toBeInViewport({ ratio: 1 });
+  await save.scrollIntoViewIfNeeded();
+  await expect(save).toBeInViewport({ ratio: 1 });
+
+  for (const height of [500, 768]) {
+    await page.setViewportSize({ width: 1366, height });
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await expect
+      .poll(() => editor.evaluate((el) => el.scrollHeight - el.clientHeight))
+      .toBe(0);
+    await expect(save).toBeInViewport({ ratio: 1 });
+  }
+  await instanceName.hover();
+  await page.mouse.wheel(0, 500);
+  await expect(instanceName).not.toBeInViewport();
+  await title.hover();
+  await page.mouse.wheel(0, 180);
+  await expect(title).toBeInViewport({ ratio: 1 });
+  await expect(save).toBeInViewport({ ratio: 1 });
   await expect(editor.getByLabel('Workspace')).toContainText('Main workspace');
   await editor.getByLabel('Workspace').click();
   await page.getByRole('option', { name: 'Release workspace' }).click();
   await expect(editor.getByLabel('Workspace')).toContainText(
     'Release workspace',
   );
-  await page.getByLabel('Instance name').fill('release-bot');
+  await instanceName.fill('release-bot');
   await page.getByLabel('Client ID (AppKey)').fill('ding-client-id');
   await page.getByLabel('Client Secret (AppSecret)').fill('ding-client-secret');
   await expect(page.getByLabel('Direct message policy')).toContainText(
@@ -378,6 +405,12 @@ test('creates and deletes a typed Channel configuration', async ({
   await expect(
     page.getByRole('heading', { name: 'Conversation management' }),
   ).toBeVisible();
+  const sessions = editor.getByRole('button', {
+    name: 'Conversation management',
+  });
+  await expect(sessions).toHaveAttribute('aria-expanded', 'false');
+  await expect(editor.getByLabel('By user')).toBeHidden();
+  await sessions.press('Enter');
   await expect(page.getByText('By user', { exact: true })).toBeVisible();
   await expect(
     page.getByText('By chat or thread', { exact: true }),
@@ -394,7 +427,16 @@ test('creates and deletes a typed Channel configuration', async ({
   await expect(
     page.getByRole('heading', { name: 'Configure DingTalk' }),
   ).toHaveCount(0);
-  await expect(page.getByText('release-bot', { exact: true })).toBeVisible();
+  const check = page.getByRole('status').filter({ hasText: 'release-bot' });
+  await expect(check).toContainText('Saved');
+  const closeCheck = check.getByRole('button', { name: 'Close' });
+  await expect(closeCheck).toBeFocused();
+  await expect(closeCheck).toBeInViewport();
+  await expect(
+    page
+      .getByRole('region', { name: 'Configured channels' })
+      .getByText('release-bot', { exact: true }),
+  ).toBeVisible();
   await expect
     .poll(() =>
       daemon.requests.filter(
@@ -430,6 +472,10 @@ test('creates and deletes a typed Channel configuration', async ({
     page.getByRole('heading', { name: 'Edit DingTalk' }),
   ).toBeVisible();
   await expect(page.getByLabel('By chat or thread')).toBeChecked();
+  const preview = editor.locator('output');
+  await expect(preview).toContainText('Draft');
+  await expect(preview).toContainText('By chat or thread');
+  await expect(preview).not.toContainText('ding-client');
   await expect(page.getByText('Ada', { exact: true })).toBeVisible();
   await expect(page.getByText('ABCD1234', { exact: true })).toBeVisible();
   await page
@@ -564,7 +610,7 @@ test('creates and deletes a typed Channel configuration', async ({
     ]);
 });
 
-test('shows Qwen Live sessions in Tasks and excludes them from Channels @smoke', async ({
+test('shows Qwen Live sessions in Tasks and excludes them from Channels', async ({
   page,
 }, testInfo) => {
   const workspaceCwd = '/tmp/qwen-web-shell-e2e';
@@ -659,7 +705,7 @@ test('shows Qwen Live sessions in Tasks and excludes them from Channels @smoke',
   ).toBeVisible();
 });
 
-test('edits GitHub bound-session action templates on demand and toggles fullscreen @smoke', async ({
+test('edits GitHub bound-session action templates on demand and toggles fullscreen', async ({
   page,
 }, testInfo) => {
   const workspaceCwd = '/tmp/qwen-web-shell-e2e';
@@ -773,6 +819,9 @@ test('edits GitHub bound-session action templates on demand and toggles fullscre
   // On-demand rows: a fresh draft shows the add picker, not one input per
   // descriptor option.
   const addPicker = editor.getByLabel('Bound Session Actions');
+  await expect(addPicker).toBeHidden();
+  const bound = editor.getByRole('button', { name: 'PR-bound sessions' });
+  await bound.press('Space');
   await expect(addPicker).toBeVisible();
   await expect(editor.locator('textarea')).toHaveCount(0);
 
@@ -780,13 +829,20 @@ test('edits GitHub bound-session action templates on demand and toggles fullscre
   // the accessible name flips between Fullscreen and Exit fullscreen.
   const fullscreenButton = editor.locator('button[aria-pressed]');
   await expect(fullscreenButton).toHaveAttribute('aria-label', 'Fullscreen');
+  const viewport = { width: 1366, height: 500 };
+  await page.setViewportSize(viewport);
   await fullscreenButton.click();
   await expect(fullscreenButton).toHaveAttribute('aria-pressed', 'true');
-  const viewport = page.viewportSize();
   // The dialog size transitions over 100ms; poll the settled width.
   await expect
     .poll(async () => (await editor.boundingBox())?.width ?? 0)
-    .toBeGreaterThan((viewport?.width ?? 1280) - 64);
+    .toBeGreaterThan(viewport.width - 64);
+  await expect
+    .poll(() => editor.evaluate((el) => el.scrollHeight - el.clientHeight))
+    .toBe(0);
+  await expect(editor.getByRole('button', { name: 'Save' })).toBeInViewport({
+    ratio: 1,
+  });
   await fullscreenButton.click();
   await expect(fullscreenButton).toHaveAttribute('aria-pressed', 'false');
 
@@ -794,9 +850,10 @@ test('edits GitHub bound-session action templates on demand and toggles fullscre
   await editor
     .getByRole('switch', { name: 'Use Local GitHub CLI Authentication' })
     .click();
-  await editor
-    .getByRole('switch', { name: 'Deliver To PR-Bound Sessions' })
-    .click();
+  const delivery = editor.getByRole('switch', {
+    name: 'Deliver To PR-Bound Sessions',
+  });
+  await delivery.click();
 
   // Add two keys; leave one empty — the save must filter it out.
   await addPicker.click();
@@ -807,16 +864,42 @@ test('edits GitHub bound-session action templates on demand and toggles fullscre
     .fill(template);
   await addPicker.click();
   await page.getByRole('option', { name: /fix:comment/ }).click();
-  await editor.getByRole('button', { name: 'Save' }).click();
-  await expect(
-    editor.getByRole('heading', { name: 'Configure GitHub' }),
-  ).toHaveCount(0);
-
   const upserts = () =>
     daemon.requests.filter(
       (request) =>
         request.method === 'PUT' && request.path.endsWith('/channels/gh-bot'),
     );
+  await delivery.click();
+  await bound.press('Enter');
+  await expect(delivery).toBeHidden();
+  const save = editor.getByRole('button', { name: 'Save' });
+  await save.press('Enter');
+  await expect(delivery).toBeFocused();
+  await expect(delivery).toBeInViewport();
+  await expect(editor.getByRole('alert')).toContainText('templates');
+  expect(upserts()).toHaveLength(0);
+  await delivery.press('Space');
+  await expect(editor.getByRole('alert')).toHaveCount(0);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const error =
+    'Invalid template for boundSessionActions["review:watch:ci_failure"]';
+  await page.route(
+    '**/channels/gh-bot',
+    (route) => route.fulfill({ status: 400, json: { error } }),
+    { times: 1 },
+  );
+  await save.click();
+  const alert = editor.getByRole('alert');
+  await expect(alert).toContainText(error);
+  await expect(alert).toBeFocused();
+  await expect(alert).toBeInViewport({ ratio: 1 });
+  expect(await alert.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  await page.setViewportSize(viewport);
+  await save.click();
+  await expect(
+    editor.getByRole('heading', { name: 'Configure GitHub' }),
+  ).toHaveCount(0);
   await expect.poll(() => upserts().length).toBe(1);
   expect(upserts()[0]?.body).toEqual(
     expect.objectContaining({
@@ -1048,7 +1131,7 @@ test('configures a WeChat channel with in-browser QR login', async ({
   expect(cancels).toBe(0);
 });
 
-test('lists a configured Email channel and hides its inert group controls @smoke', async ({
+test('lists a configured Email channel and hides its inert group controls', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -1588,7 +1671,7 @@ async function configureWebhook(
   expect(errors).toEqual([]);
 }
 
-test('configures a Generic Webhook endpoint and preserves secrets in the selected workspace @smoke', async ({
+test('configures a Generic Webhook endpoint and preserves secrets in the selected workspace', async ({
   page,
 }, testInfo) => {
   await configureWebhook(page, testInfo, {

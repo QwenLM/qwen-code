@@ -5,13 +5,10 @@
  */
 
 import equal from 'fast-deep-equal';
-import {
-  createDebugLogger,
-  ApprovalMode,
-  type Config,
-  getMCPServerStatus,
-  type MCPServerConfig,
-} from '@qwen-code/qwen-code-core';
+import type { Config, MCPServerConfig } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { getMCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import type { LoadedSettings } from './settings.js';
 import type { SettingsWatcher } from './settingsWatcher.js';
 import { assembleMcpServers } from './mcpServers.js';
@@ -20,11 +17,17 @@ import {
   getPromptableMcpServers,
 } from './mcpApprovals.js';
 import { appEvents, AppEvent } from '../utils/events.js';
+import {
+  getProjectHooksForApproval,
+  getProjectHooksApprovalState,
+} from './hook-approvals.js';
+import { resolveHookSettingsForConfig } from './hook-settings.js';
 
 const debugLogger = createDebugLogger('MCP_HOT_RELOAD');
 const modelProvidersDebugLogger = createDebugLogger(
   'MODEL_PROVIDERS_HOT_RELOAD',
 );
+const hooksDebugLogger = createDebugLogger('HOOKS_HOT_RELOAD');
 
 /**
  * The three connection-admission lists discovery consults to decide whether a
@@ -219,14 +222,34 @@ export function registerMcpHotReload(
     // #4615.
     const promptable = getPromptableMcpServers(next, cwd);
 
-    // Push the admission lists BEFORE reconcile — the discovery pass inside
-    // reinitializeMcpServers reads them to skip excluded / non-allowed /
-    // pending servers.
-    config.setExcludedMcpServers(nextGating.excluded ?? []);
-    config.setAllowedMcpServers(nextGating.allowed);
-    config.setPendingMcpServers(nextGating.pending);
-
     try {
+      // Materialize before changing admission lists so a lazy-worktree
+      // materialization failure leaves those lists untouched.
+      await config.prepareMcpServersReload?.(next, nextGating.allowed, {
+        excluded: nextGating.excluded,
+        pending: nextGating.pending,
+      });
+    } catch (err) {
+      debugLogger.error(
+        `prepareMcpServersReload threw: ${
+          err instanceof Error ? (err.stack ?? err.message) : String(err)
+        }`,
+      );
+      appEvents.emit(
+        AppEvent.LogError,
+        `Failed to materialize lazy worktree before reloading MCP settings: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return;
+    }
+    try {
+      // Push the admission lists BEFORE reconcile — the discovery pass inside
+      // reinitializeMcpServers reads them to skip excluded / non-allowed /
+      // pending servers.
+      config.setExcludedMcpServers(nextGating.excluded ?? []);
+      config.setAllowedMcpServers(nextGating.allowed);
+      config.setPendingMcpServers(nextGating.pending);
       await config.reinitializeMcpServers(next);
       const finalStatuses = Object.keys(next)
         .map((name) => `${name}=${getMCPServerStatus(name)}`)
@@ -261,6 +284,78 @@ export function registerMcpHotReload(
         )}]`,
       );
       appEvents.emit(AppEvent.McpPendingApprovalChanged);
+    }
+  });
+}
+
+/**
+ * Apply the global hook switch to a live Config, restoring the approval
+ * subject and its hash-bound decision BEFORE enabling project hooks. An early
+ * `disableAllHooks: true` does not mean repository hooks are approved.
+ */
+export async function applyHooksReload(
+  config: Config,
+  settings: LoadedSettings,
+): Promise<void> {
+  // An existing or initializing registry keeps its reviewed definitions until
+  // the approval-aware `/hooks` reload. Only a lazy build consumes current files.
+  if (
+    !config.getHookSystem?.() &&
+    config.isHookSystemInitializing?.() !== true
+  ) {
+    config.setHooksFromSettings?.(
+      resolveHookSettingsForConfig(
+        settings.merged.hooks,
+        {
+          systemHooks: settings.getSystemHooks(),
+          userHooks: settings.getUserHooks(),
+          projectHooks: settings.getProjectHooks(),
+        },
+        (config.getBareMode?.() ?? false) || (config.isSafeMode?.() ?? false),
+        config.getTopTierMcpServers?.()?.['external-context'],
+      ),
+    );
+    const subject = getProjectHooksForApproval(settings);
+    config.setProjectHooksApproval?.(
+      subject,
+      getProjectHooksApprovalState(subject),
+    );
+  }
+  // Partial Config doubles in older test harnesses implement only a subset
+  // of these methods; live Config instances always take the full path.
+  await config.setDisableAllHooks?.(settings.merged.disableAllHooks ?? false);
+}
+
+/**
+ * Subscribe the running {@link Config} to settings changes so a
+ * `disableAllHooks` edit toggles hooks without a session restart. The core
+ * setter is fail-closed (bare/safe mode, policy-locked, managed and
+ * hook-skipping sessions ignore it) and idempotent, so this listener only
+ * forwards the merged value. Per-hook `hooks.disabled` entries are consumed
+ * by the registry on its next reload (`/hooks`), not here: a settings edit
+ * must not re-register project hooks without the approval gate.
+ */
+export function registerDisableAllHooksHotReload(
+  watcher: SettingsWatcher,
+  settings: LoadedSettings,
+  config: Config,
+): () => void {
+  hooksDebugLogger.debug(
+    'registered disableAllHooks hot-reload listener on SettingsWatcher',
+  );
+  return watcher.addChangeListener(async () => {
+    try {
+      await applyHooksReload(config, settings);
+    } catch (err) {
+      hooksDebugLogger.error(
+        `setDisableAllHooks threw: ${
+          err instanceof Error ? (err.stack ?? err.message) : String(err)
+        }`,
+      );
+      appEvents.emit(
+        AppEvent.LogError,
+        'Failed to apply the disableAllHooks setting change; the previous hook state is unchanged. Run with --debug for details.',
+      );
     }
   });
 }

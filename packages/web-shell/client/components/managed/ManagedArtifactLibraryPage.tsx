@@ -10,6 +10,7 @@ import {
 } from '../ui/dialog';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { ManagedArtifactContent } from './ManagedToolResultPanel';
+import { useManagedDialogFocus } from './use-managed-dialog-focus';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
 import type {
   ManagedArtifact,
@@ -39,6 +40,7 @@ export function ManagedArtifactLibraryPage({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const dialogFocus = useManagedDialogFocus();
   const [rows, setRows] = useState<ManagedArtifact[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
   const [nextCursor, setNextCursor] = useState<string>();
@@ -124,7 +126,8 @@ export function ManagedArtifactLibraryPage({
       }}
     >
       <DialogContent
-        className="max-h-[90vh] overflow-y-auto sm:max-w-3xl"
+        {...dialogFocus}
+        className="max-h-[calc(90vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-3xl"
         aria-describedby="managed-artifact-library-description"
         showCloseButton={false}
       >

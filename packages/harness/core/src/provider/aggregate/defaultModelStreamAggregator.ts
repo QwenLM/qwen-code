@@ -16,6 +16,7 @@ import type {
   ModelMessage,
 } from '../event/modelCompleteEvent.js';
 import type { ModelStreamAggregator } from './modelStreamAggregator.js';
+import { replacementOf } from '../event/messageRestart.js';
 import { isRecord } from '../../utils/markdownUtils.js';
 import type {
   ModelPartialBlock,
@@ -31,6 +32,7 @@ interface BlockBuffer {
   reasoning?: ModelReasoningMetadata;
   data?: string;
   id?: string;
+  callId?: string;
   name?: string;
   inputJson?: string;
   thoughtSignature?: string;
@@ -54,11 +56,26 @@ export class DefaultModelStreamAggregator implements ModelStreamAggregator {
 
   process(event: ModelStreamEvent): ModelCompleteEvent[] {
     switch (event.type) {
-      case 'message_start':
+      case 'message_start': {
+        const replacement = replacementOf(event);
+        if (replacement) {
+          if (
+            replacement.id !== this.messageId ||
+            this.pendingToolInputs.size ||
+            this.stopReason ||
+            this.result
+          ) {
+            throw new Error('Unexpected message replacement');
+          }
+          // Only a reasoning prefix can be replaced. Do not finalize open blocks.
+          this.blocks.length = 0;
+          this.openBlocks.clear();
+        }
         this.messageId = event.message.id;
         this.model = event.message.model;
         this.usage = event.message.usage;
         return [];
+      }
       case 'content_block_start': {
         if (this.pendingToolInputs.has(event.index)) {
           throw new Error(
@@ -68,6 +85,7 @@ export class DefaultModelStreamAggregator implements ModelStreamAggregator {
         const buffer: BlockBuffer = { kind: event.contentBlock.type };
         if (event.contentBlock.type === 'tool_use') {
           buffer.id = event.contentBlock.id;
+          buffer.callId = event.contentBlock.callId;
           buffer.name = event.contentBlock.name;
           buffer.thoughtSignature = event.contentBlock.thoughtSignature;
         }
@@ -164,7 +182,9 @@ export class DefaultModelStreamAggregator implements ModelStreamAggregator {
 
   getResult(): ModelMessage {
     const openBlocks = [...this.openBlocks.values()];
-    const hasOpenNonTool = openBlocks.some((block) => block.kind !== 'tool_use');
+    const hasOpenNonTool = openBlocks.some(
+      (block) => block.kind !== 'tool_use',
+    );
     if (
       openBlocks.length > 0 &&
       (this.stopReason !== 'max_tokens' || hasOpenNonTool)
@@ -294,6 +314,7 @@ export class DefaultModelStreamAggregator implements ModelStreamAggregator {
         return {
           type: 'tool_use',
           id: b.id ?? '',
+          ...(b.callId !== undefined ? { callId: b.callId } : {}),
           name: b.name ?? '',
           ...(b.inputJson !== undefined ? { inputJson: b.inputJson } : {}),
           ...(b.thoughtSignature !== undefined
@@ -341,6 +362,7 @@ export class DefaultModelStreamAggregator implements ModelStreamAggregator {
         return {
           type: 'tool_use',
           id: b.id ?? '',
+          ...(b.callId !== undefined ? { callId: b.callId } : {}),
           name: b.name ?? '',
           input,
           ...(inputJson !== undefined ? { inputJson } : {}),

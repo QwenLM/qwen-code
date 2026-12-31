@@ -1,0 +1,179 @@
+name: 'Renew Desktop CentOS Stream 10 Root'
+
+# CentOS Stream rotates the mutable `stream10` tag and garbage-collects old
+# manifests, which causes the digest-pinned RHEL 10 desktop build and clean-root
+# RPM verification legs to fail at container pull with `manifest unknown`.
+# This workflow resolves the current `quay.io/centos/centos:stream10` OCI index
+# digest without pulling the image and opens (or updates) a PR so the existing
+# workflow meta-tests, size ratchet, and digest format gates still run.
+
+on:
+  schedule:
+    # Run daily at 08:00 UTC, 8 hours ahead of Desktop Checks (16:00 UTC).
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Resolve the current stream10 digest and report drift without pushing a branch or opening a PR.'
+        required: false
+        default: true
+        type: 'boolean'
+
+permissions:
+  contents: 'read'
+
+concurrency:
+  group: 'renew-desktop-rpm-root'
+  cancel-in-progress: false
+
+jobs:
+  renew:
+    name: 'Renew CentOS Stream 10 digest'
+    if: "github.repository == 'QwenLM/qwen-code'"
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 15
+    steps:
+      - name: 'Checkout'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: 'Set up Node.js'
+        uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
+        with:
+          node-version: '22.x'
+          package-manager-cache: false
+
+      - name: 'Resolve and update CentOS Stream 10 digest'
+        id: 'resolve'
+        shell: 'bash'
+        env:
+          DRY_RUN: "${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}"
+          RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
+        run: |-
+          set -euo pipefail
+          args=(
+            --pr-body-out "${RUNNER_TEMP}/renew-centos-pr-body.md"
+            --run-url "${RUN_URL}"
+          )
+          if [ "${DRY_RUN}" = 'true' ]; then
+            args+=(--dry-run)
+          fi
+          node .github/scripts/renew-desktop-rpm-root.mjs "${args[@]}"
+
+      - name: 'Open or update renewal PR'
+        if: "${{ steps.resolve.outputs.changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}"
+        shell: 'bash'
+        env:
+          # GITHUB_TOKEN cannot open PRs in this org and does not trigger
+          # pull_request CI checks on the created PR.
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          REPO: '${{ github.repository }}'
+          OWNER: '${{ github.repository_owner }}'
+          BRANCH: 'chore/renew-centos-stream10-digest'
+          RESOLVED_DIGEST: '${{ steps.resolve.outputs.resolved_digest }}'
+        run: |-
+          set -euo pipefail
+          unset GH_ENTERPRISE_TOKEN GH_TOKEN
+
+          # `workflow_dispatch` checks out whichever ref triggered the run,
+          # while the branch below is cut from HEAD and its PR always targets
+          # main: publishing from another ref would fold that ref's commits
+          # into the renewal PR and force-push them over the renewal branch.
+          if [[ "${GITHUB_REF}" != 'refs/heads/main' ]]; then
+            echo "::error::Refusing to publish a renewal PR from ${GITHUB_REF}; dispatch publishing runs from main, or use dry_run to inspect another ref."
+            exit 1
+          fi
+
+          if [[ -z "${GITHUB_TOKEN}" ]]; then
+            echo '::error::CI_DEV_BOT_PAT is required to push and open renewal PRs.'
+            exit 1
+          fi
+
+          work_tmp="$(mktemp -d)"
+          trap 'rm -rf "${work_tmp}"' EXIT
+
+          askpass="${work_tmp}/askpass"
+          cat <<'EOF' > "${askpass}"
+          #!/usr/bin/env bash
+          case "$1" in
+            *Username*) printf '%s\n' 'x-access-token' ;;
+            *Password*) printf '%s\n' "${GITHUB_TOKEN}" ;;
+          esac
+          EOF
+          chmod 700 "${askpass}"
+
+          # Check if an open renewal PR already exists on the dedicated branch.
+          existing_pr="$(GH_TOKEN="${GITHUB_TOKEN}" gh api \
+            "repos/${REPO}/pulls?state=open&head=${OWNER}:${BRANCH}&base=main" \
+            --jq '.[0].number // empty')"
+
+          # Avoid re-pushing and re-triggering CI when an open PR already pins
+          # every CentOS Stream 10 site to the same resolved digest.
+          if [[ -n "${existing_pr}" ]]; then
+            check_dir="${work_tmp}/check"
+            mkdir -p "${check_dir}"
+            if GIT_CONFIG_GLOBAL=/dev/null \
+              GIT_CONFIG_SYSTEM=/dev/null \
+              GIT_TERMINAL_PROMPT=0 \
+              GIT_ASKPASS="${askpass}" \
+              git fetch --no-tags --depth=1 "https://github.com/${REPO}.git" "refs/heads/${BRANCH}" 2>/dev/null \
+              && git show 'FETCH_HEAD:.github/workflows/desktop-release.yml' > "${check_dir}/desktop-release.yml" \
+              && git show 'FETCH_HEAD:.github/actions/verify-desktop-rpm/action.yml' > "${check_dir}/action.yml"; then
+              probe_out="${check_dir}/probe.out"
+              if GITHUB_OUTPUT="${probe_out}" node .github/scripts/renew-desktop-rpm-root.mjs \
+                --dry-run \
+                --digest "${RESOLVED_DIGEST}" \
+                --workflow "${check_dir}/desktop-release.yml" \
+                --action "${check_dir}/action.yml" \
+                && grep -qx 'changed=false' "${probe_out}"; then
+                echo "Open PR #${existing_pr} already pins ${RESOLVED_DIGEST}; nothing to update."
+                exit 0
+              fi
+            fi
+          fi
+
+          bot_info="$(GH_TOKEN="${GITHUB_TOKEN}" gh api user --jq '[.id, .login] | @tsv')"
+          IFS=$'\t' read -r bot_id bot_login <<< "${bot_info}"
+          if [[ -z "${bot_id}" || -z "${bot_login}" ]]; then
+            echo '::error::Unable to resolve bot identity from CI_DEV_BOT_PAT.'
+            exit 1
+          fi
+          short_digest="${RESOLVED_DIGEST#sha256:}"
+          short_digest="${short_digest:0:12}"
+          pr_title="ci(desktop): renew CentOS Stream 10 root digest (${short_digest})"
+
+          git checkout -B "${BRANCH}"
+          git -c user.name="${bot_login}" \
+            -c user.email="${bot_id}+${bot_login}@users.noreply.github.com" \
+            commit \
+            -m "${pr_title}" \
+            -- .github/workflows/desktop-release.yml .github/actions/verify-desktop-rpm/action.yml
+
+          GIT_CONFIG_GLOBAL=/dev/null \
+            GIT_CONFIG_SYSTEM=/dev/null \
+            GIT_TERMINAL_PROMPT=0 \
+            GIT_ASKPASS="${askpass}" \
+            git push --no-verify --force \
+              "https://github.com/${REPO}.git" \
+              "${BRANCH}:${BRANCH}"
+
+          # Use REST for both create and update so gh never issues the legacy
+          # GraphQL projectCards lookup that fails on this repository.
+          if [[ -n "${existing_pr}" ]]; then
+            pr_url="$(GH_TOKEN="${GITHUB_TOKEN}" gh api -X PATCH \
+              "repos/${REPO}/pulls/${existing_pr}" \
+              -f "title=${pr_title}" \
+              -F "body=@${RUNNER_TEMP}/renew-centos-pr-body.md" \
+              --jq '.html_url')"
+            echo "Updated renewal PR: ${pr_url}"
+          else
+            pr_url="$(GH_TOKEN="${GITHUB_TOKEN}" gh api -X POST \
+              "repos/${REPO}/pulls" \
+              -f "title=${pr_title}" \
+              -f "head=${BRANCH}" \
+              -f 'base=main' \
+              -F "body=@${RUNNER_TEMP}/renew-centos-pr-body.md" \
+              --jq '.html_url')"
+            echo "Opened renewal PR: ${pr_url}"
+          fi

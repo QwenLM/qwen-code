@@ -34,6 +34,15 @@ describe('calculateExponentialBackoffMs', () => {
 });
 
 describe('nextRetryDelay', () => {
+  it('reads Retry-After from a wrapped HTTP failure', () => {
+    const responseHeaders = new Headers({ 'Retry-After': '60' });
+    expect(nextRetryDelay({ cause: { responseHeaders } }, 1)).toBe(60_000);
+    expect(nextRetryDelay({ retryAfterMs: 0, responseHeaders }, 1)).toBe(0);
+    expect(
+      nextRetryDelay({ responseHeaders, cause: { retryAfterMs: 32 } }, 1),
+    ).toBe(32);
+  });
+
   it.each([
     [{ retryAfterMs: 10 }, 10],
     [{ cause: { retry_after_ms: 20 } }, 20],
@@ -54,6 +63,8 @@ describe('nextRetryDelay', () => {
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
     try {
       expect(nextRetryDelay(new Error('transient'), 1)).toBe(500);
+      const responseHeaders = new Headers({ 'Retry-After': 'invalid' });
+      expect(nextRetryDelay({ responseHeaders }, 1)).toBe(500);
       expect(nextRetryDelay(new Error('transient'), 2)).toBe(1000);
       expect(nextRetryDelay(new Error('transient'), 20)).toBe(32_000);
       random.mockReturnValue(1);

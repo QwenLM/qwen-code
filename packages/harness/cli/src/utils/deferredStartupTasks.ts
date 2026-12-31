@@ -8,6 +8,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import {
+  startupProfiler,
   runLogger,
   Storage,
   cleanupOldSessionEnvDirs,
@@ -215,44 +216,50 @@ async function runStartupCleanup(
   config: Config | undefined,
   options: Pick<DeferredStartupCleanupOptions, 'includeProjectCleanup'>,
 ): Promise<void> {
-  const cleanupGroups = [
-    runCleanupGroup('global', Storage.getGlobalConfigDir(), async () => {
-      const [
-        { cleanupDiagnosticLogs },
-        { cleanupBackgroundLogs },
-        { cleanupWebFetchSources },
-      ] = await Promise.all([
-        import('./diagnosticLogCleanup.js'),
-        import('./logCleanup.js'),
-        import('./sessionCleanup.js'),
-      ]);
-      return Promise.all([
-        cleanupWebFetchSources(),
-        cleanupDiagnosticLogs(),
-        cleanupBackgroundLogs(),
-        { failed: cleanupOldSessionEnvDirs() ? 0 : 1 },
-      ]);
-    }),
-  ];
+  const cleanupOpsHandle = startupProfiler.start('cleanup_ops');
 
-  if (config && options.includeProjectCleanup !== false) {
-    const projectTempDir = config.storage.getProjectTempDir();
-    cleanupGroups.push(
-      runCleanupGroup('project', projectTempDir, async () => {
-        const { cleanupExpiredSessions, cleanupToolOutputFiles } = await import(
-          './sessionCleanup.js'
-        );
+  try {
+    const cleanupGroups = [
+      runCleanupGroup('global', Storage.getGlobalConfigDir(), async () => {
+        const [
+          { cleanupDiagnosticLogs },
+          { cleanupBackgroundLogs },
+          { cleanupWebFetchSources },
+        ] = await Promise.all([
+          import('./diagnosticLogCleanup.js'),
+          import('./logCleanup.js'),
+          import('./sessionCleanup.js'),
+        ]);
         return Promise.all([
-          cleanupExpiredSessions(config, settings),
-          cleanupToolOutputFiles(
-            settings,
-            config.getDebugMode(),
-            projectTempDir,
-          ),
+          cleanupWebFetchSources(),
+          cleanupDiagnosticLogs(),
+          cleanupBackgroundLogs(),
+          { failed: cleanupOldSessionEnvDirs() ? 0 : 1 },
         ]);
       }),
-    );
-  }
+    ];
 
-  await Promise.all(cleanupGroups);
+    if (config && options.includeProjectCleanup !== false) {
+      const projectTempDir = config.storage.getProjectTempDir();
+      cleanupGroups.push(
+        runCleanupGroup('project', projectTempDir, async () => {
+          const { cleanupExpiredSessions, cleanupToolOutputFiles } = await import(
+            './sessionCleanup.js'
+          );
+          return Promise.all([
+            cleanupExpiredSessions(config, settings),
+            cleanupToolOutputFiles(
+              settings,
+              config.getDebugMode(),
+              projectTempDir,
+            ),
+          ]);
+        }),
+      );
+    }
+
+    await Promise.all(cleanupGroups);
+  } finally {
+    cleanupOpsHandle?.end();
+  }
 }

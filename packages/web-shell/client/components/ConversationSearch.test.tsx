@@ -235,7 +235,11 @@ it.each(['搜索', '[a.b]'])(
     expect(document.querySelector('mark')?.textContent).toBe(query);
     const match = document.querySelector<HTMLButtonElement>('ol button')!;
     await act(async () => match.click());
-    expect(scrollToMessage).toHaveBeenCalledWith('message-0');
+    expect(scrollToMessage).toHaveBeenCalledWith(
+      'message-0',
+      undefined,
+      expect.objectContaining({ snippet: '请搜索代码 [a.b]' }),
+    );
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   },
 );
@@ -578,7 +582,11 @@ it('keeps the selected live identity and Enter target when historical results ar
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
     ),
   );
-  expect(scrollToMessage).toHaveBeenCalledWith('message-2');
+  expect(scrollToMessage).toHaveBeenCalledWith(
+    'message-2',
+    undefined,
+    expect.objectContaining({ snippet: 'Message 2' }),
+  );
   expect(scrollToSearchHit).not.toHaveBeenCalled();
 });
 
@@ -983,4 +991,60 @@ it('keeps the memoized timeline unchanged across streaming text and search typin
   const openRenders = timelineRender.mock.calls.length;
   await type('Message');
   expect(timelineRender).toHaveBeenCalledTimes(openRenders);
+});
+
+it('does not count synthetic timeline divider assistant blocks toward the search trigger threshold', async () => {
+  mocks.transcript = {
+    blocks: [
+      ...blocks(10),
+      {
+        id: 'div-model',
+        kind: 'assistant',
+        text: 'Model switched: model-b',
+        meta: {
+          source: 'model_change',
+          modelChange: { previousModelId: 'model-a', modelId: 'model-b' },
+        },
+        streaming: false,
+        createdAt: 11,
+        updatedAt: 11,
+        clientReceivedAt: 11,
+      },
+      {
+        id: 'div-effort',
+        kind: 'assistant',
+        text: 'Thinking Effort: high',
+        meta: {
+          source: 'reasoning_effort_change',
+          reasoningEffortChange: { previous: 'medium', next: 'high' },
+        },
+        streaming: false,
+        createdAt: 12,
+        updatedAt: 12,
+        clientReceivedAt: 12,
+      },
+      {
+        id: 'div-compaction',
+        kind: 'assistant',
+        text: 'Context compressed (128000 -> 32000).',
+        meta: {
+          source: 'chat_compression',
+          contextCompression: {
+            phase: 'done',
+            originalTokenCount: 128_000,
+            newTokenCount: 32_000,
+            originalTokenCountIsEstimated: false,
+            newTokenCountIsEstimated: false,
+          },
+        },
+        streaming: false,
+        createdAt: 13,
+        updatedAt: 13,
+        clientReceivedAt: 13,
+      },
+    ],
+  };
+
+  await render({ threshold: 10 });
+  expect(trigger()).toBeNull();
 });

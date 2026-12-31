@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -9,8 +9,7 @@ const workspaceCwd = '/tmp/continuation-primary';
 
 // The workspace tree is the live-state-owned surface: its rows merge the
 // live-state ticks (and the continuation watermark) through the catalog
-// store. The cross-workspace Recent region re-reads raw pages on its own
-// 10 s cadence and is asserted separately.
+// store. The cross-workspace Recent region re-reads raw pages separately.
 function treeBadge(page: Page) {
   return page
     .locator(`[data-sidebar-workspace="${workspaceCwd}"]`)
@@ -47,14 +46,14 @@ function scenarioSessions() {
   ];
 }
 
-function scenarioCapabilities() {
+function scenarioCapabilities({ liveState = true } = {}) {
   return {
     sessionLiveStatePollIntervalMs: 250,
     features: [
       'session_events',
       'session_source_metadata',
       'workspace_session_metadata',
-      'workspace_session_live_state',
+      ...(liveState ? ['workspace_session_live_state'] : []),
       'workspace_qualified_rest_core',
     ],
     workspaces: [
@@ -164,8 +163,8 @@ test('a newer live terminal watermark clears the tree badge ahead of any catalog
 
   // The continuation settled: the live watermark advances past the row's
   // persisted activity while the session is idle again. The raw catalog
-  // fixture still carries the flag and the Recent region only re-reads every
-  // 10 s, so clearing within 5 s proves the watermark path, not a re-read.
+  // fixture still carries the flag, so only the newer live watermark can
+  // clear this badge.
   await installLiveStateOverride(page, {
     hasActivePrompt: false,
     updatedAt: '2026-01-01T00:09:00.000Z',
@@ -182,7 +181,8 @@ test('the Recent region clears the badge on its raw catalog re-read', async ({
     displayName: 'current-chat',
     sessions: scenarioSessions(),
     sessionCatalogVersion: { generation: 'continuation-gen', revision: 1 },
-    capabilities: scenarioCapabilities(),
+    // A healthy live-state channel extends the idle poll from 10 s to 60 s.
+    capabilities: scenarioCapabilities({ liveState: false }),
   });
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),

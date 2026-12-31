@@ -76,4 +76,25 @@ class ManagedSessionDiagnosticsServiceTest {
         assertThat(result.path("statistics").isNull()).isTrue();
         verify(records).findModelDiagnostics("tenant", "session");
     }
+
+    @Test
+    void publishesV2StatisticsAndAuthoritativePromptCountWithOpenApiConformance() throws Exception {
+        var v2 = new ObjectMapper().readTree(VerificationFixtures.moduleRoot()
+                .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v2.fixtures.json").toFile())
+                .get("valid").get(0).get("body").get("statistics");
+        var session = mock(SessionRecord.class);
+        when(session.sessionId()).thenReturn("session");
+        when(sessions.requireReadableSession("tenant", "actor", "session")).thenReturn(session);
+        when(records.findModelDiagnostics("tenant", "session")).thenReturn(new ModelDiagnostics(
+                null, v2, null, 20L, 0L, 20L, false, List.of()));
+        when(records.countSessionTurns("tenant", "session")).thenReturn(3L);
+
+        JsonNode result = service.statistics("tenant", "actor", "session");
+        assertThat(OpenApiContract.load().validate("/components/schemas/ManagedDiagnosticStats", result)).isEmpty();
+        assertThat(result.path("promptCount").asLong()).isEqualTo(3L);
+        assertThat(result.at("/statistics/version").asInt()).isEqualTo(2);
+        assertThat(result.at("/statistics/totals/timing/totalTimedGenerationMs").asLong()).isEqualTo(2030L);
+        assertThat(result.at("/statistics/totals/timing/totalOutputSpeedTokens").asLong()).isEqualTo(612L);
+        assertThat(result.at("/statistics/totals/timing/totalOutputSpeedDurationMs").asLong()).isEqualTo(2450L);
+    }
 }

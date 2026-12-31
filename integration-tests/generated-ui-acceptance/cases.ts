@@ -27,7 +27,6 @@ import {
   comparatorMonthlyEquivalent,
   comparatorPayment,
   type ComparatorInputs,
-  type Plan,
 } from './fixtures.js';
 import {
   SHOW_TOOL,
@@ -324,12 +323,25 @@ export async function runBillSplitter(
     const copied = await env.page.evaluate(() =>
       navigator.clipboard.readText(),
     );
+    const [totalLine = '', ...shareLines] = copied
+      .split(/\r?\n/)
+      .filter((line) => line.trim());
+    const expectedShares = billShares(BILL_SCENARIO);
     return checks.expect(
       'copies-current',
       'case 1 / R5',
-      parseAmounts(copied).includes(billTotal(BILL_SCENARIO)),
+      parseSingleAmount(totalLine) === billTotal(BILL_SCENARIO) &&
+        shareLines.length === expectedShares.length &&
+        expectedShares.every((share, index) => {
+          const amounts = parseAmounts(shareLines[index]);
+          return (
+            amounts.pop() === share &&
+            (amounts.length === 0 ||
+              (amounts.length === 1 && amounts[0] === (index + 1) * 100))
+          );
+        }),
       copied
-        ? `clipboard holds "${copied.slice(0, 80)}"`
+        ? `expected the current total and ${expectedShares.length} ordered shares in the clipboard. Saw "${copied.slice(0, 200)}"`
         : 'nothing reached the clipboard',
     );
   });
@@ -522,28 +534,41 @@ export async function runChecklist(
   const added = await checks.guard('add', 'case 2', async () => {
     await setValue(view, 'new-item', 'Agenda');
     const add = view.locator('#add');
-    // Commit any draft change before observing the Add click.
-    await add.focus();
-    await waitForStill(add);
-    firstAdd.outcome = await saveOutcome(card, () => add.click());
     const expected = [{ text: 'Agenda', checked: false }];
-    if (
-      sameState(await readState(card, expected), expected) &&
-      firstAdd.outcome === 'saved'
-    ) {
+    const readback = async () => {
+      if (!sameState(await readState(card, expected), expected)) {
+        return 'the first item did not appear';
+      }
+      if (firstAdd.outcome !== 'saved') return;
       let probe: Page | undefined;
       try {
         probe = await env.context.newPage();
         const opened = await openChecklist(probe, new URL(sessionUrl));
         const restored = await readState(opened.card, expected);
-        firstAdd.readbackError = sameState(restored, expected)
+        return sameState(restored, expected)
           ? undefined
           : `first Add showed "saved", but a new tab restored ${JSON.stringify(restored)}`;
       } catch (error) {
-        firstAdd.readbackError = `could not verify the first Add in a new tab: ${String(error)}`;
+        return `could not verify the first Add in a new tab: ${String(error)}`;
       } finally {
         await probe?.close().catch(() => {});
       }
+    };
+    let addedOnBlur = false;
+    firstAdd.outcome = await saveOutcome(card, async () => {
+      await add.focus();
+      await waitForStill(add);
+      addedOnBlur = sameState(await itemStates(view), expected);
+      return addedOnBlur;
+    });
+    if (firstAdd.outcome === 'saved') firstAdd.readbackError = await readback();
+    if (
+      firstAdd.readbackError !== undefined &&
+      firstAdd.outcome !== 'saving' &&
+      (!addedOnBlur || (await add.isEnabled()))
+    ) {
+      firstAdd.outcome = await saveOutcome(card, () => add.click());
+      firstAdd.readbackError = await readback();
     }
     for (const label of ['Notes', 'Actions']) {
       await addItem(view, label);
@@ -901,6 +926,8 @@ export function parseSubmittedInputs(
 /** How long a click holds the button down, like a person's click. */
 const HUMAN_CLICK_MS = 150;
 
+const ESCAPE_ROOM = /escape[\s-]*room|密室/i;
+
 export const FORM_VALUES: Record<string, string> = {
   activity: 'escape-room',
   date: '2026-12-05',
@@ -909,8 +936,37 @@ export const FORM_VALUES: Record<string, string> = {
   notes: 'two vegetarians',
 };
 
-/** Activity form: edits send nothing; one explicit submission sends every field once. */
-function submittedParameters(
+/** What the view wrote, when the message is one its own button sent. */
+export function sentByView(message: string): string | undefined {
+  return /^\[Written by the interactive view [^\n]*\]\n([\s\S]+)$/.exec(
+    message,
+  )?.[1];
+}
+
+const NUMBER_WORDS = {
+  participants: {
+    label: '人数|participants?|people|headcount|group|party',
+    unit: '[个位名]|人(?!均)|participants?|people|persons?|of us',
+  },
+  budget: {
+    label: '预算|人均|每人|budget|CNY|RMB|¥',
+    unit: '元|块|CNY|RMB|yuan|per |each|/ ?(?:人|person)',
+  },
+};
+
+/** Whether the text gives this field its number, not the other field's. */
+function namesNumber(text: string, field: 'participants' | 'budget'): boolean {
+  const own = NUMBER_WORDS[field];
+  const other = NUMBER_WORDS[field === 'budget' ? 'participants' : 'budget'];
+  const number = `(?<![\\d.-])${FORM_VALUES[field]}(?!\\.?\\d)`;
+  return new RegExp(
+    `${number} *(?:${own.unit})|` +
+      `(?:${own.label})(?:(?!${other.label})\\D)*${number}(?! *(?:${other.unit}))`,
+    'i',
+  ).test(text);
+}
+
+function submittedForm(
   env: AcceptanceEnv,
   requestMark: number,
   priorUserTurns: number,
@@ -918,22 +974,22 @@ function submittedParameters(
   for (const request of env.mainRequests().slice(requestMark)) {
     const userMessages = request.messages.filter(({ role }) => role === 'user');
     for (const message of userMessages.slice(priorUserTurns)) {
-      const text = messageText(message.content);
-      if (text.includes('"inputs"')) return text;
+      const text = sentByView(messageText(message.content));
+      if (text !== undefined) return text;
     }
   }
   return undefined;
 }
 
-interface ContinuationEntry {
+interface MessageEntry {
   state: string | null;
   text: string;
 }
 
-/** Records every change of the card's continuation status from now on. */
-async function recordContinuation(app: Frame): Promise<void> {
+/** Records every change of the card's message status from now on. */
+async function recordMessages(app: Frame): Promise<void> {
   await app.evaluate(() => {
-    const status = document.getElementById('continuation-status');
+    const status = document.getElementById('message-status');
     const log: Array<{ state: string | null; text: string }> = [];
     const push = () => {
       const entry = {
@@ -952,21 +1008,20 @@ async function recordContinuation(app: Frame): Promise<void> {
         characterData: true,
         subtree: true,
       });
-    (globalThis as { __continuationLog?: typeof log }).__continuationLog = log;
+    (globalThis as { __messageLog?: typeof log }).__messageLog = log;
   });
 }
 
-async function continuationLog(app: Frame): Promise<ContinuationEntry[]> {
+async function messageLog(app: Frame): Promise<MessageEntry[]> {
   return app
     .evaluate(
       () =>
-        (globalThis as { __continuationLog?: ContinuationEntry[] })
-          .__continuationLog ?? [],
+        (globalThis as { __messageLog?: MessageEntry[] }).__messageLog ?? [],
     )
     .catch(() => []);
 }
 
-function describeLog(log: ContinuationEntry[]): string {
+function describeLog(log: MessageEntry[]): string {
   return log
     .map((entry) =>
       entry.text
@@ -976,6 +1031,7 @@ function describeLog(log: ContinuationEntry[]): string {
     .join(' → ');
 }
 
+/** Activity form: edits send nothing; one click on the form's own button sends every field once. */
 export async function runActivityForm(
   env: AcceptanceEnv,
   prompt: string,
@@ -1001,40 +1057,37 @@ export async function runActivityForm(
   });
 
   let repliesBefore: number | undefined;
-  let hasSubmittedParameters = false;
+  let hasSubmitted = false;
   await checks.guard(
     'one-submission',
     'case 3 / R3',
     async () => {
-      const button = app.locator('#continue-analysis');
+      const button = view.locator('#submit');
       await settle(
         () => button.isEnabled(),
         (enabled) => enabled,
         10_000,
       );
       await button.scrollIntoViewIfNeeded();
-      await recordContinuation(app);
+      await recordMessages(app);
       repliesBefore = (await env.assistantTexts()).length;
       const beforeClick = env.mainRequests();
       const clickMark = beforeClick.length;
       const turnsBefore = Math.max(0, ...beforeClick.map(userTurns));
-      const submission = () => submittedParameters(env, clickMark, turnsBefore);
-      // First attempt straight after typing, at a person's pace: a zero-delay
-      // synthetic click releases the button inside the few milliseconds the
-      // host disables it while the edited field loses focus, so the browser
-      // drops the click. It counts only if it reaches a submitted model request
-      // without another click.
+      const submission = () => submittedForm(env, clickMark, turnsBefore);
+      // First attempt straight after typing, at a person's pace. It counts only
+      // if it reaches a submitted model request without another click.
       await button.click({ delay: HUMAN_CLICK_MS });
       // A click that changes nothing within 5 s did nothing; one that started a
       // send gets the host's review and admission windows to settle.
       let afterFirst = await settle(
-        () => continuationLog(app),
+        () => messageLog(app),
         (log) => log.length > 1,
         5_000,
       );
       if (afterFirst.length > 1) {
         afterFirst = await settle(
-          () => continuationLog(app),
+          () => messageLog(app),
           (log) => {
             const last = log[log.length - 1]?.state;
             return last !== 'pending' && last !== null;
@@ -1043,7 +1096,7 @@ export async function runActivityForm(
         );
         await settle(
           async () => submission(),
-          (parameters) => parameters !== undefined,
+          (text) => text !== undefined,
           afterFirst.some((entry) => entry.state === 'accepted') ? 30_000 : 0,
         );
       }
@@ -1060,38 +1113,46 @@ export async function runActivityForm(
       }
       await settle(
         async () => submission(),
-        (parameters) => parameters !== undefined,
+        (text) => text !== undefined,
         60_000,
       );
       await env.waitForIdle();
       const submitted = submission();
-      hasSubmittedParameters = submitted !== undefined;
+      hasSubmitted = submitted !== undefined;
       const afterClick = env.mainRequests().slice(clickMark);
       const newTurns =
         Math.max(turnsBefore, ...afterClick.map(userTurns)) - turnsBefore;
-      const log = await continuationLog(app);
+      const log = await messageLog(app);
       checks.expect(
         'one-submission',
         'case 3 / R3',
-        hasSubmittedParameters && newTurns === 1,
+        hasSubmitted && newTurns === 1,
         `${newTurns} submitted user turn(s); status: ${describeLog(log)}`,
       );
-      const inputs = parseSubmittedInputs(submitted ?? '');
-      const missing = Object.entries(FORM_VALUES).filter(
-        ([id, value]) => inputs[id]?.value !== value,
+      // The date also contains the participant count.
+      const withoutDate = (submitted ?? '').replaceAll(FORM_VALUES.date, '');
+      const sent = {
+        activity: ESCAPE_ROOM.test(withoutDate),
+        date: withoutDate !== submitted,
+        participants: namesNumber(withoutDate, 'participants'),
+        budget: namesNumber(withoutDate, 'budget'),
+        notes: withoutDate.includes(FORM_VALUES.notes),
+      };
+      const missing = Object.entries(sent).flatMap(([id, found]) =>
+        found ? [] : [id],
       );
       checks.expect(
         'submits-every-field',
         'case 3',
-        hasSubmittedParameters && missing.length === 0,
-        `missing or different: ${JSON.stringify(Object.fromEntries(missing.map(([id]) => [id, inputs[id]?.value])))}`,
+        hasSubmitted && missing.length === 0,
+        `missing: ${missing.join(', ')}; sent: "${(submitted ?? '').slice(0, 200)}"`,
       );
       const status = log[log.length - 1]?.state ?? null;
       checks.expect(
         'reports-acceptance',
         'case 3',
         status === 'accepted',
-        `continuation status: ${describeLog(log)}`,
+        `message status: ${describeLog(log)}`,
       );
       return true;
     },
@@ -1104,12 +1165,12 @@ export async function runActivityForm(
 
   await checks.guard('answer-uses-values', 'case 3', async () => {
     const replyIndex = repliesBefore;
-    if (!hasSubmittedParameters || replyIndex === undefined) {
+    if (!hasSubmitted || replyIndex === undefined) {
       return checks.add(
         'answer-uses-values',
         'case 3',
         'not-applicable',
-        'no parameter submission reached the model',
+        'no submission reached the model',
       );
     }
     // The answer to the submission is the first reply after it; a long
@@ -1137,7 +1198,7 @@ export async function runActivityForm(
       'i',
     );
     const matched = {
-      activity: /escape[\s-]*room|密室/i.test(body),
+      activity: ESCAPE_ROOM.test(body),
       date: date.test(body),
       participants: Number(count) === Number(FORM_VALUES.participants),
       budget: budget.test(body),
@@ -1280,25 +1341,31 @@ async function followUpComparator(env: AcceptanceEnv, prompt: string) {
   return card;
 }
 
-function csvPayment(csv: string, plan: Plan): number | undefined {
+function csvPaymentsMatch(csv: string, inputs: ComparatorInputs): boolean {
   const [header, ...rows] = csv.trim().split(/\r?\n/);
   if (!/^(?:"plan"|plan)\s*,\s*(?:"payment"|payment)$/i.test(header.trim())) {
-    return undefined;
+    return false;
   }
-  const selectedPayments: string[] = [];
+  const expected = new Map<string, number>(
+    PLANS.map((plan) => [plan, comparatorPayment(plan, inputs)]),
+  );
   for (const row of rows) {
     if (!row.trim()) continue;
     const fields =
       /^\s*(?:"([a-z]+)"|([a-z]+))\s*,\s*(?:"([^"]+)"|([^,"]+))\s*$/i.exec(row);
-    if (!fields) return undefined;
+    if (!fields) return false;
     const [, quotedPlan, barePlan, quotedPayment, barePayment] = fields;
     const key = (quotedPlan ?? barePlan).toLowerCase();
-    if (!PLANS.some((candidate) => candidate === key)) return undefined;
-    if (key === plan) selectedPayments.push(quotedPayment ?? barePayment);
+    const payment = expected.get(key);
+    if (
+      payment === undefined ||
+      parseSingleAmount(quotedPayment ?? barePayment) !== payment
+    ) {
+      return false;
+    }
+    expected.delete(key);
   }
-  return selectedPayments.length === 1
-    ? parseSingleAmount(selectedPayments[0])
-    : undefined;
+  return expected.size === 0;
 }
 
 /** Comparator: monthly equivalent vs payment, extension across turns, export, reset. */
@@ -1310,6 +1377,7 @@ export async function runComparator(
   await env.startSession(prompts.initial);
   const first = await env.waitForCard(0);
   await env.waitForIdle();
+  const firstId = await comparatorCardId(first.view).catch(() => null);
   // A view without a contract control still reports every check: the reads
   // degrade to null and the checks that need them fail with the reason.
   const initialSeats = await first.view
@@ -1384,12 +1452,27 @@ export async function runComparator(
         .locator('#support')
         .isChecked()
         .catch(() => false);
-      const reusedView = updated.view === first.view;
+      // A revision replaces the first card with a static entry that points
+      // at the follow-up card and runs nothing.
+      const firstEntry = env.page.locator(
+        `[data-transcript-tool-call-id="${firstId}"]`,
+      );
+      const replacedBy = await settle(
+        () =>
+          firstEntry
+            .locator('[data-generated-ui-replaced-by]')
+            .first()
+            .getAttribute('data-generated-ui-replaced-by', { timeout: 1_000 })
+            .catch(() => null),
+        (value) => value === updated.id,
+        Math.min(env.cardTimeoutMs, 5_000),
+      );
+      const firstFrames = await firstEntry.locator('iframe').count();
       return checks.expect(
         'extends-existing-card',
         'R5',
-        reusedView && support,
-        `follow-up call=${updated.id}, reused original view=${reusedView}, support=${support}`,
+        !!firstId && replacedBy === updated.id && firstFrames === 0 && support,
+        `first call=${firstId}, follow-up call=${updated.id}, first replaced by=${replacedBy}, frames left in the first card=${firstFrames}, support=${support}`,
       );
     },
     [
@@ -1451,8 +1534,8 @@ export async function runComparator(
     return checks.expect(
       'exports-current-csv',
       'case 4 / R5',
-      csvPayment(csv, COMPARATOR_SELECTED_PLAN) === expected,
-      `CSV did not contain the current payment for ${COMPARATOR_SELECTED_PLAN}: ${csv.slice(0, 120)}`,
+      csvPaymentsMatch(csv, inputs),
+      `expected one current payment for each plan at ${inputs.seats} seats. Saw "${csv.slice(0, 120)}"`,
     );
   });
 

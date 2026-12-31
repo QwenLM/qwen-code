@@ -160,7 +160,7 @@ class ServerEnvironmentTest {
                 + "spring.config.import: file:" + imported + "\n");
         // A named file's profile variant keeps its extension.
         Path profile = write("etc/application-edge.yml",
-                "qwen.managed-agent.harness.base-url: http://127.0.0.1:4171\n");
+                "qwen.managed-agent.harness.claim-deadline: 90s\n");
         Path beside = write("dist/config/application.yml", "server.port: 9090\n");
         List<ManagedAgentPreflight.Check> checks = new ArrayList<>();
         ManagedAgentPreflight.Prepared prepared = prepare(named("file:" + named
@@ -171,8 +171,8 @@ class ServerEnvironmentTest {
         ConfigurableEnvironment environment = prepared.environment();
         assertEquals("9090", environment.getProperty("server.port"));
         assertEquals("127.0.0.2", environment.getProperty("server.address"));
-        assertEquals("http://127.0.0.1:4171",
-                environment.getProperty("qwen.managed-agent.harness.base-url"));
+        assertEquals("90s",
+                environment.getProperty("qwen.managed-agent.harness.claim-deadline"));
         // The packaged defaults are read too, and listed as no file.
         assertEquals("qwen-managed-agent-server",
                 environment.getProperty("spring.application.name"));

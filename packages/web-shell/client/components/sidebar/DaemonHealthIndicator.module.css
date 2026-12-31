@@ -1,0 +1,85 @@
+.button {
+  position: relative;
+}
+
+.dot {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  pointer-events: none;
+  box-shadow: 0 0 0 1.5px var(--sidebar-background);
+}
+
+.dotWarning {
+  background: var(--warning-color);
+}
+
+.dotError {
+  background: var(--error-color);
+}
+
+.cornerCount {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  box-shadow: 0 0 0 1.5px var(--sidebar-background);
+}
+
+.inlineBadge {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.inlineDot {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+
+.toneWarning {
+  color: var(--warning-color);
+  background: color-mix(
+    in srgb,
+    var(--warning-color) 18%,
+    var(--sidebar-background)
+  );
+  border: 1px solid color-mix(in srgb, var(--warning-color) 42%, transparent);
+}
+
+.toneError {
+  color: var(--error-color);
+  background: color-mix(
+    in srgb,
+    var(--error-color) 18%,
+    var(--sidebar-background)
+  );
+  border: 1px solid color-mix(in srgb, var(--error-color) 42%, transparent);
+}

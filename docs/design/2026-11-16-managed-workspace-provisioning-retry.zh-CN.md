@@ -12,10 +12,9 @@
 
 ## 执行顺序
 
-1. 保留可选的 Session 创建时异步预热，让准备工作可以提前开始。
-2. 未提交且不在取消中的 Workspace Turn 加载 Harness 前，启动或加入 Broker 已有的 warm 操作，并等待完成。
-3. 等待 warm 及其 `environment.ready` 事件发布完成后，加载 Harness Session。load 仍会检查 daemon Workspace 是否 active；Broker warm 完成本身不证明 daemon 已激活。
-4. 通过现有 admission 和 journal fencing 提交原 Turn。
+1. 未提交且不在取消中的 Workspace Turn 加载 Harness 前，启动或加入 Broker 已有的 warm 操作，并等待完成。
+2. 等待 warm 及其 `environment.ready` 事件发布完成后，加载 Harness Session。load 仍会检查 daemon Workspace 是否 active；Broker warm 完成本身不证明 daemon 已激活。
+3. 通过现有 admission 和 journal fencing 提交原 Turn。
 
 生产派发器已经使用虚拟线程。有时限的 future 等待不会占用固定的派发工作线程池，现有独立调度器继续为 Turn 续租。
 
@@ -36,6 +35,10 @@ future 等待和重试退避均切成不超过一秒的间隔，让循环能够�
 准备成功后的 load 拒绝继续走普通重试策略。具名 503 `workspace_runtime_unavailable` 原本就保留自己的 code；同时让旧 409 `workspace_unavailable` 在耗尽预算时保留自己的 code。因此永久 blocked 的 daemon Workspace 仍会终止。不扩展 pool/ownership 豁免、generation churn 上限或提交后重试。
 
 不修改 daemon 路由、租户检查、Workspace 授权、storage claim、API schema 或数据库操作。明确的代价是：未提交的 Workspace Turn 会等待已启用的 Runtime 准备，即使最终响应不使用工具。
+
+## 热态 Turn 补充（#23371）
+
+Broker 现在为每个已认证的存活绑定记录有界的确认新鲜度时间戳（`DEFAULT_CONFIRM_FRESHNESS = 30s`，在 `EmbeddedRuntimeBroker` 上启用），仅在持久化认证或 `provisioner.confirm` 成功后更新。当存活绑定仍处于 `READY`、未在 drain、本地可用（`isUsable`）、部署证据有效且处于新鲜度窗口内时，`ensureBinding` 跳过冗余远端 `confirm()` 调用——消除 Java 预热、Harness 并行 `broker.warm()` 与随后 acquire 之间的重复远端探测。对于已经挂载的 Workspace Session（`harnessBootId != null`），`prepareRuntime` 会先检查 `RuntimeWarmer.isWarm(sessionId)`，若绑定已在窗口内确认就绪则立即返回，跳过阻塞预热以及重复的 `environment.provisioning`/`environment.ready` 事件。对于共享的外部 Workspace，`isWarm` 仍会询问提供方容器此后是否已终止；如果已终止，则执行完整准备（见[终止设计](2026-12-27-managed-external-worker-termination.zh-CN.md#5-worker-没有回应时broker-主动询问)）。冷启动（`harnessBootId == null`）、过期或重启后的绑定、维护 CLI 工具以及默认/mock 的 `RuntimeWarmer` 实现仍保留完整的同步准备与实时确认。
 
 ## 验证与验收
 

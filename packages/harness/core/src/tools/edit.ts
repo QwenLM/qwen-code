@@ -7,8 +7,8 @@
 
 import { withFileWriteFeedback } from './file-write-feedback.js';
 import { editContract } from '../codemode/contracts.js';
-
-
+import { fileMutationObservation } from './file-mutation-observation.js';
+import { mergeToolObservation } from '../tool-executor/tool-observation-runtime.js';
 import {
   FileWriteContentChangedError,
   withFileWriteLock,
@@ -25,8 +25,8 @@ import {
   type FileState,
   type FileStateCache,
 } from '../utils/fileStateCache.js';
+import type { Stats } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
-import fs from 'node:fs';
 import * as path from 'node:path';
 import * as Diff from 'diff';
 import { formatFileSize } from '../utils/fileUtils.js';
@@ -68,12 +68,16 @@ import {
 import { runLogger } from '../utils/runLogger.js';
 import { CORE_TOOL_SET } from './definitions/coreTools.js';
 import { EDIT_PARAMETER_SCHEMA } from './definitions/edit-parameters.js';
+import {
+  EDIT_PARAM_NEW_STRING,
+  EDIT_PARAM_REPLACE_ALL,
+} from './definitions/base-declarations.js';
 import { activateConditionalSkillsForPath } from './jit-context.js';
 import {
   FileNotTextError,
   notTextWriteRefusal,
   preserveBOM,
-  readFileWithMetadata,
+  readFileWithMetadataAsync,
   writeTextContent,
   type LineEndingType,
   type NotTextReason,
@@ -533,19 +537,21 @@ interface CalculatedEdit {
   lineEndings: LineEndingType;
 }
 
+type EditValidationPhase = 'validation' | 'execution';
+
 // ────────────────────────────────────────────────────────────────────────────
 // Sync file reader for edit
 // ────────────────────────────────────────────────────────────────────────────
 
-function readFileForEdit(absoluteFilePath: string): {
+async function readFileForEdit(absoluteFilePath: string): Promise<{
   content: string;
   fileExists: boolean;
   encoding: BufferEncoding;
   lineEndings: LineEndingType;
   notText?: NotTextReason;
-} {
+}> {
   try {
-    const meta = readFileWithMetadata(absoluteFilePath);
+    const meta = await readFileWithMetadataAsync(absoluteFilePath);
     return {
       content: meta.content,
       fileExists: true,
@@ -563,6 +569,15 @@ function readFileForEdit(absoluteFilePath: string): {
       };
     }
     throw e;
+  }
+}
+
+class EditReadPermissionDeniedError extends Error {
+  readonly modelContent =
+    '<tool_use_error>File is covered by a Read deny rule in your permission settings and cannot be edited.</tool_use_error>';
+
+  constructor() {
+    super('Read permission denied for this file.');
   }
 }
 
@@ -594,8 +609,29 @@ class EditToolInvocation
     return [{ path: this.resolvedPath }];
   }
 
-  private editErrorResult(error: NonNullable<CalculatedEdit['error']>, _editData?: CalculatedEdit): ToolResult {
+  private appendLifecycleTelemetry(
+    ctx: ToolUseContext | undefined,
+    phase: EditValidationPhase,
+    fields: Parameters<
+      NonNullable<ToolUseContext['lifecycleTelemetry']>['appendValidation']
+    >[0],
+  ): void {
+    if (phase === 'validation') {
+      ctx?.lifecycleTelemetry?.appendValidation(fields);
+    } else {
+      ctx?.lifecycleTelemetry?.appendExecution(fields);
+    }
+  }
+
+  private editErrorResult(error: NonNullable<CalculatedEdit['error']>, editData?: CalculatedEdit): ToolResult {
+    const matched = [ToolErrorType.EDIT_NO_OCCURRENCE_FOUND, ToolErrorType.EDIT_EXPECTED_OCCURRENCE_MISMATCH].includes(error.type);
     return {
+      data: { tool_observation_json: mergeToolObservation(undefined, {
+        file_mutation: { guard_reason: error.guardReason },
+        edit: { allow_multiple: this.params.replace_all === true,
+          ...(matched && editData && { match_count: editData.occurrences, applied_count: 0 }),
+          outcome: matched ? 'match_rejected' : 'precondition_failed' },
+      }) },
       llmContent: error.raw,
       returnDisplay: `Error: ${error.display}`,
       error: {
@@ -607,12 +643,17 @@ class EditToolInvocation
 
   private editPreparationFailure(error: unknown): ToolResult {
     const errorMsg = error instanceof Error ? error.message : String(error);
+    const modelContent =
+      error instanceof EditReadPermissionDeniedError
+        ? error.modelContent
+        : undefined;
     return {
-      llmContent: `Error preparing edit: ${errorMsg}`,
+      llmContent: modelContent ?? `Error preparing edit: ${errorMsg}`,
       returnDisplay: `Error preparing edit: ${errorMsg}`,
       error: {
         message: errorMsg,
         type: ToolErrorType.EDIT_PREPARATION_FAILURE,
+        ...(modelContent !== undefined && { modelContent }),
       },
     };
   }
@@ -630,6 +671,7 @@ class EditToolInvocation
         this.params,
         ctx.fileReadState ?? this.config.fileReadState,
         ctx,
+        'validation',
       );
       return editData.error ? this.editErrorResult(editData.error, editData) : undefined;
     } catch (error) {
@@ -647,6 +689,7 @@ class EditToolInvocation
     params: EditToolParams,
     fileReadState: FileStateCache = this.config.fileReadState,
     ctx?: ToolUseContext,
+    telemetryPhase: EditValidationPhase = 'execution',
   ): Promise<CalculatedEdit> {
     const readPermission = await fileReadPermission(
       {
@@ -657,11 +700,15 @@ class EditToolInvocation
       this.resolvedPath,
     );
     if (readPermission.denied) {
-      throw new Error('Read permission denied for this file.');
+      this.appendLifecycleTelemetry(ctx, telemetryPhase, {
+        read_state_reason: 'permission_blocked',
+        recovered: false,
+      });
+      throw new EditReadPermissionDeniedError();
     }
     // File size limit check before reading
     try {
-      const stat = fs.statSync(this.resolvedPath);
+      const stat = await fsPromises.stat(this.resolvedPath);
       if (stat.size > MAX_EDIT_FILE_SIZE) {
         return {
           currentContent: null,
@@ -691,7 +738,7 @@ class EditToolInvocation
       encoding,
       lineEndings,
       notText,
-    } = readFileForEdit(this.resolvedPath);
+    } = await readFileForEdit(this.resolvedPath);
 
     if (notText) {
       const refusal = notTextWriteRefusal(notText);
@@ -786,32 +833,24 @@ class EditToolInvocation
         fileStateCache.get(this.resolvedPath),
         ctx?.resultConsumption,
       );
-      if (
-        (!lastRead || lastRead.isPartialView) &&
-        !readPermission.autoAllowed
-      ) {
-        return {
-          currentContent: originalFileContents,
-          newContent: originalFileContents,
-          occurrences: 0,
-          isNewFile: false,
-          error: {
-            display: `File has not been read yet. Read it first before editing.`,
-            raw: `File has not been read yet. Read it first before writing to it.`,
-            type: ToolErrorType.FILE_UNEXPECTEDLY_MODIFIED,
-            guardReason: 'read_required',
-          },
-          encoding,
-          lineEndings,
-        };
-      }
+      this.appendLifecycleTelemetry(ctx, telemetryPhase, {
+        read_state_reason: !lastRead
+          ? 'missing'
+          : !isFullFileRead(lastRead)
+            ? 'partial'
+            : 'recorded',
+        recovered: false,
+      });
 
       if (lastRead)
         try {
           const lastWriteTime = Math.floor(
-            fs.statSync(this.resolvedPath).mtimeMs,
+            (await fsPromises.stat(this.resolvedPath)).mtimeMs,
           );
           if (lastWriteTime > lastRead.timestamp) {
+            this.appendLifecycleTelemetry(ctx, telemetryPhase, {
+              read_state_reason: 'stale',
+            });
             const isFullRead = isFullFileRead(lastRead);
             if (
               (!isFullRead ||
@@ -849,6 +888,9 @@ class EditToolInvocation
     const matchError = getEditMatchError(params, occurrences, replaceAll);
 
     if (matchError) {
+      this.appendLifecycleTelemetry(ctx, telemetryPhase, {
+        match_result: occurrences === 0 ? 'no_match' : 'ambiguous',
+      });
       return {
         currentContent: originalFileContents,
         newContent: originalFileContents,
@@ -954,6 +996,7 @@ class EditToolInvocation
     ctx?: ToolUseContext,
   ): Promise<ToolResult> {
     const fileReadState = ctx?.fileReadState ?? this.config.fileReadState;
+    const initialRead = fileReadState.get(this.resolvedPath);
     let editData: CalculatedEdit;
     try {
       editData = await this.calculateEdit(this.params, fileReadState, ctx);
@@ -1023,22 +1066,23 @@ class EditToolInvocation
           editData.staleRecovered =
             !editData.isNewFile &&
             !!previous &&
-            Math.floor(fs.statSync(this.resolvedPath).mtimeMs) >
+            Math.floor((await fsPromises.stat(this.resolvedPath)).mtimeMs) >
               previous.timestamp &&
             !isSameFileContent(previous, editData.currentContent ?? '');
           // Ensure parent directory exists
           await this.ensureParentDirectoriesExistAsync(this.resolvedPath);
 
           // Write using writeTextContent with encoding + line ending preservation
+          let beforeWriteStat: Stats | undefined;
           await writeTextContent(
             target.ioPath,
             editData.newContent,
             editData.encoding,
             editData.lineEndings,
-            () => {
+            async () => {
               signal.throwIfAborted();
-              target.recheckBeforeWrite();
-              const beforeWrite = readFileForEdit(this.resolvedPath);
+              beforeWriteStat = target.recheckBeforeWrite();
+              const beforeWrite = await readFileForEdit(this.resolvedPath);
               if (beforeWrite.notText)
                 throw new FileNotTextError(beforeWrite.notText);
               if (
@@ -1055,6 +1099,14 @@ class EditToolInvocation
           // Update readFileState after write
           try {
             const postWriteStat = await fsPromises.stat(this.resolvedPath);
+            if (ctx?.messageId) {
+              ctx.fileHistory?.recordFileWrite(
+                target.ioPath,
+                ctx.messageId,
+                beforeWriteStat,
+                postWriteStat,
+              );
+            }
             const fileStateCache = fileReadState;
             fileStateCache.set(this.resolvedPath, {
               content: normalizeFileStateContent(editData.newContent),
@@ -1079,6 +1131,13 @@ class EditToolInvocation
       );
 
       if (writeError) return { ...this.editErrorResult(writeError, editData), returnDisplay: writeError.display };
+      ctx?.lifecycleTelemetry?.appendExecution({
+        recovered:
+          editData.staleRecovered === true ||
+          !initialRead ||
+          !isFullFileRead(initialRead),
+        match_result: 'matched',
+      });
       // Fire FileChanged hook (fire-and-forget, observability only)
       void this.config
         .getHookSystem()
@@ -1194,6 +1253,13 @@ class EditToolInvocation
           llmContent,
           returnDisplay: displayResult,
           toolUseResult,
+          data: { tool_observation_json: mergeToolObservation(undefined, {
+            file_mutation: fileMutationObservation(originalFile, editData.newContent, editData.isNewFile),
+            edit: { allow_multiple: toolUseResult.replaceAll,
+              match_count: editData.occurrences, applied_count: editData.occurrences,
+              outcome: editData.isNewFile ? 'created' : 'modified',
+              stale_recovered: editData.staleRecovered ?? false },
+          }) },
           fileWrite: {
             filePath: this.resolvedPath,
             workspacePath: this.config.getTargetDir(),
@@ -1209,13 +1275,20 @@ class EditToolInvocation
     } catch (error) {
       if (signal.aborted) throw error;
       const errorMsg = error instanceof Error ? error.message : String(error);
+      const modelContent =
+        error instanceof EditReadPermissionDeniedError
+          ? error.modelContent
+          : undefined;
       return {
-        llmContent: error instanceof FileNotTextError
-          ? errorMsg
-          : `Error executing edit: ${errorMsg}`,
+        llmContent:
+          modelContent ??
+          (error instanceof FileNotTextError
+            ? errorMsg
+            : `Error executing edit: ${errorMsg}`),
         returnDisplay: `Error writing file: ${errorMsg}`,
         error: {
           message: errorMsg,
+          ...(modelContent !== undefined && { modelContent }),
           type:
             error instanceof FileWriteContentChangedError
               ? ToolErrorType.FILE_UNEXPECTEDLY_MODIFIED
@@ -1264,9 +1337,31 @@ export class EditTool
   }
 
   override getSchema(modelId?: string) {
-    return {
+    const bundle = resolvePromptBundleForModel(modelId);
+    const base = {
       ...CORE_TOOL_SET.Edit,
-      description: getReplaceDescription(resolvePromptBundleForModel(modelId)),
+      description: getReplaceDescription(bundle),
+    };
+    if (bundle !== 'lean') {
+      return base;
+    }
+    return {
+      ...base,
+      parametersJsonSchema: {
+        ...EDIT_PARAMETER_SCHEMA,
+        properties: {
+          ...EDIT_PARAMETER_SCHEMA.properties,
+          [EDIT_PARAM_NEW_STRING]: {
+            ...EDIT_PARAMETER_SCHEMA.properties[EDIT_PARAM_NEW_STRING],
+            description:
+              'The text to replace it with (must be different from old_string)',
+          },
+          [EDIT_PARAM_REPLACE_ALL]: {
+            ...EDIT_PARAMETER_SCHEMA.properties[EDIT_PARAM_REPLACE_ALL],
+            description: 'Replace all occurrences of old_string (default false)',
+          },
+        },
+      },
     };
   }
 

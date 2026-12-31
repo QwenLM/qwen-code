@@ -55,10 +55,14 @@ export interface SDKTestHelperOptions {
  * Helper class for SDK E2E tests
  * Provides isolated test environments for each test case
  */
+let activeUsageStatisticsOptIns = 0;
+let savedUsageStatisticsEnv: string | undefined;
+
 export class SDKTestHelper {
   testDir: string | null = null;
   testName?: string;
   private baseDir: string;
+  private usageStatisticsEnvCleared = false;
 
   constructor() {
     this.baseDir = process.env['E2E_TEST_FILE_DIR']!;
@@ -84,7 +88,12 @@ export class SDKTestHelper {
     // files stay visible to the next: a `.env` written by an earlier case made a
     // later write fail the prior-read check instead of the permission check it
     // was asserting, so the suite passed locally and failed only in CI.
-    await rm(this.testDir, { recursive: true, force: true });
+    await rm(this.testDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 200,
+    });
     await mkdir(this.testDir, { recursive: true });
 
     // Optionally create .qwen/settings.json for CLI configuration
@@ -105,11 +114,37 @@ export class SDKTestHelper {
           ? (optionsSettings['memory'] as Record<string, unknown>)
           : {};
 
+      const privacySettings =
+        typeof optionsSettings['privacy'] === 'object' &&
+        optionsSettings['privacy'] !== null
+          ? (optionsSettings['privacy'] as Record<string, unknown>)
+          : {};
+
+      // The env var outranks settings.json, so a suite opting in via settings
+      // must clear the harness default until the last opted-in helper cleans up.
+      if (privacySettings['usageStatisticsEnabled'] === true) {
+        if (!this.usageStatisticsEnvCleared) {
+          if (activeUsageStatisticsOptIns === 0) {
+            savedUsageStatisticsEnv =
+              process.env['QWEN_USAGE_STATISTICS_ENABLED'];
+          }
+          activeUsageStatisticsOptIns += 1;
+          this.usageStatisticsEnvCleared = true;
+        }
+        delete process.env['QWEN_USAGE_STATISTICS_ENABLED'];
+      } else {
+        this.restoreUsageStatisticsEnv();
+      }
+
       const settings = {
         ...optionsSettings,
         // Per-key merge: a suite opting back into one flag keeps the other
         // off.
         memory: { ...E2E_MEMORY_SETTINGS_DEFAULTS, ...memorySettings },
+        privacy: {
+          usageStatisticsEnabled: false,
+          ...privacySettings,
+        },
         telemetry: {
           enabled: false, // SDK tests don't need telemetry
         },
@@ -189,13 +224,31 @@ export class SDKTestHelper {
     return join(this.testDir, fileName);
   }
 
+  private restoreUsageStatisticsEnv(): void {
+    if (!this.usageStatisticsEnvCleared) return;
+    this.usageStatisticsEnvCleared = false;
+    if (--activeUsageStatisticsOptIns > 0) return;
+    if (savedUsageStatisticsEnv === undefined) {
+      delete process.env['QWEN_USAGE_STATISTICS_ENABLED'];
+    } else {
+      process.env['QWEN_USAGE_STATISTICS_ENABLED'] = savedUsageStatisticsEnv;
+    }
+    savedUsageStatisticsEnv = undefined;
+  }
+
   /**
    * Cleanup test directory
    */
   async cleanup(): Promise<void> {
+    this.restoreUsageStatisticsEnv();
     if (this.testDir && process.env['KEEP_OUTPUT'] !== 'true') {
       try {
-        await rm(this.testDir, { recursive: true, force: true });
+        await rm(this.testDir, {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 200,
+        });
       } catch (error) {
         if (process.env['VERBOSE'] === 'true') {
           console.warn('Cleanup warning:', (error as Error).message);

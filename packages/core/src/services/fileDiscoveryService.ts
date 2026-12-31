@@ -9,6 +9,7 @@ import type { QwenIgnoreFilter } from '../utils/qwenIgnoreParser.js';
 import { GitIgnoreParser } from '../utils/gitIgnoreParser.js';
 import {
   formatQwenIgnoreFileNames,
+  getQwenIgnoreFileNames,
   QwenIgnoreParser,
 } from '../utils/qwenIgnoreParser.js';
 import { isGitRepository } from '../utils/gitUtils.js';
@@ -146,6 +147,23 @@ export class FileDiscoveryService {
       return true;
     }
     return false;
+  }
+
+  /**
+   * Returns the resolved project root this discovery service is bound to.
+   */
+  getProjectRoot(): string {
+    return this.projectRoot;
+  }
+
+  /**
+   * Returns the root-level Qwen/agent ignore file paths configured on this
+   * service (whether or not each file currently exists on disk).
+   */
+  getQwenIgnoreFilePaths(): string[] {
+    return getQwenIgnoreFileNames(this.customIgnoreFiles).map((name) =>
+      path.join(this.projectRoot, name),
+    );
   }
 
   /**

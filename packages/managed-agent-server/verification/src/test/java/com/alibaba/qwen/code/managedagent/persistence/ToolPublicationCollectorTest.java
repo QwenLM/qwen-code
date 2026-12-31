@@ -948,6 +948,9 @@ public class ToolPublicationCollectorTest extends ToolPublicationRetentionStoreT
                     org.springframework.boot.autoconfigure.task.TaskSchedulingAutoConfiguration.class,
                     com.alibaba.qwen.code.managedagent.config.ManagedArtifactConfiguration.class);
             context.registerBean(ManagedAgentProperties.class, ManagedAgentProperties::new);
+            context.registerBean(
+                    com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules.class,
+                    com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules::new);
             context.registerBean("managedToolOutputScheduler",
                     org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler.class,
                     () -> new com.alibaba.qwen.code.managedagent.config.ToolPublicationConfiguration()

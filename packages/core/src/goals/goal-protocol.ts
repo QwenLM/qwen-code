@@ -199,6 +199,18 @@ export interface GoalTurnPermit extends GoalExpectedVersion {
   turnId: string;
 }
 
+export function sameGoalPermit(
+  left: GoalTurnPermit | undefined,
+  right: GoalTurnPermit | undefined,
+): boolean {
+  if (!left || !right) return false;
+  return (
+    left.goalId === right.goalId &&
+    left.revision === right.revision &&
+    left.turnId === right.turnId
+  );
+}
+
 export type GoalEvidenceProofKind =
   | 'user_input'
   | 'delivered_output'

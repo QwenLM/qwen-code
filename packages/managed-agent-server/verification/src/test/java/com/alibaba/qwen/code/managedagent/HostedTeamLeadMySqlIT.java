@@ -1,7 +1,12 @@
 package com.alibaba.qwen.code.managedagent;
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
+import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.persistence.FaultingExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.persistence.StoreFaultGate;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -24,6 +29,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.core.Ordered;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -316,6 +324,85 @@ class HostedTeamLeadMySqlIT {
         closeAndSettle(lead);
     }
 
+    /**
+     * Stage F (#15750 / #14054): real MySQL store rejections on team_state
+     * and team_task roll back atomically inside the commit transaction,
+     * leaving zero fabricated rows or tool answers while the fault is armed,
+     * and settle each record exactly once via recovery re-answer once the
+     * store recovers.
+     */
+    @Test
+    @Timeout(120)
+    void teamStateAndTaskStoreFailuresRollBackAndRecoverOnMySql() throws Exception {
+        boot();
+        // Arm team_state rejection before the first lead calls team_create.
+        StoreFaultGate.INSTANCE.arm(StoreFaultGate.Phase.TEAM_STATE, null);
+        String leadState = createLead("H4EB1_LEAD_STOREFAULTSTATE");
+        assertLeadDeclaresTeamTools("H4EB1_LEAD_STOREFAULTSTATE", leadState);
+        waiting().atMost(Duration.ofSeconds(45)).pollInterval(Duration.ofMillis(200)).untilAsserted(() -> {
+            assertNoModelFailure();
+            // Wait until the store client exhausts its retries (initial + 3)
+            // so the failure actually bubbles into hosted-workspace-tool-turn.
+            assertThat(StoreFaultGate.INSTANCE.attempts()).isGreaterThanOrEqualTo(4);
+        });
+        // Dwell briefly while the fault stays armed: a swallowed store error
+        // would return a tool response and complete the Turn here.
+        Thread.sleep(1_000);
+        assertThat(rows(leadState, "team_state")).isEmpty();
+        assertThat(rows(leadState, "team_task")).isEmpty();
+        assertThat(toolAnswerOrNull("sf-create")).isNull();
+        assertThat(turnStatuses(leadState)).doesNotContain("COMPLETED");
+
+        // Clearing the fault lets recovery re-answer commit team_state once
+        // at revision 1 without fabricating a completed Turn.
+        StoreFaultGate.INSTANCE.clear();
+        waiting().atMost(Duration.ofSeconds(45)).pollInterval(Duration.ofMillis(300)).untilAsserted(() -> {
+            assertNoModelFailure();
+            assertThat(rows(leadState, "team_state")).hasSize(1);
+        });
+        assertThat(team(leadState).path("lifecycle").asText()).isEqualTo("active");
+        assertThat(revision(leadState, "team_state")).isEqualTo(1);
+        assertThat(toolAnswerOrNull("sf-create")).isNull();
+
+        // A second lead opens its team cleanly, then hits a real MySQL
+        // rejection on team_task: team_task rolls back while team_state stays
+        // intact at revision 1, and recovery commits task #1 once after clear.
+        String leadTask = createLead("H4EB1_LEAD_STOREFAULTTASK");
+        waiting().atMost(Duration.ofSeconds(45)).pollInterval(Duration.ofMillis(300)).untilAsserted(() -> {
+            assertNoModelFailure();
+            assertThat(rows(leadTask, "team_state")).hasSize(1);
+            assertThat(completedTurnCount(leadTask)).isEqualTo(1);
+        });
+        awaitIdle(leadTask);
+        assertThat(team(leadTask).path("lifecycle").asText()).isEqualTo("active");
+        assertThat(revision(leadTask, "team_state")).isEqualTo(1);
+
+        StoreFaultGate.INSTANCE.arm(StoreFaultGate.Phase.TEAM_TASK, null);
+        submitUserTurn(leadTask, "TASK_FLOW", "sf-task-flow");
+        waiting().atMost(Duration.ofSeconds(45)).pollInterval(Duration.ofMillis(200)).untilAsserted(() -> {
+            assertNoModelFailure();
+            assertThat(StoreFaultGate.INSTANCE.attempts()).isGreaterThanOrEqualTo(4);
+        });
+        Thread.sleep(1_000);
+        assertThat(rows(leadTask, "team_task")).isEmpty();
+        assertThat(rows(leadTask, "team_state")).hasSize(1);
+        assertThat(revision(leadTask, "team_state")).isEqualTo(1);
+        assertThat(toolAnswerOrNull("sf-task-create")).isNull();
+        assertThat(completedTurnCount(leadTask)).isEqualTo(1);
+
+        StoreFaultGate.INSTANCE.clear();
+        waiting().atMost(Duration.ofSeconds(45)).pollInterval(Duration.ofMillis(300)).untilAsserted(() -> {
+            assertNoModelFailure();
+            assertThat(rows(leadTask, "team_task")).hasSize(1);
+        });
+        List<Map<String, Object>> tasks = rows(leadTask, "team_task");
+        assertThat(body(tasks.get(0)).path("number").asInt()).isEqualTo(1);
+        assertThat(body(tasks.get(0)).path("subject").asText()).isEqualTo("Audit clean");
+        assertThat(((Number) tasks.get(0).get("revision")).longValue()).isEqualTo(1);
+        assertThat(revision(leadTask, "team_state")).isEqualTo(1);
+        assertThat(toolAnswerOrNull("sf-task-create")).isNull();
+    }
+
     // ------------------------------------------------------------ the model
 
     private void modelReply(HttpExchange exchange) throws IOException {
@@ -460,6 +547,12 @@ class HostedTeamLeadMySqlIT {
                             "prompt", "H4EB1_MEMBER_dana_DONE quick review", "name", "dana"))));
                 }
             }
+            case "STOREFAULTSTATE" -> {
+                return storeFaultStep(messages, "sf-create");
+            }
+            case "STOREFAULTTASK" -> {
+                return storeFaultStep(messages, "sf-task-team");
+            }
             default -> throw new AssertionError("Unknown lead scenario " + kind);
         }
         long seen = 0;
@@ -476,6 +569,35 @@ class HostedTeamLeadMySqlIT {
             releases.get("bob").countDown();
         }
         return Step.text("LEAD_" + kind + (wake ? "_WAKE" : "") + "_DONE");
+    }
+
+    /** Scripted turns for the team_state / team_task store-failure case. */
+    private static Step storeFaultStep(List<JsonNode> messages, String createCallId) {
+        int lastUser = -1;
+        String userText = "";
+        for (int index = messages.size() - 1; index >= 0; index--) {
+            JsonNode message = messages.get(index);
+            if ("user".equals(message.path("role").asText())) {
+                lastUser = index;
+                userText = message.path("content").isTextual()
+                        ? message.path("content").asText()
+                        : message.path("content").toString();
+                break;
+            }
+        }
+        long results = lastUser < 0 ? 0 : messages.subList(lastUser + 1, messages.size()).stream()
+                .filter(message -> "tool".equals(message.path("role").asText())).count();
+        if (userText.contains("TASK_FLOW")) {
+            if (results == 0) {
+                return Step.calls(call("sf-task-create", "task_create",
+                        Map.of("subject", "Audit clean", "description", "after store fault")));
+            }
+            return Step.text("LEAD_STOREFAULT_TASK_DONE");
+        }
+        if (results == 0) {
+            return Step.calls(call(createCallId, "team_create", Map.of("team_name", "review")));
+        }
+        return Step.text("LEAD_STOREFAULT_STATE_DONE");
     }
 
     private void reply(HttpExchange exchange, List<Map<String, Object>> calls, String text) throws IOException {
@@ -618,6 +740,26 @@ class HostedTeamLeadMySqlIT {
         return rows.isEmpty() ? 0 : ((Number) rows.get(0).get("revision")).longValue();
     }
 
+    private List<String> turnStatuses(String session) {
+        return jdbc.queryForList("SELECT status FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session);
+    }
+
+    private int completedTurnCount(String session) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND status = 'COMPLETED'",
+                Integer.class, tenant, session);
+        return count == null ? 0 : count;
+    }
+
+    private void submitUserTurn(String session, String text, String key) {
+        waiting().atMost(Duration.ofSeconds(45)).pollInterval(Duration.ofMillis(500)).ignoreExceptions()
+                .untilAsserted(() -> request("POST", "/v1/agents/sessions/" + session + "/events",
+                        Map.of("type", "agent.session.input.message",
+                                "input", List.of(Map.of("type", "input_text", "text", text))),
+                        key, 202));
+    }
+
     private String sessionStatus(String session) {
         return jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                 String.class, tenant, session);
@@ -755,6 +897,7 @@ class HostedTeamLeadMySqlIT {
     }
 
     private void boot() throws Exception {
+        StoreFaultGate.INSTANCE.clear();
         Path cli = Path.of(System.getProperty("qwen.cli.entry", "../../dist/cli.js")).toAbsolutePath();
         assertThat(cli).as("Build and bundle the CLI first").isRegularFile();
         String node = System.getProperty("node.executable");
@@ -769,34 +912,28 @@ class HostedTeamLeadMySqlIT {
         Files.createDirectory(workspace.resolve("child"));
         // Keep initialized-root mtime distinct from birth time without relying on sleeps.
         Files.setLastModifiedTime(workspace, FileTime.fromMillis(1));
-        int harnessPort;
-        int brokerPort;
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         // Held member replies must not block the lead's requests.
         modelThreads = Executors.newCachedThreadPool();
         model.setExecutor(modelThreads);
         model.createContext("/v1/chat/completions", this::modelReply);
         model.start();
-        // A reserved number can still be taken before its consumer binds it
+        // A reserved number can still be taken before Spring binds it
         // (see HostedGateTestSupport#bootWithFreshPorts); retry the whole
-        // attempt with fresh ports when one is. The Harness exits on a taken
-        // port instead of moving, so startHarness reports that exit as the
-        // same conflict. A retry re-runs storage registration, which only
-        // replays idempotently for a stable operationId.
+        // attempt with fresh ports when one is. A retry re-runs storage
+        // registration, which only replays idempotently for a stable operationId.
         String storageOperation = UUID.randomUUID().toString();
         for (int attempt = 0; ; attempt++) {
             port = reservePort();
-            harnessPort = reservePort();
-            brokerPort = reservePort();
             try {
-                startSpring(cli, node, decoy, workspace, harnessPort, brokerPort, storageOperation);
+                startSpring(cli, node, decoy, workspace, storageOperation);
                 jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation,"
                         + " storage_id, display_name, config_ref, policy_ref, state) VALUES (?, 'workspace-0', 1,"
                         + " 'storage-0', 'H4e-b1', ?, ?, 'ACTIVE')", tenant, WorkspaceExecutionProfile.CONFIG_REF,
                         WorkspaceExecutionProfile.POLICY_REF);
                 jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
                         + " VALUES (?, 'workspace-0', ?, 'OPERATOR')", tenant, "actor".getBytes(StandardCharsets.UTF_8));
-                startHarness(cli, node, decoy, harnessPort, brokerPort);
+                startHarness(cli, node, decoy, port);
                 break;
             } catch (RuntimeException error) {
                 try {
@@ -812,7 +949,7 @@ class HostedTeamLeadMySqlIT {
         }
     }
 
-    private void startSpring(Path cli, String node, Path decoy, Path workspace, int harnessPort, int brokerPort,
+    private void startSpring(Path cli, String node, Path decoy, Path workspace,
             String storageOperation) throws IOException {
         List<String> arguments = new ArrayList<>(List.of("--server.address=127.0.0.1", "--server.port=" + port,
                 "--spring.datasource.url=" + System.getProperty("mysql.url"),
@@ -821,14 +958,13 @@ class HostedTeamLeadMySqlIT {
                 "--spring.datasource.password=" + System.getProperty("mysql.password", ""),
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
+                "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + harnessPort,
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=" + brokerPort,
                 "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
                 "--qwen.managed-agent.runtime-broker.workspace-cwd=" + decoy,
@@ -853,9 +989,10 @@ class HostedTeamLeadMySqlIT {
             arguments.add("--qwen.managed-agent.runtime-broker.durable-local-process=false");
         }
         spring = (ServletWebServerApplicationContext) new SpringApplicationBuilder(ManagedAgentServerApplication.class)
+                .sources(StoreFaultConfiguration.class)
                 .initializers(context -> context.getBeanFactory().registerSingleton("h4eb1Authentication",
                         authentication()))
-        .run(arguments.toArray(String[]::new));
+                .run(arguments.toArray(String[]::new));
         jdbc = spring.getBean(JdbcTemplate.class);
         if ("Linux".equals(System.getProperty("os.name"))) {
             WorkspaceTestStorage.prepareNativeRoot(workspace);
@@ -864,9 +1001,11 @@ class HostedTeamLeadMySqlIT {
         }
     }
 
-    private void startHarness(Path cli, String node, Path decoy, int harnessPort, int brokerPort) throws Exception {
+    private void startHarness(Path cli, String node, Path decoy, int brokerPort) throws Exception {
         Path home = Files.createDirectories(temporary.resolve("home"));
         Path config = Files.createDirectories(home.resolve(".qwen"));
+        Path healthFile = temporary.resolve("runtime").resolve("hosted-harness-health.json");
+        Files.deleteIfExists(healthFile);
         String modelUrl = "http://127.0.0.1:" + model.getAddress().getPort() + "/v1";
         Files.writeString(config.resolve("settings.json"), json.writeValueAsString(Map.of(
                 "security", Map.of("auth", Map.of("selectedType", "openai")), "model", Map.of("name", "h4eb1-fixture"),
@@ -874,19 +1013,24 @@ class HostedTeamLeadMySqlIT {
                         "id", "h4eb1-fixture", "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl))))));
         Path log = temporary.resolve("harness.log");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
-                "serve", "--profile", "hosted-harness", "--http-bridge", "--hostname", "127.0.0.1", "--port",
-                Integer.toString(harnessPort), "--require-auth", "--no-web", "--workspace", decoy.toString(),
+                "serve", "--profile", "hosted-harness", "--http-bridge",
+                "--require-auth", "--no-web", "--workspace", decoy.toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:" + brokerPort,
                 "--managed-runtime-broker-token", TOKEN)
-                .directory(decoy.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
+                .directory(decoy.toFile()).redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
         Map<String, String> environment = builder.environment();
         environment.clear();
         if (System.getenv("PATH") != null) {
             environment.put("PATH", System.getenv("PATH"));
         }
         environment.putAll(Map.of("HOME", home.toString(), "USERPROFILE", home.toString(), "QWEN_HOME", config.toString(),
-                "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(), "OPENAI_API_KEY", "fake-local-key",
+                "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
+                "OPENAI_API_KEY", "fake-local-key",
                 "OPENAI_BASE_URL", modelUrl, "QWEN_SERVER_TOKEN", TOKEN, "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
@@ -895,27 +1039,8 @@ class HostedTeamLeadMySqlIT {
             environment.put(name, temporary.resolve(name + ".json").toString());
         }
         harness = builder.start();
-        // --profile hosted-harness prints this and exits rather than moving.
-        Pattern taken = Pattern.compile("port " + harnessPort + " is in use; ");
-        waiting().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
-            boolean alive = harness.isAlive();
-            String output = Files.readString(log);
-            if (taken.matcher(output).find()) {
-                throw new HarnessPortConflict("Hosted Harness lost the port race on " + harnessPort);
-            }
-            if (!alive) {
-                throw new IllegalStateException("Hosted Harness exited: " + output);
-            }
-            int status;
-            try {
-                status = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + harnessPort
-                        + "/capabilities")).timeout(Duration.ofSeconds(2)).header("Authorization", "Bearer " + TOKEN)
-                        .build(), HttpResponse.BodyHandlers.discarding()).statusCode();
-            } catch (IOException notListening) {
-                status = -1;
-            }
-            assertThat(status).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, log);
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private FilterRegistrationBean<Filter> authentication() {
@@ -955,18 +1080,11 @@ class HostedTeamLeadMySqlIT {
     private static boolean bindConflict(Throwable error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof BindException
-                    || cause instanceof HarnessPortConflict
                     || String.valueOf(cause.getMessage()).contains("Address already in use")) {
                 return true;
             }
         }
         return false;
-    }
-
-    private static final class HarnessPortConflict extends RuntimeException {
-        HarnessPortConflict(String message) {
-            super(message);
-        }
     }
 
     private void destroyHarness() throws InterruptedException {
@@ -1037,6 +1155,7 @@ class HostedTeamLeadMySqlIT {
 
     @AfterEach
     void stop() throws Exception {
+        StoreFaultGate.INSTANCE.clear();
         releases.values().forEach(CountDownLatch::countDown);
         try {
             destroyHarness();
@@ -1058,6 +1177,18 @@ class HostedTeamLeadMySqlIT {
                     http.close();
                 }
             }
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class StoreFaultConfiguration {
+        @Bean
+        @Primary
+        JdbcManagedExtensionRecordStore faultingExtensionRecordStore(
+                JdbcTemplate jdbc, AgentStateStore sessions,
+                JdbcManagedTaskEventStore taskEvents) {
+            return new FaultingExtensionRecordStore(jdbc, sessions, taskEvents,
+                    StoreFaultGate.INSTANCE);
         }
     }
 }

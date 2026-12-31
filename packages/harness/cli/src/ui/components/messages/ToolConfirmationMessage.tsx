@@ -40,6 +40,7 @@ import {
 } from '../../contexts/ActionHandlerRegistry.js';
 import { Command } from '../../key/keyMatchers.js';
 import { formatCommand } from '../../key/keybindingUtils.js';
+import { useKeypress } from '../../hooks/useKeypress.js';
 import { AskUserDialog } from '../AskUserDialog.js';
 import { ExitPlanModeDialog } from '../ExitPlanModeDialog.js';
 import { WarningMessage } from './WarningMessage.js';
@@ -106,7 +107,7 @@ export const ToolConfirmationMessage: React.FC<
   onDismiss,
 }) => {
   const themeRevision = useThemeRevision();
-  const { confirm } = useToolActions();
+  const { confirm, noteInteraction } = useToolActions();
   const { stdin, setRawMode } = useStdin();
   const [mcpDetailsExpansionState, setMcpDetailsExpansionState] = useState<{
     callId: string;
@@ -203,6 +204,25 @@ export const ToolConfirmationMessage: React.FC<
       });
     },
     [confirm, callId],
+  );
+
+  /**
+   * Reports the first key the user presses while this prompt is up.
+   *
+   * Observes keys rather than selection changes for two reasons: this component wraps both the generic
+   * permission prompt and AskUser's own dialog, so one subscription covers both; and typing into a
+   * free-text answer is an interaction that no selection callback ever reports.
+   *
+   * `useKeypress` subscribes without consuming, so the key still reaches whichever control wanted it.
+   */
+  const interactionReportedForRef = useRef<string | undefined>(undefined);
+  useKeypress(
+    useCallback(() => {
+      if (interactionReportedForRef.current === callId) return;
+      interactionReportedForRef.current = callId;
+      noteInteraction(callId);
+    }, [callId, noteInteraction]),
+    { isActive: isFocused },
   );
 
   useEffect(() => {

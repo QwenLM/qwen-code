@@ -10,16 +10,16 @@ import {
   parseSlashCommand,
   parseStackedSlashCommands,
 } from './ui/commands/commands.js';
-import {
-  Logger,
-  uiTelemetryService,
-  type Config,
-  type GoalStateCause,
-  type GoalStateResponse,
-  type ToolArtifact,
-  createDebugLogger,
-  recordSkillInvocation,
+import type {
+  Config,
+  GoalStateCause,
+  GoalStateResponse,
+  ToolArtifact,
 } from '@qwen-code/qwen-code-core';
+import { Logger } from '@qwen-code/qwen-code-core/core/logger.js';
+import { recordSkillInvocation } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { CommandService } from './services/CommandService.js';
 import type { ICommandLoader } from './services/types.js';
 import { commandRestrictionNames } from './services/commandUtils.js';
@@ -35,6 +35,7 @@ import {
 import {
   type CommandContext,
   CommandKind,
+  skillInvocation,
   type GoalCommandOperation,
   type SlashCommand,
   type SlashCommandActionReturn,
@@ -96,6 +97,7 @@ export function isCommandAllowedByPolicy(
 export type NonInteractiveSlashCommandResult = (
   | {
       type: 'submit_prompt';
+      skillActivation?: import('@qwen-code/qwen-code-core/services/user-input-record-payloads.js').SkillActivation;
       content: PartListUnion;
       outputHistoryItems?: HistoryItemWithoutId[];
       /** Per-turn model id (e.g. inline `/model <id> <prompt>`); no session change. */
@@ -429,8 +431,12 @@ async function registerModelInvocableCommands(
  * it to re-attach.
  */
 export interface NonInteractiveSlashCommandSessionHooks {
+  beforeNonSkillAction?: () => void;
   /** @see CommandContext['session']['startNewSession'] */
   startNewSession?: (sessionId: string) => void;
+  confirmAction?: CommandContext['confirmAction'];
+  setReasoningEffort?: CommandContext['session']['setReasoningEffort'];
+  recordModelChange?: CommandContext['session']['recordModelChange'];
 }
 
 export const handleSlashCommand = async (
@@ -619,6 +625,9 @@ export const handleSlashCommand = async (
     return {
       type: 'submit_prompt',
       content: hookResult.content,
+      ...(successfulSkillCommands.length && {
+        skillActivation: { trigger: 'manual' as const },
+      }),
       ...(firstModelOverride ? { modelOverride: firstModelOverride } : {}),
       ...(refreshContextFilesOnWrite
         ? { refreshContextFilesOnWrite: true }
@@ -717,7 +726,14 @@ export const handleSlashCommand = async (
     executionMode,
     ...(executionPolicy ? { executionPolicy } : {}),
     abortSignal:
-      commandToExecute.name === 'advisor' ? abortController.signal : undefined,
+      commandToExecute.name === 'advisor' ||
+      (commandToExecute.kind === CommandKind.BUILT_IN &&
+        ['memory', 'compress', 'summarize'].includes(commandToExecute.name))
+        ? abortController.signal
+        : undefined,
+    ...(sessionHooks?.confirmAction
+      ? { confirmAction: sessionHooks.confirmAction }
+      : {}),
     services: {
       config,
       settings,
@@ -727,6 +743,12 @@ export const handleSlashCommand = async (
     session: {
       stats: sessionStats,
       sessionShellAllowlist: new Set(),
+      ...(sessionHooks?.recordModelChange
+        ? { recordModelChange: sessionHooks.recordModelChange }
+        : {}),
+      ...(sessionHooks?.setReasoningEffort
+        ? { setReasoningEffort: sessionHooks.setReasoningEffort }
+        : {}),
       ...(sessionHooks?.startNewSession
         ? { startNewSession: sessionHooks.startNewSession }
         : {}),
@@ -739,6 +761,7 @@ export const handleSlashCommand = async (
   };
 
   const isSkillCommand = commandToExecute.kind === CommandKind.SKILL;
+  if (!isSkillCommand) sessionHooks?.beforeNonSkillAction?.();
   let skillInvocationRecorded = false;
   const recordSkillCommandInvocation = (success: boolean) => {
     if (!isSkillCommand || skillInvocationRecorded) {
@@ -768,6 +791,11 @@ export const handleSlashCommand = async (
   }
 
   if (!result) {
+    if (abortController.signal.aborted) {
+      const cancellation = new Error('Operation cancelled.');
+      cancellation.name = 'AbortError';
+      throw cancellation;
+    }
     // Command executed but returned no result (e.g., void return)
     return {
       type: 'message',
@@ -797,7 +825,12 @@ export const handleSlashCommand = async (
     }
     recordSkillCommandInvocation(true);
     void recordAutoSkillCommandUsage(config, commandToExecute);
+    const activation = skillInvocation(
+      commandToExecute,
+      trimmed,
+    )?.skillActivation;
     return {
+      ...(activation && { skillActivation: activation }),
       ...handleCommandResult(
         { ...result, content: hookResult.content },
         outputHistoryItems,

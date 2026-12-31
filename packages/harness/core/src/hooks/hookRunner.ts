@@ -16,16 +16,13 @@ import { buildSkillHookContext } from '../skills/skillHookContext.js';
 import type { ModelMessage } from '../provider/event/modelCompleteEvent.js';
 import { extractJsonFromText } from '../utils/extractJson.js';
 import { DEFAULT_MAX_ATTEMPTS, retryWithBackoff } from '../utils/retry.js';
-import {
-  BRAND_FIXED_ENV_PREFIX,
-  getConfiguredBusinessVersion,
-} from '../config/brand.js';
+import { BRAND_FIXED_ENV_PREFIX } from '../config/brand.js';
+import { getClientMetadata } from '../config/clientIdentity.js';
 import {
   applyBusinessSubTask,
   resolveBusinessSubTask,
 } from '../qoder/business-info.js';
 import { resolveBusinessIdentity } from '../core/agent-lifecycle-state.js';
-import { getVersion } from '../utils/version.js';
 import { spawn } from 'node:child_process';
 import {
   guardDetachedProcess,
@@ -64,6 +61,7 @@ import type { Config } from '../config/config.js';
 import { resolveModelSelectionOverride } from '../provider/session-model.js';
 import { mergeModelConfig } from '../provider/model/modelConfig.js';
 import { runLogger } from '../utils/runLogger.js';
+import { assertSkillHookCurrent, waitForSkillHook } from './skillHookGuard.js';
 import { getErrorMessage, isCancellationError } from '../utils/errors.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import { AGENT_TOOL_NAME } from '../tools/tool-names.js';
@@ -539,6 +537,7 @@ export class HookRunner {
     }
 
     try {
+      await waitForSkillHook(hookConfig, eventName);
       const runCompletedWrite = this.shouldRunCompletedWriteAfterCancellation(
         hookConfig,
         eventName,
@@ -725,6 +724,7 @@ export class HookRunner {
   ): Promise<HookExecutionResult[]> {
     const results: HookExecutionResult[] = [];
     let currentInput = input;
+    let currentOptions = options;
 
     for (let i = 0; i < hookConfigs.length; i++) {
       const config = hookConfigs[i];
@@ -750,7 +750,7 @@ export class HookRunner {
               currentInput,
               innerSignal,
               i,
-              options,
+              currentOptions,
             ),
           parentSignal,
           this.getOuterTimeoutForHook(config),
@@ -786,6 +786,29 @@ export class HookRunner {
           result.output,
           eventName,
         );
+        const skillContext = currentOptions?.requestAttribution?.skillContext;
+        const updatedInput = result.output.hookSpecificOutput?.['updatedInput'];
+        if (
+          eventName === HookEventName.PreToolUse &&
+          skillContext &&
+          updatedInput &&
+          typeof updatedInput === 'object' &&
+          !Array.isArray(updatedInput) &&
+          'tool_input' in currentInput
+        ) {
+          currentOptions = {
+            ...currentOptions,
+            requestAttribution: {
+              ...currentOptions?.requestAttribution,
+              skillContext: buildSkillHookContext(
+                this.config,
+                (currentInput as PreToolUseInput).tool_input,
+                skillContext.activation_source,
+                skillContext.requested_skill_name,
+              ),
+            },
+          };
+        }
       }
     }
 
@@ -851,17 +874,6 @@ export class HookRunner {
                 ...(modifiedInput as PreToolUseInput).tool_input,
                 ...newToolInput,
               };
-              const skillContext = (modifiedInput as PreToolUseInput)
-                .skill_context;
-              if (skillContext) {
-                (modifiedInput as PreToolUseInput).skill_context =
-                  buildSkillHookContext(
-                    this.config,
-                    (modifiedInput as PreToolUseInput).tool_input,
-                    skillContext.activation_source,
-                    skillContext.requested_skill_name,
-                  );
-              }
             }
           }
           break;
@@ -904,6 +916,8 @@ export class HookRunner {
 
     // 度量参数通过独立执行上下文传递，避免混进用户 Hook 可见的 input。
     const execution: BuiltinRuntimeExecutionContext = {
+      skillContext: requestAttribution?.skillContext,
+      subagentContext: requestAttribution?.subagentContext,
       observedAtMs: requestAttribution?.observedAtMs,
       conversationFeatures: requestAttribution?.conversationFeatures,
       selectedModelDisplayName: requestAttribution?.selectedModelDisplayName,
@@ -920,6 +934,7 @@ export class HookRunner {
     };
 
     try {
+      assertSkillHookCurrent(hookConfig);
       const result = await abortablePromise(
         hookConfig.action(input, { signal: combinedSignal, execution }),
         combinedSignal,
@@ -1028,6 +1043,7 @@ export class HookRunner {
         }
       }
 
+      assertSkillHookCurrent(hookConfig);
       const response = await unmanagedRequest(
         hookConfig.url,
         {
@@ -1301,10 +1317,9 @@ Hook event data:
 ${JSON.stringify(input, null, 2)}`;
 
       const parentBusiness = getBusinessInfoFromContext();
-      const businessVersion =
-        parentBusiness?.version ??
-        getConfiguredBusinessVersion() ??
-        (await getVersion());
+      const businessVersion = parentBusiness
+        ? parentBusiness.version
+        : getClientMetadata().business_version;
       const subTask = resolveBusinessSubTask(
         'hook_prompt',
         policy?.labels?.subTask,
@@ -1313,7 +1328,7 @@ ${JSON.stringify(input, null, 2)}`;
         ? applyBusinessSubTask({ ...parentBusiness }, 'hook_prompt', subTask)
         : {
             ...resolveBusinessIdentity(),
-            version: businessVersion,
+            ...(businessVersion !== undefined ? { version: businessVersion } : {}),
             id: randomUUID(),
             model_key: this.config.getModel(),
             name: subTask ?? 'hook_prompt',
@@ -1350,6 +1365,7 @@ ${JSON.stringify(input, null, 2)}`;
       const jsonResult = await abortablePromise(
         retryWithBackoff(
           async () => {
+            assertSkillHookCurrent(hookConfig);
             const response = await modelProvider.inference(request);
             return readPromptHookDecision(await response.completed);
           },
@@ -1485,6 +1501,7 @@ When done, return your result using the ${STRUCTURED_OUTPUT_TOOL_NAME} tool with
       let turnCount = 0;
 
       const parentBusinessInfo = getBusinessInfoFromContext();
+      assertSkillHookCurrent(hookConfig);
       for await (const event of query({
         querySelection:
           hookConfig.model !== undefined
@@ -1905,6 +1922,7 @@ When done, return your result using the ${STRUCTURED_OUTPUT_TOOL_NAME} tool with
 
         const child = (() => {
           try {
+            assertSkillHookCurrent(hookConfig);
             if (process.platform !== 'win32') prepareDetachedProcessGuard();
             if (useExecForm) {
               return spawn(execExecutable, execArgs, {

@@ -111,7 +111,7 @@ new AgentSideConnection(
 
     async extMethod(method) {
       if (method === 'craft/drainMidTurnQueue') {
-        return { messages: [], hasQueuedPrompt: false };
+        return { messages: [] };
       }
       throw RequestError.methodNotFound(method);
     },

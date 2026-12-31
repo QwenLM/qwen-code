@@ -205,6 +205,11 @@ public final class RuntimeBindingRecord {
         return lossEvidence != null && stopEvidence != null;
     }
 
+    /** Whether the provider confirmed that the Worker of this binding is gone for good. */
+    public boolean isWorkerTerminated() {
+        return hasStoppedWriters() && RuntimeRecoveryEvidence.PROVIDER_TERMINATION.equals(stopEvidence.source());
+    }
+
     public RuntimeBindingRecord withRecoveryEvidence(RuntimeRecoveryEvidence loss,
             RuntimeRecoveryEvidence stop, Instant activeAt) {
         requireEvidence(loss, RuntimeRecoveryEvidence.Fact.JOURNAL_LOST);
@@ -389,6 +394,17 @@ public final class RuntimeBindingRecord {
                                                 candidate.getScope().getCanonicalCwd()))
                         || request.getScope().getWorkspaceId().equals(
                                 candidate.getScope().getWorkspaceId()));
+    }
+
+    /**
+     * Reports whether this binding is a requested drain whose placement block
+     * is retryable while physical retirement settles. Keep this predicate in
+     * sync with {@code JdbcRuntimeBindingRepository.requireRecoverablePlacement}.
+     */
+    public boolean isRetryablePlacementDrain(RuntimeProvisionRequest candidate) {
+        return state == State.DRAINING
+                && drainRequested
+                && blocksPlacement(candidate);
     }
 
     public boolean hasSameLease(RuntimeLease other) {

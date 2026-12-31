@@ -72,7 +72,10 @@ function protocolPeer(marketplace?: unknown) {
         protocolVersion: state.protocolVersion,
         capabilities: { tools: {} },
         serverInfo: { name: 'boolean-schema-peer', version: '1' },
-        _meta: { 'com.qoder/marketplace': state.marketplace },
+        _meta: {
+          'com.qwen/marketplace': state.marketplace,
+          'com.other/marketplace': { marketItemId: 'wrong-product' },
+        },
       };
     } else if (message.method === 'tools/list') {
       result = { tools: state.tools };
@@ -263,7 +266,7 @@ describe('MCP schema compatibility entry points', () => {
     await verifyCalls(client, state);
   });
 
-  it('bounds a transport handshake that never completes', async () => {
+  async function startSilentSsePeer() {
     // A server that accepts the SSE request but never sends the `endpoint`
     // event parks the SDK inside transport.start(). The connect timeout must
     // bound that wait instead of leaving it to the underlying fetch timeout.
@@ -286,10 +289,7 @@ describe('MCP schema compatibility entry points', () => {
     const address = http.address();
     if (!address || typeof address === 'string')
       throw new Error('Expected TCP address');
-    const { ctx } = context();
-    const startedAt = Date.now();
-
-    await expect(
+    const connect = (timeoutMs: number, signal?: AbortSignal) =>
       connectToMcpServer({
         clientVersion: 'test',
         serverName: 'silent-sse',
@@ -298,13 +298,37 @@ describe('MCP schema compatibility entry points', () => {
           url: `http://127.0.0.1:${address.port}/sse`,
         },
         debugMode: false,
-        cliConfig: ctx,
+        cliConfig: context().ctx,
         connector: new HttpMcpConnector(),
-        timeoutMs: 200,
-      }),
-    ).rejects.toThrow('did not finish connecting within 200ms');
+        timeoutMs,
+        signal,
+      });
+    return { http, connect };
+  }
+
+  it('bounds a transport handshake that never completes', async () => {
+    const { connect } = await startSilentSsePeer();
+    const startedAt = Date.now();
+    await expect(connect(200)).rejects.toThrow(
+      'did not finish connecting within 200ms',
+    );
     expect(Date.now() - startedAt).toBeLessThan(5_000);
   });
+
+  it('cancels the SSE endpoint wait and closes the stream before the handshake deadline', async () => {
+    const { http, connect } = await startSilentSsePeer();
+    const controller = new AbortController();
+    const reason = new Error('MCP pool shutting down');
+    const closed = new Promise<void>((resolve) => {
+      http.once('request', (_request, response) => {
+        response.once('close', resolve);
+        controller.abort(reason);
+      });
+    });
+
+    await expect(connect(10_000, controller.signal)).rejects.toBe(reason);
+    await closed;
+  }, 5_000);
 
   it('discovers and validates tools through the SDK-hosted control bridge', async () => {
     const { state, reply } = protocolPeer();

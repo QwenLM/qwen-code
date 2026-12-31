@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.repository.SshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -18,7 +19,6 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -27,11 +27,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Repository
 public class JdbcSshWorkspaceStore
         implements SshWorkspaceStore {
+    static final int MAX_REGISTRATION_JSON_BYTES = 65_535;
+    private static final Set<String> IDENTITY_KEYS = Set.of("root", "hostId", "device", "inode", "birthTime");
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /**
@@ -142,10 +145,17 @@ public class JdbcSshWorkspaceStore
     }
 
     public void reserve(Intent intent, String owner, Map<String, Object> registration) {
+        Map<String, Object> identity = SshWorkspaceStore.object(registration, "identity");
+        if (!IDENTITY_KEYS.equals(identity.keySet())) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        String encodedRegistration = encode(registration);
+        if (encodedRegistration.getBytes(StandardCharsets.UTF_8).length > MAX_REGISTRATION_JSON_BYTES) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
         transaction.executeWithoutResult(status -> {
-            WorkspaceStorageKindGuard.lockDomain(jdbc, intent.tenantId());
+            LocalStorageOwners.lockGuards(jdbc, intent.tenantId(), physicalIdentity(identity));
             requireClaim(intent, owner);
-            Map<String, Object> identity = SshWorkspaceStore.object(registration, "identity");
             LocalStorageOwners.requireNonOverlapping(jdbc, physicalIdentity(identity));
             String physical = physicalKey(identity);
             String root = SshWorkspaceStore.string(identity, "root");
@@ -163,8 +173,8 @@ public class JdbcSshWorkspaceStore
                             + " storage_kind, registration_state, registration_revision, registration_json)"
                             + " VALUES (?, ?, ?, 'SSH_LOCAL', 'FENCE_ONLY', 1, ?)"
                             + " ON DUPLICATE KEY UPDATE tenant_id = tenant_id",
-                    intent.tenantId(), intent.storageId(), bytes(physical), encode(registration));
-            jdbc.update("UPDATE ma_operation SET result_json = ? WHERE operation_ref = ?", encode(registration),
+                    intent.tenantId(), intent.storageId(), bytes(physical), encodedRegistration);
+            jdbc.update("UPDATE ma_operation SET result_json = ? WHERE operation_ref = ?", encodedRegistration,
                     bytes(operationKey(intent.tenantId(), intent.operationId())));
         });
     }
@@ -215,17 +225,18 @@ public class JdbcSshWorkspaceStore
                 return;
             }
             String key = operationKey(intent.tenantId(), intent.operationId());
-            boolean reserved = !jdbc.queryForList("SELECT operation_ref FROM ma_operation WHERE operation_ref = ?"
-                    + " AND result_json IS NOT NULL FOR UPDATE", String.class, bytes(key)).isEmpty();
-            if (!reserved) {
-                finish(intent, owner, "FAILED", code);
-                return;
-            }
-            jdbc.update("UPDATE ma_operation SET state = 'RECOVERY_BLOCKED', phase = 'RECOVERY_BLOCKED',"
-                            + " admission_stage = 'JAVA_DURABLE', delivery_state = 'BLOCKED', failure_code = ?,"
-                            + " available_at = " + ManagedSchemaTime.SQL_NOW + " + ?, claim_owner = NULL, claim_until = NULL,"
-                            + " gmt_modified = " + ManagedSchemaTime.SQL_NOW + " WHERE operation_ref = ? AND claim_owner = ?"
-                            + " AND state = 'RUNNING' AND claim_until > " + ManagedSchemaTime.SQL_NOW,
+            jdbc.update("UPDATE ma_operation SET"
+                            + " state = CASE WHEN result_json IS NOT NULL THEN 'RECOVERY_BLOCKED' ELSE 'FAILED' END,"
+                            + " phase = CASE WHEN result_json IS NOT NULL THEN 'RECOVERY_BLOCKED' ELSE 'FAILED' END,"
+                            + " admission_stage = CASE WHEN result_json IS NOT NULL THEN 'JAVA_DURABLE' ELSE admission_stage END,"
+                            + " delivery_state = CASE WHEN result_json IS NOT NULL THEN 'BLOCKED' ELSE delivery_state END,"
+                            + " failure_code = ?,"
+                            + " available_at = CASE WHEN result_json IS NOT NULL THEN " + ManagedSchemaTime.SQL_NOW + " + ? ELSE available_at END,"
+                            + " completed_at = CASE WHEN result_json IS NULL THEN " + ManagedSchemaTime.SQL_NOW + " ELSE completed_at END,"
+                            + " claim_owner = NULL, claim_until = NULL,"
+                            + " gmt_modified = " + ManagedSchemaTime.SQL_NOW
+                            + " WHERE operation_ref = ? AND claim_owner = ? AND state = 'RUNNING'"
+                            + " AND claim_until > " + ManagedSchemaTime.SQL_NOW,
                     code, PARK_DELAY_MILLIS, bytes(key), owner);
         });
     }
@@ -293,7 +304,9 @@ public class JdbcSshWorkspaceStore
     }
 
     private Optional<Parked> parkedRow(String tenant, String operationId, boolean lock) {
-        var rows = WorkspaceOperations.rows(jdbc, "SELECT * FROM ma_operation WHERE operation_ref = ?"
+        var rows = WorkspaceOperations.rows(jdbc,
+                "SELECT " + ManagedSchemaProjection.OPERATION.columns()
+                        + " FROM ma_operation WHERE operation_ref = ?"
                         + " AND operation_kind = 'WORKSPACE_CREATE' AND tenant_id = ? AND state = 'RECOVERY_BLOCKED'"
                         + (lock ? " FOR UPDATE" : ""),
                 bytes(operationKey(tenant, operationId)), tenant);
@@ -374,7 +387,9 @@ public class JdbcSshWorkspaceStore
     }
 
     private List<Map<String, Object>> operationRows(String tenant, String actor, String id, boolean lock) {
-        return WorkspaceOperations.rows(jdbc, "SELECT * FROM ma_operation WHERE operation_ref = ? AND operation_kind = 'WORKSPACE_CREATE'"
+        return WorkspaceOperations.rows(jdbc,
+                "SELECT " + ManagedSchemaProjection.OPERATION.columns()
+                        + " FROM ma_operation WHERE operation_ref = ? AND operation_kind = 'WORKSPACE_CREATE'"
                         + " AND tenant_id = ? AND actor_id = ?" + (lock ? " FOR UPDATE" : ""),
                 bytes(operationKey(tenant, id)), tenant, actor);
     }
@@ -393,19 +408,6 @@ public class JdbcSshWorkspaceStore
     private static StorageIdentityReader.Identity physicalIdentity(Map<String, Object> identity) {
         return new StorageIdentityReader.Identity(SshWorkspaceStore.string(identity, "root"), SshWorkspaceStore.string(identity, "hostId"),
                 SshWorkspaceStore.string(identity, "device"), SshWorkspaceStore.string(identity, "inode"), SshWorkspaceStore.string(identity, "birthTime"));
-    }
-
-    static String physicalKey(JdbcTemplate jdbc, String tenant, String storage) {
-        String lock = TransactionSynchronizationManager.isActualTransactionActive() ? " FOR UPDATE" : "";
-        var rows = jdbc.queryForList("SELECT tenant_id, storage_id, storage_kind, registration_state, physical_id, fence_operation_id"
-                + " FROM ma_storage WHERE tenant_id = ? AND storage_id = ?" + lock,
-                tenant, storage);
-        if (rows.isEmpty() || !KIND.equals(rows.getFirst().get("storage_kind"))) {
-            return null;
-        }
-        var row = rows.getFirst();
-        requireOwner(jdbc, tenant, storage, row, lock);
-        return text(row.get("physical_id"));
     }
 
     static Map<String, Object> requireOwner(JdbcTemplate jdbc, String tenant, String storage,

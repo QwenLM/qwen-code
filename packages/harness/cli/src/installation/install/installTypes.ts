@@ -60,8 +60,8 @@ export interface PathConfigResult {
 // ---------------------------------------------------------------------------
 
 /**
- * Each discrete step in the installation flow, used for step-timing and
- * error-stage attribution.
+ * Each discrete step in the installation flow, used for telemetry
+ * step-timing and error-stage attribution.
  */
 export type InstallStep =
   | 'resolve_dirs'
@@ -82,6 +82,7 @@ export type InstallStep =
   | 'cleanup_old_versions'
   | 'cleanup_stale_files'
   | 'cleanup_temp_downloads'
+  | 'report_telemetry'
   | 'print_result';
 
 /**
@@ -96,11 +97,11 @@ export type InstallPathKind =
   | 'reinstall';
 
 // ---------------------------------------------------------------------------
-// Error classification (avoids raw error strings / PII)
+// Error classification (for telemetry — avoids raw error strings / PII)
 // ---------------------------------------------------------------------------
 
 /**
- * Categorized error types.
+ * Categorized error types for telemetry.
  * Used instead of raw error messages to prevent PII leakage and enable
  * structured analysis.
  */
@@ -116,7 +117,7 @@ export type InstallErrorCategory =
   | 'unknown';
 
 /**
- * Classify an error into a safe category.
+ * Classify an error into a telemetry-safe category.
  * Inspects error codes and message patterns — never exposes raw strings.
  */
 export function classifyError(err: unknown): InstallErrorCategory {
@@ -220,10 +221,11 @@ export const INSTALL_ERROR_MESSAGE_MAX_LENGTH = 512;
 
 export interface InstallErrorInfo {
   /**
-   * Truncated raw error message, paired with errorCode so consumers that
-   * spread `...extractErrorInfo(err)` keep both fields: returning
-   * {message, code} here silently dropped both (object-spread bypasses
-   * excess-property checks).
+   * Truncated raw error message. Keyed to match the telemetry wrappers'
+   * errorMessage/errorCode params: returning {message, code} here silently
+   * dropped both fields at every `...extractErrorInfo(err)` spread site
+   * (object-spread bypasses excess-property checks), so failed install events
+   * never carried error_message/error_code.
    */
   errorMessage?: string;
   /** Node/system error code (e.g. EACCES, UNABLE_TO_VERIFY_LEAF_SIGNATURE) */
@@ -231,7 +233,7 @@ export interface InstallErrorInfo {
 }
 
 /**
- * Extract safe error detail from an unknown thrown value.
+ * Extract telemetry-safe error detail from an unknown thrown value.
  * The `code` is an enum-like identifier and never carries user data; the
  * message is truncated to bound payload size.
  */

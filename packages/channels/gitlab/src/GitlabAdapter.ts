@@ -9,8 +9,17 @@ import {
   lowercaseGroupAllowedUsers,
   PollingChannelBase,
 } from '@qwen-code/channel-base';
-import { Gitlab, type TodoSchema } from '@gitbeaker/rest';
+import { Gitlab, Users, type TodoSchema } from '@gitbeaker/rest';
 import { z } from 'zod';
+import {
+  GITLAB_DEFAULT_BASE_URL,
+  extractGitlabNoteIdFromUrl,
+  normalizeGitlabBaseUrl,
+  normalizeGitlabProjectPath,
+  parseGitlabThreadId,
+  renderGitlabTodoMetadata,
+  resolveGitlabTodoTemplate,
+} from './gitlab-protocol.js';
 import { testBotMention, stripBotMention } from './mention.js';
 
 interface GitlabConfig extends ChannelConfig {
@@ -34,9 +43,21 @@ const cursorSchema = z.object({
   initialized: z.boolean(),
 });
 
+const AUTHOR_PROFILE_TIMEOUT_MS = 3_000;
+const AUTHOR_PROFILE_CACHE_LIMIT = 512;
+const AUTHOR_PROFILE_CACHE_MS = 10 * 60_000;
+const AUTHOR_PROFILE_RETRY_MS = 30_000;
+const RESOURCE_BOT_USERNAME =
+  /^(?:project|group)_[1-9]\d*_bot_(?:[0-9a-f]{16}|[0-9a-f]{32}(?:[1-9]\d*)?)$/u;
+
 export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
   private api!: InstanceType<typeof Gitlab>;
-  private apiHost = 'https://gitlab.com';
+  private authorProfiles!: InstanceType<typeof Users>;
+  private readonly authorBotCache = new Map<
+    number,
+    { bot: boolean | undefined; expiresAt: number }
+  >();
+  private apiHost = GITLAB_DEFAULT_BASE_URL;
   private botUsername = '';
   private descriptionCache = new Map<string, string>();
   private readonly reactions = new Map<
@@ -74,12 +95,12 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
    * that project's sender policy — mirroring GitHub.
    */
   protected override normalizeGroupId(groupId: string): string {
-    return groupId.toLowerCase();
+    return normalizeGitlabProjectPath(groupId);
   }
 
   async connect(): Promise<void> {
     const cfg = this.config as GitlabConfig;
-    this.apiHost = (cfg.baseUrl || 'https://gitlab.com').replace(/\/+$/, '');
+    this.apiHost = normalizeGitlabBaseUrl(cfg.baseUrl);
 
     if (
       !cfg.action_prompt_template ||
@@ -100,10 +121,16 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
       );
     }
 
-    this.api = new Gitlab({
+    const clientOptions = {
       host: this.apiHost,
       token: cfg.token,
+    };
+    this.api = new Gitlab(clientOptions);
+    this.authorProfiles = new Users({
+      ...clientOptions,
+      queryTimeout: AUTHOR_PROFILE_TIMEOUT_MS,
     });
+    this.authorBotCache.clear();
 
     const user = await this.api.Users.showCurrentUser();
     this.botUsername = user.username;
@@ -142,17 +169,16 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
         `[Channel:${this.name}] sendThreadMessage requires a threadId (e.g. "issue:42" or "mr:7")`,
       );
     }
-    const match = threadId.match(/^(?:issue|mr):(\d+)$/);
-    if (!match) {
+    const parsed = parseGitlabThreadId(threadId);
+    if (!parsed) {
       throw new Error(
         `[Channel:${this.name}] invalid threadId format: ${threadId}`,
       );
     }
-    const targetType = threadId.startsWith('mr:') ? 'mr' : 'issue';
     await this.createNote(
       chatId,
-      targetType,
-      Number(match[1]),
+      parsed.targetType,
+      parsed.iid,
       this.formatMarkdownAttributedText(text, sourceLabel),
     );
   }
@@ -305,9 +331,40 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
     templates: Record<string, string>,
     actionName: string,
   ): string | undefined {
-    if (templates[actionName]) return templates[actionName];
-    if (actionName === 'directly_addressed') return templates['mentioned'];
-    return undefined;
+    return resolveGitlabTodoTemplate(templates, actionName);
+  }
+
+  private async isBotAuthor(author: TodoSchema['author']): Promise<boolean> {
+    const eventBot = author['bot'];
+    if (typeof eventBot === 'boolean') return eventBot;
+    // Prefer an authoritative profile over the documented generated username.
+    const generatedBot = RESOURCE_BOT_USERNAME.test(author.username);
+    if (!Number.isSafeInteger(author.id) || author.id < 1) return generatedBot;
+
+    const cached = this.authorBotCache.get(author.id);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.bot ?? generatedBot;
+    }
+
+    // Todo authors use GitLab's basic user response. The user profile supplies
+    // the bot flag, and an unavailable profile must not block this Todo.
+    const profile = await this.authorProfiles.show(author.id).catch(() => null);
+    const confirmedBot =
+      typeof profile?.bot === 'boolean' ? profile.bot : undefined;
+    const bot = confirmedBot ?? cached?.bot;
+    this.authorBotCache.delete(author.id);
+    this.authorBotCache.set(author.id, {
+      bot,
+      expiresAt:
+        Date.now() +
+        (confirmedBot === undefined
+          ? AUTHOR_PROFILE_RETRY_MS
+          : AUTHOR_PROFILE_CACHE_MS),
+    });
+    if (this.authorBotCache.size > AUTHOR_PROFILE_CACHE_LIMIT) {
+      this.authorBotCache.delete(this.authorBotCache.keys().next().value!);
+    }
+    return bot ?? generatedBot;
   }
 
   private async processTodo(
@@ -320,8 +377,8 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
 
     const targetType = target.isMr ? 'mr' : 'issue';
     const threadId = `${targetType}:${target.iid}`;
-    const noteMatch = todo.target_url.match(/#note_(\d+)$/);
-    const isNoteMention = noteMatch !== null;
+    const noteId = extractGitlabNoteIdFromUrl(todo.target_url);
+    const isNoteMention = noteId !== null;
     const messageId = String(todo.id);
     const needsDescription =
       !isNoteMention || template.includes('%description%');
@@ -371,11 +428,18 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
       ),
       true,
     );
+    if (
+      (todo.action_name !== 'mentioned' &&
+        todo.action_name !== 'directly_addressed') ||
+      (await this.isBotAuthor(todo.author))
+    ) {
+      envelope.inputSource = 'automated';
+    }
 
-    if (isNoteMention) {
+    if (noteId !== null) {
       this.reactions.set(messageId, {
         target,
-        noteId: Number(noteMatch![1]),
+        noteId,
       });
     }
     try {
@@ -468,10 +532,7 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
       description,
       todo_id: commentId,
     };
-    return template.replace(/%%|%(\w+)%/g, (match, key: string) => {
-      if (match === '%%') return '%';
-      return vars[key] ?? match;
-    });
+    return renderGitlabTodoMetadata(template, vars);
   }
 
   private async createNote(

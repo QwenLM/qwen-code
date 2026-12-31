@@ -6,7 +6,10 @@
 
 import { describe, expect, it } from 'vitest';
 import { DAEMON_SESSION_DEFAULT_MAX_BLOCKS } from '@qwen-code/web-shell/daemon-react-sdk';
-import { WEB_SHELL_MAX_TRANSCRIPT_BLOCKS } from './sessions';
+import {
+  isWebShellSessionSource,
+  WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
+} from './sessions';
 
 describe('web-shell session constants', () => {
   it('keeps the transcript window aligned with the provider default', () => {
@@ -16,5 +19,19 @@ describe('web-shell session constants', () => {
     expect(WEB_SHELL_MAX_TRANSCRIPT_BLOCKS).toBe(
       DAEMON_SESSION_DEFAULT_MAX_BLOCKS,
     );
+  });
+
+  it('treats daemon-attributed sub-sessions like Web Shell sessions', () => {
+    for (const sourceType of [
+      undefined,
+      'default',
+      'sub_session',
+      'workspace_send',
+    ]) {
+      expect(isWebShellSessionSource(sourceType)).toBe(true);
+    }
+    for (const sourceType of ['channel', 'qwen-live', 'standalone']) {
+      expect(isWebShellSessionSource(sourceType)).toBe(false);
+    }
   });
 });

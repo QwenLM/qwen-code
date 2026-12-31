@@ -19,10 +19,23 @@ import {
 } from 'vitest';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
-import { runWithTurnSkillSnapshot } from '../skills/turn-skill-snapshot.js';
-import { clearAutoMemoryRootCache } from '../memory/paths.js';
+import { evaluatePermissionFlow } from '../core/permissionFlow.js';
+import { PermissionManager } from '../permissions/permission-manager.js';
+import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
+import {
+  clearAutoMemoryRootCache,
+  getAutoMemoryRoot,
+} from '../memory/paths.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
-import { getFileReadDefaultPermission } from './file-read-permission.js';
+import {
+  getFileReadDefaultPermission,
+  getSearchDefaultPermission,
+} from './file-read-permission.js';
+import { GlobTool } from './glob.js';
+import { GrepTool } from './grep.js';
+import { LSTool } from './ls.js';
+import { RipGrepTool } from './ripGrep.js';
+import { ToolNames } from './tool-names.js';
 
 const skipOnWindows = process.platform === 'win32';
 
@@ -56,6 +69,9 @@ function makeConfig(overrides: { plansDir?: string } = {}): Config {
   return {
     getWorkspaceContext: () => workspaceContext,
     getTargetDir: () => layout.workspace,
+    getFileService: () => new FileDiscoveryService(layout.workspace),
+    getFileExclusions: () => ({ getGlobExcludes: () => [] }),
+    getTruncateToolOutputLines: () => 100,
     getPlansDir: () => overrides.plansDir ?? layout.plansDir,
     storage: {
       getProjectTempDir: () => layout.projectTempDir,
@@ -69,39 +85,6 @@ function makeConfig(overrides: { plansDir?: string } = {}): Config {
 function permissionFor(requestedPath: string) {
   return getFileReadDefaultPermission(makeConfig(), requestedPath);
 }
-
-it('uses the original Skill file policy only inside the captured turn', () => {
-  const original = path.join(layout.workspace, 'fixture', 'SKILL.md');
-  const staged = path.join(layout.base, 'turn-skills', 'SKILL.md');
-  fs.mkdirSync(path.dirname(staged), { recursive: true });
-  fs.writeFileSync(staged, 'Fixture');
-  expect(permissionFor(staged)).toBe('ask');
-
-  runWithTurnSkillSnapshot(
-    {
-      version: 1,
-      id: 'test',
-      digest: 'test',
-      skills: [
-        {
-          name: 'fixture',
-          description: 'Fixture',
-          body: 'Fixture',
-          level: 'project',
-          filePath: staged,
-          sourceFilePath: original,
-        },
-      ],
-    },
-    () => {
-      expect(permissionFor(staged)).toBe(permissionFor(original));
-      expect(permissionFor(staged)).toBe('allow');
-      expect(permissionFor(layout.secretFile)).toBe('ask');
-    },
-  );
-
-  expect(permissionFor(staged)).toBe('ask');
-});
 
 beforeAll(() => {
   const base = fs.realpathSync(
@@ -169,6 +152,227 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+describe('managed read root alignment across search and list tools', () => {
+  it('aligns grep, ripgrep, glob (explicit & pathless), and ls on allowed managed roots while gating QWEN_HOME root and cross-project dirs', async () => {
+    const config = makeConfig();
+    const skillDir = path.join(layout.userSkillsDir, 'demo');
+    const extSkillDir = path.join(layout.userExtensionsDir, 'ext', 'skills');
+    const subagentsDir = path.join(layout.projectDir, 'subagents');
+    const autoMemDir = getAutoMemoryRoot(layout.workspace);
+    const qwenHome = path.join(layout.base, 'qwen-home');
+    for (const d of [
+      skillDir,
+      extSkillDir,
+      subagentsDir,
+      autoMemDir,
+      qwenHome,
+    ]) {
+      fs.mkdirSync(d, { recursive: true });
+    }
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '# Skill\n', 'utf8');
+    fs.writeFileSync(path.join(extSkillDir, 'ref.md'), '# Ext\n', 'utf8');
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(qwenHome);
+
+    const grep = new GrepTool(config);
+    const rg = new RipGrepTool(config);
+    const glob = new GlobTool(config);
+    const ls = new LSTool(config);
+
+    for (const dir of [
+      layout.workspace,
+      skillDir,
+      extSkillDir,
+      layout.projectTempDir,
+      subagentsDir,
+      layout.userWorkflowsDir,
+      layout.workflowRunsDir,
+      autoMemDir,
+    ]) {
+      expect(getSearchDefaultPermission(config, dir)).toBe('allow');
+      expect(
+        await grep
+          .build({ pattern: 'Skill', path: dir })
+          .getDefaultPermission(),
+      ).toBe('allow');
+      expect(
+        await rg.build({ pattern: 'Skill', path: dir }).getDefaultPermission(),
+      ).toBe('allow');
+      expect(
+        await glob
+          .build({ pattern: '**/*.md', path: dir })
+          .getDefaultPermission(),
+      ).toBe('allow');
+      expect(await ls.build({ path: dir }).getDefaultPermission()).toBe(
+        'allow',
+      );
+    }
+
+    for (const gated of [
+      qwenHome,
+      path.join(qwenHome, 'settings.json'),
+      layout.globalTempDir,
+      layout.plansDir,
+      layout.secretsDir,
+    ]) {
+      expect(getSearchDefaultPermission(config, gated)).toBe('ask');
+    }
+    expect(getFileReadDefaultPermission(config, layout.globalTempDir)).toBe(
+      'allow',
+    );
+    expect(getFileReadDefaultPermission(config, layout.plansDir)).toBe('allow');
+
+    // Explicit-path and path-less glob over Skill and Extension roots agree and contain planted symlinks.
+    if (!skipOnWindows) {
+      fs.symlinkSync(
+        layout.secretsDir,
+        path.join(skillDir, 'escape-link'),
+        'dir',
+      );
+    }
+    for (const dir of [skillDir, extSkillDir]) {
+      const absPattern = `${dir.replaceAll(path.sep, '/')}/*.md`;
+      const withPath = glob.build({ path: dir, pattern: '*.md' });
+      const withoutPath = glob.build({ pattern: absPattern });
+      expect(await withPath.getDefaultPermission()).toBe('allow');
+      expect(await withoutPath.getDefaultPermission()).toBe('allow');
+
+      const resWithPath = await withPath.execute(new AbortController().signal);
+      const resWithoutPath = await withoutPath.execute(
+        new AbortController().signal,
+      );
+      expect(resWithPath.collectedFilePaths).toEqual(
+        resWithoutPath.collectedFilePaths,
+      );
+      expect(resWithoutPath.collectedFilePaths?.length).toBe(1);
+      expect(String(resWithoutPath.llmContent)).not.toContain('secret.txt');
+    }
+
+    expect(
+      await glob
+        .build({ pattern: `${qwenHome.replaceAll(path.sep, '/')}/*` })
+        .getDefaultPermission(),
+    ).toBe('ask');
+  });
+
+  it('enforces PermissionManager deny/ask rules on path-less managed-root globs', async () => {
+    const skillDir = path.join(layout.userSkillsDir, 'blocked-skill');
+    fs.mkdirSync(skillDir, { recursive: true });
+    const base = makeConfig();
+    const cfg = Object.assign(Object.create(base), {
+      getPermissionsAllow: () => [] as string[],
+      getPermissionsAsk: () => [] as string[],
+      getPermissionsDeny: () => [
+        `Read(/${skillDir.replaceAll(path.sep, '/')}/**)`,
+      ],
+      getProjectRoot: () => layout.workspace,
+      getCwd: () => layout.workspace,
+    }) as Config;
+    const pm = new PermissionManager(cfg);
+    pm.initialize();
+    cfg.getPermissionManager = () => pm;
+
+    const pattern = `${skillDir.replaceAll(path.sep, '/')}/*.md`;
+    const inv = new GlobTool(cfg).build({ pattern });
+    const res = await evaluatePermissionFlow(cfg, inv, ToolNames.GLOB, {
+      pattern,
+    });
+    expect(res.finalPermission).toBe('deny');
+  });
+
+  it.skipIf(skipOnWindows)(
+    'rejects repo-derived symlinked managed roots while keeping ~/.qwen symlinked outside a home workspace',
+    () => {
+      const escapedTemp = path.join(layout.workspace, '.qwen-escaped-tmp');
+      fs.symlinkSync(layout.secretsDir, escapedTemp, 'dir');
+      const escapedCfg = makeConfig();
+      escapedCfg.storage.getProjectTempDir = () => escapedTemp;
+      expect(
+        getSearchDefaultPermission(
+          escapedCfg,
+          path.join(escapedTemp, 'secret.txt'),
+        ),
+      ).toBe('ask');
+
+      const fakeHome = path.join(layout.base, 'fake-home');
+      const externalQwen = path.join(layout.base, 'dotfile-repo-qwen');
+      const extSkills = path.join(externalQwen, 'skills');
+      fs.mkdirSync(fakeHome, { recursive: true });
+      fs.mkdirSync(extSkills, { recursive: true });
+      fs.symlinkSync(externalQwen, path.join(fakeHome, '.qwen'), 'dir');
+      vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(
+        path.join(fakeHome, '.qwen'),
+      );
+      const homeWs = new WorkspaceContext(fakeHome);
+      const homeCfg = Object.assign(Object.create(makeConfig()), {
+        getWorkspaceContext: () => homeWs,
+        getTargetDir: () => fakeHome,
+        storage: {
+          ...makeConfig().storage,
+          getUserSkillsDirs: () => [path.join(fakeHome, '.qwen', 'skills')],
+        },
+      }) as Config;
+      expect(
+        getSearchDefaultPermission(
+          homeCfg,
+          path.join(fakeHome, '.qwen', 'skills', 'my-skill'),
+        ),
+      ).toBe('allow');
+    },
+  );
+
+  it.skipIf(skipOnWindows)(
+    'gates a pathless glob reaching a repo-derived symlink that escapes the workspace',
+    async () => {
+      const linkRoot = path.join(layout.workspace, 'linked-skills');
+      fs.symlinkSync(layout.secretsDir, linkRoot, 'dir');
+      const cfg = Object.assign(Object.create(makeConfig()), {
+        storage: {
+          ...makeConfig().storage,
+          getUserSkillsDirs: () => [linkRoot],
+        },
+      }) as Config;
+      expect(getSearchDefaultPermission(cfg, linkRoot)).toBe('ask');
+
+      const glob = new GlobTool(cfg);
+      for (const pattern of [
+        `${linkRoot.replaceAll(path.sep, '/')}/*`,
+        'linked-skills/*',
+      ]) {
+        expect(await glob.build({ pattern }).getDefaultPermission()).toBe(
+          'ask',
+        );
+      }
+    },
+  );
+
+  it('enforces path-scoped rules on a pathless glob across every workspace directory', async () => {
+    const secondary = path.join(layout.base, 'secondary-ws');
+    fs.mkdirSync(path.join(secondary, 'private'), { recursive: true });
+    const cfg = Object.assign(Object.create(makeConfig()), {
+      getWorkspaceContext: () =>
+        new WorkspaceContext(layout.workspace, [secondary]),
+      getPermissionsAllow: () => [] as string[],
+      getPermissionsAsk: () => [] as string[],
+      getPermissionsDeny: () => [
+        `Read(/${secondary.replaceAll(path.sep, '/')}/private/**)`,
+      ],
+      getProjectRoot: () => layout.workspace,
+      getCwd: () => layout.workspace,
+    }) as Config;
+    const pm = new PermissionManager(cfg);
+    pm.initialize();
+    cfg.getPermissionManager = () => pm;
+
+    const pattern = 'private/**';
+    const inv = new GlobTool(cfg).build({ pattern });
+    const res = await evaluatePermissionFlow(cfg, inv, ToolNames.GLOB, {
+      pattern,
+    });
+    expect(res.finalPermission).toBe('deny');
+  });
 });
 
 describe('getFileReadDefaultPermission', () => {
@@ -183,6 +387,27 @@ describe('getFileReadDefaultPermission', () => {
       const file = path.join(layout.projectTempDir, 'scratch.txt');
       fs.writeFileSync(file, 'x', 'utf8');
       expect(permissionFor(file)).toBe('allow');
+    });
+
+    it('allows project memory through the bound owner after a worktree move', () => {
+      vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', undefined);
+      const config = makeConfig();
+      const owner = {
+        cwd: path.join(layout.base, 'launch'),
+        memoryBaseDir: path.join(layout.base, 'launch-memory'),
+      };
+      config.getProjectMemoryOwner = () => owner;
+      const owned = path.join(
+        getAutoMemoryRoot(layout.workspace, owner),
+        'topic.md',
+      );
+      const unrelated = path.join(
+        getAutoMemoryRoot(layout.workspace),
+        'topic.md',
+      );
+
+      expect(getFileReadDefaultPermission(config, owned)).toBe('allow');
+      expect(getFileReadDefaultPermission(config, unrelated)).toBe('ask');
     });
 
     it('allows a not-yet-created file under a real allow-listed root', () => {

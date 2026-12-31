@@ -46,6 +46,7 @@ describe('ToolConfirmationMessage', () => {
   beforeEach(() => {
     vi.mocked(useToolActions).mockReturnValue({
       confirm: mockConfirm,
+      noteInteraction: vi.fn(),
       cancel: vi.fn(),
       isExpanded: vi.fn().mockReturnValue(false),
       toggleExpansion: vi.fn(),
@@ -288,6 +289,7 @@ return args.scope;
     const localMockConfirm = vi.fn().mockResolvedValue(undefined);
     vi.mocked(useToolActions).mockReturnValue({
       confirm: localMockConfirm,
+      noteInteraction: vi.fn(),
       cancel: vi.fn(),
       isExpanded: vi.fn().mockReturnValue(false),
       toggleExpansion: vi.fn(),
@@ -655,7 +657,8 @@ return args.scope;
       } as unknown as Config;
       vi.mocked(useToolActions).mockReturnValue({
         confirm: vi.fn(),
-        cancel: vi.fn(),
+        noteInteraction: vi.fn(),
+      cancel: vi.fn(),
         isExpanded: vi.fn().mockReturnValue(false),
         toggleExpansion: vi.fn(),
         toggleAllExpansion: vi.fn(),
@@ -880,7 +883,8 @@ return args.scope;
       const onDismiss = vi.fn();
       vi.mocked(useToolActions).mockReturnValue({
         confirm: localMockConfirm,
-        cancel: vi.fn(),
+        noteInteraction: vi.fn(),
+      cancel: vi.fn(),
         isExpanded: vi.fn().mockReturnValue(false),
         toggleExpansion: vi.fn(),
         toggleAllExpansion: vi.fn(),
@@ -949,7 +953,8 @@ return args.scope;
 
       vi.mocked(useToolActions).mockReturnValue({
         confirm: mockConfirm,
-        cancel: vi.fn(),
+        noteInteraction: vi.fn(),
+      cancel: vi.fn(),
         isExpanded: vi.fn().mockReturnValue(false),
         toggleExpansion: vi.fn(),
         toggleAllExpansion: vi.fn(),
@@ -996,6 +1001,7 @@ return args.scope;
 
     vi.mocked(useToolActions).mockReturnValue({
       confirm: localMockConfirm,
+      noteInteraction: vi.fn(),
       cancel: vi.fn(),
       isExpanded: vi.fn().mockReturnValue(false),
       toggleExpansion: vi.fn(),
@@ -1112,6 +1118,7 @@ return args.scope;
 
     vi.mocked(useToolActions).mockReturnValue({
       confirm: localMockConfirm,
+      noteInteraction: vi.fn(),
       cancel: vi.fn(),
       isExpanded: vi.fn().mockReturnValue(false),
       toggleExpansion: vi.fn(),
@@ -1180,6 +1187,7 @@ return args.scope;
 
     vi.mocked(useToolActions).mockReturnValue({
       confirm: localMockConfirm,
+      noteInteraction: vi.fn(),
       cancel: vi.fn(),
       isExpanded: vi.fn().mockReturnValue(false),
       toggleExpansion: vi.fn(),
@@ -1241,6 +1249,7 @@ return args.scope;
 
     vi.mocked(useToolActions).mockReturnValue({
       confirm: localMockConfirm,
+      noteInteraction: vi.fn(),
       cancel: vi.fn(),
       isExpanded: vi.fn().mockReturnValue(false),
       toggleExpansion: vi.fn(),
@@ -1339,6 +1348,7 @@ return args.scope;
 
     vi.mocked(useToolActions).mockReturnValue({
       confirm: localMockConfirm,
+      noteInteraction: vi.fn(),
       cancel: vi.fn(),
       isExpanded: vi.fn().mockReturnValue(false),
       toggleExpansion: vi.fn(),
@@ -1461,6 +1471,7 @@ return args.scope;
 
     vi.mocked(useToolActions).mockReturnValue({
       confirm: localMockConfirm,
+      noteInteraction: vi.fn(),
       cancel: vi.fn(),
       isExpanded: vi.fn().mockReturnValue(false),
       toggleExpansion: vi.fn(),
@@ -1579,6 +1590,7 @@ return args.scope;
 
     vi.mocked(useToolActions).mockReturnValue({
       confirm: localMockConfirm,
+      noteInteraction: vi.fn(),
       cancel: vi.fn(),
       isExpanded: vi.fn().mockReturnValue(false),
       toggleExpansion: vi.fn(),

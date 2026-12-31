@@ -77,15 +77,18 @@ as `node`, with GitHub and Actions credentials stripped.
 ### Toolchain
 
 `Install Java toolchain` runs as root, after `Install verify runner tools`
-and before `Checkout PR merge ref`. It downloads a pinned Temurin 21 x64
-tarball (sha256) and Maven 3.9.11 from `repo.maven.apache.org` (sha512, the
-same `MAVEN_VERSION` and `MAVEN_SHA512` as `sdk-java.yml`). Both archives
+and before `Checkout PR merge ref`. It downloads the pinned Temurin 21 tarball matching the runner architecture
+(x64 or aarch64; sha256 is pinned per architecture) and Maven 3.9.11 from
+`repo.maven.apache.org` (sha512, the same `MAVEN_VERSION` and
+`MAVEN_SHA512` as `sdk-java.yml`). Both archives
 are unpacked to `/opt/verify-java/{jdk,maven}`, mode `a+rX`, owned by root.
 `/opt/verify-java/ready` is written only after both checksums and
 `java -version` / `mvn -version` succeed. `JAVA_HOME` and `PATH` are
 exported before `mvn -version`: the Maven launcher does not search the
-unpacked JDK on its own, and without that it exits before `ready` exists. `curl` uses `--max-time 300` and
-retries. Failure removes the prefix, emits a warning, and exits 0.
+unpacked JDK on its own, and without that it exits before `ready` exists. Each
+download runs `curl --retry 2 --retry-delay 2 --max-time 120` under an outer
+`timeout -k 5 300` ceiling (305s total). Failure removes the prefix, emits a
+warning, and exits 0.
 
 `/opt` is container-local and root-owned, so the `node` user cannot plant
 `ready`. The container is new per job, so `ready` cannot leak from a
@@ -154,7 +157,17 @@ The budget comment adds at most ~20 minutes for the toolchain, the restore,
 and the two capped `mvn install`s, and only on a Java diff. Worst case goes
 from ~180 minutes to ~200 minutes. `timeout-minutes` becomes 210, leaving
 the same 10 minutes of headroom. The deepen-history step later added its own
-3-minute row, so the limit is now 213.
+3-minute row (213), and the path-gated Playwright WebKit install for
+`packages/web-shell/` diffs added at most ~10 minutes (5 minutes capped for
+apt deps + 5 minutes capped for binary download), so the worst case reached
+~213 minutes and the job limit 223. The verify agent budget was later raised
+to 260 minutes (skill soft budget ≈250); the Java downloads kept `--retry` for
+resilience but under an outer `timeout -k 5 300` (305s ceiling per download,
+~16m row), and both Chromium legs gained `timeout -k 30 300` (330s per leg,
+~11m row). Install/build is capped at 30m (~14.5m median / ~14.8m p90 across
+23 verify jobs on 2026-11-30) so its install retry can complete; apt and global
+npm installs are capped at 330s each. Counting each `-k` leg at its TERM+KILL
+ceiling, the worst case is now ~397 minutes and the job limit is 405.
 
 ## Design decisions
 
@@ -206,9 +219,11 @@ the same 10 minutes of headroom. The deepen-history step later added its own
   checksums, Maven pins shared with `sdk-java.yml` and the producer, the
   restore-only cache (same path, key, runner, and container), the stripped
   artifact set, `runuser` plus `timeout`, conditional agent environment, and
-  the job limit (now 213 minutes).
-- `.github/scripts/qwen-triage-workflow.test.mjs` requires
-  `timeout-minutes >= 213`.
+  the job limit (now 405 minutes).
+- `.github/scripts/qwen-triage-workflow.test.mjs` derives
+  `timeout-minutes > AGENT_BUDGET_M + 137` from the agent budget, prepare cap,
+  and each budget row, rather than a hand-summed literal. It also reconciles
+  the documented worst case, job cap and remaining headroom with those values.
 - A local `node:22-bookworm` rehearsal runs the download, the sibling
   install as `node`, and `mvn test` with only the agent environment.
 - After merge: two `/verify` runs on the same Java pull request. The second

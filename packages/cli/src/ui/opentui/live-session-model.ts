@@ -25,6 +25,7 @@ import { stripSuppressOnRestore } from '../utils/resumeHistoryUtils.js';
 import { isSyntheticHistoryItem } from '../utils/historyUtils.js';
 import { ToolCallStatus } from '../types.js';
 import type { AnsiToken } from '@qwen-code/qwen-code-core';
+import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type {
   ArenaAgentCardData,
   CompressionProps,
@@ -43,6 +44,9 @@ export type LiveToolItem = Extract<HistoryItem, { kind: 'tool' }> & {
   description?: string;
   detailedDisplay?: string;
   confirm?: ToolConfirmState;
+  /** Confirmation dialog kind while awaiting approval (`info` / `plan` can
+   * expand via ctrl-s; `mcp` / `exec` / `edit` / `ask_user_question` cannot). */
+  confirmType?: ToolCallConfirmationDetails['type'];
   /** The scheduler reports the call as 'scheduled' — approved, but not
    * started because the batch still holds another approval. ink reads the
    * same status and draws its pending glyph instead of the executing one. */
@@ -272,6 +276,7 @@ function foldLiveEventData(
             text: ev.text,
             recallText: ev.recallText,
             promptId: ev.promptId,
+            ...(ev.skillActivation && { skillActivation: ev.skillActivation }),
             sentToModel: ev.sentToModel,
           };
           return items;
@@ -295,6 +300,7 @@ function foldLiveEventData(
         text: ev.text,
         ...(ev.recallText === undefined ? {} : { recallText: ev.recallText }),
         promptId: ev.promptId,
+        ...(ev.skillActivation && { skillActivation: ev.skillActivation }),
         sentToModel: ev.sentToModel,
         ...(ev.historyId === undefined ? {} : { historyId: ev.historyId }),
       });
@@ -351,6 +357,7 @@ function foldLiveEventData(
         items[i] = {
           ...t,
           tool: ev.tool,
+          ...(ev.skillActivation && { skillActivation: ev.skillActivation }),
           title: ev.title,
           confirm: t.confirm === 'pending' ? 'approved' : t.confirm,
         };
@@ -363,6 +370,7 @@ function foldLiveEventData(
         id: ev.id,
         ...(i >= 0 ? { renderId: nid('tool-card') } : {}),
         tool: ev.tool,
+        ...(ev.skillActivation && { skillActivation: ev.skillActivation }),
         title: ev.title,
         output: '',
         done: false,
@@ -431,7 +439,14 @@ function foldLiveEventData(
       const i = findToolIndex(items, ev.id);
       if (i >= 0 && !(items[i] as LiveToolItem).done) {
         const t = items[i] as LiveToolItem;
-        items[i] = { ...t, title: ev.title, confirm: 'pending' };
+        const next: LiveToolItem = {
+          ...t,
+          title: ev.title,
+          confirm: 'pending',
+        };
+        if (ev.confirmType !== undefined) next.confirmType = ev.confirmType;
+        else delete next.confirmType;
+        items[i] = next;
         return items;
       }
       if (last?.kind === 'assistant' && last.streaming)
@@ -445,6 +460,9 @@ function foldLiveEventData(
         output: '',
         done: false,
         confirm: 'pending',
+        ...(ev.confirmType !== undefined
+          ? { confirmType: ev.confirmType }
+          : {}),
       });
       return items;
     }
@@ -956,6 +974,9 @@ function retainNativeCanonicalHistory(
         text: event.text,
         promptId: event.promptId,
         sentToModel: event.sentToModel,
+        ...(event.skillActivation && {
+          skillActivation: event.skillActivation,
+        }),
       });
       break;
     case 'text': {

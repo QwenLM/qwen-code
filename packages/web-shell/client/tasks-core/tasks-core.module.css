@@ -1,0 +1,103 @@
+/* Shared task presentation. Badge, stop-button, status-actions and
+   detail-field values are migrated verbatim from
+   TasksStatusMessage.module.css (.monitorStatusTag / .monitorStopButton /
+   .monitorStatusActions / .detailField*) and SubagentDetail.module.css
+   (.statusTag / .stopButton / .statusActions) so Daemon surfaces render
+   pixel-identically. Tone rules key on the normalized data-status written
+   by TaskStatusBadge. */
+
+.statusActions {
+  align-items: center;
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+.statusBadge {
+  border-color: transparent;
+  flex: 0 0 auto;
+}
+
+.statusBadge::before {
+  background: currentColor;
+  border-radius: 50%;
+  content: '';
+  height: 6px;
+  width: 6px;
+}
+
+.statusBadge[data-status='running'] {
+  background: color-mix(in srgb, var(--agent-blue-500) 12%, transparent);
+  border-color: color-mix(in srgb, var(--agent-blue-500) 35%, transparent);
+  color: var(--agent-blue-500);
+}
+
+.statusBadge[data-status='completed'] {
+  background: var(--success-bg);
+  border-color: color-mix(in srgb, var(--success-color) 35%, transparent);
+  color: var(--success-color);
+}
+
+.statusBadge[data-status='failed'],
+.statusBadge[data-status='cancelled'],
+.statusBadge[data-status='recovery_blocked'] {
+  background: color-mix(in srgb, var(--error-color) 12%, transparent);
+  border-color: color-mix(in srgb, var(--error-color) 35%, transparent);
+  color: var(--error-color);
+}
+
+.statusBadge[data-status='paused'],
+.statusBadge[data-status='degraded'] {
+  background: color-mix(in srgb, var(--warning-color) 12%, transparent);
+  border-color: color-mix(in srgb, var(--warning-color) 35%, transparent);
+  color: var(--warning-color);
+}
+
+.statusBadge[data-status='pending'],
+.statusBadge[data-status='waiting'] {
+  background: var(--muted);
+  border-color: color-mix(in srgb, var(--muted-foreground) 35%, transparent);
+  color: var(--muted-foreground);
+}
+
+.stopButton {
+  appearance: none;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--error-color) 45%, var(--border));
+  border-radius: 6px;
+  color: var(--error-color);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  padding: 0 9px;
+}
+
+.stopButton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--error-color) 10%, transparent);
+}
+
+.stopButton:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.detailField {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 6px;
+}
+
+.detailFieldLabel {
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.detailContent {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

@@ -21,7 +21,10 @@ import {
   type PostToolUseHookResult,
   type PostToolUseFailureHookResult,
 } from '../core/toolHookTriggers.js';
-import { promptIdContext } from '../utils/promptIdContext.js';
+import {
+  promptIdContext,
+  toolCallIdContext,
+} from '../utils/promptIdContext.js';
 import { runWithInvocationContext } from '../utils/invocation-context.js';
 import { isShellResultDisplay } from '../utils/shell-result.js';
 import {
@@ -82,6 +85,23 @@ function refuseUpdatedInput(
     blockReason:
       'PreToolUse updatedInput is not supported for managed tool invocations; the tool was not run.',
   };
+}
+
+/**
+ * The managed protocol keeps its shape: a PostToolUse `continue: false` is
+ * reported as a stop, a replaced output is the result itself, and
+ * PostToolUseFailure carries no stop.
+ */
+function managedPostHook(result: PostToolUseHookResult): PostToolUseHookResult {
+  const { endsTurn, updatedToolOutput: _updatedToolOutput, ...rest } = result;
+  return endsTurn ? { ...rest, shouldStop: true } : rest;
+}
+
+function managedFailureHook(
+  result: PostToolUseFailureHookResult,
+): PostToolUseFailureHookResult {
+  const { endsTurn: _endsTurn, stopReason: _stopReason, ...rest } = result;
+  return rest;
 }
 
 /**
@@ -290,13 +310,15 @@ export class ManagedToolRuntime {
         : captureHookExecutionOwner(this.config);
     return runWithHookExecutionOwner(owner, () =>
       promptIdContext.run(identity.promptId, () =>
-        runWithInvocationContext(
-          {
-            version: 1,
-            sessionId: identity.sessionId,
-            promptId: identity.promptId,
-          },
-          action,
+        toolCallIdContext.run(identity.callId, () =>
+          runWithInvocationContext(
+            {
+              version: 1,
+              sessionId: identity.sessionId,
+              promptId: identity.promptId,
+            },
+            action,
+          ),
         ),
       ),
     );
@@ -776,23 +798,25 @@ export class ManagedToolRuntime {
         result.executionStatus === 'cancelled' ||
         result.result?.error !== undefined
       ) {
-        result.failureHook = await firePostToolUseFailureHook(
-          messageBus,
-          entry.toolUseId,
-          entry.tool.name,
-          entry.invocation.params as Record<string, unknown>,
-          result.result?.error?.message ??
-            result.error?.message ??
-            'Tool execution failed.',
-          result.executionStatus === 'cancelled' || signal.aborted,
-          this.config.getApprovalMode(),
-          undefined,
-          entry.reference.callId,
-          undefined,
-          entry.hookOwner,
+        result.failureHook = managedFailureHook(
+          await firePostToolUseFailureHook(
+            messageBus,
+            entry.toolUseId,
+            entry.tool.name,
+            entry.invocation.params as Record<string, unknown>,
+            result.result?.error?.message ??
+              result.error?.message ??
+              'Tool execution failed.',
+            result.executionStatus === 'cancelled' || signal.aborted,
+            this.config.getApprovalMode(),
+            undefined,
+            entry.reference.callId,
+            undefined,
+            entry.hookOwner,
+          ),
         );
       } else if (result.executionStatus === 'success' && result.result) {
-        result.postHook = await firePostToolUseHook(
+        const postHook = await firePostToolUseHook(
           messageBus,
           entry.tool.name,
           entry.invocation.params as Record<string, unknown>,
@@ -807,6 +831,12 @@ export class ManagedToolRuntime {
           undefined,
           entry.hookOwner,
         );
+        if (postHook.updatedToolOutput !== undefined) {
+          // Files the tool saved hold its original output.
+          const { persistedOutputFiles: _files, ...rest } = result.result;
+          result.result = { ...rest, llmContent: postHook.updatedToolOutput };
+        }
+        result.postHook = managedPostHook(postHook);
       }
     } catch (error) {
       const hookError = error instanceof Error ? error.message : String(error);

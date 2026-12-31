@@ -7,9 +7,11 @@
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
 import { ToolNames, canonicalToolName } from '../tools/tool-names.js';
+import { extractShellOperationsAcrossCommand } from '../permissions/shell-semantics.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getAllMemoryFilenames } from '../utils/memory-constants.js';
 import { isAllowedMemoryPath } from './memory-scoped-agent-config.js';
+import type { ProjectMemoryOwner } from './paths.js';
 import {
   rebuildManagedAutoMemoryIndex,
   rebuildUserAutoMemoryIndex,
@@ -56,9 +58,29 @@ function logPrefix(
   return options?.logContext ? `${options.logContext}: ` : '';
 }
 
+function resolveMemoryScope(
+  filePath: string,
+  projectRoot: string,
+  owner?: ProjectMemoryOwner,
+): 'project' | 'user' | undefined {
+  const resolved = resolveCandidatePath(filePath, projectRoot);
+  if (!isAllowedMemoryPath(resolved, projectRoot, {}, owner)) {
+    return undefined;
+  }
+  return isAllowedMemoryPath(
+    resolved,
+    projectRoot,
+    { includeUserMemory: false },
+    owner,
+  )
+    ? 'project'
+    : 'user';
+}
+
 function classifyWrittenMemoryScope(
   candidate: MemoryWriteCandidate,
   projectRoot: string,
+  owner?: ProjectMemoryOwner,
 ): 'project' | 'user' | undefined {
   if (!isSuccessfulWrite(candidate)) {
     return undefined;
@@ -67,24 +89,64 @@ function classifyWrittenMemoryScope(
   if (!filePath) {
     return undefined;
   }
-  const resolved = resolveCandidatePath(filePath, projectRoot);
-  if (!isAllowedMemoryPath(resolved, projectRoot)) {
-    return undefined;
+  return resolveMemoryScope(filePath, projectRoot, owner);
+}
+
+function classifyRemovedMemoryScopes(
+  candidate: MemoryWriteCandidate,
+  projectRoot: string,
+  owner?: ProjectMemoryOwner,
+): Array<'project' | 'user'> {
+  if (candidate.status !== undefined && candidate.status !== 'success') {
+    return [];
   }
-  return isAllowedMemoryPath(resolved, projectRoot, {
-    includeUserMemory: false,
-  })
-    ? 'project'
-    : 'user';
+  if (canonicalToolName(candidate.toolName) !== ToolNames.SHELL) {
+    return [];
+  }
+  const command = candidate.args?.['command'];
+  if (typeof command !== 'string' || command.length === 0) {
+    return [];
+  }
+  let operations;
+  try {
+    operations = extractShellOperationsAcrossCommand(command, projectRoot);
+  } catch {
+    return [];
+  }
+  const scopes = new Set<'project' | 'user'>();
+  for (const operation of operations) {
+    // `edit` is how the shell-semantics extractor classifies removal commands
+    // (rm, rmdir, unlink, shred) and in-place edits.
+    if (operation.virtualTool !== 'edit' || !operation.filePath) {
+      continue;
+    }
+    const scope = resolveMemoryScope(operation.filePath, projectRoot, owner);
+    if (scope) scopes.add(scope);
+  }
+  return [...scopes];
+}
+
+function classifySuccessfulCallMemoryScopes(
+  candidate: MemoryWriteCandidate,
+  projectRoot: string,
+  owner?: ProjectMemoryOwner,
+): Array<'project' | 'user'> {
+  const written = classifyWrittenMemoryScope(candidate, projectRoot, owner);
+  if (written) {
+    return [written];
+  }
+  return classifyRemovedMemoryScopes(candidate, projectRoot, owner);
 }
 
 export function didWriteManagedMemory(
   candidates: readonly MemoryWriteCandidate[],
   projectRoot: string,
+  owner?: ProjectMemoryOwner,
 ): boolean {
   return candidates.some(
     (candidate) =>
-      classifyWrittenMemoryScope(candidate, projectRoot) !== undefined,
+      classifySuccessfulCallMemoryScopes(candidate, projectRoot, owner).length >
+      0,
   );
 }
 
@@ -115,24 +177,32 @@ export function didWriteProjectContextFile(
 async function rebuildWrittenMemoryIndexes(
   candidates: readonly MemoryWriteCandidate[],
   projectRoot: string,
+  owner?: ProjectMemoryOwner,
   options?: Pick<RefreshMemoryAfterWriteOptions, 'logContext'>,
 ): Promise<void> {
   let wroteProjectMemory = false;
   let wroteUserMemory = false;
 
   for (const candidate of candidates) {
-    const scope = classifyWrittenMemoryScope(candidate, projectRoot);
-    wroteProjectMemory ||= scope === 'project';
-    wroteUserMemory ||= scope === 'user';
+    for (const scope of classifySuccessfulCallMemoryScopes(
+      candidate,
+      projectRoot,
+      owner,
+    )) {
+      wroteProjectMemory ||= scope === 'project';
+      wroteUserMemory ||= scope === 'user';
+    }
   }
 
   await Promise.all([
     wroteProjectMemory
-      ? rebuildManagedAutoMemoryIndex(projectRoot).catch((err: unknown) => {
-          debugLogger.warn(
-            `${logPrefix(options)}rebuildManagedAutoMemoryIndex failed: ${err}`,
-          );
-        })
+      ? rebuildManagedAutoMemoryIndex(projectRoot, owner).catch(
+          (err: unknown) => {
+            debugLogger.warn(
+              `${logPrefix(options)}rebuildManagedAutoMemoryIndex failed: ${err}`,
+            );
+          },
+        )
       : Promise.resolve(),
     wroteUserMemory
       ? rebuildUserAutoMemoryIndex().catch((err: unknown) => {
@@ -179,11 +249,12 @@ export async function refreshMemoryAfterManagedWrite(
     }
 
     const projectRoot = config.getProjectRoot();
-    if (!didWriteManagedMemory(candidates, projectRoot)) {
+    const owner = config.getProjectMemoryOwner?.();
+    if (!didWriteManagedMemory(candidates, projectRoot, owner)) {
       return false;
     }
 
-    await rebuildWrittenMemoryIndexes(candidates, projectRoot, options);
+    await rebuildWrittenMemoryIndexes(candidates, projectRoot, owner, options);
 
     await refreshMemoryInstruction(config, options);
     return true;

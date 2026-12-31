@@ -357,6 +357,62 @@ describe('WorkspaceHostHeading / OtherHostProjects', () => {
     expect(row!.getAttribute('title')).toContain('nameless');
   });
 
+  it('keeps scheduled run titles and their sub-sessions accessible', async () => {
+    rememberWorkspaceHost('https://host-t.example', []);
+    registerHost('https://host-t.example', {
+      workspaces: [
+        { id: 'wt', cwd: '/srv/repo-t', primary: true, trusted: true },
+      ],
+      sessions: {
+        '/srv/repo-t': [
+          {
+            sessionId: 'run',
+            workspaceCwd: '/srv/repo-t',
+            displayName: 'Nightly · 08-31 09:30',
+            sourceType: 'default',
+            sourceId: 'scheduled_task_run:task-1',
+            parentSessionId: 'controller',
+          },
+          {
+            sessionId: 'child',
+            workspaceCwd: '/srv/repo-t',
+            displayName: 'Review one PR',
+            sourceType: 'workspace_send',
+            parentSessionId: 'run',
+          },
+        ],
+      },
+    });
+    const openSession = vi.fn();
+    const container = renderWithHosts(
+      <>
+        <WorkspaceHostHeading />
+        <OtherHostProjects onOpenHostSession={openSession} />
+      </>,
+    );
+    await settle();
+
+    const task = container.querySelector('section[aria-label="Nightly"]')!;
+    act(() => task.querySelector('button')!.click());
+    const row = task.querySelector('[title="Nightly · 08-31 09:30"]')!;
+    expect(
+      row.querySelector('[data-web-shell-session-title]')?.textContent,
+    ).toBe('Nightly · 08-31 09:30');
+    expect(row.querySelector('.sr-only')?.textContent).toBe('Nightly · ');
+    expect(task.querySelector('[title="Review one PR"]')).toBeNull();
+
+    act(() => row.querySelector('button[aria-expanded="false"]')!.click());
+    expect(openSession).not.toHaveBeenCalled();
+    const child = task.querySelector<HTMLElement>('[title="Review one PR"]')!;
+    expect(child.getAttribute('data-session-tree-depth')).toBe('1');
+    act(() => child.click());
+    expect(openSession).toHaveBeenCalledWith(
+      'https://host-t.example',
+      'child',
+      '/srv/repo-t',
+    );
+  });
+
   it('falls back to the legacy navigation when no in-app opener is wired', async () => {
     rememberWorkspaceHost('https://host-c.example', []);
     registerHost('https://host-c.example', {
@@ -610,5 +666,51 @@ describe('WorkspaceSection storageKey', () => {
     ]);
     expect(localStorage.getItem(stored[0] ?? '')).toBe('false');
     expect(toggles[1]?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('R5-4: uses the touch bottom sheet for a fanout workspace menu under a coarse pointer', async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(pointer: coarse)',
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    try {
+      rememberWorkspaceHost('https://host-touch.example', []);
+      registerHost('https://host-touch.example', {
+        workspaces: [
+          {
+            id: 'wt',
+            cwd: '/srv/repo-touch',
+            primary: false,
+            trusted: true,
+            removable: true,
+          },
+        ],
+        sessions: { '/srv/repo-touch': [] },
+      });
+      const container = renderWithHosts(<OtherHostProjects />);
+      await settle();
+      const trigger = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button'),
+      ).find(
+        (button) => button.getAttribute('aria-label') === 'Workspace actions',
+      );
+      expect(trigger).toBeDefined();
+      await act(async () => {
+        trigger!.click();
+      });
+      await settle();
+      expect(
+        document.querySelector('[data-web-shell-workspace-menu-sheet]'),
+      ).not.toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

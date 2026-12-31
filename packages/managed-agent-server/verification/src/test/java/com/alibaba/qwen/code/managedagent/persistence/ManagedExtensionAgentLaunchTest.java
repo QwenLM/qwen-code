@@ -82,6 +82,30 @@ class ManagedExtensionAgentLaunchTest {
         assertThrows(ManagedAgentException.class, this::verify);
     }
 
+    @Test
+    void externalPackageNeedsSharedIsolationAndTheOriginalParentMemberInTheSameScope() {
+        jdbc.update("UPDATE ma_runtime_binding SET provisioner_kind='external-workspace'");
+        assertThrows(ManagedAgentException.class, this::verify);
+        jdbc.update("UPDATE ma_runtime_binding SET isolation_class='workspace', isolation_key=NULL");
+        jdbc.update("UPDATE ma_runtime_slot SET provisioner_kind='external-workspace', isolation_class='workspace', isolation_key=NULL");
+        owner.put("runtimeSessionId", "original");
+        assertThrows(ManagedAgentException.class, this::verify);
+        jdbc.update("INSERT INTO ma_runtime_session (scope_id,runtime_session_id,tenant_id,workspace_id,workspace_generation,canonical_cwd,"
+                + " capability_digest,isolation_class,harness_session_id,turn_kind,binding_id,runtime_generation,session_state,record_version,last_active_at)"
+                + " SELECT scope_id,'original',tenant_id,workspace_id,workspace_generation,canonical_cwd,capability_digest,isolation_class,"
+                + " 'parent','bootstrap',binding_id,runtime_generation,'RELEASED',1,0 FROM ma_runtime_binding");
+        assertThrows(ManagedAgentException.class, this::verify);
+        ManagedReceipts.insertCreation(jdbc, "tenant", "actor".getBytes(java.nio.charset.StandardCharsets.UTF_8), "root-creation",
+                "root-digest", "parent", null, 0);
+        jdbc.update("UPDATE ma_request_receipt SET operation=? WHERE session_id='parent'",
+                com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION);
+        verify();
+        jdbc.update("UPDATE ma_runtime_session SET canonical_cwd='/elsewhere'");
+        assertThrows(ManagedAgentException.class, this::verify);
+        jdbc.update("UPDATE ma_runtime_session SET canonical_cwd='/workspace', runtime_generation=2");
+        assertThrows(ManagedAgentException.class, this::verify);
+    }
+
     private void verify() {
         ManagedExtensionAgentLaunch.requireRuntimeOwner(jdbc, parent, owner);
     }

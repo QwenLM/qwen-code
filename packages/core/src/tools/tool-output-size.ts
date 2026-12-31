@@ -6,6 +6,10 @@
 
 import type { Part, PartListUnion } from '@google/genai';
 import type { Config } from '../config/config.js';
+import { isShellResultDisplay } from '../utils/shell-result.js';
+import type { ShellToolParams } from './shell.js';
+import { getToolCallRepeatKey } from './tool-call-repeat-key.js';
+import { ToolNames } from './tool-names.js';
 import {
   DEFAULT_IMAGE_TOKEN_ESTIMATE,
   estimatePartChars,
@@ -25,6 +29,11 @@ export type ToolOutputBudgetSource =
   | 'batch'
   | 'send_guard';
 
+export interface ShellFailure {
+  commandKey: string;
+  exitCode: number;
+}
+
 export interface ToolOutputProvenance {
   callId: string;
   toolName: string;
@@ -34,6 +43,9 @@ export interface ToolOutputProvenance {
   budget?: number;
   budgetSource?: ToolOutputBudgetSource;
   truncated?: boolean;
+  /** The scheduler needed confirmation but had no way to ask. */
+  approvalRequired?: true;
+  shellFailure?: ShellFailure;
 }
 
 const provenanceKey = Symbol('tool-output-provenance');
@@ -103,6 +115,43 @@ export function getToolOutputProvenance(
   part: Part,
 ): ToolOutputProvenance | undefined {
   return (part as MeasuredPart)[provenanceKey];
+}
+
+// Hooks can change the executed command. Record its identity at settlement,
+// before the model sees an error whose text may vary on every attempt.
+export function recordShellFailure(
+  parts: Part[],
+  params: object,
+  display: unknown,
+): void {
+  if (
+    !isShellResultDisplay(display) ||
+    display.outcome !== 'failed' ||
+    !display.exitCode ||
+    display.signal ||
+    display.error !== null
+  ) {
+    return;
+  }
+  const source = parts[0] && getToolOutputProvenance(parts[0]);
+  const {
+    command,
+    timeout,
+    is_background: background,
+  } = params as Partial<ShellToolParams>;
+  if (!source || !command || background) return;
+  source.shellFailure = {
+    commandKey: getToolCallRepeatKey(ToolNames.SHELL, {
+      command,
+      directory: display.directory,
+      timeout,
+    }),
+    exitCode: display.exitCode,
+  };
+}
+
+export function isToolOutputTruncated(parts: Part[]): boolean {
+  return parts.some((part) => getToolOutputProvenance(part)?.truncated);
 }
 
 export function attachToolOutputProvenance(

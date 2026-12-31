@@ -31,4 +31,29 @@ describe('managed auto-memory entries', () => {
     expect(rendered).toContain('Why: This reduces back-and-forth.');
     expect(rendered).toContain('How to apply: Prefer concise summaries first.');
   });
+
+  it('parses CRLF bodies without stray carriage returns', () => {
+    const body = [
+      '# Project Memory',
+      '',
+      '- Keep this entry',
+      '  - Why: unrelated',
+      '  - How to apply: leave untouched',
+      '- Forget this entry',
+      '  - Why: requested',
+      '',
+    ].join('\r\n');
+
+    expect(parseAutoMemoryEntries(body)).toEqual([
+      {
+        summary: 'Keep this entry',
+        why: 'unrelated',
+        howToApply: 'leave untouched',
+      },
+      {
+        summary: 'Forget this entry',
+        why: 'requested',
+      },
+    ]);
+  });
 });

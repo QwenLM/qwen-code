@@ -19,7 +19,7 @@ import {
   isTransientCapacityError,
   isUnattendedMode,
 } from './retry.js';
-import { retryContext } from './retryContext.js';
+import { retryContext, shouldDisableProviderRetries } from './retryContext.js';
 import { runWithRetryWaitObserver, type RetryWaitEvent } from './retry-wait.js';
 import { getErrorStatus } from './errors.js';
 import { isRateLimitError } from './rateLimit.js';
@@ -1003,6 +1003,26 @@ describe('retryWithBackoff — Phase 4b retry context (ALS)', () => {
     expect(seenAttempts).toEqual([1, 2, 3]);
   });
 
+  it('propagates boundedRetries into retryContext for provider SDK suppression', async () => {
+    let seen: boolean | undefined;
+    let disabled: boolean | undefined;
+    await runRetry(
+      async () => {
+        seen = retryContext.getStore()?.boundedRetries;
+        disabled = shouldDisableProviderRetries();
+        return 'ok';
+      },
+      { ...tiny, boundedRetries: true },
+    );
+    expect(seen).toBe(true);
+    expect(disabled).toBe(true);
+    await runRetry(async () => {
+      disabled = shouldDisableProviderRetries();
+      return 'ok';
+    }, tiny);
+    expect(disabled).toBe(false);
+  });
+
   it('exposes retryContext.requestSetupMs / retryTotalDelayMs (== 0 for attempt 1, > 0 for retries)', async () => {
     const snapshots: Array<{ setupMs: number; totalDelayMs: number }> = [];
     const fn = failing(2, transient, 'ok', () => {
@@ -1057,6 +1077,41 @@ describe('retryWithBackoff — Phase 4b retry context (ALS)', () => {
     expect(first.delayMs).toBeGreaterThanOrEqual(0);
     const second = onRetry.mock.calls[1]![0] as RetryAttemptInfo;
     expect(second.attempt).toBe(2);
+  });
+
+  it('onRetry skipDelay resolves the wait early and clears its timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const reportedDelayMs: number[] = [];
+      const fn = vi.fn(async () => {
+        reportedDelayMs.push(retryContext.getStore()?.retryTotalDelayMs ?? -1);
+        throw httpError('boom', 500);
+      });
+      let skipCalled = false;
+      const promise = retryWithBackoff(fn, {
+        maxAttempts: 2,
+        initialDelayMs: 60_000,
+        maxDelayMs: 60_000,
+        onRetry: (info: RetryAttemptInfo) => {
+          skipCalled = true;
+          info.skipDelay?.();
+        },
+      });
+      const outcome = promise.then(
+        () => 'resolved',
+        () => 'rejected',
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(outcome).resolves.toBe('rejected');
+      expect(skipCalled).toBe(true);
+      expect(fn).toHaveBeenCalledTimes(2);
+      // A skipped 60s wait must not be counted as 60s of observed backoff.
+      expect(reportedDelayMs).toHaveLength(2);
+      expect(reportedDelayMs[1]).toBeLessThan(1_000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('absence of onRetry is silent (no exception)', async () => {
@@ -1359,5 +1414,22 @@ describe('retryWithBackoff - retry wait notifications', () => {
     );
     await vi.runAllTimersAsync();
     await expect(promise).resolves.toBe('ok');
+  });
+
+  it('honors Retry-After header for HTTP 529 overloaded responses', async () => {
+    const { events, run } = observe();
+    const fn = vi
+      .fn()
+      .mockRejectedValueOnce(retryAfterError(529, 8))
+      .mockResolvedValue('recovered-529');
+    const promise = run(() =>
+      retryWithBackoff(fn, { maxAttempts: 3, initialDelayMs: 1_500 }),
+    );
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(fn).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(promise).resolves.toBe('recovered-529');
+    expect(fn).toHaveBeenCalledTimes(2);
+    expect(events[0]).toMatchObject({ phase: 'start', delayMs: 8_000 });
   });
 });

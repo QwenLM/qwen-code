@@ -29,14 +29,17 @@
 
 import type { RestoreToolResponseBinding } from '../utils/restore-tool-response.js';
 import type { PartListUnion } from '@google/genai';
+import { createElement } from 'react';
 import {
-  createDebugLogger,
   logSlashCommand,
-  makeSlashCommandEvent,
   recordSkillInvocation,
+} from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import {
+  makeSlashCommandEvent,
   SlashCommandStatus,
-  ToolConfirmationOutcome,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/types.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   MessageType,
   type HistoryItem,
@@ -45,6 +48,8 @@ import {
 } from '../types.js';
 import {
   CommandKind,
+  skillInvocation,
+  slashInvocationSentToModel,
   type CommandContext,
   type SlashCommand,
 } from '../commands/types.js';
@@ -55,8 +60,9 @@ import {
   parseStackedSlashCommands,
 } from '../commands/commands.js';
 import {
-  hasSlashCommandPathSeparator,
+  isSlashLedPlainText,
   isBtwCommand,
+  isPrivateBuiltinSlashCommand,
 } from '../utils/commandUtils.js';
 import { recordAutoSkillCommandUsage } from '../../services/SkillCommandLoader.js';
 import {
@@ -180,6 +186,7 @@ export type OpenTuiDispatchOutcome =
     }
   | {
       kind: 'submit_prompt';
+      skillInvocation?: ReturnType<typeof skillInvocation>;
       content: PartListUnion;
       promptId?: string;
       onComplete?: () => Promise<void>;
@@ -498,7 +505,7 @@ export class OpenTuiSlashDispatcher {
     if (!trimmed.startsWith('/') && !trimmed.startsWith('?')) {
       return false;
     }
-    return !(trimmed.startsWith('/') && hasSlashCommandPathSeparator(trimmed));
+    return !(trimmed.startsWith('/') && isSlashLedPlainText(trimmed));
   }
 
   isCommitInProgress(): boolean {
@@ -718,6 +725,7 @@ export class OpenTuiSlashDispatcher {
     const userMessageTimestamp = Date.now();
     let invocationItemId = options.existingInvocationItemId;
     let invocationSentToModel = false;
+    let invocation: ReturnType<typeof skillInvocation>;
     let invocationPromptId: string | undefined;
     let {
       commandToExecute,
@@ -841,6 +849,10 @@ export class OpenTuiSlashDispatcher {
 
           const skillResult = await skill.action(skillContext, '');
           if (skillResult?.type === 'submit_prompt') {
+            invocation = {
+              displayText: trimmed,
+              skillActivation: { trigger: 'manual' },
+            };
             combinedContent.push(skillResult.content);
             firstModelOverride ??= skillResult.modelOverride;
             refreshContextFilesOnWrite ||= Boolean(
@@ -891,6 +903,7 @@ export class OpenTuiSlashDispatcher {
         if (invocationItemId !== undefined) {
           this.host.updateItem(invocationItemId, {
             sentToModel: true,
+            ...(invocation && { skillActivation: invocation.skillActivation }),
             promptId: invocationPromptId,
           });
         }
@@ -898,6 +911,7 @@ export class OpenTuiSlashDispatcher {
         const mergedContent: PartListUnion = combinedContent.flat();
         return {
           kind: 'submit_prompt',
+          ...(invocation && { skillInvocation: invocation }),
           content: mergedContent,
           promptId: invocationPromptId,
           ...(firstModelOverride ? { modelOverride: firstModelOverride } : {}),
@@ -949,6 +963,15 @@ export class OpenTuiSlashDispatcher {
             },
             overwriteConfirmed: options.overwriteConfirmed,
             abortSignal: abortController.signal,
+            confirmAction: (title) =>
+              this.host.presentActionConfirmation(
+                createElement('text', null, title),
+                {
+                  signal: abortController.signal,
+                  isCurrent: () => this.activeCommand === activeCommand,
+                  allowHistoryScroll: true,
+                },
+              ),
             beginCommit: () => {
               if (
                 this.activeCommand !== activeCommand ||
@@ -1109,14 +1132,14 @@ export class OpenTuiSlashDispatcher {
                     : {}),
                 };
               case 'submit_prompt': {
-                const invocation = fullCommandContext.invocation;
+                const commandInput = fullCommandContext.invocation;
                 let content = result.content;
                 const output = hasUserPromptExpansionHooks(this.services)
                   ? await this.services.config
                       ?.getHookSystem()
                       ?.fireUserPromptExpansionEvent(
-                        invocation?.name ?? '',
-                        invocation?.args ?? '',
+                        commandInput?.name ?? '',
+                        commandInput?.args ?? '',
                         serializeUserPromptExpansionPrompt(content),
                         abortController.signal,
                       )
@@ -1147,10 +1170,14 @@ export class OpenTuiSlashDispatcher {
                 invocationPromptId = this.services.config
                   ? nextLivePromptId(this.services.config)
                   : undefined;
+                invocation = skillInvocation(commandToExecute, trimmed);
                 invocationSentToModel = true;
                 if (invocationItemId !== undefined) {
                   this.host.updateItem(invocationItemId, {
                     sentToModel: true,
+                    ...(invocation && {
+                      skillActivation: invocation.skillActivation,
+                    }),
                     promptId: invocationPromptId,
                   });
                 }
@@ -1161,6 +1188,7 @@ export class OpenTuiSlashDispatcher {
                 );
                 return {
                   kind: 'submit_prompt',
+                  ...(invocation && { skillInvocation: invocation }),
                   content,
                   promptId: invocationPromptId,
                   ...(result.onComplete
@@ -1288,24 +1316,29 @@ export class OpenTuiSlashDispatcher {
         resolvedCommandPath[0] ||
         trimmed.replace(/^[/?]/, '').split(/\s+/u)[0] ||
         trimmed;
-      // The built-in /advisor is skipped by identity (kind + name) so a
-      // user-defined command shadowing the name is still recorded like
-      // any other custom command (ink parity).
-      const isBuiltInAdvisor =
-        primaryCommand === 'advisor' &&
-        commandToExecute?.kind === CommandKind.BUILT_IN;
+      const privateBuiltin =
+        commandToExecute?.kind === CommandKind.BUILT_IN &&
+        isPrivateBuiltinSlashCommand(trimmed, primaryCommand);
       const shouldRecord =
         !delegatedToRecursiveInvocation &&
-        !isBuiltInAdvisor &&
+        !privateBuiltin &&
         !SLASH_COMMANDS_SKIP_RECORDING.has(primaryCommand);
       try {
         if (shouldRecord) {
-          chatRecordingService?.recordSlashCommand({
-            phase: 'invocation',
-            rawCommand: trimmed,
-            sentToModel: invocationSentToModel,
-            hiddenInvocation: hideInvocation,
-          });
+          // A skill can still be interrupted before the user turn is recorded.
+          chatRecordingService?.recordSlashCommand(
+            {
+              phase: 'invocation',
+              rawCommand: trimmed,
+              sentToModel: slashInvocationSentToModel(
+                invocationSentToModel,
+                invocation,
+                invocationPromptId,
+              ),
+              hiddenInvocation: hideInvocation,
+            },
+            ...(invocation && invocationPromptId ? [invocationPromptId] : []),
+          );
           const outputItems = recordedItems
             .filter((item) => item.type !== 'user')
             .map(serializeHistoryItemForRecording);

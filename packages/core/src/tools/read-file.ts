@@ -16,7 +16,10 @@ import type {
 } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
-import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
+import {
+  codeModeFields,
+  getCurrentToolCallSource,
+} from '../code-mode/tool-call-runtime.js';
 import type { ReadFileMediaLimits } from '../utils/inline-media.js';
 import { ToolErrorType } from './tool-error.js';
 
@@ -41,7 +44,8 @@ import { FileOperation } from '../telemetry/metrics.js';
 import { getProgrammingLanguage } from '../telemetry/telemetry-utils.js';
 import { logFileOperation } from '../telemetry/loggers.js';
 import { FileOperationEvent } from '../telemetry/types.js';
-import { isAnyAutoMemPath } from '../memory/paths.js';
+import { AUTO_MEMORY_DIRNAME, isAnyAutoMemPath } from '../memory/paths.js';
+import { QWEN_DIR } from '../utils/paths.js';
 import { memoryFreshnessNote } from '../memory/memoryAge.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getFileReadDefaultPermission } from './file-read-permission.js';
@@ -201,7 +205,11 @@ class ReadFileToolInvocation extends BaseToolInvocation<
     // These files are small; re-emit them on every read.
     const isAutoMem =
       !this.config.getFileSystemService().textFileIo &&
-      isAnyAutoMemPath(absPath, projectRoot);
+      isAnyAutoMemPath(
+        absPath,
+        projectRoot,
+        this.config.getProjectMemoryOwner?.(),
+      );
     // The cache can be disabled at the Config level (escape hatch for
     // sessions where the "model has already seen the prior tool result"
     // assumption breaks down — e.g. after context compaction or
@@ -390,8 +398,35 @@ class ReadFileToolInvocation extends BaseToolInvocation<
       const totalLabel =
         result.originalLineCountExact === false ? `at least ${total}` : total;
       llmContent = `Showing lines ${start}-${end} of ${totalLabel} total lines.\n\n---\n\n${result.llmContent}`;
+    } else if (result.emptyTextRange) {
+      llmContent = result.returnDisplay;
     } else {
       llmContent = result.llmContent || '';
+    }
+
+    // `isAnyAutoMemPath` covers only the configured and user roots, so a
+    // trusted repo-local `.qwen/memory` topic needs its own containment check
+    // here. Keep it path-only: the recorder still decides trust and
+    // archive/index exclusions, and resolving every candidate root per read
+    // would pull git identity work into ordinary markdown reads.
+    const repoLocalRel = path.relative(
+      path.join(projectRoot, QWEN_DIR, AUTO_MEMORY_DIRNAME),
+      absPath,
+    );
+    const isRepoLocalMem =
+      repoLocalRel !== '' &&
+      !repoLocalRel.startsWith('..') &&
+      !path.isAbsolute(repoLocalRel);
+    if (
+      !signal.aborted &&
+      result.llmContent &&
+      !result.emptyTextRange &&
+      (isAutoMem || isRepoLocalMem) &&
+      this.config.getMemoryRecallMode?.() === 'legacy'
+    ) {
+      this.config
+        .getMemoryManager()
+        .usage?.record(this.config, absPath, 'read');
     }
 
     // For memory files, prepend a per-file staleness caveat so the model knows
@@ -465,7 +500,30 @@ class ReadFileToolInvocation extends BaseToolInvocation<
         };
       }
     }
-    return toolResult;
+    const totalLines = result.originalLineCount;
+    return {
+      ...toolResult,
+      ...(result.codeModeData && { codeModeData: result.codeModeData }),
+      ...(totalLines !== undefined &&
+        typeof result.llmContent === 'string' &&
+        codeModeFields(() => {
+          const [startLine, endLine] = result.linesShown ?? [1, totalLines];
+          return {
+            ...((result.linesShown !== undefined || !result.isTruncated) &&
+              startLine <= endLine &&
+              startLine <= totalLines && {
+                startLine,
+                endLine: Math.min(endLine, totalLines),
+              }),
+            totalLines,
+            totalLinesExact: result.originalLineCountExact !== false,
+            ...(result.nextLineOffset !== undefined && {
+              nextOffset: result.nextLineOffset,
+            }),
+            truncated: result.isTruncated === true,
+          };
+        })),
+    };
   }
 
   private async transcribePdfCandidate(
@@ -528,6 +586,13 @@ class ReadFileToolInvocation extends BaseToolInvocation<
         return {
           ...result,
           llmContent: bridgedParts,
+          ...codeModeFields(() => ({
+            ...candidate.renderedRange,
+            ...(candidate.continuation && {
+              nextPage: candidate.continuation.firstPage,
+              morePages: candidate.continuation.certainty,
+            }),
+          })),
           returnDisplay: `${result.returnDisplay} (${this.formatPdfBridgeRange(candidate, 'transcribed')})`,
           pdfVisionBridgeNotice: notice,
           pdfVisionBridgeCandidate: undefined,
@@ -670,7 +735,7 @@ class ReadFileToolInvocation extends BaseToolInvocation<
  * mid-session `/model` switch, not just the modalities at construction time.
  */
 export function buildReadFileDescription(modalities: InputModalities): string {
-  const preamble = `Reads and returns the content of a specified file. The file_path argument MUST be an absolute path. Always construct it by combining the project root with the file's relative path (e.g. project root '/path/to/project/' + relative 'foo/bar.txt' = '/path/to/project/foo/bar.txt'). If the user provides a relative path, resolve it against the project root first. If the file is large, the content will be truncated. For text files, the tool's response will clearly indicate if truncation has occurred and will provide details on how to read more of the file using the 'offset' and 'limit' parameters. `;
+  const preamble = `Reads and returns the content of a specified file. The file_path argument MUST be an absolute path. Resolve relative user paths against the applicable project root first. If the file is large, the content will be truncated. For text files, the tool's response will clearly indicate if truncation has occurred and will provide details on how to read more of the file using the 'offset' and 'limit' parameters. `;
   const trailer = ` For text files, it can read specific line ranges. For PDF files, use the 'pages' parameter to extract specific page ranges as text (e.g. '1-5'). Large PDFs cannot be read all at once when the model does not support native PDF input; retry with narrower page ranges if the tool reports a PDF is too large. With a configured vision bridge, failed PDF text extraction or an irreducibly large single page may be transcribed automatically, at most four pages per call; this transcription is lossy and marked as untrusted. Jupyter notebooks return structured cell content with outputs.`;
 
   const nouns: string[] = [];
@@ -708,6 +773,8 @@ export class ReadFileTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static readonly Name: string = ToolNames.READ_FILE;
+  override readonly codeModeResultSignature =
+    'startLine?: number; endLine?: number; totalLines?: number; totalLinesExact?: boolean; nextOffset?: number; firstPage?: number; lastPage?: number; totalPages?: number; nextPage?: number; morePages?: "known" | "possible"; cells?: Array<{id: string; type: string}>; resourceId?: string; truncated?: boolean';
 
   // Self-managed: ReadFile controls its own size via line-based paging
   // (offset/limit, default truncateToolOutputLines setting), so it is exempt from the scheduler's

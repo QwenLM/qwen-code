@@ -2,7 +2,7 @@
 
 [English](2026-11-20-acp-legacy-async-hook-delivery.md) | [简体中文](2026-11-20-acp-legacy-async-hook-delivery.zh-CN.md)
 
-- **状态**：本改动实现。闭合能力台账 L11 行的 ACP 默认 legacy 入口缺口——最后一个仍丢弃待交付异步 hook 输出的模型轮入口，如今像 `LlmClient` 路径一样 drain 它。在 resume 溯源与显示投影仍是 follow-up 期间，该行保持 `differs`。
+- **状态**：已删除。#21302（2026-12-19 合入）删除了 ACP 的 legacy 轮次，这一交付也随之删除；ACP 的模型轮现在经 `LlmClient` 发送，由它的请求组装交付待交付的异步 hook 输出（#17477）。实现时（#17890），本改动闭合了能力台账 L11 行的 ACP 默认 legacy 入口缺口：最后一个仍丢弃待交付异步 hook 输出的模型轮入口当时像 `LlmClient` 路径一样 drain 它。在 resume 溯源与显示投影仍是 follow-up 期间，该行保持 `differs`。
 - **日期**：2026-11-20，基于 `main` `e8cdbe441fad`。
 - **相关**：[异步 hook 输出交付](2026-11-16-async-hook-output-delivery.zh-CN.md)（#17477，`LlmClient` 路径）；[异步 hook 上下文大小上限](2026-11-16-async-hook-output-delivery.zh-CN.md)（#17736）；follow-up 台账 #17284（「在 ACP 默认 legacy 轮次交付（R2-1）」项）；helper `hooks/async-hook-context.ts`。
 

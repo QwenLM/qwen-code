@@ -4,22 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import {
   isDestructiveCommand,
   userMentionsDiscard,
   extractLastUserPrompt,
-  registerSessionCommit,
-  clearSessionCommits,
   amendNeedsApproval,
-  isAmendOfSessionCommit,
-  getSessionCommitGeneration,
 } from './destructive-commands.js';
 import { modelText, userText } from '../test-utils/model-fixtures.js';
-
-beforeEach(() => {
-  clearSessionCommits();
-});
 
 /** Asserts a block, and that the reason names `reasonPart` when given. */
 function expectBlocked(cmd: string, prompt: string, reasonPart?: string) {
@@ -86,6 +78,16 @@ describe('extractLastUserPrompt', () => {
       userText('second message'),
     ];
     expect(extractLastUserPrompt(messages)).toBe('second message');
+  });
+
+  it('does not infer permission from an asynchronous option or an older prompt', () => {
+    const prompt = extractLastUserPrompt([
+      userText('Discard changes'),
+      userText(
+        '\n[User message received during tool execution]: <ask_user_reply>{"toolUseId":"q1","answers":[{"questionIndex":0,"answer":"Discard changes"}]}</ask_user_reply>',
+      ),
+    ]);
+    expectBlocked('git reset --hard', prompt ?? '');
   });
 
   it('skips model and function messages', () => {
@@ -243,27 +245,6 @@ describe('isDestructiveCommand — git commit --amend', () => {
     'git commit -am "feat: x"',
   ])('does not ask for %s', (command) => {
     expect(amendNeedsApproval(command)).toBe(false);
-  });
-});
-
-describe('session commit tracking', () => {
-  it('clearSessionCommits empties the registry and bumps the generation', () => {
-    // A no-throw smoke test asserted nothing: the registry has no reader that
-    // takes a SHA, so observe it through the exported cwd reader (a real repo)
-    // and through the generation counter a deferred writer checks.
-    registerSessionCommit('abc123');
-    const generation = getSessionCommitGeneration();
-    expect(isAmendOfSessionCommit(process.cwd())).toBe(false);
-    clearSessionCommits();
-    expect(getSessionCommitGeneration()).toBe(generation + 1);
-    expect(isAmendOfSessionCommit(process.cwd())).toBe(false);
-  });
-
-  it('asks for an amend even when this session made the commit', () => {
-    // The registry resolved its target from the decision-time cwd, which
-    // wrappers and history moves disagree with, so it no longer waives the ask.
-    registerSessionCommit('abc123');
-    expect(amendNeedsApproval('git commit --amend')).toBe(true);
   });
 });
 

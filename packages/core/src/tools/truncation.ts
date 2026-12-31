@@ -37,11 +37,10 @@ export const MAX_SESSION_BYTES = 500 * 1024 * 1024; // 500MB
  * Label of the line `buildStub` embeds carrying a sha256 of the FULL
  * pre-truncation output. The preview only covers the first
  * PREVIEW_SIZE_CHARS chars and the envelope embeds a per-call unique file
- * path, so consumers that fingerprint results (the loop guards in
- * services/loopDetectionService.ts) read this digest instead of hashing the
- * envelope: a board mutating beyond the preview window still fingerprints
- * differently each poll, and a frozen board identically no matter where it
- * was persisted (issue #9450).
+ * path, so a consumer that fingerprints results reads this digest instead of
+ * hashing the envelope: a board mutating beyond the preview window still
+ * fingerprints differently each poll, and a frozen board identically no
+ * matter where it was persisted (issue #9450).
  */
 export const FULL_OUTPUT_DIGEST_LABEL = 'Full output sha256: ';
 
@@ -80,7 +79,6 @@ export const PERSISTED_OUTPUT_ARTIFACTS_PREFIX =
 
 export const WEB_FETCH_URL_PREFIX = 'URL: ';
 export const WEB_FETCH_SAVED_TEXT_PREFIX = 'Full extracted text saved to: ';
-const WEB_FETCH_HEADER_LIMIT = 4 * 1024;
 
 /**
  * Whether this tool result already paid to move its bytes to a file, so the
@@ -89,32 +87,42 @@ const WEB_FETCH_HEADER_LIMIT = 4 * 1024;
  * Four producers spill: `buildStub` (the `<persisted-output>` envelope),
  * `truncateAndSaveToFile`'s `envelope` (the `Tool output was too large...`
  * one), the send-path finalizer's artifact header, and `web_fetch`'s
- * saved-text note behind its metadata header. Bounded envelopes that could
+ * saved-text note in either its current or legacy metadata layout. Bounded
+ * envelopes that could
  * NOT save (`Full output could not be saved`, `Could not save full output to
  * file`) carry no path and return false: there is nothing to orphan, so they
- * stay clearable.
+ * stay clearable. A binary download instead carries its path in a final note.
  */
 export function isPersistedOutputStub(content: string): boolean {
   if (content.startsWith(PERSISTED_OUTPUT_STUB_PREFIX)) return true;
   if (content.startsWith(PERSISTED_OUTPUT_ARTIFACT_PREFIX)) return true;
+  if (content.startsWith(WEB_FETCH_SAVED_TEXT_PREFIX)) return true;
   if (content.startsWith(WEB_FETCH_URL_PREFIX)) {
-    // The saved-text note belongs to web_fetch's metadata header, before the
-    // fetched content. Do not match the body, which may quote the phrase.
     const headerEnd = content.indexOf('\n\n');
+    if (headerEnd !== -1 && hasBinaryDownloadNote(content)) return true;
     const savedAt = content.indexOf(`\n${WEB_FETCH_SAVED_TEXT_PREFIX}`);
-    if (
-      savedAt >= 0 &&
-      savedAt < WEB_FETCH_HEADER_LIMIT &&
-      (headerEnd === -1 || savedAt < headerEnd)
-    ) {
-      return true;
-    }
+    if (savedAt >= 0 && (headerEnd === -1 || savedAt < headerEnd)) return true;
   }
   if (!content.startsWith(TOOL_OUTPUT_TRUNCATED_PREFIX)) return false;
   // The header is the envelope's second line; matching the whole body would
   // also hit the preview, where the truncated content may quote this phrase.
   const header = content.slice(0, 512).split('\n', 2)[1] ?? '';
   return /^(?:The )?full output (?:has been )?saved to: /.test(header);
+}
+
+// JSON resume loses the in-memory handle. Only recognize a terminal note
+// with the generated download name, so ordinary quoted paths stay clearable.
+function hasBinaryDownloadNote(content: string): boolean {
+  const start = content.lastIndexOf('\n\n') + 2;
+  if (!content.startsWith('[Binary content (', start)) return false;
+  const note = content.slice(start);
+  // The trailing hint sentence varies by mode: the native read_file hint, or
+  // the sandbox PDF refusal wording owned by fileUtils. Accept any single
+  // capital-led sentence so a mode-specific hint never orphans the path.
+  return (
+    note.includes(') saved to ') &&
+    /[/\\]webfetch-\d+-[a-z0-9]{0,6}\.\w+\.(?: [A-Z][^\r\n]+\.)?\]$/.test(note)
+  );
 }
 
 /**
@@ -312,7 +320,7 @@ export async function truncateAndSaveToFile(
   // One envelope shape for every bounded body: the sentinel must LEAD it,
   // because downstream guards recognize an already-truncated result by
   // `startsWith(TOOL_OUTPUT_TRUNCATED_PREFIX)` (truncateLlmContent,
-  // tool-result-retention, loopDetectionService). Only the header, the
+  // tool-result-retention). Only the header, the
   // recovery hint and the preview description differ between a saved spill
   // and one skipped for disk budget — a skipped body must not claim a file.
   const envelope = (
@@ -533,11 +541,18 @@ export async function truncateLlmContent(
   },
   promptId?: string,
   callId?: string,
-): Promise<{ content: PartListUnion; outputFile?: string }> {
+): Promise<{
+  content: PartListUnion;
+  outputFile?: string;
+  normalizedEmpty?: true;
+}> {
   // --- string path ---
   if (typeof content === 'string') {
     if (content.trim() === '') {
-      return { content: `(${toolName} completed with no output)` };
+      return {
+        content: `(${toolName} completed with no output)`,
+        normalizedEmpty: true,
+      };
     }
     // Idempotency: a genuine truncation prefix sits at position 0. Use
     // startsWith (not includes) so a tool whose own output merely contains the
@@ -564,7 +579,10 @@ export async function truncateLlmContent(
   const combined = textParts.map((p) => p.text).join('\n');
 
   if (combined.trim() === '' && mediaParts.length === 0) {
-    return { content: `(${toolName} completed with no output)` };
+    return {
+      content: `(${toolName} completed with no output)`,
+      normalizedEmpty: true,
+    };
   }
   // Idempotency, mirroring the string path: a part counts as already-truncated
   // only if it STARTS with the sentinel (MCP's truncateTextParts emits such a
@@ -858,7 +876,7 @@ function buildStub(
     generatePreview(content);
   // sha256 of the FULL pre-truncation output (see FULL_OUTPUT_DIGEST_LABEL):
   // the envelope's per-call unique path would otherwise fingerprint uniquely
-  // every poll, silently disabling every result-aware loop guard for exactly
+  // every poll, defeating any consumer that fingerprints results for exactly
   // the largest results (issue #9450).
   const fullDigest = crypto.createHash('sha256').update(content).digest('hex');
 

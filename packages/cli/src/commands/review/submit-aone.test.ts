@@ -87,13 +87,19 @@ vi.mock('./lib/platform/registry.js', async (importOriginal) => {
 
 // The cwd arm of the write gate reads the origin URL through gitOpt —
 // steer it so the cwd-probe cells fire regardless of the vitest cwd.
-vi.mock('./lib/git.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./lib/git.js')>();
-  return {
-    ...actual,
-    gitOpt: gitOptMock,
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/git.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/review/lib/git.js')
+      >();
+    return {
+      ...actual,
+      gitOpt: gitOptMock,
+    };
+  },
+);
 
 // The a1 write seam — mocked so no test reaches a real `a1` (a write to a
 // platform is never a test fixture). importOriginal keeps the real
@@ -141,7 +147,7 @@ vi.mock('./compose-review.js', async (importOriginal) => {
   };
 });
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: stdoutMock,
   writeStderrLine: stderrMock,
   // The receipt catch writes through the SAFE helper — its contract is that

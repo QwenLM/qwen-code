@@ -17,6 +17,7 @@ import type {
   ChannelOutputSegmentContext,
   ChannelOutputSegmentEndReason,
   ChannelPermissionRequestContext,
+  ChannelResponseOutcome,
   ChannelTaskLifecycleEvent,
   ChannelUserInputRequestContext,
   Envelope,
@@ -34,6 +35,7 @@ import {
   MID_TURN_QUEUE_MAX_MESSAGES,
 } from './ChannelAgentBridge.js';
 import { ChannelBase, CLEAR_CANCEL_TIMEOUT_MS } from './ChannelBase.js';
+import { ChannelToolCallCapError } from './channel-tool-call-cap.js';
 import type { ChannelBaseOptions } from './ChannelBase.js';
 import type { ChannelLoop, ChannelLoopInput } from './ChannelLoopStore.js';
 import {
@@ -125,7 +127,8 @@ class TestChannel extends ChannelBase {
     chatId: string;
     text: string;
     sessionId: string;
-    segment?: unknown;
+    segment?: ChannelOutputSegmentContext;
+    outcome?: ChannelResponseOutcome;
   }> = [];
   retiringSessions: string[] = [];
   /** When set, onPromptEnd throws AFTER recording — to exercise the finally guard. */
@@ -376,21 +379,18 @@ class TestChannel extends ChannelBase {
     chatId: string,
     fullText: string,
     sessionId: string,
-    segment?: unknown,
+    segment?: ChannelOutputSegmentContext,
+    outcome?: ChannelResponseOutcome,
   ): Promise<void> {
     this.responseCompletions.push({
       chatId,
       text: fullText,
       sessionId,
       segment,
+      outcome,
     });
     await this.responseCompleteGate;
-    await super.onResponseComplete(
-      chatId,
-      fullText,
-      sessionId,
-      segment as ChannelOutputSegmentContext | undefined,
-    );
+    await super.onResponseComplete(chatId, fullText, sessionId, segment);
   }
 }
 
@@ -1293,20 +1293,41 @@ describe('ChannelBase', () => {
       }
     });
 
-    it('passes retained task partiality to the final output segment', async () => {
-      const ch = createChannel({ outputMode: 'per_task' });
-      bridge.prompt.mockImplementation(async (_sessionId, _text, options) => {
-        options?.onTaskResult?.({ partial: true });
-        return 'Retained partial reply';
-      });
-      await ch.handleInbound(envelope({ text: 'inspect this' }));
-      expect(ch.responseCompletions).toEqual([
-        expect.objectContaining({
-          text: 'Retained partial reply',
-          segment: expect.objectContaining({ partial: true }),
-        }),
-      ]);
-    });
+    it.each(['retained', 'partial', 'empty'])(
+      'delivers a %s per-task result',
+      async (kind) => {
+        const ch = createChannel({ outputMode: 'per_task' });
+        const draft = kind === 'empty' ? '' : 'Partial draft';
+        const message = 'Reached the tool-call cap';
+        bridge.prompt.mockImplementation(async (_sessionId, _text, options) => {
+          if (kind !== 'retained')
+            throw new ChannelToolCallCapError(message, draft, '');
+          options?.onTaskResult?.({ partial: true });
+          return draft;
+        });
+        await ch.handleInbound(envelope({ text: 'inspect this' }));
+        const expected =
+          kind === 'retained'
+            ? draft
+            : [draft, message].filter(Boolean).join('\n\n');
+        expect(ch.responseCompletions.map(({ text }) => text)).toEqual([
+          expected,
+        ]);
+        expect(ch.responseCompletions[0]?.segment?.partial === true).toBe(
+          Boolean(draft),
+        );
+        expect(ch.responseCompletions[0]?.outcome).toMatchObject(
+          kind === 'retained'
+            ? { type: 'completed' }
+            : { type: 'failed', error: { message } },
+        );
+        expect(ch.taskEvents.at(-1)).toMatchObject(
+          kind === 'retained'
+            ? { type: 'completed' }
+            : { type: 'failed', error: message, phase: 'agent' },
+        );
+      },
+    );
 
     it('leaves a completed task result unmarked', async () => {
       const ch = createChannel({ outputMode: 'per_task' });
@@ -2524,10 +2545,12 @@ describe('ChannelBase', () => {
                     {
                       label: 'Beijing',
                       description: 'Use Beijing staging.',
+                      recommended: true,
                     },
                     {
                       label: 'Shanghai',
                       description: 'Use Shanghai staging.',
+                      recommended: false,
                     },
                   ],
                 },
@@ -2575,6 +2598,7 @@ describe('ChannelBase', () => {
               {
                 label: 'Beijing',
                 description: 'Use Beijing staging.',
+                recommended: true,
               },
               {
                 label: 'Shanghai',
@@ -2583,6 +2607,8 @@ describe('ChannelBase', () => {
             ],
             multiSelect: false,
           },
+          // Canonicalisation drops `recommended: false`; a subset matcher
+          // cannot see the key, so assert its absence explicitly.
           {
             answerKey: '1',
             header: 'Signals',
@@ -2595,7 +2621,76 @@ describe('ChannelBase', () => {
           },
         ],
       });
+      const presentedOptions =
+        ch.userInputPresentations[0]?.questions[0]?.options ?? [];
+      expect(presentedOptions[0]).toEqual({
+        label: 'Beijing',
+        description: 'Use Beijing staging.',
+        recommended: true,
+      });
+      expect(presentedOptions[1]).not.toHaveProperty('recommended');
       expect(ch.sent).toEqual([]);
+
+      await active.finish();
+    });
+
+    it('rejects a non-boolean recommended flag instead of presenting the question', async () => {
+      const ch = createChannel();
+      ch.userInputPresentationResult = { kind: 'presented' };
+      const active = await startActiveSession(ch, { senderId: 'owner-1' });
+
+      const emitQuestion = (requestId: string, recommended: unknown) => {
+        (bridge as unknown as EventEmitter).emit('permissionRequest', {
+          requestId,
+          sessionId: active.sessionId,
+          request: {
+            toolCall: {
+              toolCallId: `tool-${requestId}`,
+              kind: 'other',
+              title: 'Ask user 1 question',
+              _meta: {
+                toolName: 'ask_user_question',
+                qwenInteractionKind: 'user_question',
+                qwenQuestions: [
+                  {
+                    header: 'Region',
+                    question: 'Which region?',
+                    options: [
+                      {
+                        label: 'Beijing',
+                        description: 'Use Beijing staging.',
+                        recommended,
+                      },
+                      {
+                        label: 'Shanghai',
+                        description: 'Use Shanghai staging.',
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+            options: [
+              { optionId: 'proceed_once', kind: 'allow_once', name: 'Submit' },
+              { optionId: 'cancel', kind: 'reject_once', name: 'Cancel' },
+            ],
+          },
+        });
+      };
+
+      // Positive control: the same fixture with a boolean flag must present,
+      // so a non-presenting assertion below cannot pass for an unrelated reason.
+      emitQuestion('req-question-good-flag', true);
+      await vi.waitFor(() => expect(ch.userInputPresentations).toHaveLength(1));
+
+      emitQuestion('req-question-bad-flag', 'true');
+      // Let the relay settle the malformed request before asserting it never
+      // reached the question presenter.
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(ch.userInputPresentations).toHaveLength(1);
+      expect(ch.userInputPresentations[0]?.requestId).toBe(
+        'req-question-good-flag',
+      );
 
       await active.finish();
     });
@@ -12664,6 +12759,7 @@ describe('ChannelBase', () => {
       await ch.handleInbound(envelope({ text: '/schedule list' }));
 
       expect(bridge.prompt).toHaveBeenCalledWith('s-1', '/schedule list', {
+        attendance: [expect.any(String)],
         displayText: '/schedule list',
         imageBase64: undefined,
         imageMimeType: undefined,
@@ -17146,10 +17242,32 @@ describe('ChannelBase', () => {
       expect(ch.threadMessages).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
-            text: expect.stringContaining('fresh session'),
+            text: "This conversation reached its 2-message limit, so your message is being handled in a new session. I'll reply here once it's done. Earlier messages aren't carried over.",
           }),
         ]),
       );
+    });
+
+    it('names the age limit when a session rotates by age', async () => {
+      vi.useFakeTimers();
+      try {
+        const ch = createChannel({ sessionRotation: { maxAgeHours: 24 } });
+        await ch.handleInbound(envelope({ text: 'first' }));
+        vi.advanceTimersByTime(24 * 60 * 60 * 1000);
+        await ch.handleInbound(envelope({ text: 'second' }));
+
+        expect(ch.threadMessages).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              text: expect.stringContaining(
+                'reached its 24-hour limit, so your message is being handled in a new session.',
+              ),
+            }),
+          ]),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('announces a shared-session rotation in the chat that triggered it', async () => {
@@ -17164,7 +17282,7 @@ describe('ChannelBase', () => {
         expect.arrayContaining([
           expect.objectContaining({
             chatId: 'second-chat',
-            text: expect.stringContaining('fresh session'),
+            text: expect.stringContaining('handled in a new session'),
           }),
         ]),
       );
@@ -19248,6 +19366,7 @@ describe('ChannelBase', () => {
       await ch.handleInbound(envelope({ text: '!echo hello' }));
 
       expect(bridge.prompt).toHaveBeenCalledWith('s-1', '!echo hello', {
+        attendance: [expect.any(String)],
         displayText: '!echo hello',
         imageBase64: undefined,
         imageMimeType: undefined,
@@ -19988,102 +20107,112 @@ describe('ChannelBase', () => {
   });
 
   describe('dispatch modes', () => {
-    it('collect: buffers messages and coalesces into one followup prompt', async () => {
-      // Make the first prompt "slow" — we control when it resolves
-      let resolveFirst!: (v: string) => void;
-      const firstPrompt = new Promise<string>((r) => {
-        resolveFirst = r;
-      });
-      let callCount = 0;
-      (bridge.prompt as ReturnType<typeof vi.fn>).mockImplementation(() => {
-        callCount++;
-        if (callCount === 1) return firstPrompt;
-        return Promise.resolve('coalesced response');
-      });
+    it.each([
+      { dispatchMode: 'collect', allBots: true },
+      { dispatchMode: 'collect', allBots: false },
+      { dispatchMode: 'inject', allBots: false },
+    ] as const)(
+      '$dispatchMode buffers input (all bots: $allBots)',
+      async ({ dispatchMode, allBots }) => {
+        bridge.reportUserMessageAccepted = vi.fn().mockResolvedValue(true);
+        let resolveFirst!: (v: string) => void;
+        const firstPrompt = new Promise<string>((r) => {
+          resolveFirst = r;
+        });
+        let callCount = 0;
+        (bridge.prompt as ReturnType<typeof vi.fn>).mockImplementation(() => {
+          callCount++;
+          if (callCount === 1) return firstPrompt;
+          return Promise.resolve('coalesced response');
+        });
 
-      const ch = createChannel({
-        dispatchMode: 'collect',
-        groupPolicy: 'open',
-      });
+        const ch = createChannel({
+          dispatchMode,
+          groupPolicy: 'open',
+        });
 
-      // Send first message — starts processing
-      const p1 = ch.handleInbound(envelope({ text: 'first' }));
+        const p1 = ch.handleInbound(envelope({ text: 'first' }));
+        await vi.waitFor(() => expect(bridge.prompt).toHaveBeenCalledOnce());
 
-      // Wait a tick for the prompt to be registered as active
-      await new Promise((r) => setTimeout(r, 10));
+        const p2 = ch.handleInbound(
+          envelope({
+            text: 'second',
+            senderName: 'Alice',
+            inputSource: allBots ? 'automated' : 'human',
+            isGroup: true,
+            isMentioned: true,
+            messageId: 'msg-2',
+            metadata: 'hidden policy second',
+          }),
+        );
+        const p3 = ch.handleInbound(
+          envelope({
+            text: 'third',
+            senderName: 'Bob',
+            senderTag: 'bot',
+            isGroup: true,
+            isMentioned: true,
+            messageId: 'msg-3',
+            metadata: 'hidden policy third',
+          }),
+        );
 
-      // Send two more messages while first is busy — these should buffer
-      const p2 = ch.handleInbound(
-        envelope({
-          text: 'second',
-          senderName: 'Alice',
-          isGroup: true,
-          isMentioned: true,
-          messageId: 'msg-2',
-          metadata: 'hidden policy second',
-        }),
-      );
-      const p3 = ch.handleInbound(
-        envelope({
-          text: 'third',
-          senderName: 'Bob',
-          isGroup: true,
-          isMentioned: true,
-          messageId: 'msg-3',
-          metadata: 'hidden policy third',
-        }),
-      );
+        // p2 and p3 should resolve immediately (buffered, not queued)
+        await p2;
+        await p3;
 
-      // p2 and p3 should resolve immediately (buffered, not queued)
-      await p2;
-      await p3;
+        // First prompt is still running, bridge.prompt called only once
+        expect(callCount).toBe(1);
+        expect(bridge.reportUserMessageAccepted).toHaveBeenCalledTimes(
+          allBots ? 0 : 1,
+        );
+        expect(ch.promptBuffers).toEqual([
+          expect.objectContaining({
+            chatId: 'chat1',
+            messageId: 'msg-2',
+            bufferSize: 1,
+          }),
+          expect.objectContaining({
+            chatId: 'chat1',
+            messageId: 'msg-3',
+            bufferSize: 2,
+          }),
+        ]);
 
-      // First prompt is still running, bridge.prompt called only once
-      expect(callCount).toBe(1);
-      expect(ch.promptBuffers).toEqual([
-        expect.objectContaining({
-          chatId: 'chat1',
-          messageId: 'msg-2',
-          bufferSize: 1,
-        }),
-        expect.objectContaining({
-          chatId: 'chat1',
-          messageId: 'msg-3',
-          bufferSize: 2,
-        }),
-      ]);
+        resolveFirst('first response');
+        await p1;
 
-      // Resolve the first prompt
-      resolveFirst('first response');
-      await p1;
+        await vi.waitFor(() => expect(ch.sent).toHaveLength(2));
+        expect(callCount).toBe(2);
+        expect(vi.mocked(bridge.prompt).mock.calls[1]?.[2]).toMatchObject({
+          workflowOrigin: { userInitiated: true },
+        });
+        expect(vi.mocked(bridge.prompt).mock.calls[1]?.[2]?.attendance).toEqual(
+          vi.mocked(bridge.reportUserMessageAccepted!).mock.calls[0]?.[1],
+        );
 
-      // Wait for the coalesced followup to process
-      await new Promise((r) => setTimeout(r, 50));
+        // The second call should contain both buffered messages coalesced
+        const secondCallText = (bridge.prompt as ReturnType<typeof vi.fn>).mock
+          .calls[1][1] as string;
+        expect(secondCallText).toContain('second');
+        expect(secondCallText).toContain('third');
+        // The coalesced turn shows exactly what the model receives, metadata
+        // included.
+        expect(secondCallText).toContain('hidden policy second');
+        expect(secondCallText).toContain('hidden policy third');
+        expect(
+          (bridge.prompt as ReturnType<typeof vi.fn>).mock.calls[1][2],
+        ).toMatchObject({ displayText: secondCallText });
 
-      // bridge.prompt should have been called twice: original + coalesced
-      expect(callCount).toBe(2);
-
-      // The second call should contain both buffered messages coalesced
-      const secondCallText = (bridge.prompt as ReturnType<typeof vi.fn>).mock
-        .calls[1][1] as string;
-      expect(secondCallText).toContain('second');
-      expect(secondCallText).toContain('third');
-      // The coalesced turn shows exactly what the model receives, metadata
-      // included.
-      expect(secondCallText).toContain('hidden policy second');
-      expect(secondCallText).toContain('hidden policy third');
-      expect(
-        (bridge.prompt as ReturnType<typeof vi.fn>).mock.calls[1][2],
-      ).toMatchObject({ displayText: secondCallText });
-
-      // Both responses should have been sent
-      expect(ch.sent).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ text: 'first response' }),
-          expect.objectContaining({ text: 'coalesced response' }),
-        ]),
-      );
-    });
+        // Both responses should have been sent
+        expect(ch.sent).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ text: 'first response' }),
+            expect.objectContaining({ text: 'coalesced response' }),
+          ]),
+        );
+      },
+    );
 
     it('collect: does not preflight the coalesced followup again', async () => {
       class CountingPreflightChannel extends TestChannel {
@@ -20194,6 +20323,7 @@ describe('ChannelBase', () => {
     });
 
     it('steer: waits for the running turn to finish before starting the new turn (no concurrent bridge.prompt)', async () => {
+      bridge.reportUserMessageAccepted = vi.fn().mockResolvedValue(true);
       // Option (a) fix: steer best-effort cancels the running turn, then CHAINS the
       // new turn onto the session queue tail so it runs only AFTER the old turn's
       // finally has run. It must NOT start a concurrent replacement bridge.prompt
@@ -20232,6 +20362,10 @@ describe('ChannelBase', () => {
 
       // A best-effort cancel was requested...
       expect(bridge.cancelSession).toHaveBeenCalledWith(sid);
+      expect(bridge.reportUserMessageAccepted).toHaveBeenCalledExactlyOnceWith(
+        sid,
+        [expect.any(String)],
+      );
       // ...but B has NOT started: the only bridge.prompt so far is A's, and B's
       // onPromptStart has not fired (A is still the sole started/unfinished turn).
       expect(bridge.prompt).toHaveBeenCalledTimes(1);
@@ -21406,6 +21540,7 @@ describe('ChannelBase', () => {
     });
 
     it('followup: queues messages sequentially', async () => {
+      bridge.reportUserMessageAccepted = vi.fn().mockResolvedValue(true);
       let resolveFirst!: (v: string) => void;
       const firstPrompt = new Promise<string>((r) => {
         resolveFirst = r;
@@ -21429,6 +21564,9 @@ describe('ChannelBase', () => {
       const p2 = ch.handleInbound(envelope({ text: 'task two' }));
 
       // Only first prompt should be running
+      await vi.waitFor(() =>
+        expect(bridge.reportUserMessageAccepted).toHaveBeenCalledOnce(),
+      );
       expect(callCount).toBe(1);
 
       // Resolve first
@@ -22358,15 +22496,17 @@ describe('ChannelBase', () => {
         await run;
       });
 
-      it('runs a later same-session webhook task after a rejected one', async () => {
+      it('delivers the stopped webhook draft once and runs the next task', async () => {
         (bridge.prompt as ReturnType<typeof vi.fn>)
-          .mockRejectedValueOnce(new Error('agent failed'))
+          .mockRejectedValueOnce(
+            new ChannelToolCallCapError('tool cap', 'draft', ''),
+          )
           .mockResolvedValueOnce('second response');
         const ch = createChannel({ approvalMode: 'yolo', webhooks });
         ch.proactiveSupported = true;
 
         await expect(ch.runWebhookTask(webhookTask)).rejects.toThrow(
-          'agent failed',
+          'tool cap',
         );
         await expect(
           ch.runWebhookTask({ ...webhookTask, title: 'CI failed again' }),
@@ -22374,14 +22514,18 @@ describe('ChannelBase', () => {
 
         expect(bridge.prompt).toHaveBeenCalledTimes(2);
         expect(ch.proactive).toEqual([
+          { chatId: 'group-1', text: 'draft\n\ntool cap' },
           { chatId: 'group-1', text: 'second response' },
         ]);
+        expect(
+          ch.taskEvents.filter(({ type }) => type === 'completed'),
+        ).toHaveLength(1);
         expect(ch.taskEvents).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
               type: 'failed',
               phase: 'agent',
-              error: 'agent failed',
+              error: 'tool cap',
               messageId: 'webhook:github-ci:ci_failed',
             }),
           ]),
@@ -24482,9 +24626,9 @@ describe('ChannelBase', () => {
       });
     });
 
-    it('emits failed lifecycle event when a loop prompt rejects', async () => {
+    it('reports a capped loop with no draft as a failure', async () => {
       (bridge.prompt as ReturnType<typeof vi.fn>).mockRejectedValue(
-        new Error('loop boom'),
+        new ChannelToolCallCapError('tool cap', '', ''),
       );
       const ch = createChannel();
       ch.proactiveSupported = true;
@@ -24510,13 +24654,14 @@ describe('ChannelBase', () => {
           consecutiveFailures: 0,
           runCount: 0,
         }),
-      ).rejects.toThrow('loop boom');
+      ).rejects.toThrow('tool cap');
 
+      expect(ch.proactive).toEqual([{ chatId: 'chat1', text: 'tool cap' }]);
       expect(ch.taskEvents).toEqual([
         expect.objectContaining({ type: 'started', messageId: 'job-1' }),
         expect.objectContaining({
           type: 'failed',
-          error: 'loop boom',
+          error: 'tool cap',
           phase: 'agent',
           messageId: 'job-1',
         }),
@@ -25113,6 +25258,7 @@ describe('ChannelBase', () => {
         expect.any(String),
         'while loop runs',
         {
+          attendance: [expect.any(String)],
           displayText: 'while loop runs',
           workflowOrigin: {
             channelName: 'test-chan',
@@ -25471,7 +25617,8 @@ describe('ChannelBase', () => {
       }
     });
 
-    it('hands the text to the running turn instead of cancelling or buffering', async () => {
+    it.each([true, false])('injects text (bot: %s)', async (automated) => {
+      bridge.reportUserMessageAccepted = vi.fn().mockResolvedValue(true);
       const queueMidTurnMessage = enableInjection();
       const resolvers = resolvablePrompts();
       const ch = createChannel({ dispatchMode: 'inject' });
@@ -25484,25 +25631,28 @@ describe('ChannelBase', () => {
         const sessionId = (bridge.prompt as ReturnType<typeof vi.fn>).mock
           .calls[0]![0] as string;
 
-        await ch.handleInbound(
-          envelope({ text: 'insert this', messageId: 'm-inject-2' }),
-        );
+        const inbound = envelope({
+          text: 'insert this',
+          messageId: 'm-inject-2',
+        });
+        inbound.inputSource = automated ? 'automated' : 'human';
+        await ch.handleInbound(inbound);
 
         expect(queueMidTurnMessage).toHaveBeenCalledWith(
           sessionId,
           'insert this',
+        );
+        expect(bridge.reportUserMessageAccepted).toHaveBeenCalledTimes(
+          automated ? 0 : 1,
         );
         const logged = stderr.mock.calls.map(([line]) => String(line)).join('');
         expect(logged).toContain(
           `inject: delivered mid-turn message from user1 into session ${sessionId}`,
         );
         expect(bridge.cancelSession).not.toHaveBeenCalled();
-        // The injection must not start a second turn or buffer a first one.
         expect(resolvers).toHaveLength(1);
         expect(collectBuffers(ch).size).toBe(0);
         expect(ch.promptBuffers).toEqual([]);
-        // ...but the accepted message still gets its own lifecycle signal so
-        // adapters can retain what it references until the running turn ends.
         expect(ch.promptInjections).toEqual([
           { chatId: 'chat1', sessionId, messageId: 'm-inject-2' },
         ]);
@@ -26845,6 +26995,7 @@ describe('ChannelBase', () => {
     });
 
     it('replays injections the running turn never drained as a new turn', async () => {
+      bridge.reportUserMessageAccepted = vi.fn().mockResolvedValue(true);
       const queueMidTurnMessage = enableInjection();
       const resolvers = resolvablePrompts();
       const ch = createChannel({ dispatchMode: 'inject' });
@@ -26873,6 +27024,9 @@ describe('ChannelBase', () => {
         await vi.waitFor(() => expect(bridge.prompt).toHaveBeenCalledTimes(2));
         expect(bridge.prompt.mock.calls[1]?.[0]).toBe(sessionId);
         expect(bridge.prompt.mock.calls[1]?.[1]).toContain('not drained');
+        expect(bridge.prompt.mock.calls[1]?.[2]?.attendance).toEqual(
+          vi.mocked(bridge.reportUserMessageAccepted!).mock.calls[0]?.[1],
+        );
         // The settled turn's ledger is gone: a later settle must not replay the
         // same text a second time.
         expect(injectLedger(ch).has(sessionId)).toBe(false);
@@ -26935,7 +27089,6 @@ describe('ChannelBase', () => {
         expect(replay.indexOf('first injected')).toBe(
           replay.lastIndexOf('first injected'),
         );
-
         // B was never handed to the bridge, so it is not reported delivered.
         const logged = stderr.mock.calls.map(([line]) => String(line)).join('');
         expect(

@@ -28,6 +28,7 @@ export function parseWebPreviewUrl(
     const url = new URL(input.trim());
     if (
       !['http:', 'https:'].includes(url.protocol) ||
+      url.port === '0' ||
       url.username ||
       url.password ||
       url.hostname.endsWith('.') ||

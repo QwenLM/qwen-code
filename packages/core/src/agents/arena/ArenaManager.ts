@@ -4,15 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { aotBundleDir } from '../../utils/bundlePaths.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { GitWorktreeService } from '../../services/gitWorktreeService.js';
 import { Storage } from '../../config/storage.js';
-import {
-  APPROVAL_MODES,
-  type ApprovalMode,
-  type Config,
-} from '../../config/config.js';
+import { APPROVAL_MODES } from '../../config/approval-mode.js';
+import type { ApprovalMode, Config } from '../../config/config.js';
 import {
   assembleSystemPrompt,
   getCoreSystemPrompt,
@@ -26,8 +24,13 @@ import { atomicWriteJSON } from '../../utils/atomicFileWrite.js';
 import { runSideQuery } from '../../utils/sideQuery.js';
 import type { AnsiOutput } from '../../utils/terminalSerializer.js';
 import { ArenaEventEmitter, ArenaEventType } from './arena-events.js';
-import type { AgentSpawnConfig, Backend, DisplayMode } from '../index.js';
-import { detectBackend, DISPLAY_MODE } from '../index.js';
+import type {
+  AgentSpawnConfig,
+  Backend,
+  DisplayMode,
+} from '../backends/types.js';
+import { DISPLAY_MODE } from '../backends/types.js';
+import { detectBackend } from '../backends/detect.js';
 import type { InProcessBackend } from '../backends/InProcessBackend.js';
 import {
   AgentEventType,
@@ -1094,7 +1097,7 @@ export class ArenaManager {
     const spawnConfig: AgentSpawnConfig = {
       agentId,
       command: process.execPath, // Use the same Node.js binary
-      args: [path.resolve(process.argv[1]!), ...args], // Re-launch the CLI entry point (must be absolute path since cwd changes)
+      args: aotBundleDir() ? args : [path.resolve(process.argv[1]!), ...args],
       cwd: worktree.path,
       env,
       cols: this.terminalCols,

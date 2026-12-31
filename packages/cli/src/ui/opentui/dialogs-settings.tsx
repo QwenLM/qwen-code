@@ -35,7 +35,6 @@ import {
   nextBooleanSettingValue,
   setPendingSettingValueAny,
   saveModifiedSettings,
-  getDisplayValue,
   isDefaultValue,
   requiresRestart,
   getRestartRequiredFromModified,
@@ -43,6 +42,7 @@ import {
   getNestedValue,
   validateSettingValue,
 } from '../../config/settingsUtils.js';
+import { getDisplayValue } from '../utils/settings-display-value.js';
 import {
   isNumericSettingType,
   TOGGLE_TYPES,
@@ -832,7 +832,7 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
           return (
             <box key={tab} marginRight={2}>
               <text
-                fg={isActive ? '#000000' : C.dim}
+                fg={isActive ? C.hover : C.dim}
                 bg={isActive ? C.accent : undefined}
                 attributes={isActive ? 1 : undefined}
               >

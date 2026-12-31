@@ -6,8 +6,33 @@
  */
 
 import { UnauthorizedError } from '@modelcontextprotocol/client';
-import { isAuthenticationError } from '../utils/errors.js';
+import {
+  isAuthenticationError,
+  UnauthorizedError as LocalUnauthorizedError,
+} from '../utils/errors.js';
 import { McpAuthorizationRequiredError } from './authorization.js';
+
+/** A credential failure that requires user action on a live MCP connection. */
+export class McpOAuthReauthenticationError extends LocalUnauthorizedError {}
+export class McpOAuthMissingIssuerError extends McpOAuthReauthenticationError {}
+
+export function findReauthenticationError(
+  error: unknown,
+  seen = new Set<unknown>(),
+): McpOAuthReauthenticationError | undefined {
+  if (!error || typeof error !== 'object' || seen.has(error)) return undefined;
+  seen.add(error);
+  if (error instanceof McpOAuthReauthenticationError) return error;
+  const nested = findReauthenticationError(causeOf(error), seen);
+  if (nested) return nested;
+  if (error instanceof AggregateError) {
+    for (const item of error.errors) {
+      const found = findReauthenticationError(item, seen);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
 
 /**
  * Finds an authorization failure even when it is wrapped. Era negotiation and

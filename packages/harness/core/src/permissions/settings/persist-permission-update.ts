@@ -158,6 +158,53 @@ export function persistPermissionUpdate(
 }
 
 /**
+ * Tools whose rule content is a path pattern.
+ *
+ * Path rules only ever hang off these two names -- `getPatternsByRoot` resolves every read tool to
+ * READ_FILE_TOOL_NAME and every write tool to EDIT_TOOL_NAME -- so anything else carries a command,
+ * a host, or an agent name, and reporting a path shape for it would be a made-up value.
+ */
+
+/** Windows POSIX-style drive prefix, e.g. `/c/Users/...`. Mirrors filesystem.ts. */
+
+/**
+ * How a path pattern is anchored, as the literal prefix the user typed.
+ *
+ * Deliberately the written form rather than a semantic label, because the semantics would mislead:
+ * a single leading slash is *not* a filesystem-absolute path here, it is relative to the rule's own
+ * source root (see `patternWithRoot`). `./x` and `x` resolve identically -- both are rootless -- but
+ * are reported apart, since which one people write is the thing worth knowing.
+ */
+
+/** How much of the tree a pattern covers, as the literal suffix the user typed. */
+
+/**
+ * The shape of a path rule, as a flat object of short keys.
+ *
+ * One field rather than one column per facet: these are drill-down detail, not dashboard dimensions,
+ * and a new facet should not need a schema change on either side. Same shape as `cron_task_form` --
+ * absent keys are omitted rather than sent as null.
+ *
+ * Returns undefined for rules whose content is not a path, so the field stays absent instead of
+ * carrying a placeholder that would pollute the distribution.
+ */
+
+/** One effective permission rule as reported in the startup snapshot. */
+
+/** Hard cap so a pathological config cannot bloat the snapshot payload. */
+
+/**
+ * The effective permission rules of a merged context, one entry per rule.
+ *
+ * Change events only fire at the moment a rule is edited, so they can never see the
+ * stock rules a user configured long ago (or hand-wrote into a settings file, or passed
+ * on the command line). This snapshot reads the merged context instead, where every
+ * source -- user/project/local settings, CLI args, MCP server allowlists -- has already
+ * been folded in, and is therefore the only signal that covers stock configuration.
+ * Path rules carry their written root/cover shape; non-path rules carry just the tool.
+ */
+
+/**
  * Persists multiple permission updates, batching writes by destination and behavior
  * to minimize file I/O.
  *

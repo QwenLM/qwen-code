@@ -27,7 +27,7 @@ describe('qwen-triage-finalize workflow', () => {
     // firings; E2E Tests has no pull_request trigger).
     expect(workflow.on.workflow_run.workflows).toEqual([
       'Qwen Code CI',
-      'Qwen Autofix',
+      'Qwen Autofix PR',
       'Managed Agent gate',
       'Managed Agent loop verification',
       'SDK Python',
@@ -54,6 +54,26 @@ describe('qwen-triage-finalize workflow', () => {
     // House convention for bot workflows: forks opt in by editing the guard.
     expect(workflow.jobs.finalize.if).toContain(
       "github.repository == 'QwenLM/qwen-code'",
+    );
+  });
+
+  it('watches only the PR label entry point for Autofix', () => {
+    const autofix = parse(
+      readFileSync('.github/workflows/qwen-autofix.yml', 'utf8'),
+    );
+    const watched = workflow.on.workflow_run.workflows;
+    expect(watched).not.toContain(autofix.name);
+    expect(autofix.on).not.toHaveProperty('pull_request');
+    expect(autofix.on).toHaveProperty('workflow_call');
+    const labels = parse(
+      readFileSync('.github/workflows/qwen-autofix-pr.yml', 'utf8'),
+    );
+    expect(watched).toContain(labels.name);
+    expect(labels.on).toEqual({
+      pull_request: { types: ['labeled', 'unlabeled'] },
+    });
+    expect(labels.jobs.autofix.uses).toBe(
+      './.github/workflows/qwen-autofix.yml',
     );
   });
 
@@ -120,8 +140,9 @@ describe('qwen-triage-finalize workflow', () => {
     // Bot authorship alone is forgeable-by-proxy: other bot lanes (serve-ab,
     // visuals) publish bodies a fork PR's own scripts generated, so an
     // approve-on-green marker planted there must stay inert. The Stage 3
-    // first-line marker is publisher-enforced (triage-publish.mjs rejects a
-    // body that does not start with it), which makes startswith the structural
+    // first-line marker is publisher-enforced (triage-publish.mjs guarantees
+    // the exact first-line marker — prepending/normalizing it and rejecting
+    // mismatched leading triage markers), which makes startswith the structural
     // filter — the skill emits approve-on-green only in that comment.
     expect(script).toContain("STAGE3_MARKER='<!-- qwen-triage stage=3 -->'");
     expect(script).toContain(

@@ -424,6 +424,51 @@ describe('managed session assembly', () => {
     }
   });
 
+  it('follows the lease a boot lease grants and resumes a paused renewal', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const workspace = await createWorkspace();
+    const local = new LocalJsonlManagedSessionJournalStore({
+      runtimeBaseDir: workspace.runtimeBaseDir,
+      sessionId,
+      transcriptPath: workspace.transcriptPath,
+    });
+    let bootLeaseMs: number | undefined = 300_000;
+    const journalStore: ManagedSessionJournalStore = {
+      open: async (request) =>
+        Object.assign(await local.open(request), {
+          bootLeaseDurationMs: () => bootLeaseMs,
+        }),
+    };
+    const session = await open(workspace, { journalStore });
+    expect(
+      session.authority.currentActivation!.expiresAt! - Date.now(),
+    ).toBeGreaterThan(240_000);
+    const renew = vi
+      .spyOn(session.authority, 'renewActivation')
+      .mockImplementation(async () => undefined);
+    try {
+      await vi.advanceTimersByTimeAsync(99_000);
+      expect(renew).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(renew).toHaveBeenLastCalledWith({ leaseDurationMs: 300_000 });
+      // A grant without the boot lease returns the cadence to the caller's.
+      bootLeaseMs = undefined;
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(renew).toHaveBeenLastCalledWith({ leaseDurationMs: 60_000 });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(renew).toHaveBeenCalledTimes(3);
+      session.pauseRenewal();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(renew).toHaveBeenCalledTimes(3);
+      session.resumeRenewal();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(renew).toHaveBeenCalledTimes(4);
+    } finally {
+      renew.mockRestore();
+      await session.close();
+    }
+  });
+
   it('stops renewal after three consecutive failures', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const workspace = await createWorkspace();
@@ -563,24 +608,84 @@ describe('managed session assembly', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const workspace = await createWorkspace();
     const session = await open(workspace);
-    let finishRenewal!: () => void;
-    const pendingRenewal = new Promise<void>((resolve) => {
-      finishRenewal = resolve;
+    let finishFirst!: () => void;
+    const pendingFirst = new Promise<void>((resolve) => {
+      finishFirst = resolve;
+    });
+    let finishSecond!: () => void;
+    const pendingSecond = new Promise<void>((resolve) => {
+      finishSecond = resolve;
     });
     const renew = vi
       .spyOn(session.authority, 'renewActivation')
-      .mockImplementation(async () => {
-        await pendingRenewal;
+      .mockImplementationOnce(async () => {
+        await pendingFirst;
         return undefined;
-      });
+      })
+      .mockImplementationOnce(async () => {
+        await pendingSecond;
+        return undefined;
+      })
+      .mockResolvedValue(undefined);
     try {
       await vi.advanceTimersByTimeAsync(20_000);
       expect(renew).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(120_000);
       expect(renew).toHaveBeenCalledTimes(1);
+
+      finishFirst();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(renew).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(renew).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(renew).toHaveBeenCalledTimes(2);
     } finally {
-      finishRenewal();
-      await session.close().catch(() => undefined);
+      finishFirst();
+      finishSecond();
+      await session.stopRenewal();
+      renew.mockRestore();
+      await session.close();
+    }
+  });
+
+  it('resumes activation renewal on the next tick after a stalled renewal rejects', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const workspace = await createWorkspace();
+    const session = await open(workspace);
+    let settleFirst!: (outcome: Error | undefined) => void;
+    const pendingFirst = new Promise<Error | undefined>((resolve) => {
+      settleFirst = resolve;
+    });
+    const unsettled = new ManagedSessionAppendUnsettledError(
+      new Error('store unavailable'),
+    );
+    const renew = vi
+      .spyOn(session.authority, 'renewActivation')
+      .mockImplementationOnce(async () => {
+        const error = await pendingFirst;
+        if (error !== undefined) throw error;
+        return undefined;
+      })
+      .mockResolvedValue(undefined);
+    try {
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(renew).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(renew).toHaveBeenCalledTimes(1);
+
+      settleFirst(unsettled);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(renew).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(renew).toHaveBeenCalledTimes(2);
+    } finally {
+      settleFirst(undefined);
+      await session.stopRenewal();
+      renew.mockRestore();
+      await session.close();
     }
   });
 

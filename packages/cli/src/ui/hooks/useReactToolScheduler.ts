@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { toolSkillActivation } from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
   DEFERRED_TOOL_CALL_REFUSAL_PREFIX,
@@ -22,16 +23,15 @@ import type {
   Status as CoreStatus,
   EditorType,
 } from '@qwen-code/qwen-code-core';
-import {
-  compactToolResultDisplayForHistory,
-  convertToFunctionErrorResponse,
-  createDebugLogger,
-  getToolResponseDisplayText,
-  isAnyAutoMemPath,
-  isShellProgressData,
-  ToolErrorType,
-} from '@qwen-code/qwen-code-core';
+import { convertToFunctionErrorResponse } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
+import { isAnyAutoMemPath } from '@qwen-code/qwen-code-core/memory/paths.js';
+import { isShellProgressData } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { getToolResponseDisplayText } from '@qwen-code/qwen-code-core/utils/generateContentResponseUtilities.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
+import { compactToolResultDisplayForHistory } from '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js';
 import type { ResolvedGeneratorForModel } from '@qwen-code/qwen-code-core/core/baseLlmClient.js';
+import type { ProjectMemoryOwner } from '@qwen-code/qwen-code-core/memory/paths.js';
 import * as path from 'node:path';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -274,9 +274,7 @@ export function useReactToolScheduler(
     () =>
       new InteractiveModToolScheduler({
         config,
-        waitForNestedToolSettlement:
-          config.isUnifiedAgentLoopEnabled?.('ink') === true &&
-          config.isEventBusAgentLoopEnabled?.('ink') === true,
+        waitForNestedToolSettlement: true,
         onNativeAttempt: (call) =>
           onNativeAttemptRef.current?.(call) ?? Promise.resolve(),
         outputUpdateHandler,
@@ -560,13 +558,14 @@ function detectMemoryOp(
   toolName: string,
   args: Record<string, unknown>,
   projectRoot: string,
+  owner?: ProjectMemoryOwner,
 ): 'read' | 'write' | undefined {
   const WRITE_TOOLS = new Set(['write_file', 'edit']);
   const READ_TOOLS = new Set(['read_file']);
   const filePath = args?.['file_path'] as string | undefined;
   if (!filePath) return undefined;
   const resolved = path.resolve(filePath);
-  if (!isAnyAutoMemPath(resolved, projectRoot)) return undefined;
+  if (!isAnyAutoMemPath(resolved, projectRoot, owner)) return undefined;
   if (WRITE_TOOLS.has(toolName)) return 'write';
   if (READ_TOOLS.has(toolName)) return 'read';
   return undefined;
@@ -578,6 +577,7 @@ function detectMemoryOp(
 export function mapToDisplay(
   toolOrTools: TrackedToolCall[] | TrackedToolCall,
   projectRoot?: string,
+  owner?: ProjectMemoryOwner,
 ): HistoryItemToolGroup {
   const toolCalls = Array.isArray(toolOrTools) ? toolOrTools : [toolOrTools];
 
@@ -610,6 +610,10 @@ export function mapToDisplay(
         'status' | 'resultDisplay' | 'confirmationDetails'
       > = {
         callId: trackedCall.request.callId,
+        ...toolSkillActivation(
+          trackedCall.request.name,
+          trackedCall.request.args,
+        ),
         name: displayName,
         description,
         // Same object reference the scheduler already holds — rendered only
@@ -622,6 +626,7 @@ export function mapToDisplay(
                 trackedCall.request.name,
                 trackedCall.request.args as Record<string, unknown>,
                 projectRoot,
+                owner,
               )
             : undefined,
       };

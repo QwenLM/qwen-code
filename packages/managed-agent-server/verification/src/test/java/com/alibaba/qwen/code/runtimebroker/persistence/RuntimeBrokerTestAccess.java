@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 
 import javax.sql.DataSource;
@@ -22,6 +23,7 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.function.Supplier;
 
 public final class RuntimeBrokerTestAccess {
@@ -53,6 +55,15 @@ public final class RuntimeBrokerTestAccess {
         return JdbcRepositorySupport.transaction(source, work::run);
     }
 
+    /** Keeps mount lease comparisons on the fixture clock while preserving other stored timestamps. */
+    public static String substituteRepositoryClock(String sql, Instant now) {
+        if (sql.equals("SELECT UNIX_TIMESTAMP(), EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(6))")) {
+            return "SELECT " + now.getEpochSecond() + ", " + now.getNano() / 1000;
+        }
+        String mountLeaseExpiry = "mount_operation_until > ";
+        return sql.replace(mountLeaseExpiry + ManagedSchemaTime.SQL_NOW, mountLeaseExpiry + now.toEpochMilli());
+    }
+
     public static void setIdentity(PreparedStatement statement, int index, String value) throws SQLException {
         JdbcRepositorySupport.setIdentity(statement, index, value);
     }
@@ -75,7 +86,7 @@ public final class RuntimeBrokerTestAccess {
      */
     public static ToolExecutionRecord insertExecution(DataSource source, ToolExecutionRecord record) {
         return JdbcRepositorySupport.transaction(source, connection -> {
-            JdbcToolExecutionRepository.insertExecution(connection, record);
+            ToolExecutionRows.insertExecution(connection, record);
             return record;
         });
     }
@@ -84,7 +95,7 @@ public final class RuntimeBrokerTestAccess {
     public static ToolExecutionRecord compareAndSet(DataSource source, ToolExecutionRecord expected,
             ToolExecutionRecord replacement, String owner, long dispatchGeneration) {
         return JdbcRepositorySupport.transaction(source, connection -> {
-            ToolExecutionRecord current = JdbcToolExecutionRepository.selectByExecutionId(
+            ToolExecutionRecord current = ToolExecutionRows.selectByExecutionId(
                     connection, expected.getExecutionCallId(), true);
             if (current == null
                     || !current.sameIdentity(expected)
@@ -99,7 +110,7 @@ public final class RuntimeBrokerTestAccess {
                 return null;
             }
             ToolExecutionRecord updated = replacement.withVersion(expected.getVersion() + 1);
-            JdbcToolExecutionRepository.updateExecution(connection, updated);
+            ToolExecutionRows.updateExecution(connection, updated);
             return updated;
         });
     }

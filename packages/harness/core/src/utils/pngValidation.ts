@@ -21,40 +21,45 @@ function chunkCrc(buffer: Buffer, start: number, end: number): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+type PngContainerValidation = { byteLength: number } | { error: string };
+
 /**
- * Checks container integrity before a tolerant pixel decoder can preserve an
- * invalid PNG unchanged. The caller has already identified the PNG signature.
- * Pixel decoding and image limits remain the image processor's responsibility.
+ * Validates the PNG datastream through its first IEND and returns its byte length.
+ * Bytes after that boundary are not part of the image and must not be forwarded.
+ * The caller has already identified the PNG signature; pixel decoding and image
+ * limits remain the image processor's responsibility.
  */
-export function pngStructureError(buffer: Buffer): string | undefined {
+export function validatePngContainer(buffer: Buffer): PngContainerValidation {
   let offset = 8;
   let hasHeader = false;
   let hasImageData = false;
   while (offset + 12 <= buffer.length) {
     const length = buffer.readUInt32BE(offset);
     const type = buffer.toString('latin1', offset + 4, offset + 8);
-    if (!/^[A-Za-z]{4}$/.test(type)) return 'invalid chunk type';
+    if (!/^[A-Za-z]{4}$/.test(type)) return { error: 'invalid chunk type' };
     const end = offset + length + 12;
-    if (end > buffer.length) return `incomplete ${type} chunk`;
-    if (!hasHeader && type !== 'IHDR') return 'missing initial IHDR chunk';
+    if (end > buffer.length) return { error: `incomplete ${type} chunk` };
+    if (!hasHeader && type !== 'IHDR') {
+      return { error: 'missing initial IHDR chunk' };
+    }
     if (type === 'IHDR') {
-      if (hasHeader || length !== 13) return 'invalid IHDR chunk';
+      if (hasHeader || length !== 13) return { error: 'invalid IHDR chunk' };
       hasHeader = true;
     }
     if (
       chunkCrc(buffer, offset + 4, end - 4) !== buffer.readUInt32BE(end - 4)
     ) {
-      return `CRC mismatch in ${type} chunk`;
+      return { error: `CRC mismatch in ${type} chunk` };
     }
     if (type === 'IDAT') hasImageData = true;
     if (type === 'IEND') {
-      if (length !== 0) return 'invalid IEND chunk';
-      if (!hasImageData) return 'missing IDAT chunk';
-      return end === buffer.length
-        ? undefined
-        : 'unexpected data after IEND chunk';
+      if (length !== 0) return { error: 'invalid IEND chunk' };
+      if (!hasImageData) return { error: 'missing IDAT chunk' };
+      return { byteLength: end };
     }
     offset = end;
   }
-  return hasHeader ? 'missing IEND chunk' : 'missing initial IHDR chunk';
+  return {
+    error: hasHeader ? 'missing IEND chunk' : 'missing initial IHDR chunk',
+  };
 }

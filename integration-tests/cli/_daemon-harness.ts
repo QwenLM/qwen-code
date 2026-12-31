@@ -125,6 +125,11 @@ export async function spawnDaemon(
     '127.0.0.1',
     '--workspace',
     workspaceCwd,
+    // Session contracts, not host-load admission, are under test here.
+    // Keep a shared runner's real load out of every fixture's creation
+    // path; a caller that tests the gate itself passes --load-admission
+    // in extraArgs, which yargs resolves last.
+    '--no-load-admission',
     '--initialize-timeout-ms',
     '60000',
     ...extraArgs,
@@ -139,7 +144,11 @@ export async function spawnDaemon(
     : process.env;
   const daemon = spawn(process.execPath, args, {
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...inheritedEnv, ...opts.env },
+    env: {
+      ...inheritedEnv,
+      QWEN_USAGE_STATISTICS_ENABLED: 'false',
+      ...opts.env,
+    },
   });
 
   const stdoutBuf = { value: '' };
