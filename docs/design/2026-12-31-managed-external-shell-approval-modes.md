@@ -43,7 +43,7 @@ As a result, every foreground Shell command on an external workspace required ma
 
 - Remove `isExternalShellNonAskingMode` in `packages/serve/src/hosted-harness-session/turn.ts` from both prompt admission and live approval polling (`readLiveApproval`).
 - Keep `planMode` refusal on external profiles intact.
-- Existing `hosted-tool-approval.ts` and `hosted-harness-model.ts` already execute `yolo` without prompting, run `permissionClassifier` in `auto` mode, and resolve eligible pending `run_shell_command` approvals on live switch to `yolo`.
+- Existing `hosted-tool-approval.ts` and `hosted-harness-model.ts` already execute `yolo` without prompting, run `permissionClassifier` in `auto` mode (auto-approving safe calls and refusing risky ones, with a classification failure falling back to durable human approval), and resolve eligible pending `run_shell_command` approvals on live switch to `yolo`.
 
 ### 4. Contract & Web Shell Updates
 

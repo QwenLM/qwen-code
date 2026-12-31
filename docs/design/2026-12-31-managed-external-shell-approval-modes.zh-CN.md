@@ -43,7 +43,7 @@
 
 - 在 `packages/serve/src/hosted-harness-session/turn.ts` 中移除 `isExternalShellNonAskingMode` 及其在 Prompt 准入与实时审批轮询（`readLiveApproval`）中的拦截。
 - 保留外部 profile 上对 `planMode` 的拒绝逻辑。
-- 现有 `hosted-tool-approval.ts` 与 `hosted-harness-model.ts` 已原生支持 `yolo` 免询问执行、`auto` 分类器审批以及实时切至 `yolo` 后自动放行待审批的 `run_shell_command`。
+- 现有 `hosted-tool-approval.ts` 与 `hosted-harness-model.ts` 已原生支持 `yolo` 免询问执行、`auto` 下的分类器评估（安全调用自动放行、高危调用由分类器直接拒绝，仅分类失败时回退到持久化人工审批），以及实时切至 `yolo` 后自动放行待审批的 `run_shell_command`。
 
 ### 4. 契约与 Web Shell 更新
 
