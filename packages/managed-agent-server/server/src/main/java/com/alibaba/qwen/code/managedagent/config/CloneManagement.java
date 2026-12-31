@@ -26,6 +26,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 
 final class CloneManagement implements AuthenticatedManager, AutoCloseable {
@@ -97,7 +98,10 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
 
     private final CountDownLatch first = new CountDownLatch(1);
     private final CountDownLatch stopped = new CountDownLatch(1);
+    private final CountDownLatch closed = new CountDownLatch(1);
     private volatile Channel active;
+    private volatile Thread watchdog;
+    private Thread closingThread;
     private volatile long deadline;
     private volatile boolean delivered;
     private Runnable revoke;
@@ -142,6 +146,7 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
                 UUID challenge = UUID.randomUUID();
                 byte[] request = ByteBuffer.allocate(prefix.length + 16).put(prefix)
                         .putLong(challenge.getMostSignificantBits()).putLong(challenge.getLeastSignificantBits()).array();
+                beginExchange();
                 long tick = System.nanoTime();
                 require(live());
                 write(socket, ByteBuffer.wrap(request));
@@ -161,7 +166,8 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
     }
 
     static Proof reply(Binding binding, long sequence, long tick, byte[] request, ByteBuffer response) throws IOException {
-        require(response.remaining() == request.length + 8 && response.slice(0, request.length).equals(ByteBuffer.wrap(request)));
+        require(response.position() == 0 && response.remaining() == request.length + 8
+                && response.slice(0, request.length).equals(ByteBuffer.wrap(request)));
         long ttl = response.getLong(request.length);
         require(ttl > 0 && ttl <= MAX_TTL);
         return new Proof(binding, sequence, tick, ttl);
@@ -174,29 +180,31 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
             long wait = Math.min(TimeUnit.SECONDS.toNanos(1), (expiry - System.nanoTime()) / 2);
             require(wait > 0 && selector.select(Math.max(1, TimeUnit.NANOSECONDS.toMillis(wait))) == 0
                     && !Thread.currentThread().isInterrupted());
+        } finally {
+            socket.configureBlocking(true);
         }
-        socket.configureBlocking(true);
     }
 
     void serve(ServerSocketChannel listener, Authority authority, Runnable disconnect) {
+        boolean started = false;
         try (listener) {
             if (!begin(disconnect)) {
                 disconnect.run();
                 return;
             }
+            started = true;
             watch(listener);
             require(authority != null);
             pin.check();
             require(UnixDomainSocketAddress.of(pin.path()).equals(listener.getLocalAddress()));
-            try (SocketChannel socket = listener.accept()) {
-                active = socket;
+            try (SocketChannel socket = nextClient(listener)) {
                 listener.close();
                 require(live());
-                pin.authenticate(socket, true);
                 for (long sequence = 1; live(); sequence++) {
                     byte[] prefix = pin.prefix(sequence);
                     byte[] request = read(socket, prefix.length + 16).array();
                     require(Arrays.equals(prefix, 0, prefix.length, request, 0, prefix.length));
+                    beginExchange();
                     pin.check();
                     long tick = System.nanoTime();
                     long ttl = Math.min(MAX_TTL, authority.remainingNanos(pin));
@@ -208,30 +216,50 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
         } catch (IOException | RuntimeException | AssertionError | LinkageError failure) {
             // Never expose endpoint or identity details.
         } finally {
-            close();
+            if (started) {
+                close();
+            }
         }
+    }
+
+    private SocketChannel nextClient(ServerSocketChannel listener) throws IOException {
+        while (live()) {
+            SocketChannel candidate = listener.accept();
+            active = candidate;
+            try {
+                require(live());
+                pin.authenticate(candidate, true);
+                return candidate;
+            } catch (IOException | RuntimeException refused) {
+                active = listener;
+                candidate.close();
+            }
+        }
+        throw new IOException("Clone management refused");
     }
 
     private void watch(Channel channel) throws IOException {
         active = channel;
         require(live());
-        Thread.ofVirtual().name("clone-management-deadline").start(() -> {
-            try {
-                while (live() && !stopped.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
-                    // A completed exchange may have moved the deadline.
-                }
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-            } finally {
-                close();
+        watchdog = Thread.ofVirtual().name("clone-management-deadline").start(() -> {
+            while (live()) {
+                LockSupport.parkNanos(deadline - System.nanoTime());
             }
+            close();
         });
+    }
+
+    private void beginExchange() throws IOException {
+        require(live());
+        deadline = System.nanoTime() + LIMIT;
+        LockSupport.unpark(watchdog);
     }
 
     private void advance(long tick, long ttl) throws IOException {
         long now = System.nanoTime();
         require(live() && now - tick >= 0 && now - tick < ttl);
         deadline = now + Math.min(LIMIT, ttl - (now - tick));
+        LockSupport.unpark(watchdog);
     }
 
     private boolean live() {
@@ -260,26 +288,54 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
 
     @Override
     public void close() {
+        boolean closer;
+        Thread owner;
         synchronized (this) {
-            if (stopped.getCount() == 0) {
-                return;
+            closer = stopped.getCount() != 0;
+            if (closer) {
+                stopped.countDown();
+                closingThread = Thread.currentThread();
             }
-            stopped.countDown();
+            owner = closingThread;
+        }
+        if (!closer) {
+            if (owner != Thread.currentThread()) {
+                boolean interrupted = false;
+                while (true) {
+                    try {
+                        closed.await();
+                        break;
+                    } catch (InterruptedException ignored) {
+                        interrupted = true;
+                    }
+                }
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return;
         }
         try {
-            if (revoke != null) {
-                revoke.run();
-            }
-        } finally {
             first.countDown();
+            LockSupport.unpark(watchdog);
             try {
                 if (active != null) {
                     active.close();
                 }
-            } catch (IOException failure) {
+            } catch (IOException | RuntimeException failure) {
                 System.getLogger(CloneManagement.class.getName()).log(System.Logger.Level.WARNING,
                         "Clone management cleanup unconfirmed");
             }
+            try {
+                if (revoke != null) {
+                    revoke.run();
+                }
+            } catch (RuntimeException failure) {
+                System.getLogger(CloneManagement.class.getName()).log(System.Logger.Level.WARNING,
+                        "Clone management revoke callback failed");
+            }
+        } finally {
+            closed.countDown();
         }
     }
 }

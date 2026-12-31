@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.config.CloneManagement.Role;
 import jdk.net.ExtendedSocketOptions;
 import jdk.net.UnixDomainPrincipal;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
@@ -20,6 +21,7 @@ import java.nio.channels.SocketChannel;
 import java.nio.file.Path;
 import java.nio.file.attribute.GroupPrincipal;
 import java.nio.file.attribute.UserPrincipal;
+import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -29,11 +31,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIOException;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@Timeout(value = 15, unit = TimeUnit.SECONDS)
 class CloneManagementTest {
     private static final Binding PIN = new Binding("t", "a", "v", "a".repeat(64), Path.of("/data"), "1:2",
             "host", "boot", "instance", "b".repeat(64), 3);
@@ -87,31 +94,278 @@ class CloneManagementTest {
         assertThat(proofs).isEmpty();
     }
 
+    private static Endpoint stubbedPin(Path path) throws IOException {
+        var pin = spy(new Endpoint(Role.SERVER, PIN, path, 1, 3,
+                new UnixDomainPrincipal(mock(UserPrincipal.class), mock(GroupPrincipal.class)),
+                new UnixDomainPrincipal(mock(UserPrincipal.class), mock(GroupPrincipal.class))));
+        doNothing().when(pin).check();
+        doNothing().when(pin).authenticate(any(), anyBoolean());
+        return pin;
+    }
+
+    private static void readFully(SocketChannel socket, ByteBuffer buffer) throws IOException {
+        while (buffer.hasRemaining()) {
+            assertThat(socket.read(buffer)).isPositive();
+        }
+    }
+
     @Test
     @EnabledOnOs(OS.LINUX)
     void synchronousDeliveryIdleRenewalAndManagerLoss(@TempDir Path directory) throws Exception {
-        Path path = directory.resolve("management");
-        // Same-JVM transport fixture only; real distinct accounts and protected directories need deployment tests.
-        var pin = spy(new Endpoint(Role.SERVER, PIN, path, 1, 3, manager, client));
-        doNothing().when(pin).check();
-        doNothing().when(pin).authenticate(any(), anyBoolean());
+        var pin = stubbedPin(directory.resolve("management"));
         var proofs = new LinkedBlockingQueue<Proof>();
         var lost = new CountDownLatch(1);
         var exits = new AtomicInteger();
         try (var listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
                 var issuer = new CloneManagement(pin); var subscriber = new CloneManagement(pin)) {
-            listener.bind(UnixDomainSocketAddress.of(path), 1);
+            listener.bind(UnixDomainSocketAddress.of(pin.path()), 1);
             var serving = Thread.ofVirtual().name("test-clone-management").start(() ->
                     issuer.serve(listener, ignored -> TimeUnit.SECONDS.toNanos(10), exits::incrementAndGet));
             assertThat(subscriber.subscribe(PIN, proofs::add, lost::countDown)).isSameAs(subscriber);
             assertThat(proofs.remove().sequence()).isOne();
-            assertThat(proofs.poll(4, TimeUnit.SECONDS).sequence()).isEqualTo(2);
+            Proof second = proofs.poll(4, TimeUnit.SECONDS);
+            assertThat(second).isNotNull();
+            assertThat(second.sequence()).isEqualTo(2);
+            verify(pin, atLeastOnce()).check();
+            verify(pin, atLeastOnce()).authenticate(any(), eq(false));
+            verify(pin, atLeastOnce()).authenticate(any(), eq(true));
             issuer.close();
             assertThat(lost.await(3, TimeUnit.SECONDS)).isTrue();
             serving.join(3000);
             assertThat(serving.isAlive()).isFalse();
             assertThat(listener.isOpen()).isFalse();
             assertThat(exits.get()).isOne();
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void shortenedAuthorityDeadlineClosesBeforeOldWatchdogExpiry(@TempDir Path directory) throws Exception {
+        var pin = stubbedPin(directory.resolve("management"));
+        var exited = new CountDownLatch(1);
+        try (var listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+                var issuer = new CloneManagement(pin)) {
+            listener.bind(UnixDomainSocketAddress.of(pin.path()), 2);
+            var serving = Thread.ofVirtual().start(() ->
+                    issuer.serve(listener, ignored -> 200_000_000L, exited::countDown));
+            try (SocketChannel raw = SocketChannel.open(UnixDomainSocketAddress.of(pin.path()))) {
+                byte[] prefix = pin.prefix(1);
+                byte[] request = ByteBuffer.allocate(prefix.length + 16).put(prefix).putLong(1).putLong(2).array();
+                raw.write(ByteBuffer.wrap(request));
+                ByteBuffer response = ByteBuffer.allocate(request.length + 8);
+                readFully(raw, response);
+                assertThat(response.getLong(request.length)).isEqualTo(200_000_000L);
+                assertThat(exited.await(2, TimeUnit.SECONDS)).isTrue();
+            }
+            serving.join(3000);
+            assertThat(serving.isAlive()).isFalse();
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void unauthenticatedCandidateDoesNotBlockAuthenticatedSubscriber(@TempDir Path directory) throws Exception {
+        var pin = stubbedPin(directory.resolve("management"));
+        doThrow(IOException.class).doNothing().when(pin).authenticate(any(), eq(true));
+        var proofs = new LinkedBlockingQueue<Proof>();
+        var losses = new AtomicInteger();
+        try (var listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+                var issuer = new CloneManagement(pin); var subscriber = new CloneManagement(pin)) {
+            listener.bind(UnixDomainSocketAddress.of(pin.path()), 2);
+            var serving = Thread.ofVirtual().start(() ->
+                    issuer.serve(listener, ignored -> TimeUnit.SECONDS.toNanos(10), losses::incrementAndGet));
+            try (SocketChannel intruder = SocketChannel.open(UnixDomainSocketAddress.of(pin.path()))) {
+                assertThat(subscriber.subscribe(PIN, proofs::add, () -> {})).isSameAs(subscriber);
+                assertThat(intruder.read(ByteBuffer.allocate(1))).isEqualTo(-1);
+            }
+            assertThat(listener.isOpen()).isFalse();
+            assertThat(proofs.remove().sequence()).isOne();
+            subscriber.close();
+            serving.join(3000);
+            assertThat(serving.isAlive()).isFalse();
+            assertThat(losses.get()).isOne();
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void tamperedRolePrefixRefusedPromptlyAndDisconnectsOnce(@TempDir Path directory) throws Exception {
+        var pin = stubbedPin(directory.resolve("management"));
+        var losses = new AtomicInteger();
+        var exited = new CountDownLatch(1);
+        try (var listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+                var issuer = new CloneManagement(pin)) {
+            listener.bind(UnixDomainSocketAddress.of(pin.path()), 2);
+            var serving = Thread.ofVirtual().start(() ->
+                    issuer.serve(listener, ignored -> TimeUnit.SECONDS.toNanos(10), () -> {
+                        losses.incrementAndGet();
+                        exited.countDown();
+                    }));
+            byte[] serverPrefix = pin.prefix(1);
+            int roleOffset = indexOf(serverPrefix, new byte[]{'S', 'E', 'R', 'V', 'E', 'R'});
+            assertThat(roleOffset).isPositive();
+            byte[] bad = ByteBuffer.allocate(serverPrefix.length + 16).put(serverPrefix).putLong(9).putLong(9).array();
+            bad[roleOffset] = 'X';
+            try (SocketChannel raw = SocketChannel.open(UnixDomainSocketAddress.of(pin.path()))) {
+                raw.write(ByteBuffer.wrap(bad));
+                assertThat(raw.read(ByteBuffer.allocate(64))).isEqualTo(-1);
+            }
+            assertThat(exited.await(1, TimeUnit.SECONDS)).isTrue();
+            serving.join(3000);
+            assertThat(serving.isAlive()).isFalse();
+            assertThat(listener.isOpen()).isFalse();
+            assertThat(losses.get()).isOne();
+        }
+    }
+
+    private static int indexOf(byte[] haystack, byte[] needle) {
+        for (int i = 0; i <= haystack.length - needle.length; i++) {
+            boolean match = true;
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void secondServeRejectionKeepsFirstSessionAlive(@TempDir Path directory) throws Exception {
+        var pin = stubbedPin(directory.resolve("first"));
+        var proofs = new LinkedBlockingQueue<Proof>();
+        var firstLosses = new AtomicInteger();
+        var secondLosses = new AtomicInteger();
+        try (var listener1 = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+                var listener2 = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+                var issuer = new CloneManagement(pin); var subscriber = new CloneManagement(pin)) {
+            listener1.bind(UnixDomainSocketAddress.of(pin.path()), 1);
+            listener2.bind(UnixDomainSocketAddress.of(directory.resolve("second")), 1);
+            var firstServe = Thread.ofVirtual().start(() ->
+                    issuer.serve(listener1, ignored -> TimeUnit.SECONDS.toNanos(10), firstLosses::incrementAndGet));
+            assertThat(subscriber.subscribe(PIN, proofs::add, () -> {})).isSameAs(subscriber);
+            assertThat(proofs.poll(2, TimeUnit.SECONDS)).isNotNull();
+            issuer.serve(listener2, ignored -> TimeUnit.SECONDS.toNanos(10), secondLosses::incrementAndGet);
+            assertThat(secondLosses.get()).isOne();
+            assertThat(listener2.isOpen()).isFalse();
+            assertThat(firstLosses.get()).isZero();
+            assertThat(proofs.poll(2, TimeUnit.SECONDS)).isNotNull();
+            assertThat(firstLosses.get()).isZero();
+            subscriber.close();
+            firstServe.join(3000);
+            assertThat(firstServe.isAlive()).isFalse();
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void replayedSequenceRefusedAndDisconnectsOnce(@TempDir Path directory) throws Exception {
+        var pin = stubbedPin(directory.resolve("management"));
+        var losses = new AtomicInteger();
+        try (var listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+                var issuer = new CloneManagement(pin)) {
+            listener.bind(UnixDomainSocketAddress.of(pin.path()), 2);
+            var serving = Thread.ofVirtual().start(() ->
+                    issuer.serve(listener, ignored -> TimeUnit.SECONDS.toNanos(10), losses::incrementAndGet));
+            try (SocketChannel raw = SocketChannel.open(UnixDomainSocketAddress.of(pin.path()))) {
+                byte[] prefix = pin.prefix(1);
+                byte[] first = ByteBuffer.allocate(prefix.length + 16).put(prefix).putLong(7).putLong(8).array();
+                raw.write(ByteBuffer.wrap(first));
+                ByteBuffer answer = ByteBuffer.allocate(first.length + 8);
+                readFully(raw, answer);
+                answer.flip();
+                assertThat(CloneManagement.reply(PIN, 1, 10, first, answer).sequence()).isOne();
+                raw.write(ByteBuffer.wrap(first));
+                assertThat(raw.read(ByteBuffer.allocate(64))).isEqualTo(-1);
+            }
+            serving.join(3000);
+            assertThat(serving.isAlive()).isFalse();
+            assertThat(losses.get()).isOne();
+        }
+    }
+
+    @Test
+    void crossSequenceReplyRejected() throws Exception {
+        byte[] p1 = endpoint.prefix(1);
+        byte[] p2 = endpoint.prefix(2);
+        byte[] r1 = ByteBuffer.allocate(p1.length + 16).put(p1).putLong(1).putLong(2).array();
+        byte[] r2 = ByteBuffer.allocate(p2.length + 16).put(p2).putLong(1).putLong(2).array();
+        var answer1 = ByteBuffer.allocate(r1.length + 8).put(r1).putLong(100).flip();
+        assertThatIOException().isThrownBy(() -> CloneManagement.reply(PIN, 1, 5, r2, answer1));
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void reentrantCloseFromRevokeReturnsImmediately(@TempDir Path directory) throws Exception {
+        var pin = stubbedPin(directory.resolve("management"));
+        var losses = new AtomicInteger();
+        try (var listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+                var issuer = new CloneManagement(pin)) {
+            listener.bind(UnixDomainSocketAddress.of(pin.path()), 1);
+            var serving = Thread.ofVirtual().start(() -> issuer.serve(listener,
+                    ignored -> TimeUnit.SECONDS.toNanos(10), () -> {
+                        issuer.close();
+                        losses.incrementAndGet();
+                    }));
+            try (SocketChannel raw = SocketChannel.open(UnixDomainSocketAddress.of(pin.path()))) {
+                Thread.sleep(100);
+            }
+            Thread closer = new Thread(issuer::close);
+            closer.start();
+            closer.join(2000);
+            assertThat(closer.isAlive()).isFalse();
+            serving.join(2000);
+            assertThat(serving.isAlive()).isFalse();
+            assertThat(losses.get()).isOne();
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void concurrentCloseWaitsForRevokeAndRunsItOnce(@TempDir Path directory) throws Exception {
+        var pin = stubbedPin(directory.resolve("management"));
+        var revokeStarted = new CountDownLatch(1);
+        var finishRevoke = new CountDownLatch(1);
+        var losses = new AtomicInteger();
+        try (var listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+                var issuer = new CloneManagement(pin)) {
+            listener.bind(UnixDomainSocketAddress.of(pin.path()), 2);
+            var serving = Thread.ofVirtual().start(() -> issuer.serve(listener, ignored -> TimeUnit.SECONDS.toNanos(10), () -> {
+                revokeStarted.countDown();
+                try {
+                    finishRevoke.await();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                losses.incrementAndGet();
+            }));
+            var threads = new ArrayList<Thread>();
+            try (SocketChannel raw = SocketChannel.open(UnixDomainSocketAddress.of(pin.path()))) {
+                byte[] prefix = pin.prefix(1);
+                raw.write(ByteBuffer.wrap(ByteBuffer.allocate(prefix.length + 16).put(prefix).putLong(3).putLong(4).array()));
+                for (int i = 0; i < 4; i++) {
+                    var thread = Thread.ofVirtual().start(issuer::close);
+                    threads.add(thread);
+                }
+                assertThat(revokeStarted.await(2, TimeUnit.SECONDS)).isTrue();
+                Thread.sleep(100);
+                assertThat(threads).allMatch(Thread::isAlive);
+                finishRevoke.countDown();
+            } finally {
+                finishRevoke.countDown();
+            }
+            for (var thread : threads) {
+                thread.join(2000);
+                assertThat(thread.isAlive()).isFalse();
+            }
+            serving.join(2000);
+            assertThat(serving.isAlive()).isFalse();
+            assertThat(losses.get()).isOne();
         }
     }
 }
