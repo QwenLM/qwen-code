@@ -94,6 +94,7 @@ import {
 } from './managed-question-response';
 import { useManagedContextCompression } from './use-managed-context-compression';
 import { useManagedModelChange } from './use-managed-model-change';
+import { toManagedSessionModelProps } from './managed-reasoning-controls';
 import { useManagedModelHealth } from './use-managed-model-health';
 import { useManagedApprovalChange } from './use-managed-approval-change';
 import { useManagedPermissionRulesControl } from './ManagedPermissionRulesDialog';
@@ -2953,6 +2954,11 @@ function ManagedSessionsContent({
   };
   const modelContext = currentSummary?.modelContext;
   const selectedModel = modelChange.selection?.modelId;
+  const sessionModelProps = toManagedSessionModelProps(
+    modelChange.options,
+    modelChange.selection,
+    modelContext?.modelId,
+  );
   const displayedModel =
     hostSessionOnly && !modelChange.supported
       ? ''
@@ -4539,15 +4545,26 @@ function ManagedSessionsContent({
                       : workspaceId,
                   },
                   availableModels: modelChange.options?.supported
-                    ? modelChange.options.models.map((model) => ({
-                        id: model.modelId,
-                        label: model.label,
-                      }))
+                    ? sessionModelProps.availableModels
                     : displayedModel
                       ? [{ id: displayedModel, label: displayedModel }]
                       : [],
                   modelHealthById: healthByModelId,
                   onRefreshModelHealth: refreshModelHealth,
+                  reasoning: sessionModelProps.reasoning,
+                  onSelectReasoningEffort:
+                    modelChange.supported &&
+                    modelChange.options?.reasoningEffortSupported
+                      ? (value) =>
+                          !interactive ||
+                          approvalChange.isBlocked() ||
+                          compression.isBlocked()
+                            ? false
+                            : modelChange.submitReasoningEffort(
+                                value,
+                                sessionModelProps.activeModelId,
+                              )
+                      : undefined,
                   modelControlsDisabled:
                     !interactive ||
                     !modelChange.supported ||
@@ -4558,17 +4575,17 @@ function ManagedSessionsContent({
                     approvalChange.blocked ||
                     compression.blocked,
                   onSelectModel: modelChange.supported
-                    ? (modelId) => {
+                    ? async (modelId) => {
                         if (
                           !interactive ||
                           approvalChange.isBlocked() ||
                           compression.isBlocked()
                         )
-                          return;
-                        void modelChange.submit(modelId).then((success) => {
-                          if (success)
-                            recordModelSwitch(modelShortcutsKey, modelId);
-                        });
+                          return false;
+                        const success = await modelChange.submit(modelId);
+                        if (success)
+                          recordModelSwitch(modelShortcutsKey, modelId);
+                        return success;
                       }
                     : undefined,
                   tokenCount: contextUsageKnown ? modelContext!.inputTokens : 0,

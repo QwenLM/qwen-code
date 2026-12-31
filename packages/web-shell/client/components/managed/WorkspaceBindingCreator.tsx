@@ -81,12 +81,20 @@ import type {
   ManagedAgentWorkspace,
   ManagedApprovalMode,
   ManagedModelOption,
+  ManagedReasoningSelection,
   ManagedSessionOptions,
   ManagedModelPreset,
   ManagedInputBlock,
   ManagedSessionSkill,
   ManagedSessionWorktreeOptions,
 } from './managed-agent-provider';
+import {
+  carryManagedReasoningEffort,
+  isManagedReasoningSelection,
+  resolveManagedReasoningSelection,
+  toManagedAvailableModel,
+  toManagedReasoningControls,
+} from './managed-reasoning-controls';
 import type { PromptImage, PromptFile } from '../../adapters/promptTypes';
 import {
   encodeManagedInput,
@@ -125,6 +133,7 @@ import {
 interface PendingCreation {
   agentId: string;
   modelId?: string;
+  reasoningEffort?: ManagedReasoningSelection;
   workspaceId: string;
   cwdRelative: string;
   input: ManagedInputBlock[];
@@ -245,6 +254,9 @@ function readPending(
       typeof item['agentId'] !== 'string' ||
       (item['modelId'] !== undefined &&
         (typeof item['modelId'] !== 'string' || !item['modelId'].trim())) ||
+      (item['reasoningEffort'] !== undefined &&
+        (!isManagedReasoningSelection(item['reasoningEffort']) ||
+          item['modelId'] === undefined)) ||
       typeof item['workspaceId'] !== 'string' ||
       typeof item['cwdRelative'] !== 'string' ||
       typeof item['clientId'] !== 'string' ||
@@ -634,6 +646,9 @@ export function WorkspaceBindingCreator({
   ]);
   const agentId = selectedPreset?.agentId ?? binding.agentId;
   const modelId = selectedPreset?.modelId;
+  const [selectedReasoningEffort, setSelectedReasoningEffort] = useState<
+    ManagedReasoningSelection | undefined
+  >(undefined);
 
   const [nextCursor, setNextCursor] = useState<string>();
   const [supported, setSupported] = useState(false);
@@ -1402,6 +1417,48 @@ export function WorkspaceBindingCreator({
 
   const currentOptions =
     sessionOptions?.agentId === agentId ? sessionOptions : undefined;
+  const reasoningEffortSupported =
+    currentOptions?.reasoningEffortSupported === true;
+  const selectedCatalogModel =
+    modelId && currentOptions?.modelSelectionSupported === true
+      ? catalogModels?.find((item) => item.modelId === modelId)
+      : undefined;
+  const displayedCatalogModel =
+    pending !== undefined
+      ? pending.modelId
+        ? catalogModels?.find((item) => item.modelId === pending.modelId)
+        : undefined
+      : selectedCatalogModel;
+  const effectiveReasoningEffort = carryManagedReasoningEffort(
+    selectedCatalogModel,
+    selectedReasoningEffort,
+    reasoningEffortSupported,
+  );
+  const currentReasoning = toManagedReasoningControls(
+    displayedCatalogModel,
+    pending ? pending.reasoningEffort : effectiveReasoningEffort,
+    reasoningEffortSupported,
+  );
+  function selectModelValue(id: string): boolean {
+    if (busy || encoding.current || workspaceCreating || pendingRef.current)
+      return false;
+    const nextPreset = availableModels.find(
+      (item) => (item.modelId ?? item.agentId) === id,
+    );
+    const nextCatalogModel =
+      nextPreset?.modelId && currentOptions?.modelSelectionSupported === true
+        ? catalogModels?.find((entry) => entry.modelId === nextPreset.modelId)
+        : undefined;
+    setSelectedModel(id);
+    setSelectedReasoningEffort(
+      carryManagedReasoningEffort(
+        nextCatalogModel,
+        effectiveReasoningEffort,
+        reasoningEffortSupported,
+      ),
+    );
+    return true;
+  }
   const supportedSkillsSource = currentOptions?.skillsSupported
     ? creationSkills
     : undefined;
@@ -1427,7 +1484,9 @@ export function WorkspaceBindingCreator({
   const approvalReady =
     (!supportsApprovalModeSelection ||
       (!optionsLoading && Boolean(currentOptions))) &&
-    (modelId === undefined || currentOptions?.modelSelectionSupported === true);
+    (modelId === undefined ||
+      currentOptions?.modelSelectionSupported === true) &&
+    (effectiveReasoningEffort === undefined || reasoningEffortSupported);
   const displayedApprovalMode = pending
     ? pending.approvalMode
     : supportsApprovalModeSelection
@@ -1521,6 +1580,12 @@ export function WorkspaceBindingCreator({
       currentOptions?.modelSelectionSupported !== true
     )
       return;
+    if (
+      attempt?.reasoningEffort !== undefined &&
+      !attempt.sessionId &&
+      currentOptions?.reasoningEffortSupported !== true
+    )
+      return;
     if (attempt?.worktree && !attempt.sessionId && !provider.sessionWorktrees)
       return;
     const firstSubmission = !attempt;
@@ -1586,6 +1651,9 @@ export function WorkspaceBindingCreator({
       attempt = {
         agentId,
         ...(modelId === undefined ? {} : { modelId }),
+        ...(modelId !== undefined && effectiveReasoningEffort !== undefined
+          ? { reasoningEffort: effectiveReasoningEffort }
+          : {}),
         workspaceId: selected,
         cwdRelative,
         ...(worktreeRequested ? { worktree: {} } : {}),
@@ -1633,6 +1701,9 @@ export function WorkspaceBindingCreator({
           ...(attempt.modelId === undefined
             ? {}
             : { modelId: attempt.modelId }),
+          ...(attempt.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: attempt.reasoningEffort }),
           workspaceId: attempt.workspaceId,
           cwdRelative: attempt.cwdRelative,
           ...(attempt.worktree ? { worktree: attempt.worktree } : {}),
@@ -1689,6 +1760,9 @@ export function WorkspaceBindingCreator({
         session.sessionId !== createdSessionId ||
         (attempt.modelId !== undefined &&
           session.modelSelection?.modelId !== attempt.modelId) ||
+        (attempt.reasoningEffort !== undefined &&
+          session.modelSelection?.reasoningEffort !==
+            attempt.reasoningEffort) ||
         (attempt.approvalMode !== undefined &&
           session.initialApprovalMode !== attempt.approvalMode) ||
         ((effectivePresets.length > 0 || session.agentId !== undefined) &&
@@ -2572,7 +2646,9 @@ export function WorkspaceBindingCreator({
               </label>
               <Select
                 value={selectedModel}
-                onValueChange={setSelectedModel}
+                onValueChange={(id) => {
+                  selectModelValue(id);
+                }}
                 disabled={busy}
               >
                 <SelectTrigger id="managed-model-select" className="w-full">
@@ -2836,16 +2912,44 @@ export function WorkspaceBindingCreator({
                   });
                 }
               }}
-              availableModels={availableModels.map((item) => ({
-                id: item.modelId ?? item.agentId,
-                label: item.label,
-              }))}
+              availableModels={availableModels.map((item) =>
+                toManagedAvailableModel(
+                  item.modelId ?? item.agentId,
+                  item.label,
+                  item.modelId &&
+                    currentOptions?.modelSelectionSupported === true
+                    ? catalogModels?.find(
+                        (entry) => entry.modelId === item.modelId,
+                      )
+                    : undefined,
+                  reasoningEffortSupported,
+                ),
+              )}
               modelHealthById={modelHealthById}
               onRefreshModelHealth={onRefreshModelHealth}
-              onSelectModel={(id) => {
-                if (!busy && !encoding.current && !pendingRef.current)
-                  setSelectedModel(id);
-              }}
+              reasoning={currentReasoning}
+              onSelectReasoningEffort={
+                reasoningEffortSupported
+                  ? (value) => {
+                      if (
+                        busy ||
+                        encoding.current ||
+                        workspaceCreating ||
+                        pendingRef.current
+                      )
+                        return false;
+                      const resolved = resolveManagedReasoningSelection(
+                        selectedCatalogModel,
+                        value,
+                        reasoningEffortSupported,
+                      );
+                      if (!resolved.valid) return false;
+                      setSelectedReasoningEffort(resolved.reasoningEffort);
+                      return true;
+                    }
+                  : undefined
+              }
+              onSelectModel={selectModelValue}
               workspaces={workerSupport.mapManagedWorkspaceOptions(supported)}
               selectedWorkspaceCwd={pending?.workspaceId ?? selected}
               workspaceSelectorAlwaysVisible
