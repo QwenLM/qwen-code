@@ -170,6 +170,7 @@ describe('qwen --acp started by the daemon', () => {
     const acp = await startAcp({ daemonGuard: allow, model: [reply('PONG')] });
     const { _meta } = await acp.initialize(daemonMeta);
     expect(_meta).toEqual({
+      'qwen/control/channel/prepare_shutdown': 1,
       'qwen.daemon.channelLiveness': { v: 1 },
       [GUARD_READY]: 'required-v1',
     });
