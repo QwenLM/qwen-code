@@ -1,0 +1,168 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+// @vitest-environment jsdom
+import { act, useEffect, useRef } from 'react';
+import { afterEach, describe, expect, it } from 'vitest';
+import { cleanupReact, mountReact } from '../test/reactHarness';
+import { useArtifactPanelSurfaceFocus } from './useArtifactPanelSurfaceFocus';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+afterEach(cleanupReact);
+
+function Surface({ floating }: { floating: boolean }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const onKeyDown = useArtifactPanelSurfaceFocus({
+    artifactPanelFullscreen: true,
+    useFloatingArtifactPanel: floating,
+  });
+  return (
+    <div ref={ref} tabIndex={-1} onKeyDown={onKeyDown}>
+      <button type="button">first</button>
+      <button type="button">second</button>
+      <div role="group" tabIndex={-1}>
+        <button type="button">detail</button>
+      </div>
+      <button type="button">last</button>
+      <div role="group" data-testid="tail" tabIndex={-1}>
+        <button type="button" disabled>
+          disabled
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ShadowSurface({ floating }: { floating: boolean }) {
+  const treeHostRef = useRef<HTMLDivElement | null>(null);
+  const onKeyDown = useArtifactPanelSurfaceFocus({
+    artifactPanelFullscreen: true,
+    useFloatingArtifactPanel: floating,
+  });
+  useEffect(() => {
+    const host = treeHostRef.current;
+    if (!host) return;
+    const shadow = host.attachShadow({ mode: 'open' });
+    const tree = document.createElement('div');
+    tree.setAttribute('role', 'tree');
+    tree.tabIndex = -1;
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.textContent = 'row';
+    tree.append(row);
+    shadow.append(tree);
+  }, []);
+  return (
+    <div tabIndex={-1} onKeyDown={onKeyDown}>
+      <input data-testid="filter" />
+      <div data-testid="light-group" tabIndex={-1}>
+        <button type="button" disabled>
+          disabled
+        </button>
+      </div>
+      <div ref={treeHostRef} data-testid="tree-host" />
+    </div>
+  );
+}
+
+function mount(floating: boolean) {
+  const container = mountReact(<Surface floating={floating} />);
+  const surface = container.firstElementChild as HTMLElement;
+  const buttons = surface.querySelectorAll<HTMLButtonElement>('button');
+  return {
+    container,
+    surface,
+    first: buttons[0]!,
+    second: buttons[1]!,
+    detail: surface.querySelector<HTMLElement>('[role="group"]')!,
+    last: buttons[3]!,
+    tail: surface.querySelector<HTMLElement>('[data-testid="tail"]')!,
+  };
+}
+
+function pressTab(target: HTMLElement, init: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent('keydown', {
+    key: 'Tab',
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    ...init,
+  });
+  act(() => {
+    target.dispatchEvent(event);
+  });
+  return event.defaultPrevented;
+}
+
+describe('useArtifactPanelSurfaceFocus', () => {
+  it('leaves programmatic focus inside a docked fullscreen control native', () => {
+    const { detail } = mount(false);
+    detail.focus();
+    expect(pressTab(detail)).toBe(false);
+    expect(document.activeElement).toBe(detail);
+  });
+
+  it('wraps only at the edges of a docked fullscreen surface', () => {
+    const { first, last } = mount(false);
+    last.focus();
+    expect(pressTab(last)).toBe(true);
+    expect(document.activeElement).toBe(first);
+    first.focus();
+    expect(pressTab(first, { shiftKey: true })).toBe(true);
+    expect(document.activeElement).toBe(last);
+  });
+
+  it('owns every interior Tab in a floating drawer', () => {
+    const { first, second, last, detail, tail } = mount(true);
+    first.focus();
+    expect(pressTab(first)).toBe(true);
+    expect(document.activeElement).toBe(second);
+    last.focus();
+    expect(pressTab(last)).toBe(true);
+    expect(document.activeElement).toBe(first);
+    detail.focus();
+    expect(pressTab(detail)).toBe(false);
+    expect(document.activeElement).toBe(detail);
+    tail.focus();
+    expect(pressTab(tail)).toBe(true);
+    expect(document.activeElement).toBe(first);
+  });
+
+  it('ignores modified and already-handled key presses', () => {
+    const { first } = mount(true);
+    first.focus();
+    expect(pressTab(first, { altKey: true })).toBe(false);
+    const handled = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    handled.preventDefault();
+    act(() => {
+      first.dispatchEvent(handled);
+    });
+    expect(handled.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+  });
+
+  it('continues natively across shadow-root boundaries', () => {
+    for (const floating of [false, true]) {
+      const container = mountReact(<ShadowSurface floating={floating} />);
+      const surface = container.firstElementChild as HTMLElement;
+      const lightGroup = surface.querySelector<HTMLElement>(
+        '[data-testid="light-group"]',
+      )!;
+      const tree = surface
+        .querySelector<HTMLElement>('[data-testid="tree-host"]')
+        ?.shadowRoot?.querySelector<HTMLElement>('[role="tree"]');
+      if (!tree) throw new Error('missing shadow tree');
+      tree.focus();
+      expect(pressTab(tree, { shiftKey: true })).toBe(false);
+      lightGroup.focus();
+      expect(pressTab(lightGroup)).toBe(false);
+      cleanupReact();
+    }
+  });
+});

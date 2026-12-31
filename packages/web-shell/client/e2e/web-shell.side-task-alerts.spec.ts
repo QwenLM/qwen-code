@@ -19,7 +19,7 @@ import {
 } from './visuals/harness';
 
 for (const width of [1440, 390]) {
-  test(`side task alerts reopen the existing task at ${width}px`, async ({
+  test(`side task alerts reopen the existing task at ${width}px @smoke`, async ({
     page,
     baseURL,
   }) => {
@@ -39,6 +39,7 @@ for (const width of [1440, 390]) {
       'session_side_task',
       'workspace_session_live_state',
     );
+    scenario.capabilities.sessionLiveStatePollIntervalMs = 1000;
     const task = scenario.sessions[1];
     Object.assign(task, {
       displayName,
@@ -140,6 +141,9 @@ for (const width of [1440, 390]) {
       .getByTestId('right-panel-empty-actions')
       .getByRole('button')
       .first();
+    await observe(false);
+    await observe(true);
+    await expect(action).toBeVisible();
     await expect
       .poll(async () => {
         const toastBox = await toast.boundingBox();
@@ -168,6 +172,9 @@ for (const width of [1440, 390]) {
       await panel.getByRole('button', { name: 'Fullscreen' }).click();
       const fullscreen = page.getByRole('dialog', { name: 'Right panel' });
       await expect(fullscreen).toBeVisible();
+      await observe(false);
+      await observe(true);
+      await expect(action).toBeVisible();
       await expect(
         fullscreen.locator('[data-web-shell-toast-host]'),
       ).toBeVisible();
@@ -191,7 +198,7 @@ for (const width of [1440, 390]) {
         })
         .toBe(true);
       let reachedAction = false;
-      for (let index = 0; index < 80; index += 1) {
+      for (let index = 0; index < 12; index += 1) {
         reachedAction = await page.evaluate(() =>
           Boolean(
             document.activeElement?.closest(
@@ -224,6 +231,8 @@ for (const width of [1440, 390]) {
     }
     await panel.getByRole('button', { name: 'Toggle right panel' }).click();
     await expect(panel).toBeHidden();
+    await observe(false);
+    await observe(true);
     await expect(action).toBeVisible();
     if (width === 1440) await action.press('Enter');
     else await action.click();

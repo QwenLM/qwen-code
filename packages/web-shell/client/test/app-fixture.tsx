@@ -1183,6 +1183,12 @@ const {
       onChatEditorLayout: null as ((props: ChatEditorTestProps) => void) | null,
       latestToastHostElevated: false,
       latestToastHostToasts: [] as Array<{ message: string }>,
+      toastHosts: [] as Array<{
+        elevated: boolean;
+        toasts: Array<{ message: string }>;
+        className?: string;
+        style?: Record<string, unknown>;
+      }>,
       toastRequestScopes: [] as Array<{ message: string; scope: unknown }>,
       latestTaskChipsTasks: null as
         | readonly DaemonSessionTaskWithWorkflowStatus[]
@@ -3438,10 +3444,48 @@ vi.doMock('../components/ToastHost', async () => {
     ToastHost: (props: {
       elevated?: boolean;
       toasts?: Array<{ message: string }>;
+      className?: string;
+      style?: Record<string, unknown>;
     }) => {
-      testState.latestToastHostElevated = props.elevated ?? false;
-      testState.latestToastHostToasts = props.toasts ?? [];
-      return React.createElement('div');
+      const hostRef = React.useRef<{
+        elevated: boolean;
+        toasts: Array<{ message: string }>;
+        className?: string;
+        style?: Record<string, unknown>;
+      } | null>(null);
+      if (!hostRef.current) {
+        hostRef.current = {
+          elevated: false,
+          toasts: [],
+          className: undefined,
+          style: undefined,
+        };
+        testState.toastHosts.push(hostRef.current);
+      }
+      const host = hostRef.current;
+      host.elevated = props.elevated ?? false;
+      host.toasts = props.toasts ?? [];
+      host.className = props.className;
+      host.style = props.style;
+      const isPanelFlowHost =
+        props.className?.includes('sideTaskToastInFlow') ?? false;
+      if (!isPanelFlowHost) {
+        testState.latestToastHostElevated = host.elevated;
+        testState.latestToastHostToasts = host.toasts;
+      }
+      React.useEffect(
+        () => () => {
+          testState.toastHosts = testState.toastHosts.filter(
+            (entry) => entry !== host,
+          );
+        },
+        [host],
+      );
+      if (host.toasts.length === 0) return null;
+      return React.createElement('div', {
+        'data-testid': 'toast-host',
+        'data-toast-class': props.className ?? '',
+      });
     },
   };
 });
@@ -5014,6 +5058,7 @@ beforeEach(() => {
   testState.onChatEditorLayout = null;
   testState.latestToastHostElevated = false;
   testState.latestToastHostToasts = [];
+  testState.toastHosts = [];
   testState.toastRequestScopes = [];
   testState.latestTaskChipsTasks = null;
   testState.latestTaskChipsIncludeAgents = null;

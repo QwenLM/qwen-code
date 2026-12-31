@@ -4,12 +4,12 @@
 
 ## Problem and scope
 
-S3 shows status in menus and tabs, but users can miss changes while the panel is closed. Notify only for known active children of the current parent and workspace, excluding the visible selected task. Do not change menus, search, catalog requests, polling, connections, persistence or OS notifications.
+The side-task status shown in the menu and tabs (`sideTaskStatusLabels`; see [side task status](web-shell-side-task-status.md)) is only visible while the panel is open, but users can miss changes while the panel is closed. Notify only for known active children of the current parent and workspace, excluding the visible selected task. Do not change menus, search, catalog requests, polling, connections, persistence or OS notifications.
 
 ## Design
 
-- `App.tsx` supplies the current active list, selection, connection readiness and existing open action to `useSideTaskAlerts` outside the panel. Observe the same workspace live store as S3, not transcript history or catalog flags. Ignore requests started before observation. First observations after mount, reconnect, lost coverage, focus or owner changes silently establish a baseline. Opening another sidebar page or main view for the same parent does not reset observation or dismiss alerts.
-- Reuse the sidebar resolver and S3 labels. Report changes into approval or question. Require an observed foreground prompt before reporting error or explicit idle with no error or background work. Finished means the turn ended, not that the task succeeded. Disappearance is never completion.
+- `App.tsx` supplies the current active list, selection, connection readiness and existing open action to `useSideTaskAlerts` outside the panel. Observe the same workspace live store as the side-task status feature, not transcript history or catalog flags. Ignore requests started before observation. First observations after mount, reconnect, lost coverage, focus or owner changes silently establish a baseline. Opening another sidebar page or main view for the same parent does not reset observation or dismiss alerts.
+- Reuse the sidebar resolver and the side-task status labels (`sideTaskStatusLabels`). Report changes into approval or question. Require an observed foreground prompt before reporting error or explicit idle with no error or background work. Finished means the turn ended, not that the task succeeded. Disappearance is never completion.
 - Reuse `ToastHost` deadlines, capped stack, polite announcements and dismissal. Keep task alerts local, remove obsolete actions, and open the current list item only on explicit activation. Do not steal focus. Render actionable alerts below the app header when no panel is open, and left of and below a docked panel. In a drawer or fullscreen panel, render toasts in the panel banner flow below its header so they never overlay the tab strip or content controls. Embeds replacing the host with the text-only `onToast` callback do not receive actionable alerts.
 
 ## Risks and acceptance
