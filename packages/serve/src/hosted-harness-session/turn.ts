@@ -264,6 +264,16 @@ export async function hostedTurnSettings(
   );
 }
 
+/** The Skills of a Turn that was not just admitted here. */
+export async function hostedTurnSkills(
+  session: HostedSession,
+  promptId: string,
+): Promise<HostedSession['skills']> {
+  return session.skills?.without(
+    (await hostedTurnSettings(session, promptId)).disabledSkills,
+  );
+}
+
 export async function hostedApprovalForTurn(
   session: HostedSession,
   promptId: string,
@@ -649,6 +659,23 @@ export async function executeHostedTurn(
   const ephemeralDeltasEnabled =
     (admitted === undefined || admitted.eventDelivery === 'ingest') &&
     session.stores?.supportsEphemeralTextDeltas?.() === true;
+  const wakeIngest = () => session.eventIngests?.get(promptId)?.wake();
+  const deltaBuffer = () =>
+    ephemeralDeltasEnabled
+      ? ensureHostedPromptDeltaBuffer(session, promptId)
+      : undefined;
+  const onWorkspaceWait = (call: { callId: string; name: string }) =>
+    deltaBuffer()?.workspaceWait(
+      call,
+      () => authority.committedSequence,
+      wakeIngest,
+    );
+  const onWorkspaceWaitResolved = (call: { callId: string; name: string }) =>
+    deltaBuffer()?.workspaceWaitResolved(
+      call,
+      () => authority.committedSequence,
+      wakeIngest,
+    );
   if (resumeModel) {
     await harness.adoptPreparedContinuation(promptId, true);
     await new HostedTextDeltaStream(session.managed, promptId).retractOriginal(
@@ -770,11 +797,19 @@ export async function executeHostedTurn(
             promptId,
             questionRecoveryBroker,
           );
+          const call = {
+            callId: options.functionCallId,
+            name: options.toolName,
+          };
           const acquired = await acquireHostedQuestionRuntime(
             questionRecoveryBroker,
             plan.runtime,
             abort.signal,
-            options.expiresAt,
+            {
+              expiresAt: options.expiresAt,
+              onWait: () => onWorkspaceWait(call),
+              clearPersistedWait: () => onWorkspaceWaitResolved(call),
+            },
           );
           if (acquired)
             await waitForHostedQuestion({
@@ -1050,14 +1085,11 @@ export async function executeHostedTurn(
             message: { role: type === 'assistant' ? 'model' : 'user', parts },
             ...identity,
           });
-        const wakeIngest = () => session.eventIngests?.get(promptId)?.wake();
         const deltas = new HostedTextDeltaStream(
           session.managed,
           promptId,
           wakeIngest,
-          ephemeralDeltasEnabled
-            ? ensureHostedPromptDeltaBuffer(session, promptId)
-            : undefined,
+          deltaBuffer(),
           wakeIngest,
         );
         const commit = async (
@@ -1092,6 +1124,7 @@ export async function executeHostedTurn(
           session,
           turnSettings.hostInstructionsRef,
         );
+        const skills = session.skills?.without(turnSettings.disabledSkills);
         // #13803: a workflow Turn owns no tool turn — its work is the
         // runner's own dispatch, and the Session's broker-backed tool
         // surface belongs to model turns.
@@ -1113,14 +1146,16 @@ export async function executeHostedTurn(
                 session.shell,
                 await hostedApprovalForTurn(session, promptId, admitted),
                 {
+                  onWorkspaceWait,
+                  onWorkspaceWaitResolved,
                   recoveryBroker: questionRecoveryBroker,
                   memory: session.memory,
                   memoryOnly: !session.toolProfile,
                   mcp: session.mcp,
                   clientFiles: session.clientFiles,
                   hooks: session.hooks,
-                  skills: session.skills,
-                  skillGrants: await refreshHostedSkillGrants(session),
+                  skills,
+                  skillGrants: await refreshHostedSkillGrants(session, skills),
                   restorePackages: async () =>
                     session.extensions?.restoreRuntime(),
                   extensionConfig: session.extensionBundle
@@ -1168,6 +1203,7 @@ export async function executeHostedTurn(
                     )?.planMode === true,
                   shellEnvironment: turnSettings.shellEnvironment,
                   hostInstructionsRef: turnSettings.hostInstructionsRef,
+                  disabledSkills: turnSettings.disabledSkills,
                 },
               )
             : undefined;
@@ -1359,7 +1395,7 @@ export async function executeHostedTurn(
                   ),
                   userInstructions: session.userInstructions,
                   hostInstructions,
-                  skills: session.skills,
+                  skills,
                   ...(session.hooks ? { hooks: session.hooks } : {}),
                   ...(toolTurn ? { toolTurn } : {}),
                   stepBoundary: () =>
