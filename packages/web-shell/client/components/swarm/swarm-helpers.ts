@@ -184,6 +184,7 @@ export function buildSwarmActivitySignature(
         tool.status === 'completed' &&
         (name === 'swarm' ||
           name === 'swarm_plan' ||
+          name === 'swarm_workflow' ||
           name === 'post_message' ||
           name === 'read_board' ||
           name === 'swarm_wait')

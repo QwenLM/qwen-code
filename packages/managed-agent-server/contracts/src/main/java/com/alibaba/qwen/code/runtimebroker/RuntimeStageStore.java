@@ -67,6 +67,13 @@ public interface RuntimeStageStore {
             boolean hardCapReached) {
     }
 
+    /**
+     * The staged entries of a Session, and its background runs that are lost for good. All entries that were ever
+     * staged for such a run are in the same answer or were applied before.
+     */
+    public record StagedDeliveries(List<Map<String, Object>> entries, List<String> givenUp) {
+    }
+
     RuntimeStageStore NOOP = new RuntimeStageStore() {
     };
 
@@ -118,6 +125,19 @@ public interface RuntimeStageStore {
             }
         }
         return new StageOutcome(true, max, false, false, false);
+    }
+
+    /**
+     * Ends the process row of a run whose Worker process is gone, on the evidence of its fence. Only the holder of
+     * the pull claim may do it, because it is also the only one that stages the run's last entry.
+     */
+    public default boolean giveUpRun(PullerClaim claim, String executionCallId, String evidenceId) {
+        return false;
+    }
+
+    /** The start calls of the Session's background runs that ended without a result. */
+    public default List<String> listGivenUpRuns(String tenantId, String harnessSessionId) {
+        return List.of();
     }
 
     public default List<Map<String, Object>> listStagedDeliveries(

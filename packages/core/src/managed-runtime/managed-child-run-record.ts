@@ -212,13 +212,16 @@ export function isChildSessionRun(
   }
 }
 
+/** A run whose result this Session accepts through a `child_acceptance`. */
+export type AcceptedResultRun = ChildSessionRun | SessionDelegationRun;
+
 /**
  * Whether `record` returns a result that this Session accepts through a
  * `child_acceptance` record: both child Session kinds and a delegation.
  */
 export function returnsAcceptedResult(
   record: AnyChildRun,
-): record is ChildSessionRun | SessionDelegationRun {
+): record is AcceptedResultRun {
   return isChildSessionRun(record) || record.kind === 'session_delegation';
 }
 

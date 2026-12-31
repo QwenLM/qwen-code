@@ -207,8 +207,8 @@ class ManagedAgentReadEntries {
     }
 
     public List<WebShellModelOption> modelOptions(
-            String tenantId, String actorId, boolean hostModelCatalogSupported) {
-        return sessionQueries.modelOptions(tenantId, actorId, hostModelCatalogSupported);
+            String tenantId, String actorId, boolean hostModelCatalogSupported, boolean modelReasoningSupported) {
+        return sessionQueries.modelOptions(tenantId, actorId, hostModelCatalogSupported, modelReasoningSupported);
     }
 
     public Map<String, WebShellModelSelection> findModelSelections(String tenantId,

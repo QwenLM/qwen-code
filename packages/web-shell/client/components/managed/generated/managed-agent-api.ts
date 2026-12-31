@@ -2174,6 +2174,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/workspaces/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Retire an owned Workspace registration without deleting files or Session history. The server rechecks ownership, state and conflicts before removal. */
+        post: operations["webShellRemoveWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/removed/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description List only the current actor's removed Workspace registrations, optionally filtered by local path. No match returns an empty list. */
+        post: operations["webShellQueryRemovedWorkspaces"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/rename": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Change the display name of an owned Workspace without changing its ID or directory. */
+        post: operations["webShellRenameWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Explicitly restore an owned, removed registration by its original Workspace ID. A foreign registration is indistinguishable from a missing one. */
+        post: operations["webShellRestoreWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/workspaces/worktrees/cleanup": {
         parameters: {
             query?: never;
@@ -2288,6 +2356,8 @@ export interface components {
                 snapshot_through_sequence?: number | null;
                 /** @description Names the definition field that cannot take effect on 409 agent_definition_unsupported; other errors may omit this field. */
                 field?: string;
+                /** @description Present on 409 workspace_storage_removed refusals: the removed workspace that still owns the parent storage; omitted on other errors. */
+                removedWorkspaceId?: string;
                 /** @description Supported approval modes for the selected Agent/profile on 400 unsupported_approval_mode refusals; empty when selection requires a bound Workspace, and omitted on other errors. */
                 availableApprovalModes?: ("default" | "auto" | "auto-edit" | "yolo")[];
                 /** @description Names what the package compiler refused on 400 managed_package_preparation_failed; omitted on other errors and when the refusal gave no reason. */
@@ -4268,10 +4338,10 @@ export interface components {
             sessionId: string;
             modelId: string;
             /**
-             * @description Optional reasoning effort tier for later Turns. Must be listed in the target model's reasoningEfforts. Omit or pass null to use the model/provider default.
+             * @description Optional reasoning effort for later Turns. A tier must be listed in the target model's reasoningEfforts. "none" turns thinking off and requires reasoning.canDisable on the target model. Omit or pass null to use the model/provider default.
              * @enum {string|null}
              */
-            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max" | null;
+            reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max" | null;
             /** Format: int64 */
             expectedRevision: number;
             idempotencyKey: string;
@@ -4459,10 +4529,10 @@ export interface components {
             /** @description Optional host-catalog model for a bound Session of the built-in qwen-code agent or a published AgentDefinition; it takes precedence over the model named by the definition. Requires modelSelectionSupported. Persisted atomically before the first Turn and included in creation idempotency; omission preserves the default model and old digest. */
             modelId?: string;
             /**
-             * @description Optional initial reasoning effort tier for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that declares this tier; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest.
+             * @description Optional initial reasoning effort for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that lists this tier or, for "none" (thinking off), has reasoning.canDisable; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest.
              * @enum {string}
              */
-            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
+            reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
             modelConfig?: components["schemas"]["SessionModelConfig"];
             /** @description The server enforces the bound in UTF-16 code units (Java String.length()), so an astral character counts as two: a title this schema's code-point maxLength accepts can still exceed the server's 256-unit bound and answer 400 invalid_title. */
             title?: string | null;
@@ -4829,16 +4899,29 @@ export interface components {
             contextWindowSize?: number;
             /** @description Optional reasoning effort tiers supported by this catalog model. Omitted when the model does not advertise reasoning effort selection. */
             reasoningEfforts?: ("low" | "medium" | "high" | "xhigh" | "max")[];
+            reasoning?: components["schemas"]["WebShellModelReasoning"];
+        };
+        /** @description How thinking can be controlled for this model. Present only when the host declared it. Thinking is then on unless "none" is selected. */
+        WebShellModelReasoning: {
+            /** @description Whether reasoningEffort "none" can be selected to turn thinking off. */
+            canDisable: boolean;
+            /** @description Whether thinking is only on or off, without effort tiers. */
+            toggleOnly: boolean;
+            /**
+             * @description The tier used when no reasoningEffort is selected. Omitted when toggleOnly is true.
+             * @enum {string}
+             */
+            defaultEffort?: "low" | "medium" | "high" | "xhigh" | "max";
         };
         WebShellModelSelection: {
             modelId?: string;
             /** Format: int64 */
             revision: number;
             /**
-             * @description Optional selected reasoning effort tier for later Turns. Omitted when using model/provider defaults.
+             * @description Optional selected reasoning effort for later Turns. Omitted when using model/provider defaults. "none" means that thinking is turned off.
              * @enum {string}
              */
-            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
+            reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
         };
         WebShellOperation: components["schemas"]["WebShellCwdOperation"] | components["schemas"]["WebShellCommandOperation"] | components["schemas"]["WebShellContextCompressionOperation"];
         WebShellOperationRequest: {
@@ -5817,8 +5900,40 @@ export interface components {
             /** @description Persisted default working directory for new WebShell Sessions; absent means dot. */
             defaultCwdRelative?: string;
             gitOperations?: components["schemas"]["WebShellGitOperations"];
+            /** @description Per-Workspace hints for the current actor. Missing or false means unsupported. The server rechecks permission and availability on each action. */
+            capabilities?: {
+                rename?: boolean;
+                remove?: boolean;
+                sharedStorage?: boolean;
+                blocked?: boolean;
+            };
             /** @description Current actor owns this active root Workspace; directory discovery rechecks authorization and native storage. */
             canSelectDirectory?: boolean;
+        };
+        WebShellWorkspaceActionResult: {
+            /** @constant */
+            ok: true;
+        };
+        WebShellWorkspaceRemoveRequest: {
+            workspaceId: string;
+        };
+        WebShellWorkspaceRemovedQueryRequest: {
+            localPath?: string;
+        };
+        WebShellWorkspaceRemovedQueryResult: {
+            data: {
+                workspaceId: string;
+                displayName: string;
+            }[];
+        };
+        WebShellWorkspaceRestoreRequest: {
+            workspaceId: string;
+            localPath?: string;
+        };
+        WebShellWorkspaceRenameRequest: {
+            workspaceId: string;
+            /** @description Trimmed display name, without control characters. The server validates the normalized name. */
+            displayName: string;
         };
         WebShellWorkspaceArtifactQueryRequest: {
             workspaceId: string;
@@ -6395,6 +6510,8 @@ export interface components {
                 workspaceContext: boolean;
                 /** @description Supports authorized Workspace discovery, Session creation, and saved binding read-back. This capability does not advertise execution readiness. Deployments may separately opt in to an initial Workspace Turn at creation: Read/Write/Edit under hosted-workspace-files/1, or file tools plus mandatory-approval foreground Shell under hosted-workspace-shell/1 when the Shell opt-in is enabled. Qualified new public Shell Sessions expose agent by default under the public-child deployment switch and runtime/Harness admission; existing Sessions retain their original tool scope. Callers holding the OPERATOR role may submit later Turns or rename under the same opt-in while the registry row stays ACTIVE and still backs the Session's binding and the actor recorded by the Workspace create command keeps OPERATOR or above, and may cancel a running Turn (its delivery re-checks no grants). Shell fresh sending also requires foregroundShell=true. Public Shell close and active delete require lifecycle v2 and reliable original-Worker stop support; archive and unarchive require completed close proof, while close of other profiles follows its separate capability and lifecycle admission; archive, delete and unarchive follow their separate retention capabilities after reliable Workspace close. */
                 workspaceBinding: boolean;
+                /** @description Supports querying and explicitly restoring owned removed Workspaces. Missing or false means unsupported. */
+                workspaceRestore?: boolean;
                 /** @description Supports creating empty Workspaces under the operator-controlled root. Missing or false means unsupported; current actor and server admission checks still apply. */
                 workspaceCreation?: boolean;
                 /** @description Supports effective Session policy options and explicit Workspace-bound creation policy. Missing or false means unsupported. */
@@ -10454,6 +10571,129 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellRemoveWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceRemoveRequest"];
+            };
+        };
+        responses: {
+            /** @description Workspace registration removed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceActionResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellQueryRemovedWorkspaces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceRemovedQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Removed Workspace identities without storage paths. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceRemovedQueryResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellRenameWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceRenameRequest"];
+            };
+        };
+        responses: {
+            /** @description Workspace renamed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceActionResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellRestoreWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceRestoreRequest"];
+            };
+        };
+        responses: {
+            /** @description Restored Workspace. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspace"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
         };
     };
     webShellSessionWorktreeCleanup: {

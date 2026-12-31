@@ -174,6 +174,7 @@
 | `GET /internal/managed-ops/v1/harness/fleet`                | `ma_harness_boot` 租约、`ma_harness_contract` 收敛态、`ma_harness_request` 队列深度     | 只读                    |
 | `POST /internal/managed-ops/v1/harness/{instanceId}:drain`  | 设置或解除 Harness 实例 Drain（`{ draining: boolean, reason, idempotencyKey }`）        | 写 + `ma_ops_audit_log` |
 | `GET /internal/managed-ops/v1/recovery/inbox`               | 分页返回 `RECOVERY_BLOCKED`/`LOST`/`OPERATOR_RECOVERY` 绑定、围栏存储与清理重试         | 只读                    |
+| `GET /internal/managed-ops/v1/runtime/work`                 | 某个 Worker 上仍在运行的工作（`?provisionRequestId=`），供平台删除容器前查询            | 只读                    |
 | `GET /internal/managed-ops/v1/tenants/top`                  | 跨租户 Top-N 排行（`?sortBy=turns\|runtimes\|streams\|storage\|retries&limit=20`）      | 只读                    |
 | `POST /internal/managed-ops/v1/tenants/{tenantId}/throttle` | 下发或解除单租户临时并发保护（`{ maxActiveTurns, expiresAt, reason, idempotencyKey }`） | 写 + `ma_ops_audit_log` |
 | `GET /internal/managed-ops/v1/queues/summary`               | `ma_operation`、`ma_schedule`、`ma_delivery` 与 journal 滞后聚合                        | 只读                    |
