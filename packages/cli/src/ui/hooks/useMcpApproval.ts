@@ -13,6 +13,7 @@ import type {
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { isGatedMcpScope } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
+import { t } from '../../i18n/index.js';
 import { McpApprovalChoice } from '../components/mcp/MCPServerApprovalDialog.js';
 import { appEvents, AppEvent } from '../../utils/events.js';
 
@@ -23,6 +24,7 @@ export interface PendingMcpServer {
   summary: string;
   /** Human-readable origin of the config (e.g. `.mcp.json`), for the dialog. */
   source: string;
+  rejectionSaveError?: string;
 }
 
 /** Where a gated server's config came from, for display in the approval dialog. */
@@ -161,12 +163,23 @@ export const useMcpApproval = (config: Config) => {
         );
         reconnect(current.name);
       } else {
-        await approvals.setState(
+        const saved = await approvals.setState(
           root,
           current.name,
           current.config,
           'rejected',
         );
+        if (saved === false) {
+          const rejectionSaveError = t(
+            'Could not save the rejection. Check the approvals file and try again.',
+          );
+          setQueue((q) =>
+            q.map((server) =>
+              server === current ? { ...server, rejectionSaveError } : server,
+            ),
+          );
+          return;
+        }
       }
       setQueue((q) => q.slice(1));
     },

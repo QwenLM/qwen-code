@@ -1540,6 +1540,9 @@ export function OpenTuiMcpApprovalDialog(props: OpenTuiMcpApprovalProps) {
               </box>
             ) : null}
           </box>
+          {server.rejectionSaveError ? (
+            <text fg={C.red}>{server.rejectionSaveError}</text>
+          ) : null}
           <DialogSelect
             items={MCP_APPROVAL_OPTIONS}
             activeIndex={select.activeIndex}

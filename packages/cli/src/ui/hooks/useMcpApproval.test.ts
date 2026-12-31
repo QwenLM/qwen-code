@@ -135,6 +135,29 @@ describe('useMcpApproval', () => {
     expect(result.current.currentMcpApproval?.name).toBe('b');
   });
 
+  it('offers to retry a rejection that could not be saved', async () => {
+    const a: MCPServerConfig = { command: 'a', scope: 'project' };
+    const config = makeConfig({ a, b: { command: 'b', scope: 'project' } });
+    vi.spyOn(loadMcpApprovals(), 'setState').mockResolvedValueOnce(false);
+    const { result } = renderHook(() => useMcpApproval(config));
+
+    await act(async () =>
+      result.current.handleMcpApprovalSelect(McpApprovalChoice.REJECT),
+    );
+
+    expect(result.current.currentMcpApproval).toMatchObject({
+      name: 'a',
+      rejectionSaveError: expect.stringContaining('Could not save'),
+    });
+
+    await act(async () =>
+      result.current.handleMcpApprovalSelect(McpApprovalChoice.REJECT),
+    );
+
+    expect(stateOf('a', a)).toBe('rejected');
+    expect(result.current.currentMcpApproval?.name).toBe('b');
+  });
+
   it('approve-all approves every queued server and closes the dialog', async () => {
     const a: MCPServerConfig = { command: 'a', scope: 'project' };
     const b: MCPServerConfig = { command: 'b', scope: 'project' };

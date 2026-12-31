@@ -25,6 +25,7 @@ interface MCPServerApprovalDialogProps {
   summary: string;
   /** Where the config came from (e.g. `.mcp.json`, `.qwen/settings.json`). */
   source: string;
+  rejectionSaveError?: string;
   /** All pending servers that would be approved by "Approve all". */
   pendingServers: PendingMcpServer[];
   /** How many more pending gated servers follow this one. */
@@ -34,7 +35,15 @@ interface MCPServerApprovalDialogProps {
 
 export const MCPServerApprovalDialog: React.FC<
   MCPServerApprovalDialogProps
-> = ({ serverName, summary, source, pendingServers, remaining, onSelect }) => {
+> = ({
+  serverName,
+  summary,
+  source,
+  rejectionSaveError,
+  pendingServers,
+  remaining,
+  onSelect,
+}) => {
   // Esc declines this server (treated as reject), matching the folder-trust
   // dialog's escape-to-deny convention.
   useKeypress(
@@ -102,6 +111,9 @@ export const MCPServerApprovalDialog: React.FC<
           )}
         </Box>
 
+        {rejectionSaveError && (
+          <Text color={theme.status.error}>{rejectionSaveError}</Text>
+        )}
         <RadioButtonSelect items={options} onSelect={onSelect} isFocused />
       </Box>
     </Box>
