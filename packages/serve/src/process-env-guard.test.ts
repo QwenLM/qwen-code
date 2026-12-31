@@ -845,6 +845,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/swarm/swarm-workflow-bridge.ts',
+    {
+      reason:
+        'The default headless Swarm workflow dispatch reads each runtime effective environment for readSettingsSnapshot, bypassing loadSettings so no workspace .env is exported into the daemon; only a runtime declared parent-process falls back to the daemon process environment, and the read never mutates it.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/serve/src/routes/workspace-extensions-controller.ts',
     {
       reason:
