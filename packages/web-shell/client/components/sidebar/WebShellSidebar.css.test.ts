@@ -357,9 +357,9 @@ describe('WebShellSidebar session row actions stylesheet', () => {
 
   it('covers coarse-pointer touch devices and mobile drawers with enlarged touch targets without tripping on fine-pointer hover:none', () => {
     expect(touchMedia).toMatch(/@media\s+\(pointer:\s*coarse\)/);
-    expect(touchMedia).toMatch(
-      /\.unifiedFooterRow\s+\[data-web-shell-settings-shortcut\]\s*\{[^}]*min-width:\s*var\(--sidebar-touch-target\);[^}]*min-height:\s*var\(--sidebar-touch-target\);/,
-    );
+    const more = declsOf('.railMoreButton', touchMedia);
+    expect(more.get('min-width')).toBe('var(--sidebar-touch-target)');
+    expect(more.get('min-height')).toBe('var(--sidebar-touch-target)');
     expect(mediaText(/hover:\s*none\)\s*,/)).toBe('');
     const touchRow = declsOf(`${WIDE} ${ROW}`);
     expect(touchRow.get('min-height')).toBe('40px');
@@ -453,6 +453,37 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(
       declsOf('.sessionDetailsRow .sessionDetailsStatusDot').get('overflow'),
     ).toBe('visible');
+  });
+
+  it('starts grouped session text under the title of its group', () => {
+    const px = (selector: string, property: string) =>
+      parseInt(declsOf(selector).get(property) ?? '', 10);
+    const headerStart = px('.sessionGroupHeader', 'padding-inline');
+    const gap = px('.sessionGroupHeader', 'gap');
+    const icon = px('.sessionGroupIcon', 'width');
+    const dot =
+      px('.sessionGroupDot', 'width') +
+      2 * px('.sessionGroupDot', 'margin-inline');
+    const rowStart = px('.sessionRow', 'padding-inline');
+    const listIndent = px(
+      '.sessionGroupHeaderRow + .sessionGroupList',
+      'padding-inline-start',
+    );
+
+    // Headers sit on the session axis, and dots take an icon's width.
+    expect(headerStart).toBe(rowStart);
+    expect(dot).toBe(icon);
+    expect(listIndent + rowStart).toBe(headerStart + icon + gap);
+  });
+
+  it('allows the scheduled task hint to wrap within the title column', () => {
+    const summary = declsOf('.sessionGroupSummary');
+    expect(summary.get('min-width')).toBe('0');
+    expect(summary.get('flex-wrap')).toBe('wrap');
+    const hint = declsOf('.sessionGroupWaiting');
+    expect(hint.get('min-width')).toBe('0');
+    expect(hint.get('flex-wrap')).toBe('wrap');
+    expect(hint.get('overflow-wrap')).toBe('anywhere');
   });
 
   it('aligns compact tree titles at 30px and preserves touch indentation and More buttons', () => {

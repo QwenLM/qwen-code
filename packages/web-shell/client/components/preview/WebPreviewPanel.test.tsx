@@ -474,6 +474,13 @@ describe('WebPreviewPanel', () => {
       expect(container!.textContent).not.toContain('Loading preview');
       expect(container!.textContent).toContain('If the preview stays blank');
       expect(container!.querySelector('[role="alert"]')).toBeNull();
+      document.addEventListener('load', holdLoad, true);
+      await act(async () =>
+        container!
+          .querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!
+          .click(),
+      );
+      expect(container!.textContent).toContain('Loading preview');
     } finally {
       document.removeEventListener('load', holdLoad, true);
       vi.useRealTimers();
@@ -668,6 +675,18 @@ describe('WebPreviewPanel', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await act(async () => {
+      const ime = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      input.dispatchEvent(ime);
+      expect(ime.defaultPrevented).toBe(false);
+    });
+    expect(input.value).toBe('localhost:5000');
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+    await act(async () => {
       input.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
       );
@@ -695,6 +714,14 @@ describe('WebPreviewPanel', () => {
       PICKED_ELEMENT,
     );
     expect(onInsertContext).not.toHaveBeenCalled();
+    await act(async () => findButton('Inspect')!.click());
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('lets an open viewport popover dismiss before cancelling inspection on Escape', async () => {
@@ -866,9 +893,11 @@ describe('WebPreviewPanel', () => {
       expect.stringContaining('/sessions'),
       expect.objectContaining({ body: expect.stringContaining(next) }),
     );
-    expect(
-      container!.querySelector('[aria-label="Reload next preview address"]'),
-    ).toBeNull();
+    const nextArrow = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Reload next preview address"]',
+    );
+    expect(nextArrow).not.toBeNull();
+    expect(nextArrow!.disabled).toBe(false);
   });
 
   it('refreshes the reported route without navigating the host', async () => {

@@ -251,6 +251,7 @@ import {
   createDenialState,
   resetDenialState,
 } from '../permissions/denialTracking.js';
+import { ClassifierHealth } from '../permissions/classifier-health.js';
 import { parseRule } from '../permissions/rule-parser.js';
 import { SubagentManager } from '../subagents/subagent-manager.js';
 import type { SubagentConfig } from '../subagents/types.js';
@@ -2393,6 +2394,10 @@ export class Config {
   >();
   private pendingSessionRestoreProjection?: SessionRestoreProjection;
   private sessionRestoreRuntime?: SessionRuntimeResumeState;
+  /** Only the local daemon host can resolve its own session attachments. */
+  restoreSessionImages?: (
+    history: SessionRuntimeResumeState['apiHistory'],
+  ) => Promise<void>;
   private sessionRestoreProjectionSource?: ConfigParameters['sessionRestoreProjectionSource'];
   private readonly sessionExecutionEngine?: SessionExecutionEngine;
   private readonly managedRuntimeEnvironmentFactory?: (
@@ -2682,6 +2687,7 @@ export class Config {
     seenVersion: 0,
   };
   private autoModeDenialState: AutoModeDenialState = createDenialState();
+  private classifierHealth?: { scope: string; health: ClassifierHealth };
   private readonly accessibility: AccessibilitySettings;
   private readonly showResponseTokensPerSecond: boolean;
   private readonly telemetrySettings: ResolvedTelemetrySettings;
@@ -6133,6 +6139,7 @@ export class Config {
       logSessionEnd(this);
     }
     this.sessionId = nextSessionId;
+    if (isSessionTransition) this.classifierHealth = undefined;
     if (isSessionTransition) this.videoTaskManager?.resume();
     // Only the Config that claimed the process-global slot outside any daemon
     // `sessionIdContext` may rotate `process.env.QWEN_CODE_SESSION_ID`; daemon
@@ -7068,6 +7075,8 @@ export class Config {
    * Pass undefined or an empty string to clear the fast model override.
    */
   setFastModel(model: string | undefined): void {
+    if (this.fastModel !== (model || undefined))
+      this.classifierHealth = undefined;
     this.fastModel = model || undefined;
   }
 
@@ -10012,6 +10021,23 @@ export class Config {
    */
   getAutoModeSettings(): AutoModeSettings {
     return this.permissionsAutoMode;
+  }
+
+  getClassifierHealth(): ClassifierHealth {
+    const generation = this.getContentGeneratorConfig();
+    const scope = JSON.stringify([
+      this.getSessionId(),
+      this.getApprovalModeRevision(),
+      generation?.authType,
+      generation?.baseUrl,
+      this.getModel(),
+      this.getFastModel(),
+      this.getAutoModeSettings().classifier,
+    ]);
+    if (this.classifierHealth?.scope !== scope) {
+      this.classifierHealth = { scope, health: new ClassifierHealth() };
+    }
+    return this.classifierHealth.health;
   }
 
   /**

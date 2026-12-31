@@ -5,6 +5,7 @@
  */
 
 import { CLAUDE_CODE_EVENTS } from './claude-events.js';
+import { MOD_TOOL_EVENTS } from './dispatch.js';
 import {
   DESKTOP_ELEMENTS,
   INVALIDATABLE_EVENTS,
@@ -326,6 +327,20 @@ export const MOD_GUEST_FACTORY = String.raw`
           ? sites.filter(site => matches(h.matcher.component, site))
           : null
       })));
+    },
+    // Which built-in tools some tool hook may hear, and whether one may hear a
+    // tool that is not built in. The answer's size does not depend on the
+    // matchers, and no pattern runs on the host.
+    tools: async json => {
+      const builtin = parse(json);
+      const heard = hooks
+        .filter(h => ${JSON.stringify(MOD_TOOL_EVENTS)}.some(event => patternMatches(h.event, event)))
+        .map(h => object(h.matcher) && hasOwn(h.matcher, 'tool') ? [h.matcher.tool].flat(Infinity) : null);
+      return stringify({
+        names: builtin.filter(name => heard.some(tools => !tools || matches(tools, name))),
+        others: heard.some(tools => !tools || tools.some(tool =>
+          tool instanceof RegExp || typeof tool === 'string' && !builtin.includes(tool)))
+      });
     },
     run: async json => {
       const run = parse(json);

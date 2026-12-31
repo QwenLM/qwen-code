@@ -9,7 +9,21 @@ import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive';
 import { JA } from './i18n-ja';
 import { RU_PART3 } from './i18n-ru-part3';
 
-const PREVIEW_SERVICE_KEYS = [
+const PREVIEW_KEYS = [
+  'webPreview.copyAddress',
+  'webPreview.loadingFrame',
+  'webPreview.checkFrame',
+  'webPreview.waitingBridge',
+  'webPreview.retryCapture',
+  'webPreview.startReload',
+  'webPreview.stopReload',
+  'webPreview.remoteCapture',
+  'webPreview.addressCopied',
+  'webPreview.copyFailed',
+  'webPreview.previousRoute',
+  'webPreview.nextRoute',
+  'webPreview.entryAddress',
+  'webPreview.currentAddress',
   'webPreview.services.heading',
   'webPreview.services.monitor',
   'webPreview.services.published',
@@ -21,14 +35,17 @@ describe('web preview service catalogs', () => {
     ['ja', JA],
     ['ru', RU_PART3],
     ['ar', AR_INTERACTIVE_MESSAGES],
-  ])('%s defines every preview service key', (_locale, catalog) => {
-    for (const key of PREVIEW_SERVICE_KEYS) {
+  ])('%s defines every preview key', (_locale, catalog) => {
+    for (const key of PREVIEW_KEYS) {
       expect(catalog[key]).toBeTruthy();
     }
   });
 
-  it('uses the on-screen Japanese Inspect label in reload hints', () => {
-    expect(JA['webPreview.startReload']).toContain('要素を選択');
-    expect(JA['webPreview.remoteCapture']).toContain('要素を選択');
+  it('uses the on-screen Japanese labels in reload hints', () => {
+    expect(JA['webPreview.startReload']).toContain(JA['webPreview.inspect']);
+    expect(JA['webPreview.remoteCapture']).toContain(JA['webPreview.inspect']);
+    expect(JA['webPreview.remoteCapture']).toContain(
+      JA['webPreview.diagnostics'],
+    );
   });
 });

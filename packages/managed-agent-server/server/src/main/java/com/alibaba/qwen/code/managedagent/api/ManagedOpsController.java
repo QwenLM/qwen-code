@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.Recover
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RecoveryCleanupRetryItem;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RecoveryInboxSnapshot;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RecoveryStorageFenceItem;
+import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RuntimeWorkSnapshot;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.TenantThrottleResult;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.TenantTopEntry;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.TenantTopSnapshot;
@@ -209,6 +210,21 @@ public final class ManagedOpsController {
         response.put("updatedAt", result.updatedAtMs());
         response.put("replayed", result.replayed());
         return noStoreOk(response);
+    }
+
+    /** Lets a platform ask whether a container that it wants to delete still runs something. */
+    @GetMapping("/runtime/work")
+    public ResponseEntity<Map<String, Object>> runtimeWork(
+            @RequestParam(name = "provisionRequestId", required = false) String provisionRequestId,
+            HttpServletRequest request) {
+        OperatorCredential.require(request, properties, server);
+        RuntimeWorkSnapshot work = opsService.getRuntimeWork(provisionRequestId);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("capturedAt", work.capturedAtMs());
+        body.put("provisionRequestId", work.provisionRequestId());
+        body.put("runningToolCalls", work.runningToolCalls());
+        body.put("backgroundRuns", work.backgroundRuns());
+        return noStoreOk(body);
     }
 
     @GetMapping("/queues/summary")

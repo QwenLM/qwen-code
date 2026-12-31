@@ -7,12 +7,14 @@
 import { createHash } from 'node:crypto';
 import http from 'node:http';
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
@@ -90,6 +92,86 @@ describe('Managed server first-use download', () => {
     await install();
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'classifies an unreadable bundled JRE source as a verification failure',
+    async () => {
+      const jre = path.join(root, 'source-jre');
+      await mkdir(path.join(jre, 'lib'), { recursive: true });
+      const secret = path.join(jre, 'lib', 'secret');
+      await writeFile(secret, 'x');
+      await chmod(secret, 0o000);
+      const error = await installManagedLocalRuntime(
+        version,
+        target,
+        directory,
+        { bundledJre: jre },
+      ).catch((failure: unknown) => failure);
+      expect(error).toBeInstanceOf(ManagedLocalDownloadError);
+      expect((error as ManagedLocalDownloadError).category).toBe(
+        'verification',
+      );
+      expect((error as Error).message).toContain(
+        'Bundled Java entry is unreadable',
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects a bundled JRE symlink that escapes the source directory',
+    async () => {
+      const jre = path.join(root, 'source-jre');
+      await mkdir(path.join(jre, 'lib'), { recursive: true });
+      const outside = path.join(root, 'outside.txt');
+      await writeFile(outside, 'outside');
+      await symlink(outside, path.join(jre, 'lib', 'escape'));
+      const error = await installManagedLocalRuntime(
+        version,
+        target,
+        directory,
+        { bundledJre: jre },
+      ).catch((failure: unknown) => failure);
+      expect(error).toBeInstanceOf(ManagedLocalDownloadError);
+      expect((error as ManagedLocalDownloadError).category).toBe(
+        'verification',
+      );
+      expect((error as Error).message).toContain(
+        'symlink escapes the runtime directory',
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'cleans read-only copied JRE directories and retries after failure',
+    async () => {
+      const jre = path.join(root, 'readonly-jre');
+      const lib = path.join(jre, 'lib');
+      await mkdir(lib, { recursive: true });
+      await writeFile(path.join(lib, 'data.txt'), 'data');
+      await chmod(lib, 0o555);
+      try {
+        await expect(
+          installManagedLocalRuntime(version, target, directory, {
+            bundledJre: jre,
+            verifyBeforePublish: async () => {
+              throw new Error('verification failed');
+            },
+          }),
+        ).rejects.toThrow('runtime verification failed');
+        expect(
+          (await readdir(path.dirname(directory))).filter((entry) =>
+            entry.startsWith(`.${target}-download-`),
+          ),
+        ).toEqual([]);
+        await installManagedLocalRuntime(version, target, directory, {
+          bundledJre: jre,
+        });
+        expect((await lstat(directory)).isDirectory()).toBe(true);
+      } finally {
+        await chmod(lib, 0o755);
+      }
+    },
+  );
 
   it('falls back to the same version on GitHub when the OSS release is unavailable', async () => {
     fetchMock.mockImplementation(async (url) =>
