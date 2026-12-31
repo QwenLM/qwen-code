@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.AgentDefinitionCompiler;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.ClaimedImport;
@@ -12,9 +14,11 @@ import com.alibaba.qwen.code.managedagent.model.SessionImportModels.ImportRecord
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.PublicBatchCommand;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.PublicBatchResult;
 import com.alibaba.qwen.code.managedagent.repository.ManagedAgentDefinitionStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionImportStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
@@ -53,10 +57,14 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
     private static final String BEARER_PREFIX = "Bearer ";
     private static final long MIN_STORE_LEASE_MS = 1_000L;
     private static final long MAX_STORE_LEASE_MS = 300_000L;
+    static final int MAX_SESSION_CONFIG_DEFINITION_BYTES = 64 * 1024;
+    private static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() {
+    };
 
     private final SessionImportStore store;
     private final ObjectProvider<ToolPublicationObjectStore> objectsProvider;
     private final ObjectProvider<ManagedAgentDefinitionStore> definitionsProvider;
+    private final ObjectProvider<ManagedSessionStore> sessionStoreProvider;
     private final WriterCredentialPolicy credentials;
     private final ManagedAgentSettings settings;
     private final ObjectMapper json;
@@ -75,11 +83,12 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
             SessionImportStore store,
             ObjectProvider<ToolPublicationObjectStore> objectsProvider,
             ObjectProvider<ManagedAgentDefinitionStore> definitionsProvider,
+            ObjectProvider<ManagedSessionStore> sessionStoreProvider,
             WriterCredentialPolicy credentials,
             ManagedAgentSettings settings,
             @Qualifier("managedAgentObjectMapper") ObjectMapper json,
             ObjectProvider<SessionImportStagingGc> stagingGcProvider) {
-        this(store, objectsProvider, definitionsProvider, credentials, settings, json,
+        this(store, objectsProvider, definitionsProvider, sessionStoreProvider, credentials, settings, json,
                 stagingGcProvider, Clock.systemUTC());
     }
 
@@ -87,6 +96,7 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
             SessionImportStore store,
             ObjectProvider<ToolPublicationObjectStore> objectsProvider,
             ObjectProvider<ManagedAgentDefinitionStore> definitionsProvider,
+            ObjectProvider<ManagedSessionStore> sessionStoreProvider,
             WriterCredentialPolicy credentials,
             ManagedAgentSettings settings,
             ObjectMapper json,
@@ -95,6 +105,7 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
         this.store = store;
         this.objectsProvider = objectsProvider;
         this.definitionsProvider = definitionsProvider;
+        this.sessionStoreProvider = sessionStoreProvider;
         this.credentials = credentials;
         this.settings = settings;
         this.json = json;
@@ -146,6 +157,11 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
         for (ClaimedImport item : claimed) {
             try {
                 items.add(buildDispatchItem(item, bootId, objects, importSettings));
+            } catch (ManagedAgentException error) {
+                LOG.warn("Session import dispatch payload rejected tenant={} importId={} code={} failure={}",
+                        item.record().tenantId(), item.record().importId(), error.getCode(), error.getMessage());
+                releaseClaimQuietly(item.record().tenantId(), item.record().importId(), item.claimGeneration(),
+                        error.getCode(), error.getMessage(), false);
             } catch (RuntimeException error) {
                 LOG.warn("Failed to build Session import dispatch payload tenant={} importId={} failure={}",
                         item.record().tenantId(), item.record().importId(), error.getMessage());
@@ -195,9 +211,8 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
 
     /** Opens a lease-fenced full or byte-range stream of the staged OSS JSONL blob. */
     public SourceStream openSource(String tenantId, String importId, long claimGeneration,
-            @Nullable String authorizationHeader, @Nullable String writerTokenHeader,
-            @Nullable ByteRange range) {
-        authenticateCallback(tenantId, importId, claimGeneration, authorizationHeader, writerTokenHeader);
+            @Nullable String authorizationHeader, @Nullable ByteRange range) {
+        authenticateCallback(tenantId, importId, claimGeneration, authorizationHeader);
         requireInternalReady();
         ImportRecord record = requireLiveClaimRecord(tenantId, importId, claimGeneration);
         JsonNode requestNode = parseJson(record.requestJson());
@@ -239,9 +254,8 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
 
     /** Renews the worker lease and reports phase/progress; returns cancellation state. */
     public HeartbeatResult heartbeat(String tenantId, String importId, long claimGeneration, String workspaceId,
-            @Nullable String authorizationHeader, @Nullable String writerTokenHeader,
-            HeartbeatCommand command) {
-        authenticateCallback(tenantId, importId, claimGeneration, authorizationHeader, writerTokenHeader);
+            @Nullable String authorizationHeader, HeartbeatCommand command) {
+        authenticateCallback(tenantId, importId, claimGeneration, authorizationHeader);
         requireInternalReady();
         verifyWorkspaceScope(tenantId, importId, workspaceId);
         return store.heartbeat(tenantId, importId, claimGeneration, command,
@@ -250,9 +264,8 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
 
     /** Atomically commits one ordered public transcript batch for a claimed import. */
     public PublicBatchResult commitPublicBatch(String tenantId, String importId, long claimGeneration,
-            String workspaceId, @Nullable String authorizationHeader, @Nullable String writerTokenHeader,
-            PublicBatchCommand command) {
-        authenticateCallback(tenantId, importId, claimGeneration, authorizationHeader, writerTokenHeader);
+            String workspaceId, @Nullable String authorizationHeader, PublicBatchCommand command) {
+        authenticateCallback(tenantId, importId, claimGeneration, authorizationHeader);
         requireInternalReady();
         verifyWorkspaceScope(tenantId, importId, workspaceId);
         return store.commitPublicBatch(tenantId, importId, claimGeneration, command);
@@ -260,9 +273,8 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
 
     /** Finalizes the import, atomically activating the target Session and triggering staging cleanup. */
     public ImportRecord complete(String tenantId, String importId, long claimGeneration, String workspaceId,
-            @Nullable String authorizationHeader, @Nullable String writerTokenHeader,
-            CompleteCommand command) {
-        authenticateCallback(tenantId, importId, claimGeneration, authorizationHeader, writerTokenHeader);
+            @Nullable String authorizationHeader, CompleteCommand command) {
+        authenticateCallback(tenantId, importId, claimGeneration, authorizationHeader);
         requireInternalReady();
         verifyWorkspaceScope(tenantId, importId, workspaceId);
         ImportRecord completed = store.complete(tenantId, importId, claimGeneration, command);
@@ -272,9 +284,9 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
 
     /** Records a retryable or terminal failure from the worker, cleaning staging on terminal failure. */
     public ImportRecord fail(String tenantId, String importId, long claimGeneration, String workspaceId,
-            @Nullable String authorizationHeader, @Nullable String writerTokenHeader,
-            String failureCode, @Nullable String message, boolean retryable, @Nullable JsonNode diagnostics) {
-        authenticateCallback(tenantId, importId, claimGeneration, authorizationHeader, writerTokenHeader);
+            @Nullable String authorizationHeader, String failureCode, @Nullable String message,
+            boolean retryable, @Nullable JsonNode diagnostics) {
+        authenticateCallback(tenantId, importId, claimGeneration, authorizationHeader);
         requireInternalReady();
         verifyWorkspaceScope(tenantId, importId, workspaceId);
         ManagedAgentSettings.SessionImport importSettings = settings.getSessionImport();
@@ -383,7 +395,7 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
             sessionConfig.put("overrideTitle", overrideTitle);
         }
         sessionConfig.put("createdAtMs", record.createdAt());
-        Map<String, Object> definition = resolveDefinitionPayload(record.tenantId(), requestNode);
+        Map<String, Object> definition = resolveDefinitionPayload(record, effectiveWorkspaceId, requestNode);
         if (definition != null) {
             sessionConfig.put("definition", definition);
         }
@@ -460,8 +472,8 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
     }
 
     @Nullable
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> resolveDefinitionPayload(String tenantId, JsonNode requestNode) {
+    private Map<String, Object> resolveDefinitionPayload(
+            ImportRecord record, String effectiveWorkspaceId, JsonNode requestNode) {
         String agentId = textOrNull(requestNode, "agentId");
         if (agentId == null || "qwen-code".equals(agentId)) {
             return null;
@@ -477,22 +489,113 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
         }
         Optional<ManagedAgentDefinitionStore.DefinitionRevision> resolved;
         if (revisionText != null && revisionText.matches("[1-9][0-9]{0,17}")) {
-            resolved = definitions.find(tenantId, agentId, Long.parseLong(revisionText));
+            resolved = definitions.find(record.tenantId(), agentId, Long.parseLong(revisionText));
         } else {
-            resolved = definitions.latest(tenantId, agentId);
+            resolved = definitions.latest(record.tenantId(), agentId);
         }
         if (resolved.isEmpty() || StringUtils.isBlank(resolved.get().definitionJson())) {
             return null;
         }
+        ManagedAgentDefinitionStore.DefinitionRevision def = resolved.get();
+        Map<String, Object> rawDefinition;
         try {
-            return json.readValue(resolved.get().definitionJson(), Map.class);
+            rawDefinition = json.readValue(def.definitionJson(), JSON_OBJECT);
         } catch (IOException error) {
             throw new IllegalStateException("Pinned AgentDefinition JSON is unreadable.", error);
+        }
+        boolean workspaceBound = StringUtils.isNotBlank(record.workspaceId());
+        String pinnedApprovalMode = textOrNull(requestNode, "pinnedApprovalMode");
+        if (pinnedApprovalMode == null) {
+            pinnedApprovalMode = settings.getHarness().getApprovalMode();
+        }
+        String pinnedToolProfile = textOrNull(requestNode, "pinnedToolProfile");
+        if (pinnedToolProfile == null) {
+            pinnedToolProfile = inferDefinitionToolProfile(rawDefinition, workspaceBound);
+        }
+        AgentDefinitionCompiler.Compiled compiled = AgentDefinitionCompiler.fromPinnedContent(
+                rawDefinition, workspaceBound, pinnedApprovalMode, pinnedToolProfile);
+
+        Map<String, Object> pin = new LinkedHashMap<>();
+        pin.put("agentId", agentId);
+        pin.put("revision", Long.toString(def.revision()));
+        pin.put("digest", def.digest());
+        if (compiled.modelId() != null) {
+            pin.put("model", Map.of("id", compiled.modelId()));
+        }
+        String instructions = compiled.instructions();
+        if (instructions != null && !instructions.isEmpty()) {
+            ToolResultResourceRef ref = requireSessionStoreForDefinition().publishAgentInstructions(
+                    record.tenantId(), effectiveWorkspaceId, record.sessionId(), instructions);
+            pin.put("instructionsRef", resourceRefMap(ref));
+        }
+        if (!compiled.skills().isEmpty()) {
+            ToolResultResourceRef ref = requireSessionStoreForDefinition().publishAgentSkills(
+                    record.tenantId(), effectiveWorkspaceId, record.sessionId(), compiled.skills());
+            pin.put("skillsRef", resourceRefMap(ref));
+        }
+
+        Map<String, Object> sessionDefinition = new LinkedHashMap<>();
+        sessionDefinition.put("agentDefinition", pin);
+        if (pinnedToolProfile != null) {
+            sessionDefinition.put("toolProfile", pinnedToolProfile);
+        }
+        if (!compiled.mcpServers().isEmpty()) {
+            sessionDefinition.put("mcpServers", compiled.mcpServers());
+        }
+        if (compiled.hookCatalogPresent() && compiled.hookCatalog() != null) {
+            sessionDefinition.put("hookCatalog", compiled.hookCatalog());
+        }
+        validateDefinitionPayloadSize(sessionDefinition);
+        return sessionDefinition;
+    }
+
+    @Nullable
+    private static String inferDefinitionToolProfile(Map<String, Object> rawDefinition, boolean workspaceBound) {
+        if (!workspaceBound) {
+            return null;
+        }
+        Object tools = rawDefinition.get("tools");
+        if (tools instanceof List<?> list && list.size() == 1 && list.getFirst() instanceof Map<?, ?> entry
+                && entry.get("profile") instanceof String profile && !profile.isBlank()) {
+            return profile;
+        }
+        return null;
+    }
+
+    private ManagedSessionStore requireSessionStoreForDefinition() {
+        ManagedSessionStore sessionStore =
+                sessionStoreProvider == null ? null : sessionStoreProvider.getIfAvailable();
+        if (sessionStore == null) {
+            throw new IllegalStateException("Managed Session Store is required to publish AgentDefinition resources.");
+        }
+        return sessionStore;
+    }
+
+    private static Map<String, Object> resourceRefMap(ToolResultResourceRef ref) {
+        return Map.of(
+                "resourceId", ref.resourceId(),
+                "kind", ref.kind(),
+                "schemaVersion", ref.schemaVersion(),
+                "byteLength", ref.byteLength(),
+                "digest", ref.digest());
+    }
+
+    private void validateDefinitionPayloadSize(Map<String, Object> definition) {
+        byte[] serialized;
+        try {
+            serialized = json.writeValueAsBytes(definition);
+        } catch (JsonProcessingException error) {
+            throw new IllegalStateException("Could not serialize Session import definition payload.", error);
+        }
+        if (serialized.length > MAX_SESSION_CONFIG_DEFINITION_BYTES) {
+            throw new ManagedAgentException(400, "import_definition_too_large",
+                    "Compiled Session import definition exceeds maximum allowed size of "
+                            + MAX_SESSION_CONFIG_DEFINITION_BYTES + " bytes.");
         }
     }
 
     private void authenticateCallback(String tenantId, String importId, long claimGeneration,
-            @Nullable String authorizationHeader, @Nullable String writerTokenHeader) {
+            @Nullable String authorizationHeader) {
         if (claimGeneration < 1) {
             throw new ManagedAgentException(400, "invalid_claim_generation",
                     "claimGeneration must be a positive integer.");

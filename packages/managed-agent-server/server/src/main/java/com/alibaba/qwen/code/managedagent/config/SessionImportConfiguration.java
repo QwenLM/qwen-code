@@ -37,6 +37,11 @@ public class SessionImportConfiguration {
             throw new IllegalStateException(
                     "qwen.managed-agent.session-import.enabled requires qwen.managed-agent.session-store.enabled");
         }
+        if (!properties.getSessionResources().isEnabled()) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.session-import.enabled requires"
+                            + " qwen.managed-agent.session-resources.enabled");
+        }
         if (objects.getIfAvailable() == null) {
             throw new IllegalStateException(
                     "qwen.managed-agent.session-import.enabled requires object storage"

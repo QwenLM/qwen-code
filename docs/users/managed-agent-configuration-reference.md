@@ -407,7 +407,7 @@ Cloud-native JSONL Session import (up to 1 GiB): feature switch, direct-to-OSS u
 
 | Property | Variable | Type | Default | Description |
 | --- | --- | --- | --- | --- |
-| `enabled` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_ENABLED` | boolean | `false` | Whether cloud-native JSONL Session import is enabled. Defaults to false. Requires both `qwen.managed-agent.session-store.enabled=true` and configured object storage (`qwen.managed-agent.object-storage.enabled=true`). See the [Cloud Managed Agent JSONL Session Import design](../design/2026-12-19-managed-cloud-jsonl-session-import.md). |
+| `enabled` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_ENABLED` | boolean | `false` | Whether cloud-native JSONL Session import is enabled. Defaults to false. Requires `qwen.managed-agent.session-store.enabled=true`, `qwen.managed-agent.session-resources.enabled=true`, and configured object storage (`qwen.managed-agent.object-storage.enabled=true`). See the [Cloud Managed Agent JSONL Session Import design](../design/2026-12-19-managed-cloud-jsonl-session-import.md). |
 | `hot-journal-max-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_HOT_JOURNAL_MAX_BYTES` | integer | `16777216` | Maximum serialized byte budget for the hot active window written into the private Managed Session Journal during import, up to 32 MiB. |
 | `hot-journal-max-turns` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_HOT_JOURNAL_MAX_TURNS` | integer | `200` | Maximum number of trailing turns retained in the private Managed Session Journal during import, up to 2000. |
 | `lease-duration` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_LEASE_DURATION` | duration | `60s` | Duration of the durable SQL lease granted to a Hosted Harness worker per claim and renewed on each heartbeat. |

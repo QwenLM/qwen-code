@@ -407,7 +407,7 @@ Managed 专用数据库 catalog 的准入，包括嵌入场景是否允许初始
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `enabled` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_ENABLED` | 布尔 | `false` | 是否开启云端原生 JSONL 会话导入。默认 false。开启时要求同时启用 `qwen.managed-agent.session-store.enabled=true` 与对象存储（`qwen.managed-agent.object-storage.enabled=true`）。参见 [云端 Managed Agent 原生 JSONL 会话导入设计](../design/2026-12-19-managed-cloud-jsonl-session-import.zh-CN.md)。 |
+| `enabled` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_ENABLED` | 布尔 | `false` | 是否开启云端原生 JSONL 会话导入。默认 false。开启时要求同时启用 `qwen.managed-agent.session-store.enabled=true`、`qwen.managed-agent.session-resources.enabled=true` 与对象存储（`qwen.managed-agent.object-storage.enabled=true`）。参见 [云端 Managed Agent 原生 JSONL 会话导入设计](../design/2026-12-19-managed-cloud-jsonl-session-import.zh-CN.md)。 |
 | `hot-journal-max-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_HOT_JOURNAL_MAX_BYTES` | 整数 | `16777216` | 导入时写入私有 Managed Session Journal 的活跃热上下文最大序列化字节预算，上限 32 MiB。 |
 | `hot-journal-max-turns` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_HOT_JOURNAL_MAX_TURNS` | 整数 | `200` | 导入时写入私有 Managed Session Journal 的尾部活跃轮次上限，最高 2000 轮。 |
 | `lease-duration` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_LEASE_DURATION` | 时长 | `60s` | 每次认领授予 Hosted Harness 导入工作节点并通过心跳续约的持久化 SQL 租约时长。 |

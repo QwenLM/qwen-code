@@ -97,8 +97,8 @@ class SessionImportCoordinatorMySqlIT {
                 jdbc, null, null, null, null, null, objects, null, null, credentials, properties, txManager);
         var stagingGc = new SessionImportStagingGc(importStore, providerOf(objects), properties, JSON);
         var coordinator = new SessionImportCoordinator(
-                importStore, providerOf(objects), providerOf(null), credentials, properties,
-                JSON, providerOf(stagingGc));
+                importStore, providerOf(objects), providerOf(null), providerOf(sessionStore),
+                credentials, properties, JSON, providerOf(stagingGc));
         var service = new SessionImportService(
                 importStore, providerOf(objects), mock(ManagedWorkspaceRegistry.class),
                 providerOf(null), mock(SessionPolicyStore.class), mock(HarnessConnector.class),
@@ -159,12 +159,12 @@ class SessionImportCoordinatorMySqlIT {
         assertThat(importStore.hasDueImports()).isFalse();
 
         // 3) Range source read + heartbeat callback.
-        var opened = coordinator.openSource(TENANT, importId, gen, importToken, null,
+        var opened = coordinator.openSource(TENANT, importId, gen, importToken,
                 new SessionImportCoordinator.ByteRange(1020L, 1029L));
         try (InputStream in = opened.stream()) {
             assertThat(new String(in.readAllBytes(), StandardCharsets.UTF_8)).isEqualTo("XXXXYYYYYY");
         }
-        var hb = coordinator.heartbeat(TENANT, importId, gen, WORKSPACE, importToken, null,
+        var hb = coordinator.heartbeat(TENANT, importId, gen, WORKSPACE, importToken,
                 new HeartbeatCommand(Phase.INGESTING_JOURNAL, full.length, full.length, 1, 1, 0));
         assertThat(hb.cancelled()).isFalse();
 
@@ -188,7 +188,7 @@ class SessionImportCoordinatorMySqlIT {
         // Seal & complete -> staging object cleaned on MySQL.
         sessionStore.sealWriter(TENANT, sessionId, writerToken,
                 new SealWriterRequest(WORKSPACE, bootId, grant.writerGeneration()), liveAuth);
-        coordinator.complete(TENANT, importId, gen, WORKSPACE, importToken, null, new CompleteCommand(
+        coordinator.complete(TENANT, importId, gen, WORKSPACE, importToken, new CompleteCommand(
                 sha256, full.length, "MySQL Import", "auto", 1, 0, "full_history",
                 0L, null, JSON.createObjectNode().put("hotTurns", 1)));
 
@@ -220,8 +220,8 @@ class SessionImportCoordinatorMySqlIT {
         var credentials = new WriterCredentialPolicy(properties);
         var stagingGc = new SessionImportStagingGc(importStore, providerOf(objects), properties, JSON);
         var coordinator = new SessionImportCoordinator(
-                importStore, providerOf(objects), providerOf(null), credentials, properties,
-                JSON, providerOf(stagingGc));
+                importStore, providerOf(objects), providerOf(null), providerOf(null),
+                credentials, properties, JSON, providerOf(stagingGc));
         var service = new SessionImportService(
                 importStore, providerOf(objects), mock(ManagedWorkspaceRegistry.class),
                 providerOf(null), mock(SessionPolicyStore.class), mock(HarnessConnector.class),
@@ -261,11 +261,11 @@ class SessionImportCoordinatorMySqlIT {
         assertThat(gen2).isEqualTo(2L);
 
         // 3) Replay validly-signed gen-1 token against all five callback paths -> 409 import_claim_superseded.
-        assertThatThrownBy(() -> coordinator.openSource(TENANT, importId, gen1, gen1Token, null, null))
+        assertThatThrownBy(() -> coordinator.openSource(TENANT, importId, gen1, gen1Token, null))
                 .isInstanceOf(ManagedAgentException.class)
                 .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
                         .isEqualTo("import_claim_superseded"));
-        assertThatThrownBy(() -> coordinator.heartbeat(TENANT, importId, gen1, WORKSPACE, gen1Token, null,
+        assertThatThrownBy(() -> coordinator.heartbeat(TENANT, importId, gen1, WORKSPACE, gen1Token,
                 new HeartbeatCommand(Phase.INDEXING, 1L, payload.length, 0, 1, 0)))
                 .isInstanceOf(ManagedAgentException.class)
                 .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
@@ -276,24 +276,24 @@ class SessionImportCoordinatorMySqlIT {
                         List.of(Map.of("type", "text", "text", "stale")), "COMPLETED", 1000L, 1010L)),
                 List.of(), Map.of());
         assertThatThrownBy(() -> coordinator.commitPublicBatch(
-                TENANT, importId, gen1, WORKSPACE, gen1Token, null, staleBatch))
+                TENANT, importId, gen1, WORKSPACE, gen1Token, staleBatch))
                 .isInstanceOf(ManagedAgentException.class)
                 .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
                         .isEqualTo("import_claim_superseded"));
-        assertThatThrownBy(() -> coordinator.complete(TENANT, importId, gen1, WORKSPACE, gen1Token, null,
+        assertThatThrownBy(() -> coordinator.complete(TENANT, importId, gen1, WORKSPACE, gen1Token,
                 new CompleteCommand(sha256, payload.length, "Stale", "auto", 0, 0, "empty",
                         0L, null, JSON.createObjectNode())))
                 .isInstanceOf(ManagedAgentException.class)
                 .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
                         .isEqualTo("import_claim_superseded"));
-        assertThatThrownBy(() -> coordinator.fail(TENANT, importId, gen1, WORKSPACE, gen1Token, null,
+        assertThatThrownBy(() -> coordinator.fail(TENANT, importId, gen1, WORKSPACE, gen1Token,
                 "stale_fail", "zombie", false, null))
                 .isInstanceOf(ManagedAgentException.class)
                 .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
                         .isEqualTo("import_claim_superseded"));
 
         // Mismatched gen-1 token presented for gen-2 -> 403 import_credential_invalid.
-        assertThatThrownBy(() -> coordinator.heartbeat(TENANT, importId, gen2, WORKSPACE, gen1Token, null,
+        assertThatThrownBy(() -> coordinator.heartbeat(TENANT, importId, gen2, WORKSPACE, gen1Token,
                 new HeartbeatCommand(Phase.INDEXING, 1L, payload.length, 0, 1, 0)))
                 .isInstanceOf(ManagedAgentException.class)
                 .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
@@ -305,7 +305,7 @@ class SessionImportCoordinatorMySqlIT {
                 String.class, TENANT, sessionId)).isEqualTo("IMPORTING");
 
         // 4) Live gen-2 completes cleanly and cleans staging.
-        coordinator.complete(TENANT, importId, gen2, WORKSPACE, gen2Token, null,
+        coordinator.complete(TENANT, importId, gen2, WORKSPACE, gen2Token,
                 new CompleteCommand(sha256, payload.length, "Recovered Gen2", "auto", 0, 0, "empty",
                         0L, null, JSON.createObjectNode()));
         assertThat(service.get(TENANT, ACTOR, importId).state()).isEqualTo("succeeded");

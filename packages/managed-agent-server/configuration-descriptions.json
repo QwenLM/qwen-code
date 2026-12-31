@@ -1175,8 +1175,8 @@
       "zh": "开启私有 `external-workspace` binding 归属者确认丢失恢复（`confirm-reattach`）的部署侧门禁（双重门禁之一）。默认 false。即使开启，也仅放行 `registration_json` 显式声明 `privateOwnerActorId`（且与调用方一致）与 `ownerSelfRecovery: true` 的 `EXTERNAL` 存储；存在活跃或未落定执行时保持围栏拒绝，绝不静默重放。参见 [外部工作区伴生底座设计](../design/2026-12-21-managed-external-workspace-companion.zh-CN.md)。"
     },
     "qwen.managed-agent.session-import.enabled": {
-      "en": "Whether cloud-native JSONL Session import is enabled. Defaults to false. Requires both `qwen.managed-agent.session-store.enabled=true` and configured object storage (`qwen.managed-agent.object-storage.enabled=true`). See the [Cloud Managed Agent JSONL Session Import design](../design/2026-12-19-managed-cloud-jsonl-session-import.md).",
-      "zh": "是否开启云端原生 JSONL 会话导入。默认 false。开启时要求同时启用 `qwen.managed-agent.session-store.enabled=true` 与对象存储（`qwen.managed-agent.object-storage.enabled=true`）。参见 [云端 Managed Agent 原生 JSONL 会话导入设计](../design/2026-12-19-managed-cloud-jsonl-session-import.zh-CN.md)。"
+      "en": "Whether cloud-native JSONL Session import is enabled. Defaults to false. Requires `qwen.managed-agent.session-store.enabled=true`, `qwen.managed-agent.session-resources.enabled=true`, and configured object storage (`qwen.managed-agent.object-storage.enabled=true`). See the [Cloud Managed Agent JSONL Session Import design](../design/2026-12-19-managed-cloud-jsonl-session-import.md).",
+      "zh": "是否开启云端原生 JSONL 会话导入。默认 false。开启时要求同时启用 `qwen.managed-agent.session-store.enabled=true`、`qwen.managed-agent.session-resources.enabled=true` 与对象存储（`qwen.managed-agent.object-storage.enabled=true`）。参见 [云端 Managed Agent 原生 JSONL 会话导入设计](../design/2026-12-19-managed-cloud-jsonl-session-import.zh-CN.md)。"
     },
     "qwen.managed-agent.session-import.max-import-bytes": {
       "en": "Maximum accepted source JSONL byte size per Session import, up to 1 GiB (`1073741824`).",
