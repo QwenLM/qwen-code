@@ -646,6 +646,24 @@ describe('LiveMessageList end-to-end incremental pipeline with real store and us
       buildDisplayMessages(messagesRef.current, anchoredRecap),
     );
 
+    // Client observation times alone must not add a span or invalidate either cache.
+    now = 1_050;
+    const untimed = {
+      type: 'tool.update',
+      toolCallId: 'untimed',
+      toolName: 'read_file',
+      toolKind: 'read',
+    } as const;
+    store.dispatch({ ...untimed, status: 'in_progress' });
+    now = 1_150;
+    store.dispatch({ ...untimed, status: 'completed' });
+    syncFromStore(store);
+    expect(harness.todoTimeline).toBe(timelineAfterMod);
+    expect(harness.todoDetails).toBe(detailsAfterMod);
+    expect(harness.todoDetails).toEqual(
+      computeTodoDetails(messagesRef.current),
+    );
+
     // A non-todo tool starting and completing updates todoDetails while leaving todoTimeline stable.
     now = 1_200;
     store.dispatch({
@@ -662,6 +680,8 @@ describe('LiveMessageList end-to-end incremental pipeline with real store and us
       toolName: 'read_file',
       toolKind: 'read',
       status: 'completed',
+      startedAt: 1_180,
+      durationMs: 300,
     });
     syncFromStore(store);
     expect(harness.todoTimeline).toBe(timelineAfterMod);
@@ -674,6 +694,7 @@ describe('LiveMessageList end-to-end incremental pipeline with real store and us
     now = 1_650;
     store.dispatch({
       type: 'tool.update',
+      serverTimestamp: 1_600,
       toolCallId: 'todo-2',
       toolName: 'todo_write',
       toolKind: 'think',

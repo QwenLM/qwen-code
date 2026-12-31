@@ -28,6 +28,7 @@ import { getInteractiveSurfaceBg } from '../../utils/surface-color.js';
 import type { AgentResultDisplay } from '@qwen-code/qwen-code-core';
 import { ToolStatusIndicator } from '../shared/ToolStatusIndicator.js';
 import { ToolElapsedTime } from '../shared/ToolElapsedTime.js';
+import { ShimmerText } from '../shared/ShimmerText.js';
 import { localizeToolDisplayName } from '../../../i18n/index.js';
 
 function isAgentWithPendingConfirmation(
@@ -191,6 +192,13 @@ const HiddenToolDetailsSummary: React.FC<{
         ? `${names[0]} × ${toolCalls.length}`
         : `${names.join(', ')} · ${toolCalls.length} tool calls`;
 
+  const isActive =
+    status === ToolCallStatus.Executing ||
+    status === ToolCallStatus.Pending ||
+    status === ToolCallStatus.Confirming;
+  const labelColor =
+    isActive || headerHovered ? theme.text.primary : theme.text.secondary;
+
   return (
     <Box
       ref={summaryRef}
@@ -200,8 +208,13 @@ const HiddenToolDetailsSummary: React.FC<{
     >
       <ToolStatusIndicator status={status} name={activeTool.name} />
       <Box flexGrow={1}>
-        <Text bold wrap="truncate-end">
-          {label}
+        <Text wrap="truncate-end">
+          <ShimmerText
+            text={label}
+            active={status === ToolCallStatus.Executing}
+            color={labelColor}
+            bold={isActive || headerHovered}
+          />
           {expandHint && (
             <Text
               bold={false}
