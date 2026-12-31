@@ -111,6 +111,13 @@ export function workspaceBuildProgress() {
     )
       return;
     const last = parseBuildEvent(pending);
+    const pendingStart =
+      last?.action === 'start' &&
+      started.size < total &&
+      !started.has(last.path) &&
+      !done.has(last.path)
+        ? 1
+        : 0;
     return {
       done:
         done.size +
@@ -119,7 +126,7 @@ export function workspaceBuildProgress() {
         !done.has(last.path)
           ? 1
           : 0),
-      total: started.size,
+      total: started.size + pendingStart,
     };
   };
 

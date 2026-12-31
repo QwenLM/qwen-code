@@ -125,6 +125,29 @@ it('counts a trailing Done line once without committing partial events', () => {
   ).toBeUndefined();
 });
 
+it('counts an unconfirmed trailing start in the denominator', () => {
+  const parse = workspaceBuildProgress();
+  const head =
+    'Scope: 2 of 2 workspace projects\n' +
+    'packages/a build$ sleep 0.5\n' +
+    'packages/a build: Done\n';
+  const bStarted = head + 'packages/b build$ sleep 3 && echo marker && sleep 1';
+  expect(parse(snapshot(bStarted, false))).toEqual({ done: 1, total: 2 });
+  expect(parse(snapshot(bStarted, false))).toEqual({ done: 1, total: 2 });
+  const bPrinted = bStarted + '\nmarker';
+  expect(parse(snapshot(bPrinted, false))).toEqual({ done: 1, total: 2 });
+  expect(parse(snapshot(bPrinted + '\npackages/b build: Done', false))).toEqual(
+    { done: 2, total: 2 },
+  );
+  const full = workspaceBuildProgress();
+  const complete = 'Scope: 1 of 1 workspace projects\n' + start + done;
+  expect(full(snapshot(complete, false))).toEqual({ done: 1, total: 1 });
+  expect(full(snapshot(complete + 'packages/bar build$ tsc', false))).toEqual({
+    done: 1,
+    total: 1,
+  });
+});
+
 it('withdraws progress for trimmed pending failures and scopes', () => {
   const failed = workspaceBuildProgress();
   expect(failed(snapshot(log, false))).toEqual({ done: 1, total: 1 });
