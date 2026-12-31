@@ -573,7 +573,7 @@ test('keeps the external fallback available for frame-blocked applications', asy
       violations.some((message) => message.includes('frame-ancestors')),
     )
     .toBe(true);
-  await expect(page.getByText('Blank page?', { exact: false })).toBeVisible();
+  await expect(page.getByText('Blank page?', { exact: false })).toHaveCount(0);
   await expect(
     page.getByRole('link', { name: 'Open externally' }),
   ).toHaveAttribute('href', `${fixtureUrl}/unframeable`);
