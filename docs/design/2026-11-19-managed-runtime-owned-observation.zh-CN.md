@@ -107,7 +107,7 @@ Node 的哈希对象无法导出再恢复，而发布资源需要活着的 write
 对后台通道（`capture.background === true`，即 `child_run(kind=shell)` 和 `monitor_run`），`LocalShellStreamCapture` 改在 worker 里运行，不再在 Harness 里运行。前台通道及其"失败即停止"的保证都不变。
 
 - **内容完全一致，且不需要访问 Store。** worker 构建的 `managed-tool-result/1` 对象与今天 Harness 构建的完全相同——分段、分页，以及带增量摘要的 manifest 修订——所以读者看到的内容不变。每个对象使用 worker 选定的资源 ID：今天资源 ID 本来就由客户端选定（`randomUUID()`，`http-managed-session-store.ts:836`），所以 worker 不用联系 Store 就能算出每个完整的 `ManagedSessionDurableRef`。
-- **分段小，刷新勤。** 后台分段最大 256 KiB，因此捕获产生的每个资源都能放进一次投递请求：新的投递请求上限为 512 KiB（今天 publisher 的上限是 256 KiB，`managed-shell-publisher.ts:43`），为 base64 留出余量。未填满的分段在短暂空闲后就刷新，输出不必等分段填满就能持久化。后台分页每页最多携带协议上限的 1,024 个分段，是今天 `SEGMENTS_PER_PAGE = 512`（`local-shell-stream-capture.ts:43`）的两倍；`maxPageBytes` 限制的是分页资源（分段描述符 JSON）而非内容字节，1,024 个描述符放得进这个上限——特征测试会钉住这一点。协议上限于是容纳 65,536 个序号 × 256 KiB = 每条流 16 GiB，在 64 个分页的上限之内（`managed-tool-result.ts:33-45`）。
+- **分段小，刷新勤。** 后台分段最大 256 KiB，因此捕获产生的每个资源都能放进一次投递请求：新的投递请求上限为 512 KiB（今天 publisher 的上限是 256 KiB，`managed-shell-publisher.ts:43`），为 base64 留出余量。未填满的分段在短暂空闲后就刷新，命令从不停顿时则最多等 5 秒，输出不必等分段填满就能持久化。后台分页每页最多携带协议上限的 1,024 个分段，是今天 `SEGMENTS_PER_PAGE = 512`（`local-shell-stream-capture.ts:43`）的两倍；`maxPageBytes` 限制的是分页资源（分段描述符 JSON）而非内容字节，1,024 个描述符放得进这个上限——特征测试会钉住这一点。协议上限于是容纳 65,536 个序号 × 256 KiB = 每条流 16 GiB，在 64 个分页的上限之内（`managed-tool-result.ts:33-45`）。
 - **worker 被替换时，捕获封顶，与 H3 的决定一致。** 旧 worker 未被确认的条目和它的增量摘要都会丢失。新 worker 根据最后一个已持久化的 manifest 发布一个封顶的最终修订：分页、摘要和字节长度不变，尾部标记为缺失。封顶不追加字节，所以不需要哈希状态。
 
 ### 4.2 Monitor 的策略在 worker 里执行

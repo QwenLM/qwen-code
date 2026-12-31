@@ -508,26 +508,59 @@ it('keeps the sidebar order while the managed catalog is empty', async () => {
   ]);
 });
 
-it('keeps the execution hint in the option name', async () => {
-  await renderMenu({
-    managedWorkspaces: [
-      {
-        workspaceId: 'ws-remote',
-        label: 'fastjson2',
-        executionLabel: 'MacBook Pro',
-        remoteWorker: true,
-      },
-    ],
-  });
-  await openMenu();
-  await openSubmenu('Workspace');
-  const remote = radioItems().find((item) =>
-    item.textContent?.includes('fastjson2'),
-  );
-  expect(remote?.getAttribute('aria-label')).toBe(
-    'fastjson2 · Managed · MacBook Pro',
-  );
-});
+it.each([
+  ['desktop', false],
+  ['touch', true],
+] as const)(
+  'keeps worker status in the %s option and its accessible name',
+  async (_mode, touchFriendly) => {
+    await renderMenu({
+      touchFriendly,
+      managedWorkspaces: [
+        {
+          workspaceId: 'ws-remote',
+          label: 'fastjson2',
+          executionLabel: 'MacBook Pro',
+          executionStatus: { state: 'BUSY', suffix: ' (Busy)' },
+          remoteWorker: true,
+        },
+      ],
+    });
+    await openMenu();
+    if (touchFriendly) await tap(workspaceTrigger(sortSheet()!));
+    else await openSubmenu('Workspace');
+    const remote = radioByText(document.body, 'fastjson2');
+    expect(remote?.textContent).toContain('MacBook Pro (Busy)');
+    expect(remote?.getAttribute('aria-label')).toBe(
+      'fastjson2 · Managed · MacBook Pro (Busy)',
+    );
+  },
+);
+
+it.each([false, true])(
+  'keeps the host hint in the option accessible name when the worker has no status (touch=%s)',
+  async (touchFriendly) => {
+    await renderMenu({
+      touchFriendly,
+      managedWorkspaces: [
+        {
+          workspaceId: 'ws-remote',
+          label: 'fastjson2',
+          executionLabel: 'MacBook Pro',
+          remoteWorker: true,
+        },
+      ],
+    });
+    await openMenu();
+    if (touchFriendly) await tap(workspaceTrigger(sortSheet()!));
+    else await openSubmenu('Workspace');
+    const remote = radioByText(document.body, 'fastjson2');
+    expect(remote?.textContent).toContain('MacBook Pro');
+    expect(remote?.getAttribute('aria-label')).toBe(
+      'fastjson2 · Managed · MacBook Pro',
+    );
+  },
+);
 
 it.each([
   ['desktop', false],

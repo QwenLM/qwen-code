@@ -180,7 +180,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     private ObjectProvider<SessionRecoveryService> recoveryServices;
     private WorkerEnvironmentRouting workerEnvironments;
 
-    @Autowired
+    @Autowired(required = false)
     void setWorkerEnvironments(WorkerEnvironmentRouting environments) {
         workerEnvironments = environments;
     }
