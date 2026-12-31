@@ -163,9 +163,11 @@ describe('PrDecisionConsole retarget support', () => {
   });
 
   it('opens direct RetargetPrDialog, posts retarget, and reloads decision', async () => {
+    let decisionLoads = 0;
     workspaceJsonRequest.mockImplementation(
       async (_ws: string, path: string) => {
         if (path.includes('/decision')) {
+          decisionLoads += 1;
           return sampleDecisionResponse();
         }
         if (path.includes('/retarget-info')) {
@@ -215,6 +217,9 @@ describe('PrDecisionConsole retarget support', () => {
     });
 
     expect(onMutated).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(decisionLoads).toBeGreaterThanOrEqual(2);
+    });
     const postCall = workspaceJsonRequest.mock.calls.find(
       (call) =>
         typeof call[1] === 'string' &&

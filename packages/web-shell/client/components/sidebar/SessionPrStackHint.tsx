@@ -14,9 +14,10 @@ export interface SessionPrStackHintProps {
 }
 
 /**
- * Renders a compact stack base-branch cue inside the session PR popover only
- * when the PR targets a non-trunk stack branch or an upstream PR has merged.
- * Returns null for ordinary PRs targeting the default branch.
+ * Renders a compact stack cue inside the session PR popover only when the PR
+ * has a known upstream PR relationship (targets an open upstream PR or still
+ * targets a branch whose upstream PR has merged). Returns null for ordinary
+ * PRs, including repositories whose default branch is not a common trunk name.
  */
 export function SessionPrStackHint({
   stackContext,
@@ -63,23 +64,6 @@ export function SessionPrStackHint({
           {t('sidebar.sessionPrStackTargetsOpenUpstream', {
             number: stackContext.upstreamPr.number,
             base: stackContext.baseRefName,
-          })}
-        </span>
-      </div>
-    );
-  }
-
-  if (stackContext.isStackedTarget && stackContext.baseRefName) {
-    return (
-      <div
-        className="flex items-center gap-1 text-xs text-muted-foreground"
-        data-web-shell-session-pr-stack-hint="non-trunk-base"
-        data-web-shell-session-pr-stack-pr={prNumber}
-      >
-        <GitBranchIcon className="size-3 shrink-0" aria-hidden="true" />
-        <span className="font-mono text-[11px] [overflow-wrap:anywhere]">
-          {t('sidebar.sessionPrBaseLabel', {
-            branch: stackContext.baseRefName,
           })}
         </span>
       </div>

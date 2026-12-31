@@ -121,17 +121,21 @@ describe('session-pr-stack-context', () => {
     ]);
   });
 
-  it('flags an open PR targeting a non-trunk feature branch even without local upstream session', () => {
-    const pr: DaemonSessionPrInfo = {
+  it('does not flag ordinary PRs on repos with non-main default branches such as stable', () => {
+    const stablePr: DaemonSessionPrInfo = {
       number: 205,
       url: 'https://github.com/QwenLM/qwen-code/pull/205',
       state: 'open',
       headRefName: 'feat/layer-2',
-      baseRefName: 'feat/external-base',
+      baseRefName: 'stable',
     };
-    const session = makeSession('s-ext', [pr]);
-    const ctx = deriveSessionPrStackRetargetContext([session], session, pr);
-    expect(ctx.isStackedTarget).toBe(true);
+    const session = makeSession('s-ext', [stablePr]);
+    const ctx = deriveSessionPrStackRetargetContext(
+      [session],
+      session,
+      stablePr,
+    );
+    expect(ctx.isStackedTarget).toBe(false);
     expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
     expect(ctx.targetsOpenUpstreamPr).toBe(false);
   });

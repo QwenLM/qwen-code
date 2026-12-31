@@ -228,30 +228,6 @@ export function useSessionPrRowActions({
     void runUpdateBranch();
   }, [hasConflict, hasExistingApproval, runUpdateBranch]);
 
-  if (!enabled) {
-    if (!feedback) {
-      return { footer: null, overlayOpen: false };
-    }
-    // Preserve post-action feedback (e.g. "Pull request merged.") even after
-    // the returned snapshot transitions the PR to a terminal state.
-    return {
-      footer: (
-        <div
-          role="status"
-          className={
-            feedback.kind === 'error'
-              ? 'text-xs text-destructive [overflow-wrap:anywhere]'
-              : 'text-xs text-emerald-700 dark:text-emerald-400 [overflow-wrap:anywhere]'
-          }
-          data-web-shell-session-pr-action-feedback={feedback.kind}
-        >
-          {feedback.text}
-        </div>
-      ),
-      overlayOpen: feedbackKeepAlive,
-    };
-  }
-
   // Keep the parent hover card alive while any portaled dialog is open, an
   // inline Update branch request is in flight, or result feedback is within its
   // keep-alive window so a pointer-leave during the request does not drop it.
@@ -263,15 +239,19 @@ export function useSessionPrRowActions({
     updatingBranch ||
     feedbackKeepAlive;
 
+  if (!enabled && !feedback && !overlayOpen) {
+    return { footer: null, overlayOpen: false };
+  }
+
   const updateBranchConflictHintId =
     showUpdateBranch && hasConflict ? conflictHintId : undefined;
+  const showActionButtons =
+    enabled &&
+    (showRetarget || showMerge || showUpdateBranch || hasChangesRequested);
 
   const footer = (
     <>
-      {(showRetarget ||
-        showMerge ||
-        showUpdateBranch ||
-        hasChangesRequested) && (
+      {showActionButtons && (
         <div
           className="flex flex-wrap items-center gap-1.5 pt-0.5"
           data-web-shell-session-pr-quick-actions={pr.number}
@@ -400,7 +380,7 @@ export function useSessionPrRowActions({
         </div>
       )}
 
-      {showUpdateBranch && hasConflict && (
+      {enabled && showUpdateBranch && hasConflict && (
         <p
           id={updateBranchConflictHintId}
           className="text-[11px] text-muted-foreground [overflow-wrap:anywhere]"

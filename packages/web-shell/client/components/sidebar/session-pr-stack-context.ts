@@ -80,15 +80,6 @@ export function useStackCatalogSessions(
   }, [active, source, workspaceCwd, revision]);
 }
 
-const COMMON_TRUNK_BRANCHES = new Set([
-  'main',
-  'master',
-  'trunk',
-  'develop',
-  'dev',
-  'default',
-]);
-
 const SAFE_BRANCH_RE = /^[A-Za-z0-9._/+-]{1,255}$/;
 
 export function isValidTargetBranchName(raw: string): boolean {
@@ -107,7 +98,6 @@ export function isValidTargetBranchName(raw: string): boolean {
     value.startsWith('.') ||
     value.endsWith('/') ||
     value.endsWith('.') ||
-    value.endsWith('.lock') ||
     value.includes('..') ||
     value.includes('//') ||
     value.includes('@{') ||
@@ -275,12 +265,8 @@ export function deriveSessionPrStackRetargetContext(
     baseRefName !== undefined &&
     upstreamPr.headRefName?.trim() === baseRefName;
 
-  const isNonTrunkBase =
-    baseRefName !== undefined &&
-    !COMMON_TRUNK_BRANCHES.has(baseRefName.toLowerCase());
-
   const isStackedTarget =
-    needsRetargetAfterUpstreamMerge || targetsOpenUpstreamPr || isNonTrunkBase;
+    needsRetargetAfterUpstreamMerge || targetsOpenUpstreamPr;
 
   const recommendedBaseBranch =
     needsRetargetAfterUpstreamMerge && upstreamPr?.baseRefName?.trim()

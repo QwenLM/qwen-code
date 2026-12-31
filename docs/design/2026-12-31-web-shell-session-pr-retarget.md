@@ -30,9 +30,10 @@ retargeting:
 
 ## Goals
 
-- Surface non-default stack base branches and `upstream-merged-retarget` signals
-  inside the session PR popover (`SessionDetailsContent`) with zero added noise
-  for ordinary PRs targeting the default branch.
+- Surface known stacked upstream relationships (targeting an open upstream PR
+  branch or `upstream-merged-retarget` signals) inside the session PR popover
+  (`SessionDetailsContent`) with zero added noise for ordinary PRs, including
+  repositories whose default branch is not a common trunk name.
 - Add stack-aware guardrails in `MergePrDialog` (warning when targeting an open
   upstream PR branch or a merged upstream branch awaiting retarget, plus a
   lightweight post-merge notice listing known open downstream PRs without
@@ -130,11 +131,17 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     `isStackedTarget`, `needsRetargetAfterUpstreamMerge`,
     `targetsOpenUpstreamPr`, `upstreamSession`, `upstreamPr`,
     `recommendedBaseBranch`, `syncFollowUpPrompt`, and `downstreamOpenPrs`.
-  - Uses passive catalog cache reads (`autoLoad: false`) in
-    `SessionDetailsContent` so opening a popover never introduces extra polling.
+    Only PRs with a known upstream PR relationship are flagged as stacked; no
+    hard-coded default-branch name heuristic is used.
+  - The interactive entry supplies cached session pages through
+    `StackCatalogSessionsContext` using `peekSessionCatalogWorkspaceSessions`
+    and `subscribeCatalog`, so opening a popover never mints a new query key or
+    triggers extra session-list requests, while `session-pr-stack-context.ts`
+    stays free of daemon-facing value imports for the managed-host bundle.
 - **`SessionPrStackHint.tsx` & `SessionPrActionControls.tsx`**:
-  - Renders compact `base: <branch>` / "Upstream #N merged — retarget needed"
-    cues only for active stacked PRs (returns `null` for ordinary trunk PRs).
+  - Renders compact upstream-merged / open-upstream cues only when a known
+    upstream PR relationship exists (returns `null` for ordinary PRs, including
+    repositories whose default branch is `stable` or another non-trunk name).
   - Conditionally exposes `Retarget…` only when stacked or awaiting retarget
     (and either API retarget or session sync follow-up is available).
   - Keeps the hover popover open while `RetargetPrDialog` is active via
@@ -195,7 +202,8 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
 3. **SDK & Web Shell tests** (`RetargetPrDialog.test.tsx`,
    `session-pr-stack-context.test.ts`, `SessionPrActionControls` /
    `MergePrDialog` / `PrDecisionConsole` / `i18n.stack.test.ts`):
-   - Ordinary trunk PRs show no extra stack noise or `Retarget…` button.
+   - Ordinary PRs — including repositories whose default branch is not a common
+     trunk name (`stable`) — show no extra stack noise or `Retarget…` button.
    - Stacked / `upstream-merged-retarget` PRs show base cues, `Retarget…`,
      default to safe session sync when upstream merged, and support direct base
      change with `expectedBaseRefName` + 409 recovery.

@@ -14,7 +14,7 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
 
 ## 目标
 
-- 在会话 PR 信息浮层（`SessionDetailsContent`）中展示非默认堆叠目标分支与 `upstream-merged-retarget` 信号，同时确保指向默认分支的普通 PR **零额外视觉噪音**。
+- 在会话 PR 信息浮层（`SessionDetailsContent`）中展示已知堆叠上游关系（指向 open 上游 PR 分支或命中 `upstream-merged-retarget` 信号），同时确保普通 PR（包括默认分支并非常见主干名的仓库）**零额外视觉噪音**。
 - 在 `MergePrDialog` 中增加堆叠防呆提示（指向 open 上游 PR 分支或已合并上游分支时给出清晰警示，并在合并上游 PR 后给出非阻塞的下游受影响 PR 轻量提醒，不做自动级联）。
 - 提供统一的 `RetargetPrDialog`，显式区分两条执行路径：
   - **路径 A — 同步并改目标分支（交由当前会话执行，上游已合并时默认推荐）：** 向当前下游会话发送安全的结构化同步指令，由 Agent 检查工作区、`fetch`、`rebase --onto` 新基线、核验后再经人工确认推送与改基，避免 Squash/Rebase 合入带来的冲突炸弹。
@@ -64,10 +64,10 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
 
 - **`session-pr-stack-context.ts`**：
   - 通过 `StackSyncFollowUpContext` 将 `App.tsx` 中的 `sendStackSyncFollowUp` 透传给深层会话 PR 浮层，避免逐层传参。
-  - `deriveSessionPrStackRetargetContext(sessions, session, pr)` 复用 `session-stack-lifecycle.ts` 与 `session-stack.ts`，推导：`isStackedTarget`、`needsRetargetAfterUpstreamMerge`、`targetsOpenUpstreamPr`、`upstreamSession`、`upstreamPr`、`recommendedBaseBranch`、`syncFollowUpPrompt` 与 `downstreamOpenPrs`。
-  - 在 `SessionDetailsContent` 中通过被动读取目录缓存（`autoLoad: false`）获取当前工作区会话页，打开浮层绝不新增额外轮询。
+  - `deriveSessionPrStackRetargetContext(sessions, session, pr)` 复用 `session-stack-lifecycle.ts` 与 `session-stack.ts`，推导：`isStackedTarget`、`needsRetargetAfterUpstreamMerge`、`targetsOpenUpstreamPr`、`upstreamSession`、`upstreamPr`、`recommendedBaseBranch`、`syncFollowUpPrompt` 与 `downstreamOpenPrs`；仅当存在已知上游 PR 关系时判定为堆叠目标，不使用硬编码的默认分支名启发式。
+  - 交互入口通过 `StackCatalogSessionsContext` 使用 `peekSessionCatalogWorkspaceSessions` 与 `subscribeCatalog` 被动读取已缓存的会话页，打开浮层不会新建查询 key 或触发额外会话列表请求，同时保持 `session-pr-stack-context.ts` 无任何 daemon 值导入，避免污染 managed-host 产物边界。
 - **`SessionPrStackHint.tsx` 与 `SessionPrActionControls.tsx`**：
-  - 仅在活跃的堆叠 PR 上渲染紧凑的 `base: <branch>` / “上游 #N 已合入，需改目标分支”提示（普通指向默认分支的 PR 直接返回 `null`）。
+  - 仅在存在已知上游 PR 关系时渲染紧凑的上游已合入 / 指向 open 上游提示（普通 PR 即使目标分支为 `stable` 等非主干默认分支也返回 `null`）。
   - 仅当处于堆叠或待改基态（且具备 API 改基或会话同步任一能力）时露出 `Retarget…` 按钮。
   - `RetargetPrDialog` 打开期间通过 `data-web-shell-session-pr-action-open="true"` 保活悬停浮层。
 - **`RetargetPrDialog.tsx`**：
@@ -93,7 +93,7 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
 1. **Core 单元测试**（`github-pr-retarget.test.ts`）：分支名合法性校验、GraphQL `retarget-info` 解析与默认分支置顶、`base_mismatch` 检出、同仓 `head === base` 拦截、终态 PR 拦截及 `PATCH` 参数安全性。
 2. **Serve 路由与契约测试**（`session-pr-retarget-route.test.ts`、`workspace-github-pr-retarget.test.ts`、`capabilities-docs-contract.test.ts`、`capability-parity.test.ts`、`server.capability-registry.test.ts`、`rest-integration-docs-contract.test.ts`、`execution-sandbox/guards.test.ts`）：受信任工作区隔离、strict mutation、host 白名单、`409 pr_base_mismatch`、sidecar 刷新与缓存失效、以及能力广播/排除不变量。
 3. **SDK 与 Web Shell 测试**（`RetargetPrDialog.test.tsx`、`session-pr-stack-context.test.ts`、`SessionPrActionControls` / `MergePrDialog` / `PrDecisionConsole` / `i18n.stack.test.ts`）：
-   - 普通指向默认分支的 PR 不出现多余堆叠提示或 `Retarget…` 按钮；
+   - 普通 PR（包括默认分支并非常见主干名的仓库，如 `stable`）不出现多余堆叠提示或 `Retarget…` 按钮；
    - 堆叠 / `upstream-merged-retarget` PR 显示基线提示与 `Retarget…`，上游已合入时默认选中安全同步路径，并支持带 `expectedBaseRefName` 与 409 恢复的直接改基；
    - `MergePrDialog` 对指向 open/merged 上游分支给出防呆警示，合并后在存在开放下游 PR 时展示非阻塞提醒；
    - `PrDecisionConsole` 按 `workspace_github_pr_retarget` 门控露出 `Change base…`。

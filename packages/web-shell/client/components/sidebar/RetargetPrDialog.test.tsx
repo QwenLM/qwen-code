@@ -557,4 +557,47 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       )?.textContent,
     ).toContain('main');
   });
+
+  it('disables direct submission when GitHub reports viewerCanUpdate false', async () => {
+    const parentPr = makePr({
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'open',
+      headRefName: 'feat/parent',
+      baseRefName: 'main',
+    });
+    const childPr = makePr();
+    const parent = makeSession('s-parent', [parentPr]);
+    const child = makeSession('s-child', [childPr]);
+    const retarget = vi.fn();
+
+    await renderDetails({
+      session: child,
+      label: 'Child session',
+      stackSessions: [parent, child],
+      prActions: {
+        retarget: {
+          getRetargetInfo: vi.fn(async () =>
+            makeRetargetInfo({ viewerCanUpdate: false }),
+          ),
+          retarget,
+        },
+      },
+    });
+    const retargetBtn = host.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-retarget="${childPr.url}"]`,
+    );
+    await expect(retargetBtn).not.toBeNull();
+    await act(async () => {
+      retargetBtn?.click();
+    });
+    expect(
+      portal.querySelector('[data-web-shell-retarget-no-permission]'),
+    ).not.toBeNull();
+    const submitDirect = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-retarget-submit-direct]',
+    );
+    expect(submitDirect?.disabled).toBe(true);
+    expect(retarget).not.toHaveBeenCalled();
+  });
 });

@@ -37,7 +37,6 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.stackSync.failed': (v) => `Send failed: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'not accepted; retry in a moment',
   'sidebar.stackSync.close': 'Close',
-  'sidebar.sessionPrBaseLabel': (v) => `Base: ${v?.['branch'] ?? ''}`,
   'sidebar.sessionPrStackUpstreamMergedHint': (v) =>
     `Upstream PR #${v?.['number'] ?? ''} merged · still targets ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrStackTargetsOpenUpstream': (v) =>
@@ -128,7 +127,6 @@ export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
   'sidebar.stackSync.refused':
     '受理されませんでした。しばらくしてから再試行してください',
   'sidebar.stackSync.close': '閉じる',
-  'sidebar.sessionPrBaseLabel': (v) => `ベース: ${v?.['branch'] ?? ''}`,
   'sidebar.sessionPrStackUpstreamMergedHint': (v) =>
     `上流 PR #${v?.['number'] ?? ''} マージ済み · 現在の対象: ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrStackTargetsOpenUpstream': (v) =>
@@ -217,7 +215,6 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.stackSync.failed': (v) => `发送失败：${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': '未被接受，请稍后重试',
   'sidebar.stackSync.close': '关闭',
-  'sidebar.sessionPrBaseLabel': (v) => `目标分支：${v?.['branch'] ?? ''}`,
   'sidebar.sessionPrStackUpstreamMergedHint': (v) =>
     `上游 PR #${v?.['number'] ?? ''} 已合入 · 当前仍指向 ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrStackTargetsOpenUpstream': (v) =>
@@ -304,7 +301,6 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sidebar.stackSync.failed': (v) => `傳送失敗：${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': '未被接受，請稍後重試',
   'sidebar.stackSync.close': '關閉',
-  'sidebar.sessionPrBaseLabel': (v) => `目標分支：${v?.['branch'] ?? ''}`,
   'sidebar.sessionPrStackUpstreamMergedHint': (v) =>
     `上游 PR #${v?.['number'] ?? ''} 已合併 · 目前仍指向 ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrStackTargetsOpenUpstream': (v) =>
@@ -394,7 +390,6 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.stackSync.failed': (v) => `Ошибка отправки: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'не принято; повторите через мгновение',
   'sidebar.stackSync.close': 'Закрыть',
-  'sidebar.sessionPrBaseLabel': (v) => `База: ${v?.['branch'] ?? ''}`,
   'sidebar.sessionPrStackUpstreamMergedHint': (v) =>
     `Верхний PR #${v?.['number'] ?? ''} слит · текущая база ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrStackTargetsOpenUpstream': (v) =>
@@ -486,7 +481,6 @@ export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
   'sidebar.stackSync.failed': (v) => `فشل الإرسال: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'غير مقبول؛ أعد المحاولة بعد قليل',
   'sidebar.stackSync.close': 'إغلاق',
-  'sidebar.sessionPrBaseLabel': (v) => `الأساس: ${v?.['branch'] ?? ''}`,
   'sidebar.sessionPrStackUpstreamMergedHint': (v) =>
     `تم دمج PR المنبع #${v?.['number'] ?? ''} · ما زال يستهدف ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrStackTargetsOpenUpstream': (v) =>

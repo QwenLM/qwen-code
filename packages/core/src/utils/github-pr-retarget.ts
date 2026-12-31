@@ -106,7 +106,6 @@ export function isValidGitHubBaseBranchName(value: string): boolean {
     value.startsWith('.') ||
     value.endsWith('/') ||
     value.endsWith('.') ||
-    value.endsWith('.lock') ||
     value.includes('..') ||
     value.includes('//') ||
     value.includes('@{') ||
