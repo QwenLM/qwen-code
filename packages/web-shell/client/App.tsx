@@ -620,8 +620,14 @@ import {
   releaseDetachedWebTerminal,
   releaseWebTerminal,
 } from './components/terminal/TerminalPanel';
-import { useTerminalTabs } from './components/artifacts/terminal-tabs';
-import { useTerminalShortcutState } from './components/artifacts/terminal-shortcut-state';
+import {
+  stampTerminalSessionId,
+  useTerminalTabs,
+} from './components/artifacts/terminal-tabs';
+import {
+  applyPanelTerminalTarget,
+  useTerminalShortcutState,
+} from './components/artifacts/terminal-shortcut-state';
 import { Drawer, DrawerContent, DrawerTitle } from './components/ui/drawer';
 import type {
   TurnOutputFileChange,
@@ -8237,6 +8243,7 @@ export function App({
     createTerminalTab,
     renameTerminalTab,
     setTerminalUnavailable,
+    confirmTerminalLive,
     openTerminalTab,
     canCloseTabs,
   } = useTerminalTabs({
@@ -8364,13 +8371,27 @@ export function App({
       // next panel change.
       const carriedState = artifactPanelSessionStateRef.current;
       if (carriedState) {
+        const carriedTabs = stampTerminalSessionId(
+          carriedState.tabs,
+          materializedSessionId,
+        );
+        if (
+          carriedTabs.some((tab, index) => tab !== carriedState.tabs[index])
+        ) {
+          artifactPanelTabsRef.current = carriedTabs;
+          artifactPanelSessionStateRef.current = {
+            ...carriedState,
+            tabs: carriedTabs,
+          };
+          setArtifactPanelTabs(carriedTabs);
+        }
         setArtifactPanelWidth(carriedState.width);
         setArtifactPanelFullscreen(artifactPanelFullscreenRef.current);
         artifactPanelPersistedStatesRef.current[nextSessionId] = {
           open: carriedState.open,
           activeTabId: carriedState.activeTabId,
           tabs: mergePersistedArtifactPanelTabs(
-            serializeArtifactPanelTabs(carriedState.tabs),
+            serializeArtifactPanelTabs(carriedTabs),
             deferredDraftTabs,
             previousDraftPersisted?.tabs,
           ),
@@ -11861,9 +11882,12 @@ export function App({
   // Sessions to seed the split view with (e.g. the selection from the overview).
   const [splitSessionIds, setSplitSessionIds] = useState<string[]>([]);
   const [outerSplitPanePending, setOuterSplitPanePending] = useState(false);
+  const splitPendingSessionIdsRef = useRef<string[]>([]);
   const handleSplitPendingPanesChange = useCallback(
-    (ids: string[]) =>
-      setOuterSplitPanePending(ids.includes(connection.sessionId ?? '')),
+    (ids: string[]) => {
+      splitPendingSessionIdsRef.current = ids;
+      setOuterSplitPanePending(ids.includes(connection.sessionId ?? ''));
+    },
     [connection.sessionId],
   );
   // False until the split bootstrap has decided whether a split view is
@@ -25966,6 +25990,7 @@ export function App({
     artifactPanelTabsRef,
     activeArtifactPanelTabIdRef,
     activeSplitPaneRef,
+    splitPendingSessionIdsRef,
     artifactPanelFullscreen,
     closeArtifactPanel,
     openTerminalTab,
@@ -28540,8 +28565,23 @@ export function App({
     onSelectTab: selectArtifactPanelTab,
     onCloseTab: closeArtifactPanelTab,
     onTerminalUnavailable: setTerminalUnavailable,
-    onOpenTerminal: webTerminalAvailable ? openTerminalTab : undefined,
-    onCreateTerminal: webTerminalAvailable ? createTerminalTab : undefined,
+    onTerminalLive: confirmTerminalLive,
+    onOpenTerminal: webTerminalAvailable
+      ? () =>
+          applyPanelTerminalTarget(
+            mainView,
+            activeSplitPaneRef.current,
+            openTerminalTab,
+          )
+      : undefined,
+    onCreateTerminal: webTerminalAvailable
+      ? () =>
+          applyPanelTerminalTarget(
+            mainView,
+            activeSplitPaneRef.current,
+            createTerminalTab,
+          )
+      : undefined,
     onRenameTerminal: webTerminalAvailable ? renameTerminalTab : undefined,
     onOpenFilePreview: openFilePreview,
     onOpenMemoryFile: openMemoryFilePreview,

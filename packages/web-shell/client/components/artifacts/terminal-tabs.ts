@@ -13,6 +13,22 @@ export interface TerminalTabTarget {
   sessionId?: string;
 }
 
+export type TerminalUnavailableHandler = (
+  id: string,
+  unavailable: boolean,
+  replayedExit?: boolean,
+) => void;
+
+export function stampTerminalSessionId<
+  T extends { kind: string; sessionId?: string },
+>(tabs: readonly T[], sessionId: string): T[] {
+  return tabs.map((tab) =>
+    tab.kind === 'terminal' && !tab.sessionId
+      ? ({ ...tab, sessionId } as T)
+      : tab,
+  );
+}
+
 export function useTerminalTabs({
   t,
   tabsRef,
@@ -79,15 +95,12 @@ export function useTerminalTabs({
         );
       });
       const pending = pendingReuseRef.current;
-      if (unavailable && pending?.id === id) pendingReuseRef.current = null;
-      if (
-        !unavailable ||
-        !replayedExit ||
-        !pending ||
-        pending.id !== id ||
-        activeIdRef.current !== id
-      )
-        return;
+      if (!unavailable) return;
+      if (pending?.id === id) {
+        pendingReuseRef.current = null;
+        if (!replayedExit || activeIdRef.current !== id) return;
+      }
+      if (!pending || !replayedExit || pending.id !== id) return;
       const tabs = tabsRef.current.map((tab) =>
         tab.kind === 'terminal' && tab.id === id
           ? { ...tab, unavailable: true }
@@ -101,6 +114,7 @@ export function useTerminalTabs({
       );
       if (next) {
         selectTab(next.id);
+        pendingReuseRef.current = { ...pending, id: next.id };
         setOpen(true);
         return;
       }
@@ -111,6 +125,9 @@ export function useTerminalTabs({
     },
     [activeIdRef, createTerminalTab, selectTab, setOpen, setTabs, tabsRef],
   );
+  const confirmTerminalLive = useCallback((id: string) => {
+    if (pendingReuseRef.current?.id === id) pendingReuseRef.current = null;
+  }, []);
   const renameTerminalTab = useCallback(
     (id: string, title: string) => {
       const result = renameTerminalTitle(tabsRef.current, id, title);
@@ -158,6 +175,7 @@ export function useTerminalTabs({
     createTerminalTab,
     renameTerminalTab,
     setTerminalUnavailable,
+    confirmTerminalLive,
     openTerminalTab,
     canCloseTabs,
     restoreTerminalTab,
@@ -191,13 +209,7 @@ export function recentTerminal(
   for (const tab of tabs) {
     if (tab.kind !== 'terminal' || tab.workspaceCwd !== cwd || tab.unavailable)
       continue;
-    if (
-      sessionId !== undefined &&
-      tab.sessionId !== undefined &&
-      tab.sessionId !== sessionId
-    ) {
-      continue;
-    }
+    if (sessionId !== undefined && tab.sessionId !== sessionId) continue;
     if (tab.id === activeId) return tab;
     if ((tab.selectedAt ?? 0) >= (recent?.selectedAt ?? 0)) recent = tab;
   }
@@ -245,11 +257,7 @@ export function confirmTerminalClose(
 ) {
   const titles = tabs
     .filter(
-      (tab) =>
-        tab.kind === 'terminal' &&
-        ids.has(tab.id) &&
-        !tab.unavailable &&
-        tab.initialized !== false,
+      (tab) => tab.kind === 'terminal' && ids.has(tab.id) && !tab.unavailable,
     )
     .map((tab) => tab.title);
   return !titles.length || window.confirm(`${warning}\n\n${titles.join('\n')}`);

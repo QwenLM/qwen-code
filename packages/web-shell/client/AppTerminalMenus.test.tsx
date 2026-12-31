@@ -285,12 +285,12 @@ function setupTerminalApp() {
   } as typeof mockWorkspace.capabilities;
 }
 
-const panelState = () => {
+const panelState = (key = '/tmp/project\0session-1') => {
   const raw = window.localStorage.getItem(
     'qwen-code-web-shell-right-panel-state',
   );
   const states = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-  return (states['/tmp/project\0session-1'] ?? {
+  return (states[key] ?? {
     open: false,
     activeTabId: null,
     tabs: [],
@@ -321,6 +321,31 @@ async function pressBackquote(): Promise<KeyboardEvent> {
   return event;
 }
 
+async function addSplitPane(sessionId: string) {
+  const props = testState.latestSplitViewProps!;
+  const current = props.sessionIds ?? [];
+  const ids =
+    current.length > 0 ? current : [mockConnection.sessionId ?? 'session-1'];
+  if (!ids.includes(sessionId)) {
+    act(() => props.onPanesChange?.([...ids, sessionId]));
+    await flush();
+  }
+}
+
+async function activateSplitPane(
+  container: HTMLElement,
+  sessionId: string,
+  workspaceCwd: string | undefined,
+) {
+  testState.splitPaneWorkspaces[sessionId] = workspaceCwd;
+  const pane = container.querySelector<HTMLButtonElement>(
+    `[data-testid="split-pane-${sessionId}"]`,
+  );
+  expect(pane).not.toBeNull();
+  act(() => pane!.click());
+  await flush();
+}
+
 async function chooseMenu(container: HTMLElement, label: string) {
   act(() => {
     container
@@ -344,7 +369,10 @@ it('routes Ctrl+Backquote to the active split pane workspace and reuses each ter
     enabled: true,
     footer: { items: ['splitView'] },
   };
-  renderApp({ rightPanel: { items: ['terminal'] }, sidebar });
+  const { container } = renderApp({
+    rightPanel: { items: ['terminal'] },
+    sidebar,
+  });
   await flush();
 
   await pressBackquote();
@@ -362,25 +390,18 @@ it('routes Ctrl+Backquote to the active split pane workspace and reuses each ter
   });
   act(() => window.dispatchEvent(enterSplit));
   await flush();
+  await addSplitPane('session-2');
 
-  act(() =>
-    testState.latestSplitViewProps!.onActivePaneChange?.({
-      sessionId: 'session-2',
-      workspaceCwd: undefined,
-    }),
-  );
+  await activateSplitPane(container, 'session-1', '/tmp/project');
+  await activateSplitPane(container, 'session-2', undefined);
   const unresolved = await pressBackquote();
   expect(unresolved.defaultPrevented).toBe(false);
   expect(
     panelState().tabs.filter((tab) => tab.kind === 'terminal'),
   ).toHaveLength(1);
 
-  act(() =>
-    testState.latestSplitViewProps!.onActivePaneChange?.({
-      sessionId: 'session-2',
-      workspaceCwd: '/tmp/review-beta',
-    }),
-  );
+  await activateSplitPane(container, 'session-1', '/tmp/project');
+  await activateSplitPane(container, 'session-2', '/tmp/review-beta');
   await pressBackquote();
   const betaId = panelState().activeTabId!;
   expect(betaId).toMatch(/^terminal:/);
@@ -395,12 +416,7 @@ it('routes Ctrl+Backquote to the active split pane workspace and reuses each ter
 
   await pressBackquote();
   expect(panelState().open).toBe(false);
-  act(() =>
-    testState.latestSplitViewProps!.onActivePaneChange?.({
-      sessionId: 'session-1',
-      workspaceCwd: '/tmp/project',
-    }),
-  );
+  await activateSplitPane(container, 'session-1', '/tmp/project');
   await pressBackquote();
   expect(panelState().activeTabId).toBe(alphaId);
   expect(panelState().open).toBe(true);
@@ -430,7 +446,10 @@ it('assigns restored legacy terminal tabs to their own session in split reuse', 
       },
     }),
   );
-  renderApp({ rightPanel: { items: ['terminal'] }, sidebar });
+  const { container } = renderApp({
+    rightPanel: { items: ['terminal'] },
+    sidebar,
+  });
   await flush();
   expect(
     panelState().tabs.find((tab) => tab.id === 'terminal:legacy'),
@@ -448,12 +467,8 @@ it('assigns restored legacy terminal tabs to their own session in split reuse', 
     ),
   );
   await flush();
-  act(() =>
-    testState.latestSplitViewProps!.onActivePaneChange?.({
-      sessionId: 'session-2',
-      workspaceCwd: '/tmp/project',
-    }),
-  );
+  await addSplitPane('session-2');
+  await activateSplitPane(container, 'session-2', '/tmp/project');
   await pressBackquote();
   const betaId = panelState().activeTabId!;
   expect(betaId).not.toBe('terminal:legacy');
@@ -463,12 +478,7 @@ it('assigns restored legacy terminal tabs to their own session in split reuse', 
   });
 
   await pressBackquote();
-  act(() =>
-    testState.latestSplitViewProps!.onActivePaneChange?.({
-      sessionId: 'session-1',
-      workspaceCwd: '/tmp/project',
-    }),
-  );
+  await activateSplitPane(container, 'session-1', '/tmp/project');
   await pressBackquote();
   expect(panelState().activeTabId).toBe('terminal:legacy');
 });
@@ -662,6 +672,7 @@ it('restamps selectedAt when re-selecting an initialized terminal', async () => 
     expect(panelState().tabs.find((tab) => tab.id === first)?.selectedAt).toBe(
       1700000002000,
     );
+    now.mockReturnValue(1700000003000);
     await pressBackquote();
     expect(panelState().activeTabId).toBe(first);
     expect(panelState().tabs.find((tab) => tab.id === first)?.selectedAt).toBe(

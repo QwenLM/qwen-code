@@ -7,6 +7,7 @@
 import { useEffect } from 'react';
 import type { ArtifactPanelTab } from '../components/artifacts/ArtifactPanel';
 import {
+  isActiveSplitPanePending,
   resolveTerminalShortcutOpen,
   type ActiveSplitPane,
 } from '../components/artifacts/terminal-shortcut-state';
@@ -27,6 +28,7 @@ export function useViewShortcuts({
   artifactPanelTabsRef,
   activeArtifactPanelTabIdRef,
   activeSplitPaneRef,
+  splitPendingSessionIdsRef,
   artifactPanelFullscreen,
   closeArtifactPanel,
   openTerminalTab,
@@ -49,6 +51,7 @@ export function useViewShortcuts({
   artifactPanelTabsRef: { readonly current: ArtifactPanelTab[] };
   activeArtifactPanelTabIdRef: { readonly current: string | null };
   activeSplitPaneRef: { readonly current: ActiveSplitPane | undefined };
+  splitPendingSessionIdsRef: { readonly current: readonly string[] };
   artifactPanelFullscreen: boolean;
   closeArtifactPanel: () => void;
   openTerminalTab: (target?: TerminalTabTarget) => void;
@@ -79,6 +82,11 @@ export function useViewShortcuts({
           activePanelRef.current !== null ||
           !['chat', 'split'].includes(mainViewRef.current) ||
           pendingApproval ||
+          isActiveSplitPanePending(
+            mainViewRef.current,
+            activeSplitPaneRef.current,
+            splitPendingSessionIdsRef.current,
+          ) ||
           !panelStateKey ||
           artifactPanelRestoredSessionKeyRef.current !== panelStateKey
         )
@@ -116,15 +124,16 @@ export function useViewShortcuts({
         (artifactPanelFullscreen && e.code !== 'Backquote')
       )
         return;
-      if (isWebTerminalTarget(e)) return;
       // Other editable targets — Session Overview search, session rename,
       // settings inputs, the Live shortcut recorder — must not have the view
       // yanked away while the user is typing, matching the codebase's
-      // isEditableTarget convention. The composer stays exempt: the chords
-      // produce no text there (issue #13175). Shadow-DOM portal hosts
+      // isEditableTarget convention. The composer and the web terminal
+      // helper textarea stay exempt: the chords produce no text there
+      // (issue #13175; xterm owns its own input). Shadow-DOM portal hosts
       // retarget the event to the host element, so resolve the real target.
       const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
       if (
+        !isWebTerminalTarget(e) &&
         isEditableTarget(target) &&
         !target?.closest('[data-web-shell-composer-editor]')
       ) {
@@ -141,6 +150,7 @@ export function useViewShortcuts({
     activeArtifactPanelTabIdRef,
     activePanelRef,
     activeSplitPaneRef,
+    splitPendingSessionIdsRef,
     artifactPanelFullscreen,
     artifactPanelOpenRef,
     artifactPanelRestoredSessionKeyRef,

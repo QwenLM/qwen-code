@@ -1451,9 +1451,13 @@ const {
             unavailable: boolean,
             replayedExit?: boolean,
           ) => void;
+          onLive?: (id: string) => void;
         }
       >(),
+      splitPaneWorkspaces: {} as Record<string, string | undefined>,
       latestSplitViewProps: null as {
+        sessionIds?: string[];
+        onPanesChange?: (ids: string[]) => void;
         onRightPanelOpen?: (request: unknown) => void;
         registerContextUsageControls?: RegisterContextUsageControls;
         onBeforeContextCompress?: (sessionId: string) => void;
@@ -3661,6 +3665,9 @@ vi.doMock('../components/SplitView', async () => {
       onPanesChange?: (ids: string[]) => void;
       onPendingPanesChange?: (ids: string[]) => void;
       onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
+      onActivePaneChange?: (
+        pane: { sessionId: string; workspaceCwd?: string } | undefined,
+      ) => void;
       onOpenGoals?: () => void;
       includeOtherWorkspaces?: boolean;
       workspaceCwd?: string;
@@ -3685,13 +3692,33 @@ vi.doMock('../components/SplitView', async () => {
     }) => {
       testState.latestSplitViewProps = props;
       const { onActivePaneChange, sessionIds } = props;
+      const paneIds =
+        sessionIds && sessionIds.length > 0
+          ? sessionIds
+          : [mockConnection.sessionId ?? 'session-1'];
+      const [selectedPaneId, setSelectedPaneId] = React.useState<
+        string | undefined
+      >(undefined);
+      const activePaneId =
+        selectedPaneId && paneIds.includes(selectedPaneId)
+          ? selectedPaneId
+          : paneIds[0]!;
+      const activeWorkspace = Object.prototype.hasOwnProperty.call(
+        testState.splitPaneWorkspaces,
+        activePaneId,
+      )
+        ? testState.splitPaneWorkspaces[activePaneId]
+        : mockConnection.workspaceCwd;
       React.useEffect(() => {
         onActivePaneChange?.({
-          sessionId: sessionIds?.[0] ?? mockConnection.sessionId ?? 'session-1',
-          workspaceCwd: mockConnection.workspaceCwd,
+          sessionId: activePaneId,
+          workspaceCwd: activeWorkspace,
         });
-        return () => onActivePaneChange?.(undefined);
-      }, [onActivePaneChange, sessionIds]);
+      }, [activePaneId, activeWorkspace, onActivePaneChange]);
+      React.useEffect(
+        () => () => onActivePaneChange?.(undefined),
+        [onActivePaneChange],
+      );
       const artifact = {
         id: 'pane-artifact',
         kind: 'report',
@@ -3744,6 +3771,19 @@ vi.doMock('../components/SplitView', async () => {
       return React.createElement(
         'div',
         { 'data-testid': 'split-view-mock' },
+        ...paneIds.map((paneId) =>
+          React.createElement(
+            'button',
+            {
+              key: paneId,
+              'data-testid': `split-pane-${paneId}`,
+              'data-pane-active': paneId === activePaneId ? '' : undefined,
+              type: 'button',
+              onClick: () => setSelectedPaneId(paneId),
+            },
+            paneId,
+          ),
+        ),
         // Surface the seed so a test can assert the App preserved / restored it.
         React.createElement(
           'span',
@@ -4305,6 +4345,7 @@ vi.doMock('../components/terminal/TerminalPanel', async () => {
         unavailable: boolean,
         replayedExit?: boolean,
       ) => void;
+      onLive?: (id: string) => void;
     }) => {
       testState.terminalPanelProps.set(props.terminalId, props);
       return React.createElement('div', {
@@ -5149,6 +5190,7 @@ beforeEach(() => {
   testState.latestSplitViewProps = null;
   testState.latestArtifactPanelProps = null;
   testState.terminalPanelProps.clear();
+  testState.splitPaneWorkspaces = {};
   testState.artifactPanelExtra = null;
   testState.captureArtifactPanelOnly = false;
   rawEnqueuePrompt.mockClear();

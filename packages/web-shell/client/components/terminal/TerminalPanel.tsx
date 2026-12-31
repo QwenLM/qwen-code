@@ -36,6 +36,7 @@ interface TerminalPanelProps {
     unavailable: boolean,
     replayedExit?: boolean,
   ) => void;
+  onLive?: (id: string) => void;
 }
 
 const releaseCallbacks = new Map<string, () => void>();
@@ -139,6 +140,7 @@ export function TerminalPanel({
   enabled = true,
   unavailable = false,
   onUnavailable,
+  onLive,
 }: TerminalPanelProps) {
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
@@ -150,6 +152,8 @@ export function TerminalPanel({
   const wsRef = useRef<WebSocket | null>(null);
   const unavailableRef = useRef(onUnavailable);
   unavailableRef.current = onUnavailable;
+  const liveRef = useRef(onLive);
+  liveRef.current = onLive;
   const unavailableSeenRef = useRef(unavailable);
   if (unavailable) unavailableSeenRef.current = true;
   const activeRef = useRef(active);
@@ -185,8 +189,7 @@ export function TerminalPanel({
     let releaseRequested = false;
     let releaseFallbackStarted = false;
 
-    let replayedSnapshot = false;
-    let sentInput = false;
+    let exitedAtSnapshot = false;
     const markUnavailable = (replayedExit = false) => {
       surface.markEnded();
       if (replayedExit) unavailableRef.current?.(terminalId, true, true);
@@ -199,18 +202,17 @@ export function TerminalPanel({
       translate: () => tRef.current,
       getSocket: () => wsRef.current,
       sendInput: (data) => {
-        sentInput = true;
         const ws = wsRef.current;
         if (ws?.readyState === WebSocket.OPEN) {
           ws.send(new TextEncoder().encode(data));
         }
       },
       isActive: () => activeRef.current,
-      onSnapshot: (replay) => {
-        replayedSnapshot = replay;
-        sentInput = false;
+      onSnapshot: (_replay, exited) => {
+        exitedAtSnapshot = exited;
+        if (!exited) liveRef.current?.(terminalId);
       },
-      onExit: () => markUnavailable(replayedSnapshot && !sentInput),
+      onExit: () => markUnavailable(exitedAtSnapshot),
       onProtocolMismatch: () => {
         markUnavailable();
         // The mismatch branch already released this PTY; keep release()

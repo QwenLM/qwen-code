@@ -43,7 +43,7 @@ export interface TerminalSurfaceOptions {
    */
   allowRestoreAfterClose?: boolean;
   /** Called when a snapshot control frame is delivered. */
-  onSnapshot?(replay: boolean): void;
+  onSnapshot?(replay: boolean, exited: boolean): void;
   onExit?(): void;
   /** Called when binary output arrives without a snapshot boundary. */
   onProtocolMismatch?(): void;
@@ -76,7 +76,9 @@ export class TerminalSurface {
   private fontSize: number;
   private noticeWritten = false;
   private awaitingSnapshot = true;
-  private snapshot: { replay: boolean; handlesPrimaryDa: boolean } | undefined;
+  private snapshot:
+    | { replay: boolean; handlesPrimaryDa: boolean; exited: boolean }
+    | undefined;
   private restoring: TerminalHost | undefined;
   private disposed = false;
   private endedFlag = false;
@@ -298,6 +300,7 @@ export class TerminalSurface {
         message?: unknown;
         replay?: unknown;
         handlesPrimaryDa?: unknown;
+        exited?: unknown;
       };
       if (
         ctrl.type === 'snapshot' &&
@@ -306,11 +309,13 @@ export class TerminalSurface {
         typeof ctrl.replay === 'boolean' &&
         typeof ctrl.handlesPrimaryDa === 'boolean'
       ) {
+        const exited = ctrl.exited === true;
         this.snapshot = {
           replay: ctrl.replay,
           handlesPrimaryDa: ctrl.handlesPrimaryDa,
+          exited,
         };
-        this.opts.onSnapshot?.(ctrl.replay);
+        this.opts.onSnapshot?.(ctrl.replay, exited);
         return true;
       } else if (ctrl.type === 'exit') {
         this.markEnded();

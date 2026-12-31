@@ -72,3 +72,35 @@ it('assigns the current session to restored legacy terminal tabs', () => {
     ),
   ).toMatchObject({ sessionId: 'session-2' });
 });
+
+it('evicts the oldest session beyond capacity and clears deleted entries', () => {
+  const store = new DeferredTerminalExitStore(2);
+  const sync = (sessionKey: string) =>
+    store.sync(
+      sessionKey,
+      [terminal('t1')],
+      [terminal('t1', { unavailable: true })],
+      [terminal('t1')],
+    );
+
+  sync('s1');
+  sync('s2');
+  expect(store.restore('s1', terminal('t1'))).toMatchObject({
+    unavailable: true,
+  });
+  sync('s3');
+  expect(store.restore('s1', terminal('t1'))).toMatchObject({
+    unavailable: undefined,
+  });
+  expect(store.restore('s2', terminal('t1'))).toMatchObject({
+    unavailable: true,
+  });
+
+  store.delete('s2');
+  expect(store.restore('s2', terminal('t1'))).toMatchObject({
+    unavailable: undefined,
+  });
+  expect(store.restore('s3', terminal('t1'))).toMatchObject({
+    unavailable: true,
+  });
+});

@@ -207,6 +207,7 @@ describe('TerminalPanel', () => {
   });
 
   const onUnavailable = vi.fn();
+  const onLive = vi.fn();
 
   async function render(active = true): Promise<FakeWebSocket> {
     act(() => {
@@ -216,6 +217,7 @@ describe('TerminalPanel', () => {
           cwd="/workspace"
           active={active}
           onUnavailable={onUnavailable}
+          onLive={onLive}
         />,
       );
     });
@@ -534,7 +536,7 @@ describe('TerminalPanel', () => {
     const ws = await render();
     ws.open();
     ws.message(
-      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":true}',
     );
     ws.message(new ArrayBuffer(0));
     ws.message('\x00{"type":"exit","exitCode":0}');
@@ -543,6 +545,7 @@ describe('TerminalPanel', () => {
       true,
       true,
     );
+    expect(onLive).not.toHaveBeenCalled();
     terminalInstances[1]!.write.mock.calls[0]![1]!();
     expect(onUnavailable).toHaveBeenCalledOnce();
   });
@@ -551,13 +554,27 @@ describe('TerminalPanel', () => {
     const ws = await render();
     ws.open();
     ws.message(
-      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":false}',
     );
     ws.message(new ArrayBuffer(0));
     terminalInstances[1]!.write.mock.calls[0]![1]!();
     act(() => terminalInstances[1]!.onData.mock.calls[0]![0]('exit\r'));
     ws.message('\x00{"type":"exit","exitCode":0}');
     expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
+    expect(onLive).toHaveBeenCalledExactlyOnceWith('terminal:one');
+  });
+
+  it('does not flag an exit after reconnecting to a live shell as a replayed exit', async () => {
+    const ws = await render();
+    ws.open();
+    ws.message(
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":false}',
+    );
+    ws.message(new TextEncoder().encode('REVIEW_DONE\r\n').buffer);
+    terminalInstances[1]!.write.mock.calls[0]![1]!();
+    ws.message('\x00{"type":"exit","exitCode":7}');
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
+    expect(onLive).toHaveBeenCalledExactlyOnceWith('terminal:one');
   });
 
   it('reports a non-retryable failure on close and ignores late restore', async () => {

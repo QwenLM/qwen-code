@@ -64,6 +64,7 @@ import {
 } from 'lucide-react';
 import { Button } from '../ui/button';
 import { useTerminalRename } from './use-terminal-rename';
+import type { TerminalUnavailableHandler } from './terminal-tabs';
 import { SessionSourceNavigation } from '../sources/session-source-navigation';
 import { sourceLocation } from '../sources/sourceEntries';
 import { ErrorBoundary } from '../ErrorBoundary';
@@ -611,11 +612,8 @@ interface ArtifactPanelProps {
   onOpenTerminal?: () => void;
   onCreateTerminal?: () => void;
   onRenameTerminal?: (id: string, title: string) => boolean | void;
-  onTerminalUnavailable?: (
-    id: string,
-    unavailable: boolean,
-    replayedExit?: boolean,
-  ) => void;
+  onTerminalUnavailable?: TerminalUnavailableHandler;
+  onTerminalLive?: (id: string) => void;
   /** Open this session's trajectory tab (shown as an empty-state action). */
   onOpenTrajectory?: () => void;
   /**
@@ -903,6 +901,7 @@ export function ArtifactPanel({
   onCreateTerminal,
   onRenameTerminal,
   onTerminalUnavailable,
+  onTerminalLive,
   onOpenTrajectory,
   trajectoryTabId,
   trajectoryNavigation,
@@ -1687,6 +1686,7 @@ export function ArtifactPanel({
                 terminalId={tab.id}
                 unavailable={tab.unavailable}
                 onUnavailable={onTerminalUnavailable}
+                onLive={onTerminalLive}
                 cwd={tab.workspaceCwd ?? workspaceCwd}
                 active={tab.id === activeTab?.id}
                 enabled={tab.initialized !== false}

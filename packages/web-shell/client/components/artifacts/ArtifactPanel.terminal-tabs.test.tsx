@@ -11,31 +11,26 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { ArtifactPanel } from './ArtifactPanel';
 
-const terminalPanelProps = vi.hoisted(() => ({
-  current: undefined as
-    | {
-        terminalId: string;
-        unavailable?: boolean;
-        onUnavailable?: (
-          id: string,
-          unavailable: boolean,
-          replayedExit?: boolean,
-        ) => void;
-      }
-    | undefined,
-}));
+type TerminalPanelProps = {
+  terminalId: string;
+  active?: boolean;
+  enabled?: boolean;
+  unavailable?: boolean;
+  onUnavailable?: (
+    id: string,
+    unavailable: boolean,
+    replayedExit?: boolean,
+  ) => void;
+  onLive?: (id: string) => void;
+};
+
+const terminalPanelProps = vi.hoisted(
+  () => new Map<string, TerminalPanelProps>(),
+);
 
 vi.mock('../terminal/TerminalPanel', () => ({
-  TerminalPanel: (props: {
-    terminalId: string;
-    unavailable?: boolean;
-    onUnavailable?: (
-      id: string,
-      unavailable: boolean,
-      replayedExit?: boolean,
-    ) => void;
-  }) => {
-    terminalPanelProps.current = props;
+  TerminalPanel: (props: TerminalPanelProps) => {
+    terminalPanelProps.set(props.terminalId, props);
     return (
       <div data-testid="terminal-panel" data-terminal-id={props.terminalId} />
     );
@@ -56,12 +51,14 @@ let root: ReturnType<typeof createRoot>;
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  terminalPanelProps.clear();
   vi.unstubAllGlobals();
 });
 
-it('forwards terminal liveness and unavailable updates to the mounted panel', () => {
+it('forwards terminal liveness, state and unavailable updates to mounted panels', () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const onTerminalUnavailable = vi.fn();
+  const onTerminalLive = vi.fn();
   document.body.appendChild(container);
   root = createRoot(container);
   act(() =>
@@ -70,6 +67,12 @@ it('forwards terminal liveness and unavailable updates to the mounted panel', ()
         <ArtifactPanel
           artifacts={[]}
           tabs={[
+            {
+              id: 'live',
+              kind: 'terminal',
+              title: 'Live',
+              initialized: true,
+            },
             {
               id: 'term',
               kind: 'terminal',
@@ -84,16 +87,26 @@ it('forwards terminal liveness and unavailable updates to the mounted panel', ()
           onCloseTab={() => {}}
           onOpenFilePreview={() => {}}
           onTerminalUnavailable={onTerminalUnavailable}
+          onTerminalLive={onTerminalLive}
           onClose={() => {}}
         />
       </I18nProvider>,
     ),
   );
 
-  expect(terminalPanelProps.current).toMatchObject({
+  expect(terminalPanelProps.get('term')).toMatchObject({
     terminalId: 'term',
     unavailable: true,
+    active: true,
   });
-  act(() => terminalPanelProps.current?.onUnavailable?.('term', true));
+  const live = terminalPanelProps.get('live');
+  expect(live?.terminalId).toBe('live');
+  expect(live?.unavailable).toBeUndefined();
+  expect(live?.active).toBe(false);
+  expect(live?.enabled).toBe(true);
+
+  act(() => terminalPanelProps.get('term')?.onUnavailable?.('term', true));
   expect(onTerminalUnavailable).toHaveBeenCalledExactlyOnceWith('term', true);
+  act(() => terminalPanelProps.get('live')?.onLive?.('live'));
+  expect(onTerminalLive).toHaveBeenCalledExactlyOnceWith('live');
 });

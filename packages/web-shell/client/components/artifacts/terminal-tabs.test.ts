@@ -56,7 +56,7 @@ it('keeps terminal reuse within the requested session', () => {
   };
   expect(recentTerminal([first, second], null, '/one', 'B')?.id).toBe('b');
   expect(recentTerminal([first, second], null, '/one', 'A')?.id).toBe('a');
-  expect(recentTerminal([one], null, '/one', 'B')?.id).toBe('1');
+  expect(recentTerminal([one], null, '/one', 'B')).toBeUndefined();
 });
 
 it('restores unavailable state from the in-memory session tabs', () => {
@@ -101,15 +101,16 @@ it('asks once for just the targeted terminals before closing a mixed set', () =>
   expect(confirm).toHaveBeenCalledWith('Stop?\n\nTerminal\nTerminal (3)');
 });
 
-it('skips confirmation for exited or not-yet-attached terminals', () => {
+it('skips confirmation for exited terminals but confirms restored ones', () => {
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   const ended = { ...one, id: 'ended', unavailable: true };
   const restoring = { ...three, id: 'restoring', initialized: false };
   expect(confirmTerminalClose([ended], new Set(['ended']), 'Stop?')).toBe(true);
+  expect(confirm).not.toHaveBeenCalled();
   expect(
     confirmTerminalClose([restoring], new Set(['restoring']), 'Stop?'),
-  ).toBe(true);
-  expect(confirm).not.toHaveBeenCalled();
+  ).toBe(false);
+  expect(confirm).toHaveBeenCalledWith('Stop?\n\nTerminal (3)');
 });
 
 it('refuses renaming a terminal to a sibling terminal title', () => {

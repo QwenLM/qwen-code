@@ -104,6 +104,39 @@ export function useTerminalShortcutState() {
   return { activeSplitPaneRef, reportActiveSplitPane, deferredTerminalExitRef };
 }
 
+export function resolvePanelTerminalTarget(
+  mainView: string,
+  splitPane: ActiveSplitPane | undefined,
+): TerminalTabTarget | null | undefined {
+  if (mainView !== 'split') return undefined;
+  if (!splitPane?.workspaceCwd) return null;
+  return {
+    sessionId: splitPane.sessionId,
+    workspaceCwd: splitPane.workspaceCwd,
+  };
+}
+
+export function applyPanelTerminalTarget(
+  mainView: string,
+  splitPane: ActiveSplitPane | undefined,
+  action: (target?: TerminalTabTarget) => void,
+): void {
+  const target = resolvePanelTerminalTarget(mainView, splitPane);
+  if (target !== null) action(target);
+}
+
+export function isActiveSplitPanePending(
+  mainView: string,
+  splitPane: ActiveSplitPane | undefined,
+  pendingIds: readonly string[],
+): boolean {
+  return (
+    mainView === 'split' &&
+    splitPane !== undefined &&
+    pendingIds.includes(splitPane.sessionId)
+  );
+}
+
 export function resolveTerminalShortcutOpen(
   panelOpen: boolean,
   tabs: readonly ArtifactPanelTab[],
@@ -116,10 +149,7 @@ export function resolveTerminalShortcutOpen(
   const active = tabs.find((tab) => tab.id === activeTabId);
   if (panelOpen && active?.kind === 'terminal') return closeArtifactPanel;
   if (!inSplit) return () => openTerminalTab();
-  if (!splitPane?.workspaceCwd) return null;
-  const target = {
-    sessionId: splitPane.sessionId,
-    workspaceCwd: splitPane.workspaceCwd,
-  };
+  const target = resolvePanelTerminalTarget('split', splitPane);
+  if (!target) return null;
   return () => openTerminalTab(target);
 }
