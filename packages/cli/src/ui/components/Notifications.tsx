@@ -9,6 +9,7 @@ import { Box, Text } from 'ink';
 import { useAppContext } from '../contexts/AppContext.js';
 import { useUIState } from '../contexts/UIStateContext.js';
 import { theme } from '../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../utils/surface-color.js';
 import { StreamingState } from '../types.js';
 import { MouseTarget } from './shared/MouseTarget.js';
 import { UpdateNotification } from './UpdateNotification.js';
@@ -33,7 +34,9 @@ function WarningNoticeRow({ warning }: { warning: string }) {
               <Text
                 wrap="truncate-end"
                 color={hovered ? theme.text.primary : theme.text.secondary}
-                backgroundColor={hovered ? theme.background.surface : undefined}
+                backgroundColor={
+                  hovered ? getInteractiveSurfaceBg() : undefined
+                }
               >
                 {summary}
                 <Text color={hovered ? theme.text.accent : theme.ui.comment}>
@@ -56,7 +59,7 @@ function WarningNoticeRow({ warning }: { warning: string }) {
           {({ hovered }) => (
             <Text
               color={hovered ? theme.text.primary : theme.ui.comment}
-              backgroundColor={hovered ? theme.background.surface : undefined}
+              backgroundColor={hovered ? getInteractiveSurfaceBg() : undefined}
             >
               ×
             </Text>
@@ -115,7 +118,9 @@ export const Notifications = () => {
             {({ hovered }) => (
               <Text
                 color={hovered ? theme.text.primary : theme.ui.comment}
-                backgroundColor={hovered ? theme.background.surface : undefined}
+                backgroundColor={
+                  hovered ? getInteractiveSurfaceBg() : undefined
+                }
               >
                 ×
               </Text>

@@ -11,6 +11,7 @@ import { theme } from '../semantic-colors.js';
 import { useStreamingContext } from '../contexts/StreamingContext.js';
 import { StreamingState } from '../types.js';
 import { RespondingSpinner } from './RespondingSpinner.js';
+import { ShimmerText } from './shared/ShimmerText.js';
 import { WAITING_SPINNER_FRAME } from '../constants.js';
 import { formatDuration, formatTokenCount } from '../utils/formatters.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
@@ -176,9 +177,12 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
             />
           </Box>
           {primaryText && (
-            <Text color={theme.text.secondary} wrap="truncate-end">
-              {primaryText}
-            </Text>
+            <ShimmerText
+              text={primaryText}
+              active={streamingState === StreamingState.Responding}
+              color={theme.text.secondary}
+              wrap="truncate-end"
+            />
           )}
           {!stackCancelAndTimer && renderTimerText(Boolean(primaryText))}
         </Box>

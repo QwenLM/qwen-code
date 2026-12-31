@@ -4,13 +4,14 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityRea
 import com.alibaba.qwen.code.managedagent.persistence.CloneColdDrain.Observation;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitClone.Reservation;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageMarkers.Marker;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -85,9 +86,9 @@ final class ClonePhysicalInventory {
                 require(expected.equals(registration.owner()) && WorkspaceStorageMarkers.FILE_NAME.equals(file.name())
                         && file.regular() && file.links() == 1
                         && parent.device().equals(file.device()) && positive(file.inode()) && inodes.add(file.inode())
-                        && file.changeTime().isAfter(Instant.EPOCH) && file.json().length() <= 4096
-                        && file.json().getBytes(StandardCharsets.UTF_8).length <= 4096
-                        && JSON.writeValueAsString(expected).equals(file.json()));
+                        && file.changeTime().isAfter(Instant.EPOCH) && file.json().length() <= 4096);
+                byte[] observed = ManagedSchemaKeys.identity(file.json());
+                require(observed.length <= 4096 && Arrays.equals(JSON.writeValueAsBytes(expected), observed));
             }
             return roots.isEmpty();
         } catch (IOException | RuntimeException invalid) {
