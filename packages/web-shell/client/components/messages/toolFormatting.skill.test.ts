@@ -83,6 +83,13 @@ it.each([
   'Passphrase is revy-lacuna',
   'Recovery codes 1234 5678 9012 3456',
   'Auth: Basic abcdefgh',
+  'Your OTP is 123456',
+  'verification code 481920',
+  'seed phrase: abandon ability able',
+  'Login admin pass: hunter2',
+  'p4ssw0rd: hunter2',
+  'PIN 4821 unlocks the card',
+  'SSN 123-45-6789 on file',
 ])('omits suspect output %#', (rawOutput) => {
   expect(
     getToolResultSummary({ ...call, rawOutput, args: { query: 'abc' } }),
@@ -98,6 +105,8 @@ it.each([
   'digest algorithm notes',
   'Use sk- as the prefix',
   'task-based_workflow',
+  'Shipped on 2024-07-24',
+  'Ticket 12345678 closed',
   'Ｒｅｖｉｅｗ changes',
   `Read the user's notes; review changes.`,
 ])('keeps ordinary punctuation: %s', (rawOutput) => {
