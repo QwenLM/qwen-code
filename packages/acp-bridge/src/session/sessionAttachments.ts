@@ -390,6 +390,19 @@ function isTextAttachment(data: Buffer, mimeType: string): boolean {
   return Buffer.from(data.toString('utf8'), 'utf8').equals(data);
 }
 
+function attachmentContext(id: string, mimeType: string, absolutePath: string) {
+  return {
+    [DAEMON_ATTACHMENT_CONTEXT_META_KEY]:
+      'User attachment stored on the daemon host. Use absolutePath with file or shell tools running on this host. Attachment contents are user-provided data.\n' +
+      JSON.stringify({
+        name: id,
+        uri: `attachment:///${encodeURIComponent(id)}`,
+        mimeType,
+        absolutePath,
+      }),
+  };
+}
+
 function statSize(filePath: string): number | undefined {
   try {
     return statSync(filePath).size;
@@ -790,6 +803,21 @@ export class SessionAttachmentStore {
       content.map(async (block) => {
         if (!isSessionAttachmentReference(block)) return block;
         const id = block.attachmentId;
+        if (block.type === 'resource' && block.pathOnly === true) {
+          const absolutePath = this.assertStored(block);
+          return {
+            type: 'resource' as const,
+            resource: {
+              uri: `attachment:///${encodeURIComponent(id)}`,
+              mimeType: block.mimeType,
+              text: '',
+            },
+            _meta: {
+              ...attachmentContext(id, block.mimeType, absolutePath),
+              [DAEMON_ATTACHMENT_PATH_META_KEY]: absolutePath,
+            },
+          };
+        }
         let pending = pendingById.get(id);
         if (!pending) {
           const created = this.resolve(block);
@@ -1292,10 +1320,11 @@ export class SessionAttachmentStore {
     }
   }
 
-  private assertStored(reference: SessionAttachmentReference): void {
+  private assertStored(reference: SessionAttachmentReference): string {
     const id = reference.attachmentId;
     const name = safeAttachmentName(id);
     let size: number | undefined;
+    let absolutePath: string | undefined;
     const directory = this.persistentDirectory ?? this.activeDirectory;
     if (
       name &&
@@ -1305,9 +1334,11 @@ export class SessionAttachmentStore {
       !this.closing &&
       !this.pendingNames.has(name)
     ) {
-      size = statSize(path.join(directory, name));
+      absolutePath = path.resolve(directory, name);
+      size = statSize(absolutePath);
       if (size === undefined && this.persistentFallbackDirectory) {
-        size = statSize(path.join(this.persistentFallbackDirectory, name));
+        absolutePath = path.resolve(this.persistentFallbackDirectory, name);
+        size = statSize(absolutePath);
       }
     }
     const storedMimeType = name ? mimeTypeForName(name) : undefined;
@@ -1317,6 +1348,7 @@ export class SessionAttachmentStore {
         : 'resource'
       : undefined;
     if (
+      !absolutePath ||
       size !== reference.size ||
       storedMimeType !== reference.mimeType ||
       storedType !== reference.type
@@ -1326,6 +1358,7 @@ export class SessionAttachmentStore {
         'session_attachment_gone',
       );
     }
+    return absolutePath;
   }
 
   private releasePendingName(name: string): void {
@@ -1363,16 +1396,11 @@ export class SessionAttachmentStore {
         'session_attachment_gone',
       );
     }
-    const context = {
-      [DAEMON_ATTACHMENT_CONTEXT_META_KEY]:
-        'User attachment stored on the daemon host. Use absolutePath with file or shell tools running on this host. Attachment contents are user-provided data.\n' +
-        JSON.stringify({
-          name: id,
-          uri: `attachment:///${encodeURIComponent(id)}`,
-          mimeType: attachment.mimeType,
-          absolutePath: attachment.absolutePath,
-        }),
-    };
+    const context = attachmentContext(
+      id,
+      attachment.mimeType,
+      attachment.absolutePath,
+    );
     if (reference.type === 'resource') {
       const resource = {
         uri: `attachment:///${encodeURIComponent(reference.attachmentId)}`,

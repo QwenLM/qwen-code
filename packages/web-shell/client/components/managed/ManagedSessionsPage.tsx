@@ -4504,6 +4504,7 @@ function ManagedSessionsContent({
                       : undefined,
                   fileReferenceActions: referenceActions,
                   fileUploadTarget: fileReferences.uploadTarget,
+                  managedFileMenu: true,
                   persistFileReferences: true,
                   attachmentsEnabled:
                     attachmentCapability.current.enabled && !active,

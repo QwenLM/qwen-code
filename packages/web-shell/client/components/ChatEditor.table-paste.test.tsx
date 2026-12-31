@@ -416,6 +416,7 @@ it.each([
   (maxBytes, limit, advice) => {
     const client = { uploadWorkspaceFile: vi.fn() };
     mount(false, {
+      managedFileMenu: true,
       fileUploadTarget: { targetKey: 'scoped', client, maxBytes },
     });
     const file = new File(['PK\0'], 'sample.xlsx');

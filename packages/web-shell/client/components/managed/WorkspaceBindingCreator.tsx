@@ -2750,6 +2750,7 @@ export function WorkspaceBindingCreator({
               skillsLoaded={skills.loaded}
               fileReferenceActions={fileReferences.actions}
               fileUploadTarget={fileReferences.uploadTarget}
+              managedFileMenu
               persistFileReferences
               existingFolderWorkspaceSupported={
                 registrationAvailable && Boolean(binding.registration)

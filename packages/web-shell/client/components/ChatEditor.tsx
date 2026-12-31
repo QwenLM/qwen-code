@@ -476,6 +476,7 @@ interface ChatEditorProps {
     createReference(path: string): WebShellComposerTag;
   };
   persistFileReferences?: boolean;
+  managedFileMenu?: boolean;
   attachmentsEnabled?: boolean;
   textAttachmentsEnabled?: boolean;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
@@ -1487,6 +1488,7 @@ export const ChatEditor = memo(
       fileReferenceActions,
       fileUploadTarget,
       persistFileReferences,
+      managedFileMenu = false,
       attachmentsEnabled = workspaceFeaturesEnabled,
       textAttachmentsEnabled = attachmentsEnabled,
       onChatWidthModeChange,
@@ -1531,7 +1533,7 @@ export const ChatEditor = memo(
       atProviders: contextAtProviders,
       fileUploadEnabled,
       fileUploadDirectory,
-      fileDropAction,
+      fileDropAction = managedFileMenu ? undefined : 'attach',
       composerVariant = 'default',
       composerGlowEnabled = false,
       modelPicker,
@@ -3505,6 +3507,7 @@ export const ChatEditor = memo(
             Boolean(onSkillsOpenChange) || Boolean(skills?.length),
           ])}
           workspaceClient={uploadWorkspace?.client}
+          directFilePicker={!managedFileMenu}
           addFileAvailable={attachmentsEnabled}
           imagesOnly={attachmentsEnabled && !textAttachmentsEnabled}
           uploadAvailable={uploadEnabled}
