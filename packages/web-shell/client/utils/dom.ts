@@ -14,6 +14,10 @@ const OPEN_OVERLAY_SURFACE_SELECTOR =
   '[data-slot="popover-content"][data-state="open"], ' +
   '[data-slot="select-content"][data-state="open"], ' +
   '[data-slot="dropdown-menu-content"][data-state="open"], ' +
+  '[data-slot="tooltip-content"][data-state="delayed-open"], ' +
+  '[data-slot="tooltip-content"][data-state="instant-open"], ' +
+  '[data-web-shell-composer-tag-tooltip][data-state="delayed-open"], ' +
+  '[data-web-shell-composer-tag-tooltip][data-state="instant-open"], ' +
   OPEN_MODAL_SURFACE_SELECTOR;
 
 // Modal confirms owned by a component (the Session Overview archive/delete
