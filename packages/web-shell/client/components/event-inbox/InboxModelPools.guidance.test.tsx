@@ -99,6 +99,13 @@ it('explains pauses without advertising a default for conflicting maintenance po
   expect(screen.queryByText(/is the default/)).toBeNull();
 });
 
+it('does not promise a backup when the pool disables fallback', () => {
+  setup([{ ...flash, allowFallback: false }]);
+  expect(screen.getByText('First candidate')).toBeTruthy();
+  expect(screen.queryByText('Backup candidate')).toBeNull();
+  expect(screen.getByText('Fallback disabled')).toBeTruthy();
+});
+
 it('tracks candidate roles by enabled draft order, including when none remain', () => {
   setup([flash]);
   expect(screen.getByText(/Model health at runtime/)).toBeTruthy();

@@ -192,6 +192,8 @@ export function InboxModelPools({
       {pools.map((pool, i) => {
         const { members, purpose } = pool;
         const first = members.findIndex((member) => member.enabled);
+        const backup =
+          pool.allowFallback === false ? 'fallbackDisabled' : 'backupCandidate';
         const field = `pool:${i}`;
         const issue = Array.from(errors).find(([name]) =>
           name.startsWith(`${field}:`),
@@ -306,7 +308,7 @@ export function InboxModelPools({
                           ? 'memberDisabled'
                           : j === first
                             ? 'firstCandidate'
-                            : 'backupCandidate',
+                            : backup,
                       )}
                     </span>
                     <div className="flex min-w-0 flex-wrap items-start gap-2">
