@@ -56,6 +56,7 @@ import type {
   QueuedPrompt,
   ReorderQueuedPrompt,
 } from '../components/QueuedPromptDisplay';
+import { filePromptReference } from '../daemon/session/prompt-attachments';
 import { readWorkspaceFileAsBlob } from '../components/artifacts/artifactUtils';
 import {
   MAX_FILE_ATTACHMENT_DATA_BYTES,
@@ -233,9 +234,11 @@ function annotatedFiles(
     ) {
       return undefined;
     }
-    ranges.push({ start, end });
-    paths.push(annotation.reference.value);
     previousEnd = end;
+    if (normalizeImageMediaType('', annotation.reference.value)) {
+      ranges.push({ start, end });
+      paths.push(annotation.reference.value);
+    }
   }
   let displayText = trimmed;
   for (const range of ranges.reverse()) {
@@ -3378,8 +3381,8 @@ export function useQueuedPrompts({
                     sessionId: targetSessionId,
                   }),
               ),
-              ...fileList.map(
-                async (file) =>
+              ...fileList.map(async (file) =>
+                filePromptReference(
                   await sessionActions.uploadAttachment(
                     {
                       name: file.name,
@@ -3389,6 +3392,8 @@ export function useQueuedPrompts({
                     },
                     { signal: abort.signal, sessionId: targetSessionId },
                   ),
+                  file,
+                ),
               ),
               ...annotatedFileList.map(async (file, index) => {
                 const filePath = annotated!.paths[index]!;

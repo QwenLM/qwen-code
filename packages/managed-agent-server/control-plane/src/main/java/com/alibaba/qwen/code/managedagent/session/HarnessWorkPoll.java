@@ -81,6 +81,8 @@ public class HarnessWorkPoll implements SmartLifecycle {
     private static final long MAX_REQUEST_BYTES = 16L << 20;
     private static final int MAX_PREPARATIONS = 8;
     private static final int MAX_CAPABILITIES_BYTES = 64 << 10;
+    // The capacity of the MEDIUMBLOB column reply_body.
+    private static final int MAX_REPLY_BODY_BYTES = 16_777_215;
     private static final int MAX_SUSPENSION_ENTRIES = 64;
     private static final int MAX_REFUSAL_REASON_LENGTH = 64;
     private static final List<String> REQUIRED_FEATURES = List.of("work-pull/1", "harness-pool-owner/1",
@@ -409,7 +411,8 @@ public class HarnessWorkPoll implements SmartLifecycle {
     /** Records the holder's reply to a request it received in a poll; a request no longer open refuses it. */
     public void reply(String token, String requestId, RequestReply reply) {
         authenticate(token, reply.instanceId(), reply.bootId(), true);
-        if (reply.status() < 100 || reply.status() > 599) {
+        if (reply.status() < 100 || reply.status() > 599
+                || reply.body() != null && reply.body().length > MAX_REPLY_BODY_BYTES) {
             throw new ManagedAgentException(400, "harness_request_reply_invalid", "The Harness request reply is invalid.");
         }
         var answer = new HarnessRequestStore.Reply(reply.status(),

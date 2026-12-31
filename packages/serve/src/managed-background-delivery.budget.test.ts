@@ -83,6 +83,20 @@ describe('the outbox budget that the runs of one worker share', () => {
     expect(waiting.map((run) => run.pendingCount)).toEqual([2, 1]);
   });
 
+  it('gives freed room to every waiting run that fits', async () => {
+    const [reader] = await fillWorker();
+    const waiting = [newRun('first'), newRun('second')];
+    for (const run of waiting) {
+      await write(run, 1, 'small');
+      void write(run, 2);
+    }
+    await settle();
+    expect(waiting.map((run) => run.pendingCount)).toEqual([1, 1]);
+    await reader!.pullForStage({ afterSeq: 7, ackThrough: 7 });
+    await settle();
+    expect(waiting.map((run) => run.pendingCount)).toEqual([2, 2]);
+  });
+
   it('keeps the last output of a stopped run while others fill the worker', async () => {
     await fillWorker();
     const stopped = newRun('stopped');

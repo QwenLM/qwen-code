@@ -5360,6 +5360,10 @@ async function runQwenServeImpl(
           `(${err instanceof Error ? err.message : String(err)}); falling back to defaults.`,
       );
     }
+    for (const warning of runtimeBootSettings?.githubPrTaskSettingsWarnings ??
+      []) {
+      writeStderrLine(`qwen serve: ${warning}`);
+    }
     await sandbox.assertRuntime(
       runtimeBootSettings?.merged,
       'primary workspace runtime',
