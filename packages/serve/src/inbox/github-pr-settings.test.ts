@@ -253,6 +253,17 @@ it.skipIf(process.platform === 'win32')(
           },
         },
         {
+          id: 'ssh',
+          runtime: {
+            trusted: true,
+            workspaceId: 'ssh',
+            generationGuard: { closed: false },
+            routeFileSystemFactory: {
+              sshWorkspace: { host: 'remote', directory: '/' },
+            },
+          },
+        },
+        {
           id: 'other',
           runtime: {
             trusted: true,

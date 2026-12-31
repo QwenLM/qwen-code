@@ -125,6 +125,7 @@ async function createCapabilitiesApp(options?: {
   workspaceCwds?: string[];
   features?: () => string[];
   generatedUiRoutesMounted?: boolean;
+  prSettingsDisabled?: boolean;
   agentCollaborationEnabledFor?: ((cwd: string) => boolean) & {
     forPass?: () => (cwd: string) => boolean;
   };
@@ -164,6 +165,7 @@ async function createCapabilitiesApp(options?: {
     languageCodes: ['en', 'zh', 'auto'],
     daemonEnv: {},
     generatedUiRoutesMounted: options?.generatedUiRoutesMounted,
+    prSettingsDisabled: options?.prSettingsDisabled,
     agentCollaborationEnabledFor: options?.agentCollaborationEnabledFor,
   });
   return {
@@ -351,6 +353,38 @@ describe('GET /capabilities caching and ETag / 304', () => {
     const second = await request(app).get('/capabilities').expect(200);
     expect(second.body.workspaces[0].inboxPrEligible).toBe(false);
     expect(second.body.workspaces[1].inboxPrEligible).toBeUndefined();
+    Object.assign(runtimes[0]!, { provenance: 'existing' });
+    const accepted = await request(app).get('/capabilities').expect(200);
+    expect(accepted.body.workspaces[0].inboxPrEligible).toBeUndefined();
+    Object.assign(runtimes[0]!, { provenance: 'live-conversation' });
+    const live = await request(app).get('/capabilities').expect(200);
+    expect(live.body.workspaces[0].inboxPrEligible).toBe(false);
+  });
+
+  it('marks workspaces ineligible when PR settings routes are disabled', async () => {
+    const { app } = await createCapabilitiesApp({
+      workspaceCount: 2,
+      prSettingsDisabled: true,
+    });
+    const res = await request(app).get('/capabilities').expect(200);
+    expect(
+      res.body.workspaces.map(
+        (row: { inboxPrEligible?: boolean }) => row.inboxPrEligible,
+      ),
+    ).toEqual([false, false]);
+  });
+
+  it('invalidates inboxPrEligible and its ETag when the generation guard closes', async () => {
+    const { app, runtimes } = await createCapabilitiesApp({
+      workspaceCount: 1,
+    });
+    const first = await request(app).get('/capabilities').expect(200);
+    expect(first.body.workspaces[0].inboxPrEligible).toBeUndefined();
+    const etag = first.headers['etag'] as string;
+    runtimes[0]!.generationGuard!.close();
+    const closed = await request(app).get('/capabilities').expect(200);
+    expect(closed.body.workspaces[0].inboxPrEligible).toBe(false);
+    expect(closed.headers['etag']).not.toBe(etag);
   });
 
   it('preserves weak ETag and serves 304 Not Modified on both gzip and identity paths', async () => {

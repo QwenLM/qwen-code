@@ -58,7 +58,17 @@ function mount(
 
 it('submits only the selected public fields and displays the restart notice', async () => {
   const value = settings();
-  const inboxPrSettings = vi.fn().mockResolvedValue(value);
+  const inboxPrSettings = vi
+    .fn()
+    .mockResolvedValueOnce(value)
+    .mockResolvedValueOnce(
+      settings({
+        enabled: true,
+        revision: 'two',
+        modelServiceId: value.models[0],
+        repositories: { 'github.com/team/repo': 'ws' },
+      }),
+    );
   render(mount({ inboxPrSettings }, { workspaces: [workspaces[0]!] }));
   fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
   fireEvent.click(screen.getByRole('checkbox'));
@@ -81,6 +91,9 @@ it('submits only the selected public fields and displays the restart notice', as
     modelServiceId: value.models[0],
     repositories: { 'github.com/team/repo': 'ws' },
   });
+  expect(
+    (screen.getByLabelText('GitHub repository') as HTMLInputElement).value,
+  ).toBe('github.com/team/repo');
   fireEvent.click(screen.getByText('+ GitHub → Workspace'));
   expect(screen.queryByText('Saved. Restart the daemon to apply.')).toBeNull();
 });
@@ -111,8 +124,39 @@ it('ignores a late response from a superseded client', async () => {
   await act(async () => {
     finish(settings({ maxConcurrentTasks: 9 }));
   });
-  expect(input.value).toBe('6');
+  const live = screen.getByLabelText(
+    /Maximum concurrent tasks/,
+  ) as HTMLInputElement;
+  expect(live).toBe(input);
+  expect(live.value).toBe('6');
   expect(screen.queryByDisplayValue('9')).toBeNull();
+});
+
+it('ignores a late rejection from a superseded client', async () => {
+  let fail!: (error: Error) => void;
+  const clientA = {
+    inboxPrSettings: vi.fn(
+      () =>
+        new Promise<ReturnType<typeof settings>>((_resolve, reject) => {
+          fail = reject;
+        }),
+    ),
+  };
+  const clientB = {
+    inboxPrSettings: vi.fn().mockResolvedValue(settings()),
+  };
+  const view = (client: typeof clientA) =>
+    mount(client as unknown as { inboxPrSettings: ReturnType<typeof vi.fn> });
+  const { rerender } = render(view(clientA));
+  rerender(view(clientB));
+  await screen.findByLabelText(/Maximum concurrent tasks/);
+  await act(async () => {
+    fail(new Error('boom'));
+  });
+  expect(screen.getByLabelText(/Maximum concurrent tasks/)).toBeTruthy();
+  expect(
+    screen.queryByText('Could not load PR settings. Refresh to try again.'),
+  ).toBeNull();
 });
 
 it('renders a status message when the initial settings load fails', async () => {
@@ -124,6 +168,67 @@ it('renders a status message when the initial settings load fails', async () => 
   expect((await screen.findByRole('status')).textContent).toBe(
     'Could not load PR settings. Refresh to try again.',
   );
+});
+
+it('renders nothing when the settings route returns 404', async () => {
+  render(
+    mount({
+      inboxPrSettings: vi
+        .fn()
+        .mockRejectedValue(
+          Object.assign(new Error('missing'), { status: 404 }),
+        ),
+    }),
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.queryByText('Automated GitHub PR settings')).toBeNull();
+});
+
+it('clears a load failure when switching to a working client', async () => {
+  const clientA = {
+    inboxPrSettings: vi.fn().mockRejectedValue(new Error('boom')),
+  };
+  const clientB = {
+    inboxPrSettings: vi.fn().mockResolvedValue(settings()),
+  };
+  const view = (client: typeof clientA) =>
+    mount(client as unknown as { inboxPrSettings: ReturnType<typeof vi.fn> });
+  const { rerender } = render(view(clientA));
+  await screen.findByRole('status');
+  rerender(view(clientB));
+  expect(await screen.findByLabelText(/Maximum concurrent tasks/)).toBeTruthy();
+  expect(
+    screen.queryByText('Could not load PR settings. Refresh to try again.'),
+  ).toBeNull();
+});
+
+it('hides the loaded form while a replacement client is pending', async () => {
+  const clientA = {
+    inboxPrSettings: vi.fn().mockResolvedValue(settings()),
+  };
+  let finishB!: (value: ReturnType<typeof settings>) => void;
+  const clientB = {
+    inboxPrSettings: vi.fn(
+      () =>
+        new Promise<ReturnType<typeof settings>>((resolve) => {
+          finishB = resolve;
+        }),
+    ),
+  };
+  const view = (client: typeof clientA) =>
+    mount(client as unknown as { inboxPrSettings: ReturnType<typeof vi.fn> });
+  const { rerender } = render(view(clientA));
+  await screen.findByText('Automated GitHub PR settings');
+  rerender(view(clientB));
+  expect(screen.queryByText('Automated GitHub PR settings')).toBeNull();
+  await act(async () => {
+    finishB(settings({ maxConcurrentTasks: 6 }));
+  });
+  fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
+  expect(screen.getByDisplayValue('6')).toBeTruthy();
 });
 
 it('uses the shared checkbox primitive and settings-specific title', async () => {
@@ -187,10 +292,17 @@ it('disables save when enabled without mappings or a selected model', async () =
   fireEvent.change(screen.getByLabelText('GitHub repository'), {
     target: { value: 'github.com/team/a' },
   });
+  expect(save.disabled).toBe(true);
+  expect(
+    screen.getByText('Select an eligible workspace for every mapping.'),
+  ).toBeTruthy();
   fireEvent.change(screen.getByLabelText('Workspace'), {
     target: { value: 'ws' },
   });
   expect(save.disabled).toBe(true);
+  expect(
+    screen.queryByText('Select an eligible workspace for every mapping.'),
+  ).toBeNull();
   expect(screen.queryByText('Add at least one repository mapping.')).toBeNull();
   expect(screen.getByText('Select a review model.')).toBeTruthy();
   fireEvent.change(screen.getByLabelText('Flash model'), {
@@ -247,9 +359,21 @@ it('keeps save focusable and blocks double submit while saving', async () => {
   const remove = screen.getByRole('button', {
     name: 'Remove mapping 1 (github.com/team/a)',
   }) as HTMLButtonElement;
+  const model = screen.getByLabelText('Flash model') as HTMLSelectElement;
+  const limit = screen.getByLabelText(
+    /Maximum concurrent tasks/,
+  ) as HTMLInputElement;
+  const workspace = screen.getByLabelText('Workspace') as HTMLSelectElement;
+  const add = screen
+    .getByText('+ GitHub → Workspace')
+    .closest('button') as HTMLButtonElement;
   expect(checkbox.disabled).toBe(true);
   expect(repo.disabled).toBe(true);
   expect(remove.disabled).toBe(true);
+  expect(model.disabled).toBe(true);
+  expect(limit.disabled).toBe(true);
+  expect(workspace.disabled).toBe(true);
+  expect(add.disabled).toBe(true);
   fireEvent.click(save);
   expect(inboxPrSettings).toHaveBeenCalledTimes(2);
   await act(async () => {
@@ -270,6 +394,53 @@ it('keeps save focusable and blocks double submit while saving', async () => {
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(false);
+  expect(
+    (screen.getByLabelText('Flash model') as HTMLSelectElement).disabled,
+  ).toBe(false);
+  expect(
+    (screen.getByLabelText(/Maximum concurrent tasks/) as HTMLInputElement)
+      .disabled,
+  ).toBe(false);
+  expect(
+    (screen.getByLabelText('Workspace') as HTMLSelectElement).disabled,
+  ).toBe(false);
+  expect(
+    screen.getByText('+ GitHub → Workspace').closest('button')!.disabled,
+  ).toBe(false);
+});
+
+it('re-enables controls and allows retry after a failed save', async () => {
+  const value = settings({
+    repositories: { 'github.com/team/a': 'ws' },
+  });
+  const inboxPrSettings = vi
+    .fn()
+    .mockResolvedValueOnce(value)
+    .mockRejectedValueOnce(new Error('409'))
+    .mockResolvedValueOnce(value);
+  render(mount({ inboxPrSettings }));
+  fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
+  const form = screen.getByText('Save for next daemon start').closest('form')!;
+  const save = screen
+    .getByText('Save for next daemon start')
+    .closest('button') as HTMLButtonElement;
+  fireEvent.click(save);
+  await screen.findByText(
+    'Could not save. Refresh and check the operator configuration.',
+  );
+  expect(form.getAttribute('aria-busy')).toBe('false');
+  expect(save.disabled).toBe(false);
+  expect((screen.getByRole('checkbox') as HTMLButtonElement).disabled).toBe(
+    false,
+  );
+  expect(
+    (screen.getByLabelText('GitHub repository') as HTMLInputElement).disabled,
+  ).toBe(false);
+  fireEvent.click(save);
+  await waitFor(() => expect(inboxPrSettings).toHaveBeenCalledTimes(3));
+  expect(
+    await screen.findByText('Saved. Restart the daemon to apply.'),
+  ).toBeTruthy();
 });
 
 it('validates maxConcurrentTasks range and keeps typed zero visible', async () => {
@@ -381,6 +552,114 @@ it('keeps stable row identity and moves focus after removal and addition', async
   );
 });
 
+it('keeps focus when removing a row that uncovers a preserved collision', async () => {
+  render(
+    mount(
+      {
+        inboxPrSettings: vi.fn().mockResolvedValue(
+          settings({
+            repositories: {
+              'github.com/team/a': 'ws',
+              'github.com/team/b': 'ws-b',
+            },
+          }),
+        ),
+      },
+      { lockedCwd: '/work' },
+    ),
+  );
+  fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
+  fireEvent.change(screen.getByLabelText('GitHub repository'), {
+    target: { value: 'github.com/team/b' },
+  });
+  expect(screen.getByRole('group', { name: 'Mapping 2' })).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: 'Remove mapping 1 (github.com/team/b)',
+    }),
+  );
+  expect(document.activeElement).not.toBe(document.body);
+});
+
+it('falls back to the form when removal disables the add button', async () => {
+  render(
+    mount(
+      {
+        inboxPrSettings: vi.fn().mockResolvedValue(
+          settings({
+            repositories: { 'github.com/team/a': 'ws' },
+          }),
+        ),
+      },
+      { workspaces: [], lockedCwd: '/work' },
+    ),
+  );
+  fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: 'Remove mapping 1 (github.com/team/a)',
+    }),
+  );
+  expect(document.activeElement).not.toBe(document.body);
+  expect((document.activeElement as HTMLElement).tagName).toBe('FORM');
+});
+
+it('keeps row focus when a save response reconciles rows', async () => {
+  const value = settings({
+    modelServiceId: 'test-flash(openai)',
+    repositories: { 'github.com/team/a': 'ws' },
+  });
+  const inboxPrSettings = vi
+    .fn()
+    .mockResolvedValueOnce(value)
+    .mockResolvedValueOnce(
+      settings({
+        revision: 'two',
+        modelServiceId: 'test-flash(openai)',
+        repositories: { 'github.com/team/a': 'ws' },
+      }),
+    );
+  render(mount({ inboxPrSettings }));
+  fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
+  const repo = screen.getByLabelText('GitHub repository') as HTMLInputElement;
+  repo.focus();
+  fireEvent.submit(repo.closest('form')!);
+  await screen.findByText('Saved. Restart the daemon to apply.');
+  const liveRepo = screen.getByLabelText(
+    'GitHub repository',
+  ) as HTMLInputElement;
+  expect(liveRepo).toBe(repo);
+  expect(document.activeElement).toBe(liveRepo);
+});
+
+it('clears the saved notice when the checkbox, model, or limit changes', async () => {
+  const value = settings({
+    modelServiceId: 'test-flash(openai)',
+    repositories: { 'github.com/team/a': 'ws' },
+  });
+  const inboxPrSettings = vi.fn().mockResolvedValue(value);
+  render(mount({ inboxPrSettings }));
+  fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
+  const save = () =>
+    screen.getByText('Save for next daemon start').closest('button')!;
+  fireEvent.click(save());
+  await screen.findByText('Saved. Restart the daemon to apply.');
+  fireEvent.click(screen.getByRole('checkbox'));
+  expect(screen.queryByText('Saved. Restart the daemon to apply.')).toBeNull();
+  fireEvent.click(save());
+  await screen.findByText('Saved. Restart the daemon to apply.');
+  fireEvent.change(screen.getByLabelText('Flash model'), {
+    target: { value: '' },
+  });
+  expect(screen.queryByText('Saved. Restart the daemon to apply.')).toBeNull();
+  fireEvent.click(save());
+  await screen.findByText('Saved. Restart the daemon to apply.');
+  fireEvent.change(screen.getByLabelText(/Maximum concurrent tasks/), {
+    target: { value: '2' },
+  });
+  expect(screen.queryByText('Saved. Restart the daemon to apply.')).toBeNull();
+});
+
 it('shows unavailable stored workspaces and disables add and save', async () => {
   render(
     mount(
@@ -484,6 +763,40 @@ it('surfaces colliding preserved mappings for removal', async () => {
   );
   expect(save.disabled).toBe(false);
   expect(screen.queryByText('Repositories must be unique.')).toBeNull();
+});
+
+it('surfaces malformed preserved mappings for removal', async () => {
+  render(
+    mount(
+      {
+        inboxPrSettings: vi.fn().mockResolvedValue(
+          settings({
+            repositories: {
+              'github.com/team/a': 'ws',
+              'github.com/team': 'ws-b',
+            },
+          }),
+        ),
+      },
+      { lockedCwd: '/work' },
+    ),
+  );
+  fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
+  const malformed = screen.getByRole('group', { name: 'Mapping 2' });
+  expect(malformed.textContent).toContain('github.com/team — ws-b');
+  expect(
+    screen.getByText('Repositories must look like github.com/owner/repo.'),
+  ).toBeTruthy();
+  const save = screen
+    .getByText('Save for next daemon start')
+    .closest('button')!;
+  expect(save.disabled).toBe(true);
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: 'Remove mapping 2 (github.com/team)',
+    }),
+  );
+  expect(save.disabled).toBe(false);
 });
 
 it('localizes empty catalog copy, labels, and summary in Japanese', async () => {

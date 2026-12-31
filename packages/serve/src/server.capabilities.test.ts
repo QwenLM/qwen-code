@@ -933,6 +933,7 @@ describe('createServeApp', () => {
           workspaceCwd: WS_BOUND,
           primary: true,
           bridge: primaryBridge,
+          generationGuard: createWorkspaceGenerationGuard(),
         }),
       ]);
       const app = createServeApp(baseOpts, undefined, {
@@ -963,8 +964,8 @@ describe('createServeApp', () => {
           trusted: true,
           codexDiagnostics: true,
           generatedUiAvailable: false,
-          inboxPrEligible: false,
           workflowsEnabled: false,
+          workspaceGeneration: expect.any(String),
         },
       ]);
 
@@ -1339,6 +1340,7 @@ describe('createServeApp', () => {
           workspaceCwd: '/conversations',
           primary: false,
           bridge: fakeBridge(),
+          generationGuard: createWorkspaceGenerationGuard(),
         }),
         displayName: 'Conversations',
         provenance: 'live-conversation',
@@ -1349,6 +1351,7 @@ describe('createServeApp', () => {
           workspaceCwd: WS_BOUND,
           primary: true,
           bridge: primaryBridge,
+          generationGuard: createWorkspaceGenerationGuard(),
         }),
         liveRuntime,
       ]);
@@ -1376,6 +1379,7 @@ describe('createServeApp', () => {
         generatedUiAvailable: false,
         inboxPrEligible: false,
         workflowsEnabled: false,
+        workspaceGeneration: expect.any(String),
         kind: 'live',
       });
       expect(response.body.features).not.toContain('multi_workspace_sessions');

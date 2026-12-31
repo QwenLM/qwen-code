@@ -19,8 +19,7 @@ const repositoryPattern =
   /^github\.com\/[a-z0-9][a-z0-9-]{0,38}\/(?!\.{1,2}$)[\w.-]{1,100}$/i;
 
 function validRepository(repo: string) {
-  const value = repo.trim();
-  return value.length <= 394 && repositoryPattern.test(value);
+  return repositoryPattern.test(repo.trim());
 }
 
 export function GitHubPrSettings({
@@ -100,13 +99,31 @@ function ReviewForm({
     Object.entries(value.repositories).map(([repo, workspace]) =>
       makeRow(repo, workspace, !lockedCwd || canEdit(workspace)),
     );
+  const reconcileRows = (value: Settings, previousRows: Row[]) => {
+    const remaining = [...previousRows];
+    return Object.entries(value.repositories).map(([repo, workspace]) => {
+      const matchIndex = remaining.findIndex(
+        (row) =>
+          row.workspace === workspace &&
+          row.repo.trim().toLowerCase() === repo.trim().toLowerCase(),
+      );
+      const editable = !lockedCwd || canEdit(workspace);
+      if (matchIndex >= 0) {
+        const [match] = remaining.splice(matchIndex, 1);
+        return { ...match, repo, workspace, editable };
+      }
+      return makeRow(repo, workspace, editable);
+    });
+  };
   const [draft, setDraft] = useState(initial);
   const [rows, setRows] = useState<Row[]>(() => rowsFrom(initial));
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const focusTargets = useRef(new Map<string, HTMLElement>());
   const pendingFocus = useRef<string | null>(null);
+  const restoreFocus = useRef<HTMLElement | null>(null);
   const addRef = useRef<HTMLButtonElement | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
   const registerFocus =
     (key: string) => (element: HTMLInputElement | HTMLButtonElement | null) => {
       if (element) focusTargets.current.set(key, element);
@@ -118,21 +135,22 @@ function ReviewForm({
 
   const allRows = rows.map((row) => [row.repo, row.workspace] as const);
   const repositoryKeys = allRows.map(([name]) => name.trim().toLowerCase());
-  const repositoryCounts = new Map<string, number>();
-  for (const key of repositoryKeys) {
-    repositoryCounts.set(key, (repositoryCounts.get(key) ?? 0) + 1);
-  }
-  const hiddenPreserved = (row: Row) =>
-    !row.editable &&
-    eligible(row.workspace) &&
-    validRepository(row.repo) &&
-    repositoryCounts.get(row.repo.trim().toLowerCase()) === 1;
-  const readOnlyRows = rows.filter(
-    (row) => !row.editable && !hiddenPreserved(row),
-  );
-  const shownRows = rows.filter((row) => row.editable || !hiddenPreserved(row));
-  const unavailablePreserved = readOnlyRows.some(
-    (row) => !eligible(row.workspace),
+  const shownRowsFor = (candidateRows: Row[]) => {
+    const counts = new Map<string, number>();
+    for (const row of candidateRows) {
+      const key = row.repo.trim().toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const hiddenPreserved = (row: Row) =>
+      !row.editable &&
+      eligible(row.workspace) &&
+      validRepository(row.repo) &&
+      counts.get(row.repo.trim().toLowerCase()) === 1;
+    return candidateRows.filter((row) => row.editable || !hiddenPreserved(row));
+  };
+  const shownRows = shownRowsFor(rows);
+  const unavailablePreserved = shownRows.some(
+    (row) => !row.editable && !eligible(row.workspace),
   );
   const repositories = Object.fromEntries(
     allRows.map(([, id], index) => [repositoryKeys[index]!, id]),
@@ -187,8 +205,32 @@ function ReviewForm({
     pendingFocus.current = null;
     const target =
       pending === 'add' ? addRef.current : focusTargets.current.get(pending);
-    if (target && !(target as HTMLButtonElement).disabled) target.focus();
+    if (target && !(target as HTMLButtonElement).disabled) {
+      target.focus();
+      return;
+    }
+    if (addRef.current && !addRef.current.disabled) {
+      addRef.current.focus();
+      return;
+    }
+    formRef.current?.focus();
   }, [rows]);
+
+  useEffect(() => {
+    if (busy) return;
+    const target = restoreFocus.current;
+    restoreFocus.current = null;
+    if (
+      target?.isConnected &&
+      formRef.current?.contains(target) &&
+      !(target as HTMLButtonElement).disabled
+    ) {
+      target.focus();
+      return;
+    }
+    if (formRef.current && !formRef.current.contains(document.activeElement))
+      formRef.current.focus();
+  }, [busy]);
 
   function editRows(next: Row[]) {
     setRows(next);
@@ -202,9 +244,11 @@ function ReviewForm({
   }
   function removeRow(row: Row) {
     const index = shownRows.findIndex((candidate) => candidate.key === row.key);
-    const next = shownRows[index + 1];
+    const remaining = rows.filter((candidate) => candidate.key !== row.key);
+    const remainingShown = shownRowsFor(remaining);
+    const next = remainingShown[index];
     pendingFocus.current = next ? `remove:${next.key}` : 'add';
-    editRows(rows.filter((candidate) => candidate.key !== row.key));
+    editRows(remaining);
   }
 
   return (
@@ -213,10 +257,14 @@ function ReviewForm({
         {t('eventInbox.prSettings.title')}
       </summary>
       <form
+        ref={formRef}
+        tabIndex={-1}
         aria-busy={busy}
         onSubmit={async (e) => {
           e.preventDefault();
           if (invalid || busy) return;
+          const active = document.activeElement;
+          restoreFocus.current = active instanceof HTMLElement ? active : null;
           setBusy(true);
           try {
             const { revision, enabled, modelServiceId, maxConcurrentTasks } =
@@ -229,7 +277,7 @@ function ReviewForm({
               repositories,
             });
             setDraft(value);
-            setRows(rowsFrom(value));
+            setRows(reconcileRows(value, rows));
             setStatus(t('eventInbox.prSettings.saved'));
           } catch {
             setStatus(t('eventInbox.prSettings.error'));

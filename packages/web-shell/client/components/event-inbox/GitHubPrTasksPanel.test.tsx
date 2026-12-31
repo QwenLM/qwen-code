@@ -262,6 +262,35 @@ describe('GitHubPrTasksPanel', () => {
     expect(screen.getByText('Tokens: 0 / Unknown')).toBeTruthy();
   });
 
+  it('does not invent zero cached tokens when cached usage is unknown', async () => {
+    const load = vi.fn().mockResolvedValue({
+      summary: {
+        inputTokens: 4,
+        outputTokens: 0,
+        cachedTokens: null,
+        totalTokens: 4,
+        requests: 1,
+        unknownRequests: 0,
+      },
+      requests: [
+        {
+          inputTokens: 4,
+          outputTokens: 0,
+          cachedTokens: null,
+          totalTokens: 4,
+        },
+      ],
+      maxRequests: 10,
+      maxTokens: 500,
+      elapsedMs: 1000,
+    });
+    render(panel(vi.fn(), [{ ...secondReview, state: 'failed' }], load));
+    fireEvent.click(screen.getByText('Token usage'));
+    const table = await screen.findByRole('table');
+    expect(table.textContent).not.toContain('(0%)');
+    expect(screen.getAllByText('Unknown').length).toBeGreaterThan(0);
+  });
+
   it('renders localized token labels in zh-CN', async () => {
     const load = vi.fn().mockResolvedValue({
       summary: {
@@ -584,7 +613,7 @@ describe('WorkspacePrTasks', () => {
   });
 
   it('hides superseded client tasks until the new client resolves', async () => {
-    let finishB!: (tasks: readonly (typeof review)[]) => void;
+    let finishB!: (tasks: GitHubPrTasksPanelProps['tasks']) => void;
     const clientA = {
       getInboxPrTasks: vi.fn().mockResolvedValue([secondReview]),
       getInboxPrReport: vi.fn(),
@@ -593,7 +622,7 @@ describe('WorkspacePrTasks', () => {
     const clientB = {
       getInboxPrTasks: vi.fn(
         () =>
-          new Promise<readonly (typeof review)[]>((resolve) => {
+          new Promise<GitHubPrTasksPanelProps['tasks']>((resolve) => {
             finishB = resolve;
           }),
       ),
@@ -642,6 +671,76 @@ describe('WorkspacePrTasks', () => {
     expect(signals.at(-1)!.aborted).toBe(true);
   });
 
+  it('ignores a stale response after revision change and stops polling after unmount', async () => {
+    vi.useFakeTimers();
+    let finishFirst!: (tasks: GitHubPrTasksPanelProps['tasks']) => void;
+    const client = {
+      getInboxPrTasks: vi
+        .fn()
+        .mockReturnValueOnce(
+          new Promise<GitHubPrTasksPanelProps['tasks']>((resolve) => {
+            finishFirst = resolve;
+          }),
+        )
+        .mockResolvedValue([review]),
+      getInboxPrReport: vi.fn(),
+      getInboxPrUsage: vi.fn(),
+    };
+    const { rerender, unmount } = render(view(client, 'tools-ws', 0));
+    await flush();
+    expect(client.getInboxPrTasks).toHaveBeenCalledTimes(1);
+    rerender(view(client, 'tools-ws', 1));
+    await flush();
+    expect(client.getInboxPrTasks).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('acme/tools #42')).toBeTruthy();
+    await act(async () => {
+      finishFirst([]);
+    });
+    await flush();
+    expect(screen.getByText('acme/tools #42')).toBeTruthy();
+    unmount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30000);
+    });
+    await flush();
+    expect(client.getInboxPrTasks).toHaveBeenCalledTimes(2);
+  });
+
+  it('arms the next poll only after the in-flight request settles', async () => {
+    vi.useFakeTimers();
+    let finish!: (tasks: GitHubPrTasksPanelProps['tasks']) => void;
+    const client = {
+      getInboxPrTasks: vi
+        .fn()
+        .mockReturnValueOnce(
+          new Promise<GitHubPrTasksPanelProps['tasks']>((resolve) => {
+            finish = resolve;
+          }),
+        )
+        .mockResolvedValue([review]),
+      getInboxPrReport: vi.fn(),
+      getInboxPrUsage: vi.fn(),
+    };
+    render(view(client));
+    await flush();
+    expect(client.getInboxPrTasks).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    await flush();
+    expect(client.getInboxPrTasks).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finish([secondReview]);
+    });
+    await flush();
+    expect(screen.getByText('acme/tools #43')).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30000);
+    });
+    await flush();
+    expect(client.getInboxPrTasks).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps tasks across a failed poll and recovers on a later poll', async () => {
     vi.useFakeTimers();
     const client = {
@@ -677,12 +776,12 @@ describe('WorkspacePrTasks', () => {
   });
 
   it('hides the previous workspace rows until the new workspace resolves', async () => {
-    let finishNew!: (tasks: readonly (typeof review)[]) => void;
+    let finishNew!: (tasks: GitHubPrTasksPanelProps['tasks']) => void;
     const client = {
       getInboxPrTasks: vi.fn((workspaceId: string) =>
         workspaceId === 'old-ws'
           ? Promise.resolve([{ ...secondReview, workspaceId: 'old-ws' }])
-          : new Promise<readonly (typeof review)[]>((resolve) => {
+          : new Promise<GitHubPrTasksPanelProps['tasks']>((resolve) => {
               finishNew = resolve;
             }),
       ),

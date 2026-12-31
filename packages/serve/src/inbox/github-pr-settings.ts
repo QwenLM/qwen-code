@@ -181,6 +181,7 @@ export async function prSettings(
         !runtime?.trusted ||
         runtime.workspaceId !== workspaceId ||
         runtime.generationGuard?.closed !== false ||
+        runtime.routeFileSystemFactory?.sshWorkspace ||
         (runtime.provenance && runtime.provenance !== 'existing')
       )
         throw new Error('Workspace unavailable');

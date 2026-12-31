@@ -444,6 +444,8 @@ export function EventInboxPanel({
     (w) =>
       w.trusted && !w.ssh && w.kind !== 'live' && w.inboxPrEligible !== false,
   );
+  const hasLockedPrWorkspace =
+    !workspaceCwd || prWorkspaces.some((w) => w.cwd === workspaceCwd);
   const lockedWorkspaceIds = useMemo(() => {
     if (!workspaceCwd) return undefined;
     return [
@@ -1354,26 +1356,22 @@ export function EventInboxPanel({
     prSettingsRefresh,
   ]);
   const prClient = workspace.client;
-  const visibleTaskWorkspaces = prPanelsVisible
-    ? disambiguateWorkspaceLabels(
-        (visibleWorkspaces ?? [])
-          .filter(
-            (entry) =>
-              entry.trusted &&
-              !entry.ssh &&
-              entry.kind !== 'live' &&
-              entry.inboxPrEligible !== false &&
-              (entry.cwd === scopedWorkspaceCwd || includeOtherWorkspaces) &&
-              (workspaceFilter === ALL_WORKSPACES_FILTER ||
-                workspaceFilter === entry.cwd),
-          )
-          .map((entry) => ({
-            entry,
-            cwd: entry.cwd,
-            label: workspaceLabelOf(entry.cwd),
-          })),
+  const taskWorkspaces = disambiguateWorkspaceLabels(
+    (visibleWorkspaces ?? [])
+      .filter(
+        (entry) =>
+          entry.trusted &&
+          !entry.ssh &&
+          entry.kind !== 'live' &&
+          entry.inboxPrEligible !== false &&
+          (entry.cwd === scopedWorkspaceCwd || includeOtherWorkspaces),
       )
-    : [];
+      .map((entry) => ({
+        entry,
+        cwd: entry.cwd,
+        label: workspaceLabelOf(entry.cwd),
+      })),
+  );
   function clearFilters() {
     setFilter('all');
     setBinding('all');
@@ -1990,18 +1988,16 @@ export function EventInboxPanel({
                 </Button>
               </div>
             )}
-            {available && prClient && (
-              <>
-                <div hidden={!prPanelsVisible}>
-                  <GitHubPrSettings
-                    key={prSettingsKey}
-                    client={prClient}
-                    lockedCwd={workspaceCwd}
-                    workspaces={prWorkspaces}
-                  />
-                </div>
-                {visibleTaskWorkspaces.map(({ entry, label }) => (
-                  <WorkspacePrTasks
+            {prClient && hasLockedPrWorkspace && (
+              <div hidden={!prPanelsVisible}>
+                <GitHubPrSettings
+                  key={prSettingsKey}
+                  client={prClient}
+                  lockedCwd={workspaceCwd}
+                  workspaces={prWorkspaces}
+                />
+                {taskWorkspaces.map(({ entry, label }) => (
+                  <div
                     key={JSON.stringify([
                       workspace.baseUrl,
                       scopedWorkspaceCwd,
@@ -2009,13 +2005,20 @@ export function EventInboxPanel({
                       entry.cwd,
                       entry.workspaceGeneration,
                     ])}
-                    client={prClient}
-                    workspaceId={entry.id}
-                    revision={recoveryRevision}
-                    workspaceLabel={label}
-                  />
+                    hidden={
+                      workspaceFilter !== ALL_WORKSPACES_FILTER &&
+                      workspaceFilter !== entry.cwd
+                    }
+                  >
+                    <WorkspacePrTasks
+                      client={prClient}
+                      workspaceId={entry.id}
+                      revision={recoveryRevision}
+                      workspaceLabel={label}
+                    />
+                  </div>
                 ))}
-              </>
+              </div>
             )}
             {available && activeTab === 'inbox' && !searchQuery.trim() && (
               <InboxRecovery
