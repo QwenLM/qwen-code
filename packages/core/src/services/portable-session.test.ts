@@ -172,6 +172,30 @@ async function readBack(destination: string, jsonl: string) {
 const temp = () => mkdtemp(join(tmpdir(), 'portable-session-'));
 
 describe('preparePortableSession', () => {
+  it('preserves only safe skill attribution across export and import', async () => {
+    const destination = await temp();
+    const skillActivation = { trigger: 'manual', source: 'user' };
+    const display = { displayText: '/probe sample', hookContext: '' };
+    const exported = preparePortableSession(
+      history({
+        ...user,
+        systemPayload: {
+          ...display,
+          skillActivation: { ...skillActivation, path: '/private' },
+        },
+      }),
+      source,
+    );
+    const imported = preparePortableSession(exported.jsonl, source, {
+      sessionId: target,
+      cwd: destination,
+    });
+    const { replay } = await readBack(destination, imported.jsonl);
+    expect(
+      replay?.records.find((r) => r.uuid === user.uuid)?.systemPayload,
+    ).toEqual({ ...display, skillActivation });
+  });
+
   it('rejects side tasks instead of exposing inherited messages', () => {
     const rows = history(
       {

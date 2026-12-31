@@ -58,7 +58,7 @@ class ManagedAgentReadEntries {
     private final AgentSessionPolicies sessionPolicies;
     private final AgentLifecycleOperations lifecycleOperations;
     private final AgentExecutionOperations executionOperations;
-    private final JdbcShellEnvironmentStore shellEnvironments;
+    private final JdbcTurnSettingsStore turnSettings;
 
     ManagedAgentReadEntries(AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries,
             AgentSessionContentSearch sessionContentSearch,
@@ -66,7 +66,7 @@ class ManagedAgentReadEntries {
             AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff, AgentStoreRows storeRows,
             AgentTurnPhaseTimings turnPhaseTimings,
             AgentSessionPolicies sessionPolicies, AgentLifecycleOperations lifecycleOperations,
-            AgentExecutionOperations executionOperations, JdbcShellEnvironmentStore shellEnvironments) {
+            AgentExecutionOperations executionOperations, JdbcTurnSettingsStore turnSettings) {
         this.sessionCommands = sessionCommands;
         this.sessionQueries = sessionQueries;
         this.sessionContentSearch = sessionContentSearch;
@@ -79,15 +79,15 @@ class ManagedAgentReadEntries {
         this.sessionPolicies = sessionPolicies;
         this.lifecycleOperations = lifecycleOperations;
         this.executionOperations = executionOperations;
-        this.shellEnvironments = shellEnvironments;
+        this.turnSettings = turnSettings;
     }
 
     AgentTurnPhaseTimings turnPhaseTimings() {
         return turnPhaseTimings;
     }
 
-    JdbcShellEnvironmentStore shellEnvironments() {
-        return shellEnvironments;
+    JdbcTurnSettingsStore turnSettings() {
+        return turnSettings;
     }
 
     AgentStoreRows storeRows() {
@@ -207,8 +207,8 @@ class ManagedAgentReadEntries {
     }
 
     public List<WebShellModelOption> modelOptions(
-            String tenantId, String actorId, boolean hostModelCatalogSupported) {
-        return sessionQueries.modelOptions(tenantId, actorId, hostModelCatalogSupported);
+            String tenantId, String actorId, boolean hostModelCatalogSupported, boolean modelReasoningSupported) {
+        return sessionQueries.modelOptions(tenantId, actorId, hostModelCatalogSupported, modelReasoningSupported);
     }
 
     public Map<String, WebShellModelSelection> findModelSelections(String tenantId,

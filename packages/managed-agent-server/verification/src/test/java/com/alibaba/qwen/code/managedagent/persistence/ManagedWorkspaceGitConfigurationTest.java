@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles;
 import com.alibaba.qwen.code.managedagent.api.ManagedWorkspaceGitController;
 import com.alibaba.qwen.code.managedagent.api.WorkspaceDiscoveryController;
 import com.alibaba.qwen.code.managedagent.api.WorkspaceGitCommands;
+import com.alibaba.qwen.code.managedagent.config.ManagedGitCloneConfiguration;
 import com.alibaba.qwen.code.managedagent.config.ManagedWorkspaceGitConfiguration;
 import com.alibaba.qwen.code.managedagent.config.ManagedWorkspaceGitConfiguration.StopVerifier;
 import com.alibaba.qwen.code.managedagent.config.ManagedWorkspaceGitConfiguration.Supervisor;
@@ -16,7 +17,6 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Runner;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
-import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.WorkspaceSummary;
 import com.alibaba.qwen.code.managedagent.workspace.WorkspaceDiscoveryService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityReader;
@@ -92,12 +92,13 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
         beans.registerSingleton("preview", mock(ManagedGitHubPrPreview.class));
         beans.registerSingleton("inspector", new WorkspaceGitInspector(files));
         beans.registerSingleton("mapper", json);
-        context.register(ManagedWorkspaceGitConfiguration.class, ManagedWorkspaceGitController.class, WorkspaceDiscoveryController.class);
+        context.register(ManagedWorkspaceGitConfiguration.class, ManagedGitCloneConfiguration.class,
+                ManagedWorkspaceGitController.class, WorkspaceDiscoveryController.class);
         context.refresh();
         return context;
     }
 
-    private WorkspaceSummary summary(AnnotationConfigApplicationContext context) {
+    private WorkspaceDiscoveryController.WebShellItem summary(AnnotationConfigApplicationContext context) {
         return context.getBean(WorkspaceDiscoveryController.class)
                 .webShellGet(tenant, new WorkspaceDiscoveryController.GetRequest(workspace)).getBody();
     }

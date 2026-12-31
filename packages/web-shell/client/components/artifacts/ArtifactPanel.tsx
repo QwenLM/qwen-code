@@ -987,7 +987,11 @@ export function ArtifactPanel({
     [],
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
-  const { status: sideTaskStatus, onStatus } = useSideTaskStatus(
+  const {
+    status: sideTaskStatus,
+    onStatus,
+    onCancelled,
+  } = useSideTaskStatus(
     workspace.client,
     workspaceCwd,
     sideTaskAvailable ? currentSessionId : undefined,
@@ -1946,6 +1950,7 @@ export function ArtifactPanel({
               }
               onCreated={onSideTaskCreated ?? ignoreSideTaskCreated}
               onStatus={onStatus}
+              onCancelled={onCancelled}
               onTitleChange={onSideTaskTitleChange ?? ignoreSideTaskTitleChange}
               onInitialPromptRefused={onSideTaskInitialPromptRefused}
               onRightPanelOpen={onNestedRightPanelOpen}

@@ -113,7 +113,7 @@ export const prCommand: SlashCommand = {
   supportedModes: ['interactive', 'non_interactive', 'acp'] as const,
   // Optional: bare /pr lists the session's bindings.
   argumentHint:
-    '[number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+    '[number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   action: async (context, args) => {
     const config = context.services.config;
     if (!config) {
@@ -127,13 +127,13 @@ export const prCommand: SlashCommand = {
     const sessionId = config.getSessionId();
     const input = args.trim();
     const usage = t(
-      'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+      'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
     );
     const invalidReference = {
       type: 'message',
       messageType: 'error',
       content: t(
-        'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+        'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
       ),
     } as const;
 
@@ -178,8 +178,15 @@ export const prCommand: SlashCommand = {
     }
 
     if (/^depends(?:\s|$)/.test(input)) {
-      const [, deliveryRaw, upstreamRaw, extra] = input.split(/\s+/);
-      if (!deliveryRaw || !upstreamRaw || extra) return invalidReference;
+      const [, deliveryRaw, upstreamRaw, flag, extra] = input.split(/\s+/);
+      if (
+        !deliveryRaw ||
+        !upstreamRaw ||
+        extra ||
+        (flag && (flag !== '--if-empty' || upstreamRaw === 'clear'))
+      ) {
+        return invalidReference;
+      }
       const deliveryRef = parseDependencyUrl(deliveryRaw);
       const unsupported = {
         type: 'message',
@@ -205,11 +212,15 @@ export const prCommand: SlashCommand = {
       } as const;
       if (state === 'unresolved') return unreadable;
       try {
-        const result = await setSessionPrDependency(
-          sessionService.getPrSessionPathForArchiveState(sessionId, state),
-          deliveryRef.url,
-          upstreamUrl,
+        const path = sessionService.getPrSessionPathForArchiveState(
+          sessionId,
+          state,
         );
+        const result = flag
+          ? await setSessionPrDependency(path, deliveryRef.url, upstreamUrl, {
+              ifEmpty: true,
+            })
+          : await setSessionPrDependency(path, deliveryRef.url, upstreamUrl);
         if (result.status !== 'ok') {
           const number = String(deliveryRef.number);
           switch (result.status) {
@@ -242,6 +253,14 @@ export const prCommand: SlashCommand = {
                   { number },
                 ),
               };
+            case 'conflict':
+              return {
+                type: 'message',
+                messageType: 'error',
+                content: t(
+                  'PR dependency conflict. Refresh with /pr before retrying.',
+                ),
+              };
             case 'self':
               return {
                 type: 'message',
@@ -259,13 +278,15 @@ export const prCommand: SlashCommand = {
           }
         }
         const pr = result.pr;
-        try {
-          sessionService.emitSessionPrBound(sessionId, {
-            number: pr.number,
-            url: pr.url,
-          });
-        } catch {
-          // Persistence already succeeded; the next catalog read reconciles it.
+        if (!result.unchanged) {
+          try {
+            sessionService.emitSessionPrBound(sessionId, {
+              number: pr.number,
+              url: pr.url,
+            });
+          } catch {
+            // Persistence already succeeded; the next catalog read reconciles it.
+          }
         }
         return {
           type: 'message',

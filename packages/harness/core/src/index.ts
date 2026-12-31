@@ -517,6 +517,10 @@ export type {
 } from './core/turn-hooks.js';
 export type { QueryBusinessContext } from './core/query-business-context.js';
 export type {
+  BeforeInterTurnDrain,
+  InterTurnDrainScope,
+} from './core/query-params.js';
+export type {
   GetModelPolicyCallback,
   GetModelPolicyResult,
   ModelPolicyLabels,
@@ -738,7 +742,11 @@ export {
 } from './permissions/config-checker-deps.js';
 export { PermissionModeUnavailableError } from './permissions/manager/policy.js';
 export type { PermissionPolicySnapshot } from './permissions/manager/policy.js';
-export { permissionRulesFromStartup } from './permissions/settings/startup-rules.js';
+export {
+  diskPermissionRulesFromLoadedSettings,
+  permissionRulesFromStartup,
+} from './permissions/settings/startup-rules.js';
+export { resolveStartupPermissionMode } from './permissions/settings/startup-mode.js';
 export {
   hasManagedPermissionRulesOnly,
   loadPermissionRulesFromLoadedSettings,

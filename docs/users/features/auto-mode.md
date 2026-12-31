@@ -13,20 +13,26 @@ For an introduction, see the
 When you're in Auto Mode, Qwen Code checks tool permissions before invoking
 the classifier.
 
-1. **Non-shell fast path** — Built-in file reads and searches, selected
-   metadata tools, and ordinary in-workspace file and notebook edits can skip
-   the classifier.
-   - Edits/writes targeting outside the workspace (`external_write`) and shell
-     calls whose working directory is outside the workspace
-     (`external_directory`) fall back to manual approval.
-   - Third-party MCP tools (`mcp__*`) go through the classifier unless a
-     tool-level `permissions.allow` rule applies. In a trusted workspace,
-     tools from a server marked `trust: true` still go through the classifier
-     even with that rule.
+1. **Routine operations** — Ordinary local file reads, image crops, searches
+   and directory listings can run without confirmation or a classifier call,
+   including outside the workspace. Network shares and known credential paths
+   retain the external access check. Reading a file grants no write access.
+   - Ordinary workspace and temporary file edits can skip review. This includes
+     the project's scratch directory. Other local writes outside the workspace
+     normally go to the classifier. Protected external writes still require
+     confirmation unless already authorized.
+   - Auto can load plain text from bundled Skills and trusted user installations
+     without review. Skill arguments, model changes, hooks, grants and project
+     Skills still require review in interactive sessions. Subsequent calls have
+     their own permission checks.
+   - A trusted MCP server can skip review for a tool explicitly named in
+     `includeTools` when its annotations declare a closed-world, non-destructive
+     read. Project or workspace servers and tools with an app or an invocation
+     guard do not qualify.
    - Pending sub-agent launches, web requests, task changes, media processing,
-     scheduling, skill invocations, and artifact publication go through the
-     classifier. Cross-workspace `create_sub_session` calls require review
-     even when an explicit allow rule applies.
+     scheduling and artifact publication go through the classifier.
+     Cross-workspace `create_sub_session` calls require review even when an
+     explicit allow rule applies.
    - Writes targeting protected configuration, instruction, or persistence
      surfaces (`AGENTS.md`, `QWEN.md`, `QWEN.local.md`, configured context
      filenames, `package.json`, `Makefile`, `GNUmakefile`, `justfile`,
@@ -45,11 +51,17 @@ the classifier.
    `git clean -f`, `git stash drop`, `terraform`/`pulumi`/`cdk destroy`) and
    `git commit --amend` on executable command heads (ignoring inert text in
    quotes, comments, and data heredocs when the shell can be resolved).
-   Only commands recognized as read-only can skip the classifier.
-   Project scripts such as `npm test` go through review even when
-   `permissions.allow` matches. Every segment of a compound command,
-   including redirections on a heredoc header, contributes to the read-only
-   decision.
+   The default checks for Shell and Monitor allow recognized read-only
+   commands on paths that `read_file` allows by default. In Auto Mode, Shell
+   can also run recognized read-only commands in other local directories
+   after risk screening. Other external working directories still require
+   confirmation without a grant.
+   In a trusted workspace, a specific allow rule can also cover a simple
+   metadata lookup, help or status command, such as `Bash(catalog table get)`
+   for `catalog table get orders`. A generic allow rule or a query-like name
+   alone is insufficient. Simple build, test and data processing commands
+   can skip review under full execution sandbox enforcement with networking
+   disabled. Compound commands and redirections still undergo analysis.
    The following conditions can require review for an otherwise allowed call.
    - Writes, redirections (including `$HOME`/`${HOME}`), `git config` writes,
      heredocs/herestrings, or interpreter/archive commands targeting protected
@@ -197,9 +209,9 @@ de-duplicated.
 
 ### Classify all shell commands
 
-In-workspace commands that Qwen Code recognizes as read-only, such as a
-routine `git status`, can skip the classifier. Project scripts such as
-`npm test` still require review under an explicit allow rule.
+A routine `git status` can skip the classifier. Outside a fully enforced
+network-closed sandbox, project scripts such as `npm test` still require
+review even with an explicit allow rule.
 Set `classifyAllShell` to `true` to send shell commands that would otherwise
 be approved to the classifier.
 
@@ -268,14 +280,33 @@ Auto Mode protects you from getting stuck:
   falls back to the standard manual-approval prompt. This catches the case
   where the agent keeps trying minor variants of a forbidden command, or keeps
   re-issuing a command the destructive guard refuses.
-- After **2 consecutive unavailable** results (classifier API failures),
-  later calls skip the known-broken classifier and go directly to manual
-  approval. The first unavailable result already asks; the threshold avoids
-  repeatedly waiting for classifier retries.
+- After **two consecutive classifier service failures**, actions that need the
+  classifier go straight to manual approval for **30 seconds**, even if you
+  choose **Allow once** each time. Cancellation, oversized conversations and
+  local prompt errors don't count as service failures. If reviews overlap,
+  opening the pause freezes its state: any review still in flight no longer
+  affects the pause; while no pause is open, a success only clears failures
+  that started before it.
+- After the pause, the next eligible action uses the normal classifier unless
+  an existing denial limit is active, including the 2-consecutive-unavailable
+  guard below. Other actions needing classification still ask while that review
+  runs. A valid decision (including a block) restores normal reviews. Another
+  service failure doubles the pause up to five minutes. There are no background
+  checks.
+- Separately, after **2 consecutive unavailable** results (classifier API
+  failures, an oversized transcript, or a failed prompt build), later calls skip
+  the known-broken classifier and go directly to manual approval, even after the
+  30-second pause. The first unavailable result already asks; the threshold
+  avoids repeatedly waiting for classifier retries. Rejecting the prompt leaves
+  this guard active; approving a fallback, allowing an action, or switching
+  modes clears the consecutive counters.
 
-The session stays in Auto Mode unless you explicitly select the switch option.
-Only the fallback call goes through manual approval. The counters reset when
-you approve the fallback call or switch modes.
+The pause applies to Auto Mode classifier reviews in the CLI and ACP scheduler
+paths, for the current session and model configuration; hosted `qwen serve`
+AUTO classification calls the classifier directly and is not covered yet. An
+unchanged model route keeps the pause across authentication refreshes.
+Switching approval modes resets it. Existing manual approval rules and denial
+limits still apply; the pause never authorizes an action.
 
 If you find yourself constantly hitting fallback, the most likely causes
 are an outage on the classifier API or hints that need tuning. Switch to
@@ -317,9 +348,10 @@ While diagnosing, switch back to Default Mode: `/approval-mode default`.
 
 **"Falling back to manual approval"**
 
-You've hit either the 3-consecutive-block or 2-consecutive-unavailable
-guard. Approve or reject the prompt as you normally would. After one
-approved fallback the consecutive counter resets.
+Common causes are the **3-consecutive-block** or **2-consecutive-unavailable**
+guard, or the 30-second classifier service pause. Approve or reject the prompt
+as you normally would. Approving a fallback resets the consecutive denial
+counters, but doesn't end a service pause.
 
 **The classifier sees sensitive data in my prompts**
 
@@ -342,9 +374,9 @@ tightened over time.
 - **Not a substitute for `deny` rules.** The classifier is best-effort.
   For commands or tools you're sure should never run, put them in
   `permissions.deny` (or `permissions.ask` to always require confirmation).
-- **MCP tools are judged on their arguments, not verified behaviour.**
-  In a trusted workspace, Auto Mode still reviews calls to servers marked
-  `trust: true` because server trust also covers tools the server adds later.
+- **MCP metadata relies on the server.** Only grant trust to servers you
+  control or have verified. Auto reviews tools added under server-wide
+  trust unless they meet the named read-only criteria above.
   With `permissions.autoMode.mcp.forwardArguments: false`, the classifier
   sees only the tool name. Expect most MCP calls it reviews to be blocked.
 

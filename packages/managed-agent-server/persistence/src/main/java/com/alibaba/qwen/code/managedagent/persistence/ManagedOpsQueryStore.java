@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.Recover
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RecoveryCleanupRetryItem;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RecoveryInboxSnapshot;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RecoveryStorageFenceItem;
+import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RuntimeWorkSnapshot;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.TenantTopEntry;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsQueryPort;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -36,6 +37,8 @@ import java.util.Set;
         isolation = Isolation.READ_COMMITTED, readOnly = true)
 public class ManagedOpsQueryStore implements ManagedOpsQueryPort {
     private static final String NOW = ManagedSchemaTime.SQL_NOW;
+    private static final String SETTLED_OPERATION_STATES =
+            "('COMPLETED', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'CONFIRMED', 'EXPIRED')";
     private static final long FIFTEEN_MINUTES_MS = 15L * 60_000L;
     private static final long TWENTY_FOUR_HOURS_MS = 24L * 3_600_000L;
     private static final int TOP_TENANT_CANDIDATE_LIMIT = 200;
@@ -68,9 +71,9 @@ public class ManagedOpsQueryStore implements ManagedOpsQueryPort {
                 + " WHERE maintenance_id IS NOT NULL OR mount_state <> 'READY'");
         long cleanupRetries = count("SELECT COUNT(*) FROM ma_hosted_cleanup_retry");
         long pendingOps = count("SELECT COUNT(*) FROM ma_operation"
-                + " WHERE state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'CONFIRMED')");
+                + " WHERE state NOT IN " + SETTLED_OPERATION_STATES);
         long expiredLeaseOps = count("SELECT COUNT(*) FROM ma_operation"
-                + " WHERE state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'CONFIRMED')"
+                + " WHERE state NOT IN " + SETTLED_OPERATION_STATES
                 + " AND claim_until IS NOT NULL AND claim_until <= ?", now);
         long deadLetterDeliveries = count("SELECT COUNT(*) FROM ma_delivery"
                 + " WHERE transport_state IN ('rejected', 'unknown', 'orphaned', 'failed')");
@@ -327,6 +330,27 @@ public class ManagedOpsQueryStore implements ManagedOpsQueryPort {
     }
 
     @Override
+    public RuntimeWorkSnapshot queryRuntimeWork(String provisionRequestId) {
+        // The request id is the binding id and its generation, and only the binding id has an index.
+        int generation = provisionRequestId.lastIndexOf(':');
+        String bindingId = generation < 0 ? provisionRequestId : provisionRequestId.substring(0, generation);
+        long now = databaseNow();
+        return jdbc.query("SELECT COUNT(e.id), COALESCE(SUM(CASE WHEN e.execution_call_id LIKE '%:process'"
+                        + " THEN 1 ELSE 0 END), 0) FROM ma_runtime_binding b LEFT JOIN ma_tool_execution e"
+                        + " ON e.binding_id = b.binding_id AND e.runtime_generation = b.runtime_generation"
+                        + " AND e.execution_state NOT IN ('SETTLED', 'ABANDONED')"
+                        + " WHERE b.binding_id = ? AND b.provision_request_id = ? GROUP BY b.id",
+                rows -> {
+                    if (!rows.next()) {
+                        return null;
+                    }
+                    long background = rows.getLong(2);
+                    return new RuntimeWorkSnapshot(
+                            now, provisionRequestId, rows.getLong(1) - background, background);
+                }, bindingId, provisionRequestId);
+    }
+
+    @Override
     public QueuesSummarySnapshot queryQueuesSummary() {
         long now = databaseNow();
         long since24h = Math.max(0L, now - TWENTY_FOUR_HOURS_MS);
@@ -334,12 +358,12 @@ public class ManagedOpsQueryStore implements ManagedOpsQueryPort {
                 "SELECT state, COUNT(*) FROM ma_operation GROUP BY state ORDER BY state");
         Map<String, Long> pendingByKind = queryCountsByKey(
                 "SELECT operation_kind, COUNT(*) FROM ma_operation"
-                        + " WHERE state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'CONFIRMED')"
+                        + " WHERE state NOT IN " + SETTLED_OPERATION_STATES
                         + " GROUP BY operation_kind ORDER BY operation_kind");
         long pendingOps = count("SELECT COUNT(*) FROM ma_operation"
-                + " WHERE state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'CONFIRMED')");
+                + " WHERE state NOT IN " + SETTLED_OPERATION_STATES);
         long expiredLeaseOps = count("SELECT COUNT(*) FROM ma_operation"
-                + " WHERE state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'CONFIRMED')"
+                + " WHERE state NOT IN " + SETTLED_OPERATION_STATES
                 + " AND claim_until IS NOT NULL AND claim_until <= ?", now);
         long activeSchedules = count("SELECT COUNT(*) FROM ma_schedule"
                 + " WHERE state = 'live' AND is_enabled = 1");

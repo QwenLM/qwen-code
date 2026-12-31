@@ -782,8 +782,24 @@ it.each([503, 401])(
       } else {
         expect(document.querySelector('[role=dialog]')).toBeNull();
         expect(
-          container.querySelector('[aria-label="Session actions: Task s1"]'),
+          container.querySelector(
+            'nav [aria-label="Session actions: Task s1"]',
+          ),
         ).toBeNull();
+        await act(async () =>
+          container
+            .querySelector<HTMLElement>(
+              'button[data-managed-header-actions-trigger]',
+            )!
+            .dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+            ),
+        );
+        expect(
+          [...document.querySelectorAll('[role=menuitem]')].some(
+            (i) => i.textContent === 'Git',
+          ),
+        ).toBe(false);
       }
     } finally {
       await act(async () => root.unmount());
