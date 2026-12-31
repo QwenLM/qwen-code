@@ -3562,6 +3562,7 @@ export function createDaemonSessionActions({
               createdSessionContext.kind === 'standalone'
                 ? getStandaloneConnectionState(nextSession.session)
                 : undefined,
+            retainedWorktree: undefined,
             error: undefined,
             errorStatus: undefined,
             transcriptTooLarge: undefined,
