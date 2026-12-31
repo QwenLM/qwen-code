@@ -22,6 +22,7 @@ import type { Content } from '@google/genai';
 import type { Config } from '../config/config.js';
 import { isContextLengthExceededError } from '../utils/contextLengthError.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { isAbortError } from '../utils/errors.js';
 import { runSideQuery } from '../utils/sideQuery.js';
 import {
   buildClassifierSystemPrompt,
@@ -96,6 +97,13 @@ export interface ClassifierResult {
    * represents infrastructure failure rather than policy judgement.
    */
   unavailable?: boolean;
+  /**
+   * True only for failures that prove the classifier service is unhealthy
+   * (stage deadlines, transport errors, invalid replies). False for
+   * cancellation, context overflow and prompt construction, and absent when
+   * no stage signal is passed. A subset of `unavailable`.
+   */
+  serviceFailure?: boolean;
   /** Which stage produced the final verdict. */
   stage: 'fast' | 'thinking' | 'main';
 }
@@ -253,6 +261,7 @@ export async function classifyAction(
           'main',
           overallStart,
           mainModel,
+          mainSignal,
         );
       }
     }
@@ -262,6 +271,7 @@ export async function classifyAction(
       'fast',
       overallStart,
       getModelLabel(input.config),
+      stage1Signal,
     );
   }
 
@@ -309,6 +319,7 @@ export async function classifyAction(
         },
       },
     })) as Stage2Response;
+    stage2Signal.throwIfAborted();
   } catch (err) {
     if (input.signal.aborted) throw err;
     // Stage 1 said block; stage 2 review failed. Honor stage 1's signal but
@@ -321,6 +332,7 @@ export async function classifyAction(
       shouldBlock: true,
       reason: 'Stage 1 flagged this as risky; stage 2 review was unavailable.',
       unavailable: true,
+      serviceFailure: isServiceFailure(err, stage2Signal),
       model: getModelLabel(input.config),
       durationMs: Date.now() - overallStart,
       stage: 'thinking',
@@ -418,12 +430,20 @@ export function sanitizeClassifierReason(raw: string): string {
   );
 }
 
+function isServiceFailure(error: unknown, signal: AbortSignal): boolean {
+  return (
+    signal.aborted ||
+    (!isAbortError(error) && !isContextLengthExceededError(error))
+  );
+}
+
 function failUnavailable(
   baseMessage: string,
   err: unknown,
   stage: ClassifierResult['stage'],
   startedAt: number,
   model: string,
+  signal?: AbortSignal,
 ): ClassifierResult {
   const reason = isContextLengthExceededError(err)
     ? 'Conversation transcript exceeds classifier context window'
@@ -431,7 +451,8 @@ function failUnavailable(
   // Log the underlying error so operators can distinguish timeout / API /
   // schema-validation / context-overflow failure modes when AUTO mode
   // starts routing every call to manual approval. The public `ClassifierResult`
-  // only carries the sanitized `reason` and `unavailable` flag.
+  // carries the sanitized `reason`, `unavailable`, and the stricter
+  // `serviceFailure` subset that drives classifier health.
   debugLogger.warn(
     `failUnavailable stage=${stage} model=${model} ` +
       `durationMs=${Date.now() - startedAt} ` +
@@ -441,6 +462,7 @@ function failUnavailable(
     shouldBlock: true,
     reason,
     unavailable: true,
+    serviceFailure: signal !== undefined && isServiceFailure(err, signal),
     model,
     durationMs: Date.now() - startedAt,
     stage,
