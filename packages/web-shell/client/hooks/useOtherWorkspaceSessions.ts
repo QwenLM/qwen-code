@@ -55,10 +55,11 @@ export interface OtherWorkspaceSessionsResult {
    * is scheduled the moment the store becomes active again.
    */
   notReadyCwds: string[];
-  /** The subset of `queriedCwds` whose last catalog fetch settled with an error. */
+  /** Workspaces with an error still needing a catalog notice. */
   erroredCwds: string[];
   stale: boolean;
-  reload: () => Promise<void>;
+  /** Only a failure in the requested workspace rejects the combined refresh. */
+  reload: (failOnErrorCwd?: string) => Promise<void>;
 }
 
 const EMPTY: DaemonSessionSummary[] = [];
@@ -70,6 +71,7 @@ export function useOtherWorkspaceSessions(
   pollIntervalMs?: number,
   shouldPollWorkspace?: (workspaceCwd: string) => boolean,
   sourceType: string = WEB_SHELL_SESSION_SOURCE_TYPE,
+  reportedError?: Error | null,
 ): OtherWorkspaceSessionsResult {
   const workspace = useWorkspace();
   const client = workspace.client;
@@ -201,12 +203,16 @@ export function useOtherWorkspaceSessions(
     const errored: string[] = [];
     snapshots.forEach((snapshot, index) => {
       const cwd = queries[index]?.workspaceCwd;
-      if (cwd && (snapshot.error !== undefined || liveStateErrors.has(cwd))) {
+      if (
+        cwd &&
+        ((snapshot.error && snapshot.error !== reportedError) ||
+          liveStateErrors.has(cwd))
+      ) {
         errored.push(cwd);
       }
     });
     return errored;
-  }, [enabled, liveStateErrors, queries, snapshots]);
+  }, [enabled, liveStateErrors, queries, reportedError, snapshots]);
   const stale = useMemo(
     () =>
       enabled &&
@@ -218,10 +224,19 @@ export function useOtherWorkspaceSessions(
       ),
     [enabled, snapshots],
   );
-  const reload = useCallback(async () => {
-    if (queries.length === 0) return;
-    await Promise.allSettled(queries.map((query) => store.refresh(query)));
-  }, [queries, store]);
+  const reload = useCallback(
+    async (failOnErrorCwd?: string) => {
+      await Promise.all(
+        queries.map((query) => {
+          const request = store.refresh(query);
+          return query.workspaceCwd === failOnErrorCwd
+            ? request
+            : request.catch(() => undefined);
+        }),
+      );
+    },
+    [queries, store],
+  );
 
   return {
     sessions,

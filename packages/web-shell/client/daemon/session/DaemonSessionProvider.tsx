@@ -2857,6 +2857,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             if (suppliedSession) {
               nextSession = suppliedSession;
             } else if (targetSessionId) {
+              retained.track(effectSessionContext, targetSessionId);
               const standalone = effectSessionContext?.kind === 'standalone';
               const standaloneAdapter = standalone
                 ? sessionAdapterRef.current
