@@ -125,7 +125,10 @@ function resolveLocalSourceImport(
   importer: string,
   specifier: string,
 ): string | undefined {
-  const basePath = resolve(dirname(importer), specifier);
+  const servePackagePrefix = '@qwen-code/serve/';
+  const basePath = specifier.startsWith(servePackagePrefix)
+    ? resolve(cliPackageRoot, 'src', specifier.slice(servePackagePrefix.length))
+    : resolve(dirname(importer), specifier);
   const candidates = specifier.endsWith('.js')
     ? [`${basePath.slice(0, -3)}.ts`, `${basePath.slice(0, -3)}.tsx`]
     : [
@@ -173,7 +176,9 @@ function collectStaticSourceGraph(entryFile: string): StaticSourceGraph {
         hasRuntimeValue = exportDeclarationHasRuntimeValue(statement);
       }
       if (!specifier || !hasRuntimeValue) continue;
-      if (!specifier.startsWith('.')) {
+      const isLocalSpecifier =
+        specifier.startsWith('.') || specifier.startsWith('@qwen-code/serve/');
+      if (!isLocalSpecifier) {
         externalValueImports.add(specifier);
         continue;
       }
@@ -554,6 +559,13 @@ describe('CLI entry import boundary', () => {
 
     expect(graph.localFiles).toContain('src/managed-local-serve.ts');
     expect(graph.localFiles).not.toContain('src/run-qwen-serve.ts');
+    expect(
+      graph.unresolvedLocalImports.filter(
+        (entry) =>
+          entry !==
+          'src/managed-local-runtime.ts -> ./managed-runtime-manifest.json',
+      ),
+    ).toEqual([]);
   });
 });
 
