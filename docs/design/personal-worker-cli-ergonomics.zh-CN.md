@@ -67,6 +67,7 @@
     - `qwen worker service status [--config <path>]`（输出结构化 JSON，完整保留含空格的 launchd 状态、PID、日志路径或命令以及不含凭据的 Worker 配置摘要）
     - `qwen worker service restart`（macOS 使用 `launchctl kickstart -k` 并在未加载时回退 `bootstrap`；Linux 使用 `systemctl --user restart`）
     - `qwen worker service logs [--lines|-n <count>] [--follow|-f]`（macOS 读取 `~/.qwen/logs/personal-worker.{out,err}.log` 尾部有界 2 MiB 窗口或以 `tail -n <N> -f -- ...` 跟踪；Linux 调用 `journalctl --user` 并设置 32 MiB `maxBuffer`，覆盖最大 10,000 行参数范围）
+    - Linux 服务命令只在 `/usr/bin` 和 `/bin` 中查找 `systemctl` 和 `journalctl`，持续跟踪日志时也一样。若工具只安装在自定义 PATH 中，CLI 会报告无法找到该命令。
   - **`connect --install-service`**：与 `--start` 互斥；在消费一次性注册令牌前预先校验当前平台是否支持后台服务以及 CLI 入口是否可安装，配对完成后直接安装并启动后台服务。异步执行管理器命令，让 CLI 在安装期间也能处理信号。若安装期间收到中止信号，则不打印成功摘要并将 `process.exitCode` 设为 `sig.exitCode()`（SIGINT 为 130，SIGTERM 为 143）；若安装失败与中止信号竞争，仍会打印说明凭据已保存以及 `qwen worker service install` 修复命令的诊断信息。若配对成功而非中止场景下安装失败，错误信息明确告知凭据已写入配置，并指引修复原因后执行 `qwen worker service install`。
   - **不支持的平台**：非 macOS / Linux 平台明确报错并提示改用系统服务管理器运行 `qwen worker start`。
 

@@ -176,17 +176,31 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     '/bin/node cli.js',
     '-/bin/node -/opt/cli.js',
     './bin/qwen',
-    '@/bin/qwen',
-    '|/bin/qwen',
   ])('does not guess launcher paths for %s', async (launcher) => {
     await fs.writeFile(
       file,
       `[Service]\nEnvironment=PATH=/usr/bin:/bin\nWorkingDirectory=${root}\nExecStart=${launcher} worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
     );
     await expect(add(path.join(root, 'workspace'))).rejects.toThrow(
-      /cannot determine/i,
+      `Cannot determine the launcher in ${file}. Use absolute paths`,
     );
   });
+
+  it.each(['@', '|'])(
+    'rejects %s invocation syntax even when only disconnecting',
+    async (prefix) => {
+      await fs.writeFile(
+        file,
+        `[Service]\nExecStart=${prefix}/bin/qwen worker runner start --config ${configPath} --manager-config "${manager}"\n`,
+      );
+      await expect(assertRunnerDisconnected('/tmp/other.json')).rejects.toThrow(
+        /cannot determine/i,
+      );
+      await expect(add(path.join(root, 'workspace'))).rejects.toThrow(
+        /cannot determine/i,
+      );
+    },
+  );
 
   it('allows a parked service with an ignored true command', async () => {
     await fs.writeFile(file, '[Service]\nExecStart=-/bin/true\n');
@@ -266,6 +280,15 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     'Environment=NODE_PATH=/opt/modules',
     'Environment=BASH_ENV=/opt/startup',
     'Environment=ENV=/opt/startup',
+  ])('refuses %s even alongside a valid PATH', async (setting) => {
+    await install(`Environment=PATH=/usr/bin:/bin\n${setting}`);
+    await expect(add(path.join(root, 'workspace'))).rejects.toThrow(
+      'Check the Environment directive',
+    );
+    await assertRunnerDisconnected('/tmp/other.json');
+  });
+
+  it.each([
     'Environment=PATH=%h/bin',
     'Environment=PATH=/opt/%u/bin',
     'Environment=PATH=relative:/usr/bin',

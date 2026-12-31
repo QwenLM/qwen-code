@@ -30,7 +30,7 @@ qwen worker runner disable
 
 CLI 需要显式指定配对文件的绝对路径。动态参数、隐式配对、无法解析的包装命令或 systemd 覆盖配置可能导致 `worker connect`、`worker disconnect`、`worker roots add` 和 `worker start --root` 也被禁止操作其他配对。添加根目录时，CLI 也会检查手工修改过的服务单元中的 PATH。请使用启动器的绝对路径，只设置一次 PATH，并明确写出各项绝对路径。若 systemd 提示服务定义已变更，请先检查变更，再运行 `systemctl --user daemon-reload`。外部环境文件、动态占位符或搜索路径覆盖设置可能导致检查无法完成。请先停止 Runner，移除覆盖文件或手工修改的服务单元后重试。即使用户总线离线，CLI 也会检查登录用户和当前 shell 的主目录、共享用户服务、按短横线前缀匹配的覆盖目录和 `service.d`。改为启用 Shell 或远程明文 HTTP 的配对前，先卸载 Runner 服务。启用 Runner 之前，先停止通过 `--root` 临时覆盖根目录的前台 Worker，已安装的服务只能检查持久化的根目录。
 
-请使用已安装的 `qwen` 启动器，或用 Node.js 运行 `cli.js` 或 `index.js`。`start` 和 `enable` 都会检查当前 PATH，包括相对工作目录的路径。管理服务时只在 `/usr/bin` 和 `/bin` 中查找 `systemctl`。CLI 会检查 Node.js 解释器和 `env` 包装命令中明确写出的 PATH。显式指定 `--config` 时可以保留 `QWEN_PERSONAL_WORKER_CONFIG`，其他包装命令中的变量赋值可能阻止配对变更。
+请使用已安装的 `qwen` 启动器，或用 Node.js 运行 `cli.js` 或 `index.js`。`start` 和 `enable` 都会检查当前 PATH，包括相对工作目录的路径。管理服务时只在 `/usr/bin` 和 `/bin` 中查找 `systemctl` 和 `journalctl`。CLI 会检查 Node.js 解释器和 `env` 包装命令中明确写出的 PATH。显式指定 `--config` 时可以保留 `QWEN_PERSONAL_WORKER_CONFIG`，其他包装命令中的变量赋值可能阻止配对变更。
 
 修改管理器配置前先执行 `qwen worker runner disable`，改完后重新执行 `enable`，让 systemd 根据新的排空和关停时长生成停止超时设置。单独重启会沿用原有的超时时间。
 

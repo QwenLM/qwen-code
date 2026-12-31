@@ -460,10 +460,16 @@ export function assertRunnerLauncher(
   checkLauncherPaths(launcher, roots);
 }
 
-function checkLauncherPaths(launcher: string[], roots: readonly string[]) {
+function checkLauncherPaths(
+  launcher: string[],
+  roots: readonly string[],
+  file = unit,
+) {
   const paths = launcher.filter((arg) => !/^[A-Za-z_]\w*=/.test(arg));
   if (!paths.length || paths.some((arg) => !path.isAbsolute(arg)))
-    refuseAmbiguousConfig();
+    throw new Error(
+      `Cannot determine the launcher in ${file}. Use absolute paths for the executable and CLI entry before adding worker roots.`,
+    );
   assertPrivatePaths(paths, roots);
   const entry = paths[paths.length - 1];
   const dir = path.dirname(resolvePhysicalConfigPath(entry));
@@ -761,7 +767,7 @@ async function inspectUnit(
     // bin directory. Protect the actual runtime used by prepare() as well.
     assertRunnerRuntime(runnerRuntimeDir(), addedRoots);
     const launcher = args.slice(0, args.indexOf('worker'));
-    checkLauncherPaths(launcher, addedRoots);
+    checkLauncherPaths(launcher, addedRoots, file);
     if (
       addedRoots.length &&
       !hasPath &&
