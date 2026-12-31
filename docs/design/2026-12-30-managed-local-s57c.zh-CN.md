@@ -35,7 +35,7 @@
 
 ## PSS（MiB）
 
-空载：查询工作区后、就绪满 25 秒。在途：收到首个带标记的流式聊天请求时，随后等待 2600 ms。回合后：观测完成、等待 1800 ms 并查询转录后。核对进程启动时钟，将 `smaps_rollup` PSS 除以 1024。进程树合计包含启动器、控制面、Harness、出现后的 Worker 及回合后其未分类子进程。不含探针、模型及命名空间监督进程。顺序读取既非原子快照，也不是峰值。
+空载：查询工作区后、就绪满 25 秒。在途：收到首个带标记的流式聊天请求时，随后等待 2600 ms。回合后：观测完成、等待 1800 ms 并查询转录后。核对进程启动时钟，将 `smaps_rollup` PSS 除以 1024。进程树合计包含启动器、控制面、Harness、出现后的 Worker 及回合后其未分类子进程。不含探针、模型及命名空间监督进程。顺序读取既非原子快照，也不是峰值。表中数值各自独立四舍五入到一位小数；差值先用未舍入的 KiB 样本计算，再四舍五入。
 
 | Run | JVM idle | JVM flight | JVM post | Tree idle | Tree flight | Tree post |
 | --- | -------- | ---------- | -------- | --------- | ----------- | --------- |
@@ -47,7 +47,7 @@
 
 ## 暂停和请求计时
 
-时间单位为 ms。次数、总和与最大值统计 JVM 启动至回合后采样的 GC `Pause` 记录，不含并发阶段，也不代表全部安全点。ΔGC 为空载至回合后之间的暂停总和，不限于回合本身。Create 截至收到响应头。Turn 从发出 `sessions/create` 前到首次观测 `completed`，包括模型等待、每隔 400 ms 轮询及请求耗时。Loop 从发出工具调用到下一次模型请求带回结果。Glob 仅取 `session-activity/query` 的 `measurements.executionDurationMs`。
+时间单位为 ms。次数、总和与最大值统计 JVM 启动至回合后采样的 GC `Pause` 记录，不含并发阶段，也不代表全部安全点。GC 时间戳以 JVM 运行时间为基准，请求计时以启动器启动时刻为基准。C 最长的暂停为 Full GC，耗时 167.926 ms，记录在该 JVM 运行时间时钟的 31708 ms 处；保留的记录无法确定它相对首个带标记模型请求的位置。ΔGC 为空载至回合后之间的暂停总和，不限于回合本身。Create 截至收到响应头。Turn 从发出 `sessions/create` 前到首次观测 `completed`，包括模型等待、每隔 400 ms 轮询及请求耗时。Loop 从发出工具调用到下一次模型请求带回结果。Glob 仅取 `session-activity/query` 的 `measurements.executionDurationMs`。
 
 | Run | Pauses | Sum     | Max     | ΔGC     | Create | Turn | Loop | Glob | HTTP |
 | --- | ------ | ------- | ------- | ------- | ------ | ---- | ---- | ---- | ---- |

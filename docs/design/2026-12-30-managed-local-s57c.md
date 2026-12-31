@@ -35,7 +35,7 @@ Ready is elapsed time from launching `serve --managed --managed-only` to an auth
 
 ## PSS in MiB
 
-Idle: 25 s after readiness, after workspace lookup. Flight: on the first marked streaming chat request, before waiting 2600 ms. Post: after observing completion, waiting 1800 ms and querying the transcript. `smaps_rollup` PSS divided by 1024, with process start ticks checked. Tree sums include launcher, control plane, Harness, Worker when present and its unclassified child after the turn. They exclude the probe/model and namespace supervisor. These sequential reads are neither atomic nor peaks.
+Idle: 25 s after readiness, after workspace lookup. Flight: on the first marked streaming chat request, before waiting 2600 ms. Post: after observing completion, waiting 1800 ms and querying the transcript. `smaps_rollup` PSS divided by 1024, with process start ticks checked. Tree sums include launcher, control plane, Harness, Worker when present and its unclassified child after the turn. They exclude the probe/model and namespace supervisor. These sequential reads are neither atomic nor peaks. Table values are rounded individually to one decimal; differences are calculated from unrounded KiB samples and then rounded.
 
 | Run | JVM idle | JVM flight | JVM post | Tree idle | Tree flight | Tree post |
 | --- | -------- | ---------- | -------- | --------- | ----------- | --------- |
@@ -47,7 +47,7 @@ Idle: 25 s after readiness, after workspace lookup. Flight: on the first marked 
 
 ## Pauses and request timing
 
-Times in ms. Count, sum and max cover GC `Pause` records from JVM start through post, not concurrent phases or all safepoints. ΔGC is the sum between idle and post, not just the turn. Create ends at response headers. Turn starts before `sessions/create` and ends at the first observed `completed`, including model wait and polling every 400 ms plus request time. Loop spans sending the tool call to receiving its result in the next model request. Glob is only `measurements.executionDurationMs` from `session-activity/query`.
+Times in ms. Count, sum and max cover GC `Pause` records from JVM start through post, not concurrent phases or all safepoints. GC timestamps use JVM uptime, while request timings are relative to launcher startup. C's longest pause is a 167.926 ms Full GC logged at 31708 ms on the JVM-uptime clock; the retained records do not determine its position relative to the first marked model request. ΔGC is the sum between idle and post, not just the turn. Create ends at response headers. Turn starts before `sessions/create` and ends at the first observed `completed`, including model wait and polling every 400 ms plus request time. Loop spans sending the tool call to receiving its result in the next model request. Glob is only `measurements.executionDurationMs` from `session-activity/query`.
 
 | Run | Pauses | Sum     | Max     | ΔGC     | Create | Turn | Loop | Glob | HTTP |
 | --- | ------ | ------- | ------- | ------- | ------ | ---- | ---- | ---- | ---- |
