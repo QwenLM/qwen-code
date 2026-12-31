@@ -13,11 +13,8 @@ import { ApprovalMode, Config } from '../../config/config.js';
 import { SubagentManager } from '../../subagents/subagent-manager.js';
 import type { SubagentConfig } from '../../subagents/types.js';
 import { AgentTerminateMode } from '../../agents/runtime/agent-types.js';
-import type {
-  AgentHeadless} from '../../agents/runtime/agent-headless.js';
-import {
-  ContextState,
-} from '../../agents/runtime/agent-headless.js';
+import type { AgentHeadless } from '../../agents/runtime/agent-headless.js';
+import { ContextState } from '../../agents/runtime/agent-headless.js';
 import type { PartListUnion } from '@google/genai';
 
 vi.mock('../../subagents/subagent-manager.js');
@@ -200,6 +197,7 @@ describe('AgentTool resident approval-mode lease', () => {
       getAgentsSettings: vi.fn().mockReturnValue({}),
       isTrustedFolder: vi.fn().mockReturnValue(true),
       isInteractive: vi.fn().mockReturnValue(true),
+      getExperimentalZedIntegration: vi.fn().mockReturnValue(false),
       getFileFilteringOptions: vi.fn().mockReturnValue({
         respectGitIgnore: true,
         respectQwenIgnore: true,
@@ -289,12 +287,17 @@ describe('AgentTool resident approval-mode lease', () => {
     // than falling into the external-executor revive refusal (R1-7).
     const sendMessage = new SendMessageTool({
       getBackgroundTaskRegistry: () => ({
-        get: () => ({
-          status: 'completed',
-          description: 'External task',
-        }),
-        continueResidentAgent: (_id: string, message: string) =>
-          residentRuntime!.continue(message),
+        get: (id: string) =>
+          id === 'external-task'
+            ? {
+                status: 'completed',
+                description: 'External task',
+              }
+            : undefined,
+        continueResidentAgent: (id: string, message: string) =>
+          id === 'external-task'
+            ? residentRuntime!.continue(message)
+            : 'fallback',
       }),
       getTeamManager: () => null,
       getToolRegistry: () => ({
@@ -311,6 +314,15 @@ describe('AgentTool resident approval-mode lease', () => {
     expect(sent.error).toBeUndefined();
     expect(sent.llmContent).toContain('continued on its existing runtime');
     await vi.waitFor(() => expect(mockAgent.execute).toHaveBeenCalledTimes(3));
+
+    const missed = await sendMessage
+      .build({
+        task_id: 'missing-task',
+        message: 'Continue externally',
+      })
+      .execute(new AbortController().signal);
+    expect(missed.error).toBeDefined();
+    expect(mockAgent.execute).toHaveBeenCalledTimes(3);
   });
 
   it('retains an in-process AUTO child and re-acquires its rule strip per turn', async () => {

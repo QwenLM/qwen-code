@@ -2380,7 +2380,9 @@ export function createSubSessionLauncher(
             ...(inheritedAutomaticMemory
               ? { automaticMemory: inheritedAutomaticMemory }
               : {}),
-            ...(info.approvalMode ? { approvalMode: info.approvalMode } : {}),
+            ...(info.approvalMode
+              ? { approvalMode: info.approvalMode as ApprovalMode }
+              : {}),
           },
           info.prompt,
         );
@@ -2670,7 +2672,7 @@ export function createSubSessionLauncher(
           // permissive caller silently overrides a target pinning
           // `default`/`plan` (R1-1).
           ...(!remote && info.approvalMode
-            ? { approvalMode: info.approvalMode }
+            ? { approvalMode: info.approvalMode as ApprovalMode }
             : {}),
         });
         sub = await spawning.catch(async (error: unknown) => {

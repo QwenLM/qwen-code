@@ -7,8 +7,8 @@
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
-import { loadSettings } from '../config/settings.js';
-import { resolveUnattendedAcpChildApprovalMode } from '../runtime/unattended-acp-child-approval-mode.js';
+import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
+import { resolveUnattendedAcpChildApprovalMode } from './runtime/unattended-acp-child-approval-mode.js';
 
 const debugLogger = createDebugLogger('UNATTENDED_APPROVAL_MODE');
 
@@ -31,15 +31,13 @@ export function resolveUnattendedAcpChildApprovalModeForWorkspace(
 ): ApprovalMode {
   let settingsApprovalMode: string | undefined;
   try {
-    // `preserveInvalidWorkspaceSettings` keeps this read side-effect free.
-    // Without it the loader's recovery path copies a malformed workspace file
-    // aside and truncates the original to `{}`: a keepalive tick or a fire
-    // would rewrite the operator's settings as a side effect of deciding a
-    // mode, and the read would then "succeed" with no pin — so the fail-closed
-    // branch below never runs and the resolver elevates to AUTO (R1-4).
-    const loaded = loadSettings(workspaceCwd, {
-      skipLoadEnvironment: true,
-      preserveInvalidWorkspaceSettings: true,
+    // Snapshot reads write nothing: no migration, version stamp, backup, or
+    // corruption recovery. A keepalive tick must not rewrite the operator's
+    // settings, and a malformed file must fail closed instead of being
+    // repaired into "no pin" and elevated to AUTO (R1-4, R2-30).
+    const loaded = readSettingsSnapshot(workspaceCwd, {
+      environment: process.env,
+      workspaceTrusted: true,
     });
     const value = loaded.merged.tools?.approvalMode;
     if (value !== undefined && value !== null) {

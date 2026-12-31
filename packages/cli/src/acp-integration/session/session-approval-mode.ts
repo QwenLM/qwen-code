@@ -6,7 +6,7 @@
 
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import { loadSettings } from '../../config/settings.js';
+import { readSettingsSnapshot } from '../../config/settings.js';
 import { resolveUnattendedAcpChildApprovalMode } from '../../runtime/unattended-acp-child-approval-mode.js';
 
 /**
@@ -27,12 +27,12 @@ export function readWorkspaceApprovalModePin(targetDir: string): {
   unreadable: boolean;
 } {
   try {
-    const loaded = loadSettings(targetDir, {
-      skipLoadEnvironment: true,
-      // Never repair the operator's file from a background read: the recovery
-      // path copies it aside and truncates the original to `{}`, which would
-      // read as "no pin" and elevate to AUTO (R1-4).
-      preserveInvalidWorkspaceSettings: true,
+    // Snapshot reads write nothing, so a background dispatch cannot repair a
+    // malformed file into "no pin" or stamp `$version` onto the operator's
+    // settings (R1-4, R2-30).
+    const loaded = readSettingsSnapshot(targetDir, {
+      environment: process.env,
+      workspaceTrusted: true,
     });
     const value = loaded.merged.tools?.approvalMode;
     if (value === undefined || value === null) return { unreadable: false };

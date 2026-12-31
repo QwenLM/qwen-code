@@ -594,7 +594,6 @@ export interface ApprovalModeOverrideHandle {
   config: Config;
   cleanup: () => void;
   acquireAutoApprovalOverride: () => void;
-  releaseAutoApprovalOverride: () => void;
 }
 
 export interface ApprovalModeOverrideOptions {
@@ -680,7 +679,6 @@ export async function createApprovalModeOverride(
     config: override,
     cleanup,
     acquireAutoApprovalOverride,
-    releaseAutoApprovalOverride,
   } = deriveApprovalModeConfig(base, mode, {
     hooks: options.externalExecutor
       ? {
@@ -701,7 +699,6 @@ export async function createApprovalModeOverride(
       config: override,
       cleanup,
       acquireAutoApprovalOverride,
-      releaseAutoApprovalOverride,
     };
   } catch (error) {
     cleanup();

@@ -174,6 +174,43 @@ describe('Session prompt approval mode session/request_permission', () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
+  it('records an explicit choice only after setMode applies', async () => {
+    let chosen = false;
+    mockConfig.setApprovalMode = vi.fn();
+    mockConfig.markApprovalModeExplicitlyChosen = vi.fn(() => {
+      chosen = true;
+    });
+    mockConfig.isApprovalModeExplicitlyChosen = vi.fn(() => chosen);
+
+    await session.setMode({
+      sessionId: 'test-session-id',
+      modeId: 'default',
+    });
+
+    expect(mockConfig.setApprovalMode).toHaveBeenCalled();
+    expect(mockConfig.isApprovalModeExplicitlyChosen()).toBe(true);
+  });
+
+  it('does not record a choice when setMode is rejected', async () => {
+    let chosen = false;
+    mockConfig.setApprovalMode = vi.fn(() => {
+      const error = new Error('untrusted');
+      error.name = 'TrustGateError';
+      throw error;
+    });
+    mockConfig.markApprovalModeExplicitlyChosen = vi.fn(() => {
+      chosen = true;
+    });
+
+    await expect(
+      session.setMode({
+        sessionId: 'test-session-id',
+        modeId: 'auto',
+      }),
+    ).rejects.toThrow('untrusted');
+    expect(chosen).toBe(false);
+  });
+
   it('honors session/set_mode default after a yolo session and waits for permission', async () => {
     let mode = ApprovalMode.YOLO;
     mockConfig.getApprovalMode = vi.fn(() => mode);

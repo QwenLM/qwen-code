@@ -9,7 +9,7 @@ import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
-import { resetHomeEnvBootstrapForTesting } from '../config/settings.js';
+import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/settings.js';
 import { resolveUnattendedAcpChildApprovalModeForWorkspace } from './unattended-acp-child-approval-mode.js';
 
 describe('resolveUnattendedAcpChildApprovalModeForWorkspace', () => {
@@ -105,6 +105,19 @@ describe('resolveUnattendedAcpChildApprovalModeForWorkspace', () => {
     expect(resolveUnattendedAcpChildApprovalModeForWorkspace(workspace)).toBe(
       ApprovalMode.DEFAULT,
     );
+  });
+
+  it('does not stamp a version onto a version-less workspace settings file', async () => {
+    const qwenDir = path.join(workspace, '.qwen');
+    await fs.mkdir(qwenDir, { recursive: true });
+    const settingsPath = path.join(qwenDir, 'settings.json');
+    const original = '{"tools":{"approvalMode":"plan"}}';
+    await fs.writeFile(settingsPath, original, 'utf8');
+
+    expect(resolveUnattendedAcpChildApprovalModeForWorkspace(workspace)).toBe(
+      ApprovalMode.PLAN,
+    );
+    expect(await fs.readFile(settingsPath, 'utf8')).toBe(original);
   });
 
   it('fails closed without rewriting a malformed workspace settings file', async () => {

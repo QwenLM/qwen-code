@@ -5,7 +5,7 @@
  */
 
 import * as path from 'node:path';
-import { resetHomeEnvBootstrapForTesting } from '../../config/settings.js';
+import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/settings.js';
 
 const ENV_KEYS = [
   'QWEN_HOME',

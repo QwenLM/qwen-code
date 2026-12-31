@@ -69,8 +69,6 @@ export interface DerivedApprovalModeConfigHandle {
   cleanup: () => void;
   /** Re-acquire the AUTO dangerous-rule strip lease for a turn (idempotent). */
   acquireAutoApprovalOverride: () => void;
-  /** Release one turn's hold on the AUTO dangerous-rule strip lease. */
-  releaseAutoApprovalOverride: () => void;
 }
 
 interface ApprovalModeConfigState {
@@ -361,6 +359,5 @@ export function deriveApprovalModeConfig(
         acquireAutoOverride();
       }
     },
-    releaseAutoApprovalOverride: releaseAutoOverride,
   };
 }

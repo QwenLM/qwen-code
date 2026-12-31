@@ -1314,13 +1314,9 @@ export class BackgroundAgentResumeService {
         meta.isolation !== 'worktree' &&
         (!target.subagentConfig?.hooks ||
           Object.keys(target.subagentConfig.hooks).length === 0);
-      // External executors never acquire the parent's AUTO rule-strip lease
-      // (`createApprovalModeOverride` passes acquire → false for them), so the
-      // residency gate must not treat them as lease-dependent: that would send
-      // follow-ups to transcript revival, which refuses every external
-      // executor permanently (R1-7).
+      // `resolveResumeTarget` refuses every external executor before a target
+      // reaches this path, so the lease gate only sees in-process agents.
       const needsAutoPermissionLease = () =>
-        target.subagentConfig?.executor === undefined &&
         activeAgentConfig.getApprovalMode() === 'auto' &&
         this.config.getApprovalMode() !== 'auto';
       let runtimeDisposed = false;
