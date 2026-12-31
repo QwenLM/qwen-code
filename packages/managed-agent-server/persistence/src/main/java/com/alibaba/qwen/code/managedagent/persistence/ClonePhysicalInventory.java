@@ -46,7 +46,7 @@ final class ClonePhysicalInventory {
             Path path = Path.of(parent.root());
             require(path.isAbsolute() && path.getParent() != null && path.normalize().toString().equals(parent.root())
                     && parent.hostId().matches("[0-9a-f]{64}") && positive(parent.device()) && positive(parent.inode())
-                    && Instant.parse(parent.birthTime()).isAfter(Instant.EPOCH));
+                    && canonicalBirth(parent.birthTime()));
             require(first.complete() && second.complete() && first.before().directory());
             require(parent.equals(first.before().identity()) && first.before().equals(second.before())
                     && first.before().equals(first.after()) && second.before().equals(second.after())
@@ -68,7 +68,7 @@ final class ClonePhysicalInventory {
                 Identity identity = root.before().identity();
                 require(path.resolve(receipt).toString().equals(identity.root()) && parent.hostId().equals(identity.hostId())
                         && parent.device().equals(identity.device()) && positive(identity.inode()) && inodes.add(identity.inode())
-                        && Instant.parse(identity.birthTime()).isAfter(Instant.EPOCH));
+                        && canonicalBirth(identity.birthTime()));
                 require(new Observation("succeeded", 1, receipt, parentId, LocalStorageOwners.physicalKey(identity))
                         .equals(registration.job()));
                 var details = reservation.details();
@@ -105,6 +105,11 @@ final class ClonePhysicalInventory {
 
     private static boolean positive(String value) {
         return value.matches("[1-9][0-9]{0,19}") && Long.parseUnsignedLong(value) != 0;
+    }
+
+    private static boolean canonicalBirth(String value) {
+        Instant birth = Instant.parse(value);
+        return birth.isAfter(Instant.EPOCH) && birth.toString().equals(value);
     }
 
     private static void require(boolean condition) {

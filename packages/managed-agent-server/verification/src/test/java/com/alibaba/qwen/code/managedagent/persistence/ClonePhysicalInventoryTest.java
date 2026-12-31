@@ -90,15 +90,6 @@ class ClonePhysicalInventoryTest {
         return ClonePhysicalInventory.matches(PARENT, "tenant", "actor", rows, first, second);
     }
 
-    private static Scan canonical(Registration row) {
-        String receipt = row.reservation().receiptKey();
-        Marker m = row.owner();
-        Identity id = new Identity(m.root(), m.hostId(), m.device(), m.inode(), m.birthTime());
-        Root r = new Root(receipt, new Directory(id, TIME, true), new Directory(id, TIME, true),
-                new MarkerFile(WorkspaceStorageMarkers.FILE_NAME, m.device(), "30", TIME, true, 1, json(m)), false);
-        return new Scan(new Directory(PARENT, TIME, true), new Directory(PARENT, TIME, true), List.of(r), true);
-    }
-
     @Test
     void pinsOwnerProjectionMountColumnAndExactJsonBytesSeparately() {
         Scan good = scan(root(file("7", OWNER_JSON, "3", true, 1)));
@@ -121,10 +112,22 @@ class ClonePhysicalInventoryTest {
             assertThat(matches(List.of(ROW), alteredDisk, alteredDisk)).as("disk-only:" + field).isFalse();
         }
 
-        // Same nine values with added whitespace must fail exact bytes, and shared owner+mount edit must still fail SQL mount id.
-        assertThat(matches(List.of(ROW), scan(root(file("7", OWNER_JSON.replace(":", ": "), "3", true, 1))),
-                scan(root(file("7", OWNER_JSON.replace(":", ": "), "3", true, 1))))).isFalse();
+        // Same nine values with added whitespace or reordered keys must fail exact bytes.
+        var spaced = scan(root(file("7", OWNER_JSON.replace(":", ": "), "3", true, 1)));
+        assertThat(matches(List.of(ROW), spaced, spaced)).isFalse();
+        ObjectNode reversed = JSON.createObjectNode();
+        var nameList = new java.util.ArrayList<String>();
+        original.fieldNames().forEachRemaining(nameList::add);
+        for (int i = nameList.size() - 1; i >= 0; i--) {
+            String name = nameList.get(i);
+            reversed.set(name, original.get(name));
+        }
+        var reordered = scan(root(file("7", json(reversed), "3", true, 1)));
+        assertThat(matches(List.of(ROW), reordered, reordered)).isFalse();
+        // mountRegistrationId disagreeing with owner is refused; both agreeing against disk bytes is also refused.
         assertThat(matches(List.of(row(RESERVATION, JOB, OWNER, OPERATION)), good, good)).isFalse();
+        assertThat(matches(List.of(row(RESERVATION, JOB, markerFor("tenant", NAME, ID, OPERATION), OPERATION)),
+                good, good)).isFalse();
     }
 
     private static Marker treeToMarker(ObjectNode node) {
@@ -196,6 +199,22 @@ class ClonePhysicalInventoryTest {
 
         assertThat(matches(List.of(ROW), scan(root(file("8", OWNER_JSON, "3", true, 1))),
                 scan(root(file("8", OWNER_JSON, "3", true, 1))))).isFalse();
+
+        Identity wrongDev = new Identity(ID.root(), HOST, "8", ID.inode(), ID.birthTime());
+        Marker devMarker = markerFor("tenant", NAME, wrongDev, MOUNT);
+        Root devRoot = new Root(NAME, new Directory(wrongDev, TIME, true), new Directory(wrongDev, TIME, true),
+                file("7", json(devMarker), "3", true, 1), false);
+        Scan devScan = scan(devRoot);
+        assertThat(matches(List.of(row(RESERVATION, new Observation("succeeded", 1, NAME, PARENT_KEY,
+                LocalStorageOwners.physicalKey(wrongDev)), devMarker, MOUNT)), devScan, devScan)).isFalse();
+
+        Identity nonCanonicalBirth = new Identity(ID.root(), HOST, "7", "2", "2026-01-01T00:00:00.000Z");
+        Marker birthMarker = markerFor("tenant", NAME, nonCanonicalBirth, MOUNT);
+        Root birthRoot = new Root(NAME, new Directory(nonCanonicalBirth, TIME, true),
+                new Directory(nonCanonicalBirth, TIME, true), file("7", json(birthMarker), "3", true, 1), false);
+        Scan birthScan = scan(birthRoot);
+        assertThat(matches(List.of(row(RESERVATION, jobFor(NAME, nonCanonicalBirth), birthMarker, MOUNT)),
+                birthScan, birthScan)).isFalse();
 
         // Two distinct roots differing only in shared mount id or shared inode.
         var r2 = new Reservation("tenant", "actor", "demo2", "https://github.com/a/c", OPERATION2, PARENT_KEY);
