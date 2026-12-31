@@ -70,6 +70,10 @@ Add focused tests for:
 
 On local MySQL 8.4.13, `EXPLAIN ANALYZE` for 100,000 live, enabled, unleased schedules due at the same minute showed a table scan and sort for the original 100-row first page. Reordering the index alone still read 90,101 rows for the page after `schedule-90000` with the row-value comparison. With the explicit comparisons, both pages read 100 rows using the due index without a sort. The first page also read 100 rows when only 100 schedules were due. These counts describe the due query in this fixture. Filtering leased or blocked rows can require additional reads.
 
+With all 100,000 hints set to null in the same fixture, initialization originally read and sorted all candidates to return the ten least recently modified schedules. The initialization index orders the null range by `gmt_modified`, `schedule_id` and `tenant_id`. The query read ten rows without a sort and preserved the oldest-first policy. Lease writes that change the modification time also maintain this index.
+
+For 100,000 `firing` occurrences across 10,000 tenants, the covering index on `(outcome, tenant_id, gmt_create, next_retry_at)` let MySQL aggregate in tenant order without a temporary table. Counting pending and retryable work still reads every matching index entry.
+
 ## 6. Schema policy
 
 Apply the additive V28 migration before enabling the updated scanner. V1 and its digest remain frozen. Existing rows start with a null hint and are initialized on scan. Drain old writers before enabling new scanners: old writers cannot invalidate a computed hint when a definition changes.

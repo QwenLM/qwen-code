@@ -115,8 +115,10 @@ class ManagedSchemaConfigurationTest {
                 .containsExactly("tenant_id", "gmt_create", "session_id");
         assertThat(indexColumns(source, "ma_schedule", "idx_ma_schedule_scan_due"))
                 .containsExactly("state", "is_enabled", "next_fire_at", "schedule_id", "tenant_id", "lease_until");
+        assertThat(indexColumns(source, "ma_schedule", "idx_ma_schedule_scan_init"))
+                .containsExactly("state", "is_enabled", "next_fire_at", "gmt_modified", "schedule_id", "tenant_id");
         assertThat(indexColumns(source, "ma_schedule_occurrence", "idx_ma_occurrence_backlog"))
-                .containsExactly("outcome", "gmt_create");
+                .containsExactly("outcome", "tenant_id", "gmt_create", "next_retry_at");
     }
 
     private static List<String> indexColumns(DataSource source, String table, String index) throws SQLException {

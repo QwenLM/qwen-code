@@ -34,7 +34,7 @@ Without that baseline, a change such as `next_fire_at`, scanner decoupling, or p
 
 Add `packages/managed-agent-server/verification/src/test/java/com/alibaba/qwen/code/managedagent/automation/ManagedAutomationCapacityMySqlIT.java`.
 
-The regular MySQL integration suite checks that a full page of due schedules reserves ten of its 100 slots for initialization. Only the capacity benchmark requires `managed.automation.capacity.enabled=true`. Each benchmark run owns one `IsolatedManagedSchemaMySqlTestDatabase`, resets the tenant's schedules and occurrences between samples with new fixtures, then closes the pool before dropping the schema. Each completed tick round or discovery size flushes a cumulative snapshot to `<filename>.jsonl`. Only the final JSON marks success. Neither file is overwritten.
+The regular MySQL integration suite checks that a full page of due schedules reserves ten of its 100 slots for initialization. It also checks that a full page of rejected deliveries leaves the next page reachable and that one tenant at its backlog limit cannot prevent another tenant from delivering. Only the capacity benchmark requires `managed.automation.capacity.enabled=true`. Each benchmark run owns one `IsolatedManagedSchemaMySqlTestDatabase`, resets the tenant's schedules and occurrences between samples with new fixtures, then closes the pool before dropping the schema. Each completed tick round or discovery size flushes a cumulative snapshot to `<filename>.jsonl`. Only the final JSON marks success. Neither file is overwritten.
 
 ### 4.0 Local observations
 

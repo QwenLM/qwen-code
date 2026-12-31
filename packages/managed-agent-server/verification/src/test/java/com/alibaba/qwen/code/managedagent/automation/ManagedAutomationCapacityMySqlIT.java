@@ -76,8 +76,7 @@ class ManagedAutomationCapacityMySqlIT {
             String version = jdbc.queryForObject("SELECT VERSION()", String.class);
             assertThat(version).startsWith("8.4.");
             report.put("serverVersion", version).put("maxConnections", source.getMaxActive());
-            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
-                    + " VALUES ('capacity', 'session', 'agent', ?, ?)", T0, T0);
+            seedSession(jdbc, "capacity");
             long started = System.nanoTime();
             long annual = Instant.parse("2027-01-01T00:00:00Z").toEpochMilli();
             for (int i = 0; i < 1000; i++) {
@@ -86,8 +85,6 @@ class ManagedAutomationCapacityMySqlIT {
             }
             report.put("coldAnnual1000Ms", (System.nanoTime() - started) / 1e6);
             measureTenantBacklog(jdbc, report);
-            verifyBlockedPage(jdbc);
-            verifyTenantIsolation(jdbc);
             report.set("backpressure", measureBackpressure(jdbc));
             report.set("concurrentPressure", measureConcurrentPressure(jdbc));
             measure(jdbc, 1, 4, delay);
@@ -152,21 +149,27 @@ class ManagedAutomationCapacityMySqlIT {
         }
     }
 
-    private void verifyBlockedPage(JdbcTemplate jdbc) {
-        seed(jdbc, PAGE + 1);
-        jdbc.update("UPDATE ma_schedule SET armed_at = ?, next_fire_at = ?"
-                + " WHERE schedule_id <> 'schedule-0'", T0 - 60_000, T0);
-        jdbc.update("UPDATE ma_schedule SET cron = '* * * * *', next_fire_at = ?"
-                + " WHERE schedule_id = 'schedule-0'", T0 + 60_000);
-        var store = new JdbcAutomationLedgerStore(jdbc);
-        var scanner = new AutomationScanner(store, new TimedConnector(0),
-                new ManagedAgentProperties.Automation(), () -> NOW, "busy", Runnable::run,
-                task -> { throw new java.util.concurrent.RejectedExecutionException(); });
-        scanner.scan();
-        assertThat(store.findFiringSchedules(NOW, PAGE)).isEmpty();
-        scanner.scan();
-        assertThat(store.findFiringSchedules(NOW, PAGE)).singleElement()
-                .satisfies(row -> assertThat(row.scheduleId()).isEqualTo("schedule-0"));
+    @Test
+    void aRejectedFullPageDoesNotStarveTheNextSchedule() {
+        try (var db = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(db.source());
+            JdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(db.source());
+            seedSession(jdbc, "capacity");
+            seed(jdbc, PAGE + 1);
+            jdbc.update("UPDATE ma_schedule SET armed_at = ?, next_fire_at = ?"
+                    + " WHERE schedule_id <> 'schedule-0'", T0 - 60_000, T0);
+            jdbc.update("UPDATE ma_schedule SET cron = '* * * * *', next_fire_at = ?"
+                    + " WHERE schedule_id = 'schedule-0'", T0 + 60_000);
+            var store = new JdbcAutomationLedgerStore(jdbc);
+            var scanner = new AutomationScanner(store, new TimedConnector(0),
+                    new ManagedAgentProperties.Automation(), () -> NOW, "busy", Runnable::run,
+                    task -> { throw new java.util.concurrent.RejectedExecutionException(); });
+            scanner.scan();
+            assertThat(store.findFiringSchedules(NOW, PAGE)).isEmpty();
+            scanner.scan();
+            assertThat(store.findFiringSchedules(NOW, PAGE)).singleElement()
+                    .satisfies(row -> assertThat(row.scheduleId()).isEqualTo("schedule-0"));
+        }
     }
 
     @Test
@@ -199,30 +202,43 @@ class ManagedAutomationCapacityMySqlIT {
             assertThat(page).hasSize(PAGE);
             assertThat(page.stream().filter(row -> row.nextFireAt() == null).count()).isEqualTo(10);
             jdbc.update("UPDATE ma_schedule SET next_fire_at = NULL");
-            assertThat(store.findArmed(NOW, PAGE)).hasSize(PAGE);
+            jdbc.update("UPDATE ma_schedule SET gmt_modified = ? WHERE schedule_id = 'schedule-99'", T0 - 1);
+            var cold = store.findArmed(NOW, PAGE);
+            assertThat(cold).hasSize(PAGE);
+            assertThat(cold.getFirst().scheduleId()).isEqualTo("schedule-99");
         }
     }
 
-    private void verifyTenantIsolation(JdbcTemplate jdbc) {
-        seed(jdbc, 7);
-        var settings = new ManagedAgentProperties.Automation();
-        settings.setScannerThreads(1);
-        settings.setScannerQueueCapacity(1);
-        var store = new JdbcAutomationLedgerStore(jdbc);
-        var connector = new TimedConnector(0);
-        var blocked = new ArrayList<Runnable>();
-        new AutomationScanner(store, connector, settings, () -> NOW,
-                "blocked", Runnable::run, blocked::add).scan();
-        assertThat(store.deliveryBacklog(NOW, settings.getScannerThreads() + settings.getScannerQueueCapacity()).pending()).isEqualTo(4);
-        jdbc.update("UPDATE ma_schedule_occurrence SET next_retry_at = ?", NOW + 30_000L);
-        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
-                + " VALUES ('healthy', 'session', 'agent', ?, ?)", T0, T0);
-        jdbc.update("UPDATE ma_schedule SET tenant_id = 'healthy' WHERE schedule_id = 'schedule-6'");
-        new AutomationScanner(store, connector, settings, () -> NOW, "healthy").scan();
-        assertThat(connector.calls).containsExactly("schedule-6");
-        assertThat(store.deliveryBacklog(NOW, settings.getScannerThreads() + settings.getScannerQueueCapacity()).pending()).isEqualTo(4);
-        jdbc.update("DELETE FROM ma_schedule_occurrence WHERE tenant_id = 'healthy'");
-        jdbc.update("DELETE FROM ma_schedule WHERE tenant_id = 'healthy'");
+    @Test
+    void aTenantAtItsBacklogLimitDoesNotBlockAnotherTenant() {
+        try (var db = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(db.source());
+            JdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(db.source());
+            seedSession(jdbc, "capacity");
+            seed(jdbc, 7);
+            var settings = new ManagedAgentProperties.Automation();
+            settings.setScannerThreads(1);
+            settings.setScannerQueueCapacity(1);
+            var store = new JdbcAutomationLedgerStore(jdbc);
+            var connector = new TimedConnector(0);
+            var blocked = new ArrayList<Runnable>();
+            new AutomationScanner(store, connector, settings, () -> NOW,
+                    "blocked", Runnable::run, blocked::add).scan();
+            long capacity = settings.getScannerThreads() + settings.getScannerQueueCapacity();
+            var ready = store.deliveryBacklog(NOW, capacity);
+            assertThat(ready.pending()).isEqualTo(4);
+            assertThat(ready.byTenant()).containsExactlyEntriesOf(Map.of("capacity", 4L));
+            assertThat(ready.readyPressure()).isEqualTo(capacity);
+            jdbc.update("UPDATE ma_schedule_occurrence SET next_retry_at = ?", NOW + 30_000L);
+            seedSession(jdbc, "healthy");
+            jdbc.update("UPDATE ma_schedule SET tenant_id = 'healthy' WHERE schedule_id = 'schedule-6'");
+            new AutomationScanner(store, connector, settings, () -> NOW, "healthy").scan();
+            assertThat(connector.calls).containsExactly("schedule-6");
+            var deferred = store.deliveryBacklog(NOW, capacity);
+            assertThat(deferred.pending()).isEqualTo(4);
+            assertThat(deferred.byTenant()).containsExactlyEntriesOf(Map.of("capacity", 4L));
+            assertThat(deferred.readyPressure()).isZero();
+        }
     }
 
     private ObjectNode measureBackpressure(JdbcTemplate jdbc) throws Exception {
@@ -400,6 +416,11 @@ class ManagedAutomationCapacityMySqlIT {
                     .put("maxConnectorConcurrency", connector.maximum.get())
                     .set("firesByScanner", json.valueToTree(fires));
         }
+    }
+
+    private void seedSession(JdbcTemplate jdbc, String tenant) {
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
+                + " VALUES (?, 'session', 'agent', ?, ?)", tenant, T0, T0);
     }
 
     private void seed(JdbcTemplate jdbc, int size) {

@@ -46,8 +46,9 @@ public class ManagedArtifactConfiguration {
 
     /**
      * Scheduled scans return after submission. The separate delivery pool
-     * keeps blocking Harness calls off the scanner workers. Both pools let
-     * running tasks finish on shutdown. Durable claims survive a lost answer.
+     * keeps blocking Harness calls off the scanner workers. Both pools shut
+     * down without interrupting running tasks. Shutdown does not wait for
+     * completion before JVM exit. Durable claims survive a lost answer.
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskExecutor automationScannerExecutor(
