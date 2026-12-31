@@ -3108,6 +3108,9 @@ describe('WorkspaceBindingCreator', () => {
     );
     await render(true, false, undefined, { workspaceRevision: 1 });
     expect(editorMocks.props?.selectedWorkspaceCwd).toBe('ws-a');
+    expect(container.querySelector('[role="alert"]')?.textContent).toMatch(
+      /ws-remote|managed\.workspaceSelectionFallbackNotice/u,
+    );
     expect(container.querySelector('[data-testid="shared-editor"]')).toBe(
       editor,
     );

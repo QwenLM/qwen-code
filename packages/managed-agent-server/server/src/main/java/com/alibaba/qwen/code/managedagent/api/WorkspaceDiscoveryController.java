@@ -90,7 +90,7 @@ public class WorkspaceDiscoveryController {
     public ResponseEntity<WebShellPage> webShellList(TenantContext tenant,
             @RequestBody QueryRequest request) {
         WorkspacePage page = service.list(tenant.tenantId(),
-                tenant.requireActorId(), request.cursor(), request.limit());
+                tenant.requireActorId(), request.cursor(), request.limit(), false);
         var ids = new ArrayList<String>();
         page.data().forEach(item -> ids.add(item.workspaceId()));
         if (page.defaultWorkspace() != null) {
@@ -123,9 +123,15 @@ public class WorkspaceDiscoveryController {
     @PostMapping("/api/agent/web-shell/v1/workspaces/create")
     public ResponseEntity<WebShellItem> webShellCreate(TenantContext tenant,
             @Valid @RequestBody CreateRequest request) {
-        return noStore(webShellItem(tenant, creation.create(tenant.tenantId(), tenant.requireActorId(),
+        WorkspaceSummary item = creation.create(tenant.tenantId(), tenant.requireActorId(),
                 request.displayName(), request.idempotencyKey(), request.sourceWorkspaceId(), request.cwdRelative(),
-                request.localPath())));
+                request.localPath());
+        if ("REMOVED".equals(item.state())) {
+            throw new ManagedAgentException(409, "workspace_storage_removed",
+                    "A removed workspace still owns this folder's storage. Restore it before importing another folder from the same parent directory.",
+                    Map.of("removedWorkspaceId", item.workspaceId()));
+        }
+        return noStore(webShellItem(tenant, item));
     }
 
     @PostMapping("/api/agent/web-shell/v1/workspaces/rename")

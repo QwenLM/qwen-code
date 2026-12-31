@@ -1243,6 +1243,13 @@ export function WorkspaceBindingCreator({
                   : '',
               );
               setCwdRelative(page.defaultWorkspace?.defaultCwdRelative ?? '.');
+              if (previous !== page.defaultWorkspace?.workspaceId) {
+                setError(
+                  t('managed.workspaceSelectionFallbackNotice', {
+                    name: previous,
+                  }),
+                );
+              }
             } else {
               setUnconfirmedRetention(previous);
               setError(

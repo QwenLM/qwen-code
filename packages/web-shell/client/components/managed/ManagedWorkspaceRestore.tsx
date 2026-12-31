@@ -70,6 +70,7 @@ export function ManagedDirectoryImport({
   }) {
   const [handoff, setHandoff] = useState<Handoff | null>();
   const [formPath, setFormPath] = useState<string>();
+  const [formName, setFormName] = useState<string>();
   const [returnFocus] = useState(
     () => document.activeElement as HTMLElement | null,
   );
@@ -193,6 +194,7 @@ export function ManagedDirectoryImport({
     <AddWorkspaceDialog
       {...props}
       initialPath={formPath ?? props.initialPath}
+      initialDisplayName={formName ?? props.initialDisplayName}
       onClose={() => {
         lookup.current?.abort();
         if (!restoring.current) props.onClose();
@@ -201,6 +203,7 @@ export function ManagedDirectoryImport({
         if (formRun.current) return formRun.current;
         pendingAdd.current = { path, persist, name };
         setFormPath(path);
+        setFormName(name ?? '');
         const run = runLookup(true).finally(() => {
           if (formRun.current === run) formRun.current = null;
         });
@@ -247,6 +250,8 @@ export function ManagedWorkspaceRestore({
   const [retryRevision, setRetryRevision] = useState(0);
   const lifetime = useRef<AbortController | undefined>(undefined);
   const preferredApplied = useRef(false);
+  const focusRestoreOnSelect = useRef(false);
+  const restoreButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const abort = new AbortController();
     lifetime.current = abort;
@@ -280,6 +285,12 @@ export function ManagedWorkspaceRestore({
     retryRevision,
     preferredWorkspaceId,
   ]);
+
+  useEffect(() => {
+    if (!focusRestoreOnSelect.current || !selected) return;
+    focusRestoreOnSelect.current = false;
+    restoreButtonRef.current?.focus();
+  }, [selected]);
 
   async function restore() {
     const abort = lifetime.current;
@@ -400,13 +411,16 @@ export function ManagedWorkspaceRestore({
             {!items && !displayError && (
               <p role="status">{t('managed.loading')}</p>
             )}
-            {items?.length === 0 && <p>{t('managed.workspaceEmpty')}</p>}
+            {items?.length === 0 && <p>{t('managed.workspaceRemovedEmpty')}</p>}
             {items?.map((item) => (
               <Button
                 key={item.workspaceId}
                 variant="ghost"
                 className="h-auto justify-start whitespace-normal text-start"
-                onClick={() => setSelected(item)}
+                onClick={() => {
+                  focusRestoreOnSelect.current = true;
+                  setSelected(item);
+                }}
               >
                 {item.displayName} · {item.workspaceId}
               </Button>
@@ -451,7 +465,11 @@ export function ManagedWorkspaceRestore({
           )}
           {backButton}
           {selected && !lookupError && (
-            <Button disabled={pending} onClick={() => void restore()}>
+            <Button
+              ref={restoreButtonRef}
+              disabled={pending}
+              onClick={() => void restore()}
+            >
               {t(pending ? 'managed.loading' : 'managed.workspaceRestore')}
             </Button>
           )}

@@ -123,6 +123,7 @@ it('returns to the directory form with the typed path when the user declines res
   const root = await mount(
     <ManagedDirectoryImport
       initialPath={`${localPath}/`}
+      displayNameEnabled
       binding={binding}
       clientId="client-a"
       canRestore
@@ -133,6 +134,16 @@ it('returns to the directory form with the typed path when the user declines res
   );
   try {
     await act(async () => {
+      const nameInput = document.querySelector(
+        '#add-workspace-display-name',
+      ) as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(nameInput, 'My Project');
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
       document
         .querySelector('[role="dialog"] form')!
         .dispatchEvent(
@@ -140,16 +151,63 @@ it('returns to the directory form with the typed path when the user declines res
         );
     });
     expect(document.body.textContent).toContain('Previous · original-id');
-    expect(document.body.textContent).not.toContain('Import without restoring');
+    const footer = document.querySelector(
+      '[role="dialog"] [data-slot="dialog-footer"]',
+    );
+    expect(
+      Array.from(footer!.querySelectorAll('button')).map(
+        (button) => button.textContent,
+      ),
+    ).toEqual(['Cancel', 'Back to directory path', 'Restore workspace']);
     await clickButton('Back to directory path');
     const form = document.querySelector('[role="dialog"] form');
     expect(form).not.toBeNull();
-    const input = form!.querySelector('input') as HTMLInputElement;
+    const input = document.querySelector(
+      '#add-workspace-path',
+    ) as HTMLInputElement;
+    const nameInput = document.querySelector(
+      '#add-workspace-display-name',
+    ) as HTMLInputElement;
     expect(input.value.replace(/\/+$/, '')).toBe(localPath);
+    expect(nameInput.value).toBe('My Project');
     expect(onAdd).not.toHaveBeenCalled();
     expect(binding.restoreWorkspace).not.toHaveBeenCalled();
     expect(onRestored).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('moves focus to Restore workspace when selecting a removed workspace row', async () => {
+  const first = { workspaceId: 'first-id', displayName: 'First' };
+  const second = { workspaceId: 'second-id', displayName: 'Second' };
+  const root = await mount(
+    <ManagedWorkspaceRestore
+      binding={{
+        listRemovedWorkspaces: vi
+          .fn()
+          .mockResolvedValue({ data: [first, second] }),
+        restoreWorkspace: vi.fn(),
+      }}
+      clientId="client-a"
+      onRestored={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  try {
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('Second · second-id'),
+    );
+    const row = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Second · second-id',
+    )!;
+    await act(async () => row.click());
+    const restore = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Restore workspace',
+    );
+    expect(restore).not.toBeNull();
+    expect(document.activeElement).toBe(restore);
   } finally {
     await act(async () => root.unmount());
   }

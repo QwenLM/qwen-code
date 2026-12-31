@@ -80,6 +80,67 @@ it('ignores IME composition Escape and Enter while closing on plain Escape', asy
   }
 });
 
+it('rejects names over 128 code points or with ISO control characters until fixed', async () => {
+  const rename = vi.fn().mockResolvedValue(undefined);
+  const { root } = await mountRename(rename);
+  try {
+    const input = document.querySelector('input')!;
+    const submit = document.querySelector(
+      'button[type="submit"]',
+    ) as HTMLButtonElement;
+    const setValue = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    const hint = 'Use a name of 1–128 characters without control characters.';
+
+    await setValue('😀' + 'a'.repeat(128));
+    expect(submit.disabled).toBe(true);
+    expect(document.body.textContent).toContain(hint);
+    await act(async () => {
+      document
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(rename).not.toHaveBeenCalled();
+
+    await setValue('Bad\u0007Name');
+    expect(submit.disabled).toBe(true);
+    expect(document.body.textContent).toContain(hint);
+    await act(async () => {
+      document
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(rename).not.toHaveBeenCalled();
+
+    const valid = '😀'.repeat(128);
+    await setValue(valid);
+    expect(submit.disabled).toBe(false);
+    expect(document.body.textContent).not.toContain(hint);
+    await act(async () => {
+      document
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(rename).toHaveBeenCalledOnce();
+    expect(rename).toHaveBeenCalledWith(valid);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 it('submits rename only once for same-tick duplicate triggers', async () => {
   let release!: () => void;
   const rename = vi.fn(

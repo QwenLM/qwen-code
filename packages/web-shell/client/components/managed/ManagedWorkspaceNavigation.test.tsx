@@ -285,9 +285,11 @@ describe('Managed workspace navigation', () => {
     });
     expect(group('a').querySelector('[aria-label="Git: First"]')).toBeNull();
     await toggle();
+    expect(item('Workspace details')).toBeDefined();
     expect(item('Git')).toBeUndefined();
     await toggle();
     await toggle('b');
+    expect(item('Workspace details')).toBeDefined();
     expect(item('Git HTTPS credentials')).toBeUndefined();
     await act(async () => item('Git')!.click());
     expect(onOpenGit).toHaveBeenCalledWith(
@@ -729,6 +731,7 @@ describe('Managed workspace navigation', () => {
       group('a').querySelector('[aria-label^="Artifact library:"]'),
     ).toBeNull();
     await toggle();
+    expect(item('Workspace details')).toBeDefined();
     expect(item('Artifact library')).toBeUndefined();
   });
 
@@ -850,6 +853,7 @@ describe('Managed workspace navigation', () => {
         onOpenArtifactLibrary: vi.fn(),
       });
       await toggle();
+      expect(item('Workspace details')).toBeDefined();
       expect(item('Artifact library')).toBeUndefined();
     },
   );
@@ -857,9 +861,21 @@ describe('Managed workspace navigation', () => {
   it('opens details from the header context menu without changing selection or expansion', async () => {
     list.mockResolvedValue({
       supported: true,
-      data: [{ ...workspace, defaultCwdRelative: 'src' }],
+      data: [
+        {
+          ...workspace,
+          defaultCwdRelative: 'src',
+          capabilities: {
+            rename: false,
+            remove: false,
+            sharedStorage: false,
+            blocked: false,
+          },
+        },
+      ],
     });
     provider.workspaceBinding!.renameWorkspace = vi.fn();
+    provider.workspaceBinding!.removeWorkspace = vi.fn();
     await render();
     const header = group('a').querySelector('button')!;
     const event = new MouseEvent('contextmenu', {
@@ -870,6 +886,9 @@ describe('Managed workspace navigation', () => {
       header.dispatchEvent(event);
     });
     expect(event.defaultPrevented).toBe(true);
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(item('Workspace details')).toBeDefined();
+    expect(item('Copy workspace ID')).toBeDefined();
     expect(item('Rename…')).toBeUndefined();
     expect(item('Remove workspace')).toBeUndefined();
     await act(async () => item('Workspace details')!.click());
@@ -945,6 +964,7 @@ describe('Managed workspace navigation', () => {
           }),
         );
     });
+    expect(item('Rename…')).toBeDefined();
     expect(item('Remove workspace')).toBeUndefined();
     await act(async () => item('Rename…')!.click());
     const input = document.querySelector('input')!;
@@ -1067,17 +1087,93 @@ describe('Managed workspace navigation', () => {
     },
   );
 
-  it('explains shared storage instead of offering removal', async () => {
-    provider.workspaceBinding!.removeWorkspace = vi.fn();
+  it('closes the removed list when restore availability drops and does not reopen it after recovery', async () => {
+    const lookup = vi.fn().mockResolvedValue({
+      data: [{ workspaceId: 'ws-old', displayName: 'Old' }],
+    });
+    const restoreWorkspace = vi.fn();
+    Object.assign(provider.workspaceBinding!, {
+      restoreWorkspace,
+      listRemovedWorkspaces: lookup,
+    });
     list.mockResolvedValue({
       supported: true,
+      canRestoreWorkspace: true,
+      data: [workspace],
+    });
+    await render();
+    const clickButton = async (text: string) => {
+      const button = Array.from(document.querySelectorAll('button')).find(
+        (el) => el.textContent === text,
+      );
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+    };
+    await clickButton('Removed workspaces');
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Old · ws-old',
+      ),
+    );
+
+    list.mockRejectedValueOnce(new Error('Workspace list offline'));
+    await render({ revision: 1 });
+    await vi.waitFor(() =>
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Workspace list offline',
+      ),
+    );
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    list.mockResolvedValueOnce({
+      supported: true,
+      canRestoreWorkspace: true,
+      data: [workspace],
+    });
+    await render({ revision: 2 });
+    await vi.waitFor(() =>
+      expect(
+        Array.from(document.querySelectorAll('button')).some(
+          (el) => el.textContent === 'Removed workspaces',
+        ),
+      ).toBe(true),
+    );
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(restoreWorkspace).not.toHaveBeenCalled();
+
+    await clickButton('Removed workspaces');
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull(),
+    );
+    await clickButton('Cancel');
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="dialog"]')).toBeNull(),
+    );
+  });
+
+  it('explains shared storage instead of offering removal', async () => {
+    provider.workspaceBinding!.removeWorkspace = vi.fn();
+    Object.assign(provider.workspaceBinding!, {
+      restoreWorkspace: vi.fn(),
+      listRemovedWorkspaces: vi.fn().mockResolvedValue({ data: [] }),
+    });
+    list.mockResolvedValue({
+      supported: true,
+      canRestoreWorkspace: true,
       data: [
         { ...workspace, capabilities: { remove: true, sharedStorage: true } },
       ],
     });
     await render();
-    expect(container.textContent).not.toContain('Removed workspaces');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (element) => element.textContent === 'Removed workspaces',
+      ),
+    ).toBe(true);
     await toggle();
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(item('Workspace details')).toBeDefined();
     expect(item('Remove workspace')).toBeUndefined();
     expect(document.body.textContent).toContain('shared storage');
   });

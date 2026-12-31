@@ -20,6 +20,17 @@ import { Input } from '../ui/input';
 
 export type WorkspaceAction = 'details' | 'rename' | 'remove';
 
+function isValidWorkspaceName(name: string): boolean {
+  const trimmed = name.trim();
+  const length = Array.from(trimmed).length;
+  if (length === 0 || length > 128) return false;
+  for (const ch of trimmed) {
+    const code = ch.codePointAt(0)!;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return false;
+  }
+  return true;
+}
+
 export function ManagedWorkspaceActionDialog({
   action,
   workspaceId,
@@ -48,9 +59,12 @@ export function ManagedWorkspaceActionDialog({
   usePreserveImeEscape(true);
   const [error, setError] = useState<string>();
   const removing = action === 'remove';
+  const validName = isValidWorkspaceName(name);
   const disabled =
     pending ||
-    (removing ? !remove : !rename || !name.trim() || name.trim() === label);
+    (removing ? !remove : !rename || !validName || name.trim() === label);
+  const showNameError =
+    !removing && action === 'rename' && !validName && name !== label;
 
   async function submit() {
     if (disabled || pendingRef.current) return;
@@ -151,6 +165,11 @@ export function ManagedWorkspaceActionDialog({
                   }}
                 />
               </label>
+            )}
+            {showNameError && (
+              <p role="alert" className="text-sm text-destructive">
+                {t('managed.newWorkspaceNameInvalid')}
+              </p>
             )}
             {error && (
               <p role="alert" className="text-sm text-destructive">

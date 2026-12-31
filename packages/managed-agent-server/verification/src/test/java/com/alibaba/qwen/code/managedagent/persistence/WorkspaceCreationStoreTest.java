@@ -762,6 +762,35 @@ class WorkspaceCreationStoreTest {
     }
 
     @Test
+    void webShellCreateRefusesRemovedReplayAndSiblingImportWithStorageRemovedConflict() throws Exception {
+        Path first = localProject("first");
+        Path second = localProject("second");
+        var json = new ObjectMapper();
+        var creation = store(guard);
+        var mvc = MockMvcBuilders.standaloneSetup(new WorkspaceDiscoveryController(
+                new WorkspaceDiscoveryService(registry, json), creation, properties, mock(ManagedArtifactReader.class)))
+                .setCustomArgumentResolvers(new TenantContextArgumentResolver())
+                .setControllerAdvice(new ApiExceptionHandler())
+                .addFilters(new RequestIdFilter(), new TenantContextFilter(json)).build();
+        String body = "{\"displayName\":\"first\",\"idempotencyKey\":\"same-key\",\"localPath\":\"" + first + "\"}";
+        String createdBody = mvc.perform(action("create", body))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String removedId = json.readTree(createdBody).get("workspaceId").asText();
+        creation.remove("tenant", "actor", removedId);
+
+        mvc.perform(action("create", body))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("workspace_storage_removed"))
+                .andExpect(jsonPath("$.error.message").value("A removed workspace still owns this folder's storage. Restore it before importing another folder from the same parent directory."))
+                .andExpect(jsonPath("$.error.removedWorkspaceId").value(removedId));
+        mvc.perform(action("create", "{\"displayName\":\"second\",\"idempotencyKey\":\"sibling-key\",\"localPath\":\""
+                        + second + "\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("workspace_storage_removed"))
+                .andExpect(jsonPath("$.error.removedWorkspaceId").value(removedId));
+    }
+
+    @Test
     void refusesDisabledImportAndMixedRequestsBeforeCreatingReceipts() throws Exception {
         Path project = localProject("project");
         properties.getRuntimeBroker().setLocalDirectoryImportEnabled(false);

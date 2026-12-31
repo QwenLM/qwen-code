@@ -319,6 +319,16 @@ export function ManagedWorkspaceNavigation({
     Boolean(
       workspacePage.canCreateWorkspace || canChooseDirectory || canUseWorker,
     );
+  const restoreListAvailable = Boolean(
+    currentDataScope &&
+      supported &&
+      workspacePage?.canRestoreWorkspace === true &&
+      binding.listRemovedWorkspaces &&
+      binding.restoreWorkspace,
+  );
+  useEffect(() => {
+    if (!restoreListAvailable) setShowRemoved(false);
+  }, [restoreListAvailable]);
   useEffect(() => {
     const remaining = removed.filter(
       (id) => !workspaces.some((w) => w.workspaceId === id),
@@ -556,43 +566,39 @@ export function ManagedWorkspaceNavigation({
           label={`${t('managed.more')} · ${t('managed.workspaceLabel')}`}
         />
       )}
-      {currentDataScope &&
-        supported &&
-        workspacePage.canRestoreWorkspace === true &&
-        binding.listRemovedWorkspaces &&
-        binding.restoreWorkspace && (
-          <>
-            <Button
-              ref={removedButtonRef}
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground"
-              onClick={() => setShowRemoved(true)}
-            >
-              {t('managed.workspaceRemovedList')}
-            </Button>
-            {showRemoved && (
-              <ManagedWorkspaceRestore
-                binding={binding}
-                clientId={clientId}
-                onClose={() => {
-                  setShowRemoved(false);
-                  setTimeout(() => removedButtonRef.current?.focus(), 0);
-                }}
-                onRestored={(item) => {
-                  mutationRevision.current++;
-                  setWorkspaces((items) => [
-                    ...items.filter((w) => w.workspaceId !== item.workspaceId),
-                    item,
-                  ]);
-                  setShowRemoved(false);
-                  setTimeout(() => removedButtonRef.current?.focus(), 0);
-                  callbacks.current.onWorkspaceRestored?.(item.workspaceId);
-                }}
-              />
-            )}
-          </>
-        )}
+      {restoreListAvailable && (
+        <>
+          <Button
+            ref={removedButtonRef}
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground"
+            onClick={() => setShowRemoved(true)}
+          >
+            {t('managed.workspaceRemovedList')}
+          </Button>
+          {showRemoved && (
+            <ManagedWorkspaceRestore
+              binding={binding}
+              clientId={clientId}
+              onClose={() => {
+                setShowRemoved(false);
+                setTimeout(() => removedButtonRef.current?.focus(), 0);
+              }}
+              onRestored={(item) => {
+                mutationRevision.current++;
+                setWorkspaces((items) => [
+                  ...items.filter((w) => w.workspaceId !== item.workspaceId),
+                  item,
+                ]);
+                setShowRemoved(false);
+                setTimeout(() => removedButtonRef.current?.focus(), 0);
+                callbacks.current.onWorkspaceRestored?.(item.workspaceId);
+              }}
+            />
+          )}
+        </>
+      )}
       <span ref={fallbackFocusRef} tabIndex={-1} className="sr-only" />
     </>
   );

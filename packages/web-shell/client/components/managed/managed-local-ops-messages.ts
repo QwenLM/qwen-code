@@ -51,6 +51,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     'Refresh timed out. Showing the last successful result.',
   'managed.workspaceRemovedList': 'Removed workspaces',
   'managed.workspaceBackToDirectory': 'Back to directory path',
+  'managed.workspaceRemovedEmpty': 'No removed workspaces.',
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `The selected workspace (${v?.['name'] ?? ''}) is no longer available. Switched to the default workspace.`,
   'managed.workspaceStorageRemovedHint':
     'A removed workspace still uses this parent folder. Restore it before importing other folders from the same parent, or go back.',
   'managed.workspaceRestore': 'Restore workspace',
@@ -319,6 +322,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
     '更新がタイムアウトしました。前回取得した結果を表示しています。',
   'managed.workspaceRemovedList': '削除済みのワークスペース',
   'managed.workspaceBackToDirectory': 'ディレクトリ入力に戻る',
+  'managed.workspaceRemovedEmpty': '削除されたワークスペースはありません。',
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `選択したワークスペース（${v?.['name'] ?? ''}）は利用できなくなったため、デフォルトのワークスペースに切り替えました。`,
   'managed.workspaceStorageRemovedHint':
     '削除されたワークスペースがこの親フォルダーを使用しています。同じ親フォルダー内の別のフォルダーを読み込む前に、そのワークスペースを復元してください。',
   'managed.workspaceRestore': 'ワークスペースを復元',
@@ -593,6 +599,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managed.prListTimeout': '刷新超时，正在显示上次成功获取的结果。',
   'managed.workspaceRemovedList': '已移除的工作区',
   'managed.workspaceBackToDirectory': '返回目录输入',
+  'managed.workspaceRemovedEmpty': '没有已移除的工作区。',
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `所选工作区（${v?.['name'] ?? ''}）已不可用，已切换到默认工作区。`,
   'managed.workspaceStorageRemovedHint':
     '某个已移除的工作区仍占用此父文件夹。请先恢复该工作区，再导入同一父文件夹下的其他目录，或返回修改路径。',
   'managed.workspaceRestore': '恢复工作区',
@@ -852,6 +861,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managed.prListTimeout': '重新整理逾時，正在顯示上次成功取得的結果。',
   'managed.workspaceRemovedList': '已移除的工作區',
   'managed.workspaceBackToDirectory': '返回目錄輸入',
+  'managed.workspaceRemovedEmpty': '沒有已移除的工作區。',
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `所選工作區（${v?.['name'] ?? ''}）已不可用，已切換到預設工作區。`,
   'managed.workspaceStorageRemovedHint':
     '某個已移除的工作區仍佔用此父資料夾。請先還原該工作區，再匯入同一父資料夾下的其他目錄，或返回修改路徑。',
   'managed.workspaceRestore': '還原工作區',
@@ -1113,6 +1125,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     'Время обновления истекло. Показан последний успешный результат.',
   'managed.workspaceRemovedList': 'Удалённые рабочие области',
   'managed.workspaceBackToDirectory': 'Назад к вводу каталога',
+  'managed.workspaceRemovedEmpty': 'Нет удалённых рабочих пространств.',
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `Выбранное рабочее пространство (${v?.['name'] ?? ''}) больше недоступно. Выполнено переключение на рабочее пространство по умолчанию.`,
   'managed.workspaceStorageRemovedHint':
     'Удалённое рабочее пространство всё ещё использует эту родительскую папку. Сначала восстановите его, чтобы импортировать другие папки из того же родителя, или вернитесь назад.',
   'managed.workspaceRestore': 'Восстановить рабочую область',
@@ -1387,6 +1402,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managed.prListTimeout': 'انتهت مهلة التحديث. تُعرض آخر نتيجة ناجحة.',
   'managed.workspaceRemovedList': 'مساحات العمل المُزالة',
   'managed.workspaceBackToDirectory': 'العودة إلى إدخال المسار',
+  'managed.workspaceRemovedEmpty': 'لا توجد مساحات عمل محذوفة.',
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `مساحة العمل المحددة (${v?.['name'] ?? ''}) لم تعد متاحة. تم التبديل إلى مساحة العمل الافتراضية.`,
   'managed.workspaceStorageRemovedHint':
     'ما زالت مساحة عمل محذوفة تستخدم هذا المجلد الأب. استعدها أولاً لاستيراد مجلدات أخرى من المجلد الأب نفسه، أو ارجع لتحديد مسار آخر.',
   'managed.workspaceRestore': 'استعادة مساحة العمل',
