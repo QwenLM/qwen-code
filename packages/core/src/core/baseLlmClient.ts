@@ -14,6 +14,7 @@ import type {
   Tool,
   Schema,
 } from '@google/genai';
+import { withVisionCapability } from './modalityDefaults.js';
 import { FunctionCallingConfigMode } from './genai-compat.js';
 import type { Config } from '../config/config.js';
 import type {
@@ -1321,12 +1322,10 @@ export class BaseLlmClient {
             }),
           },
         );
-        if (resolvedModel.capabilities?.vision) {
-          targetConfig.modalities = {
-            ...targetConfig.modalities,
-            image: true,
-          };
-        }
+        targetConfig.modalities = withVisionCapability(
+          targetConfig.modalities,
+          resolvedModel.capabilities?.vision,
+        );
         if (isolatedRoute && resolvedModel.authType === AuthType.QWEN_OAUTH) {
           targetConfig.apiKey = QWEN_OAUTH_TOKEN_PLACEHOLDER;
         }

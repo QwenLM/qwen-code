@@ -650,6 +650,35 @@ describe('ModelsConfig', () => {
     expect(modelsConfig.getModel()).toBe('dual-role-model');
   });
 
+  it.each([
+    [undefined, { image: true }, 'capabilities.vision'],
+    [{ video: true }, { video: true, image: true }, 'capabilities.vision'],
+    [{ image: false }, { image: false }, 'generationConfig.modalities'],
+  ] as const)(
+    'resolves vision with modalities %j on switch and auth refresh',
+    async (modalities, expected, detail) => {
+      const models = openaiConfig([
+        { id: 'chat-model' },
+        {
+          id: 'custom-vlm',
+          capabilities: { vision: true },
+          generationConfig: { modalities },
+        },
+      ]);
+
+      const switched = await switchOpenAI(models, 'custom-vlm');
+      expect(switched.modalities).toEqual(expected);
+      expect(models.getGenerationConfigSources()['modalities']).toEqual(
+        providerSrc('custom-vlm', detail),
+      );
+      const refreshed = refreshOpenAI(models, 'custom-vlm');
+      expect(refreshed.modalities).toEqual(expected);
+      expect(models.getGenerationConfigSources()['modalities']).toEqual(
+        providerSrc('custom-vlm', detail),
+      );
+    },
+  );
+
   it('rejects an image-only model during auth refresh without changing state', () => {
     const modelsConfig = new ModelsConfig({
       initialAuthType: AuthType.USE_ANTHROPIC,

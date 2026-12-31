@@ -246,6 +246,28 @@ describe('ModelRegistry', () => {
       openaiRegistry(model).getModel(AuthType.USE_OPENAI, model.id)
         ?.generationConfig.modalities;
 
+    it('advertises vision support unless image input is explicitly disabled', () => {
+      const [enabled, disabled] = openaiListed(
+        { id: 'custom-vlm', capabilities: { vision: true } },
+        {
+          id: 'custom-text',
+          capabilities: { vision: true },
+          generationConfig: { modalities: { image: false } },
+        },
+      );
+
+      expect(enabled.modalities).toEqual({ image: true });
+      expect(disabled.modalities).toEqual({ image: false });
+      expect(disabled.isVision).toBe(false);
+    });
+
+    it('does not enable images for a string in hand-edited settings', () => {
+      const model: ModelConfig = JSON.parse(
+        '{"id":"custom-text","capabilities":{"vision":"false"}}',
+      );
+      expect(modalitiesOf(model)).toEqual({});
+    });
+
     it('populates modalities from the model name when not provided', () => {
       const modalities = modalitiesOf(
         gpt4Turbo({ baseUrl: OPENAI_URL, generationConfig: {} }),
@@ -294,6 +316,16 @@ describe('ModelRegistry', () => {
         image: true,
         video: true,
       });
+    });
+
+    it('keeps an explicit image opt-out for a model with canonical defaults', () => {
+      expect(
+        modalitiesOf({
+          id: 'MiniMax-M3',
+          capabilities: { vision: true },
+          generationConfig: { modalities: { image: false, video: true } },
+        }),
+      ).toEqual({ image: false, video: true });
     });
 
     it('normalizes stale MiniMax-M3 provider modalities to image + video', () => {

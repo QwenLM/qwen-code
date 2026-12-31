@@ -22,6 +22,26 @@ Use `modelProviders` to declare models per provider id that the `/model` picker 
 >
 > **Hot reload vs. restart:** `modelProviders` edits in `settings.json` are picked up by a running interactive session without a restart (the file watcher debounces ~300ms; reopen `/model` to see new entries, the current selection is kept). Changing the active model's `wireApi` creates a different route; select that route explicitly or restart to use it. Invalid API edits leave the prior registry usable. `providerProtocol` is read once at startup and **requires a restart**.
 
+### Image input
+
+If Qwen Code does not recognize a vision model, set `capabilities.vision` to
+`true` on its provider entry. The session, subagents and model picker then
+recognize image input. For example, this entry accepts both images and video.
+
+```json
+{
+  "id": "custom-vlm",
+  "capabilities": { "vision": true },
+  "generationConfig": { "modalities": { "video": true } }
+}
+```
+
+An explicit `generationConfig.modalities.image` takes precedence over
+`capabilities.vision`. If an endpoint cannot accept images, set `image` to
+`false` on that provider entry. This excludes the endpoint from automatic
+vision bridge selection. The top-level `model.generationConfig` applies to
+runtime models only.
+
 ### Image generation routes
 
 Set `supportsImageGeneration: true` when a route can be used by the built-in

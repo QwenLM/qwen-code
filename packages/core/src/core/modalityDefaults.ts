@@ -178,6 +178,16 @@ export function defaultModalities(model: string): InputModalities {
   return fromCatalog;
 }
 
+/** Return a new object only when the capability supplies a missing image flag. */
+export function withVisionCapability(
+  modalities: InputModalities | undefined,
+  vision: boolean | undefined,
+): InputModalities | undefined {
+  return vision === true && modalities?.image === undefined
+    ? { ...modalities, image: true }
+    : modalities;
+}
+
 /**
  * True for wire model ids in the qwen family: any `qwen*` id plus
  * `coder-model`, the QWEN_OAUTH default (DEFAULT_QWEN_MODEL in

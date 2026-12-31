@@ -27,7 +27,10 @@ import {
   QWEN_SUBSCRIPTION_MODEL,
   QWEN_SUBSCRIPTION_TOKEN_PLACEHOLDER,
 } from '../qwen/oauth-config.js';
-import { defaultModalities } from '../core/modalityDefaults.js';
+import {
+  defaultModalities,
+  withVisionCapability,
+} from '../core/modalityDefaults.js';
 import { knownTokenLimit } from '../core/tokenLimits.js';
 import {
   resolveField,
@@ -323,7 +326,7 @@ export function resolveModelConfig(
   // ---- Generation Config (from settings or modelProvider) ----
   const generationConfig = resolveGenerationConfig(
     settings?.generationConfig,
-    modelProvider?.generationConfig,
+    modelProvider,
     authType,
     modelProvider?.id ?? modelResult.value,
     sources,
@@ -405,7 +408,7 @@ function resolveQwenOAuthConfig(
   // Resolve generation config from settings and modelProvider
   const generationConfig = resolveGenerationConfig(
     settings?.generationConfig,
-    modelProvider?.generationConfig,
+    modelProvider,
     AuthType.QWEN_OAUTH,
     resolvedModel,
     sources,
@@ -430,13 +433,14 @@ function resolveQwenOAuthConfig(
  */
 function resolveGenerationConfig(
   settingsConfig: Partial<ContentGeneratorConfig> | undefined,
-  modelProviderConfig: Partial<ContentGeneratorConfig> | undefined,
+  modelProvider: ModelProviderConfig | undefined,
   authType: AuthType | undefined,
   modelId: string | undefined,
   sources: ConfigSources,
   baseUrl?: string,
 ): Partial<ContentGeneratorConfig> {
   const result: Partial<ContentGeneratorConfig> = {};
+  const modelProviderConfig = modelProvider?.generationConfig;
 
   for (const field of MODEL_GENERATION_CONFIG_FIELDS) {
     // ModelProvider config takes priority over settings config
@@ -483,6 +487,21 @@ function resolveGenerationConfig(
   if (result.modalities === undefined && modelId) {
     result.modalities = defaultModalities(modelId);
     sources['modalities'] = computedSource('auto-detected from model');
+  }
+
+  const modalities = withVisionCapability(
+    result.modalities,
+    modelProvider?.capabilities?.vision,
+  );
+  if (modalities !== result.modalities) {
+    result.modalities = modalities;
+    if (authType && modelId) {
+      sources['modalities'] = modelProvidersSource(
+        authType,
+        modelId,
+        'capabilities.vision',
+      );
+    }
   }
 
   return result;
