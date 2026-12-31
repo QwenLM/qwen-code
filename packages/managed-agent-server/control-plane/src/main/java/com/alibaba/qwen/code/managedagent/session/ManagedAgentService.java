@@ -528,7 +528,12 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (externalFilesConfiguration && !externalExecutionConfiguration) {
             boolean modelSelection = (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
                     && !catalog.isEmpty() && harness.supportsModelSelection();
-            return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
+            List<String> available = "qwen-code".equals(agentId) && workspaces.externalShellAvailable()
+                    ? WorkspaceToolProfiles.creationApprovalModes(
+                            WorkspaceToolProfiles.EXTERNAL_SHELL, false, options.approvalMode(),
+                            harness.supportsExternalShellApprovalSelection())
+                    : options.availableApprovalModes();
+            return new WebShellSessionOptions(options.approvalMode(), available,
                     false, false, harness.supportsSessionSkills(), modelSelection,
                     modelSelection && harness.supportsReasoningEffort(),
                     modelSelection ? catalog : List.of());
@@ -624,7 +629,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                 new WebShellApprovalSelection(summary.approvalMode(), summary.approvalRevision() == null ? 0 : summary.approvalRevision(), summary.planMode()));
         return new WebShellSessionApproval(selected.mode(), selected.revision(),
                 WorkspaceToolProfiles.sessionApprovalModes(session.toolProfile(), supported,
-                        harness.supportsAutoApproval(), selected.mode()), supported,
+                        harness.supportsAutoApproval(), harness.supportsExternalShellApprovalSelection(),
+                        selected.mode()), supported,
                 selected.planMode(), summary.planModeSupported(), supported && harness.supportsLiveApprovalSelection(),
                 supported && harness.supportsPermissionRules(), selected.permissionRules());
     }
@@ -661,7 +667,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         return store.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode,
                 expectedRevision, harness.supportsApprovalSelection(), harness.supportsAgentDefinitionApprovalSelection(),
                 planMode, harness.supportsPlanMode(), harness.supportsLiveApprovalSelection(), rules,
-                harness.supportsPermissionRules(), harness.supportsAutoApproval());
+                harness.supportsPermissionRules(), harness.supportsAutoApproval(),
+                harness.supportsExternalShellApprovalSelection());
     }
 
     private static void requireModelActor(String actorId) {
@@ -1208,6 +1215,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .selection(selection)
                     .requestedApprovalMode(approvalMode)
                     .approvalSelectionSupported(approvalSelectionSupported)
+                    .externalShellApprovalSelectionSupported(harness.supportsExternalShellApprovalSelection())
                     .requestedPlanMode(planMode)
                     .planModeSupported(harness.supportsPlanMode())
                     .skills(additions)
@@ -2677,7 +2685,10 @@ public class ManagedAgentService implements UserMessagePolicy {
                     && externalContextShapeAllowed(session)
                     && harness.supportsSavedLifecycle(session.toolProfile())
                     && WorkspaceToolProfiles.admitsExternalApprovalMode(
-                            session.toolProfile(), session.approvalMode());
+                            session.toolProfile(), session.approvalMode())
+                    && (!WorkspaceToolProfiles.requiresExternalShellApprovalSelection(
+                            session.toolProfile(), session.approvalMode())
+                            || harness.supportsExternalShellApprovalSelection());
         }
         if (session.workspace() == null || !WorkspaceToolProfiles.hasForegroundShell(session.toolProfile())) {
             return null;

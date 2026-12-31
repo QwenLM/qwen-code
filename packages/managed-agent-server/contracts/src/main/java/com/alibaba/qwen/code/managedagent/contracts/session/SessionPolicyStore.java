@@ -149,6 +149,16 @@ public interface SessionPolicyStore {
             boolean supported, boolean agentDefinitionSupported, Boolean planMode, boolean planModeSupported,
             boolean liveSupported, Map<String, List<String>> permissionRules, boolean rulesSupported,
             boolean autoSupported) {
+        return changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision,
+                supported, agentDefinitionSupported, planMode, planModeSupported, liveSupported,
+                permissionRules, rulesSupported, autoSupported, false);
+    }
+
+    public default WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
+            String sessionId, String key, String digest, String mode, long expectedRevision,
+            boolean supported, boolean agentDefinitionSupported, Boolean planMode, boolean planModeSupported,
+            boolean liveSupported, Map<String, List<String>> permissionRules, boolean rulesSupported,
+            boolean autoSupported, boolean externalShellFullApprovalSupported) {
         if (permissionRules != null || "auto".equals(mode)) {
             throw new UnsupportedOperationException("Extended approval policy is unavailable");
         }

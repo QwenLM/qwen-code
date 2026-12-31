@@ -472,7 +472,18 @@ final class AgentSessionPolicies {
     WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
             String sessionId, String key, String digest, String mode, long expectedRevision,
             boolean supported, boolean agentDefinitionSupported, Boolean requestedPlanMode, boolean planModeSupported,
-            boolean liveSupported, Map<String, List<String>> requestedRules, boolean rulesSupported, boolean autoSupported) {
+            boolean liveSupported, Map<String, List<String>> requestedRules, boolean rulesSupported,
+            boolean autoSupported) {
+        return changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision,
+                supported, agentDefinitionSupported, requestedPlanMode, planModeSupported, liveSupported,
+                requestedRules, rulesSupported, autoSupported, false);
+    }
+
+    WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
+            String sessionId, String key, String digest, String mode, long expectedRevision,
+            boolean supported, boolean agentDefinitionSupported, Boolean requestedPlanMode, boolean planModeSupported,
+            boolean liveSupported, Map<String, List<String>> requestedRules, boolean rulesSupported,
+            boolean autoSupported, boolean externalShellFullApprovalSupported) {
         SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
         ManagedWorkspaceRegistry.requireSessionVisibility(
                 session, actorId, workspaces);
@@ -524,7 +535,8 @@ final class AgentSessionPolicies {
                 || WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !workspaceShellEnabled) {
             throw new ManagedAgentException(409, "unsupported_feature", "Approval selection is unavailable");
         }
-        List<String> available = WorkspaceToolProfiles.selectableApprovalModes(session.toolProfile(), autoSupported);
+        List<String> available = WorkspaceToolProfiles.selectableApprovalModes(
+                session.toolProfile(), autoSupported, externalShellFullApprovalSupported);
         if (mode == null || !available.contains(mode)) {
             throw WorkspaceToolProfiles.unsupportedApprovalMode(
                     "The approval mode is unavailable for this tool profile.", available);

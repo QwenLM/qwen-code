@@ -95,7 +95,10 @@ final class ExternalWorkspaceSessionPolicies {
             }
             // The deployment's configured default reaches this path too, so the
             // profile's published modes also apply when the caller omits a selection.
-            if (!WorkspaceToolProfiles.admitsExternalApprovalMode(profile, resolvedPin.approvalMode())) {
+            if (!WorkspaceToolProfiles.admitsExternalApprovalMode(profile, resolvedPin.approvalMode())
+                    || (WorkspaceToolProfiles.requiresExternalShellApprovalSelection(
+                            profile, resolvedPin.approvalMode())
+                            && !command.externalShellApprovalSelectionSupported())) {
                 throw AgentSessionPolicies.workspaceExecutionUnavailable();
             }
             if (builtIn) {
@@ -105,7 +108,10 @@ final class ExternalWorkspaceSessionPolicies {
         } else if (requested != null || WorkspaceToolProfiles.isExternal(resolvedPin.toolProfile())) {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
-        return selectApprovalMode(effective, command.requestedApprovalMode(), command.approvalSelectionSupported());
+        boolean selectionSupported = WorkspaceToolProfiles.isExternalShell(effective.toolProfile())
+                ? command.externalShellApprovalSelectionSupported()
+                : command.approvalSelectionSupported();
+        return selectApprovalMode(effective, command.requestedApprovalMode(), selectionSupported);
     }
 
     /** The requested approval mode, checked against the modes this pin publishes. */

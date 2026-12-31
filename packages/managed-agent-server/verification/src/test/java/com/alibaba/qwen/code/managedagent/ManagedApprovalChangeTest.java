@@ -1279,33 +1279,59 @@ class ManagedApprovalChangeTest {
                 new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         org.springframework.test.util.ReflectionTestUtils.invokeMethod(extService,
                 "configureExternalFiles", properties);
+        // Without external-shell-approval-selection/1 (older Harness), external-shell stays on asking modes.
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(false);
+        assertThat(extService.queryWebShellSessionOptions(tenant, "actor", "qwen-code").availableApprovalModes())
+                .containsExactly("default", "auto-edit");
         assertUnsupportedMode(() -> transaction().execute(status -> extService.createWorkspaceSession(
-                tenant, "actor", "ext-shell-create-yolo", "qwen-code", null, null, null, List.of(),
+                tenant, "actor", "ext-shell-create-yolo-old", "qwen-code", null, null, null, List.of(),
                 new WorkspaceSelection("ws", "."), "yolo", null, null, null, null, null, null, null,
                 "hosted-workspace-external-shell/1")), List.of("default", "auto-edit"));
         String extSession = transaction().execute(status -> extService.createWorkspaceSession(
                 tenant, "actor", "ext-shell-create-default", "qwen-code", null, null, null, List.of(),
                 new WorkspaceSelection("ws", "."), "default", null, null, null, null, null, null, null,
                 "hosted-workspace-external-shell/1")).sessionId();
+        var readbackOld = extService.queryWebShellSessionApproval(tenant, "actor", extSession);
+        assertThat(readbackOld.supported()).isTrue();
+        assertThat(readbackOld.approvalMode()).isEqualTo("default");
+        assertThat(readbackOld.availableApprovalModes()).containsExactly("default", "auto-edit");
+        for (String rejected : List.of("yolo", "auto")) {
+            assertUnsupportedMode(() -> transaction().execute(status -> extService.changeWebShellSessionApproval(
+                    tenant, "actor", extSession, "ext-shell-old-" + rejected, rejected, 0)),
+                    List.of("default", "auto-edit"));
+        }
+
+        // With external-shell-approval-selection/1, external-shell matches local hosted-workspace-shell/1.
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
+        assertThat(extService.queryWebShellSessionOptions(tenant, "actor", "qwen-code").availableApprovalModes())
+                .containsExactly("default", "auto-edit", "yolo");
+        String yoloCreated = transaction().execute(status -> extService.createWorkspaceSession(
+                tenant, "actor", "ext-shell-create-yolo-new", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "yolo", null, null, null, null, null, null, null,
+                "hosted-workspace-external-shell/1")).sessionId();
+        assertThat(extService.getWebShellSession(tenant, "actor", yoloCreated).approvalMode()).isEqualTo("yolo");
         var readback = extService.queryWebShellSessionApproval(tenant, "actor", extSession);
         assertThat(readback.supported()).isTrue();
         assertThat(readback.approvalMode()).isEqualTo("default");
-        assertThat(readback.availableApprovalModes()).containsExactly("default", "auto-edit");
-        for (String rejected : List.of("yolo", "auto")) {
-            assertUnsupportedMode(() -> transaction().execute(status -> extService.changeWebShellSessionApproval(
-                    tenant, "actor", extSession, "ext-shell-" + rejected, rejected, 0)),
-                    List.of("default", "auto-edit"));
-        }
+        assertThat(readback.availableApprovalModes()).containsExactly("default", "auto", "auto-edit", "yolo");
         assertThat(transaction().execute(status -> extService.changeWebShellSessionApproval(
-                tenant, "actor", extSession, "ext-shell-auto-edit", "auto-edit", 0)).approvalMode())
-                .isEqualTo("auto-edit");
-        assertThat(extService.getWebShellSession(tenant, "actor", extSession).approvalMode()).isEqualTo("auto-edit");
+                tenant, "actor", extSession, "ext-shell-yolo", "yolo", 0)).approvalMode())
+                .isEqualTo("yolo");
+        assertThat(transaction().execute(status -> extService.changeWebShellSessionApproval(
+                tenant, "actor", extSession, "ext-shell-auto", "auto", 1)).approvalMode())
+                .isEqualTo("auto");
+        assertThat(extService.getWebShellSession(tenant, "actor", extSession).approvalMode()).isEqualTo("auto");
+        // Withdrawn capability preserves the stored mode in readback while refusing changes back to it.
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(false);
+        assertThat(extService.queryWebShellSessionApproval(tenant, "actor", extSession).availableApprovalModes())
+                .containsExactly("default", "auto", "auto-edit");
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
         var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "hello"));
         var turn = transaction().execute(status -> extStore.insertTurnCommand(tenant, "SUBMIT_TURN", "ext-shell-turn",
                 "ext-shell-digest", extSession, input, SubmitHarnessTurn.computePayloadDigest(input), "actor"));
         String prompt = extStore.findTurn(tenant, extSession, turn.turnId()).orElseThrow().promptId();
         assertThat(extStore.findTurnApprovalSelection(tenant, extSession, prompt))
-                .isEqualTo(new WebShellApprovalSelection("auto-edit", 1));
+                .isEqualTo(new WebShellApprovalSelection("auto", 2));
     }
 
     @Test
