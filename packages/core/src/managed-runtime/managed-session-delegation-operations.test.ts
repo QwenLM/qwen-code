@@ -26,7 +26,10 @@ import {
   delegationLaunchBody,
   encodeDelegationLaunchEnvelope,
 } from './managed-session-delegation-operations.js';
-import { assertManagedSessionDurableRef } from './managed-session-records.js';
+import {
+  ManagedSessionRecordError,
+  assertManagedSessionDurableRef,
+} from './managed-session-records.js';
 
 const ref = (kind: string, digit: string) =>
   assertManagedSessionDurableRef(
@@ -92,6 +95,12 @@ describe('delegation launch envelope', () => {
     expect(() =>
       decodeDelegationLaunchEnvelope(Buffer.from(JSON.stringify(body))),
     ).toThrow('Invalid delegation launch envelope.');
+  });
+
+  it.each(['{', 'null', '7', '[]'])('refuses unreadable bytes (%s)', (text) => {
+    expect(() => decodeDelegationLaunchEnvelope(Buffer.from(text))).toThrow(
+      new ManagedSessionRecordError('Invalid delegation launch envelope.'),
+    );
   });
 });
 

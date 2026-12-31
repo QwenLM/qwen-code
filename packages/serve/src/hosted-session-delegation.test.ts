@@ -26,7 +26,10 @@ import { decodeDelegationLaunchEnvelope } from '@qwen-code/qwen-code-core/manage
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
-import { HostedChildAgentSession } from './hosted-child-agent-session.js';
+import {
+  HostedChildAgentSession,
+  childRunEndedText,
+} from './hosted-child-agent-session.js';
 import {
   applyHostedDelegationOperation,
   hostedDelegationArgumentError,
@@ -72,6 +75,8 @@ let session: ManagedSession;
 let children: HostedChildAgentSession;
 let sessionKey: { tenantId: string; workspaceId: string; sessionId: string };
 let consumed: string[];
+/** The kind of each answer the last batch gave, `error` or `output`. */
+let answered: string[];
 const dispatch = vi.fn<HostedDelegationDispatch>();
 
 function call(
@@ -143,11 +148,10 @@ async function execute(
     'model',
     options.signal ?? new AbortController().signal,
   );
-  return parts
-    .map((part) => {
-      const response = part.functionResponse!.response!;
-      return String(response['error'] ?? response['output']);
-    })
+  const responses = parts.map((part) => part.functionResponse!.response!);
+  answered = responses.flatMap((response) => Object.keys(response));
+  return responses
+    .map((response) => String(response['error'] ?? response['output']))
     .join('\n');
 }
 
@@ -161,6 +165,24 @@ const record = (id = RUN): SessionDelegationRun | undefined =>
 
 const operate = (kind: string, body: Record<string, unknown> = {}) =>
   applyHostedDelegationOperation(children, RUN, kind, body);
+
+const launchChildAgent = () =>
+  children.admit({
+    childRunId: 'prompt:child',
+    ownerScopeId: sessionKey.sessionId,
+    rootSessionId: sessionKey.sessionId,
+    completion: 'sent',
+    description: 'look',
+    prompt: 'look',
+    definition: {
+      definitionId: 'hosted-agent/hosted-workspace-files/1',
+      definitionRevision: 1,
+      definitionDigest: session.authority.sessionHeader.definitionRef.digest,
+    },
+    workspaceMode: 'shared',
+    workingDirectory: '.',
+    executionCallId: 'prompt:child',
+  });
 
 async function deliver(text: string): Promise<void> {
   await children.settleCompleted(RUN, {
@@ -234,6 +256,7 @@ describe('create_sub_session admission', () => {
         'requires the ID of the destination',
       ],
       [{ workspace: 'w'.repeat(129), prompt: 'x' }, 'exceeds 128 characters'],
+      [{ workspace: ' workspace-a', prompt: 'x' }, 'begin or end with a space'],
       [{ workspace: 'workspace-a', prompt: 'x' }, 'use the agent tool'],
       [{ workspace: 'workspace-b' }, 'requires a nonempty prompt'],
       [{ workspace: 'workspace-b', prompt: ' ' }, 'requires a nonempty prompt'],
@@ -276,17 +299,19 @@ describe('create_sub_session admission', () => {
   it('shares the active limit of the scope with child launches', async () => {
     const sent = { ...ARGS, completion: 'sent' };
     const calls = Array.from(
-      { length: MANAGED_CHILD_LIMITS.maxActivePerScope },
+      { length: MANAGED_CHILD_LIMITS.maxActivePerScope - 1 },
       (_, i) => call(sent, `call-${i + 1}`),
     );
+    await launchChildAgent();
     await execute(calls);
     expect(children.launchCounts(sessionKey.sessionId)).toEqual({
       activeInScope: MANAGED_CHILD_LIMITS.maxActivePerScope,
       launchedInScope: MANAGED_CHILD_LIMITS.maxActivePerScope,
     });
-    expect(await execute([call(sent, 'one-more')])).toMatch(
-      /refused this launch \(\w+\)/,
+    expect(await execute([call(sent, 'one-more')])).toContain(
+      'refused this launch (count_limit)',
     );
+    expect(answered).toEqual(['error']);
     expect(record('prompt:one-more')).toBeUndefined();
   });
 
@@ -319,6 +344,38 @@ describe('create_sub_session admission', () => {
     const sent = call({ ...ARGS, completion: 'sent' }, 'sent');
     await execute([sent], { turn: holding });
     expect(record('prompt:sent')?.stopReason).toBe('target_refused');
+  });
+
+  it.each([
+    { mcp: { mountHeld: true } },
+    { hooks: { mountHeld: true } },
+    { hooks: { hasMountableToolResultHooks: true } },
+  ])('refuses to wait while the Session may hold it (%#)', async (holder) => {
+    broker.provisionerKind = 'external-workspace';
+    dispatch.mockResolvedValue(REFUSED);
+    const turn = createTurn();
+    const calls = {
+      fire: async () => undefined,
+      refresh: async () => undefined,
+      ensureReady: async () => undefined,
+      packageTool: () => undefined,
+      toolInput: () => undefined,
+      tools: () => [],
+    };
+    for (const [name, held] of Object.entries(holder))
+      Object.defineProperty(turn, name, { value: { ...calls, ...held } });
+    expect(await execute([call()], { turn })).toContain(
+      'use completion "sent"',
+    );
+    expect(record()).toBeUndefined();
+  });
+
+  it('may wait beside another launch, which needs no mount of its own', async () => {
+    broker.provisionerKind = 'external-workspace';
+    dispatch.mockResolvedValue(REFUSED);
+    await execute([call(), call(ARGS, 'beside')]);
+    for (const id of [RUN, 'prompt:beside'])
+      expect(record(id)?.stopReason).toBe('target_refused');
   });
 });
 
@@ -361,6 +418,7 @@ describe('create_sub_session with completion "sent"', () => {
     expect(await execute(sent)).toBe(
       'The delegation was refused (delegation_access_denied): No access. No Session was started.',
     );
+    expect(answered).toEqual(['error']);
     expect(record()).toMatchObject({
       stopReason: 'target_refused',
       targetSessionId: null,
@@ -377,9 +435,23 @@ describe('create_sub_session with completion "sent"', () => {
     expect(text).toContain(
       'its start is not confirmed yet; do not send it again',
     );
+    expect(answered).toEqual(['output']);
     expect(record()).toMatchObject({
       targetSessionId: null,
       run: { state: 'admitted', execution: 'dispatch_started' },
+    });
+  });
+
+  it('keeps the end of a Session that closed before its refusal arrived', async () => {
+    dispatch.mockImplementation(async () => {
+      await operate('close_scope', { started: false });
+      return REFUSED;
+    });
+    expect(await execute(sent)).toContain('(delegation_access_denied)');
+    expect(answered).toEqual(['error']);
+    expect(record()).toMatchObject({
+      stopReason: 'stop_requested',
+      run: { state: 'cancelled', execution: 'not_started_proven' },
     });
   });
 
@@ -495,7 +567,30 @@ describe('create_sub_session that waits for the first Turn', () => {
     await first;
     expect(record()?.run.execution).toBe('dispatch_started');
     await deliverAfterAttach();
-    await createTurn().resumeAgentWaitRuns(
+    await resume();
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(dispatch.mock.calls.every(([id]) => id === RUN)).toBe(true);
+    expect(record()).toMatchObject({
+      targetSessionId: 'target-session',
+      run: { state: 'settled' },
+    });
+  });
+
+  it('tells a recovered wait why its delegation was refused', async () => {
+    dispatch.mockImplementationOnce(() => new Promise(() => undefined));
+    void execute();
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
+    dispatch.mockResolvedValue(REFUSED);
+    await resume();
+    const answers = (await session.sink.project())
+      .filter((entry) => entry.type === 'tool_result')
+      .map((entry) => JSON.stringify(entry.message?.parts));
+    expect(answers).toHaveLength(1);
+    expect(answers[0]).toContain('(delegation_access_denied): No access.');
+  });
+
+  const resume = () =>
+    createTurn().resumeAgentWaitRuns(
       [
         {
           childRunId: RUN,
@@ -508,13 +603,6 @@ describe('create_sub_session that waits for the first Turn', () => {
       'model',
       new AbortController().signal,
     );
-    expect(dispatch).toHaveBeenCalledTimes(2);
-    expect(dispatch.mock.calls.every(([id]) => id === RUN)).toBe(true);
-    expect(record()).toMatchObject({
-      targetSessionId: 'target-session',
-      run: { state: 'settled' },
-    });
-  });
 
   async function deliverAfterAttach(): Promise<void> {
     dispatch.mockImplementation(async () => {
@@ -559,7 +647,33 @@ describe('relay operations on a delegation', () => {
     await expect(operate('close_scope', { started: false })).rejects.toThrow(
       'already moved on differently',
     );
+    const before = record();
+    for (const other of [{ started: true }, { reason: 'byte_limit' }])
+      await expect(operate('fail', { ...end, ...other })).rejects.toThrow(
+        'already moved on differently',
+      );
+    expect(record()).toEqual(before);
   });
+
+  it.each([
+    [
+      'fail',
+      { stopReason: 'quota_exceeded', reason: 'byte_limit', started: true },
+      'failed (quota_exceeded). Its result is too large to return here.',
+    ],
+    ['close_scope', { started: true }, 'cancelled (stop_requested).'],
+  ])(
+    'ends one that has a target by %s and names it',
+    async (kind, end, how) => {
+      const { targetSessionId, targetTurnId } = TARGET;
+      await operate('attach', { targetSessionId, targetTurnId });
+      expect(await operate(kind, end)).toBe('done');
+      expect(await operate(kind, end)).toBe('done');
+      expect(childRunEndedText(record()!)).toBe(
+        `Delegated Session run ${how} Session target-session stays open in Workspace workspace-b.`,
+      );
+    },
+  );
 
   it('stops one whose Session closes and keeps the shared operations shared', async () => {
     expect(await operate('cancel')).toBe('done');
@@ -574,6 +688,8 @@ describe('relay operations on a delegation', () => {
     const before = record();
     for (const [kind, body] of [
       ['attach', { targetSessionId: 'only-one' }],
+      ['attach', { targetSessionId: '', targetTurnId: 'turn' }],
+      ['attach', { targetSessionId: 'session', targetTurnId: '' }],
       ['fail', { stopReason: 'other', reason: null, started: true }],
       ['fail', { stopReason: 'target_failed', reason: null }],
       ['close_scope', {}],

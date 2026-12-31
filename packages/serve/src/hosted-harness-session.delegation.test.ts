@@ -139,6 +139,25 @@ describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
     await detach(server, clientId);
   });
 
+  it('gives a resident Session the tool at the load that first allows it, and only that', async () => {
+    mockBrokerBroker();
+    const server = await app(true);
+    const clientId = await create(server, { suppressChildAgents: true });
+    expect(await tools(server, clientId)).not.toContain(TOOL);
+    for (const extra of [{ suppressChildAgents: true }, {}]) {
+      await load(server, {
+        passiveManagedRuntimeRecovery: true,
+        crossWorkspaceDelegation: true,
+        ...extra,
+      });
+      const offered = await tools(server, clientId);
+      expect(offered).toContain(TOOL);
+      for (const other of ['agent', 'workflow', 'team_create'])
+        expect(offered).not.toContain(other);
+    }
+    await detach(server, clientId);
+  }, 60_000);
+
   it('keeps settling a delegation after the Session may no longer start one', async () => {
     mockBrokerBroker();
     const server = await app(true);

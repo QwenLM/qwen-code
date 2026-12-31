@@ -112,11 +112,15 @@ describe('dispatching a delegation', () => {
   it.each([
     {},
     { state: 'dispatched', targetSessionId: DISPATCHED.targetSessionId },
+    { ...DISPATCHED, targetSessionId: '' },
     { state: 'refused' },
+    { state: 'cancelled', code: '' },
     { ...DISPATCHED, state: 'pending' },
   ])('fails closed on an answer it cannot read (%#)', async (body) => {
     expect((await dispatch([() => json(body)])).answer).toMatchObject({
-      message: expect.stringContaining('invalid delegation answer'),
+      message: expect.stringMatching(
+        /^Managed Session Store: (invalid delegation answer|\w+ must be a non-empty string)\.$/,
+      ),
     });
   });
 });

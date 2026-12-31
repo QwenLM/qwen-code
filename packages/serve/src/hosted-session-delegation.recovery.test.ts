@@ -236,6 +236,43 @@ it('ends an interrupted Turn without leaving a waited-for delegation running', a
   expect(stopRequested('starts')).toBe(false);
 });
 
+it('answers a wait whose delegation already ended by how it ended', async () => {
+  const run = (callId: string) => `${PROMPT_ID}:${callId}`;
+  const operate = (callId: string, kind: string, body: object) =>
+    applyHostedDelegationOperation(children, run(callId), kind, { ...body });
+  await admit('refused', 'tool');
+  await operate('refused', 'fail', {
+    stopReason: 'target_refused',
+    reason: null,
+    started: false,
+  });
+  for (const callId of ['waits', 'settled']) {
+    if (callId === 'settled') await admit(callId, 'tool');
+    await operate(callId, 'dispatch_started', {});
+    await operate(callId, 'attach', {
+      targetSessionId: 'target-session',
+      targetTurnId: 'target-turn',
+    });
+    await children.settleCompleted(run(callId), {
+      result: Buffer.from('Done.'),
+      receipt: Buffer.from('{}'),
+    });
+  }
+  await round('waits', 'refused', 'settled');
+  await settleInterruptedTurnRuntime({
+    ...funnels(),
+    brokerOptions: undefined,
+    toolProfile: true,
+  });
+  const all = await answers();
+  expect(all['refused']).toContain('No Session was started.');
+  for (const callId of ['waits', 'settled'])
+    expect(all[callId]).toContain(
+      'settled (completed). Session target-session stays open',
+    );
+  expect(JSON.stringify(all)).not.toContain(ASKED_TO_STOP);
+});
+
 it('fills the gaps of a parked round from the records', async () => {
   await admit('starts', 'sent');
   await admit('unparked', 'tool');

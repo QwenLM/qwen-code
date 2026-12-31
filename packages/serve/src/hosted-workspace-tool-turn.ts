@@ -8946,9 +8946,7 @@ export class HostedWorkspaceToolTurn {
         model,
         signal,
         undefined,
-        started !== undefined && started.state !== 'dispatched'
-          ? hostedDelegationRefusedText(started)
-          : undefined,
+        hostedDelegationRefusedText(started),
       );
     const taskId = managedChildTaskId(sessionId, childRunId);
     this.noteDiagnostic(callId, { taskId });
@@ -8982,8 +8980,14 @@ export class HostedWorkspaceToolTurn {
       const delegation = children.delegation(run.childRunId);
       // The dead owner may have asked for the target or not; asking again
       // gives the same answer either way.
-      if (delegation?.run.state === 'admitted' && this.delegate)
-        await dispatchHostedDelegation(children, this.delegate, run.childRunId);
+      const answer =
+        delegation?.run.state === 'admitted' && this.delegate
+          ? await dispatchHostedDelegation(
+              children,
+              this.delegate,
+              run.childRunId,
+            )
+          : undefined;
       await this.awaitChildToolResult(
         children,
         { call: { name: run.toolName, callId: run.functionCallId } },
@@ -8991,6 +8995,7 @@ export class HostedWorkspaceToolTurn {
         model,
         signal,
         journaled,
+        hostedDelegationRefusedText(answer),
       );
     }
   }

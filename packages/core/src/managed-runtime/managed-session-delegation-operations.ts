@@ -60,7 +60,12 @@ export function encodeDelegationLaunchEnvelope(
 export function decodeDelegationLaunchEnvelope(
   bytes: Buffer,
 ): DelegationLaunchEnvelope {
-  const value = JSON.parse(bytes.toString('utf8')) as Record<string, unknown>;
+  let value: Record<string, unknown>;
+  try {
+    value = JSON.parse(bytes.toString('utf8')) ?? {};
+  } catch {
+    value = {};
+  }
   const { sourcePromptId, targetWorkspaceId, name, prompt } = value;
   if (
     Object.keys(value).sort().join(',') !== ENVELOPE_KEYS ||

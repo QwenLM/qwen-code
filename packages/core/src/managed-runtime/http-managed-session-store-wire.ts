@@ -302,21 +302,20 @@ export type ManagedDelegationAnswer =
 export function parseDelegationAnswer(value: unknown): ManagedDelegationAnswer {
   const record = asRecord(value, 'delegation answer');
   const { state, targetSessionId, targetTurnId, code, message } = record;
-  if (
-    state === 'dispatched' &&
-    typeof targetSessionId === 'string' &&
-    typeof targetTurnId === 'string'
-  )
-    return { state, targetSessionId, targetTurnId };
-  if (
-    (state === 'refused' || state === 'cancelled') &&
-    typeof code === 'string'
-  )
+  if (state === 'dispatched')
     return {
       state,
-      code,
-      message: typeof message === 'string' ? message : code,
+      targetSessionId: string(targetSessionId, 'targetSessionId'),
+      targetTurnId: string(targetTurnId, 'targetTurnId'),
     };
+  if (state === 'refused' || state === 'cancelled') {
+    const reason = string(code, 'code');
+    return {
+      state,
+      code: reason,
+      message: typeof message === 'string' ? message : reason,
+    };
+  }
   throw corrupt('invalid delegation answer.');
 }
 

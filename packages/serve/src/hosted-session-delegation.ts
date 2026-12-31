@@ -123,6 +123,8 @@ export function hostedDelegationArgumentError(
     if (!(cause instanceof ManagedSessionRecordError)) throw cause;
     return 'Hosted create_sub_session requires the ID of the destination Workspace as workspace.';
   }
+  if ((workspace as string).trim() !== workspace)
+    return 'Hosted create_sub_session workspace must not begin or end with a space.';
   if (workspace === ownWorkspaceId)
     return "Hosted create_sub_session cannot target this Session's own Workspace; use the agent tool for work here.";
   if (typeof prompt !== 'string' || !prompt.trim())
@@ -264,7 +266,8 @@ export function stopHostedDelegation(
 /**
  * Gives up one foreground wait and says what becomes of the work. A child
  * keeps running in this Session's own scope; a delegation does its work in
- * another Workspace for this call alone, so it is asked to stop (#22906).
+ * another Workspace for this call alone, so it is asked to stop (#22906). One
+ * that already ended is told as it ended.
  */
 export async function abandonChildWait(
   children: HostedChildAgentSession | undefined,
@@ -273,7 +276,10 @@ export async function abandonChildWait(
   if (children?.delegation(childRunId) === undefined)
     return HOSTED_AGENT_WAIT_ABANDONED_TEXT;
   await stopHostedDelegation(children, childRunId);
-  return HOSTED_DELEGATION_WAIT_ABANDONED_TEXT;
+  const record = children.delegation(childRunId)!;
+  return isTerminalRunState(record.run.state)
+    ? childRunEndedText(record)
+    : HOSTED_DELEGATION_WAIT_ABANDONED_TEXT;
 }
 
 /**
@@ -303,23 +309,26 @@ export async function dispatchHostedDelegation(
     }
     throw cause;
   }
-  await children.reviseDelegation(childRunId, (previous) =>
-    answer.state === 'dispatched'
+  await children.reviseDelegation(childRunId, (previous) => {
+    // A Session that closed meanwhile ended the record first.
+    if (isTerminalRunState(previous.run.state)) return previous;
+    return answer.state === 'dispatched'
       ? attached(previous, answer)
       : ended(previous, {
           stopReason:
             answer.state === 'refused' ? 'target_refused' : 'stop_requested',
           reason: null,
           started: false,
-        }),
-  );
+        });
+  });
   return answer;
 }
 
-/** The answer of a call whose delegation never got a target. */
+/** The answer of a call whose delegation never got a target, if it is that. */
 export function hostedDelegationRefusedText(
-  answer: Exclude<ManagedDelegationAnswer, { state: 'dispatched' }>,
-): string {
+  answer: ManagedDelegationAnswer | undefined,
+): string | undefined {
+  if (answer === undefined || answer.state === 'dispatched') return undefined;
   return answer.state === 'refused'
     ? `The delegation was refused (${answer.code}): ${answer.message} No Session was started.`
     : 'The delegation was stopped before it started; no Session was started.';
@@ -331,8 +340,8 @@ export function hostedDelegationSentAnswer(
   taskId: string,
   answer?: ManagedDelegationAnswer,
 ): { readonly error: boolean; readonly text: string } {
-  if (answer !== undefined && answer.state !== 'dispatched')
-    return { error: true, text: hostedDelegationRefusedText(answer) };
+  const refusal = hostedDelegationRefusedText(answer);
+  if (refusal !== undefined) return { error: true, text: refusal };
   if (record.run.execution === 'not_started_proven')
     return { error: true, text: childRunEndedText(record) };
   const started =
@@ -368,7 +377,9 @@ export async function applyHostedDelegationOperation(
     case 'attach':
       if (
         typeof targetSessionId !== 'string' ||
-        typeof targetTurnId !== 'string'
+        typeof targetTurnId !== 'string' ||
+        !targetSessionId ||
+        !targetTurnId
       )
         return 'invalid';
       await children.reviseDelegation(childRunId, (previous) =>

@@ -512,6 +512,25 @@ export function registerHostedSessionOpenRoutes({
 
   /** The Turn whose stopped writer was dropped, until a recovery opened it. */
   const replacedWriters = new Map<string, string>();
+  const openChildAgents = (session: HostedSession): HostedChildAgentSession =>
+    new HostedChildAgentSession(
+      {
+        authority: session.managed.authority,
+        resources: session.managed.resources,
+      },
+      session.managed.authority.sessionHeader.sessionKey,
+      (promptId) =>
+        session.managed.authority
+          .eventsInSequenceRange(1, session.managed.authority.committedSequence)
+          .some(
+            (event) =>
+              event.kind === 'cancel.requested' &&
+              (event.payload['target'] as { turnId?: string } | undefined)
+                ?.turnId === promptId,
+          ),
+      () => session.publicChildLaunchEnabled !== false,
+    );
+
   /** Lets this load open the Session again from its journal, or refuses. */
   const dropForReopen = async (
     sessionId: string,
@@ -1406,15 +1425,25 @@ export function registerHostedSessionOpenRoutes({
       }
     }
     if (resident !== undefined && !create) {
+      // A Session opened without its child agents has no messages funnel for
+      // them, so its next cold load offers them, not this one.
+      const launchEnabled =
+        body?.['suppressChildAgents'] !== true &&
+        (resident.publicChildAgentsVersion === 1 ||
+          resident.messages !== undefined);
       if (resident.childAgents) {
         const attached = resident;
         await resident.childAgents.serialized(async () => {
-          attached.publicChildLaunchEnabled =
-            body?.['suppressChildAgents'] !== true;
+          attached.publicChildLaunchEnabled = launchEnabled;
         });
       } else {
-        resident.publicChildLaunchEnabled =
-          body?.['suppressChildAgents'] !== true;
+        resident.publicChildLaunchEnabled = launchEnabled;
+        if (
+          crossWorkspaceDelegation &&
+          resident.childRuns &&
+          (resident.shell || resident.backgroundLane)
+        )
+          resident.childAgents = openChildAgents(resident);
       }
       if (resident.publicChildAgentsVersion === 1)
         await resident.childAgents?.stopCancelledSources();
@@ -2818,29 +2847,7 @@ export function registerHostedSessionOpenRoutes({
                   parseChildRun(entry.record).kind === 'session_delegation',
               )
           )
-            session.childAgents = new HostedChildAgentSession(
-              {
-                authority: session.managed.authority,
-                resources: session.managed.resources,
-              },
-              session.managed.authority.sessionHeader.sessionKey,
-              (promptId) =>
-                session.managed.authority
-                  .eventsInSequenceRange(
-                    1,
-                    session.managed.authority.committedSequence,
-                  )
-                  .some(
-                    (event) =>
-                      event.kind === 'cancel.requested' &&
-                      (
-                        event.payload['target'] as
-                          | { turnId?: string }
-                          | undefined
-                      )?.turnId === promptId,
-                  ),
-              () => session.publicChildLaunchEnabled !== false,
-            );
+            session.childAgents = openChildAgents(session);
           if (publicChildAgentsVersion !== 1)
             session.teams = new HostedTeamSession(
               {
