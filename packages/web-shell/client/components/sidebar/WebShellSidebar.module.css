@@ -4751,11 +4751,11 @@ button.livePendingSession:hover {
   background: var(--sidebar-accent);
 }
 
-/* Hover-gated: touch devices get no hover reveal, and a sticky tap-hover on
-   the background dot must not hide the always-visible row actions. */
+/* Keep the focus guard at zero specificity so the drawer's always-visible
+   actions still win on narrow desktops with a mouse. */
 @media (hover: hover) and (pointer: fine) {
   .sessionRow:has(.sessionBackgroundRunning:hover)
-    .sessionActions:not(:focus-within) {
+    .sessionActions:where(:not(:focus-within)) {
     opacity: 0;
     pointer-events: none;
   }

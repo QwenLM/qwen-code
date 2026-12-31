@@ -406,6 +406,18 @@ test('keeps the background task sidebar indicator visible on hover and prioritiz
     fullPage: true,
   });
 
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 700, height: desktop.height });
+  await page.getByRole('button', { name: 'Toggle menu' }).click();
+  await expect(marker).toHaveAttribute(
+    'data-web-shell-session-status-icon',
+    'background',
+  );
+  await marker.hover();
+  await expect(actions).toHaveCSS('opacity', '1');
+  await expect(actions).toHaveCSS('pointer-events', 'auto');
+  await page.setViewportSize(desktop);
+
   hasActivePrompt = true;
   updateSession();
   await page.reload();

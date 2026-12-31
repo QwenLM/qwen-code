@@ -254,7 +254,7 @@ describe('visual capture contracts', () => {
       '.sessionRow:has(.sessionBackgroundRunning:hover) .sessionActions';
     expect(css.split(hideRule)).toHaveLength(2);
     expect(css).toContain(
-      `@media (hover: hover) and (pointer: fine) { ${hideRule}:not(:focus-within) {`,
+      `@media (hover: hover) and (pointer: fine) { ${hideRule}:where(:not(:focus-within)) {`,
     );
   });
 
