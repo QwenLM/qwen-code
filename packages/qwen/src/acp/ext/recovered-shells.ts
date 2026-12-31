@@ -27,6 +27,11 @@ import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import type { ProjectedChatRecord } from '@qwen-code/acp-protocol/transcript/index.js';
 import { isSafeSessionFileStem, type BashUnifiedTask } from '@qwen-code/core';
+import {
+  asWireRecord,
+  protocolEntry,
+  type ProtocolHandlerEntry,
+} from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
 export const MAX_SHELL_STATUS_SIDECAR_BYTES = 64 * 1024;
@@ -89,17 +94,14 @@ export interface RecoveredShellControllerHost {
   getCanonicalSessionId?(sessionId: string): string | undefined;
 }
 
+export type RecoveredShellHandlerEntry = ProtocolHandlerEntry<
+  typeof SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered
+>;
+
 export interface RecoveredShellController {
-  handlers(): Array<
-    [
-      string,
-      (params: Record<string, unknown>) => Promise<Record<string, unknown>>,
-    ]
-  >;
+  handlers(): RecoveredShellHandlerEntry[];
   deferReported(sessionId: string, taskId: string): void;
-  flushDelivered(
-    params: Record<string, unknown>,
-  ): Promise<{ readonly flushed: number }>;
+  flushDelivered(params: Record<string, unknown>): Promise<{ flushed: number }>;
   cleanupSession(sessionId: string): void;
   dispose(): void;
 }
@@ -677,10 +679,10 @@ export function createRecoveredShellController(
 
   return {
     handlers: () => [
-      [
+      protocolEntry(
         SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
-        flushDelivered,
-      ],
+        (params) => flushDelivered(asWireRecord(params)),
+      ),
     ],
     deferReported,
     flushDelivered,

@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
@@ -31,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Carries a delegation from its dispatch to its result (#22906): finishes a
@@ -42,15 +44,15 @@ import java.util.concurrent.ThreadPoolExecutor;
 @Service
 public class SessionDelegationRelay {
     private static final Logger LOG = LoggerFactory.getLogger(SessionDelegationRelay.class);
-    private static final int SCAN_LIMIT = 50;
+    static final int SCAN_LIMIT = 50;
     private static final int MAX_RESULT_BYTES = ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES;
     /** Bounded retries before the outcome of an ended target Turn is recorded as unknown. */
     private static final int MAX_ATTEMPTS = 64;
     private static final long LEASE_MS = 30_000;
-    /** The gap between two looks at a Turn that still runs. */
+    /** The gap between two looks at a Turn that still runs, or at a Session that is still busy. */
     private static final long HEARTBEAT_MS = 5_000;
     /** How long the Harness that asked keeps the dispatch to itself. */
-    static final long REDISPATCH_AFTER_MS = 60_000;
+    static final long REDISPATCH_AFTER_MS = 15_000;
     static final long GIVE_UP_AFTER_MS = 600_000;
     private static final String NO_TEXT = "The delegated Session finished its Turn without a text reply.";
 
@@ -65,6 +67,9 @@ public class SessionDelegationRelay {
     private final ThreadPoolExecutor executor;
     private final String worker = "delegation-relay-" + UUID.randomUUID();
     private final LeaseRenewalRunner runner = new LeaseRenewalRunner(worker, "delegation-relay-renewal");
+    /** The last delegation without a target that a scan took; null once a round is over. */
+    private Pending lastUnstarted;
+    private long nextRound = System.nanoTime();
 
     // Shares the child relay's threads: both load the delegating Session, and
     // that pool is sized to what one Harness process can open at once.
@@ -103,15 +108,39 @@ public class SessionDelegationRelay {
     @Scheduled(scheduler = "childRelayScheduler", fixedDelayString =
             "${qwen.managed-agent.child-relay.scan-delay:2s}")
     public void scan() {
+        scan(System.nanoTime());
+    }
+
+    void scan(long now) {
         if (!settings.getHarness().isEnabled() || !executor.getQueue().isEmpty()) {
             return;
         }
+        List<Pending> page = new ArrayList<>(delegations.findRunning(worker, SCAN_LIMIT));
+        page.addAll(nextUnstarted(now));
         Map<String, List<Pending>> bySession = new LinkedHashMap<>();
-        for (Pending pending : delegations.findPending(worker, SCAN_LIMIT)) {
+        for (Pending pending : page) {
             bySession.computeIfAbsent(pending.tenantId() + '\n' + pending.sessionId(), key -> new ArrayList<>())
                     .add(pending);
         }
-        bySession.forEach((session, page) -> runner.dispatchOnce(executor, session, () -> page.forEach(this::relay)));
+        bySession.forEach((session, work) -> runner.dispatchOnce(executor, session, () -> work.forEach(this::relay)));
+    }
+
+    /**
+     * The next page of the delegations without a target. One that waits for a
+     * busy Session is due all the time, so each scan goes on behind the last
+     * page, and a new round begins no sooner than {@link #HEARTBEAT_MS} after
+     * the one before.
+     */
+    private List<Pending> nextUnstarted(long now) {
+        if (lastUnstarted == null) {
+            if (now - nextRound < 0) {
+                return List.of();
+            }
+            nextRound = now + TimeUnit.MILLISECONDS.toNanos(HEARTBEAT_MS);
+        }
+        List<Pending> page = delegations.findUnstarted(worker, SCAN_LIMIT, lastUnstarted);
+        lastUnstarted = page.size() < SCAN_LIMIT ? null : page.getLast();
+        return page;
     }
 
     void relay(Pending pending) {
@@ -142,7 +171,15 @@ public class SessionDelegationRelay {
         if (!stopped && pending.ageMillis() < REDISPATCH_AFTER_MS) {
             return false;
         }
-        dispatches.settle(pending.tenantId(), pending.sessionId(), pending.childRunId());
+        try {
+            dispatches.settle(pending.tenantId(), pending.sessionId(), pending.childRunId());
+        } catch (ManagedAgentException error) {
+            if (!SessionDelegationService.UNSETTLED.equals(error.getCode())) {
+                throw error;
+            }
+            // The Session to continue is still busy: the next round asks again.
+            return false;
+        }
         return true;
     }
 

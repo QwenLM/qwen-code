@@ -811,10 +811,58 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
       name.startsWith('@lydell/node-pty'),
     ),
   );
+  const runtimeManifestPath = path.join(
+    rootDir,
+    'packages',
+    'serve',
+    'src',
+    'managed-runtime-manifest.json',
+  );
+  let managedRuntimeVersion = rootPackageJson.version;
+  let managedRuntimeServerSha256;
+  if (fs.existsSync(runtimeManifestPath)) {
+    const runtimeManifest = JSON.parse(
+      fs.readFileSync(runtimeManifestPath, 'utf-8'),
+    );
+    const rawRuntimeVersion = runtimeManifest?.runtimeVersion;
+    if (rawRuntimeVersion !== null && rawRuntimeVersion !== undefined) {
+      if (
+        typeof rawRuntimeVersion !== 'string' ||
+        rawRuntimeVersion.length === 0 ||
+        rawRuntimeVersion.length > 128 ||
+        semver.valid(rawRuntimeVersion) !== rawRuntimeVersion
+      ) {
+        throw new Error(
+          `Invalid runtimeVersion in ${runtimeManifestPath}: ${String(rawRuntimeVersion)}`,
+        );
+      }
+      managedRuntimeVersion = rawRuntimeVersion;
+    }
+    const rawServerSha256 = runtimeManifest?.serverSha256;
+    if (rawServerSha256 !== null && rawServerSha256 !== undefined) {
+      if (
+        typeof rawServerSha256 !== 'string' ||
+        !/^[a-f0-9]{64}$/u.test(rawServerSha256)
+      ) {
+        throw new Error(
+          `Invalid serverSha256 in ${runtimeManifestPath}: ${String(rawServerSha256)}`,
+        );
+      }
+      if (managedRuntimeVersion !== rawRuntimeVersion) {
+        throw new Error(
+          `serverSha256 in ${runtimeManifestPath} requires runtimeVersion`,
+        );
+      }
+      managedRuntimeServerSha256 = rawServerSha256;
+    }
+  }
 
   const distPackageJson = {
     name: rootPackageJson.name,
     version: rootPackageJson.version,
+    managedRuntimeAdoption: 1,
+    managedRuntimeVersion,
+    ...(managedRuntimeServerSha256 ? { managedRuntimeServerSha256 } : {}),
     description:
       rootPackageJson.description || 'Qwen Code - AI-powered coding assistant',
     repository: rootPackageJson.repository,

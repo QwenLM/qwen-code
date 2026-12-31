@@ -72,8 +72,13 @@ export function buildSessionSections(
     }
     ungroupedSessions.push(session);
   }
-  const { scheduledSections, otherSessions } =
-    partitionScheduledTaskSessions(ungroupedSessions);
+  const { scheduledSections, otherSessions } = partitionScheduledTaskSessions(
+    ungroupedSessions,
+    [
+      ...colorSections,
+      ...[...sessionsByGroupId.values()].map((sessions) => ({ sessions })),
+    ],
+  );
   // On sources with a Pinned section, a pinned session without a
   // (renderable) group stays Pinned-section-only; it never spills into
   // Ungrouped. The channel source has no Pinned section, so its pinned

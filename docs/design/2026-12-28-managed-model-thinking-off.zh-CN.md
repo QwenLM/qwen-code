@@ -2,7 +2,7 @@
 
 [English](2026-12-28-managed-model-thinking-off.md) | [简体中文](2026-12-28-managed-model-thinking-off.zh-CN.md)
 
-状态：进行中。Harness 侧（第 4 至 7 节）已实现。服务端侧，[直接指定模型](2026-12-29-managed-direct-model-selection.zh-CN.md)已加入第 3 节的存储、声明的发送、复制到子会话，以及读回 `"none"`；目录中的声明和请求中的 `"none"`（第 1、2 节）尚未实现。Issue：[#22945](https://github.com/QwenLM/qwen-code/issues/22945) 第二部分。本设计扩展了[会话级思考强度](2026-12-22-managed-session-reasoning-effort.zh-CN.md)。
+状态：已实现。[#23224](https://github.com/QwenLM/qwen-code/pull/23224) 加入了 Harness 侧（第 4 至 7 节）。[直接指定模型](2026-12-29-managed-direct-model-selection.zh-CN.md)加入了第 3 节的存储、声明的发送、复制到子会话，以及读回 `"none"`。把状态改为“已实现”的这次改动加入了目录中的声明和请求中的 `"none"`（第 1、2 节）。Issue：[#22945](https://github.com/QwenLM/qwen-code/issues/22945) 第二部分。本设计扩展了[会话级思考强度](2026-12-22-managed-session-reasoning-effort.zh-CN.md)。
 
 ## 问题与现状
 
@@ -90,7 +90,7 @@ Managed Agent 会话可以选择目录模型及其思考强度档位（`low` 到
 
 该迁移不标记为 `compat_`：旧版本写入新 Turn 时会丢掉声明，旧版本读取时会拒绝 `"none"`。
 
-新工作仍像今天一样重新读取目录。如果条目不再允许已保存的 `"none"`，准入失败并返回 `409 model_unavailable`。已准入的 Turn 保留自己的快照。
+新工作仍像今天一样重新读取目录，并用条目的声明替换已保存的声明，条目没有声明时也一样。如果条目不再允许已保存的 `"none"`，准入失败并返回 `409 model_unavailable`。已准入的 Turn 保留自己的快照。对子会话的手动压缩遵循同一规则：子会话继承的声明描述的是父会话的模型，不一定是子会话自己的模型。
 
 ### 4. Harness 协议
 
@@ -177,4 +177,4 @@ Managed Agent 会话可以选择目录模型及其思考强度档位（`low` 到
 
 ## 未决问题
 
-- **第一版只支持 Chat Completions 是否足够？** 这取决于 #22945 提出者所用的模型和网关字段。如果其中有模型需要其他协议，core 需要先为该协议支持明确的“关闭”。
+无。#22945 的提出者已确认，第一版支持 Chat Completions 和这六种 profile 就够用。

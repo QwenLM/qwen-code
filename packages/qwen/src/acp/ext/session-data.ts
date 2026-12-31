@@ -17,6 +17,19 @@ import { lstat, open, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { RequestError, type SessionUpdate } from '@agentclientprotocol/sdk';
 import {
+  STATUS_SCHEMA_VERSION,
+  type ServeSessionStatsStatus,
+} from '@qwen-code/acp-protocol/child/families/context-status.js';
+import type {
+  BridgeSessionTranscriptPageRequest,
+  BridgeSessionTurnIndexEntry,
+  BridgeSessionTurnIndexPage,
+  BridgeSessionTurnIndexPageRequest,
+  RewindSnapshotInfo,
+  SessionLoadUpdatesResult,
+  SessionTranscriptPage,
+} from '@qwen-code/acp-protocol/child/families/history.js';
+import {
   LOAD_REPLAY_MAX_BYTES,
   LOAD_REPLAY_MAX_UPDATES,
   LOAD_REPLAY_VERSION,
@@ -40,10 +53,14 @@ import {
   isSyntheticPromptText,
   SYNTHETIC_MODEL,
 } from '@qwen-code/core';
+import {
+  asWireRecord,
+  protocolEntry,
+  type ProtocolHandlerEntry,
+} from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 import { inferToolKind } from '../update-meta.js';
 
-const STATUS_SCHEMA_VERSION = 1;
 const SESSION_ID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -80,9 +97,12 @@ const MISSING_TOOL_RESULT_MESSAGE =
   'Tool result missing from saved history; the previous run likely ended ' +
   'before this tool completed.';
 
-export type SessionDataExtHandler = (
-  params: Record<string, unknown>,
-) => Record<string, unknown> | Promise<Record<string, unknown>>;
+export type SessionDataMethod =
+  | typeof SERVE_STATUS_EXT_METHODS.sessionTranscript
+  | typeof SERVE_STATUS_EXT_METHODS.sessionTurnIndex
+  | typeof SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots
+  | typeof SERVE_STATUS_EXT_METHODS.sessionStats
+  | typeof SESSION_LOAD_UPDATES_METHOD;
 
 export interface SessionDataFileHistoryManager {
   getSnapshots(): ReadonlyArray<{
@@ -1721,11 +1741,11 @@ function selectBackwardSlice(
 }
 
 export async function handleSessionTranscript(
-  params: Record<string, unknown>,
+  rawParams: BridgeSessionTranscriptPageRequest & { cwd?: string },
   host: SessionDataHost,
   secret: Buffer,
-): Promise<Record<string, unknown>> {
-  const parsed = parseSessionTranscriptParams(params);
+): Promise<SessionTranscriptPage> {
+  const parsed = parseSessionTranscriptParams(asWireRecord(rawParams));
   const { sessionId } = parsed;
 
   if (parsed.flushOnly) {
@@ -1902,7 +1922,7 @@ export async function handleSessionTranscript(
 
   const events = updates.map((update) => ({
     v: STATUS_SCHEMA_VERSION,
-    type: 'session_update',
+    type: 'session_update' as const,
     data: update,
   }));
   const pageBytes = Buffer.byteLength(JSON.stringify(events), 'utf8');
@@ -1945,7 +1965,10 @@ export async function handleSessionTranscript(
     lastUpdated: loaded.lastUpdated,
     ...(loaded.projected.complete
       ? {}
-      : { partial: true, replayError: 'Transcript file ended unexpectedly' }),
+      : {
+          partial: true as const,
+          replayError: 'Transcript file ended unexpectedly',
+        }),
     ...(targetRecordId !== undefined ? { targetRecordId } : {}),
     ...(hasOlder !== undefined ? { hasOlder } : {}),
   };
@@ -1955,15 +1978,7 @@ export async function handleSessionTranscript(
 // 2. qwen/status/session/turn_index
 // ---------------------------------------------------------------------------
 
-export interface SessionTurnIndexEntry {
-  readonly ordinal: number;
-  readonly turnId: string;
-  readonly kind: 'prompt';
-  readonly promptId?: string;
-  readonly timestamp?: string;
-  readonly label: string;
-  readonly detail?: string;
-}
+export type SessionTurnIndexEntry = BridgeSessionTurnIndexEntry;
 
 function compactPreviewText(text: string, maxCodePoints: number): string {
   const compacted = text.replace(/\s+/gu, ' ').trim();
@@ -2063,10 +2078,11 @@ export function extractTurnIndexEntries(
 }
 
 export async function handleSessionTurnIndex(
-  params: Record<string, unknown>,
+  rawParams: BridgeSessionTurnIndexPageRequest & { cwd?: string },
   host: SessionDataHost,
   secret: Buffer,
-): Promise<Record<string, unknown>> {
+): Promise<BridgeSessionTurnIndexPage> {
+  const params = asWireRecord(rawParams);
   const rawSessionId = params['sessionId'];
   if (typeof rawSessionId !== 'string' || !SESSION_ID_RE.test(rawSessionId)) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
@@ -2201,9 +2217,10 @@ function extractLiveUserPromptIndices(
 }
 
 export async function handleSessionRewindSnapshots(
-  params: Record<string, unknown>,
+  rawParams: { sessionId: string },
   host: SessionDataHost,
-): Promise<Record<string, unknown>> {
+): Promise<{ snapshots: RewindSnapshotInfo[] }> {
+  const params = asWireRecord(rawParams);
   const rawSessionId = params['sessionId'];
   if (typeof rawSessionId !== 'string' || !SESSION_ID_RE.test(rawSessionId)) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
@@ -2419,7 +2436,7 @@ export function buildSessionStatsFromMessages(params: {
   readonly messages: readonly unknown[];
   readonly runtimeStats: SessionRuntimeStatsSnapshot;
   readonly now?: number;
-}): Record<string, unknown> {
+}): ServeSessionStatsStatus {
   const now = params.now ?? Date.now();
   const messages = params.messages;
   const models: Record<string, MutableModelStats> = {};
@@ -2874,9 +2891,10 @@ function mergeDiskAndLiveMessages(
 }
 
 export async function handleSessionStats(
-  params: Record<string, unknown>,
+  rawParams: { sessionId: string },
   host: SessionDataHost,
-): Promise<Record<string, unknown>> {
+): Promise<ServeSessionStatsStatus> {
+  const params = asWireRecord(rawParams);
   const rawSessionId = params['sessionId'];
   if (typeof rawSessionId !== 'string' || !SESSION_ID_RE.test(rawSessionId)) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
@@ -3109,9 +3127,10 @@ export function buildBulkLoadReplayEnvelope<
 // ---------------------------------------------------------------------------
 
 export async function handleSessionLoadUpdates(
-  params: Record<string, unknown>,
+  rawParams: { sessionId: string; cwd?: string },
   host: SessionDataHost,
-): Promise<Record<string, unknown>> {
+): Promise<SessionLoadUpdatesResult> {
+  const params = asWireRecord(rawParams);
   const rawSessionId = params['sessionId'];
   if (typeof rawSessionId !== 'string' || !SESSION_ID_RE.test(rawSessionId)) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
@@ -3145,13 +3164,16 @@ export async function handleSessionLoadUpdates(
         })
       : [];
 
-  const response: Record<string, unknown> = {
+  const response: SessionLoadUpdatesResult = {
     updates,
     startTime: loaded.startTime,
     lastUpdated: loaded.lastUpdated,
     ...(loaded.projected.complete
       ? {}
-      : { partial: true, replayError: 'Transcript file ended unexpectedly' }),
+      : {
+          partial: true as const,
+          replayError: 'Transcript file ended unexpectedly',
+        }),
   };
   const maxBytes =
     host.maxLoadUpdatesBytes ?? UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES;
@@ -3183,29 +3205,30 @@ export async function handleSessionLoadUpdates(
  */
 export function createSessionDataHandlers(
   host: SessionDataHost,
-): Array<[string, SessionDataExtHandler]> {
+): readonly [
+  ProtocolHandlerEntry<typeof SERVE_STATUS_EXT_METHODS.sessionTranscript>,
+  ProtocolHandlerEntry<typeof SERVE_STATUS_EXT_METHODS.sessionTurnIndex>,
+  ProtocolHandlerEntry<typeof SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots>,
+  ProtocolHandlerEntry<typeof SERVE_STATUS_EXT_METHODS.sessionStats>,
+  ProtocolHandlerEntry<typeof SESSION_LOAD_UPDATES_METHOD>,
+] {
   const secret = host.tokenSecret ?? randomBytes(32);
   return [
-    [
-      SERVE_STATUS_EXT_METHODS.sessionTranscript,
-      (params) => handleSessionTranscript(params, host, secret),
-    ],
-    [
-      SERVE_STATUS_EXT_METHODS.sessionTurnIndex,
-      (params) => handleSessionTurnIndex(params, host, secret),
-    ],
-    [
-      SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots,
-      (params) => handleSessionRewindSnapshots(params, host),
-    ],
-    [
-      SERVE_STATUS_EXT_METHODS.sessionStats,
-      (params) => handleSessionStats(params, host),
-    ],
-    [
-      SESSION_LOAD_UPDATES_METHOD,
-      (params) => handleSessionLoadUpdates(params, host),
-    ],
+    protocolEntry(SERVE_STATUS_EXT_METHODS.sessionTranscript, (params) =>
+      handleSessionTranscript(params, host, secret),
+    ),
+    protocolEntry(SERVE_STATUS_EXT_METHODS.sessionTurnIndex, (params) =>
+      handleSessionTurnIndex(params, host, secret),
+    ),
+    protocolEntry(SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots, (params) =>
+      handleSessionRewindSnapshots(params, host),
+    ),
+    protocolEntry(SERVE_STATUS_EXT_METHODS.sessionStats, (params) =>
+      handleSessionStats(params, host),
+    ),
+    protocolEntry(SESSION_LOAD_UPDATES_METHOD, (params) =>
+      handleSessionLoadUpdates(params, host),
+    ),
   ];
 }
 

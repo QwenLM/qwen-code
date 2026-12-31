@@ -10,29 +10,23 @@ import type {
   SessionNotification,
   StopReason,
 } from '@agentclientprotocol/sdk';
+import type {
+  BackgroundNotificationTurn,
+  BackgroundTurnStartParams,
+  BackgroundTurnStartResult,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import {
   CHILD_NOTIFICATIONS,
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
+import type {
+  DaemonNotificationSender,
+  DaemonRequestSender,
+} from './child-protocol.js';
 import { normalizeSessionId } from './session-id.js';
 
-export type BackgroundTaskKind =
-  | 'agent'
-  | 'monitor'
-  | 'shell'
-  | 'workflow'
-  | 'video'
-  | 'peer';
-
-export interface BackgroundTurnMetadata {
-  readonly turnId: string;
-  readonly taskId: string;
-  readonly kind: BackgroundTaskKind;
-  readonly startedAt: number;
-  readonly toolUseId?: string;
-  readonly sourceTurnId?: string;
-  readonly label?: string;
-}
+export type BackgroundTaskKind = BackgroundNotificationTurn['kind'];
+export type BackgroundTurnMetadata = BackgroundNotificationTurn;
 
 export interface TurnLifecycleThreadEvent {
   kind: string;
@@ -61,14 +55,8 @@ export interface TurnLifecycleHost {
     modelText: string | undefined,
   ): PendingBackgroundNotificationMetadata | undefined;
   shouldAdmitMcpEventNotice?(sessionId: string): boolean;
-  extMethod?: (
-    method: string,
-    params: Record<string, unknown>,
-  ) => Promise<Record<string, unknown>>;
-  extNotification?: (
-    method: string,
-    params: Record<string, unknown>,
-  ) => Promise<void>;
+  extMethod?: DaemonRequestSender;
+  extNotification?: DaemonNotificationSender;
   interruptTurn?(sessionId: string): Promise<void>;
   flushSessionUpdates?(sessionId: string): Promise<void> | void;
   now?: () => number;
@@ -463,7 +451,7 @@ export class TurnLifecycleController {
       const extMethod = this.host.extMethod;
       const timeoutMs =
         this.host.admissionTimeoutMs ?? DEFAULT_ADMISSION_TIMEOUT_MS;
-      const requestPayload: Record<string, unknown> = {
+      const requestPayload: BackgroundTurnStartParams = {
         sessionId,
         source: 'background_notification',
         ...turn,
@@ -492,7 +480,7 @@ export class TurnLifecycleController {
         }, timeoutMs);
         timer.unref?.();
 
-        let requestPromise: Promise<Record<string, unknown>>;
+        let requestPromise: Promise<BackgroundTurnStartResult>;
         try {
           requestPromise = extMethod(START_TURN_METHOD, requestPayload);
         } catch (error) {
@@ -505,7 +493,7 @@ export class TurnLifecycleController {
               finish(false, true);
               return;
             }
-            if (response?.['accepted'] === false) {
+            if (response?.accepted === false) {
               finish(false, true, true);
               return;
             }

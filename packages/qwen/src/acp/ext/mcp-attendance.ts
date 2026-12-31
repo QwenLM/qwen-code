@@ -20,6 +20,11 @@ import {
   META_KEYS,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
+import {
+  asWireRecord,
+  protocolEntry,
+  type ProtocolHandlerEntry,
+} from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
 /** Unattended MCP event notices allowed per session before auto-pausing. */
@@ -37,13 +42,15 @@ export interface McpAttendanceHost {
   isLive(sessionId: string): boolean;
 }
 
+export type McpAttendanceHandlerEntry = ProtocolHandlerEntry<
+  typeof SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted
+>;
+
 export interface McpAttendanceController {
-  handlers(): Array<
-    [string, (params: Record<string, unknown>) => Record<string, unknown>]
-  >;
+  handlers(): McpAttendanceHandlerEntry[];
   handleUserMessageAccepted(
     params: Record<string, unknown>,
-  ): Record<string, unknown>;
+  ): Record<string, never>;
   recordAttendance(sessionId: string, keys?: readonly string[]): boolean;
   recordPromptAttendance(
     sessionId: string,
@@ -153,7 +160,7 @@ export function createMcpAttendanceController(
 
   const handleUserMessageAccepted = (
     params: Record<string, unknown>,
-  ): Record<string, unknown> => {
+  ): Record<string, never> => {
     if (!host.isTrustedParent()) {
       throw RequestError.invalidParams(
         undefined,
@@ -184,10 +191,10 @@ export function createMcpAttendanceController(
 
   return {
     handlers: () => [
-      [
+      protocolEntry(
         SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted,
-        handleUserMessageAccepted,
-      ],
+        async (params) => handleUserMessageAccepted(asWireRecord(params)),
+      ),
     ],
     handleUserMessageAccepted,
     recordAttendance,

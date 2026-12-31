@@ -11,11 +11,14 @@ import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
+import com.alibaba.qwen.code.managedagent.model.ReasoningDeclaration;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedModelCatalogStore;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedModelCatalogStore.CatalogEntry;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -199,6 +202,20 @@ class ManagedModelSelectionTest {
                 .isEqualTo(new WebShellModelSelection("model-a", 1));
         assertThat(enabledService.getWebShellSession(tenant, "actor", admitted.sessionId()).modelSelection())
                 .isEqualTo(new WebShellModelSelection("model-a", 1));
+
+        when(harness.supportsHostModelCatalog()).thenReturn(true);
+        when(harness.supportsReasoningEffort()).thenReturn(true);
+        when(harness.supportsModelReasoning()).thenReturn(true);
+        var catalogs = new ManagedModelCatalogStore(jdbc, json, enabledProps);
+        catalogs.putCatalog(tenant, null, List.of(new CatalogEntry("declared", "Declared", null, null, null,
+                new ReasoningDeclaration("dashscope-thinking", null, null, null))));
+        var thinkingOff = transaction().execute(status -> enabledService.createWorkspaceSession(tenant, "actor",
+                "def-thinking-off", definition.agentId(), Long.toString(definition.revision()), null, null, input,
+                new WorkspaceSelection("ws", "."), null, null, null, "declared", null, null, null, null, null, null,
+                "none"));
+        assertThat(enabledService.getWebShellSession(tenant, "actor", thinkingOff.sessionId()).modelSelection())
+                .isEqualTo(new WebShellModelSelection("declared", 1, "none"));
+        catalogs.deleteCatalog(tenant, null);
 
         var filesOffProps = new ManagedAgentProperties();
         filesOffProps.getHarness().setWorkspaceFilesEnabled(false);

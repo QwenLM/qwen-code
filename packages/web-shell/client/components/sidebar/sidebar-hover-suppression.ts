@@ -27,6 +27,7 @@ type OverlayDismissListener = () => void;
 
 const prBadgeTooltipDismissListeners = new Set<OverlayDismissListener>();
 const sessionDetailsHoverDismissListeners = new Set<OverlayDismissListener>();
+const sessionDetailsHoverPreemptListeners = new Set<OverlayDismissListener>();
 
 export function subscribePrBadgeTooltipDismiss(
   listener: OverlayDismissListener,
@@ -55,6 +56,21 @@ export function subscribeSessionDetailsHoverDismiss(
 
 export function dismissSessionDetailsHover(): void {
   for (const listener of [...sessionDetailsHoverDismissListeners]) {
+    listener();
+  }
+}
+
+export function subscribeSessionDetailsHoverPreempt(
+  listener: OverlayDismissListener,
+): () => void {
+  sessionDetailsHoverPreemptListeners.add(listener);
+  return () => {
+    sessionDetailsHoverPreemptListeners.delete(listener);
+  };
+}
+
+export function preemptSessionDetailsHover(): void {
+  for (const listener of [...sessionDetailsHoverPreemptListeners]) {
     listener();
   }
 }

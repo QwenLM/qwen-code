@@ -16,7 +16,11 @@ import {
   it,
   vi,
 } from 'vitest';
+import type { Config } from '../config/config.js';
+import { canReadWithoutApproval } from '../tools/file-read-permission.js';
+import { ToolNames } from '../tools/tool-names.js';
 import { isSubpath } from '../utils/paths.js';
+import { PermissionManager } from './permission-manager.js';
 import {
   isUnpromptedShellRead,
   needsRuleForEveryPart,
@@ -78,6 +82,10 @@ describe('isUnpromptedShellRead', () => {
     'cat < /dev/null',
     'cat <<EOF\ntext\nEOF',
     'wc -l src/*.ts',
+    'wc -l *.ts',
+    'ls *.md',
+    'du -h *.ts',
+    'cd src && grep foo *.ts',
     'cd src && cat a.ts',
     'cd src && cd deep && ls',
     '(cd src && ls) | sort',
@@ -94,6 +102,7 @@ describe('isUnpromptedShellRead', () => {
     'grep -rn --include=*.ts foo src',
     'grep -5 -A 3 -e ../foo notes.txt',
     'grep ../foo notes.txt',
+    'grep foo *.txt',
     'grep -n foo ./*.txt',
     'grep -- foo *.txt',
     'grep foo src -m 1 --include "*.ts"',
@@ -163,9 +172,10 @@ describe('isUnpromptedShellRead', () => {
     'cat .[.]/secret.txt',
     'cat */../../secret.txt',
     'grep ../* notes.txt',
-    'grep foo *.txt',
     'echo ../*',
     'ls -*',
+    'ls */*.md',
+    'ls **',
     // What only a run can resolve
     'cat $FILE',
     'cat "${FILE}"',
@@ -243,6 +253,59 @@ describe('isUnpromptedShellRead', () => {
     expect(await runs('cat workspace/notes.txt', base)).toBe(false);
     expect(await runs('pwd', base)).toBe(true);
   });
+
+  it('asks for a leading wildcard that can expand to an option', async () => {
+    const dashed = path.join(workspace, 'dashed');
+    // `*/secret.txt` becomes `-f../secret.txt`.
+    fs.mkdirSync(path.join(dashed, '-f..'), { recursive: true });
+    fs.writeFileSync(path.join(dashed, '-f..', 'secret.txt'), '');
+    expect(await runs('grep foo */secret.txt', dashed)).toBe(false);
+    expect(await runs('ls [-]*', dashed)).toBe(false);
+    expect(await runs('cd dashed && grep foo *.txt')).toBe(false);
+    expect(await runs('cd missing && grep foo *.txt')).toBe(false);
+    expect(await runs('grep foo ./*/secret.txt', dashed)).toBe(true);
+    expect(await runs('grep -- foo */secret.txt', dashed)).toBe(true);
+    expect(await runs('cat *', dashed)).toBe(true);
+  });
+
+  it.each(['ask', 'deny'])(
+    'asks before using a leading wildcard with a Read %s rule',
+    async (decision) => {
+      const canRead = (file: string) => isSubpath(workspace, file);
+      const rule = 'Read(./draft.md)';
+      const permissionManager = new PermissionManager(
+        {
+          getPermissionsAllow: () => [],
+          getPermissionsAsk: () => (decision === 'ask' ? [rule] : []),
+          getPermissionsDeny: () => (decision === 'deny' ? [rule] : []),
+          getProjectRoot: () => workspace,
+          getCwd: () => workspace,
+        },
+        canRead,
+      );
+      permissionManager.initialize();
+      const config = {
+        getPermissionManager: () => permissionManager,
+        getWorkspaceContext: () => ({ isPathWithinWorkspace: canRead }),
+      } as unknown as Config;
+      const command = 'wc -l *.txt';
+
+      expect(
+        await isUnpromptedShellRead(
+          command,
+          workspace,
+          canReadWithoutApproval(config),
+        ),
+      ).toBe(false);
+      expect(
+        await permissionManager.evaluate({
+          toolName: ToolNames.SHELL,
+          cwd: workspace,
+          command,
+        }),
+      ).toBe('ask');
+    },
+  );
 
   it('asks for status expansion in file arguments and redirects', async () => {
     expect(await runs('head "$?"')).toBe(false);
@@ -336,6 +399,17 @@ describe('isUnpromptedShellRead', () => {
       link('src/deep', 'inside');
       link('../missing.txt', 'dangling');
       link('.', 'src/self');
+    });
+
+    it('checks the real path of a potential leading wildcard match', async () => {
+      const cwd = path.join(workspace, 'top');
+      const target = path.join(workspace, 'notes.txt');
+      fs.symlinkSync(target, path.join(cwd, 'linked.txt'));
+      const canRead = (file: string) => file !== target;
+      expect(await runs('grep foo *.txt', cwd)).toBe(true);
+      expect(await isUnpromptedShellRead('grep foo *.txt', cwd, canRead)).toBe(
+        false,
+      );
     });
 
     it.each(['cat inside/a.ts', 'cd inside && ls', 'ls src/self'])(

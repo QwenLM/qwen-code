@@ -289,7 +289,7 @@ describe('useStatusLine', () => {
       const { result } = renderHook(() => useStatusLine());
       expect(child_process.exec).not.toHaveBeenCalled();
       expect(result.current.lines).toEqual([
-        '\u279c dir \u00b7 git:(main) \u00b7 Test Model \u00b7 131.1k Context 0.1% used',
+        '\u279c dir \u00b7 main \u00b7 Test Model \u00b7 131.1k Context 0.1% used',
       ]);
     });
 
@@ -299,7 +299,7 @@ describe('useStatusLine', () => {
       const { result } = renderHook(() => useStatusLine());
 
       expect(result.current.lines).toEqual([
-        '\u279c dir \u00b7 git:(main) \u00b7 Test Model \u00b7 131.1k Context 0.1% used',
+        '\u279c dir \u00b7 main \u00b7 Test Model \u00b7 131.1k Context 0.1% used',
       ]);
     });
 
@@ -310,7 +310,7 @@ describe('useStatusLine', () => {
       const { result } = renderHook(() => useStatusLine());
 
       expect(result.current.lines).toEqual([
-        '\u279c dir \u00b7 git:(main) \u00b7 Main Model \u00b7 131.1k Context 0.1% used',
+        '\u279c dir \u00b7 main \u00b7 Main Model \u00b7 131.1k Context 0.1% used',
       ]);
     });
 
@@ -562,7 +562,7 @@ describe('useStatusLine', () => {
         } else if (savedConfig === null) {
           expect(result.current.lines).toEqual([]);
         } else {
-          expect(result.current.lines[0]).toContain('git:(main)');
+          expect(result.current.lines[0]).toContain('main');
         }
         expect(mockSettings.merged).toEqual(before);
       },
