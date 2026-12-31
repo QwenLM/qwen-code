@@ -299,6 +299,49 @@ it('corrects a stale byte count across the truncation boundary', () => {
   expect(parse(sample(bytes.length))).toEqual({ done: 2, total: 2 });
 });
 
+it('accounts for stripped controls when a stale byte count hides lag', () => {
+  let raw =
+    'Scope: 2 of 2 workspace projects\n' +
+    'packages/a build$ tsc\npackages/b build$ tsc\n';
+  raw += Array.from(
+    { length: 125 },
+    (_, i) =>
+      `packages/a build: \u001b[31mwarning ${i}\u001b[0m ${'w'.repeat(30)}\n`,
+  ).join('');
+  const byteLength = () => new TextEncoder().encode(raw).length;
+  let lineNo = 0;
+  const padTo = (target: number) => {
+    const line = () =>
+      `packages/a build: filler ${lineNo++} ${'x'.repeat(20)}\n`;
+    while (byteLength() + new TextEncoder().encode(line()).length <= target) {
+      raw += line();
+    }
+    const remain = target - byteLength();
+    if (remain > 0) raw += `${'p'.repeat(remain - 1)}\n`;
+  };
+  padTo(14464);
+  raw += 'packages/a build: Done\n';
+  padTo(80000);
+  padTo(145336);
+  const bytes = new TextEncoder().encode(raw);
+  const sample = (readSize: number, reportedSize = readSize) => {
+    const start = Math.max(0, readSize - buildTailBytes);
+    const text = new TextDecoder()
+      .decode(bytes.subarray(start, readSize))
+      .replace(/\u001b/g, '')
+      .trimEnd();
+    return {
+      outputBytes: reportedSize,
+      outputTail: text,
+      outputTailTruncated: start > 0,
+    };
+  };
+  const parse = workspaceBuildProgress();
+  expect(parse(sample(20000))).toEqual({ done: 1, total: 2 });
+  expect(parse(sample(80000, 79750))).toEqual({ done: 1, total: 2 });
+  expect(parse(sample(145336))).toEqual({ done: 1, total: 2 });
+});
+
 it('tolerates a window starting inside a multibyte character', () => {
   const raw =
     'Scope: 2 of 3 workspace projects\n' +

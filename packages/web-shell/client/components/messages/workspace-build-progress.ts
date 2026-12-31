@@ -66,6 +66,8 @@ export function workspaceBuildProgress() {
   let tail = '';
   let previousSize = 0;
   let lastReportedSize = 0;
+  let endSlack = 0;
+  let tailInvisible = 0;
   let invalid = false;
 
   const current = () => {
@@ -114,7 +116,7 @@ export function workspaceBuildProgress() {
     } else {
       const previousStart = Math.max(0, previousSize - buildTailBytes);
       const start = Math.max(0, size - buildTailBytes);
-      if (start >= previousSize) {
+      if (start >= previousSize + endSlack) {
         invalid = true;
         return;
       }
@@ -211,10 +213,26 @@ export function workspaceBuildProgress() {
     const end = suffix.lastIndexOf('\n') + 1;
     // The daemon snapshots outputBytes before reading the tail, so a noisy
     // build can leave the byte count slightly behind. Correct the window end
-    // using the bytes that actually slid out of the text window.
-    previousSize = outputTailTruncated
-      ? size + Math.max(0, droppedBytes - rawSlide)
-      : Math.max(size, utf8Length(next));
+    // using the bytes that actually slid out of the text window. Stripped
+    // characters can hide part of that lag, so carry a bounded end slack.
+    const visibleBytes = utf8Length(next);
+    const invisible = outputTailTruncated
+      ? Math.max(0, buildTailBytes - visibleBytes)
+      : Math.max(0, size - visibleBytes);
+    const delta = droppedBytes - rawSlide;
+    if (!tail) {
+      previousSize = Math.max(size, visibleBytes);
+      endSlack = invisible;
+    } else if (outputTailTruncated) {
+      previousSize = size + Math.max(0, delta);
+      const bound = tailInvisible + endSlack;
+      // A negative delta caps the unseen lag at bound + delta.
+      endSlack = delta > 0 ? bound : Math.max(0, bound + delta);
+    } else {
+      previousSize = Math.max(size, visibleBytes);
+      endSlack = invisible;
+    }
+    tailInvisible = invisible;
     lastReportedSize = size;
     tail = next;
     confirmed = next.slice(0, parseStart + end);
