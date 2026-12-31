@@ -262,7 +262,7 @@ class ExternalBackgroundRunsTest {
     }
 
     @Test
-    void admitsBackgroundWorkOnlyWithTheSwitchTheProfileAndTheDeclaration() {
+    void admitsBackgroundWorkOnlyWithThePullTheProfileAndTheDeclaration() {
         var runs = new ExternalBackgroundRuns(executions, sessions, transport);
         var local = bindings.findOrCreate(new RuntimeProvisionRequest(SCOPE, null, "local-process", WORKSPACE));
         when(transport.supportsBackgroundWork(any())).thenReturn(true);
