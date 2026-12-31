@@ -199,7 +199,7 @@ async function dirtySettings(page: Page) {
     .fill('edited');
 }
 
-test('retries a temporary settings failure only on request', async ({
+test('retries a temporary settings failure only on request @smoke', async ({
   page,
 }, testInfo) => {
   const inbox = await setupInbox(page, testInfo, { width: 390, height: 844 });

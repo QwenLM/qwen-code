@@ -947,7 +947,7 @@ export function InboxScheduler({
           const code = errorStatus(error);
           if (code !== 409) {
             if (code === 400) setNotice('saveInvalid');
-            else if (code === 403) setNotice('saveForbidden');
+            else if (code === 401 || code === 403) setNotice('saveForbidden');
             else if (code === 503) setNotice('saveUnavailable');
             else setNotice('saveUnconfirmed');
             return;
@@ -1690,7 +1690,7 @@ export function InboxScheduler({
                     disabled={busy}
                     onReviewDraft={(suggestion) => {
                       if (busy) return;
-                      if (saveError) setNotice('');
+                      if (notice === 'saved' || saveError) setNotice('');
                       const policy = buildDraftPolicyFromSuggestion(
                         suggestion,
                         view.settings.policies.map((entry) => entry.id),
