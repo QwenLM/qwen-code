@@ -10517,6 +10517,12 @@ class HostedHarnessClientTest {
                 (turn, project) -> turn.hostInstructionsRef(Map.of("resourceId", "host-instructions-" + project)));
     }
 
+    @Test
+    void disabledSkillsRequireCapabilityAndArePartOfActivePromptIdentity() {
+        requiresCapabilityAndIsPartOfActivePromptIdentity("disabled-skills/1",
+                (turn, project) -> turn.disabledSkills(List.of(project)));
+    }
+
     private void requiresCapabilityAndIsPartOfActivePromptIdentity(String feature,
             java.util.function.BiFunction<SubmitHarnessTurn.Builder, String, SubmitHarnessTurn.Builder> setting) {
         server.createContext("/session", exchange -> sendSessionJson(exchange, 200, sessionJson()));

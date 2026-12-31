@@ -1948,6 +1948,12 @@ export class HostedWorkspaceToolTurn {
   private readonly crons?: HostedCronSession;
   private readonly wakeKick?: () => void;
   private readonly backgroundLane?: HostedShellTurnOptions;
+  private readonly onWorkspaceWait?: (
+    call: Pick<ToolCallRequestInfo, 'callId' | 'name'>,
+  ) => (() => void) | undefined;
+  private readonly onWorkspaceWaitResolved?: (
+    call: Pick<ToolCallRequestInfo, 'callId' | 'name'>,
+  ) => void;
   private readonly childAgents?: HostedChildAgentSession;
   private readonly childWait: () => () => void;
   private childModelRoute?: { modelId: string; route: PublicChildModelRoute };
@@ -2041,6 +2047,8 @@ export class HostedWorkspaceToolTurn {
     // (R1-2/R1-3 were exactly that), while a missing object field is named
     // at every call site.
     extras?: {
+      onWorkspaceWait?: HostedWorkspaceToolTurn['onWorkspaceWait'];
+      onWorkspaceWaitResolved?: HostedWorkspaceToolTurn['onWorkspaceWaitResolved'];
       memory?: HostedMemorySession;
       memoryOnly?: boolean;
       mcp?: HostedMcpSession;
@@ -2106,6 +2114,7 @@ export class HostedWorkspaceToolTurn {
       publicPlanMode?: boolean;
       shellEnvironment?: ManagedShellEnvironment;
       hostInstructionsRef?: ManagedTurnSettings['hostInstructionsRef'];
+      disabledSkills?: ManagedTurnSettings['disabledSkills'];
       recoveryBroker?: HostedWorkspaceBroker;
       /** Loads the Session's packages again on a restarted External worker. */
       restorePackages?: () => Promise<void>;
@@ -2174,6 +2183,8 @@ export class HostedWorkspaceToolTurn {
     this.mcp = this.foregroundOnly ? undefined : extras?.mcp;
     this.clientFiles = this.foregroundOnly ? undefined : extras?.clientFiles;
     this.hooks = this.foregroundOnly ? undefined : extras?.hooks;
+    this.onWorkspaceWait = extras?.onWorkspaceWait;
+    this.onWorkspaceWaitResolved = extras?.onWorkspaceWaitResolved;
     this.profile = extras?.profile;
     this.childRuns = this.foregroundOnly ? undefined : extras?.childRuns;
     this.monitors = this.foregroundOnly ? undefined : extras?.monitors;
@@ -2249,6 +2260,7 @@ export class HostedWorkspaceToolTurn {
     this.turnSettings = {
       shellEnvironment: extras?.shellEnvironment,
       hostInstructionsRef: extras?.hostInstructionsRef,
+      disabledSkills: extras?.disabledSkills,
     };
     this.planning = this.publicPlanMode;
     if (
@@ -3290,7 +3302,8 @@ export class HostedWorkspaceToolTurn {
   private async acquire(
     recovering = false,
     signal?: AbortSignal,
-  ): Promise<void> {
+    call?: Pick<ToolCallRequestInfo, 'callId' | 'name'>,
+  ): Promise<boolean> {
     if (this.retiredOwnerResults) {
       this.uncertain = false;
       throw new Error(
@@ -3299,6 +3312,7 @@ export class HostedWorkspaceToolTurn {
     }
     this.uncertain = true;
     let waitAborted = false;
+    let endWait: (() => void) | undefined;
     try {
       let queued = false;
       for (;;) {
@@ -3343,6 +3357,7 @@ export class HostedWorkspaceToolTurn {
             !isBusyWorkspaceAcquisition(cause)
           )
             throw cause;
+          if (call) endWait ??= this.onWorkspaceWait?.(call);
           if (!queued) {
             queued = true;
             writeStderrLineSafe(
@@ -3367,6 +3382,9 @@ export class HostedWorkspaceToolTurn {
         }
       }
       this.acquired = true;
+      const reportedWait = endWait !== undefined;
+      endWait?.();
+      endWait = undefined;
       if (this.fileBackupsEnabled) {
         try {
           await this.workerRestart.bindFileHistory();
@@ -3380,7 +3398,9 @@ export class HostedWorkspaceToolTurn {
           );
         }
       }
+      return reportedWait;
     } catch (cause) {
+      endWait?.();
       if (
         (!this.acquired &&
           (isRetryableWorkspaceAcquisition(cause) || waitAborted)) ||
@@ -4321,11 +4341,16 @@ export class HostedWorkspaceToolTurn {
             !(await this.questionWaitAdmitted())
           )
             throw new Error('Original question Session is not qualified.');
+          const call = plan.calls[0]!.call;
           if (
             !(await acquireHostedQuestionRuntime(
               this.broker,
               plan.runtime,
               signal,
+              {
+                onWait: () => this.onWorkspaceWait?.(call),
+                clearPersistedWait: () => this.onWorkspaceWaitResolved?.(call),
+              },
             ))
           )
             return refuseCancelled();
@@ -4757,7 +4782,10 @@ export class HostedWorkspaceToolTurn {
               )
             )) ||
           (!declarations.some((tool) => tool.name === call.name) &&
-            !(skill && call.isClientInitiated) &&
+            !(
+              skill &&
+              (call.isClientInitiated || this.skills!.hasDisabled())
+            ) &&
             !(
               call.name === 'ask_user_question' && !this.askUserQuestionEnabled
             )) ||
@@ -5789,15 +5817,15 @@ export class HostedWorkspaceToolTurn {
     // shape (#13803). A session message (H4d-b) commits a record and
     // touches no Runtime either, and H4e-b1's team tools touch only
     // the journal.
-    if (
+    const mount =
       !this.acquired &&
-      requests.some(
+      requests.find(
         (request) =>
           !skipsRuntimeBroker(request) || request.planExit || request.question,
-      )
-    ) {
+      );
+    if (mount) {
       // Acquisition may have taken effect even when its reply is lost.
-      await this.acquire(false, signal);
+      await this.acquire(false, signal, mount.call);
     }
     await this.workerRestart.restore();
     if (signal.aborted) {
@@ -5965,15 +5993,14 @@ export class HostedWorkspaceToolTurn {
             skillOrigin,
             requests,
           );
-        if (
+        const afterHooks =
           !this.acquired &&
-          toolResultRef.needsBrokerAcquireAfterHooks(
+          toolResultRef.brokerRequestAfterHooks(
             requests,
             decided,
             skipsRuntimeBroker,
-          )
-        )
-          await this.acquire(false, signal);
+          );
+        if (afterHooks) await this.acquire(false, signal, afterHooks.call);
         await startPublisher(
           requests.filter((_, index) => decided[index] === undefined),
         );
@@ -9432,10 +9459,15 @@ export class HostedWorkspaceToolTurn {
     const commands = this.commands;
     if (commands === undefined)
       throw new Error('Recovered command wait has no command funnel.');
-    if (holdsWorkspaceMount && !this.acquired) {
-      await this.acquire(false, signal);
-    }
     const journaled = await journaledToolResultIds(this.session, this.promptId);
+    if (holdsWorkspaceMount && !this.acquired) {
+      const run = runs.find(
+        (entry) => !entry.folded && !journaled.has(entry.functionCallId),
+      );
+      const call = run && { callId: run.functionCallId, name: run.toolName };
+      const reportedWait = await this.acquire(false, signal, call);
+      if (call && !reportedWait) this.onWorkspaceWaitResolved?.(call);
+    }
     await this.syncCommandTimedOutFromDurable();
     for (const run of runs) {
       if (run.folded) continue;
@@ -10567,7 +10599,7 @@ export class HostedWorkspaceToolTurn {
             .digest('hex'),
         decide: async (id, name, input) => {
           await waitForTurn(this.warmed, signal);
-          if (!this.acquired) await this.acquire(false, signal);
+          if (!this.acquired) await this.acquire(false, signal, call);
           return this.commandPermission(id, name, input, signal, call);
         },
         completed: async (id, name, input, result) => {
@@ -11101,6 +11133,7 @@ export class HostedWorkspaceToolTurn {
             this.broker,
             originalRuntime,
             signal,
+            { onWait: () => this.onWorkspaceWait?.(call) },
           );
           if (!acquired) return APPROVAL_REFUSALS.cancelled;
           this.acquired = true;

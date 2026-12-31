@@ -465,10 +465,11 @@ final class AgentSessionQueries {
     }
 
     TurnSelection findTurnSelection(String tenantId, String sessionId, String promptId) {
-        record Frozen(StoreModels.TurnModelSelection model, String environment, String instructionsResourceId) { }
+        record Frozen(StoreModels.TurnModelSelection model, String environment, String instructionsResourceId,
+                String disabledSkills) { }
         var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort, model_context_window,"
                 + " model_reasoning_efforts, is_host_catalog_model, shell_environment_json,"
-                + " host_instructions_resource_id FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?", (row, index) -> {
+                + " host_instructions_resource_id, disabled_skills_json FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?", (row, index) -> {
                     String modelId = row.getString("model_id");
                     StoreModels.TurnModelSelection model = null;
                     if (modelId != null) {
@@ -481,7 +482,7 @@ final class AgentSessionQueries {
                                 row.getInt("is_host_catalog_model") != 0);
                     }
                     return new Frozen(model, row.getString("shell_environment_json"),
-                            row.getString("host_instructions_resource_id"));
+                            row.getString("host_instructions_resource_id"), row.getString("disabled_skills_json"));
                 },
                 tenantId, sessionId, promptId);
         if (rows.size() != 1) {
@@ -489,7 +490,8 @@ final class AgentSessionQueries {
         }
         Frozen frozen = rows.getFirst();
         return new TurnSelection(frozen.model(), storeRows.readShellEnvironment(frozen.environment()),
-                JdbcHostInstructionsStore.ref(jdbc, tenantId, sessionId, frozen.instructionsResourceId()));
+                JdbcHostInstructionsStore.ref(jdbc, tenantId, sessionId, frozen.instructionsResourceId()),
+                storeRows.readDisabledSkills(frozen.disabledSkills()));
     }
 
     StoreModels.TurnModelSelection findSessionModelSnapshot(String tenantId, String sessionId) {

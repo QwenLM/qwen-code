@@ -1,3 +1,5 @@
+-- Managed Agent schema V26: dedicated LOCAL Clone startup ownership gate (ma_clone_gate) and permanent consumption history (ma_clone_claim).
+-- Not marked compatible: older writers must not ignore the closed gate, so older builds refuse a V26 catalog.
 CREATE TABLE ma_clone_gate (
     domain_id INT UNSIGNED NOT NULL COMMENT 'Fixed catalog-wide Clone domain.',
     generation BIGINT UNSIGNED NOT NULL COMMENT 'Highest consumed startup generation or zero.',
