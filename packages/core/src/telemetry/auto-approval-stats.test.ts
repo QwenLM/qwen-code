@@ -184,6 +184,8 @@ describe('aggregateAutoApprovalStats', () => {
 describe('AutoApprovalStatsStore', () => {
   it('deduplicates by tool call and review id and ignores an old reviewing frame', () => {
     const store = new AutoApprovalStatsStore();
+    expect(store.record('call-1', snapshot({ stages: [] }))).toBe(true);
+    expect(store.stats().incompleteCount).toBe(1);
     expect(store.record('call-1', snapshot())).toBe(true);
     expect(
       store.record(
@@ -212,23 +214,77 @@ describe('AutoApprovalStatsStore', () => {
       reviewCount: 2,
       approvedCount: 1,
       reviewingCount: 1,
+      incompleteCount: 1,
+      classifierStageCounts: { fast: 2, thinking: 0, main: 0 },
       totalDurationMs: 12,
       tokens: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
     });
   });
 
+  it('replaces stage frames but counts a second review of the same call', () => {
+    const store = new AutoApprovalStatsStore();
+    const reviews = new AutoApprovalReviews(
+      () => {},
+      (req, frame) => store.record(req.callId, frame),
+    );
+    const request = {
+      callId: 'one',
+      name: 'read_file',
+      args: {},
+      isClientInitiated: false,
+      prompt_id: 'p',
+    };
+    const review = reviews.start(request);
+    const { signal } = new AbortController();
+    review.begin('fast', 'first', signal);
+    review.end('completed');
+    review.begin('thinking', 'second', signal);
+    review.end('completed');
+    review.finish(
+      { via: 'fallback', reason: 'consecutive_unavailable' },
+      { kind: 'fallback', reason: 'consecutive_unavailable' },
+    );
+    reviews.allow(request, true);
+    expect(store.stats()).toMatchObject({
+      reviewCount: 2,
+      approvedCount: 1,
+      fallbackCount: 1,
+      unavailableCount: 1,
+      classifierStageCounts: { fast: 1, thinking: 1, main: 0 },
+      incompleteCount: 0,
+    });
+    expect(store.stats()).not.toHaveProperty('tokens');
+  });
+
   it('copies snapshots and rejects invalid ownership or metrics', () => {
     const store = new AutoApprovalStatsStore();
-    const original = snapshot({
-      result: 'approved',
-      stages: [],
-    });
+    const original = snapshot({ result: 'approved' });
     expect(store.record('call-1', original)).toBe(true);
-    original.stages = [];
+    original.stages[0].status = 'completed';
     original.result = 'blocked';
-    expect(store.stats()).toMatchObject({ approvedCount: 1, blockedCount: 0 });
+    const before = store.stats();
+    expect(before).toMatchObject({
+      approvedCount: 1,
+      blockedCount: 0,
+      incompleteCount: 1,
+    });
+    expect(before).not.toHaveProperty('tokens');
     expect(store.record(' ', original)).toBe(false);
-    expect(store.record('call-2', snapshot({ durationMs: -1 }))).toBe(false);
+    for (const invalid of [
+      { durationMs: -1 },
+      { source: 'constructor' },
+      { result: 'constructor' },
+      { stages: [{ ...original.stages[0], status: 'constructor' }] },
+      { stages: [{ ...original.stages[0], stage: 'constructor' }] },
+    ]) {
+      expect(
+        store.record('call-2', {
+          ...original,
+          ...invalid,
+        } as AutoApprovalSnapshot),
+      ).toBe(false);
+      expect(store.stats()).toEqual(before);
+    }
   });
 });
 
@@ -272,6 +328,9 @@ describe('UiTelemetryService AUTO approval stats', () => {
 
     expect(service.recordAutoApproval('session-a', 'call-1', auto)).toBe(true);
     expect(service.recordAutoApproval('session-b', 'call-1', auto)).toBe(true);
+    expect(
+      service.getAutoApprovalStatsForSession('session-a'),
+    ).not.toHaveProperty('tokens');
     service.addEvent(
       {
         'event.name': EVENT_API_RESPONSE,
@@ -299,6 +358,9 @@ describe('UiTelemetryService AUTO approval stats', () => {
       reviewCount: 1,
       approvedCount: 1,
     });
+    expect(
+      service.getAutoApprovalStatsForSession('session-a'),
+    ).not.toHaveProperty('tokens');
     expect(service.getMetricsForSession('session-a').models).toHaveProperty(
       'main-model',
     );
@@ -311,7 +373,14 @@ describe('UiTelemetryService AUTO approval stats', () => {
       'call-a',
       snapshot({ result: 'approved', stages: [] }),
     );
-    const replay = service.snapshotForReplay('session-a');
+    service.recordAutoApproval(
+      'outgoing',
+      'call-a',
+      snapshot({ result: 'cancelled' }),
+    );
+    service.recordAutoApproval('bystander', 'call-a', snapshot());
+    const replay = service.snapshotForReplay('session-a', 'outgoing');
+    service.resetSession('outgoing');
     service.recordAutoApproval(
       'session-a',
       'call-b',
@@ -328,15 +397,16 @@ describe('UiTelemetryService AUTO approval stats', () => {
     expect(
       service.getAutoApprovalStatsForSession('session-a').reviewCount,
     ).toBe(0);
-    service.recordAutoApproval(
-      'session-b',
-      'call-b',
-      snapshot({ result: 'cancelled', stages: [] }),
-    );
-    service.removeSession('session-b');
     expect(
-      service.getAutoApprovalStatsForSession('session-b').reviewCount,
-    ).toBe(0);
+      service.getAutoApprovalStatsForSession('outgoing').cancelledCount,
+    ).toBe(1);
+    service.removeSession('outgoing');
+    expect(service.getAutoApprovalStatsForSession('outgoing').reviewCount).toBe(
+      0,
+    );
+    expect(
+      service.getAutoApprovalStatsForSession('bystander').reviewingCount,
+    ).toBe(1);
   });
 
   it('counts circuit-breaker classifier_unavailable fallbacks and forwards AutoApprovalReviews snapshots', () => {

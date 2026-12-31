@@ -74,7 +74,7 @@ S1 定义了 `AutoApprovalSnapshot`，其中包含稳定的审查 `id`、已应�
 - **要求显式提供会话与工具调用归属。** S1 快照有意不包含会话和工具 ID。通过 prompt ID 或全局状态推断会在跨会话和并发调用时产生错误归属。
 - **最新可用快照胜出，并保护终态。** 生命周期帧是进度更新，而不是独立审批。按稳定 review ID 替换可以避免重复统计 duration 和 token，同时终态结果不能被迟到的 `reviewing` 帧回退。
 - **token 总计保持可选。** 真实零值被保留；unknown 字段从聚合中省略，而不是转换成零。
-- **S5 不做持久化。** 现有 usage record 没有 review identity，模型 token 归一化也会丢失 unknown-vs-zero。没有 producer 和 replay 契约就增加第二套持久 schema 会产生误导。
+- **不持久化聚合结果。** transcript 中已有的快照可供展示，但 S5 不在重启后从 transcript 或 usage 历史重建统计。usage 记录缺少审查标识，并会将未知 token 数归一为零。
 
 ## 受影响文件
 
@@ -82,23 +82,22 @@ S1 定义了 `AutoApprovalSnapshot`，其中包含稳定的审查 `id`、已应�
 - `packages/core/src/telemetry/uiTelemetry.ts` — 会话状态、查询以及 reset/replay 生命周期接入。
 - `packages/core/src/telemetry/index.ts` — core telemetry 导出。
 - `packages/core/src/telemetry/auto-approval-stats.test.ts` — 聚焦聚合测试。
+- `packages/core/src/core/coreToolScheduler.ts` — 提供活跃会话 ID，缺失时从配置读取。
+- `packages/core/src/permissions/auto-approval.ts` — `AutoApprovalReviews` 在创建审查时确定归属，传给 `onSnapshot(request, snapshot, sessionId)`。
 - `packages/core/src/core/auto-approval-scheduler.ts` — scheduler 记录回调。
-- `packages/cli/src/acp-integration/session/Session.ts` — ACP 记录回调。
-- `docs/design/auto-approval-stats.md`
-- `docs/design/auto-approval-stats.zh-CN.md`
-- `.qwen/e2e-tests/auto-approval-stats.md`
+- `packages/cli/src/acp-integration/session/Session.ts` — ACP 在创建审查时独立捕获会话 ID。
+- `packages/cli/src/acp-integration/__tests__/acp-agent-mocks.ts` 和 `packages/cli/src/acp-integration/session/session-todo.test.ts` — ACP telemetry mock 与记录测试。
 
 ## 约束与风险
 
-- 内存状态的大小受长生命周期 service 中保留的 review identity 数量影响。本切片不增加未被请求的磁盘压缩或历史回填。
+- 会话内没有条数上限或单条淘汰。每个不同的 `(toolCallId, snapshot.id)` 保留一份快照及阶段数组副本，直到 `resetSession`、`removeSession` 或 `reset`。更新会替换该副本；长会话内存占用随不同审查数线性增长。回放回滚时恢复原会话桶。
 - 聚合不会把 `approved` 解释为执行成功；工具执行状态不属于快照契约。
 - unknown token 可能使聚合中的单个 token 总计不能与普通 usage 总计直接比较；这是有意的语义，并已在文档中说明。
 
 ## 验证计划
 
-- 从 `packages/core` 目录运行新聚合器和 `uiTelemetry` 生命周期聚焦 Vitest 测试。
-- 运行 Prettier、core typecheck 以及仓库要求的 build/typecheck 检查。
-- 使用全局 `qwen` binary 验证基线命令。通过 `getAutoApprovalStatsForSession(sessionId)` 验证 scheduler 和 ACP 统计，而非查看 `/stats`。
+- 在根目录运行 `npm run build && npm run typecheck` 后，在 `packages/core` 运行 `npx vitest run src/telemetry/auto-approval-stats.test.ts src/telemetry/uiTelemetry.test.ts`。确认 `getAutoApprovalStatsForSession(sessionId)` 对重复帧只计一次，重置会清除目标会话的统计。
+- 在 `packages/cli` 运行 `npx vitest run src/acp-integration/session/session-todo.test.ts`。确认 ACP 按归属会话和调用 ID 记录这次 Auto 审查，且不发送工具审批更新。
 - 实现后完整检查 diff 两遍，包括 scheduler 和 ACP 记录回调。
 
 ## 验收标准

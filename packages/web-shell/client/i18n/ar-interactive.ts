@@ -3907,11 +3907,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'memory.status': 'ملفات ذاكرة مساحة العمل والمستخدم',
   'memory.unknown': 'غير معروف',
   'memory.write': 'كتابة محتوى الذاكرة',
-  'mode.auto': 'Auto',
-  'mode.auto.desc':
-    'يوافق تلقائيًا على استدعاءات الأدوات الآمنة ويحظر الخطرة أو يطلب تأكيدها',
   'mode.auto.notice':
-    'تم تفعيل Auto. تتم الموافقة تلقائيًا على الاستدعاءات الآمنة، بينما تُحظر الخطرة أو تُرسل للتأكيد. للخروج: Shift+Tab أو /approval-mode default.',
+    'تم تفعيل Auto. تتم الموافقة تلقائيًا على الاستدعاءات الآمنة، بينما تُحظر الخطرة أو تُرسل للتأكيد. للخروج من Auto، اختر وضعًا آخر من قائمة أوضاع الموافقة إن وُجد.',
   'autoApproval.title': 'موافقة Auto',
   'autoApproval.result.reviewing': 'قيد المراجعة',
   'autoApproval.result.approved': 'تمت الموافقة',
@@ -3959,7 +3956,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'mode.name.plan': 'plan',
   'mode.name.default': 'default',
   'mode.name.auto-edit': 'auto-edit',
-  'mode.name.auto': 'Auto',
   'mode.name.yolo': 'yolo',
   'plan.toggle.on': 'التخطيط قبل التنفيذ',
   'plan.toggle.off': (v) =>
@@ -4006,7 +4002,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'mode.desc.auto-edit':
     'الموافقة التلقائية على تعديلات الملفات والسؤال قبل تنفيذ الأوامر أو الإجراءات الحساسة الأخرى',
   'mode.desc.auto':
-    'تقييم مخاطر الأداة تلقائيًا، وتشغيل الإجراءات الآمنة، وتأكيد الخطرة',
+    'يوافق تلقائيًا على استدعاءات الأدوات الآمنة ويحظر الخطرة أو يطلب تأكيدها',
   'mode.desc.yolo':
     'الموافقة التلقائية على جميع استدعاءات الأدوات في السياقات الموثوقة',
   'mode.select': 'وضع الموافقة',

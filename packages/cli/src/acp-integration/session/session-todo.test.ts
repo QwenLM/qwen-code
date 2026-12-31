@@ -110,6 +110,45 @@ describe('Session', () => {
       );
     }
 
+    it('counts Auto todo reviews without sending tool approval updates', async () => {
+      const { uiTelemetryService } = await import(
+        '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js'
+      );
+      const record = vi.spyOn(uiTelemetryService, 'recordAutoApproval');
+      mockConfig.getApprovalMode = vi
+        .fn()
+        .mockReturnValue(core.ApprovalMode.AUTO);
+      mockConfig.getAutoModeDenialState = vi.fn().mockReturnValue({
+        consecutiveBlock: 0,
+        consecutiveUnavailable: 0,
+        totalBlock: 0,
+        totalUnavailable: 0,
+      });
+      mockConfig.setAutoModeDenialState = vi.fn();
+      const execute = installPendingTodoTool();
+      await session['runTool'](new AbortController().signal, 'todo-auto', {
+        id: 'todo-1',
+        name: core.ToolNames.TODO_WRITE,
+        args: { todos: pendingTodos },
+      });
+      expect(execute).toHaveBeenCalledOnce();
+      expect(record).toHaveBeenCalledWith(
+        'test-session-id',
+        'todo-1',
+        expect.objectContaining({ result: 'approved' }),
+      );
+      expect(
+        vi
+          .mocked(mockClient.sessionUpdate)
+          .mock.calls.some(
+            ([{ update }]) =>
+              update.sessionUpdate === 'tool_call_update' &&
+              update.toolCallId === 'todo-1' &&
+              update._meta?.['autoApproval'] !== undefined,
+          ),
+      ).toBe(false);
+    });
+
     /** A Stop hook that blocks only the nth time a response stops. */
     function blockNthStop(nth: number) {
       let stopCalls = 0;

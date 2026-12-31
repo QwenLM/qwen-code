@@ -1,3 +1,4 @@
+import type { AutoApprovalSnapshot } from '@qwen-code/sdk-protocol';
 import { MANAGED_EXTENSION_MESSAGES_EN } from './components/managed/managed-extension-messages.js';
 import { MANAGED_LIFECYCLE_MESSAGES_EN } from './components/managed/managed-lifecycle-messages.js';
 import { plural } from './utils/plural.js';
@@ -111,6 +112,23 @@ function actionCount(noun: string, verb = '', unit = noun): MessageValue {
     return `${v?.compact ? '' : verb}${count} ${label}${suffix}`;
   };
 }
+
+type AutoApprovalStage = AutoApprovalSnapshot['stages'][number];
+type AutoApprovalKey =
+  | 'autoApproval.title'
+  | 'autoApproval.sourceLabel'
+  | 'autoApproval.reasonLabel'
+  | 'autoApproval.duration'
+  | 'autoApproval.stageDuration'
+  | 'autoApproval.model'
+  | 'autoApproval.inputTokens'
+  | 'autoApproval.outputTokens'
+  | 'autoApproval.totalTokens'
+  | `autoApproval.result.${AutoApprovalSnapshot['result']}`
+  | `autoApproval.source.${AutoApprovalSnapshot['source']}`
+  | `autoApproval.reason.${NonNullable<AutoApprovalSnapshot['reasonCode']>}`
+  | `autoApproval.stage.${AutoApprovalStage['stage']}`
+  | `autoApproval.stageStatus.${AutoApprovalStage['status']}`;
 
 const EN: Messages = {
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
@@ -4673,11 +4691,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'memory.status': 'Workspace and user memory files',
   'memory.unknown': 'unknown',
   'memory.write': 'Write memory content',
-  'mode.auto': 'Auto',
-  'mode.auto.desc':
-    'Automatically approves safe tool calls and blocks or asks about risky ones',
   'mode.auto.notice':
-    'Auto mode enabled. Safe tool calls are approved automatically; risky ones are blocked or sent for confirmation. To exit: Shift+Tab or /approval-mode default.',
+    'Auto mode enabled. Safe tool calls are approved automatically; risky ones are blocked or sent for confirmation. To exit Auto, choose another mode from the approval mode menu if one is available.',
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
@@ -4690,7 +4705,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'autoApproval.sourceLabel': 'Source',
         'autoApproval.source.policy': 'Policy',
         'autoApproval.source.allow-rule': 'Allow rule',
-        'autoApproval.source.classifier': 'Classifier',
+        'autoApproval.source.classifier': 'Automatic review',
         'autoApproval.source.fallback': 'Manual fallback',
         'autoApproval.source.fast-path:shell': 'Shell fast path',
         'autoApproval.source.fast-path:non-shell': 'Workspace fast path',
@@ -4725,12 +4740,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'autoApproval.inputTokens': 'Input tokens',
         'autoApproval.outputTokens': 'Output tokens',
         'autoApproval.totalTokens': 'Total tokens',
-      } satisfies Messages)),
+      } satisfies Record<AutoApprovalKey, string>)),
   'mode.footer': '(Use Enter to select, Esc to cancel)',
   'mode.name.plan': 'plan',
   'mode.name.default': 'default',
   'mode.name.auto-edit': 'auto-edit',
-  'mode.name.auto': 'Auto',
   'mode.name.yolo': 'yolo',
   'plan.toggle.on': 'Plan before executing',
   'plan.toggle.off': (v) =>
@@ -4780,7 +4794,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mode.desc.auto-edit':
     'Automatically approve file edits and ask before command execution or other sensitive actions',
   'mode.desc.auto':
-    'Evaluate tool risk automatically, run safe actions, and confirm risky ones',
+    'Automatically approve safe tool calls and block risky ones or ask for confirmation',
   'mode.desc.yolo': 'Automatically approve all tool calls in trusted contexts',
   'mode.select': 'Approval Mode',
   'mode.changePending':
@@ -6715,6 +6729,10 @@ export const RESTART_RECOVERY_MESSAGE_KEYS = Object.keys(EN).filter((key) =>
 
 export const CHAT_MESSAGE_KEYS = Object.keys(EN).filter((key) =>
   key.startsWith('chat.'),
+);
+
+export const AUTO_APPROVAL_MESSAGE_KEYS = Object.keys(EN).filter((key) =>
+  key.startsWith('autoApproval.'),
 );
 
 const catalogs = new Map(eagerCatalogs);

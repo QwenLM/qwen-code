@@ -74,7 +74,7 @@ The aggregate includes no per-review raw snapshot list and no error or prompt co
 - **Require explicit session and tool-call ownership.** S1 snapshots intentionally contain no session or tool identifiers. Inferring them from prompt IDs or global state would misattribute cross-session and concurrent calls.
 - **The latest usable snapshot wins, with terminal-state protection.** Lifecycle frames are progress updates, not independent approvals. Replacing by stable review identity avoids double-counting duration and tokens, while a terminal result cannot be rolled back by a late `reviewing` frame.
 - **Optional token totals remain optional.** A real zero is retained; an unknown field is omitted from the aggregate rather than converted to zero.
-- **No persistence in S5.** Existing usage records do not have review identity and their model token normalization loses unknown-vs-zero. Adding a second durable schema without a producer and replay contract would be misleading.
+- **No persistent aggregate.** Transcript snapshots may be available for display, but S5 does not rebuild statistics from transcripts or usage history after restart. Usage records lack review identity and normalize unknown token counts to zero.
 
 ## Files affected
 
@@ -82,23 +82,22 @@ The aggregate includes no per-review raw snapshot list and no error or prompt co
 - `packages/core/src/telemetry/uiTelemetry.ts` — session-owned storage, query, reset/replay lifecycle integration.
 - `packages/core/src/telemetry/index.ts` — core telemetry exports.
 - `packages/core/src/telemetry/auto-approval-stats.test.ts` — focused aggregation tests.
+- `packages/core/src/core/coreToolScheduler.ts` — supplies the active session ID, falling back to config.
+- `packages/core/src/permissions/auto-approval.ts` — `AutoApprovalReviews` captures ownership at review creation and passes it to `onSnapshot(request, snapshot, sessionId)`.
 - `packages/core/src/core/auto-approval-scheduler.ts` — scheduler recording callback.
-- `packages/cli/src/acp-integration/session/Session.ts` — ACP recording callback.
-- `docs/design/auto-approval-stats.md`
-- `docs/design/auto-approval-stats.zh-CN.md`
-- `.qwen/e2e-tests/auto-approval-stats.md`
+- `packages/cli/src/acp-integration/session/Session.ts` — ACP captures its own session ID when creating a review.
+- `packages/cli/src/acp-integration/__tests__/acp-agent-mocks.ts` and `packages/cli/src/acp-integration/session/session-todo.test.ts` — ACP telemetry mock and recording test.
 
 ## Constraints and risks
 
-- In-memory state is bounded by the number of retained review identities in a live service. This slice does not add unrequested disk compaction or historical backfill.
+- There is no per-session cap or individual eviction. Each distinct `(toolCallId, snapshot.id)` retains one copied snapshot and its stages until `resetSession`, `removeSession` or `reset`. Updates replace that copy; long-lived sessions grow linearly with distinct reviews. Replay rollback restores the previous bucket.
 - The aggregate deliberately does not claim execution success for an `approved` review; tool execution status is outside the snapshot contract.
 - Unknown token fields can make the aggregate's individual token totals incomparable with ordinary usage totals; this is intentional and documented.
 
 ## Validation plan
 
-- Run focused Vitest tests for the new aggregator and `uiTelemetry` lifecycle tests from `packages/core`.
-- Run Prettier, core typecheck, and the repository-required build/typecheck checks.
-- Verify baseline commands with the global `qwen` binary. Check scheduler and ACP statistics through `getAutoApprovalStatsForSession(sessionId)`, not `/stats`.
+- After `npm run build && npm run typecheck` at the root, run `npx vitest run src/telemetry/auto-approval-stats.test.ts src/telemetry/uiTelemetry.test.ts` from `packages/core`. Verify that repeated frames count once in `getAutoApprovalStatsForSession(sessionId)` and resets clear the expected session.
+- From `packages/cli`, run `npx vitest run src/acp-integration/session/session-todo.test.ts`. Check that ACP records the Auto review with the owning session and call IDs without sending a tool approval update.
 - Inspect the full diff twice after implementation, including the scheduler and ACP recording callbacks.
 
 ## Acceptance criteria

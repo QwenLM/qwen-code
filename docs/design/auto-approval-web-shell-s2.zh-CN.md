@@ -73,7 +73,7 @@ S1 已在 daemon 工具 transcript block 上携带可选的 `autoApproval` 快�
 
 - 用单测覆盖投影、替换、旧 transcript 兼容、结果/阶段映射、延迟 reviewing、取消、明确为零与缺失 token 的区分、模式通知去重。
 - 运行 Web Shell 聚焦测试、包级 typecheck/build，以及根目录规范要求的 build/typecheck。
-- 按 `.qwen/e2e-tests/auto-approval-web-shell-s2.md` 对全局 CLI 做基线、对本地构建做验证；如果 headless CLI 无法暴露浏览器渲染，则如实记录 UI 限制。
+- 对比全局 `qwen serve` 和本地打包后 `node dist/cli.js serve` 提供的 Web Shell。在浏览器中从默认模式切换至 Auto，再次选择 Auto，请模型通过 shell 列出文件。确认只出现一次提示，工具卡原位更新。重新打开不含快照的 transcript，确认没有审批标签。
 
 ## 验收标准
 

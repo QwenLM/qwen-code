@@ -31,9 +31,8 @@ AUTO approval decisions are already published as explicit snapshots, but the Ope
 
 ### In scope
 
-- `packages/cli/src/ui/**` production code, including OpenTUI event projection, live history folding, tool-card rendering, local CLI types, and existing Auto-mode localization if needed.
-- Collocated CLI tests for projection, state mapping, rendering, localization, and compatibility.
-- This design document and the `.qwen/e2e-tests/auto-approval-cli-ui.md` test plan.
+- OpenTUI event projection and live history folding, Ink scheduler projection, shared display mapping, and both renderers' tool cards and tests.
+- Localized labels from the shared i18n catalogs. The CLI neither persists snapshots nor reconstructs reviews on resume.
 
 ### Out of scope
 
@@ -48,7 +47,7 @@ AUTO approval decisions are already published as explicit snapshots, but the Ope
 
 Add an optional UI-only `autoApproval` field using the existing core `AutoApprovalSnapshot` type. The live scheduler callback emits an `auto-approval` neutral event whenever a call carries a snapshot. The event includes only the existing safe snapshot fields; no request arguments, user prompt, reasoning, or raw error is attached.
 
-The local `IndividualToolCallDisplay` and `tool_group` path also carry the optional snapshot so an already-produced tool history item can be projected consistently. Old history items omit the field and remain unchanged. Canonical history projection emits the event only when the optional field exists.
+Ink's `useReactToolScheduler` passes the optional snapshot to `IndividualToolCallDisplay`. OpenTUI receives it from live scheduler updates, not canonical history projection. Older history and non-Auto calls remain unchanged.
 
 ### Incremental folding
 
@@ -65,7 +64,11 @@ Introduce pure CLI UI helpers that map a snapshot to a safe display model:
 - Duration is shown only when present and is formatted using the existing CLI duration conventions.
 - The mapping never reads `tool-end.success`, `tool-end.summary`, confirmation resolution, tool output, args, or error text to create an Auto status.
 
-### Tool-card layout
+### OpenTUI and Ink layout
+
+OpenTUI `transcript-view` and Ink `ToolMessage` use the same per-call rule: measure 500 ms from the first stage's `startedAt`, not group creation. Recheck at the deadline even without a props update. Terminal results appear immediately. Use green for `approved`, yellow for `reviewing` and `fallback`, and red for `blocked` and `cancelled`.
+
+Ink `CompactToolGroupDisplay` preserves the individual row for one call. For multiple calls, apply the gate independently before counting visible results in a single summary row. Preserve error tone for blocked or cancelled calls. Ink reserves height before the timer fires because the child can reveal its row without a parent render. Reserve one line per compact group with any snapshot; `ToolGroupMessage` reserves one per ungrouped terminal snapshot or review with stages.
 
 The Auto detail is an additional compact status row beneath the tool header and before tool output when it is available. It shares the existing card indentation and width budget, truncating safely on narrow terminals. Existing tool glyphs, descriptions, args setting, result body, and confirmation arrow remain unchanged. The Auto row is not shown for calls without `autoApproval`.
 
@@ -95,26 +98,36 @@ Keep the current `Auto mode` user-facing wording and the existing mount/transiti
 
 ## Files affected
 
-Expected production files:
+Production files and shared catalog dependency:
 
 - `packages/cli/src/ui/types.ts`
 - `packages/cli/src/ui/hooks/useReactToolScheduler.ts`
 - `packages/cli/src/ui/opentui/event-adapter.ts`
 - `packages/cli/src/ui/opentui/live-session.ts`
 - `packages/cli/src/ui/opentui/live-session-model.ts`
-- `packages/cli/src/ui/opentui/item-projection.ts`
-- `packages/cli/src/ui/opentui/messages.tsx`
+- `packages/cli/src/ui/components/messages/ToolGroupMessage.tsx` — Ink height budget.
+- `packages/cli/src/ui/semantic-colors.ts` — Ink theme colors.
+- `packages/serve/src/support/i18n/locales/*.js` — shared CLI label catalogs.
+- `packages/cli/src/ui/opentui/auto-approval-ui.ts` — shared delay, labels and group counts.
 - `packages/cli/src/ui/opentui/transcript-view.tsx`
-- `packages/cli/src/i18n/**` only if the existing Auto entry wording needs a localized key adjustment.
+- `packages/cli/src/ui/components/messages/ToolMessage.tsx`
+- `packages/cli/src/ui/components/messages/CompactToolGroupDisplay.tsx`
 
-Expected test files are the collocated tests for the files above, primarily `live-session.test.ts`, `live-session-model.test.ts`, `messages.test.tsx`, `transcript-view.test.tsx`, `item-projection.test.ts`, `useReactToolScheduler.test.tsx`, and any focused localization test.
+Affected tests (run from `packages/cli`):
+
+```bash
+npx vitest run src/ui/hooks/useReactToolScheduler.test.tsx \
+  src/ui/opentui/{auto-approval-ui,live-session,live-session-model}.test.ts \
+  src/ui/opentui/transcript-view.auto-approval.test.tsx \
+  src/ui/components/messages/{ToolMessage.auto-approval,CompactToolGroupDisplay,ToolGroupMessage.heightBudget}.test.tsx
+```
 
 ## Validation plan
 
-1. Dry-run the baseline with the globally installed `qwen` CLI in an isolated HOME/runtime using the existing Auto approval E2E harness where available; record that current tool cards do not expose the S1 snapshot lifecycle.
-2. Run focused CLI unit tests for event projection, folding, pure display mapping, tool-card rendering, localization, old-data compatibility, replacement, cancellation, and narrow widths.
-3. Run `npm run build`, `npm run typecheck`, and the affected-package formatting/lint checks required by the repository.
-4. Run the completed E2E plan against the local bundled CLI where the environment supports the Auto model fixture.
+1. From the repository root run `npm run build && npm run typecheck && npm run bundle`.
+2. Run the CLI tests above.
+3. Check that a delayed review appears without another frame, a terminal frame replaces it, and a legacy call adds neither a row nor reserved height.
+4. In a disposable workspace with a configured model, compare global `qwen` and the bundled `node <repo>/dist/cli.js`. Enter Auto mode, ask for a file listing via the shell, then repeat in default mode. Compare the approval row separately from shell output; use the tests for timing and outcomes the model does not trigger.
 5. Read the complete diff twice in open-ended self-audit passes, rerun affected checks after any fix, and perform a focused code review before committing.
 
 ## Acceptance criteria

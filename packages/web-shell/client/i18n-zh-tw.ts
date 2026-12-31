@@ -4418,11 +4418,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'memory.status': 'Workspace 和使用者記憶檔案',
   'memory.unknown': '未知',
   'memory.write': '寫入記憶內容',
-  'mode.auto': '智慧審批',
-  'mode.auto.desc':
-    '使用分類器評估工具呼叫，安全操作自動批准，風險操作阻止或請求確認',
   'mode.auto.notice':
-    '已啟用 Auto。安全的工具呼叫會自動批准，危險呼叫會被阻止或要求確認。退出方式：Shift+Tab 或 /approval-mode default。',
+    '已啟用 Auto。安全的工具呼叫會自動批准，危險呼叫會被阻止或要求確認。若要退出 Auto，請在審批模式選單中選擇其他可用模式（如有）。',
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
@@ -4473,7 +4470,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mode.name.plan': 'plan',
   'mode.name.default': 'default',
   'mode.name.auto-edit': 'auto-edit',
-  'mode.name.auto': 'Auto',
   'mode.name.yolo': 'yolo',
   'plan.toggle.on': '執行前先制定計劃',
   'plan.toggle.off': (v) => `規劃中，批准後按${v?.mode}執行。點選退出規劃。`,
@@ -4508,7 +4504,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mode.desc.plan': '僅分析，不修改檔案或執行命令',
   'mode.desc.default': '執行命令、編輯檔案或訪問外部資源前請求確認',
   'mode.desc.auto-edit': '自動批准檔案編輯，命令執行等敏感操作仍會詢問',
-  'mode.desc.auto': '自動評估工具風險，安全操作直接執行，風險操作再確認',
+  'mode.desc.auto': '自動批准安全的工具呼叫，對有風險的呼叫予以阻止或要求確認',
   'mode.desc.yolo': '自動批准所有工具呼叫，適合可信任務環境',
   'mode.select': '審批模式',
   'mode.changePending': '模式切換或計劃確認尚未完成，請稍後重試。',

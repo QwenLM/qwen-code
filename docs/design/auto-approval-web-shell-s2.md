@@ -73,7 +73,7 @@ This slice covers the Web Shell client projection, tool-card progress/detail ren
 
 - Unit tests for projection, replacement, old-transcript compatibility, result/stage mapping, delayed reviewing, cancellation, explicit zero versus missing token values, and mode-notice de-duplication.
 - Run the Web Shell focused tests, package typecheck/build, and the repository build/typecheck commands required by the root instructions.
-- Execute the E2E plan in `.qwen/e2e-tests/auto-approval-web-shell-s2.md` against the global CLI for the baseline and the local build where the host can render the transcript. Record UI limitations honestly if a headless CLI run cannot expose browser rendering.
+- Compare the Web Shell served by global `qwen serve` and the local `node dist/cli.js serve` after bundling. In a browser, switch from default to Auto, reselect Auto, and ask the model to list files via the shell. Check for one notice and a single updating tool card. Reopen a transcript without snapshots and verify that no approval label appears.
 
 ## Acceptance criteria
 

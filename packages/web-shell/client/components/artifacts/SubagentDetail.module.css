@@ -22,12 +22,6 @@
   padding-bottom: 12px;
 }
 
-.launchReview {
-  max-height: 30vh;
-  min-width: 0;
-  overflow: auto;
-}
-
 .descriptionRow {
   align-items: center;
   display: flex;

@@ -4573,11 +4573,8 @@ ${v.url}`
   'memory.status': 'ワークスペースとユーザーのメモリファイル',
   'memory.unknown': '不明',
   'memory.write': 'メモリの内容を書き込む',
-  'mode.auto': 'Auto',
-  'mode.auto.desc':
-    '安全なツール呼び出しを自動承認し、危険な操作はブロックまたは確認します',
   'mode.auto.notice':
-    'Auto が有効になりました。安全なツール呼び出しは自動承認され、危険な操作はブロックまたは確認されます。終了するには: Shift+Tab または /approval-mode default。',
+    'Auto が有効になりました。安全なツール呼び出しは自動承認され、危険な操作はブロックまたは確認されます。Auto を終了するには、承認モードのメニューに他のモードがあれば、その中から選択してください。',
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
@@ -4630,7 +4627,6 @@ ${v.url}`
   'mode.name.plan': 'プラン',
   'mode.name.default': 'デフォルト',
   'mode.name.auto-edit': 'auto-edit',
-  'mode.name.auto': 'Auto',
   'mode.name.yolo': 'yolo',
   'plan.toggle.on': '実行前に計画を立てる',
   'plan.toggle.off': (v) =>
@@ -4675,7 +4671,7 @@ ${v.url}`
   'mode.desc.auto-edit':
     'ファイル編集は自動承認し、コマンド実行やその他の重要な操作の前に確認します',
   'mode.desc.auto':
-    'ツールのリスクを自動評価し、安全な操作は実行、危険な操作は確認します',
+    '安全なツール呼び出しは自動承認し、危険な操作はブロックするか確認を求めます',
   'mode.desc.yolo':
     '信頼されたコンテキストではすべてのツール呼び出しを自動承認',
   'mode.select': '承認モード',

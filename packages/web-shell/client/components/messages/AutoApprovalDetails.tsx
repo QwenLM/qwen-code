@@ -14,7 +14,10 @@ import styles from './tools/ToolChrome.module.css';
 export const AUTO_APPROVAL_REVIEWING_DELAY_MS = 500;
 
 export function formatAutoApprovalDuration(durationMs: number): string {
-  return formatDurationMs(durationMs) || '0s';
+  if (durationMs === 0) return '0s';
+  if (durationMs < 1000) return `${durationMs}ms`;
+  if (durationMs < 60_000) return `${Math.round(durationMs / 100) / 10}s`;
+  return formatDurationMs(durationMs);
 }
 
 export function autoApprovalResultKey(
@@ -70,19 +73,10 @@ function useAutoApprovalReviewVisible(snapshot: AutoApprovalSnapshot): boolean {
       setVisible(true);
       return;
     }
-    if (startedAt === undefined) {
-      setVisible(false);
-      const timer = window.setTimeout(
-        () => setVisible(true),
-        AUTO_APPROVAL_REVIEWING_DELAY_MS,
-      );
-      return () => window.clearTimeout(timer);
-    }
-    const remaining = Math.max(
-      0,
-      startedAt + AUTO_APPROVAL_REVIEWING_DELAY_MS - Date.now(),
-    );
-    if (remaining === 0) {
+    const elapsed =
+      startedAt === undefined ? 0 : Math.max(0, Date.now() - startedAt);
+    const remaining = AUTO_APPROVAL_REVIEWING_DELAY_MS - elapsed;
+    if (remaining <= 0) {
       setVisible(true);
       return;
     }
@@ -119,32 +113,27 @@ export function AutoApprovalDisclosure({
 }: {
   snapshot: AutoApprovalSnapshot;
 }) {
-  const { t } = useI18n();
-  const visible = useAutoApprovalReviewVisible(snapshot);
-  if (!visible) return null;
-  return (
-    <details className={styles.lineDetail}>
-      <summary>{t('autoApproval.title')}</summary>
-      <AutoApprovalDetails snapshot={snapshot} />
-    </details>
-  );
+  return <AutoApprovalDetails snapshot={snapshot} collapsible />;
 }
 
 export function AutoApprovalDetails({
   snapshot,
+  collapsible = false,
 }: {
   snapshot: AutoApprovalSnapshot;
+  collapsible?: boolean;
 }) {
   const { t } = useI18n();
   const visible = useAutoApprovalReviewVisible(snapshot);
   if (!visible) return null;
 
-  return (
+  const title = t('autoApproval.title');
+  const details = (
     <section
       className={styles.autoApprovalDetails}
       data-testid="auto-approval-details"
     >
-      <div className={styles.payloadLabel}>{t('autoApproval.title')}</div>
+      {!collapsible && <div className={styles.payloadLabel}>{title}</div>}
       <div className={styles.autoApprovalResult}>
         {t(autoApprovalResultKey(snapshot.result))}
       </div>
@@ -202,5 +191,12 @@ export function AutoApprovalDetails({
         </div>
       ))}
     </section>
+  );
+  if (!collapsible) return details;
+  return (
+    <details className={styles.lineDetail}>
+      <summary>{title}</summary>
+      {details}
+    </details>
   );
 }

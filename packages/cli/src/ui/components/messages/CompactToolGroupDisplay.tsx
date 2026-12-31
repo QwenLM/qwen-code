@@ -28,7 +28,7 @@ import {
 } from '../shared/ToolStatusIndicator.js';
 import { ToolElapsedTime } from '../shared/ToolElapsedTime.js';
 import { formatDuration } from '../../utils/formatters.js';
-import { theme } from '../../semantic-colors.js';
+import { autoApprovalColor, theme } from '../../semantic-colors.js';
 
 interface CompactToolGroupDisplayProps {
   toolCalls: IndividualToolCallDisplay[];
@@ -111,7 +111,8 @@ export function estimateCompactToolGroupHeight(
   _contentWidth: number,
 ): number {
   if (!toolCalls.length) return 0;
-  return autoApprovalGroupDisplay(toolCalls) ? 2 : 1;
+  // The child's 500 ms timer can reveal the row without re-rendering the parent.
+  return toolCalls.some(({ autoApproval }) => autoApproval) ? 2 : 1;
 }
 
 function CompactApproval({
@@ -137,7 +138,7 @@ function CompactApproval({
   if (!approval) return null;
   return (
     <Box width={contentWidth} paddingLeft={STATUS_INDICATOR_WIDTH} height={1}>
-      <Text wrap="truncate-end" color={theme.text.secondary}>
+      <Text wrap="truncate-end" color={autoApprovalColor(approval.tone)}>
         {approval.label}
         {approval.detail && ` · ${approval.detail}`}
       </Text>

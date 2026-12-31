@@ -15518,7 +15518,6 @@ export class Session implements SessionContext {
           const newAutoReview = () => {
             const sessionId = this.config.getSessionId?.();
             return new AutoApprovalReview((autoApproval) => {
-              if (policyToolName === ToolNames.TODO_WRITE) return;
               if (sessionId) {
                 uiTelemetryService.recordAutoApproval(
                   sessionId,
@@ -15526,6 +15525,7 @@ export class Session implements SessionContext {
                   autoApproval,
                 );
               }
+              if (policyToolName === ToolNames.TODO_WRITE) return;
               void this.sendUpdate({
                 sessionUpdate: 'tool_call_update',
                 toolCallId: callId,

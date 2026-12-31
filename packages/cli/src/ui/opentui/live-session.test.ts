@@ -363,6 +363,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
                   };
                 return {
                   status: 'awaiting_approval',
+                  autoApproval: (c.args as { __review?: unknown })?.__review,
                   request: resolvedName
                     ? {
                         ...c,
@@ -413,6 +414,8 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
               __hookStop?: string;
             };
             return {
+              autoApproval: (c.args as { __finalReview?: unknown })
+                ?.__finalReview,
               nativeAttemptsObserved: a.__modOutput !== undefined,
               request: {
                 ...c,
@@ -3898,7 +3901,14 @@ describe('livePromptEvents', () => {
     });
   });
 
-  it('pushes the real invocation description once per callId (R1-104)', async () => {
+  it('deduplicates descriptions and reviews, then emits the final review (R1-104)', async () => {
+    const review = {
+      id: 'r',
+      source: 'classifier',
+      result: 'reviewing',
+      stages: [],
+    };
+    const final = { ...review, result: 'approved' };
     let calls = 0;
     const sendMessageStream = vi.fn(function* (): Generator<{
       type: string;
@@ -3911,7 +3921,11 @@ describe('livePromptEvents', () => {
           value: {
             callId: 'd1',
             name: 'run_shell_command',
-            args: { __invocationDesc: 'Running `npm test` in ./pkg' },
+            args: {
+              __invocationDesc: 'Running `npm test` in ./pkg',
+              __review: review,
+              __finalReview: final,
+            },
           },
         };
         return;
@@ -3934,6 +3948,10 @@ describe('livePromptEvents', () => {
         id: 'd1',
         description: 'Running `npm test` in ./pkg',
       },
+    ]);
+    expect(events.filter((e) => e.type === 'auto-approval')).toEqual([
+      { type: 'auto-approval', id: 'd1', snapshot: review },
+      { type: 'auto-approval', id: 'd1', snapshot: final },
     ]);
   });
 
