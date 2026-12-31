@@ -2736,6 +2736,12 @@ public class ManagedAgentService implements UserMessagePolicy {
                 && ((!override && !extended) || supportsApprovalSelection(session));
     }
 
+    /**
+     * Server-side terminal admission and local terminal hint candidates use the Session's initial approval mode
+     * because a human terminal is independent of model tool approvals. Web Shell readback also checks the live
+     * selection for fresh Turns, so it can report both {@code foregroundShell} and {@code terminal} as false
+     * even when {@code admitTerminalSession} succeeds.
+     */
     private Boolean foregroundShell(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {
         return foregroundShell(session, worktree, null);
     }

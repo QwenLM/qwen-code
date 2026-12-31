@@ -435,12 +435,15 @@ it('shows the command and description without assignment values or argument tail
 it('replaces the icon and visible running label only while collapsed', () => {
   const button = render(shell);
   const spinner = button.querySelector('[data-slot="spinner"]');
-  expect(spinner).not.toBeNull();
+  expect(spinner?.getAttribute('role')).toBe('status');
+  expect(spinner?.getAttribute('aria-label')).toBe('Loading');
+  expect(spinner?.querySelector('circle')?.getAttribute('stroke-opacity')).toBe(
+    '0.22',
+  );
+  expect(spinner?.getAttribute('width')).toBe('14');
   expect(spinner?.getAttribute('class')).toContain(
     'motion-reduce:animate-none',
   );
-  expect(spinner?.getAttribute('class')).toContain('size-[14px]');
-  expect(spinner?.getAttribute('class')).not.toContain('size-4');
   expect(button.querySelector('[class*="liveCommands"]')).not.toBeNull();
   expect(button.querySelector('[data-waiting]')).toBeNull();
   expect(button.querySelector('[data-has-command]')).not.toBeNull();
