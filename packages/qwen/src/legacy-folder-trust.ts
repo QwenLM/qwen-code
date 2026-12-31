@@ -85,15 +85,16 @@ function readFolderTrustSwitch(file: string): boolean | undefined {
   if (!isRecord(security)) throw new Error('Invalid security');
   const { folderTrust = {} } = security;
   if (!isRecord(folderTrust)) throw new Error('Invalid folderTrust');
-  // The first settings format kept the switch at the top level.
+  // Migration replaces the legacy switch with the entire nested object,
+  // even when that object has no enabled key.
   const isFirstFormat = !(typeof version === 'number' && version >= 2);
   let enabled = folderTrust['enabled'];
-  if (isFirstFormat && flat !== undefined && !isRecord(flat)) {
+  const useLegacy = isFirstFormat && security['folderTrust'] === undefined;
+  if (useLegacy && flat !== undefined && !isRecord(flat)) {
     enabled = flat;
   } else if (
-    isFirstFormat &&
+    useLegacy &&
     flat === undefined &&
-    security['folderTrust'] === undefined &&
     typeof settings['folderTrustFeature'] === 'boolean'
   ) {
     enabled = settings['folderTrustFeature'];

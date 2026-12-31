@@ -54,6 +54,26 @@ describe('isLegacyFolderTrusted', () => {
   });
 
   it.each([
+    [false, { enabled: true }, false],
+    [true, { enabled: false }, true],
+    [true, {}, true],
+    [false, { enabled: 'invalid' }, false],
+  ] as const)(
+    'prefers security.folderTrust over folderTrust=%s with nested setting %j',
+    (flat, nested, result) => {
+      writeFolders({ [folder]: 'DO_NOT_TRUST' });
+      expect(
+        trusted(
+          JSON.stringify({
+            folderTrust: flat,
+            security: { folderTrust: nested },
+          }),
+        ),
+      ).toBe(result);
+    },
+  );
+
+  it.each([
     [undefined],
     ['{}'],
     ['{ "security": { "folderTrust": { "enabled": false } } }'],
