@@ -2750,6 +2750,9 @@ export function createSessionControlPlane(
   const readLocalTranscriptPage = hostFs
     ? opts.readLocalTranscriptPage
     : undefined;
+  const readLocalWorkflowHistory = hostFs
+    ? opts.readLocalWorkflowHistory
+    : undefined;
   // Omitting the adapter would fall back to BridgeClient's inline host proxy.
   const denyHostFile = async (): Promise<never> => {
     throw new Error('Host filesystem is unavailable to private children');
@@ -6283,6 +6286,7 @@ export function createSessionControlPlane(
         boundWorkspace,
         baseCommit,
         Boolean(branch || worktree),
+        hostFs,
       );
       const entry = createSessionEntry(
         ci,
@@ -7901,6 +7905,7 @@ export function createSessionControlPlane(
         recencyAt: options.recencyAt,
         freshZeroTurn: options.freshZeroTurn,
         lifecycleReason: options.lifecycleReason,
+        hostFs,
       },
     );
     const rawEntry: SessionEntry = {
@@ -7958,7 +7963,9 @@ export function createSessionControlPlane(
       sideRequestCount: 0,
       checkoutSideRequestCount: 0,
       branchSourceCapacityHoldCount: 0,
-      ...(opts.promptLedger ? { promptLedger: opts.promptLedger } : {}),
+      ...(hostFs && opts.promptLedger
+        ? { promptLedger: opts.promptLedger }
+        : {}),
       pendingPromptList: [],
       terminalTurnStatuses: new Map(),
       enrichedTerminalPromptIds: new Set(),
@@ -10164,7 +10171,9 @@ export function createSessionControlPlane(
           state._meta['hasRunningBackgroundTasks'];
       }
       Object.assign(entry, extractAutomaticMemoryMeta(state._meta));
-      hydrateRestoredTitle(workspaceKey, req.sessionId, opts, entry);
+      if (hostFs) {
+        hydrateRestoredTitle(workspaceKey, req.sessionId, opts, entry);
+      }
       entry.resumeFromZero = resume;
       if (replayPartial === true) {
         entry.restoreReplayPartial = true;
@@ -15695,7 +15704,7 @@ export function createSessionControlPlane(
             SERVE_STATUS_EXT_METHODS.sessionTasks,
             p,
           ),
-        readLocalWorkflowHistory: opts.readLocalWorkflowHistory,
+        readLocalWorkflowHistory,
         lookupEntry: () => entryBeforeTasks,
         fallbackCwd: boundWorkspace,
       });
