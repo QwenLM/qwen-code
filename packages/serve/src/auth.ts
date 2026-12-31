@@ -13,6 +13,10 @@ import {
 import { listenerIdentityOf } from './local-control/listener-identity.js';
 import { ACCESS_LOG_REJECT_LOCAL } from './server/access-log.js';
 import {
+  markAccessAuditAuth,
+  markAccessAuditClose,
+} from './server/access-audit.js';
+import {
   isCookieCsrfRequestAllowed,
   setRequestOAuthSession,
 } from './remote-oauth/csrf.js';
@@ -428,7 +432,9 @@ export function allowOriginCors(
       let allow = exposeAcpHeaders
         ? `${allowedHeaders}, Acp-Connection-Id, Acp-Session-Id`
         : allowedHeaders;
-      if (/^\/workspaces\/[^/]+\/session-imports\/?$/.test(req.path)) {
+      if (
+        /^\/workspaces\/[^/]+\/session-(?:imports|transfers)\/?$/.test(req.path)
+      ) {
         allow += ', Idempotency-Key';
       }
       res.setHeader('Access-Control-Allow-Headers', allow);
@@ -602,19 +608,22 @@ export function bearerAuth(
     // `local-control/credentials.ts` for the scoping table.
     const listener = listenerIdentityOf(req);
     if (credentials.isOpen(listener)) {
+      markAccessAuditAuth(res, 'open-loopback');
       next();
       return;
     }
     // Unauthenticated liveness probes on /health are expected on deployments
     // that gate the daemon with OAuth; keep them out of the probe-spike signal.
+    const originalPath = (req.originalUrl ?? req.url ?? '').split('?', 1)[0];
     const isHealthProbe =
       (req.method === 'GET' || req.method === 'HEAD') &&
-      (req.path === '/health' || req.path === '/health/');
+      (originalPath === '/health' || originalPath === '/health/');
     const recordRejection = () => {
       if (!isHealthProbe) {
         credentials.recordAuthRejection?.(listener);
       }
     };
+    markAccessAuditAuth(res, isHealthProbe ? 'none' : 'rejected');
     const header = req.headers.authorization;
     if (!header) {
       const browserSession = credentials.verifyBrowserSession?.(
@@ -626,6 +635,7 @@ export function bearerAuth(
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
+      markAccessAuditAuth(res, 'oauth-cookie');
       if (
         !isCookieCsrfRequestAllowed(
           req,
@@ -646,6 +656,7 @@ export function bearerAuth(
             queueMicrotask(() => {
               if (res.writableEnded || res.destroyed) return;
               const socket = res.socket ?? req.socket;
+              markAccessAuditClose(res, 'session_revoked');
               try {
                 res.end();
               } catch {
@@ -721,6 +732,7 @@ export function bearerAuth(
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
+    markAccessAuditAuth(res, 'bearer');
     (req as Request & { [AUTHENTICATED_REQUEST]?: true })[
       AUTHENTICATED_REQUEST
     ] = true;

@@ -10,6 +10,9 @@ public interface SshWorkspaceFiles {
     default Map<String, Object> files(ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> files) {
         return files(binding, files);
     }
+    default Map<String, Object> git(ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> git) {
+        throw LocalWorkspaceFiles.unsupported();
+    }
     default Map<String, Object> github(ContextBinding binding, Map<String, Object> github) {
         throw new UnsupportedOperationException("SSH Workspace GitHub access is unavailable.");
     }

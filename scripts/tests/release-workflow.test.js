@@ -755,7 +755,6 @@ describe('release workflow', () => {
           env: {
             ...process.env,
             PUBLISH_AUDIO_CAPTURE: 'true',
-            PUBLISH_EXTERNAL_CONTEXT_MEM0: 'true',
           },
         },
       );
@@ -903,7 +902,6 @@ describe('release workflow', () => {
               IS_DRY_RUN: dryRun,
               NPM_TAG: 'preview',
               PUBLISH_AUDIO_CAPTURE: optional,
-              PUBLISH_EXTERNAL_CONTEXT_MEM0: optional,
               PUBLISH_FAILURE: failure,
               CLI_PUBLISHED: cliPublished,
               PUBLISH_LOG: publishLog,
@@ -930,11 +928,7 @@ describe('release workflow', () => {
         expect(selected).toEqual(
           RELEASE_WORKSPACES.filter(
             (name) =>
-              optional === 'true' ||
-              ![
-                '@qwen-code/audio-capture',
-                '@qwen-code/external-context-mem0',
-              ].includes(name),
+              optional === 'true' || name !== '@qwen-code/audio-capture',
           ),
         );
         expect(publishCalls[0][1]).toContain('pnpm -r publish');
@@ -994,7 +988,6 @@ describe('release workflow', () => {
           IS_DRY_RUN: 'false',
           NPM_TAG: 'latest',
           PUBLISH_AUDIO_CAPTURE: 'false',
-          PUBLISH_EXTERNAL_CONTEXT_MEM0: 'false',
           PUBLISH_LOG: publishLog,
           RELEASE_VERSION: '1.2.3',
         };
@@ -4675,7 +4668,7 @@ describe('release workflow', () => {
         ].map((id) => [id, releaseYaml.jobs[id]['timeout-minutes']]),
       ),
     ).toEqual({
-      prepare: 30,
+      prepare: 45,
       // The three bounds an operator can retune without a PR; their defaults
       // are pinned by their own tests above.
       quality_static:
@@ -5016,13 +5009,10 @@ describe('release workflow', () => {
     );
   });
 
-  it('publishes the Mem0 Extension only after trusted publishing bootstrap', () => {
+  it('restricts audio capture publishing to the upstream repository', () => {
     const publishSteps = releaseYaml.jobs.publish.steps;
     const publishStep = publishSteps.find(
       (step) => step.name === 'Publish npm packages',
-    );
-    expect(publishStep.env.PUBLISH_EXTERNAL_CONTEXT_MEM0).toContain(
-      "vars.NPM_EXTERNAL_CONTEXT_MEM0_TRUSTED_PUBLISHING_ENABLED == 'true'",
     );
     // The audio-capture switch replaced a deleted step-level
     // `if: github.repository == 'QwenLM/qwen-code'` gate. Unpinned, a fork

@@ -101,7 +101,7 @@ function config(events: Array<{ type: LlmEventType; value?: unknown }>) {
 describe('Hosted Harness model boundary (user instructions)', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('injects the pinned user instructions before the Workspace text, before the first request', async () => {
+  it('injects the user, Workspace and host layers in this order, before the first request', async () => {
     const order: string[] = [];
     const hooks = config([
       { type: LlmEventType.Content, value: 'answer' },
@@ -127,10 +127,11 @@ describe('Hosted Harness model boundary (user instructions)', () => {
         ...input,
         userInstructions: 'Answer briefly.',
         workspaceContext: { read: () => 'project rules' },
+        hostInstructions: 'Page: Alpha.',
       }),
     ).resolves.toMatchObject({ text: 'answer' });
     expect(hooks.setUserMemory).toHaveBeenCalledWith(
-      '# User instructions\n\nAnswer briefly.\n\nproject rules',
+      '# User instructions\n\nAnswer briefly.\n\nproject rules\n\n# Additional instructions\n\nPage: Alpha.',
     );
     expect(order).toEqual(['inject', 'refresh', 'request']);
   });

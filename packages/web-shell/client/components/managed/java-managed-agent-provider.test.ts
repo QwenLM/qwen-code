@@ -2265,7 +2265,7 @@ describe('createJavaManagedAgentProvider', () => {
         actionId: 'tool_approval_1',
         sessionId: 'session-1',
         kind: 'permission',
-        source: { type: 'tool_call' },
+        source: { kind: 'tool_call', id: 'call-1' },
         state: 'requested',
         inputRevision: 1,
         policyRevision: 'hosted-tool-approval/1',
@@ -2922,6 +2922,7 @@ describe('createJavaManagedAgentProvider', () => {
         canSend: enabled,
         canCancel: false,
         workspaceTurns: true,
+        foregroundShell: enabled,
         tasks: true,
       });
       expect(
@@ -2930,6 +2931,7 @@ describe('createJavaManagedAgentProvider', () => {
         canSend: false,
         canCancel: true,
         workspaceTurns: true,
+        foregroundShell: enabled,
         tasks: true,
       });
     },

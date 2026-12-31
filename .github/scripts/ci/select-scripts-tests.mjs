@@ -49,7 +49,7 @@ const CI_META_TEST_BASENAME_PATTERNS = [
   /^get-release-version/,
   /^hosted-process-ci\.test\./,
   /^install-pool-jdk\.test\./,
-  /^install-script\.test\./,
+  /^install-script\.(?:dist-entries\.)?test\./,
   /^keep-manifest-layout\.test\./,
   /^legacy-filenames-config\.test\./,
   /^lint(?:-scope)?\.test\./,
@@ -104,6 +104,7 @@ const CI_META_TEST_BASENAME_PATTERNS = [
 // is skipped on `ci_meta_only`.
 export const DIST_REQUIRED_CI_META_TESTS = new Set([
   'scripts/tests/bench-transcript-index.test.js',
+  'scripts/tests/install-script.test.js',
 ]);
 
 // Generic basenames that appear in many unrelated suites as mock/temp paths;

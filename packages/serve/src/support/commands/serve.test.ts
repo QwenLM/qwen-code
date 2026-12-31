@@ -753,6 +753,42 @@ describe('serve rate limit env parsing', () => {
     expect(mockRunQwenServe).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['', undefined],
+    ['--backup-config=/private/config', '/private/config'],
+    ['--backup-config /private/config', '/private/config'],
+    ['--backupConfig=/private/config', '/private/config'],
+    ['--backupConfig /private/config', '/private/config'],
+  ])(
+    'keeps backup paths out of serve options and restart args: %s',
+    async (flag, expectedFile) => {
+      vi.stubEnv('QWEN_BACKUP_CONFIG', '/ignored');
+      const savedArgv = process.argv;
+      try {
+        process.argv = [
+          ...savedArgv.slice(0, 2),
+          'serve',
+          ...flag.split(' ').filter(Boolean),
+          '--no-web',
+        ];
+        mockRunQwenServe.mockResolvedValueOnce({
+          url: 'http://127.0.0.1:4170/',
+          webShellMounted: false,
+        });
+        await startServeHandlerWithArgs(`${flag} --no-web`);
+        const [options, deps] = mockRunQwenServe.mock.calls.at(-1)!;
+        expect(JSON.stringify(options)).not.toContain('/private/config');
+        expect(deps).toEqual({
+          updateRestartArgv: ['serve', '--no-web'],
+          ...(expectedFile ? { backupConfigFile: expectedFile } : {}),
+        });
+      } finally {
+        process.argv = savedArgv;
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it('passes decimal env values to runQwenServe', async () => {
     process.env['QWEN_SERVE_RATE_LIMIT_PROMPT'] = '11';
     process.env['QWEN_SERVE_RATE_LIMIT_MUTATION'] = ' 31 ';
@@ -1823,6 +1859,51 @@ describe('serve rate limit env parsing', () => {
       'qwen serve: --managed-db-url requires --managed.',
     );
   });
+
+  it.each(['headless', 'failed', 'opened'])(
+    'keeps the team sign-in URL out of terminal output when the browser is %s',
+    async (scenario) => {
+      const output: string[] = [];
+      for (const stream of [process.stdout, process.stderr]) {
+        vi.spyOn(stream, 'write').mockImplementation((chunk) => {
+          output.push(String(chunk));
+          return true;
+        });
+      }
+      const exit = vi.spyOn(process, 'exit').mockImplementation((code) => {
+        throw new Error(`exit ${code}`);
+      });
+      mockShouldLaunchBrowser.mockReturnValueOnce(scenario !== 'headless');
+      const url = 'http://127.0.0.1:4170/';
+      const resolvedToken = 'team-placeholder';
+      mockRunManagedLocalServe.mockResolvedValueOnce({
+        url,
+        resolvedToken,
+        webShellMounted: true,
+        finished: Promise.resolve(0),
+      });
+      if (scenario === 'failed') {
+        mockOpenBrowserSecurely.mockRejectedValueOnce(
+          new Error(`Cannot open ${url}#token=${resolvedToken}`),
+        );
+      }
+      const argv = buildParser().parseSync('--managed --team --open-with-auth');
+      const handler = serveCommand.handler!;
+      await expect(
+        handler(argv as Parameters<typeof handler>[0]),
+      ).rejects.toThrow('exit 1');
+      expect(exit).toHaveBeenNthCalledWith(1, 0);
+      expect(output.join('')).not.toContain(resolvedToken);
+      if (scenario === 'headless') {
+        expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
+      } else {
+        expect(mockOpenBrowserSecurely).toHaveBeenCalledWith(
+          `${url}#token=${resolvedToken}`,
+          { sensitiveUrl: true },
+        );
+      }
+    },
+  );
 
   it('dispatches --managed --managed-only with managedOnly: true to runManagedLocalServe', async () => {
     vi.spyOn(process, 'exit').mockImplementation((code) => {

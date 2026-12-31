@@ -12,12 +12,25 @@ import type { ToolCall } from './child-under-test.js';
 export type Step =
   | { kind: 'reply'; text: string }
   | { kind: 'tool'; call: ToolCall }
-  // Starts an answer and never ends it.
-  | { kind: 'hang' };
+  // Starts an answer, with this tool call if there is one, and never ends it.
+  | { kind: 'hang'; call?: ToolCall }
+  | { kind: 'error'; status: number; retryAfter?: string };
 
 export const reply = (text: string): Step => ({ kind: 'reply', text });
 export const callTool = (call: ToolCall): Step => ({ kind: 'tool', call });
-export const hang = (): Step => ({ kind: 'hang' });
+/** With a step from `act`, the answer has started that tool call. */
+export const hang = (started?: Step): Step => ({
+  kind: 'hang',
+  ...(started?.kind === 'tool' && { call: started.call }),
+});
+/** An error that a child tries again after a wait, here a minute. */
+export const busy = (): Step => ({
+  kind: 'error',
+  status: 429,
+  retryAfter: '60',
+});
+/** An error that it does not try again. */
+export const refuse = (): Step => ({ kind: 'error', status: 400 });
 
 interface ChatMessage {
   role: string;
@@ -34,7 +47,8 @@ export interface ChatRequest {
 
 interface Conversation {
   marker: string;
-  steps: Step[];
+  selects: 'prompt' | 'quote' | 'plain request';
+  nextStep: () => Step | undefined;
   toolCallIds: Set<string>;
   requests: ChatRequest[];
 }
@@ -46,7 +60,17 @@ export interface FakeModel {
    * the case has to end its prompt with.
    */
   script(...steps: Step[]): string;
-  /** The requests of the conversation with this marker, in order. */
+  /**
+   * The same for a marker that the child puts into a text of its own, as it
+   * does with the objective of a Goal.
+   */
+  scriptQuoted(...steps: Step[]): string;
+  /**
+   * Sets the answer to every request without tools that has the marker
+   * anywhere, as when the child only wants a text.
+   */
+  scriptPlain(answer: () => Step): string;
+  /** The requests that the marker selected, in order. */
   requests(marker: string): ChatRequest[];
   close(): Promise<void>;
 }
@@ -58,13 +82,20 @@ export interface FakeModel {
  * request order. When a request offers tools, its newest marked prompt or
  * scripted tool result after the last answer selects the conversation. Side
  * requests quote the prompt inside their own text or add an instruction after
- * the conversation. They all get `ok`.
+ * the conversation. They all get `ok`, unless a case scripts them.
  */
 export async function startFakeModel(): Promise<FakeModel> {
   const conversations: Conversation[] = [];
 
   const conversationOf = (request: ChatRequest): Conversation | undefined => {
-    if (!request.tools?.length) return undefined;
+    if (!request.tools?.length) {
+      const sent = request.messages.flatMap(({ content }) => texts(content));
+      return conversations.find(
+        ({ marker, selects }) =>
+          selects === 'plain request' &&
+          sent.some((text) => text.includes(marker)),
+      );
+    }
     for (const message of request.messages.toReversed()) {
       const { role, content, tool_call_id: toolCallId } = message;
       if (role === 'assistant') break;
@@ -77,9 +108,15 @@ export async function startFakeModel(): Promise<FakeModel> {
       if (role !== 'user') continue;
       for (const text of texts(content).reverse()) {
         const input = text.trimEnd();
-        const conversation = conversations.find(({ marker }) =>
-          input.endsWith(marker),
-        );
+        const conversation =
+          conversations.find(
+            ({ marker, selects }) =>
+              selects === 'prompt' && input.endsWith(marker),
+          ) ??
+          conversations.find(
+            ({ marker, selects }) =>
+              selects === 'quote' && input.includes(marker),
+          );
         if (conversation) return conversation;
       }
     }
@@ -97,8 +134,16 @@ export async function startFakeModel(): Promise<FakeModel> {
       const request = JSON.parse(body) as ChatRequest;
       const conversation = conversationOf(request);
       conversation?.requests.push(request);
-      const step = conversation?.steps.shift() ?? reply('ok');
+      const step = conversation?.nextStep() ?? reply('ok');
       const toolCallId = `call_${randomUUID()}`;
+      if (step.kind === 'error') {
+        res.writeHead(step.status, {
+          'content-type': 'application/json',
+          ...(step.retryAfter && { 'retry-after': step.retryAfter }),
+        });
+        res.end(JSON.stringify({ error: { message: 'No answer' } }));
+        return;
+      }
       if (step.kind === 'tool') conversation?.toolCallIds.add(toolCallId);
       respond(step, toolCallId, request, res);
     });
@@ -107,18 +152,26 @@ export async function startFakeModel(): Promise<FakeModel> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
 
+  const script = (
+    selects: Conversation['selects'],
+    nextStep: Conversation['nextStep'],
+  ): string => {
+    const marker = `[case ${randomUUID()}]`;
+    conversations.push({
+      marker,
+      selects,
+      nextStep,
+      toolCallIds: new Set(),
+      requests: [],
+    });
+    return marker;
+  };
+
   return {
     baseUrl: `http://127.0.0.1:${port}/v1`,
-    script(...steps) {
-      const marker = `[case ${randomUUID()}]`;
-      conversations.push({
-        marker,
-        steps,
-        toolCallIds: new Set(),
-        requests: [],
-      });
-      return marker;
-    },
+    script: (...steps) => script('prompt', () => steps.shift()),
+    scriptQuoted: (...steps) => script('quote', () => steps.shift()),
+    scriptPlain: (answer) => script('plain request', answer),
     requests: (marker) =>
       conversations.find((c) => c.marker === marker)?.requests ?? [],
     close: () =>
@@ -135,7 +188,7 @@ const texts = (content: unknown): string[] =>
     : [String(content ?? '')];
 
 function respond(
-  step: Step,
+  step: Exclude<Step, { kind: 'error' }>,
   toolCallId: string,
   request: ChatRequest,
   res: http.ServerResponse,
@@ -145,26 +198,26 @@ function respond(
     created: 1,
     model: request.model ?? 'fake-model',
   };
-  const message =
-    step.kind === 'tool'
-      ? {
-          role: 'assistant',
-          tool_calls: [
-            {
-              index: 0,
-              id: toolCallId,
-              type: 'function',
-              function: {
-                name: step.call.name,
-                arguments: JSON.stringify(step.call.input),
-              },
+  const call = step.kind === 'reply' ? undefined : step.call;
+  const message = call
+    ? {
+        role: 'assistant',
+        tool_calls: [
+          {
+            index: 0,
+            id: toolCallId,
+            type: 'function',
+            function: {
+              name: call.name,
+              arguments: JSON.stringify(call.input),
             },
-          ],
-        }
-      : {
-          role: 'assistant',
-          content: step.kind === 'reply' ? step.text : 'One moment',
-        };
+          },
+        ],
+      }
+    : {
+        role: 'assistant',
+        content: step.kind === 'reply' ? step.text : 'One moment',
+      };
   const finish_reason = step.kind === 'tool' ? 'tool_calls' : 'stop';
   const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
 

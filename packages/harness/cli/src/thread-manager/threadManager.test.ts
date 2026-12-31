@@ -109,6 +109,7 @@ import type { ThreadUserMessage } from './thread-session/contract/threadSessionT
 
 interface StubSession {
   readonly sessionId: string;
+  readonly cwd: string;
   readonly termination: Promise<ThreadTerminationReason>;
   readonly events: ThreadEvent[];
   closeCount: number;
@@ -126,6 +127,7 @@ interface StubSession {
   submitMessage: ReturnType<typeof vi.fn>;
   applyDaemonProxy: ReturnType<typeof vi.fn>;
   applyLanguage: ReturnType<typeof vi.fn>;
+  reloadSettingsFromDisk: ReturnType<typeof vi.fn>;
 }
 
 interface Harness {
@@ -156,13 +158,18 @@ function resetSessionManagerStub(): void {
   sessionManagerStub.delete.mockReset().mockResolvedValue(true);
 }
 
-function newStubSession(sessionId: string, sink: ThreadEvent[]): StubSession {
+function newStubSession(
+  sessionId: string,
+  sink: ThreadEvent[],
+  cwd = '/workspace',
+): StubSession {
   let resolveTermination!: (reason: ThreadTerminationReason) => void;
   const termination = new Promise<ThreadTerminationReason>((resolve) => {
     resolveTermination = resolve;
   });
   const session: StubSession = {
     sessionId,
+    cwd,
     termination,
     events: sink,
     closeCount: 0,
@@ -193,6 +200,13 @@ function newStubSession(sessionId: string, sink: ThreadEvent[]): StubSession {
     })),
     applyDaemonProxy: vi.fn(),
     applyLanguage: vi.fn(),
+    reloadSettingsFromDisk: vi.fn(
+      async (_ctx, scopes: readonly string[]) => ({
+        ok: true as const,
+        applied: [...scopes],
+        skipped: [],
+      }),
+    ),
   };
   return session;
 }
@@ -224,7 +238,7 @@ function makeHarness(
   threadSessionStub.create.mockReset();
   threadSessionStub.create.mockImplementation(
     async (params: { sessionId: string; cwd: string; host: ThreadHost }) => {
-      const session = newStubSession(params.sessionId, emitted);
+      const session = newStubSession(params.sessionId, emitted, params.cwd);
       sessions.push(session);
       return session as unknown as ThreadSession;
     },
@@ -1051,6 +1065,104 @@ describe('能力路由', () => {
     }
   });
 
+  it('reloads settings across all live sessions and isolates per-session failures', async () => {
+    const h = makeHarness();
+    await open(h, 'sess-1', '/repo-a');
+    await open(h, 'sess-2', '/repo-b');
+    await open(h, 'sess-3', '/repo-c');
+
+    h.sessions[0]!.reloadSettingsFromDisk.mockResolvedValue({
+      ok: true,
+      applied: ['permissions', 'tools'],
+      skipped: ['approvalMode'],
+    });
+    h.sessions[1]!.reloadSettingsFromDisk.mockResolvedValue({
+      ok: false,
+      error: 'hooks: bad hook',
+      failedScopes: ['hooks'],
+    });
+    h.sessions[2]!.reloadSettingsFromDisk.mockRejectedValue(
+      new Error('session crashed'),
+    );
+
+    const outcomes = await h.manager.reloadSettingsForAllSessions({
+      scopes: ['permissions', 'approvalMode', 'tools', 'hooks'],
+      onBusy: 'skip',
+    });
+
+    expect(outcomes).toEqual([
+      {
+        sessionId: 'sess-1',
+        ok: true,
+        applied: ['permissions', 'tools'],
+        skipped: ['approvalMode'],
+      },
+      {
+        sessionId: 'sess-2',
+        ok: false,
+        error: 'hooks: bad hook',
+        failedScopes: ['hooks'],
+      },
+      {
+        sessionId: 'sess-3',
+        ok: false,
+        error: 'session crashed',
+        failedScopes: ['permissions', 'approvalMode', 'tools', 'hooks'],
+      },
+    ]);
+    for (const session of h.sessions) {
+      expect(session.reloadSettingsFromDisk).toHaveBeenCalledExactlyOnceWith(
+        undefined,
+        ['permissions', 'approvalMode', 'tools', 'hooks'],
+        'skip',
+      );
+    }
+  });
+
+  it('filters reloadSettingsForAllSessions by cwd project root, subdirectories, and symlinks', async () => {
+    const root = await fs.realpath(
+      await fs.mkdtemp(path.join(tmpdir(), 'tm-reload-settings-')),
+    );
+    const project = path.join(root, 'project');
+    const nested = path.join(project, 'packages', 'sub');
+    const sibling = path.join(root, 'project-other');
+    const link = path.join(root, 'project-link');
+    await fs.mkdir(nested, { recursive: true });
+    await fs.mkdir(sibling, { recursive: true });
+    await fs.symlink(project, link, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const h = makeHarness();
+    try {
+      await open(h, 'sess-root', project);
+      await open(h, 'sess-nested', nested);
+      await open(h, 'sess-link', link);
+      await open(h, 'sess-sibling', sibling);
+
+      const outcomes = await h.manager.reloadSettingsForAllSessions({
+        scopes: ['permissions'],
+        cwd: project,
+        onBusy: 'interrupt',
+      });
+
+      expect(outcomes.map((o) => o.sessionId)).toEqual([
+        'sess-root',
+        'sess-nested',
+        'sess-link',
+      ]);
+      expect(h.sessions[0]!.reloadSettingsFromDisk).toHaveBeenCalledWith(
+        undefined,
+        ['permissions'],
+        'interrupt',
+      );
+      expect(h.sessions[1]!.reloadSettingsFromDisk).toHaveBeenCalledOnce();
+      expect(h.sessions[2]!.reloadSettingsFromDisk).toHaveBeenCalledOnce();
+      expect(h.sessions[3]!.reloadSettingsFromDisk).not.toHaveBeenCalled();
+    } finally {
+      await h.manager.shutdown();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('adds and removes a dynamic MCP server with a reload targeted at that name', async () => {
     const h = makeHarness();
     await open(h);
@@ -1104,6 +1216,21 @@ describe('能力路由', () => {
     ).resolves.toEqual({ ok: true });
 
     expect(h.sessions[0]!.setGoal).toHaveBeenCalledWith(ctx, goal);
+  });
+
+  it('routes retry skips only to the requested live session', async () => {
+    const h = makeHarness();
+    await open(h);
+    await open(h, 'sess-2');
+    const skipRetryDelay = vi.fn(() => ({ skipped: true }));
+    Object.assign(h.sessions[1]!, { skipRetryDelay });
+    await expect(h.manager.skipRetryDelay('sess-2')).resolves.toEqual({
+      skipped: true,
+    });
+    await expect(h.manager.skipRetryDelay('unknown')).rejects.toThrow(
+      'Unknown session: unknown',
+    );
+    expect(skipRetryDelay).toHaveBeenCalledOnce();
   });
 
   it('带可选参数的能力也原样透传', async () => {

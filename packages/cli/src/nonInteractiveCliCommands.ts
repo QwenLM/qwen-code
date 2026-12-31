@@ -35,6 +35,7 @@ import {
 import {
   type CommandContext,
   CommandKind,
+  skillInvocation,
   type GoalCommandOperation,
   type SlashCommand,
   type SlashCommandActionReturn,
@@ -96,6 +97,7 @@ export function isCommandAllowedByPolicy(
 export type NonInteractiveSlashCommandResult = (
   | {
       type: 'submit_prompt';
+      skillActivation?: import('@qwen-code/qwen-code-core/services/user-input-record-payloads.js').SkillActivation;
       content: PartListUnion;
       outputHistoryItems?: HistoryItemWithoutId[];
       /** Per-turn model id (e.g. inline `/model <id> <prompt>`); no session change. */
@@ -429,10 +431,12 @@ async function registerModelInvocableCommands(
  * it to re-attach.
  */
 export interface NonInteractiveSlashCommandSessionHooks {
+  beforeNonSkillAction?: () => void;
   /** @see CommandContext['session']['startNewSession'] */
   startNewSession?: (sessionId: string) => void;
   confirmAction?: CommandContext['confirmAction'];
   setReasoningEffort?: CommandContext['session']['setReasoningEffort'];
+  recordModelChange?: CommandContext['session']['recordModelChange'];
 }
 
 export const handleSlashCommand = async (
@@ -621,6 +625,9 @@ export const handleSlashCommand = async (
     return {
       type: 'submit_prompt',
       content: hookResult.content,
+      ...(successfulSkillCommands.length && {
+        skillActivation: { trigger: 'manual' as const },
+      }),
       ...(firstModelOverride ? { modelOverride: firstModelOverride } : {}),
       ...(refreshContextFilesOnWrite
         ? { refreshContextFilesOnWrite: true }
@@ -736,6 +743,9 @@ export const handleSlashCommand = async (
     session: {
       stats: sessionStats,
       sessionShellAllowlist: new Set(),
+      ...(sessionHooks?.recordModelChange
+        ? { recordModelChange: sessionHooks.recordModelChange }
+        : {}),
       ...(sessionHooks?.setReasoningEffort
         ? { setReasoningEffort: sessionHooks.setReasoningEffort }
         : {}),
@@ -751,6 +761,7 @@ export const handleSlashCommand = async (
   };
 
   const isSkillCommand = commandToExecute.kind === CommandKind.SKILL;
+  if (!isSkillCommand) sessionHooks?.beforeNonSkillAction?.();
   let skillInvocationRecorded = false;
   const recordSkillCommandInvocation = (success: boolean) => {
     if (!isSkillCommand || skillInvocationRecorded) {
@@ -814,7 +825,12 @@ export const handleSlashCommand = async (
     }
     recordSkillCommandInvocation(true);
     void recordAutoSkillCommandUsage(config, commandToExecute);
+    const activation = skillInvocation(
+      commandToExecute,
+      trimmed,
+    )?.skillActivation;
     return {
+      ...(activation && { skillActivation: activation }),
       ...handleCommandResult(
         { ...result, content: hookResult.content },
         outputHistoryItems,

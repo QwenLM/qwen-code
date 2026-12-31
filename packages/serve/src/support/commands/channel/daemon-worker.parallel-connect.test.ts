@@ -530,4 +530,33 @@ describe('runChannelDaemonWorker concurrent connect', () => {
       expect(disconnect).toHaveBeenCalled();
     }
   });
+
+  it('accepts standby-only object-form capabilities.features without throwing', async () => {
+    const sdk = createSdk();
+    sdk.client.capabilities.mockResolvedValueOnce({
+      v: 1,
+      mode: 'http-bridge',
+      features: {
+        session_attachments: true,
+        session_permission_vote: false,
+        session_worktree_persistence_v1: true,
+      },
+      modelServices: [],
+      workspaceCwd: '/workspace',
+    });
+    const handle = await runChannelDaemonWorker({
+      daemonUrl: 'http://127.0.0.1:4170',
+      workspace: '/workspace',
+      selection: { mode: 'names', names: ['telegram'] },
+      loadDaemonSdk: async () => sdk,
+    });
+    expect(mockDaemonChannelBridge).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionAttachments: true,
+        sessionPermissionVote: false,
+        sessionWorktreePersistence: true,
+      }),
+    );
+    await handle.close();
+  });
 });

@@ -50,7 +50,10 @@ import {
   writeBackMutation,
   type WriteBackContext,
 } from './legacy-settings-writeback.js';
-import { findLegacyToolNamesInSettings } from './legacy-tool-settings.js';
+import {
+  labelLegacyToolNames,
+  legacyToolNamesMessage,
+} from './legacy-tool-settings.js';
 import {
   loadWithTelemetryEnv,
   optsOut,
@@ -64,18 +67,6 @@ function setUsageStatistics(settings: Settings, enabled?: boolean): void {
 }
 
 type LayerName = 'user' | 'project' | 'local' | 'flag';
-
-function labelLegacyToolNames(label: string, settings: unknown): string[] {
-  return findLegacyToolNamesInSettings(settings).map(
-    (problem) => `  ${label}: ${problem}`,
-  );
-}
-
-function legacyToolNamesMessage(problems: string[]): string | undefined {
-  return problems.length > 0
-    ? ['Settings name 0.28 tools:', ...problems].join('\n')
-    : undefined;
-}
 
 function describeLegacyToolNamesInLayers(
   layers: ReadonlyArray<readonly [LayerName, LoadedSettingsFile]>,

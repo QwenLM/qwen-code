@@ -118,6 +118,7 @@ export interface ManagedAgentWebShellProps
   extends Omit<JavaManagedAgentProviderOptions, 'baseUrl'>,
     ManagedSessionsNavigationProps {
   managedAgentProvider?: ManagedAgentProvider;
+  assetProvider?: WebShellCustomization['assetProvider'];
   enableDeploymentUpgrade?: boolean;
   /** Mount the tenant-scoped Service Status sidebar entry and dialog in embedded mode. */
   enableServiceStatus?: boolean;
@@ -227,6 +228,8 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     agentId,
     productScope,
     enableWorkspaceBinding,
+    enableWorkspaceGit,
+    discoverWorkspaceGit,
     enableTurnTimings,
     enableLocalTelemetry,
     modelPresets,
@@ -286,6 +289,8 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       agentId,
       productScope,
       enableWorkspaceBinding,
+      enableWorkspaceGit,
+      discoverWorkspaceGit,
       enableTurnTimings,
       enableLocalTelemetry,
       modelPresets,
@@ -302,6 +307,8 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     agentId,
     productScope,
     enableWorkspaceBinding,
+    enableWorkspaceGit,
+    discoverWorkspaceGit,
     enableTurnTimings,
     enableLocalTelemetry,
     modelPresets,
@@ -477,12 +484,16 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
   const customizationValue = useMemo<WebShellCustomization>(
     () => ({
       markdownTableMode,
+      assetProvider:
+        acpConversationCwd === undefined ? props.assetProvider : undefined,
       ...(filterArtifact ? { filterArtifact } : {}),
       ...(artifact ? { artifact } : {}),
       ...(artifactsProvider ? { artifactsProvider } : {}),
       ...(onRightPanelOpen ? { hostOwnsArtifactPreview: true } : {}),
     }),
     [
+      acpConversationCwd,
+      props.assetProvider,
       artifact,
       artifactsProvider,
       filterArtifact,

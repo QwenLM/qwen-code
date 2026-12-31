@@ -15,7 +15,15 @@ import {
 } from '../extension/agent-plugins-v1/hook-protocol.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { closeSync, openSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import {
@@ -30,7 +38,17 @@ import {
   HookCircuitBreaker,
 } from './hook-circuit-breaker.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
+import {
+  resolveSessionExecutionPolicy,
+  wrapCommandWithExecutionPolicy,
+  type CommandExecutionPolicy,
+} from '../services/shell-execution-policy.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
+import {
+  canonicalizeLazyWorktreePath,
+  lazyWorktreePendingPath,
+} from '../services/lazy-worktree-paths.js';
+import { isLazyMaterializationPathTrusted } from '../config/lazy-materialization-trust.js';
 import { blockOnFailure } from './hook-on-failure.js';
 import type {
   HookConfig,
@@ -374,6 +392,14 @@ const PLAIN_TEXT_CONTEXT_EVENTS: ReadonlySet<HookEventName> = new Set([
   HookEventName.UserPromptExpansion,
   HookEventName.PreCompact,
 ]);
+
+function canOutliveParent(event: HookEventName): boolean {
+  return (
+    event === HookEventName.MessageDisplay ||
+    event === HookEventName.StopFailure ||
+    event === HookEventName.SessionDelete
+  );
+}
 
 function isNoSuchProcessError(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ESRCH';
@@ -765,6 +791,7 @@ interface HookExecutionOptions {
   environment?: NodeJS.ProcessEnv;
   trackHttpRequest?: true;
   httpRequestSignal?: AbortSignal;
+  executionPolicy?: CommandExecutionPolicy;
 }
 
 /**
@@ -777,12 +804,18 @@ export class HookRunner {
   private readonly asyncRegistry: AsyncHookRegistry;
   private readonly circuitBreaker = new HookCircuitBreaker();
   private readonly reportedMissingCommands = new Set<string>();
+  private readonly config?: Config;
   private missingCommandWarningEpoch = 0;
 
-  constructor(allowedHttpUrls?: string[], config?: Config) {
+  constructor(
+    allowedHttpUrls?: string[],
+    config?: Config,
+    allowPrivateNetworkHooks = config?.getAllowPrivateNetworkHooks(),
+  ) {
+    this.config = config;
     this.httpRunner = new HttpHookRunner(
       allowedHttpUrls,
-      config?.getAllowPrivateNetworkHooks(),
+      allowPrivateNetworkHooks,
     );
     this.functionRunner = new FunctionHookRunner();
     this.promptRunner = config ? new PromptHookRunner(config) : null;
@@ -899,18 +932,55 @@ export class HookRunner {
 
     // Check if already aborted before starting
     if (signal?.aborted) {
-      const hookId = this.getHookId(hookConfig);
-      return {
-        hookConfig,
-        eventName,
-        success: false,
-        outcome: 'cancelled',
-        error: new Error(`Hook execution cancelled (aborted): ${hookId}`),
-        duration: 0,
-      };
+      return this.cancelledResult(hookConfig, eventName);
     }
 
     try {
+      const checkoutExempt =
+        hookConfig.type !== HookType.Command ||
+        hookConfig.requiresCheckout === false;
+      if (!checkoutExempt) {
+        let canonicalCwd: string | undefined;
+        if (canOutliveParent(eventName)) {
+          // The parent may exit immediately after dispatch. Hand off a ready
+          // checkout to the supervisor before yielding to the event loop.
+          try {
+            canonicalCwd = realpathSync.native(input.cwd);
+          } catch {
+            // A deferred directory may only have an existing ancestor.
+          }
+        }
+        canonicalCwd ??= await canonicalizeLazyWorktreePath(input.cwd);
+        const pending = canonicalCwd
+          ? lazyWorktreePendingPath(canonicalCwd)
+          : undefined;
+        if (
+          canonicalCwd &&
+          pending &&
+          existsSync(pending) &&
+          (!this.config ||
+            isLazyMaterializationPathTrusted(this.config, canonicalCwd))
+        ) {
+          const { materializeLazyWorktree } = await import(
+            '../services/lazy-worktree.js'
+          );
+          if (signal?.aborted) {
+            return this.cancelledResult(hookConfig, eventName);
+          }
+          try {
+            await materializeLazyWorktree(canonicalCwd, signal);
+          } catch (error) {
+            if (signal?.aborted) {
+              return this.cancelledResult(hookConfig, eventName);
+            }
+            throw error;
+          }
+        }
+        // Resolving the cwd also yields for ordinary, fully checked out projects.
+        if (signal?.aborted) {
+          return this.cancelledResult(hookConfig, eventName);
+        }
+      }
       // Check if this is an async command hook
       if (this.isAsyncHook(hookConfig)) {
         // Awaited so a rejection lands in the catch below: executeHook never
@@ -920,6 +990,7 @@ export class HookRunner {
           eventName,
           input,
           signal,
+          options?.executionPolicy,
         );
       }
 
@@ -995,6 +1066,22 @@ export class HookRunner {
   /**
    * Check if a hook should be executed asynchronously
    */
+  private cancelledResult(
+    hookConfig: HookConfig,
+    eventName: HookEventName,
+  ): HookExecutionResult {
+    return {
+      hookConfig,
+      eventName,
+      success: false,
+      outcome: 'cancelled',
+      error: new Error(
+        `Hook execution cancelled (aborted): ${this.getHookId(hookConfig)}`,
+      ),
+      duration: 0,
+    };
+  }
+
   private isAsyncHook(hookConfig: HookConfig): boolean {
     return hookConfig.type === HookType.Command && hookConfig.async === true;
   }
@@ -1139,6 +1226,7 @@ export class HookRunner {
     eventName: HookEventName,
     input: HookInput,
     signal?: AbortSignal,
+    executionPolicy?: CommandExecutionPolicy,
   ): Promise<HookExecutionResult> {
     const hookId = generateHookId();
     const hookName = hookConfig.name || hookConfig.command || 'async-hook';
@@ -1202,6 +1290,7 @@ export class HookRunner {
         input,
         hookId,
         signal,
+        executionPolicy,
       ),
     ).catch((error) => {
       // This catch handles any unexpected errors that escape the try-catch in executeCommandHookInBackground
@@ -1246,6 +1335,7 @@ export class HookRunner {
     input: HookInput,
     hookId: string,
     signal?: AbortSignal,
+    executionPolicy?: CommandExecutionPolicy,
   ): Promise<void> {
     const hookName = hookConfig.name || hookConfig.command || 'async-hook';
 
@@ -1261,6 +1351,7 @@ export class HookRunner {
         signal,
         {
           asyncMode: true,
+          ...(executionPolicy ? { executionPolicy } : {}),
           onSuppressedMissingCommand: () => {
             suppressedDuplicateMissingCommand = true;
           },
@@ -1457,6 +1548,7 @@ export class HookRunner {
       trackHttpRequest?: true;
       asyncMode?: boolean;
       onSuppressedMissingCommand?: () => void;
+      executionPolicy?: CommandExecutionPolicy;
     },
   ): Promise<HookExecutionResult> {
     const timeout = resolveCommandHookTimeoutMs(
@@ -1569,6 +1661,42 @@ export class HookRunner {
       let chunks: Buffer[] | undefined = portable ? [] : undefined;
       let bytes = 0;
 
+      const survivesParentExit =
+        !options?.waitForProcessTree && canOutliveParent(eventName);
+
+      // Evaluate and apply executionPolicy BEFORE allocating a cgroup so a
+      // fail-closed policy error (e.g. invalid env config or missing bwrap)
+      // never leaks a cgroup or leaves `processTreeDrained` indeterminate.
+      let wrappedCommand: ReturnType<typeof wrapCommandWithExecutionPolicy>;
+      try {
+        const shellConfig = this.config?.getShellExecutionConfig?.();
+        const effectiveExecutionPolicy = resolveSessionExecutionPolicy(
+          options?.executionPolicy ?? shellConfig?.executionPolicy,
+          shellConfig?.sessionRoot ?? this.config?.getTargetDir?.(),
+        );
+        wrappedCommand = wrapCommandWithExecutionPolicy(
+          {
+            executable,
+            args,
+            cwd,
+            env,
+          },
+          effectiveExecutionPolicy,
+        );
+      } catch (error) {
+        resolveSupervisorStarted();
+        resolve({
+          hookConfig,
+          eventName,
+          success: false,
+          outcome: 'non_blocking_error',
+          error: error instanceof Error ? error : new Error(String(error)),
+          processTreeDrained: true,
+          duration: Date.now() - startTime,
+        });
+        return;
+      }
+
       let processUnit: HookCommandCgroup | undefined;
       if (options?.waitForProcessTree) {
         try {
@@ -1588,11 +1716,6 @@ export class HookRunner {
       }
       let isolationUnavailable = false;
 
-      const survivesParentExit =
-        !options?.waitForProcessTree &&
-        (eventName === HookEventName.MessageDisplay ||
-          eventName === HookEventName.StopFailure ||
-          eventName === HookEventName.SessionDelete);
       let parentIndependentInputPath: string | undefined;
       let parentIndependentInvocationPath: string | undefined;
       const removeParentIndependentFiles = () => {
@@ -1607,16 +1730,16 @@ export class HookRunner {
       };
       let child: ChildProcess;
       if (survivesParentExit) {
-        const supervisorEnv = { ...env };
+        const supervisorEnv = { ...wrappedCommand.env };
         delete supervisorEnv['NODE_OPTIONS'];
         try {
           parentIndependentInputPath = createSurvivingHookFile('input', input);
           parentIndependentInvocationPath = createSurvivingHookFile(
             'invocation',
             {
-              executable,
-              args,
-              originalNodeOptions: env['NODE_OPTIONS'] ?? null,
+              executable: wrappedCommand.executable,
+              args: wrappedCommand.args,
+              originalNodeOptions: wrappedCommand.env['NODE_OPTIONS'] ?? null,
             },
           );
           child = spawn(
@@ -1632,7 +1755,7 @@ export class HookRunner {
             ],
             {
               env: supervisorEnv,
-              cwd: input.cwd,
+              cwd,
               stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
               shell: false,
               detached: true,
@@ -1656,22 +1779,31 @@ export class HookRunner {
         }
       } else {
         resolveSupervisorStarted();
-        const launch = processUnit?.launch(executable, args, env, {
-          reapOnParentExit: true,
-        });
-        child = spawn(launch?.executable ?? executable, launch?.args ?? args, {
-          env: launch?.env ?? env,
-          cwd,
-          stdio: processUnit
-            ? ['pipe', 'pipe', 'pipe', 'pipe']
-            : ['pipe', 'pipe', 'pipe'],
-          shell: false,
-          // Own a process group for legacy cancellation.
-          detached: process.platform !== 'win32',
-          // Give the child a windowless console, so a hook command that hides
-          // its own window cannot minimize the terminal hosting the session.
-          windowsHide: process.platform === 'win32',
-        });
+        const launch = processUnit?.launch(
+          wrappedCommand.executable,
+          wrappedCommand.args,
+          wrappedCommand.env,
+          {
+            reapOnParentExit: true,
+          },
+        );
+        child = spawn(
+          launch?.executable ?? wrappedCommand.executable,
+          launch?.args ?? wrappedCommand.args,
+          {
+            env: launch?.env ?? wrappedCommand.env,
+            cwd,
+            stdio: processUnit
+              ? ['pipe', 'pipe', 'pipe', 'pipe']
+              : ['pipe', 'pipe', 'pipe'],
+            shell: false,
+            // Own a process group for legacy cancellation.
+            detached: process.platform !== 'win32',
+            // Give the child a windowless console, so a hook command that hides
+            // its own window cannot minimize the terminal hosting the session.
+            windowsHide: process.platform === 'win32',
+          },
+        );
         if (processUnit) {
           let status = '';
           child.stdio[3]?.on('data', (data: Buffer) => {

@@ -43,14 +43,20 @@ public record ExternalStorageRegistration(ExternalStorageIdentity identity, Stor
     public record StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot,
             @JsonInclude(JsonInclude.Include.NON_NULL) String isolationClass,
             @JsonInclude(JsonInclude.Include.NON_NULL) String privateOwnerActorId,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean ownerSelfRecovery) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean ownerSelfRecovery,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean foregroundShellSupported) {
         public StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot) {
-            this(tenantWorkspaceId, aliasPath, mountRoot, null, null, null);
+            this(tenantWorkspaceId, aliasPath, mountRoot, null, null, null, null);
         }
 
         public StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot,
                 String isolationClass) {
-            this(tenantWorkspaceId, aliasPath, mountRoot, isolationClass, null, null);
+            this(tenantWorkspaceId, aliasPath, mountRoot, isolationClass, null, null, null);
+        }
+
+        public StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot,
+                String isolationClass, String privateOwnerActorId, Boolean ownerSelfRecovery) {
+            this(tenantWorkspaceId, aliasPath, mountRoot, isolationClass, privateOwnerActorId, ownerSelfRecovery, null);
         }
 
         public StorageAlias {

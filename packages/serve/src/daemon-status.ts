@@ -23,6 +23,14 @@ import type {
   DaemonLogMode,
 } from './daemon-logger.js';
 import type { BridgeChannelQuarantineSnapshot } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  createIdleWorkspaceMcpStatus,
+  createIdleWorkspaceToolsStatus,
+} from '@qwen-code/acp-bridge/status';
+import {
+  errorMessage,
+  fallbackOnAcpMethodNotFound,
+} from './server/acp-method-not-found.js';
 import type {
   AcpSessionBridge,
   BridgeDaemonStatusSnapshot,
@@ -356,6 +364,11 @@ export interface DaemonStatusWorkspaceTarget {
 }
 
 interface FullDaemonStatus {
+  processOwnership?: Array<
+    NonNullable<BridgeDaemonStatusSnapshot['legacyWorkers']>[number] & {
+      workspaceCwd: string;
+    }
+  >;
   sessions: BridgeDaemonStatusSnapshot['sessions'];
   acpMounts: AcpHttpSnapshot['mounts'];
   acpConnections: AcpHttpSnapshot['connections'];
@@ -1461,6 +1474,31 @@ export async function buildDaemonStatusResponse(
         .filter((item) => item.internal !== true)
         .flatMap((item) => item.snapshot.sessions),
     );
+    const workers = workspaceSnapshots.flatMap(
+      ({ internal, workspaceCwd, snapshot }) =>
+        internal
+          ? []
+          : (snapshot.legacyWorkers ?? []).map((worker) => ({
+              ...worker,
+              workspaceCwd,
+            })),
+    );
+    const seen = new Set<number>([process.pid]);
+    const conflicts = new Set<number>();
+    for (const worker of workers) {
+      for (const { pid } of [worker, ...(worker.shellRoots ?? [])]) {
+        if (seen.has(pid)) conflicts.add(pid);
+        seen.add(pid);
+      }
+    }
+    full.processOwnership = workers
+      .filter((worker) => !conflicts.has(worker.pid))
+      .map((worker) => ({
+        ...worker,
+        shellRoots: worker.shellRoots?.filter(
+          (root) => !conflicts.has(root.pid),
+        ),
+      }));
     pushFullIssues(issues, full);
   }
 
@@ -1748,13 +1786,19 @@ async function buildFullStatus(
   const [mcp, skills, tools, providers, env, preflight, hooks, extensions] =
     await Promise.all([
       collectSection('workspace.mcp', () =>
-        workspaceService.getWorkspaceMcpStatus(ctx),
+        fallbackOnAcpMethodNotFound(
+          () => workspaceService.getWorkspaceMcpStatus(ctx),
+          () => createIdleWorkspaceMcpStatus(ctx.workspaceCwd),
+        ),
       ),
       collectSection('workspace.skills', () =>
         workspaceService.getWorkspaceSkillsStatus(ctx),
       ),
       collectSection('workspace.tools', () =>
-        toolsBridge.getWorkspaceToolsStatus(),
+        fallbackOnAcpMethodNotFound(
+          () => toolsBridge.getWorkspaceToolsStatus(),
+          () => createIdleWorkspaceToolsStatus(ctx.workspaceCwd),
+        ),
       ),
       collectSection('workspace.providers', () =>
         workspaceService.getWorkspaceProvidersStatus(ctx),
@@ -1842,7 +1886,7 @@ async function collectSection<T>(
       durationMs: Date.now() - startMs,
       error: {
         kind: err instanceof SectionTimeoutError ? 'timeout' : 'error',
-        message: err instanceof Error ? err.message : String(err),
+        message: errorMessage(err),
       },
     };
   }

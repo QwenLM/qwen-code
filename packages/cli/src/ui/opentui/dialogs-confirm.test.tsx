@@ -295,6 +295,27 @@ describe('buildConfirmationPrompt', () => {
     ]);
   });
 
+  it.each(['classifier_unavailable', 'consecutive_unavailable'] as const)(
+    'keeps Plan active for %s',
+    (reason) => {
+      const prompt = buildConfirmationPrompt(
+        {
+          ...execDetails(true),
+          autoModeFallback: {
+            reason,
+            message: 'Classifier unavailable.',
+            inPlan: true,
+          },
+        },
+        true,
+      );
+      expect(prompt.options.map((option) => option.value)).toEqual([
+        ToolConfirmationOutcome.ProceedOnce,
+        ToolConfirmationOutcome.Cancel,
+      ]);
+    },
+  );
+
   it('does not offer the AUTO-mode switch for an unrelated fallback reason', () => {
     const values = buildConfirmationPrompt(
       {
@@ -375,6 +396,22 @@ describe('OpenTuiToolConfirmation', () => {
       undefined,
     );
     expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it('names the agent that made the call', () => {
+    const { container } = render(
+      <OpenTuiToolConfirmation
+        call={{
+          callId: 'call-1',
+          name: 'run_shell_command',
+          confirmationDetails: { ...execDetails(), onConfirm: vi.fn() },
+          requestedBy: 'helper',
+        }}
+        config={trustedConfig}
+        onSettled={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain('Requested by helper');
   });
 
   it('commits the highlighted outcome on Enter', () => {

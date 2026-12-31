@@ -40,8 +40,10 @@ import type {
   PersonalWorkspaceRecord,
   PublicWorkerNode,
   WorkerNodeRecord,
+  WorkerResourceSnapshot,
   WorkspaceIsolationClass,
 } from './types.js';
+import { directorySpace, sanitizeResources } from './worker-resources.js';
 
 const MAX_DISPLAY_NAME_LENGTH = 128;
 const MAX_CONNECTION_ID_LENGTH = 64;
@@ -113,8 +115,10 @@ export interface EnrollResult {
 export function toPublicWorkerNode(
   node: WorkerNodeRecord,
   isOnline: boolean,
+  resources?: WorkerResourceSnapshot,
 ): PublicWorkerNode {
   return {
+    ...(resources && { resources }),
     nodeId: node.nodeId,
     displayName: node.displayName,
     status: node.status,
@@ -151,7 +155,11 @@ export class WorkerService {
   readonly #offlineGraceMs: number;
   readonly #controlTimeoutMs: number;
   readonly #now: () => number;
+  readonly #resources = new Map<string, WorkerResourceSnapshot>();
   readonly #revocationListeners = new Set<RevocationListener>();
+  readonly #syncedNodeShellCapability = new Map<string, boolean>();
+  readonly #activeNodeCapabilitySync = new Map<string, Promise<boolean>>();
+  readonly #bindingsChanged = new Set<string>();
 
   constructor(options: WorkerServiceOptions) {
     this.#store = options.store;
@@ -646,9 +654,16 @@ export class WorkerService {
     return this.#now() - node.lastHeartbeatAt <= this.#offlineGraceMs;
   }
 
+  getResources(node: WorkerNodeRecord): WorkerResourceSnapshot | undefined {
+    return node.status === 'ACTIVE'
+      ? this.#resources.get(`${node.tenantId}\0${node.nodeId}`)
+      : undefined;
+  }
+
   recordHeartbeat(
     worker: AuthenticatedWorkerNode,
     command: {
+      resources?: unknown;
       connectionId: string;
       agentBootId?: string;
       hostBootId?: string;
@@ -703,7 +718,95 @@ export class WorkerService {
         'Worker credential is no longer active.',
       );
     }
+    const key = `${node.tenantId}\0${node.nodeId}`;
+    const resources = sanitizeResources(
+      command.resources,
+      node.allowedRoots.length,
+      now,
+    );
+    if (resources) this.#resources.set(key, resources);
+    else this.#resources.delete(key);
+    void this.#scheduleNodeShellCapabilitySync(
+      node.tenantId,
+      node.nodeId,
+    ).catch(() => {});
     return node;
+  }
+
+  /**
+   * Reconciles Java external storage `foregroundShellSupported` for all
+   * bound workspaces on a node to match its latest reported `fg-shell/1`
+   * capability. Uses a bounded single-flight runner + per-node dirty flag so
+   * burst heartbeats coalesce and shutdown after `store.close()` never emits
+   * an unhandled rejection. Driven by recordHeartbeat and bind confirmation.
+   */
+  #scheduleNodeShellCapabilitySync(
+    tenantId: string,
+    nodeId: string,
+  ): Promise<boolean> {
+    const updater = this.#javaClient?.updateExternalStorageCapabilities;
+    if (!updater) return Promise.resolve(true);
+
+    const key = `${tenantId}\0${nodeId}`;
+    const active = this.#activeNodeCapabilitySync.get(key);
+    if (active) return active;
+
+    const sync = Promise.resolve().then(async () => {
+      try {
+        for (;;) {
+          const node = this.#store.findNodeById(tenantId, nodeId);
+          if (!node || node.status === 'REVOKED') {
+            this.#syncedNodeShellCapability.delete(key);
+            return false;
+          }
+          const desired = node.capabilities.includes('fg-shell/1');
+          if (this.#syncedNodeShellCapability.get(key) === desired) return true;
+
+          this.#bindingsChanged.delete(key);
+          this.#syncedNodeShellCapability.delete(key);
+          let missing = false;
+          let failed = false;
+          for (const ws of this.#store.listWorkspacesByNode(tenantId, nodeId)) {
+            try {
+              await updater.call(this.#javaClient, {
+                tenantId,
+                providerId: this.#providerId,
+                tenantWorkspaceId: ws.workspaceId,
+                foregroundShellSupported: desired,
+                requestId: newRequestId(),
+              });
+            } catch (error) {
+              // Serve can backfill a missing registration after bind. Retry
+              // on the next heartbeat without spinning or caching success.
+              if (error instanceof GatewayError && error.status === 404) {
+                missing = true;
+              } else {
+                failed = true;
+              }
+            }
+          }
+          const latest = this.#store.findNodeById(tenantId, nodeId);
+          if (!latest || latest.status === 'REVOKED' || failed) return false;
+          if (
+            this.#bindingsChanged.has(key) ||
+            latest.capabilities.includes('fg-shell/1') !== desired
+          ) {
+            continue;
+          }
+          if (!missing) this.#syncedNodeShellCapability.set(key, desired);
+          return true;
+        }
+      } catch {
+        // Store may already be closed during gateway shutdown.
+        this.#syncedNodeShellCapability.delete(key);
+        return false;
+      } finally {
+        this.#bindingsChanged.delete(key);
+        this.#activeNodeCapabilitySync.delete(key);
+      }
+    });
+    this.#activeNodeCapabilitySync.set(key, sync);
+    return sync;
   }
 
   markConnectionOffline(
@@ -923,6 +1026,7 @@ export class WorkerService {
       ...(typeof body['canonicalPath'] === 'string'
         ? { canonicalPath: body['canonicalPath'] }
         : {}),
+      ...directorySpace(body),
       ...(typeof body['reason'] === 'string' ? { reason: body['reason'] } : {}),
     };
   }
@@ -1076,6 +1180,7 @@ export class WorkerService {
       isDirectory: body['isDirectory'],
       allowed: body['allowed'],
       ...(canonicalPath ? { canonicalPath } : {}),
+      ...directorySpace(body),
       ...(typeof body['reason'] === 'string' ? { reason: body['reason'] } : {}),
       directories,
       truncated: body['truncated'],
@@ -1171,7 +1276,7 @@ export class WorkerService {
       canonicalRoot,
     );
     if (existing) {
-      return existing;
+      return this.#confirmWorkspaceBinding(existing);
     }
 
     const physicalKey = computePhysicalKey(
@@ -1241,12 +1346,49 @@ export class WorkerService {
       updatedAt: now,
     };
     this.#store.upsertWorkspace(record);
-    return record;
+    const key = `${params.tenantId}\0${node.nodeId}`;
+    this.#syncedNodeShellCapability.delete(key);
+    if (this.#activeNodeCapabilitySync.has(key)) this.#bindingsChanged.add(key);
+    return this.#confirmWorkspaceBinding(record);
+  }
+
+  async #confirmWorkspaceBinding(
+    workspace: PersonalWorkspaceRecord,
+  ): Promise<PersonalWorkspaceRecord> {
+    if (
+      !(await this.#scheduleNodeShellCapabilitySync(
+        workspace.tenantId,
+        workspace.nodeId,
+      ))
+    ) {
+      throw new GatewayError(
+        502,
+        'capability_sync_failed',
+        'Workspace is bound, but syncing worker Shell capability to the server failed. Retry binding this directory to complete setup.',
+      );
+    }
+    return this.#workspaceForManagement(workspace);
+  }
+
+  #workspaceForManagement(
+    workspace: PersonalWorkspaceRecord,
+  ): PersonalWorkspaceRecord {
+    if (this.#javaClient?.updateExternalStorageCapabilities) return workspace;
+    const node = this.#store.findNodeById(workspace.tenantId, workspace.nodeId);
+    return {
+      ...workspace,
+      foregroundShellSupported:
+        node?.actorId === workspace.actorId &&
+        node.status === 'ACTIVE' &&
+        node.capabilities.includes('fg-shell/1'),
+    };
   }
 
   listWorkspaces(tenantId: string, actorId: string): PersonalWorkspaceRecord[] {
     requireActor(tenantId, actorId);
-    return this.#store.listWorkspacesByOwner(tenantId, actorId);
+    return this.#store
+      .listWorkspacesByOwner(tenantId, actorId)
+      .map((workspace) => this.#workspaceForManagement(workspace));
   }
 
   requireOwnedWorkspace(
@@ -1281,6 +1423,7 @@ export class WorkerService {
   }
 
   #notifyRevoked(tenantId: string, nodeId: string): void {
+    this.#resources.delete(`${tenantId}\0${nodeId}`);
     for (const listener of this.#revocationListeners) {
       try {
         listener(tenantId, nodeId);

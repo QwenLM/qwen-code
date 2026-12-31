@@ -1,0 +1,225 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync, spawn } from 'node:child_process';
+import { readdirSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { reply, startFakeModel } from './helpers/fake-model.js';
+import {
+  fakeProviderSettings,
+  killGroup,
+  newSandbox,
+  qwen,
+} from './helpers/run-qwen.js';
+import type { Sandbox } from './helpers/sandbox.js';
+
+const DELETED_ID = '4c8b15a9-f86e-45b2-8e4f-429f674349ea';
+const FOLLOWUP_ID = '5d9c26ba-f86e-45b2-8e4f-429f674349eb';
+
+async function until<T>(
+  what: string,
+  probe: () => Promise<T | undefined> | T | undefined,
+): Promise<T> {
+  const deadline = Date.now() + 45_000;
+  for (;;) {
+    const value = await probe();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+function processTree(root: number): number[] {
+  const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], {
+    encoding: 'utf8',
+  })
+    .trim()
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/).map(Number));
+  const tree = [root];
+  for (const pid of tree) {
+    for (const [child, parent] of rows) if (parent === pid) tree.push(child!);
+  }
+  return tree;
+}
+
+function killAll(pids: number[]): void {
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+function request(url: string, method: string, body?: unknown) {
+  return fetch(url, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+}
+
+async function startServe(sandbox: Sandbox) {
+  const cli = qwen('serve', '--port=0');
+  const child = spawn(cli.command, cli.args, {
+    cwd: sandbox.project,
+    env: sandbox.env,
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.setEncoding('utf8').on('data', (d: string) => (output += d));
+  child.stderr.setEncoding('utf8').on('data', (d: string) => (output += d));
+  onTestFinished(() => {
+    if (child.exitCode === null) killAll(processTree(child.pid!));
+    killGroup(child.pid);
+  });
+  const url = await until('the listener', () => {
+    if (child.exitCode !== null) throw new Error(`serve exited:\n${output}`);
+    return /listening on (http:\S+)/.exec(output)?.[1];
+  });
+  return { url, child, output: () => output };
+}
+
+function findFilesBySuffix(dir: string, suffix: string): string[] {
+  const matches: string[] = [];
+  const walk = (current: string) => {
+    let entries;
+    try {
+      entries = readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(suffix)) matches.push(full);
+    }
+  };
+  walk(dir);
+  return matches;
+}
+
+describe('qwen serve missing-session load and archive-generation cleanup', () => {
+  it('returns 404 without killing the ACP channel and cleans up archive-generation on delete', async () => {
+    const sandbox = await newSandbox();
+    const fake = await startFakeModel([reply('ok')]);
+    onTestFinished(() => fake.close());
+    await sandbox.writeUserSettings(fakeProviderSettings(fake.baseUrl));
+
+    // Seed a git repo with enough worktrees that the upstream
+    // INVALID_SESSION_IDENTIFIER message would exceed 1024 bytes if not
+    // normalized to RequestError.resourceNotFound.
+    const gitEnv = {
+      ...sandbox.env,
+      GIT_AUTHOR_NAME: 'test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    };
+    execFileSync('git', ['commit', '--allow-empty', '-m', 'init'], {
+      cwd: sandbox.project,
+      env: gitEnv,
+      stdio: 'ignore',
+    });
+    for (let i = 0; i < 16; i++) {
+      const wtDir = path.join(
+        sandbox.root,
+        `worktree-long-name-padding-segment-${i}-${'a'.repeat(40)}`,
+      );
+      execFileSync('git', ['worktree', 'add', '-b', `wt-${i}`, wtDir, 'HEAD'], {
+        cwd: sandbox.project,
+        env: gitEnv,
+        stdio: 'ignore',
+      });
+    }
+
+    const serve = await startServe(sandbox);
+
+    const created = await until('POST /session', async () => {
+      const res = await request(`${serve.url}/session`, 'POST', {
+        sessionId: DELETED_ID,
+        approvalMode: 'default',
+      });
+      return res.status === 503 ? undefined : res;
+    });
+    expect(created.status).toBe(200);
+
+    const prompted = await request(
+      `${serve.url}/session/${DELETED_ID}/prompt`,
+      'POST',
+      { prompt: [{ type: 'text', text: 'hello' }] },
+    );
+    expect(prompted.status).toBe(202);
+    await until('prompt turn to complete', async () => {
+      const res = await request(
+        `${serve.url}/session/${DELETED_ID}/status`,
+        'GET',
+      );
+      if (res.status !== 200) return undefined;
+      const body = (await res.json()) as { hasActivePrompt?: boolean };
+      return body.hasActivePrompt === false ? true : undefined;
+    });
+
+    const qwenHome = path.join(sandbox.home, '.qwen');
+
+    // Archive + unarchive writes <id>.jsonl.archive-generation on disk.
+    const archived = await request(`${serve.url}/sessions/archive`, 'POST', {
+      sessionIds: [DELETED_ID],
+    });
+    expect(archived.status).toBe(200);
+    expect(await archived.json()).toMatchObject({ archived: [DELETED_ID] });
+    expect(
+      findFilesBySuffix(qwenHome, `${DELETED_ID}.jsonl.archive-generation`)
+        .length,
+    ).toBeGreaterThan(0);
+
+    const unarchived = await request(
+      `${serve.url}/sessions/unarchive`,
+      'POST',
+      { sessionIds: [DELETED_ID] },
+    );
+    expect(unarchived.status).toBe(200);
+    expect(await unarchived.json()).toMatchObject({ unarchived: [DELETED_ID] });
+
+    // Delete the session: both transcript and .archive-generation must be gone.
+    const deleted = await request(`${serve.url}/sessions/delete`, 'POST', {
+      sessionIds: [DELETED_ID],
+    });
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toMatchObject({ removed: [DELETED_ID] });
+    expect(
+      findFilesBySuffix(qwenHome, `${DELETED_ID}.jsonl.archive-generation`),
+    ).toEqual([]);
+
+    // Loading the deleted session must return 404 (not 500) without corrupting
+    // the NDJSON transport or tearing down the ACP child.
+    const missingLoad = await request(
+      `${serve.url}/session/${DELETED_ID}/load`,
+      'POST',
+      {},
+    );
+    expect(missingLoad.status).toBe(404);
+    const missingBody = (await missingLoad.json()) as {
+      code?: string;
+      sessionId?: string;
+    };
+    expect(missingBody.code).toBe('session_not_found');
+    expect(missingBody.sessionId).toBe(DELETED_ID);
+    expect(serve.output()).not.toContain('ndjson_invalid_message');
+
+    // Verify the ACP child is still healthy and can create another session.
+    const followup = await request(`${serve.url}/session`, 'POST', {
+      sessionId: FOLLOWUP_ID,
+      approvalMode: 'default',
+    });
+    expect(followup.status).toBe(200);
+    expect(serve.output()).not.toContain('ndjson_invalid_message');
+  });
+});

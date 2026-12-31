@@ -38,8 +38,12 @@ import type { ShellPublisherDescriptor } from './managed-shell-publisher.js';
 // entry; the worker drops an entry only after a consumer acknowledges it.
 
 const PARTIAL_FLUSH_MS = 250;
+/** The longest a command that never pauses keeps a partial segment back. */
+const PARTIAL_FLUSH_MAX_MS = 5_000;
 /** Per-run outbox budget, sized above the largest single flush batch. */
 const RUN_OUTBOX_BYTES = 8 * 1024 * 1024;
+/** What the outboxes of all runs of one worker hold together. */
+const WORKER_OUTBOX_BYTES = 64 * 1024 * 1024;
 const PUSH_RETRY_BASE_MS = 1000;
 const PUSH_RETRY_MAX_MS = 30_000;
 const MONITOR_DEBOUNCE_FLOOR_MS = 1000;
@@ -156,6 +160,38 @@ export interface ObservationPullBatch {
   readonly entries: readonly ManagedDeliveryEntry[];
 }
 
+/** The outbox bytes that all runs of one worker share. */
+export class WorkerOutboxBudget {
+  private bytes = 0;
+  private waiters: Array<() => void> = [];
+
+  hasRoom(size: number): boolean {
+    return this.bytes + size <= WORKER_OUTBOX_BYTES;
+  }
+
+  take(size: number): void {
+    this.bytes += size;
+  }
+
+  free(size: number): void {
+    this.bytes -= size;
+    this.recheck();
+  }
+
+  /** Resolves when a run has to look again whether its entry fits. */
+  changed(): Promise<void> {
+    return new Promise((resolve) => this.waiters.push(resolve));
+  }
+
+  recheck(): void {
+    for (const waiter of this.waiters.splice(0)) waiter();
+  }
+}
+
+type UnnumberedEntry<Entry = ManagedDeliveryEntry> = Entry extends unknown
+  ? Omit<Entry, 'deliverySeq'>
+  : never;
+
 /**
  * One background run's ordered outbox and its delivery state. The worker
  * pushes to the resident Harness while attached; a failed push switches to
@@ -180,7 +216,6 @@ export class BackgroundDeliveryRun {
   private readonly receiptWaiters: Array<
     (receipt: ToolResultAcknowledgement) => void
   > = [];
-  private readonly roomWaiters: Array<() => void> = [];
   private stageWaiter:
     | {
         readonly afterSeq: number;
@@ -197,6 +232,7 @@ export class BackgroundDeliveryRun {
     readonly executionCallId: string,
     readonly bindingGeneration: string,
     readonly recordDomain: 'child_run' | 'monitor_run',
+    private readonly budget = new WorkerOutboxBudget(),
   ) {}
 
   get deliveryMode(): DeliveryMode {
@@ -250,38 +286,46 @@ export class BackgroundDeliveryRun {
    * budget so the stop's finish and finalize never wait on a process
    * blocked on its own output pipes. The reserved terminal slot stays
    * open; whether the unqueued tail is dropped is decided per entry by
-   * `waitForRoom`, only while the outbox is actually full. */
+   * `enqueueWithRoom`, only while the outbox is actually full. */
   requestStop(): void {
     this.stopping = true;
-    for (const waiter of this.roomWaiters.splice(0)) waiter();
+    this.budget.recheck();
   }
 
-  /** Resolves once the outbox has room for `size` more bytes. The capture's
+  /** An empty outbox always takes one entry, so no run waits for another one
+   * for ever. A stopped run answers to its own budget only: what other
+   * Sessions hold back must not cost it its last output. */
+  private hasRoom(size: number): boolean {
+    return (
+      this.outbox.length === 0 ||
+      (this.outboxBytes + size <= RUN_OUTBOX_BYTES &&
+        (this.stopping || this.budget.hasRoom(size)))
+    );
+  }
+
+  /** Enqueues the entry once the outbox has room for it. The capture's
    * write queue awaits this, so a full outbox pauses the process through its
    * own pipe backpressure — bounded and visible, never a silent loss.
    * Returns false when the entry must be dropped: a closed run, or a
    * forced stop whose full outbox drops the unqueued tail. The first such
    * drop latches `tailDropped`, so the tail is one contiguous suffix — a
    * later entry can never resume past a dropped one and break the
-   * sequence contiguity the consumer enforces. */
-  private async waitForRoom(size: number): Promise<boolean> {
-    while (
-      !this.closed &&
-      !this.stopping &&
-      this.outboxBytes + size > RUN_OUTBOX_BYTES &&
-      this.outbox.length > 0
-    ) {
-      await new Promise<void>((resolve) => this.roomWaiters.push(resolve));
+   * sequence contiguity the consumer enforces. A dropped entry consumes no
+   * deliverySeq either. */
+  private async enqueueWithRoom(entry: UnnumberedEntry): Promise<boolean> {
+    // Size with the sequence the entry would draw now; the budget is a
+    // soft bound, so a digit gained while parked never matters.
+    const size = entryBytes({ ...entry, deliverySeq: this.nextSeq });
+    while (!this.closed && !this.stopping && !this.hasRoom(size)) {
+      await this.budget.changed();
     }
     if (this.closed || this.tailDropped) return false;
-    if (
-      this.outboxBytes + size <= RUN_OUTBOX_BYTES ||
-      this.outbox.length === 0
-    ) {
-      return true;
+    if (!this.hasRoom(size)) {
+      this.tailDropped = true;
+      return false;
     }
-    this.tailDropped = true;
-    return false;
+    this.enqueue({ ...entry, deliverySeq: this.nextDeliverySeq() });
+    return true;
   }
 
   private enqueue(entry: ManagedDeliveryEntry): void {
@@ -289,6 +333,7 @@ export class BackgroundDeliveryRun {
     const size = entryBytes(entry);
     this.outbox.push(entry);
     this.outboxBytes += size;
+    this.budget.take(size);
     if (this.mode === 'held') {
       this.wakeStageWaiterIfReady();
     } else {
@@ -300,35 +345,23 @@ export class BackgroundDeliveryRun {
     return this.nextSeq++;
   }
 
-  /** Returns whether the entry was enqueued; a dropped entry consumes no
-   * deliverySeq, so the next enqueued entry stays contiguous. */
-  async enqueueOutput(
+  /** Returns whether the entry was enqueued. */
+  enqueueOutput(
     manifestRef: ManagedSessionDurableRef,
     manifestRevision: number,
     resources: ManagedDeliveryResource[],
   ): Promise<boolean> {
-    const body = {
+    return this.enqueueWithRoom({
       executionCallId: this.executionCallId,
       bindingGeneration: this.bindingGeneration,
-      kind: 'output' as const,
+      kind: 'output',
       manifestRef,
       manifestRevision,
       resources,
-    };
-    // Size with the sequence the entry would draw now; the budget is a
-    // soft bound, so a digit gained while parked never matters.
-    if (
-      !(await this.waitForRoom(
-        entryBytes({ ...body, deliverySeq: this.nextSeq }),
-      ))
-    ) {
-      return false;
-    }
-    this.enqueue({ ...body, deliverySeq: this.nextDeliverySeq() });
-    return true;
+    });
   }
 
-  async enqueueObservation(
+  enqueueObservation(
     sequence: number,
     lines: readonly string[],
     notification: {
@@ -339,24 +372,15 @@ export class BackgroundDeliveryRun {
     } | null,
     resources: ManagedDeliveryResource[],
   ): Promise<boolean> {
-    const body = {
+    return this.enqueueWithRoom({
       executionCallId: this.executionCallId,
       bindingGeneration: this.bindingGeneration,
-      kind: 'observation' as const,
+      kind: 'observation',
       sequence,
       lines,
       notification,
       resources,
-    };
-    if (
-      !(await this.waitForRoom(
-        entryBytes({ ...body, deliverySeq: this.nextSeq }),
-      ))
-    ) {
-      return false;
-    }
-    this.enqueue({ ...body, deliverySeq: this.nextDeliverySeq() });
-    return true;
+    });
   }
 
   /** The reserved terminal slot: a forced stop always gets through. */
@@ -481,16 +505,15 @@ export class BackgroundDeliveryRun {
   private advanceAckedPrefix(ackedThrough: number): void {
     if (ackedThrough <= this.appliedThrough) return;
     this.appliedThrough = ackedThrough;
+    let freed = 0;
     while (
       this.outbox.length > 0 &&
       this.outbox[0].deliverySeq <= ackedThrough
     ) {
-      const dropped = this.outbox.shift()!;
-      this.outboxBytes -= entryBytes(dropped);
+      freed += entryBytes(this.outbox.shift()!);
     }
-    if (this.outboxBytes < RUN_OUTBOX_BYTES) {
-      for (const waiter of this.roomWaiters.splice(0)) waiter();
-    }
+    this.outboxBytes -= freed;
+    this.budget.free(freed);
     if (this.terminalEmitted && this.outbox.length === 0) this.onDrained?.();
   }
 
@@ -636,8 +659,10 @@ export class BackgroundDeliveryRun {
     this.descriptor = undefined;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
+    this.outbox.length = 0;
+    this.budget.free(this.outboxBytes);
+    this.outboxBytes = 0;
     this.wakeStageWaiterIfReady();
-    for (const waiter of this.roomWaiters.splice(0)) waiter();
     for (const waiter of this.receiptWaiters.splice(0)) {
       waiter({
         executionCallId: this.executionCallId,
@@ -701,6 +726,7 @@ export class WorkerBackgroundCaptureSink implements ManagedShellCaptureSink {
     stdout: undefined as ReturnType<typeof setTimeout> | undefined,
     stderr: undefined as ReturnType<typeof setTimeout> | undefined,
   };
+  private readonly partialSince = { stdout: 0, stderr: 0 };
   private monitorPolicy: WorkerMonitorPolicy | undefined;
 
   constructor(
@@ -780,7 +806,10 @@ export class WorkerBackgroundCaptureSink implements ManagedShellCaptureSink {
   }
 
   private armPartialFlush(stream: 'stdout' | 'stderr'): void {
-    if (this.flushTimers[stream]) clearTimeout(this.flushTimers[stream]);
+    const now = performance.now();
+    if (!this.flushTimers[stream]) this.partialSince[stream] = now;
+    else if (now - this.partialSince[stream] >= PARTIAL_FLUSH_MAX_MS) return;
+    clearTimeout(this.flushTimers[stream]);
     this.flushTimers[stream] = setTimeout(() => {
       this.flushTimers[stream] = undefined;
       void this.capture.flushPartial(stream);

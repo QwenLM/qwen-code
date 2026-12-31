@@ -615,6 +615,9 @@ public class SurfaceAdmissionAcceptanceTest {
                     expectAdmitted(entry, OPERATOR);
                     expectAdmitted(entry, OWNER_RANK);
                 } else if (entry.capabilities().contains(Capability.SESSION_MODEL_CHANGE)
+                        || entry.capabilities().contains(Capability.SESSION_ENVIRONMENT_REPLACE)
+                        || entry.capabilities().contains(Capability.SESSION_INSTRUCTIONS_REPLACE)
+                        || entry.capabilities().contains(Capability.SESSION_DISABLED_SKILLS_REPLACE)
                         || entry.capabilities().contains(Capability.SESSION_CONTEXT_COMPRESSION)) {
                     expect(entry, OPERATOR, 409, "unsupported_feature");
                     expect(entry, OWNER_RANK, 409, "unsupported_feature");
@@ -626,6 +629,9 @@ public class SurfaceAdmissionAcceptanceTest {
                 // declared identity and visibility rules.
                 boolean actorRequired = entry.capabilities().contains(Capability.MCP_MANAGEMENT)
                         || entry.capabilities().contains(Capability.SESSION_MODEL_CHANGE)
+                        || entry.capabilities().contains(Capability.SESSION_ENVIRONMENT_REPLACE)
+                        || entry.capabilities().contains(Capability.SESSION_INSTRUCTIONS_REPLACE)
+                        || entry.capabilities().contains(Capability.SESSION_DISABLED_SKILLS_REPLACE)
                         || entry.capabilities().contains(Capability.SESSION_CONTEXT_COMPRESSION)
                         || entry.capabilities().contains(Capability.USER_MESSAGE_QUERY)
                         || entry.capabilities().contains(Capability.SESSION_RUNTIME_RETRY)
@@ -661,9 +667,12 @@ public class SurfaceAdmissionAcceptanceTest {
             }
             case WORKSPACE_FILES -> {
                 expect(entry, null, 401, "actor_required");
-                expect(entry, STRANGER, 404, entry.capabilities().contains(
-                        Capability.WORKSPACE_FILES_UPLOAD_QUERY)
-                        ? "workspace_upload_not_found" : "workspace_not_found");
+                switch (entry.capabilities().iterator().next()) {
+                    case WORKSPACE_GIT_CLONE, WORKSPACE_GIT_MUTATE -> expect(entry, STRANGER, 409, "workspace_git_unsupported");
+                    case WORKSPACE_GIT_INSPECT -> expect(entry, STRANGER, 404, "session_not_found");
+                    case WORKSPACE_FILES_UPLOAD_QUERY -> expect(entry, STRANGER, 404, "workspace_upload_not_found");
+                    default -> expect(entry, STRANGER, 404, "workspace_not_found");
+                }
             }
             case WORKSPACE_ALLOCATION -> {
                 expect(entry, null, 401, "actor_required");
@@ -2090,6 +2099,7 @@ public class SurfaceAdmissionAcceptanceTest {
             case WORKSPACE_INSTRUCTIONS_SET, USER_INSTRUCTIONS_SET, DEFAULT_USER_INSTRUCTIONS_SET ->
                     "{\"text\":\"probe\"}";
             case WORKSPACE_INSTRUCTIONS_SYNC -> "{\"instructionFiles\":[]}";
+            case MODEL_CATALOG_PUT -> "{\"models\":[]}";
             case STORE_MEMORY_QUERY -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\",\"writerGeneration\":1,\"operation\":\"binding\"}";
             case SESSION_WORKTREE -> "{\"workspaceId\":\"ws\",\"cwdRelative\":\".\",\"worktreeId\":\"worktree-probe\",\"idempotencyKey\":\"cleanup-probe\"}";
             case STORE_SNAPSHOT_PUBLISH -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\","
@@ -2147,6 +2157,9 @@ public class SurfaceAdmissionAcceptanceTest {
             case SESSION_RENAME -> publicSurface ? "{\"title\":\"probe\"}"
                     : "{\"sessionId\":\"" + session + "\",\"title\":\"probe\","
                             + "\"idempotencyKey\":\"" + nextKey() + "\"}";
+            case SESSION_ENVIRONMENT_REPLACE -> "{\"expected_revision\":0,\"environment\":{}}";
+            case SESSION_DISABLED_SKILLS_REPLACE -> "{\"expected_revision\":0,\"disabled_skills\":[]}";
+            case SESSION_INSTRUCTIONS_REPLACE -> "{\"expected_revision\":0,\"additional_instructions\":\"\"}";
             case SESSION_TERMINAL_TICKET -> "{\"sessionId\":\"" + session
                     + "\",\"terminalId\":\"terminal-probe\"}";
             case SESSION_USER_SHELL -> "{\"sessionId\":\"" + session
@@ -2219,14 +2232,30 @@ public class SurfaceAdmissionAcceptanceTest {
                             + "\"policyRevision\":\"policy\","
                             + "\"optionId\":\"allow\"}}";
             }
-            case TOOL_RESULT_GET -> "{\"sessionId\":\"" + session
-                    + "\",\"itemId\":\"" + artifactItemId + "\"}";
+            case TOOL_RESULT_GET -> entry == SurfaceRegistry.WEBSHELL_TOOL_DETAILS_BATCH_GET
+                    ? "{\"sessionId\":\"" + session
+                            + "\",\"itemIds\":[\"" + artifactItemId + "\"]}"
+                    : "{\"sessionId\":\"" + session
+                            + "\",\"itemId\":\"" + artifactItemId + "\"}";
             case ARTIFACT_GET -> "{\"sessionId\":\"" + session
                     + "\",\"artifactId\":\"" + artifactId + "\"}";
             case ARTIFACT_LIST -> "{\"sessionId\":\"" + session + "\"}";
             case WORKSPACE_ARTIFACT_LIST -> "{\"workspaceId\":\"" + ARTIFACT_WORKSPACE + "\"}";
             case WORKSPACE_CREATE -> "{\"displayName\":\"New workspace\",\"idempotencyKey\":\"create-key\"}";
+            case WORKSPACE_GITHUB_PRS_PREVIEW ->
+                    "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"version\":1,\"clientId\":\"client\"}";
+            case WORKSPACE_GITHUB_PRS_PREVIEW_CHECKS -> """
+                    {"workspaceId":"workspace","cwdRelative":".","version":1,"clientId":"client",
+                     "previewId":"missing","number":1,"headSha":"%s"}
+                    """.formatted("a".repeat(40));
             case WORKSPACE_FILES_QUERY -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"directory\":\".\"}";
+            case WORKSPACE_GIT_INSPECT -> "{\"sessionId\":\"" + session + "\",\"operation\":\"changes\"}";
+            case WORKSPACE_GIT_MUTATE -> """
+                    {"operation":"createBranch","workspaceId":"workspace","cwdRelative":".","name":"topic",
+                     "requestId":"probe","target":"%s","expectedHead":"%s","refsVersion":"%s"}
+                    """.formatted("a".repeat(64), "b".repeat(40), "c".repeat(64));
+            case WORKSPACE_GIT_CLONE -> "{\"operation\":\"cloneStatus\",\"jobId\":\"0123456789abcdef0123456789abcdef\"}";
+            case WORKSPACE_GIT_READ -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"operation\":\"status\"}";
             case WORKSPACE_FILES_READ -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"path\":\"file.txt\",\"expectedScopeRevision\":\"revision\"}";
             case WORKSPACE_FILES_SAVE -> """
                     {"workspaceId":"workspace","cwdRelative":".","path":"file.txt","expectedScopeRevision":"%s",

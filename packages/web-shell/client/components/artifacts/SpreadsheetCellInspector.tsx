@@ -12,6 +12,7 @@ import {
   writeClipboardText,
 } from '../../utils/clipboard';
 import { TableSelectionAction } from '../table-selection/TableSelectionAction';
+import { DelimitedSelectionBar } from '../table-selection/SelectionBar';
 import type { TableSelection } from '../table-selection/selection';
 import { Button } from '../ui/button';
 import {
@@ -381,6 +382,12 @@ export function SpreadsheetCellInspector({
         </>
       )}
       {selection && <TableSelectionAction selection={selection} />}
+      {selection &&
+        (selection.source === 'CSV' || selection.source === 'TSV') &&
+        !selection.filtered &&
+        selection.rowCount * selection.columns.length > 1 && (
+          <DelimitedSelectionBar selection={selection} />
+        )}
     </div>
   );
 }

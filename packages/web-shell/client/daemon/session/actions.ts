@@ -5,6 +5,11 @@
  */
 
 import type { Dispatch, SetStateAction } from 'react';
+import {
+  beginPendingEffortTimelineChange,
+  beginPendingModelTimelineChange,
+} from './pending-timeline-change.js';
+import { hasPossibleTablePreview } from '../../utils/table-preview.js';
 import type { McpAppGeneratedUiInvalidation } from '../../mcpAppHostContext.js';
 import type {
   DaemonClient,
@@ -70,6 +75,8 @@ import {
   isSystemOverloadedError,
 } from './httpErrors.js';
 import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
+import { savedWorkflowNotice, startSavedWorkflow } from './actions-workflow.js';
+import { classifyWorkflowStartError } from './workflow-start-error.js';
 import { buildWorktreeRestoreIntegrityNoticeOverride } from './worktree-restore-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
 import { retainTranscriptTooLarge } from './transcript-too-large.js';
@@ -83,7 +90,6 @@ import {
   applySessionConfigContext,
   getPlanExecutionMode,
   mapProviderStatus,
-  mapSessionContextModels,
   mapReasoningControls,
   mapSessionContextReasoning,
   mapSupportedCommands,
@@ -95,6 +101,8 @@ import {
   resolveSwitchDisplayNameHint,
   selectGoalState,
   selectGoalStateFromRead,
+  resolveSessionModelRefresh,
+  applyUnavailableSessionContext,
 } from './mappers.js';
 import {
   formatPermissionResponseOutcome,
@@ -138,6 +146,7 @@ import {
 } from '../timing.js';
 import { createGoalStageSessionActions } from './actions-goal-stages.js';
 import { createTeamSessionActions } from './actions-team.js';
+import { createSwarmSessionActions } from './actions-swarm.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
   getPersistedClientId,
@@ -161,6 +170,7 @@ import type {
   DaemonPromptSettledEvent,
   DaemonPromptStatus,
   DaemonSessionActions,
+  SendPromptOptions,
   SettledPrompt,
   PendingSessionLoad,
   SessionCreationNavigation,
@@ -475,6 +485,7 @@ export function getConnectionAfterSessionClear(
     delete next.tokenCount;
     delete next.contextSummaryCount;
     delete next.goalState;
+    delete next.goalReadOnly;
     delete next.freshEmptySession;
     delete next.restoredArtifacts;
     delete next.restoredArtifactsSessionId;
@@ -628,10 +639,23 @@ export function createDaemonSessionActions({
       : undefined;
   };
 
-  function applyPromptLinkOptions(
+  function applyPromptOptions(
     promptRequest: Record<string, unknown>,
-    options?: { promptLinkId?: string; promptLinkEdited?: boolean },
+    text: string,
+    options?: SendPromptOptions,
   ): void {
+    if (options?.retry) promptRequest['retry'] = true;
+    // Workspace history stores plain text, so it cannot restore snapshot chips.
+    if (
+      options?.suppressInputHistory ||
+      hasPossibleTablePreview(text) ||
+      hasPossibleTablePreview(options?.submittedPrompt ?? '') ||
+      options?.inputAnnotations?.some(
+        (annotation) => annotation?.reference?.kind === 'table-selection',
+      )
+    ) {
+      promptRequest['suppressInputHistory'] = true;
+    }
     if (!options?.promptLinkId) return;
     promptRequest['promptLinkId'] = options.promptLinkId;
     if (options.promptLinkEdited !== undefined) {
@@ -842,6 +866,16 @@ export function createDaemonSessionActions({
       ).then((status) => {
         if (!isCurrent())
           throw new Error('Session changed before prompt submission');
+        if (status.unavailable) {
+          setConnection((current) =>
+            sessionRef.current === session
+              ? { ...current, supportedCommands: status }
+              : current,
+          );
+          throw new Error(
+            'Cannot classify slash command attachments because command metadata is unavailable.',
+          );
+        }
         const mapped = mapSupportedCommands(status);
         commands = mapped.commands;
         setConnection((current) =>
@@ -1763,13 +1797,7 @@ export function createDaemonSessionActions({
             ...(inputAnnotations ? { inputAnnotations } : {}),
           };
         }
-        if (options?.retry) {
-          promptRequest['retry'] = true;
-        }
-        if (options?.suppressInputHistory) {
-          promptRequest['suppressInputHistory'] = true;
-        }
-        applyPromptLinkOptions(promptRequest, options);
+        applyPromptOptions(promptRequest, text, options);
         let accepted: PromptAdmission;
         const guardedBeforeDispatch = options?.beforeDispatch
           ? (clientId: string | undefined): void | Promise<void> => {
@@ -2277,13 +2305,7 @@ export function createDaemonSessionActions({
           ...(inputAnnotations ? { inputAnnotations } : {}),
         };
       }
-      if (options?.retry) {
-        promptRequest['retry'] = true;
-      }
-      if (options?.suppressInputHistory) {
-        promptRequest['suppressInputHistory'] = true;
-      }
-      applyPromptLinkOptions(promptRequest, options);
+      applyPromptOptions(promptRequest, text, options);
       options?.onAdmissionStarted?.();
       let accepted: PromptAdmission;
       try {
@@ -2485,13 +2507,7 @@ export function createDaemonSessionActions({
             ...(inputAnnotations ? { inputAnnotations } : {}),
           };
         }
-        if (options?.retry) {
-          promptRequest['retry'] = true;
-        }
-        if (options?.suppressInputHistory) {
-          promptRequest['suppressInputHistory'] = true;
-        }
-        applyPromptLinkOptions(promptRequest, options);
+        applyPromptOptions(promptRequest, text, options);
         options?.onAdmissionStarted?.();
         let accepted: PromptAdmission;
         try {
@@ -2710,14 +2726,15 @@ export function createDaemonSessionActions({
               'Unable to read the refreshed model list.',
           );
         }
-        const refreshed = mapSessionContextModels(status);
-        if (
-          status.sessionId !== session.sessionId ||
-          (!refreshed && providers.current?.authType)
-        ) {
-          throw new Error('Unable to read the refreshed session model list.');
-        }
-        const providerModels = mapProviderStatus(providers).models;
+        const { refreshed, providerModels, applyUnavailable } =
+          resolveSessionModelRefresh(
+            status,
+            session.sessionId,
+            getConnection().context,
+            providers,
+            readOnly,
+            modelCatalogWarning,
+          );
         const models = refreshed
           ? {
               ...refreshed,
@@ -2730,57 +2747,61 @@ export function createDaemonSessionActions({
             ? refreshed?.currentModel
             : undefined;
         setConnection((current) =>
-          isCurrent(current) && canApplyConfigRead()
-            ? {
-                ...current,
-                providers,
-                models: models.models,
-                ...(readOnly && current.context
-                  ? {
-                      context: {
-                        ...current.context,
-                        state: {
-                          ...current.context.state,
-                          _meta: {
-                            ...current.context.state._meta,
-                            authType: status.state._meta?.['authType'],
+          !isCurrent(current) || !canApplyConfigRead()
+            ? current
+            : applyUnavailable
+              ? applyUnavailable(current)
+              : {
+                  ...current,
+                  providers,
+                  models: models.models,
+                  ...(readOnly && current.context
+                    ? {
+                        context: {
+                          ...current.context,
+                          state: {
+                            ...current.context.state,
+                            _meta: {
+                              ...current.context.state._meta,
+                              authType: status.state._meta?.['authType'],
+                            },
+                            models: status.state.models,
                           },
-                          models: status.state.models,
                         },
-                      },
-                    }
-                  : {}),
-                contextWindow:
-                  models.models.find(
-                    (model) => model.id === current.currentModel,
-                  )?.contextWindow ?? current.contextWindow,
-                ...((readOnly ||
-                  (models.models.length === 0 &&
-                    !providers.current?.authType)) &&
-                priorModelMutation === modelMutationGeneration
-                  ? {
-                      currentModel,
-                      contextWindow:
-                        models.models.find((model) => model.id === currentModel)
-                          ?.contextWindow ??
-                        (current.currentModel === currentModel
-                          ? current.contextWindow
-                          : undefined),
-                      reasoning:
-                        current.currentModel === currentModel
-                          ? readOnly
-                            ? (mapReasoningControls(
-                                status.state.configOptions,
-                              ) ?? current.reasoning)
-                            : current.reasoning
-                          : undefined,
-                    }
-                  : {}),
-              }
-            : current,
+                      }
+                    : {}),
+                  contextWindow:
+                    models.models.find(
+                      (model) => model.id === current.currentModel,
+                    )?.contextWindow ?? current.contextWindow,
+                  ...((readOnly ||
+                    (models.models.length === 0 &&
+                      !providers.current?.authType)) &&
+                  priorModelMutation === modelMutationGeneration
+                    ? {
+                        currentModel,
+                        contextWindow:
+                          models.models.find(
+                            (model) => model.id === currentModel,
+                          )?.contextWindow ??
+                          (current.currentModel === currentModel
+                            ? current.contextWindow
+                            : undefined),
+                        reasoning:
+                          current.currentModel === currentModel
+                            ? readOnly
+                              ? (mapReasoningControls(
+                                  status.state.configOptions,
+                                ) ?? current.reasoning)
+                              : current.reasoning
+                            : undefined,
+                      }
+                    : {}),
+                },
         );
+        const nextModels = applyUnavailable ? providerModels : models.models;
         if (!readOnly && !modelCatalogWarning)
-          checkSubscriptionSelection(models.models);
+          checkSubscriptionSelection(nextModels);
       } else {
         const providers = await workspace.workspaceProviders();
         if (!isCurrent()) return;
@@ -2855,7 +2876,15 @@ export function createDaemonSessionActions({
         'switch_model',
       );
       const isOwner = captureConfigOwner(session);
-      const initialModel = getConnection().currentModel;
+      const beforeConnection = getConnection();
+      const initialModel = beforeConnection.currentModel;
+      const clearPendingChange = beginPendingModelTimelineChange(
+        setConnection,
+        isOwner,
+        beforeConnection,
+        session.sessionId,
+        modelId,
+      );
       try {
         const result = await trackSessionConfigMutation(
           session,
@@ -2922,6 +2951,9 @@ export function createDaemonSessionActions({
             ) {
               return current;
             }
+            if (context?.unavailable) {
+              return applyUnavailableSessionContext(current, context);
+            }
             const nextContextWindow =
               hasExpectedContextWindow &&
               !preservedLiveWindow &&
@@ -2965,6 +2997,8 @@ export function createDaemonSessionActions({
           error,
           'switch_model',
         );
+      } finally {
+        clearPendingChange();
       }
     },
 
@@ -3057,9 +3091,17 @@ export function createDaemonSessionActions({
       if (persistedAction) pendingPersistedReasoningAction = persistedAction;
 
       const actionToken = ++reasoningActionToken;
-      const sourceModel = getConnection().currentModel;
+      const beforeConnection = getConnection();
+      const sourceModel = beforeConnection.currentModel;
       const sourceModelGeneration = modelMutationGeneration;
       const isOwner = captureConfigOwner(session);
+      const clearPendingChange = beginPendingEffortTimelineChange(
+        setConnection,
+        isOwner,
+        beforeConnection,
+        session.sessionId,
+        value,
+      );
       const mutation = beginSessionConfigMutation(
         sessionConfigGeneration,
         session,
@@ -3164,6 +3206,7 @@ export function createDaemonSessionActions({
           'set_reasoning_effort',
         );
       } finally {
+        clearPendingChange();
         mutation.finish();
         if (isOwner() && getConnection().workflowModeStatus !== undefined) {
           queueSessionConfigRefresh(sessionConfigGeneration, session, () => {
@@ -3737,11 +3780,12 @@ export function createDaemonSessionActions({
           'Refresh commands timed out',
         );
         if (sessionRef.current === session) {
-          const { commands, skills } = mapSupportedCommands(status);
+          const mapped = status.unavailable
+            ? undefined
+            : mapSupportedCommands(status);
           setConnection((current) => ({
             ...current,
-            commands,
-            skills,
+            ...mapped,
             supportedCommands: status,
           }));
         }
@@ -3783,6 +3827,9 @@ export function createDaemonSessionActions({
           }
           if (context.sessionId !== session.sessionId)
             return { ...current, workflowModeStatus: 'unknown' };
+          if (context.unavailable) {
+            return applyUnavailableSessionContext(current, context);
+          }
           const currentMode = getModeFromSessionContext(context);
           const modelUpdate = resolveSessionContextModelUpdate(
             current,
@@ -4525,10 +4572,11 @@ export function createDaemonSessionActions({
       if (!session) throw new Error('Daemon session is not connected');
       try {
         return await withActionTimeout(
-          dedup.fetchSessionWorkflowTasksDeduped(session),
+          dedup.fetchSessionWorkflowTasksDeduped(session, opts?.forceRefresh),
           'Get tasks timed out',
         );
       } catch (error) {
+        if (opts?.isCurrent?.() === false) throw error;
         if (
           error instanceof Error &&
           error.message === 'Daemon session is not connected'
@@ -4613,7 +4661,7 @@ export function createDaemonSessionActions({
       }
     },
 
-    async runSavedWorkflow(name: string) {
+    async runSavedWorkflow(name: string, args?: unknown) {
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -4622,19 +4670,24 @@ export function createDaemonSessionActions({
       );
       try {
         const { changed, ...result } = await withActionTimeout(
-          session.client.sessionWorkflowTaskAction(
-            session.sessionId,
+          startSavedWorkflow(
+            session,
+            getConnection().supportedCommands,
             name,
-            'run-saved',
-            session.clientId,
+            args,
           ),
           'Run saved workflow timed out',
         );
         return { started: changed, ...result };
       } catch (error) {
+        const kind = classifyWorkflowStartError(error);
+        const message =
+          kind === 'startTimeout' || kind === 'startUnknown'
+            ? 'Could not confirm the start. Refresh and check Running and History before starting again.'
+            : 'Run saved workflow failed';
         throw dispatchActionError(
-          noticeForSession(session),
-          'Run saved workflow failed',
+          savedWorkflowNotice(noticeForSession(session), message, kind),
+          message,
           error,
           'run_saved_workflow',
         );
@@ -4656,7 +4709,10 @@ export function createDaemonSessionActions({
         return status.workflow;
       } catch (error) {
         throw dispatchActionError(
-          noticeForSession(session),
+          savedWorkflowNotice(
+            noticeForSession(session),
+            'Read saved workflow failed',
+          ),
           'Read saved workflow failed',
           error,
           'read_saved_workflow',
@@ -4711,8 +4767,13 @@ export function createDaemonSessionActions({
             response.snapshot,
             observedGoalId,
           );
-          if (goalState === current.goalState) return current;
-          return { ...current, goalState };
+          const goalReadOnly = response.readOnly === true ? true : undefined;
+          if (
+            goalState === current.goalState &&
+            goalReadOnly === current.goalReadOnly
+          )
+            return current;
+          return { ...current, goalState, goalReadOnly };
         });
         return response;
       } catch (error) {
@@ -4727,6 +4788,7 @@ export function createDaemonSessionActions({
 
     ...createGoalStageSessionActions(sessionRef),
     ...createTeamSessionActions(sessionRef),
+    ...createSwarmSessionActions(sessionRef),
 
     applyGoalSnapshot(sessionId: string, snapshot: GoalSnapshotV2) {
       setConnection((current) =>

@@ -16,16 +16,42 @@ import { join } from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { DEFAULT_INBOX_AGENT_SETTINGS as defaults } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import {
+  DEFAULT_INBOX_AGENT_LEARNING,
+  DEFAULT_INBOX_AGENT_SETTINGS as defaults,
+} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import type { InboxPrSnapshot } from './case-result.js';
 import {
   startDaemonInboxAgent,
   type InboxAgentAdapters,
 } from './daemon-agent.js';
+import {
+  createInboxEpisodeStore,
+  resolveInboxEpisodesFilePath,
+} from './episode-store.js';
 import type { InboxEvent } from './events.js';
 import type { InboxAgentExecutor } from './executor.js';
 import { listenForInboxTest } from './inbox-fixtures.test-helper.js';
+
+const restrictedCapture = vi.hoisted(() => ({
+  readAgentSettings: undefined as
+    | (() => { mode: string; modelServiceId?: string })
+    | undefined,
+}));
+vi.mock('./restricted-runtime.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./restricted-runtime.js')>();
+  return {
+    ...actual,
+    createInboxRestrictedRuntime(
+      deps: Parameters<typeof actual.createInboxRestrictedRuntime>[0],
+    ) {
+      restrictedCapture.readAgentSettings = deps.readAgentSettings;
+      return actual.createInboxRestrictedRuntime(deps);
+    },
+  };
+});
 
 const auth = { Authorization: 'Bearer test' };
 const base = '/daemon/inbox/agent';
@@ -103,6 +129,7 @@ async function start(
     inbox: {
       current: () => events,
       prBinding: () => undefined,
+      lookup: () => undefined,
       subscribe(fn) {
         notify = fn;
         return () => {
@@ -1192,6 +1219,7 @@ it('holds review-flagged cases during auto-settle and prunes unreferenced tombst
         },
       ],
       prBinding: () => undefined,
+      lookup: () => undefined,
       hasEventRow: (id: string) => id === 'pr-live' || id === 'pr-hidden',
       subscribe(fn) {
         listeners.add(fn);
@@ -1262,4 +1290,71 @@ it('holds review-flagged cases during auto-settle and prunes unreferenced tombst
   await vi.advanceTimersByTimeAsync(10_000);
   expect(forget).not.toHaveBeenCalled();
   expect(resolved.get('pr-hidden')).toBe('v1');
+});
+
+it('wires effective settings into restricted admission after model revocation', async () => {
+  const f = await start();
+  await f.enable();
+  expect(restrictedCapture.readAgentSettings?.().mode).toBe('automatic');
+  f.provider.id = 'revoked';
+  const effective = restrictedCapture.readAgentSettings?.();
+  expect(effective?.mode).toBe('off');
+  expect(effective?.modelServiceId).toBeUndefined();
+});
+
+it('wires effective settings into learning replay baseline after model revocation', async () => {
+  const episodes = createInboxEpisodeStore({
+    file: resolveInboxEpisodesFilePath(join(home, 'audit')),
+    visible: () => true,
+    learning: () => ({ ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true }),
+    now: () => Date.now(),
+  });
+  episodes.append({
+    source: 'live',
+    workspaceId: 'a',
+    correlationKey: 'ep-ci',
+    eventKind: 'pr_attention',
+    prSignals: ['failingCi'],
+    sessionOwnership: 'none',
+    hadActiveWatch: false,
+    proposedAction: 'defer',
+    humanAction: 'accept',
+    outcome: 'completed',
+    summary: 'CI failure',
+    recordedAt: Date.now(),
+  });
+  const f = await start();
+  const view = await f.enable();
+  const patched = await f
+    .patch(view.revision, {
+      ...view.settings,
+      mode: 'assist',
+      modelServiceId: view.modelServiceIds[0],
+      workspaceIds: ['a'],
+      learning: { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true },
+      policies: [
+        {
+          id: 'p-ci',
+          name: 'CI policy',
+          enabled: true,
+          workspaceIds: ['a'],
+          eventKinds: ['pr_attention'],
+          prSignals: ['failingCi'],
+          instructions: '',
+          mode: 'assist',
+          allowedActions: ['defer', 'escalate_human'],
+          allowedPlaybooks: [],
+        },
+      ],
+    })
+    .expect(200);
+  f.provider.id = 'revoked';
+  const replay = await f.api
+    .post(base + '/learning/replay')
+    .set(auth)
+    .send({ settings: patched.body.settings, workspaceIds: ['a'] })
+    .expect(200);
+  expect(replay.body.samples).toMatchObject([
+    { baselineMode: 'off', candidateMode: 'assist' },
+  ]);
 });

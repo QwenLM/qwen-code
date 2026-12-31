@@ -613,6 +613,8 @@ export interface WebShellComposerTagOptions {
 }
 
 export interface WebShellComposerTextOptions {
+  /** Keep this draft out of background session suggestions until cleared. */
+  suppressSessionSuggestion?: boolean;
   mode?: 'append' | 'replace';
   /**
    * Insertion target when `mode` is not `'replace'`. Defaults to `'cursor'`
@@ -630,6 +632,28 @@ export interface WebShellComposerInput {
   submit?: boolean;
   forceSlash?: boolean;
   preserveDraft?: boolean;
+}
+
+export interface WebShellAssetReference {
+  type: 'table' | 'column' | 'dataset' | 'metric';
+  assetId: string;
+  displayName: string;
+  qualifiedName?: string;
+  revision?: string;
+}
+
+export interface WebShellAssetProvider {
+  provider: string;
+  label: string;
+  /** Opt in only for Managed sessions that accept untrusted reference text. */
+  managedText?: boolean;
+  search(params: {
+    query: string;
+    signal: AbortSignal;
+    sessionId?: string;
+    workspaceId?: string;
+    workspaceCwd?: string;
+  }): Promise<readonly WebShellAssetReference[]>;
 }
 
 export interface WebShellAtItem {
@@ -841,6 +865,7 @@ export interface WebShellFooterRenderInfo {
   tasks: readonly WebShellTaskInfo[];
   availableModes: readonly string[];
   availableModels: readonly WebShellModelInfo[];
+  /** Skills visible in the composer after applying `hiddenSlashCommands`. */
   skills: readonly WebShellSkillInfo[];
 
   onSelectMode: (mode: string) => void;
@@ -926,6 +951,9 @@ export interface WebShellCustomization {
   modelPicker?: WebShellModelPickerOptions;
   onRefreshModels?: Parameters<DaemonSessionActions['refreshModels']>[0];
   allowedApprovalModes?: readonly WebShellApprovalMode[];
+  /** Normalized slash command names hidden from completion and local help. */
+  hiddenCommands?: ReadonlySet<string>;
+  hiddenSlashCommandScope?: 'all' | 'builtins';
   filterArtifact?: ArtifactFilter;
   artifact?: WebShellArtifactCustomization;
   /** Optional backend capability gates and compression override for custom session adapters. */
@@ -972,6 +1000,7 @@ export interface WebShellCustomization {
    */
   builtinAtProviders?: WebShellBuiltinAtProvidersConfig;
   atProviders?: readonly WebShellAtProvider[];
+  assetProvider?: WebShellAssetProvider;
   renderComposerTag?: ComposerTagRenderer;
   renderComposerTagTooltip?: ComposerTagRenderer;
   onComposerTagClick?: ComposerTagClickHandler;
@@ -1057,7 +1086,7 @@ export interface WebShellCustomization {
    * trust / qualified-route safety checks) to be satisfied.
    */
   fileUploadEnabled?: boolean;
-  /** Preferred file-drop destination. Omitted: ask only when both are available.
+  /** Preferred file-drop destination. Defaults to attach. Managed asks when both are available.
    * If the preference is unavailable, use the sole available destination.
    */
   fileDropAction?: 'upload' | 'attach';

@@ -8,7 +8,9 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { exec, type ChildProcess } from 'child_process';
 import wrapAnsi from 'wrap-ansi';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { resolveActiveExecutionPolicy } from '@qwen-code/qwen-code-core/services/shell-execution-policy.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { getReasoningForDisplay } from '../../acp-integration/model-configuration.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import type { UIState } from '../contexts/UIStateContext.js';
@@ -35,6 +37,7 @@ export interface StatusLineCommandInput {
   version: string;
   model: {
     display_name: string;
+    reasoning_effort?: ReasoningEffort | 'off';
   };
   context_window: {
     context_window_size: number;
@@ -145,6 +148,15 @@ const debugLog = createDebugLogger('STATUS_LINE');
 // line gets at most 2 to keep the total footer height at 3 rows max.
 export const MAX_STATUS_LINES = 2;
 const PULL_REQUEST_LOOKUP_COMMAND = 'gh pr view --json number --jq .number';
+
+function canRunStatusCommands(config: Config): boolean {
+  return (
+    !config.getShellExecutionSandbox?.() &&
+    !resolveActiveExecutionPolicy(
+      config.getShellExecutionConfig?.()?.executionPolicy,
+    )
+  );
+}
 
 function parsePullRequestNumber(stdout: string): string | undefined {
   const prNumber = stdout.trim();
@@ -279,8 +291,9 @@ export function useStatusLineState(
     statusLineConfigOverride.type === settingsStatusLineConfig.type
       ? statusLineConfigOverride
       : settingsStatusLineConfig);
+  const allowHostCommands = canRunStatusCommands(config);
   const statusLineCommand =
-    !config.getShellExecutionSandbox?.() && statusLineConfig?.type === 'command'
+    allowHostCommands && statusLineConfig?.type === 'command'
       ? statusLineConfig.command
       : undefined;
   const statusLinePreset =
@@ -405,7 +418,7 @@ export function useStatusLineState(
       branch: string | undefined,
     ) => {
       if (
-        configRef.current.getShellExecutionSandbox?.() ||
+        !canRunStatusCommands(configRef.current) ||
         !preset.items.includes('pull-request-number') ||
         !branch
       ) {
@@ -461,7 +474,7 @@ export function useStatusLineState(
   const doUpdate = useCallback(() => {
     const preset = statusLinePresetRef.current;
     const cmd = statusLineCommandRef.current;
-    if (!preset && !cmd) {
+    if (!preset && (!cmd || !canRunStatusCommands(configRef.current))) {
       clearPullRequestLookup();
       setOutput([]);
       return;
@@ -477,6 +490,9 @@ export function useStatusLineState(
       ? cfg.getModelsConfig().getModelDisplayName(ui.currentModel)
       : cfg.getModelDisplayName();
     const { totalInputTokens, totalOutputTokens } = aggregateModelTokens(m);
+    const reasoning =
+      contentGeneratorConfig &&
+      getReasoningForDisplay(cfg, contentGeneratorConfig);
 
     if (preset) {
       if (activeChildRef.current) {
@@ -492,9 +508,7 @@ export function useStatusLineState(
         sessionId: stats.sessionId,
         version: cfg.getCliVersion(),
         modelDisplayName,
-        reasoning:
-          contentGeneratorConfig &&
-          getReasoningForDisplay(cfg, contentGeneratorConfig),
+        reasoning,
         currentDir,
         branch: ui.branchName,
         pullRequestNumber: pullRequestNumberRef.current,
@@ -525,11 +539,15 @@ export function useStatusLineState(
           )
         : 0;
 
+    const reasoningEffort: ReasoningEffort | 'off' | undefined =
+      reasoning === false ? 'off' : reasoning?.effort;
+
     const input: StatusLineCommandInput = {
       session_id: stats.sessionId,
       version: cfg.getCliVersion() || 'unknown',
       model: {
         display_name: modelDisplayName,
+        ...(reasoningEffort && { reasoning_effort: reasoningEffort }),
       },
       context_window: {
         context_window_size: contextWindowSize,
@@ -743,6 +761,7 @@ export function useStatusLineState(
     statusLinePresetUseThemeColors,
     statusLinePresetItemsKey,
     statusLineSettingsVersion,
+    allowHostCommands,
     settingsReloadKey,
   ]);
 

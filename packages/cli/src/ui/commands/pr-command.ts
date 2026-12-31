@@ -8,6 +8,7 @@ import {
   isValidSessionPrUrl,
   readSessionPrsDetailed,
   removeSessionPr,
+  setSessionPrDependency,
   upsertSessionPrs,
   type SessionPrState,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
@@ -72,6 +73,19 @@ function parsePrReferenceInput(
   return { number: parsed };
 }
 
+function parseDependencyUrl(
+  raw: string,
+): { number: number; url: string } | 'unsupported' | null {
+  if (!/^https?:\/\//i.test(raw) || !URL.canParse(raw)) return null;
+  const canonical = pullRequestViewUrl(raw);
+  if (canonical === undefined || !canonical.startsWith('https://')) {
+    return 'unsupported';
+  }
+  const number = GitWorktreeService.parsePRReference(canonical);
+  if (number === null || number <= 0) return null;
+  return { number, url: canonical };
+}
+
 function extractUnbindReference(input: string): string | undefined {
   if (input.startsWith('~')) {
     return input.slice(1).trim();
@@ -98,7 +112,8 @@ export const prCommand: SlashCommand = {
   kind: CommandKind.BUILT_IN,
   supportedModes: ['interactive', 'non_interactive', 'acp'] as const,
   // Optional: bare /pr lists the session's bindings.
-  argumentHint: '[number | url | ~number | unbind <number | url>]',
+  argumentHint:
+    '[number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   action: async (context, args) => {
     const config = context.services.config;
     if (!config) {
@@ -112,13 +127,13 @@ export const prCommand: SlashCommand = {
     const sessionId = config.getSessionId();
     const input = args.trim();
     const usage = t(
-      'Usage: /pr [number | url | ~number | unbind <number | url>]',
+      'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
     );
     const invalidReference = {
       type: 'message',
       messageType: 'error',
       content: t(
-        'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
+        'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
       ),
     } as const;
 
@@ -146,15 +161,154 @@ export const prCommand: SlashCommand = {
           result.status === 'ok' && result.prs.length > 0
             ? `${t('Bound PRs: {{list}}', {
                 list: result.prs
-                  .map(
-                    (pr) => `#${pr.number}${pr.state ? ` (${pr.state})` : ''}`,
-                  )
+                  .map((pr) => {
+                    const label = `#${pr.number}${pr.state ? ` (${pr.state})` : ''}`;
+                    const upstream = pr.dependsOnPrs?.[0];
+                    return upstream
+                      ? `${label} ${pr.url} → ${upstream.url}`
+                      : label;
+                  })
                   .join(', '),
               })}\n${usage}`
             : `${t('No PRs bound to this session.')}\n${usage}`;
         return { type: 'message', messageType: 'info', content };
       } catch {
         return unreadable;
+      }
+    }
+
+    if (/^depends(?:\s|$)/.test(input)) {
+      const [, deliveryRaw, upstreamRaw, flag, extra] = input.split(/\s+/);
+      if (
+        !deliveryRaw ||
+        !upstreamRaw ||
+        extra ||
+        (flag && (flag !== '--if-empty' || upstreamRaw === 'clear'))
+      ) {
+        return invalidReference;
+      }
+      const deliveryRef = parseDependencyUrl(deliveryRaw);
+      const unsupported = {
+        type: 'message',
+        messageType: 'error',
+        content: t(
+          'PR dependencies are supported only for GitHub HTTPS pull request URLs.',
+        ),
+      } as const;
+      if (deliveryRef === 'unsupported') return unsupported;
+      if (!deliveryRef) return invalidReference;
+      let upstreamUrl: string | null = null;
+      if (upstreamRaw !== 'clear') {
+        const upstreamRef = parseDependencyUrl(upstreamRaw);
+        if (upstreamRef === 'unsupported') return unsupported;
+        if (!upstreamRef) return invalidReference;
+        upstreamUrl = upstreamRef.url;
+      }
+      const state = await resolveArchiveState(sessionService, sessionId);
+      const unreadable = {
+        type: 'message',
+        messageType: 'error',
+        content: `${t('Could not read the PR bindings for this session.')}\n${usage}`,
+      } as const;
+      if (state === 'unresolved') return unreadable;
+      try {
+        const path = sessionService.getPrSessionPathForArchiveState(
+          sessionId,
+          state,
+        );
+        const result = flag
+          ? await setSessionPrDependency(path, deliveryRef.url, upstreamUrl, {
+              ifEmpty: true,
+            })
+          : await setSessionPrDependency(path, deliveryRef.url, upstreamUrl);
+        if (result.status !== 'ok') {
+          const number = String(deliveryRef.number);
+          switch (result.status) {
+            case 'malformed':
+              return invalidReference;
+            case 'unsupported':
+              return unsupported;
+            case 'unreadable':
+              return unreadable;
+            case 'not-bound':
+              return {
+                type: 'message',
+                messageType: 'error',
+                content: t('PR #{{number}} is not bound to this session.', {
+                  number,
+                }),
+              };
+            case 'not-delivery':
+              return {
+                type: 'message',
+                messageType: 'error',
+                content: t('Cannot set a dependency on a review or verify PR.'),
+              };
+            case 'ambiguous':
+              return {
+                type: 'message',
+                messageType: 'error',
+                content: t(
+                  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.',
+                  { number },
+                ),
+              };
+            case 'conflict':
+              return {
+                type: 'message',
+                messageType: 'error',
+                content: t(
+                  'PR dependency conflict. Refresh with /pr before retrying.',
+                ),
+              };
+            case 'self':
+              return {
+                type: 'message',
+                messageType: 'error',
+                content: t('A PR cannot depend on itself.'),
+              };
+            case 'invalid':
+              return {
+                type: 'message',
+                messageType: 'error',
+                content: t('Failed to update PR dependency.'),
+              };
+            default:
+              return invalidReference;
+          }
+        }
+        const pr = result.pr;
+        if (!result.unchanged) {
+          try {
+            sessionService.emitSessionPrBound(sessionId, {
+              number: pr.number,
+              url: pr.url,
+            });
+          } catch {
+            // Persistence already succeeded; the next catalog read reconciles it.
+          }
+        }
+        return {
+          type: 'message',
+          messageType: 'info',
+          content:
+            upstreamUrl === null
+              ? t('PR dependency cleared: {{delivery}}', {
+                  delivery: pr.url,
+                })
+              : t('PR dependency set: {{delivery}} → {{upstream}}', {
+                  delivery: pr.url,
+                  upstream: pr.dependsOnPrs?.[0]?.url ?? '',
+                }),
+        };
+      } catch (error) {
+        return {
+          type: 'message',
+          messageType: 'error',
+          content: t('Failed to update PR dependency: {{message}}', {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+        };
       }
     }
 

@@ -17,20 +17,30 @@ import {
 interface AutoAcceptIndicatorProps {
   approvalMode: ApprovalMode;
   showCycleHint?: boolean;
+  hovered?: boolean;
 }
 
 export const AutoAcceptIndicator: React.FC<AutoAcceptIndicatorProps> = ({
   approvalMode,
   showCycleHint = true,
+  hovered = false,
 }) => {
   const textColor = getApprovalModeIndicatorColor(approvalMode) ?? '';
   const textContent = getApprovalModeLabel(approvalMode);
 
   return (
-    <Text color={textColor}>
+    <Text
+      color={hovered ? theme.text.primary : textColor}
+      underline={hovered}
+      backgroundColor={hovered ? theme.background.surface : undefined}
+    >
       {textContent}
       {showCycleHint && (
-        <Text color={theme.text.secondary}>
+        <Text
+          color={theme.text.secondary}
+          underline={false}
+          backgroundColor={undefined}
+        >
           {textContent && ' '}
           {getApprovalModeCycleHint()}
         </Text>

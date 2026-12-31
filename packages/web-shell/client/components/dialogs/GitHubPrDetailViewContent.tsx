@@ -27,7 +27,9 @@ import type {
   DaemonGitHubPullRequest,
   DaemonGitHubPullRequestFile,
   DaemonGitHubPullRequestFiles,
+  DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { PrDiffLinks } from './PrDiffLinks';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
@@ -123,6 +125,9 @@ export interface PrDecisionConsoleRenderArgs {
 
 export interface GitHubPrDetailViewProps {
   pr: DaemonGitHubPullRequest;
+  stackSessions?: readonly DaemonSessionSummary[];
+  listedPrs?: readonly DaemonGitHubPullRequest[];
+  listedPrsComplete?: boolean;
   workspaceCwd: string;
   repo?: string;
   now: number;
@@ -137,6 +142,9 @@ export interface GitHubPrDetailViewProps {
 
 export function GitHubPrDetailViewContent({
   pr,
+  stackSessions,
+  listedPrs,
+  listedPrsComplete,
   workspaceCwd,
   repo,
   now,
@@ -144,6 +152,7 @@ export function GitHubPrDetailViewContent({
   onActionTriggered,
   onDecisionMutated,
   listFiles,
+  cancelFileRequest,
   decisionSupported,
   renderDecisionConsole,
   readOnly,
@@ -153,7 +162,9 @@ export function GitHubPrDetailViewContent({
   listFiles: (
     prNumber: number,
     repo?: string,
+    signal?: AbortSignal,
   ) => Promise<DaemonGitHubPullRequestFiles>;
+  cancelFileRequest?: boolean;
   decisionSupported: boolean;
   renderDecisionConsole?: (args: PrDecisionConsoleRenderArgs) => ReactNode;
   readOnly: boolean;
@@ -182,7 +193,11 @@ export function GitHubPrDetailViewContent({
   useEffect(() => {
     let cancelled = false;
     setFilesState({ kind: 'loading' });
-    listFiles(pr.number, repo)
+    const controller = cancelFileRequest ? new AbortController() : undefined;
+    const request = controller
+      ? listFiles(pr.number, repo, controller.signal)
+      : listFiles(pr.number, repo);
+    request
       .then((res) => {
         if (cancelled) return;
         if (!res.available) {
@@ -203,8 +218,9 @@ export function GitHubPrDetailViewContent({
       });
     return () => {
       cancelled = true;
+      controller?.abort();
     };
-  }, [listFiles, pr.number, repo, reloadNonce]);
+  }, [listFiles, pr.number, repo, reloadNonce, cancelFileRequest]);
 
   const hiddenCount =
     filesState.kind === 'ready' ? filesState.data.hiddenCount : 0;
@@ -417,6 +433,19 @@ export function GitHubPrDetailViewContent({
           <span>{checksBadge.label}</span>
         </span>
       </div>
+
+      <PrDiffLinks
+        pr={pr}
+        repo={repo}
+        workspaceCwd={workspaceCwd}
+        sessions={readOnly ? undefined : stackSessions}
+        listedPrs={listedPrs}
+        listedPrsComplete={listedPrsComplete}
+        decision={liveDecision}
+        filesHead={
+          filesState.kind === 'ready' ? filesState.data.headSha : undefined
+        }
+      />
 
       {decisionSupported &&
         renderDecisionConsole?.({

@@ -24,6 +24,7 @@ const RIPGREP_PROBE_TEXT = 'qwen-ripgrep-probe';
 // The options every GrepTool search uses, with only synthetic stdin as input.
 // A wrapper can answer --version without accepting a search invocation.
 const RIPGREP_SEARCH_PROBE_ARGS = [
+  '--no-config',
   '--json',
   '--no-messages',
   '--path-separator',
@@ -300,6 +301,19 @@ export async function resolveRipgrep(
   return null;
 }
 
+export function buildSanitizedRipgrepEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (key.toUpperCase() !== 'RIPGREP_CONFIG_PATH') {
+      env[key] = value;
+    }
+  }
+  env['RIPGREP_CONFIG_PATH'] = '';
+  return env;
+}
+
 // execFile's abort callback can run before the child has exited.
 function probeRipgrepUntilClosed(
   command: string,
@@ -315,6 +329,7 @@ function probeRipgrepUntilClosed(
       args,
       {
         encoding: 'utf8',
+        env: buildSanitizedRipgrepEnv(),
         timeout: RIPGREP_TEST_TIMEOUT_MS,
         killSignal: 'SIGKILL',
       },
@@ -677,6 +692,7 @@ async function runRipgrepOnce(
         selection.command,
         args,
         {
+          env: buildSanitizedRipgrepEnv(),
           maxBuffer: RIPGREP_BUFFER_LIMIT,
           timeout: wslTimeout(),
           signal,
