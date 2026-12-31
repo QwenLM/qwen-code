@@ -732,13 +732,24 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
     expect(workspacesCalls).toBe(1);
   });
 
-  it('keeps the nodes array reference when a poll returns unchanged node data', async () => {
+  it('publishes updated node allowedRoots, capabilities and limits on polls and manual refresh', async () => {
     vi.useFakeTimers();
-    let activeSessions = 3;
+    let allowedRoots = ['/old-root'];
+    let capabilities = ['git'];
+    let maxSessions = 8;
     const ws = makePersonalWorkspace();
     const request = vi.fn<WorkerGatewayRequester>(async (path) =>
       path.includes('/nodes')
-        ? jsonResponse({ nodes: [makeWorkerNode({ activeSessions })] })
+        ? jsonResponse({
+            nodes: [
+              makeWorkerNode({
+                allowedRoots,
+                capabilities,
+                maxSessions,
+                activeSessions: 1,
+              }),
+            ],
+          })
         : jsonResponse({ workspaces: [ws] }),
     );
     await act(async () => {
@@ -749,26 +760,25 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
       );
     });
     await flushMicrotasks();
-    const initialNodes = latest.nodes;
-    expect(
-      latest.getWorkspaceMeta(ws.workspaceId)?.capacity?.activeSessions,
-    ).toBe(3);
+    expect(latest.nodes[0].allowedRoots).toEqual(['/old-root']);
 
+    allowedRoots = ['/new-root'];
+    capabilities = ['git', 'fg-shell/1'];
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
       await flushMicrotasks();
     });
-    expect(latest.nodes).toBe(initialNodes);
+    expect(latest.nodes[0].allowedRoots).toEqual(['/new-root']);
+    expect(latest.nodes[0].capabilities).toEqual(['git', 'fg-shell/1']);
 
-    activeSessions = 5;
+    allowedRoots = ['/manual-root'];
+    maxSessions = 16;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
+      latest.refresh();
       await flushMicrotasks();
     });
-    expect(latest.nodes).not.toBe(initialNodes);
-    expect(
-      latest.getWorkspaceMeta(ws.workspaceId)?.capacity?.activeSessions,
-    ).toBe(5);
+    expect(latest.nodes[0].allowedRoots).toEqual(['/manual-root']);
+    expect(latest.nodes[0].maxSessions).toBe(16);
   });
 
   it('aborts an in-flight poll when refresh is triggered manually', async () => {

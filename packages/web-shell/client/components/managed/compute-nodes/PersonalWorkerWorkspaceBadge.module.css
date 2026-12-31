@@ -25,10 +25,17 @@
 .headerStatusText,
 .headerStatusTextNonBusy {
   min-width: 0;
-  flex-shrink: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.headerStatusText {
+  flex-shrink: 0;
+}
+
+.headerStatusTextNonBusy {
+  flex-shrink: 1;
 }
 
 @container (max-width: 40rem) {

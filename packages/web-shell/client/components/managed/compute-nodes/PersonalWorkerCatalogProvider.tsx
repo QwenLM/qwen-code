@@ -80,30 +80,6 @@ const DEFAULT_CATALOG: PersonalWorkerCatalogValue = {
   notifyWorkspaceBound: () => {},
 };
 
-function hasSameBadgeNodeData(
-  current: readonly WorkerGatewayNode[],
-  next: readonly WorkerGatewayNode[],
-): boolean {
-  return (
-    current.length === next.length &&
-    current.every((node, index) => {
-      const other = next[index];
-      return (
-        node.nodeId === other.nodeId &&
-        node.displayName === other.displayName &&
-        node.status === other.status &&
-        node.onlineState === other.onlineState &&
-        node.online === other.online &&
-        node.draining === other.draining &&
-        node.activeSessions === other.activeSessions &&
-        node.maxSessions === other.maxSessions &&
-        node.activeTurns === other.activeTurns &&
-        node.maxTurns === other.maxTurns
-      );
-    })
-  );
-}
-
 export const PersonalWorkerCatalogContext =
   createContext<PersonalWorkerCatalogValue>(DEFAULT_CATALOG);
 
@@ -218,10 +194,7 @@ export function usePersonalWorkerCatalogController({
           return;
         }
         setSupported(true);
-        const sortedNodes = sortPersonalWorkerNodes(nodeResult.nodes);
-        setNodes((current) =>
-          hasSameBadgeNodeData(current, sortedNodes) ? current : sortedNodes,
-        );
+        setNodes(sortPersonalWorkerNodes(nodeResult.nodes));
         if (poll && !workspacesFailedRef.current) return;
 
         try {
