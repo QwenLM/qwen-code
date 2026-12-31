@@ -53,10 +53,10 @@ export function useAppRetainedWorktree(
       navigationRevision === navigationRef.current?.historyRevision &&
       workspace.client === clientRef.current,
     onFailure,
-    summary,
     workspace.client,
     (...args) => submitRef.current?.(...args) ?? false,
     sessionWriteBlocked,
+    summary,
   );
   if (!control) return undefined;
   return {

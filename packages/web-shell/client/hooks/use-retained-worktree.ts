@@ -11,6 +11,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
+  WorktreeSnapshotUnavailableError,
   canSendAfterRestore,
   matchesRestoredCheckout,
   resumeEditorSubmit,
@@ -39,10 +40,10 @@ export function useRetainedWorktree(
   actions: Pick<DaemonSessionActions, 'restoreWorktreeSession' | 'loadSession'>,
   isCurrent: () => boolean,
   onFailure: (error: unknown) => void,
-  summary?: DaemonSessionSummary,
   client?: Pick<DaemonClient, 'listWorkspaceSessionsPage'>,
   submit: UseComposerCoreOptions['onSubmit'] = () => false,
   writeBlocked = true,
+  summary?: DaemonSessionSummary,
 ) {
   const retained = connection.retainedWorktree;
   const target =
@@ -107,11 +108,13 @@ export function useRetainedWorktree(
     handoff.current = undefined;
   });
   if (!target) return undefined;
-  const { sessionId, workspaceCwd } = target;
-  const key = JSON.stringify([workspaceCwd, sessionId]);
+  const { sessionId: targetSessionId, workspaceCwd: targetWorkspaceCwd } =
+    target;
+  const key = JSON.stringify([targetWorkspaceCwd, targetSessionId]);
   const unavailable =
-    summary?.sessionId === sessionId &&
-    summary.workspaceCwd === workspaceCwd &&
+    summary !== undefined &&
+    summary.sessionId === targetSessionId &&
+    summary.workspaceCwd === targetWorkspaceCwd &&
     summary.worktree?.canRestore === false;
   const canRestore =
     !unavailable &&
@@ -125,7 +128,6 @@ export function useRetainedWorktree(
     const sameVisit = () => owner.current === generation && isCurrent();
     pending.current.add(key);
     setBusy(new Set(pending.current));
-    const { sessionId, workspaceCwd } = target;
     let snapshot: DaemonSessionSummary | undefined;
     try {
       if (args) {
@@ -133,12 +135,15 @@ export function useRetainedWorktree(
         let cursor: string | undefined;
         const seen = new Set<string>();
         do {
-          const page = await client.listWorkspaceSessionsPage(workspaceCwd, {
-            cursor,
-          });
+          const page = await client.listWorkspaceSessionsPage(
+            targetWorkspaceCwd,
+            { cursor },
+          );
           if (!active() || !sameVisit() || !args[4]?.isCurrentDraft?.()) return;
           snapshot = page.sessions.find(
-            (s) => s.sessionId === sessionId && s.workspaceCwd === workspaceCwd,
+            (s) =>
+              s.sessionId === targetSessionId &&
+              s.workspaceCwd === targetWorkspaceCwd,
           );
           if (snapshot) break;
           cursor = page.nextCursor;
@@ -146,24 +151,31 @@ export function useRetainedWorktree(
           seen.add(cursor);
         } while (cursor);
         if (!snapshot || snapshot.isArchived || !canSendAfterRestore(snapshot))
-          throw new Error('Worktree snapshot unavailable');
+          throw new WorktreeSnapshotUnavailableError();
       }
       attempted.current = target;
-      const restoredSession = await actions.restoreWorktreeSession(sessionId, {
-        workspaceCwd,
-      });
+      const restoredSession = await actions.restoreWorktreeSession(
+        targetSessionId,
+        {
+          workspaceCwd: targetWorkspaceCwd,
+        },
+      );
       if (!active() || !sameVisit()) {
         await restoredSession.detach().catch(() => {});
         return;
       }
-      requireWorkspaceSession(restoredSession, workspaceCwd, sessionId);
+      requireWorkspaceSession(
+        restoredSession,
+        targetWorkspaceCwd,
+        targetSessionId,
+      );
       if (snapshot && !matchesRestoredCheckout(snapshot, restoredSession)) {
         await restoredSession.detach().catch(() => {});
         throw new Error('Unexpected restored worktree');
       }
-      await actions.loadSession(sessionId, {
-        workspaceCwd,
-        sessionContext: { kind: 'workspace', cwd: workspaceCwd },
+      await actions.loadSession(targetSessionId, {
+        workspaceCwd: targetWorkspaceCwd,
+        sessionContext: { kind: 'workspace', cwd: targetWorkspaceCwd },
         restoredSession,
       });
       if (args && sameVisit()) {

@@ -45,10 +45,10 @@ function fixture(summary?: DaemonSessionSummary) {
         actions,
         current,
         failed,
-        summary,
         client,
         submit,
         Boolean(state.loadingTranscript),
+        summary,
       ),
     { initialProps: connection },
   );
