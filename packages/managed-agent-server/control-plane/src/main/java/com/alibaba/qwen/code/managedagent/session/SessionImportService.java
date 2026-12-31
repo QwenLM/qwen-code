@@ -658,7 +658,10 @@ public class SessionImportService {
         String effectiveApprovalMode = resolveApprovalMode(
                 toolProfile, digest != null, compiledApprovalMode, requestedApprovalMode);
         if (externalWorkspace
-                && !WorkspaceToolProfiles.admitsExternalApprovalMode(toolProfile, effectiveApprovalMode)) {
+                && (!WorkspaceToolProfiles.admitsExternalApprovalMode(toolProfile, effectiveApprovalMode)
+                        || (WorkspaceToolProfiles.requiresExternalShellApprovalSelection(
+                                toolProfile, effectiveApprovalMode)
+                                && !harness.supportsExternalShellApprovalSelection()))) {
             throw new ManagedAgentException(409, "workspace_execution_unavailable",
                     "Approval mode '" + effectiveApprovalMode + "' is not available for this external workspace.");
         }
