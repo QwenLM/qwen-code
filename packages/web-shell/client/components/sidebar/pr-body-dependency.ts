@@ -9,12 +9,10 @@ import { unified } from 'unified';
 
 const markdown = unified().use(remarkParse);
 const declaration =
-  /^(?:draft,\s+)?(?:depends|stacked)\s+on\s*(?:[*_]*\s*:\s*|\s+)/i;
+  /^(?:draft,\s+)?(?:depends|stacked)\s+on(?:[*_\s]*:\s*|\s+)/i;
 const declarationHeader =
-  /^(?:draft,\s+)?(?:depends|stacked)\s+on\s*(?:[*_]*\s*:\s*)?[*_\s]*$/i;
-const mergeOrder = /^(?:stacked\s+[—–-]\s+)?merge\s+order[*_\s]*:[*_\s]*/i;
-const mergeOrderNote =
-  /^[*_\s]*(?:stacked\s+[—–-]\s+)?merge\s+order[*_\s]*:[*_\s]*/i;
+  /^((?:draft,\s+)?(?:depends|stacked)\s+on(?:[*_\s]*:)?)[*_\s]*$/i;
+const mergeOrder = /^(?:stacked\s+[—–-]\s+)?merge\s+order[*_\s]*:[*_]*\s*/i;
 const reference =
   /^(?:([\w.-]+\/[\w.-]+)?#|https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/)([1-9]\d*)$/i;
 
@@ -60,9 +58,9 @@ function unwrapLeadingEmphasis(text: string): string {
   const marker = leading[1].length >= 2 ? leading[1].slice(0, 2) : leading[1];
   const close = text.indexOf(marker, marker.length);
   if (close < 0) return text;
-  return (
-    text.slice(marker.length, close) + text.slice(close + marker.length)
-  ).trim();
+  const rest = text.slice(close + marker.length);
+  if (rest && !/^(?:\s|\.|->|→)/.test(rest)) return text;
+  return (text.slice(marker.length, close) + rest).trim();
 }
 
 function stripTargetEmphasis(text: string, marker: string | undefined): string {
@@ -99,13 +97,9 @@ function splitSentences(text: string): string[] {
     let end = index + 1;
     while (end < text.length && (text[end] === '*' || text[end] === '_'))
       end += 1;
-    if (end === text.length) {
-      result.push(text.slice(start, index), '');
-      start = end;
-      break;
-    }
-    if (!/\s/.test(text[end] ?? '')) continue;
-    result.push(text.slice(start, index));
+    if (end < text.length && !/\s/.test(text[end])) continue;
+    // Keep the closing markers in a tail such as "**this PR.**".
+    result.push(text.slice(start, index) + text.slice(index + 1, end));
     while (end < text.length && /\s/.test(text[end] ?? '')) end += 1;
     start = end;
     index = end - 1;
@@ -117,7 +111,7 @@ function splitSentences(text: string): string[] {
 
 function orderClauseText(text: string): string | undefined {
   const matcher =
-    /(?:(?:stacked\s+[—–-]\s+)?merge\s+order|order)[*_\s]*:[*_\s]*/gi;
+    /(?:(?:stacked\s+[—–-]\s+)?merge\s+order|order)[*_\s]*:[*_]*\s*/gi;
   let match: RegExpExecArray | null;
   while ((match = matcher.exec(text)) !== null) {
     let end = match.index;
@@ -137,43 +131,43 @@ function orderClauseText(text: string): string | undefined {
   return undefined;
 }
 
-function firstOrderTarget(text: string): string | undefined {
-  const clause = orderClauseText(text);
-  if (clause === undefined) return undefined;
-  const [target] = splitSentences(unwrapLeadingEmphasis(clause));
-  return stripTrailingOrderMarkup(
-    stripTargetEmphasis(target.trim(), undefined),
-  );
-}
-
 function isDependencyDeclarationNote(note: string): boolean {
   const stripped = note.trim().replace(/^[*_\s]+/, '');
   return /^(?:draft,\s+)?(?:depends|stacked)\s+on\b/i.test(stripped);
 }
 
+const prMention =
+  /#\d+|\bPR\s*\d+\b|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/i;
+
 function isAmbiguousContinuationLine(line: string): boolean {
-  const token = line.replace(/^[*_\s]+/, '');
+  const token = line
+    .replace(/^[*_\s]+/, '')
+    .replace(/^(?:then|also|next|followed\s+by)\b[:\s*_]*\uFFFC?/i, '');
   if (
-    !/^(?:[,&+]|(?:and|or|plus)\b|https?:\/\/|#\d|[\w.-]+\/[\w.-]+#)/i.test(
+    !/^(?:[,&+]|(?:and|or|plus)\b|https?:\/\/|#\d|PR\s*#?\d|[\w.-]+\/[\w.-]+#)/i.test(
       token,
     )
   )
     return false;
-  return /(?:#\d|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+|\b[\w.-]+\/[\w.-]+#\d)/i.test(
-    token,
-  );
+  return prMention.test(token);
 }
 
 const MAX_BODY_LENGTH = 20_000;
 const MAX_EMPHASIS_RUN = 1024;
 const MAX_EMPHASIS_MARKERS = 4096;
+const MAX_BRACKETS = 4096;
 
-function hasPathologicalEmphasisRun(body: string): boolean {
+function exceedsMarkdownLimits(body: string): boolean {
   let marker = '';
   let run = 0;
   let total = 0;
+  let brackets = 0;
   for (let index = 0; index < body.length; index += 1) {
     const char = body[index];
+    if (char === '[' || char === ']') {
+      brackets += 1;
+      if (brackets > MAX_BRACKETS) return true;
+    }
     if (char !== '*' && char !== '_') {
       marker = '';
       run = 0;
@@ -196,7 +190,7 @@ function isOrderChildTail(
   baseRepository: string,
   childNumber: number,
 ): boolean {
-  const token = stripTargetEmphasis(last, undefined);
+  const token = stripTrailingOrderMarkup(stripWrappedEmphasis(last));
   if (token === `#${childNumber}` || /^this PR$/i.test(token)) return true;
   const ref = reference.exec(token);
   if (ref) {
@@ -206,7 +200,7 @@ function isOrderChildTail(
       Number(ref[3]) === childNumber
     );
   }
-  const label = /^(.*?)\s*\(this PR\)$/i.exec(token);
+  const label = /^(.*)\(this PR\)$/i.exec(token);
   if (!label) return false;
   const name = label[1].trim();
   if (!name) return false;
@@ -223,31 +217,35 @@ const excludedInlineTypes = new Set([
   'html',
 ]);
 
-function collectExcludedInlineRanges(
-  node: unknown,
-  ranges: Array<[number, number]>,
-): void {
-  const pending: unknown[] = [node];
-  while (pending.length > 0) {
-    const current = pending.pop();
-    if (!current || typeof current !== 'object') continue;
-    const value = current as {
-      type?: unknown;
-      position?: { start?: { line?: unknown }; end?: { line?: unknown } };
-      children?: readonly unknown[];
-    };
-    if (
-      typeof value.type === 'string' &&
-      excludedInlineTypes.has(value.type) &&
-      typeof value.position?.start?.line === 'number' &&
-      typeof value.position?.end?.line === 'number' &&
-      value.position.start.line < value.position.end.line
-    )
-      ranges.push([value.position.start.line, value.position.end.line]);
-    if (Array.isArray(value.children)) {
-      for (const child of value.children) pending.push(child);
+type Paragraph = Extract<
+  ReturnType<typeof markdown.parse>['children'][number],
+  { type: 'paragraph' }
+>;
+
+function paragraphLines(body: string, block: Paragraph): string[] {
+  if (!block.position) return [];
+  const parts: string[] = [];
+  let cursor = block.position.start.offset;
+  const pending = [...block.children].reverse();
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (excludedInlineTypes.has(node.type) && node.position) {
+      const { start, end } = node.position;
+      // Keep excluded spans opaque so their punctuation cannot start a clause.
+      // A linked PR can still make "and [#N](...)" ambiguous.
+      const mention =
+        node.type === 'link' || node.type === 'linkReference'
+          ? prMention.exec(body.slice(start.offset, end.offset))?.[0]
+          : undefined;
+      parts.push(body.slice(cursor, start.offset), '\uFFFC', mention ?? '');
+      cursor = end.offset;
+    } else if ('children' in node) {
+      for (let i = node.children.length - 1; i >= 0; i -= 1)
+        pending.push(node.children[i]);
     }
   }
+  parts.push(body.slice(cursor, block.position.end.offset));
+  return parts.join('').split(/\r\n?|\n/);
 }
 
 export function prBodyDependencyCandidate(
@@ -255,7 +253,7 @@ export function prBodyDependencyCandidate(
   baseRepository: string,
   childNumber: number,
 ): number | undefined {
-  if (body.length > MAX_BODY_LENGTH || hasPathologicalEmphasisRun(body))
+  if (body.length > MAX_BODY_LENGTH || exceedsMarkdownLimits(body))
     return undefined;
   const { children } = markdown.parse(body);
   const blocks = children.flatMap((block): typeof children =>
@@ -264,34 +262,23 @@ export function prBodyDependencyCandidate(
       : [block],
   );
   let candidate: number | undefined;
-  let orderConstraint: number | undefined;
+  let hasDeclaration = false;
+  let previousEndLine: number | undefined;
+  let sawDeclaration = false;
+  let ambiguousContinuation = false;
   for (const block of blocks) {
-    if (block.type !== 'paragraph' || !block.position) continue;
-    const excludedRanges: Array<[number, number]> = [];
-    for (const child of block.children)
-      collectExcludedInlineRanges(child, excludedRanges);
-    excludedRanges.sort((left, right) => left[0] - right[0]);
-    let rangeIndex = 0;
-    let excludedThrough = -Infinity;
-    const { start, end } = block.position;
-    const lines = body.slice(start.offset, end.offset).split(/\r\n?|\n/);
+    if (block.type !== 'paragraph') continue;
+    // A list can interrupt a paragraph without a blank line. Keep adjacent
+    // items in the same ambiguity check as the preceding declaration.
+    if (block.position?.start.line !== (previousEndLine ?? 0) + 1) {
+      sawDeclaration = false;
+      ambiguousContinuation = false;
+    }
+    previousEndLine = block.position?.end.line;
+    const lines = paragraphLines(body, block);
     let pendingDeclaration: string | undefined;
     let pendingMarker: string | undefined;
-    let blockSawDeclaration = false;
-    let blockAmbiguousContinuation = false;
     for (const [index, raw] of lines.entries()) {
-      const row = start.line + index;
-      while (
-        rangeIndex < excludedRanges.length &&
-        (excludedRanges[rangeIndex]?.[0] ?? Infinity) < row
-      ) {
-        excludedThrough = Math.max(
-          excludedThrough,
-          excludedRanges[rangeIndex]?.[1] ?? -Infinity,
-        );
-        rangeIndex += 1;
-      }
-      if (row <= excludedThrough) continue;
       let line = raw.trim();
       if (index < lines.length - 1 && line.endsWith('\\'))
         line = line.slice(0, -1).trim();
@@ -300,103 +287,61 @@ export function prBodyDependencyCandidate(
       if (emphasized.marker) {
         const marker = emphasized.marker === '*' ? '\\*+' : '_+';
         line = line
-          .replace(new RegExp(`(on\\s*[*_]*\\s*:)${marker}`, 'i'), '$1')
+          .replace(new RegExp(`(on[*_\\s]*:)${marker}`, 'i'), '$1')
           .replace(new RegExp(`(\\bon)${marker}(?=\\s)`, 'i'), '$1');
         emphasized = { line, marker: emphasized.marker };
       }
+      const header = declarationHeader.exec(line);
       if (pendingDeclaration !== undefined) {
         line = `${pendingDeclaration} ${line}`.trim();
         emphasized = { line, marker: pendingMarker ?? emphasized.marker };
         pendingDeclaration = undefined;
         pendingMarker = undefined;
-      } else if (declarationHeader.test(line)) {
-        pendingDeclaration = line.replace(/[*_\s]+$/, '').trim();
+      } else if (header) {
+        pendingDeclaration = header[1];
         pendingMarker = emphasized.marker;
         continue;
       }
       const order = mergeOrder.exec(line);
       const prefix = order ?? declaration.exec(line);
-      if (!prefix) {
-        const clause = orderClauseText(line);
-        if (clause !== undefined) {
-          const [target, ...notes] = splitSentences(
-            unwrapLeadingEmphasis(clause),
-          );
-          if (notes.some(isDependencyDeclarationNote)) return undefined;
-          const predecessor = directParent(
-            stripTrailingOrderMarkup(target.trim()),
-            true,
-            baseRepository,
-            childNumber,
-          );
-          if (predecessor === undefined) return undefined;
-          for (const note of notes) {
-            const noteTarget = firstOrderTarget(note);
-            if (noteTarget === undefined) {
-              if (mergeOrderNote.test(note)) return undefined;
-              continue;
-            }
-            if (
-              directParent(noteTarget, true, baseRepository, childNumber) !==
-              predecessor
-            )
-              return undefined;
-          }
-          if (
-            (candidate !== undefined && candidate !== predecessor) ||
-            (orderConstraint !== undefined && orderConstraint !== predecessor)
-          )
-            return undefined;
-          orderConstraint = predecessor;
-          blockSawDeclaration = true;
-          continue;
-        }
-        if (isAmbiguousContinuationLine(line))
-          blockAmbiguousContinuation = true;
-        continue;
-      }
-      const [rawTarget, ...notes] = splitSentences(
-        unwrapLeadingEmphasis(line.slice(prefix[0].length)),
+      const sentences = splitSentences(
+        prefix ? unwrapLeadingEmphasis(line.slice(prefix[0].length)) : line,
       );
-      const target = stripTargetEmphasis(rawTarget.trim(), emphasized.marker);
-      if (notes.some(isDependencyDeclarationNote)) return undefined;
-      const predecessor = directParent(
-        target,
-        !!order,
-        baseRepository,
-        childNumber,
-      );
-      if (
-        predecessor === undefined ||
-        (candidate !== undefined && candidate !== predecessor) ||
-        (orderConstraint !== undefined && orderConstraint !== predecessor)
-      )
-        return undefined;
-      for (const note of notes) {
-        const noteTarget = firstOrderTarget(note);
-        if (noteTarget === undefined) {
-          if (mergeOrderNote.test(note)) return undefined;
-          continue;
-        }
+      for (const [position, sentence] of sentences.entries()) {
+        const declares = position === 0 && !!prefix;
         if (
-          directParent(noteTarget, true, baseRepository, childNumber) !==
-          predecessor
+          (position > 0 && isDependencyDeclarationNote(sentence)) ||
+          (!prefix && position === 0 && isAmbiguousContinuationLine(sentence))
+        )
+          ambiguousContinuation = true;
+
+        const clause = declares ? sentence : orderClauseText(sentence);
+        if (clause === undefined) continue;
+        const isOrder = !declares || !!order;
+        const target = isOrder
+          ? unwrapLeadingEmphasis(clause)
+          : stripTargetEmphasis(clause.trim(), emphasized.marker);
+        const predecessor = directParent(
+          target,
+          isOrder,
+          baseRepository,
+          childNumber,
+        );
+        if (
+          predecessor === undefined ||
+          (candidate !== undefined && candidate !== predecessor)
         )
           return undefined;
+        // A bare Order clause constrains the parent but cannot propose one.
+        candidate = predecessor;
+        hasDeclaration ||= declares;
+        sawDeclaration = true;
       }
-      candidate = predecessor;
-      blockSawDeclaration = true;
     }
     if (pendingDeclaration !== undefined) return undefined;
-    if (blockAmbiguousContinuation && blockSawDeclaration) return undefined;
+    if (ambiguousContinuation && sawDeclaration) return undefined;
   }
-  if (
-    candidate !== undefined &&
-    orderConstraint !== undefined &&
-    candidate !== orderConstraint
-  )
-    return undefined;
-  return candidate;
+  return hasDeclaration ? candidate : undefined;
 }
 
 function directParent(

@@ -110,7 +110,7 @@ function ConfirmDependency({
   const { t } = useI18n();
   const { clientId, session, sendPrompt } = useContext(PrDependencyContext)!;
   const [step, setStep] = useState<
-    'offer' | 'confirm' | 'checking' | 'sent' | 'failed'
+    'offer' | 'confirm' | 'checking' | 'sending' | 'sent' | 'failed'
   >('offer');
   const pending = useRef<AbortController | null>(null);
   const previousStep = useRef(step);
@@ -120,10 +120,11 @@ function ConfirmDependency({
   const rowRef = useRef<HTMLDivElement>(null);
   const focusFallback = useRef(onUnmountFocus);
   focusFallback.current = onUnmountFocus;
-  useLayoutEffect(
-    () => () => pending.current?.abort(),
-    [client, discussion.body],
-  );
+  useLayoutEffect(() => {
+    pending.current = null;
+    setStep('offer');
+    return () => pending.current?.abort();
+  }, [client, discussion.body]);
   useLayoutEffect(() => {
     const row = rowRef.current;
     return () => {
@@ -132,15 +133,9 @@ function ConfirmDependency({
   }, []);
   useLayoutEffect(() => {
     if (step === 'confirm') confirmRef.current?.focus();
-    else if (
-      step === 'offer' &&
-      (previousStep.current === 'confirm' ||
-        previousStep.current === 'checking' ||
-        previousStep.current === 'failed')
-    )
+    else if (step === 'offer' && previousStep.current !== 'offer')
       offerRef.current?.focus();
-    else if (step === 'checking' || step === 'sent' || step === 'failed')
-      statusRef.current?.focus();
+    else if (step !== 'offer') statusRef.current?.focus();
     previousStep.current = step;
   }, [step]);
   const target = parseGitHubPrUrl(discussion.url)!;
@@ -193,6 +188,7 @@ function ConfirmDependency({
         setStep('failed');
         return;
       }
+      setStep('sending');
       await sendPrompt(`/pr depends ${target.url} ${parent} --if-empty`, {
         suppressInputHistory: true,
         beforeDispatch: (id) => {
@@ -201,7 +197,7 @@ function ConfirmDependency({
             throw new Error(t('prPanel.dependency.refresh'));
         },
       });
-      setStep('sent');
+      if (!signal.aborted) setStep('sent');
     } catch {
       if (pending.current === controller) pending.current = null;
       if (signal.aborted) return;
@@ -259,7 +255,7 @@ function ConfirmDependency({
           ? t('prPanel.dependency.refresh')
           : step === 'sent'
             ? t('prPanel.dependency.sent')
-            : step === 'checking'
+            : step === 'checking' || step === 'sending'
               ? '…'
               : null}
       </span>

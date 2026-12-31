@@ -41,7 +41,15 @@ describe('prBodyDependencyCandidate', () => {
     'Depends on\n**#12**',
     '**Depends on**\n#12',
     'Depends on #12. The retry logic depends on the new cache flag.',
+    'Depends on #12.\nWait. The retry logic depends on the new cache flag.',
+    'Depends on #12.\nWait. Merge order: #3 -> #12 -> this PR.',
     'Depends on #12\nand the new cache flag.',
+    'Depends on #12\nthen run tests for #8.',
+    'Depends on #12\nNext steps for #8.',
+    'Depends on #12\nAlso see #8 for context.',
+    'Depends on #12\nFollowed by a fix for #8.',
+    'Depends on #12\n\n- #8',
+    'Depends on #12\n- See #8 for context.',
     'Depends on #12\n**and the new cache flag.**',
     'Depends on #12\n**See #8 for context.**',
     'Depends on #12\n**Note: #8 is unrelated work.**',
@@ -54,6 +62,15 @@ describe('prBodyDependencyCandidate', () => {
     'Depends on #12. **Order**: #3 → #12 → this PR.',
     'Merge order: #3 → #12 → #42 (this PR)',
     'Merge order: #3 → #12 → PR 42 (this PR)',
+    'Merge order: **#12** -> this PR.',
+    '**Merge order:** __#12__ → this PR.',
+    'Depends on #12. Order: **#3** -> #12 -> this PR.',
+    'Depends on #12. Merge order: **#12** -> **#42**.',
+    'Merge order: **#12** → **#42.**',
+    'Depends on #12. Order: #12 -> **this PR.** Wait.',
+    'Depends on #12\nOrder: **#12** -> **this PR**.',
+    'Depends on #12\nExample: `Wait. Stacked on #8.`',
+    'Depends on #12\n[Example. Order: #8 -> this PR.](https://example.com)',
     '<details>\n\nDepends on #12\n\n</details>',
     '<div>\n\nDepends on #12\n\n</div>',
     '`a\nDepends on #99\nb`\nmiddle\n`c\nDepends on #98\nd`\nDepends on #12',
@@ -103,6 +120,21 @@ describe('prBodyDependencyCandidate', () => {
     'Depends on #12. **Merge order: malformed.**',
     'Depends on #12. Merge order: #3 -> #12 -> this PR. Merge order: #3 -> #13 -> this PR.',
     'Depends on #7\nand #8',
+    'Depends on #7\nPR #8',
+    'Depends on #7\n**PR #8**',
+    'Depends on #7\nPR 8',
+    'Depends on #7\nthen #8',
+    'Depends on #7\nalso #8',
+    'Depends on #7\nnext: **#8**',
+    'Depends on #7\nfollowed by org/repo#8',
+    'Depends on #7\n- #8',
+    'Depends on #7\n1. #8',
+    '- Depends on #7\n- **#8**',
+    'Depends on #7\nand #8. Merge order: #7 -> this PR.',
+    'Depends on #7\n**or #8**. Order: #7 -> this PR.',
+    'Depends on #7.\nWait. Stacked on #8.',
+    'Depends on #7.\nWait. **Depends on** fork/repo#8.',
+    'Depends on #7.\nWait. Depends on #8. Order: #7 -> this PR.',
     'Depends on #7\n**and #8**',
     'Depends on #7\n_and #8_',
     'Depends on #7\n**and fork/repo#8**',
@@ -111,6 +143,10 @@ describe('prBodyDependencyCandidate', () => {
     'Depends on #7\n, #8',
     'Depends on #7\n#8',
     'Depends on #7\nand org/repo#8',
+    'Depends on #7\nand [#8](https://github.com/org/repo/pull/8)',
+    'Depends on #7\nand [another PR](https://github.com/org/repo/pull/8)',
+    'Depends on #7\nthen [#8](https://github.com/org/repo/pull/8)',
+    'Depends on #1`comment`2',
     'Depends on #7\nand https://github.com/org/repo/pull/8',
     'Depends on #7.\nWait. Merge order: #8 -> this PR.',
     'Depends on #7.\nWait. **Merge order**: #8 -> this PR.',
@@ -173,6 +209,8 @@ describe('prBodyDependencyCandidate', () => {
     'Depends on #12\nWait, Order: malformed.',
     'Depends on #12.\nWait, Order: #3 → #13 → this PR.',
     'Depends on #1*2',
+    'Depends on **#1**2',
+    'Depends on __org/repo#1__2',
     'Depends on #12_',
     'Depends on #12\nOrder: #3 → fork/repo#13 → this PR.',
     'Depends on #12\n\n__Stacked on #13__.',
@@ -227,6 +265,7 @@ describe('prBodyDependencyCandidate', () => {
     measured(`Depends on #12. ${'_'.repeat(10_000)}`, undefined, 1500);
     measured(`Depends on #12. __${'_'.repeat(10_000)}`, undefined, 1500);
     measured(`Depends on #12. Wait,${' '.repeat(10_000)}x`, 12, 1500);
+    measured(`Depends on${' '.repeat(19_989)}x`, undefined, 250);
     measured(`**Depends on #12 ${'*'.repeat(60_000)}x`, undefined, 1500);
     measured(
       `Depends on ${'.'.repeat(2_000) + '*'.repeat(20_000)}x`,
@@ -253,7 +292,7 @@ describe('prBodyDependencyCandidate', () => {
     const started = performance.now();
     expect(candidate(alternating)).toBeUndefined();
     expect(performance.now() - started).toBeLessThan(1000);
-    for (const length of [32_000, 65_536]) {
+    for (const length of [20_000, 32_000, 65_536]) {
       const brackets = `${'['.repeat(length / 2)}${']'.repeat(length / 2)}`;
       const bracketStart = performance.now();
       expect(candidate(brackets)).toBeUndefined();
@@ -263,6 +302,9 @@ describe('prBodyDependencyCandidate', () => {
 
   it('bounds total body length while preserving real long PR bodies', () => {
     const prefix = 'Depends on #12\n';
+    const brackets = '['.repeat(2048) + ']'.repeat(2048);
+    expect(candidate((prefix + brackets).padEnd(20_000, 'x'))).toBe(12);
+    expect(candidate(prefix + brackets + ']')).toBeUndefined();
     expect(candidate(prefix + 'x'.repeat(20_000 - prefix.length))).toBe(12);
     expect(
       candidate(`${prefix}${'x'.repeat(20_000 - prefix.length + 1)}`),

@@ -432,8 +432,10 @@ describe('PR dependency confirmation', () => {
       expect(appDependencyScope({ ...base, ...patch })).toBeNull();
   });
 
-  it('shows checking and sent status text', async () => {
+  it('hides cancellation as soon as sending starts', async () => {
     const deferred = Promise.withResolvers<ReturnType<typeof reply>>();
+    const sent = Promise.withResolvers<void>();
+    send.mockReturnValueOnce(sent.promise);
     fetchPr
       .mockReturnValueOnce(deferred.promise)
       .mockResolvedValueOnce(reply(parent));
@@ -441,12 +443,32 @@ describe('PR dependency confirmation', () => {
     await click('Review dependency');
     await click('Confirm dependency');
     expect(container.textContent).toContain('…');
+    expect(container.textContent).toContain('cancel');
     await act(async () => deferred.resolve(reply()));
     expect(send).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('button')).toBeNull();
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('…');
+    await act(async () => sent.resolve());
     expect(container.textContent).toContain(
       'Check the command result in chat.',
     );
     expect(container.textContent).not.toContain('…');
+  });
+
+  it('ignores a previous send when the body changes with the same parent', async () => {
+    const sent = Promise.withResolvers<void>();
+    send.mockReturnValueOnce(sent.promise);
+    fetchPr.mockResolvedValueOnce(reply()).mockResolvedValueOnce(reply(parent));
+    mount();
+    await click('Review dependency');
+    await click('Confirm dependency');
+    expect(send).toHaveBeenCalledTimes(1);
+
+    mount(scope, { ...child, body: 'Depends on #7. Updated notes.' });
+    expect(() => send.mock.calls[0][1].beforeDispatch('c')).toThrow();
+    await click('Review dependency');
+    await act(async () => sent.resolve());
+    expect(container.textContent).toContain('Confirm dependency');
   });
 
   it('cancels an in-flight confirmation and retries after failure', async () => {
@@ -571,6 +593,21 @@ describe('PR dependency confirmation', () => {
     await click('Review dependency');
     await click('Confirm dependency');
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets a pending refresh when only the body changes', async () => {
+    const deferred = Promise.withResolvers<ReturnType<typeof reply>>();
+    fetchPr
+      .mockReturnValueOnce(deferred.promise)
+      .mockResolvedValueOnce(reply(parent));
+    mount();
+    await click('Review dependency');
+    await click('Confirm dependency');
+    mount(scope, { ...child, body: 'Depends on #7. Updated notes.' });
+    expect(container.textContent).toContain('Review dependency');
+    await act(async () => deferred.resolve(reply()));
+    expect(send).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('…');
   });
 
   it('cancels a pending refresh on session switch', async () => {

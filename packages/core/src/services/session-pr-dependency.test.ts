@@ -138,12 +138,15 @@ describe('PR dependency sidecar', () => {
         prs: [
           {
             ...delivery,
-            dependsOnPrs: [sibling],
+            dependsOnPrs: [{ number: sibling.number, url: sibling.url }],
             dependsOnPrsUpdatedAt: 123,
           },
         ],
       }),
     );
+    expect(await readSessionPrsDetailed(path)).toMatchObject({
+      droppedSnapshots: [{ fields: ['dependsOnPrsUpdatedAt'] }],
+    });
     expect((await confirm()).status).toBe('unreadable');
   });
 
