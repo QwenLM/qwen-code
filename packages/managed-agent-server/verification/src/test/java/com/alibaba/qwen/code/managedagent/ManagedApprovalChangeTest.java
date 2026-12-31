@@ -1435,6 +1435,9 @@ class ManagedApprovalChangeTest {
         assertCode(() -> extService.submitTurn(tenant, "actor", "gate-blocked", gateSession, blocks),
                 "workspace_unavailable");
         assertThat(extStore.findCommand(tenant, "SUBMIT_TURN", "gate-blocked")).isEmpty();
+        // The human terminal lane keys on the immutable initial policy, so the operator keeps a terminal on an
+        // asking-created Session while its live selection is refused for dispatch.
+        assertThat(extService.admitTerminalSession(tenant, "actor", gateSession).sessionId()).isEqualTo(gateSession);
     }
 
     @Test

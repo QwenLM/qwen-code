@@ -2711,6 +2711,12 @@ public class ManagedAgentService implements UserMessagePolicy {
                 && ((!override && !extended) || supportsApprovalSelection(session));
     }
 
+    /**
+     * The human terminal lane ({@code admitTerminalSession} and the local-hint candidates) keys on the immutable
+     * initial policy: a human terminal is not a model tool call, so withdrawing the approval capability must not
+     * strand the operator of an asking-created Session. Session readback passes the live selection instead, because
+     * {@code capabilities.foregroundShell} gates fresh Turn dispatch.
+     */
     private Boolean foregroundShell(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {
         return foregroundShell(session, worktree, null);
     }
