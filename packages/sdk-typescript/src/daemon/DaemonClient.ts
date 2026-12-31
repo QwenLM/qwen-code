@@ -5226,7 +5226,8 @@ export class DaemonClient {
    * Control a workflow run, or start a new one. `taskId` is the run id for the
    * control actions, the definition name for `run-saved`, and the caller's own
    * start key for `run-script` — two concurrent starts under one key start one
-   * run. `save-copy` creates a project workflow named `taskId` from `input.script`.
+   * run. A saved start with a budget uses `run-saved-with-budget` on the wire.
+   * `save-copy` creates a project workflow named `taskId` from `input.script`.
    * `preview-run` and `save-run` require the run id and a session-bound
    * clientId. Pass the preview digest and new name in `input.capture` to save.
    */

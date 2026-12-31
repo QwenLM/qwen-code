@@ -27,6 +27,11 @@ export function workflowModels(config: Config): string[] {
         m.id === m.id.trim() &&
         validateBareModelId(m.id) === undefined,
     )
+    .filter((m) => {
+      // Hidden media routes still participate in endpoint-free agent lookup.
+      const route = config.getModelsConfig().getResolvedModel(m.authType, m.id);
+      return route !== undefined && route.registryBaseUrl === m.registryBaseUrl;
+    })
     .map((m) => `${m.authType}:${m.id}`);
 }
 

@@ -12,7 +12,10 @@ import {
 } from '../../test/daemon-session-actions';
 import type { DaemonConnectionState } from './types';
 
-function connection(runSavedArgs: boolean): DaemonConnectionState {
+function connection(
+  runSavedArgs: boolean,
+  runSavedBudget = runSavedArgs,
+): DaemonConnectionState {
   return {
     status: 'connected',
     workspaceCwd: '/workspace',
@@ -26,7 +29,7 @@ function connection(runSavedArgs: boolean): DaemonConnectionState {
         agentStepId: true,
         workflowStepId: true,
         runSavedArgs,
-        runSavedBudget: runSavedArgs,
+        runSavedBudget,
       },
     },
   };
@@ -119,6 +122,18 @@ describe('saved workflow inputs', () => {
       2,
       expect.objectContaining({ workflowStartError: 'startUnsupported' }),
     );
+    expect(session.client.sessionWorkflowTaskAction).not.toHaveBeenCalled();
+  });
+
+  it('requires budget support even when the session accepts args', async () => {
+    const session = createMockSession('session-a');
+    const { actions } = createActionsHarness({
+      session,
+      connection: connection(true, false),
+    });
+    await expect(
+      actions.runSavedWorkflow('deep-review', false, { maxAgents: 1 }),
+    ).rejects.toThrow(/does not support saved workflow budgets/);
     expect(session.client.sessionWorkflowTaskAction).not.toHaveBeenCalled();
   });
 

@@ -125,12 +125,15 @@ describe('saved workflow preview', () => {
       ...detail,
       preview: { ...detail.preview, defaultModels: ['test:small'] },
     });
-    const input = dialog.querySelector('input')!;
+    const [input, concurrency, tokens] =
+      dialog.querySelectorAll<HTMLInputElement>('fieldset input');
     for (const invalid of ['0', '1.5', '9007199254740992']) {
       await fill(input, invalid);
       expect(confirm().disabled).toBe(true);
     }
     await fill(input, '2');
+    await fill(concurrency, '1');
+    await fill(tokens, '42');
     await act(async () => {
       const select = dialog.querySelector('select')!;
       select.value = 'test:small';
@@ -139,12 +142,15 @@ describe('saved workflow preview', () => {
     await act(async () => confirm().click());
     expect(run).toHaveBeenCalledExactlyOnceWith('s', undefined, {
       maxAgents: 2,
+      concurrency: 1,
+      maxOutputTokens: 42,
       defaultModel: 'test:small',
     });
   });
   it.each([
     [{ metaError: 'PRIVATE' }, 'metadata'],
     [{ preview: { ...detail.preview, error: 'syntax' } }, 'syntax'],
+    [{ preview: { ...detail.preview, error: 'determinism' } }, 'Date'],
     [{ preview: { ...detail.preview, error: 'agent' } }, 'agent()'],
     [{ preview: { ...detail.preview, error: 'parallel' } }, 'parallel()'],
     [{ preview: { ...detail.preview, error: 'pipeline' } }, 'pipeline()'],
@@ -238,6 +244,33 @@ describe('saved workflow preview', () => {
     );
     expect(run).not.toHaveBeenCalled();
   });
+  it('preserves limits if budget support disappears and omits a cleared budget', async () => {
+    const dialog = await open(detail);
+    const field = () =>
+      dialog.querySelector<HTMLInputElement>('fieldset input')!;
+    await fill(field(), '3');
+    connection.supportedCommands.workflowToolFeatures.runSavedBudget = false;
+    try {
+      await act(async () =>
+        root.render(
+          <WorkflowRunPreview
+            workflow={workflow}
+            startingName={null}
+            onRun={run}
+          />,
+        ),
+      );
+      expect(field().value).toBe('3');
+      expect(confirm().disabled).toBe(true);
+      await fill(field(), '');
+      expect(dialog.querySelector('fieldset')).toBeNull();
+      await act(async () => confirm().click());
+      expect(run).toHaveBeenCalledExactlyOnceWith('s', undefined);
+    } finally {
+      connection.supportedCommands.workflowToolFeatures.runSavedBudget = true;
+    }
+  });
+
   it('keeps an open draft and blocks confirming when argument support is lost', async () => {
     const dialog = await open(detail);
     await fill(dialog.querySelector('textarea')!, '"keep me"');
@@ -250,9 +283,7 @@ describe('saved workflow preview', () => {
           onRun={run}
         />,
       );
-    connection.supportedCommands = {
-      workflowToolFeatures: { runSavedArgs: false },
-    };
+    connection.supportedCommands.workflowToolFeatures.runSavedArgs = false;
     try {
       await act(async () => render());
       expect(document.querySelector('[role=dialog]')).not.toBeNull();
@@ -264,24 +295,18 @@ describe('saved workflow preview', () => {
         confirm().click();
       });
       expect(run).not.toHaveBeenCalled();
-      connection.supportedCommands = {
-        workflowToolFeatures: { runSavedArgs: true },
-      };
+      connection.supportedCommands.workflowToolFeatures.runSavedArgs = true;
       await act(async () => render());
       expect(confirm().disabled).toBe(false);
       expect(dialog.querySelector('textarea')!.value).toBe('"keep me"');
-      connection.supportedCommands = {
-        workflowToolFeatures: { runSavedArgs: false },
-      };
+      connection.supportedCommands.workflowToolFeatures.runSavedArgs = false;
       await act(async () => render());
       await act(async () => {
         host.querySelector('button')!.click();
       });
       expect(run).not.toHaveBeenCalled();
     } finally {
-      connection.supportedCommands = {
-        workflowToolFeatures: { runSavedArgs: true },
-      };
+      connection.supportedCommands.workflowToolFeatures.runSavedArgs = true;
     }
   });
   it.each([

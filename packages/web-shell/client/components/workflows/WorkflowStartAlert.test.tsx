@@ -16,7 +16,7 @@ const { actions, connection } = vi.hoisted(() => {
   const connection = {
     sessionId: 'a',
     supportedCommands: {
-      workflowToolFeatures: { runSavedArgs: false },
+      workflowToolFeatures: { runSavedArgs: false, runSavedBudget: false },
       savedWorkflows: [{ name: 'audit', source: 'project' }],
     },
   };
@@ -79,6 +79,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   connection.supportedCommands.workflowToolFeatures.runSavedArgs = false;
+  connection.supportedCommands.workflowToolFeatures.runSavedBudget = false;
 });
 
 async function confirmRun() {
@@ -151,6 +152,32 @@ it('leaves focus on another control when the launch finishes', async () => {
   await act(async () => create.focus());
   await act(async () => request.resolve({ started: true }));
   expect(document.activeElement).toBe(create);
+});
+
+it('passes the budget and typed inputs to the previewed session', async () => {
+  connection.supportedCommands.workflowToolFeatures = {
+    runSavedArgs: true,
+    runSavedBudget: true,
+  };
+  actions.runSavedWorkflow.mockResolvedValueOnce({ started: true });
+  await show();
+  await act(async () => run().click());
+  const input = document.querySelector<HTMLInputElement>('fieldset input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, '2');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(actions.runSavedWorkflow).not.toHaveBeenCalled();
+  await confirmRun();
+  expect(actions.runSavedWorkflow).toHaveBeenCalledExactlyOnceWith(
+    'audit',
+    { dry: false },
+    { maxAgents: 2 },
+    'a',
+  );
 });
 
 it('requires confirmation for each parameterized attempt and classifies the rejection', async () => {

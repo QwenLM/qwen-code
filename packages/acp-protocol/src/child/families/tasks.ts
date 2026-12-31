@@ -197,7 +197,7 @@ export interface ServeSessionSavedWorkflowDetail {
   /** Unvalidated literal meta.inputs for the launch form, never executed. */
   inputs?: unknown;
   preview?: {
-    error?: 'syntax' | 'agent' | 'parallel' | 'pipeline';
+    error?: 'syntax' | 'determinism' | 'agent' | 'parallel' | 'pipeline';
     fanOut?: boolean;
     agentCallSites: number;
     argsMaxDepth: number;

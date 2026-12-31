@@ -3623,34 +3623,39 @@ Controls a workflow run, or starts a new one. The ACP method is
 
 What `taskId` names depends on the action:
 
-| `action`                            | `taskId`                                                           | Starts a run           |
-| ----------------------------------- | ------------------------------------------------------------------ | ---------------------- |
-| `pause`, `resume`, `retry`, `rerun` | the run id                                                         | `retry` and `rerun` do |
-| `delete-history`                    | the run id                                                         | no                     |
-| `preview-run`, `save-run`           | the run id                                                         | no                     |
-| `run-saved`                         | the saved workflow's name, `<extension>:<name>` for an extension's | yes                    |
-| `run-saved-with-budget`             | the saved workflow's name                                          | yes                    |
-| `save-copy`                         | the name of the project copy to create                             | no                     |
-| `run-script`                        | a start key the caller chooses                                     | yes                    |
+| `action`                             | `taskId`                                                           | Starts a run           |
+| ------------------------------------ | ------------------------------------------------------------------ | ---------------------- |
+| `pause`, `resume`, `retry`, `rerun`  | the run id                                                         | `retry` and `rerun` do |
+| `delete-history`                     | the run id                                                         | no                     |
+| `run-saved`, `run-saved-with-budget` | the saved workflow's name, `<extension>:<name>` for an extension's | yes                    |
+| `preview-run`, `save-run`            | the run id                                                         | no                     |
+| `save-copy`                          | the name of the project copy to create                             | no                     |
+| `run-script`                         | a start key the caller chooses                                     | yes                    |
 
-`args`, `sourceRef` and `script` are read by `run-saved`, `run-saved-with-budget`
-and `run-script` (and `save-copy` reads `script` as the new copy's source).
-`args` is bound to the script's `args` global and may be any JSON value;
-`sourceRef` is the caller's own `{id, revision}`, recorded on the run, its
-journal and its snapshot; `script` is the source `run-script` runs and is
-required by it. `budget` is accepted only on `run-saved-with-budget`: a plain
-`run-saved` carrying it is refused with `workflow_invalid_params`, and a
-budgeted action without a valid budget is refused the same way. `preview-run`
-returns `{"changed": false, "preview": {"script": "...", "digest": "..."}}` for a
-completed, unnamed run owned by the session; `save-run` takes `capture` with
-that digest and the new name, and answers `{"changed": false, "exists": true}`
-when the name is taken (as does `save-copy`, which also takes
-`{"changed": false, "exists": true}` from its colliding write). Both save
-actions write a new project workflow only, never overwrite, and require a
-trusted folder; `preview-run` and `save-run` require a session-bound client id
-(`client_id_required` otherwise). A retry or rerun
-replays the original run's own `args` and `sourceRef` — that is what makes it
-the same run — so those fields are ignored alongside the control actions.
+Both saved starts and `run-script` accept `args` and `sourceRef`.
+`args` binds any JSON value to the script's `args` global. The caller's
+`sourceRef` (`{id, revision}`) is recorded on the run, its journal and its
+snapshot. `run-script` requires the `script` source to execute.
+
+`save-copy` takes the new copy's source in `script`. For a completed, unnamed
+run owned by the session, `preview-run` returns
+`{"changed": false, "preview": {"script": "...", "digest": "..."}}`.
+`save-run` takes `capture` with that digest and the new name. Both save actions
+create a new project workflow in a trusted folder and return
+`{"changed": false, "exists": true}` on a name collision.
+
+Use `run-saved-with-budget` only when the session advertises `runSavedBudget`.
+It requires a nonempty `budget` object separate from `args`. Other actions
+reject `budget`. The optional `maxAgents`, `concurrency` and `maxOutputTokens`
+fields take positive safe integers and can only tighten host limits. Reaching
+the reported output limit stops new dispatches. In-flight agents can overshoot.
+Choose the optional `defaultModel` from the saved definition's
+`preview.defaultModels`. It applies to calls that specify neither a model nor
+an agent type. The limits and model selection expire after this run.
+
+A retry or rerun replays the original run's own `args` and
+`sourceRef` — that is what makes it the same run — so those fields are ignored
+alongside the control actions.
 
 A started run is session-owned: it runs in the background without an approval
 prompt, and its completion reaches the session's completion channel. It is a
@@ -3720,8 +3725,8 @@ returns HTTP 403 (`client_id_required`). Only completed, unnamed runs with a
 script owned by the session can have `captureAvailable` on the task.
 `workflowToolFeatures` also carries `nameOnly`, true when the
 session's model may run named workflows only (`tools.workflowNameOnly`): the
-model's own `script` and `scriptPath` calls are refused, while every action
-above, `run-script` included, still starts runs. `retryHistorical` is true when
+model's own `script` and `scriptPath` calls are refused. This restriction
+does not apply to user-initiated starts, including `run-script`. `retryHistorical` is true when
 `retry` and `rerun` accept a run restored from history; an older daemon answers
 them with `{"changed": false}`, so a client should offer those controls for a
 history entry only when it is reported.

@@ -61,7 +61,6 @@ import {
 import {
   MAX_TOKENS_PER_WORKFLOW_ENV,
   WorkflowBudgetImpl,
-  type WorkflowBudgetSource,
   type WorkflowRunLimits,
 } from '../../agents/runtime/workflow-budget.js';
 import {
@@ -1104,7 +1103,7 @@ function buildLivePhaseTreeDisplay(entry: WorkflowTask): string {
 function resolveUsageBanner(
   config: Config,
   registry: { shouldShowUsageWarning(): boolean } | undefined,
-  budget: UsageBannerBudget,
+  budget: WorkflowBudgetImpl,
 ): string {
   if (!registry) return '';
   if (config.getSkipWorkflowUsageWarning?.()) return '';
@@ -1417,13 +1416,6 @@ function buildWorkflowGrantRule(
   return `${getRuleDisplayName(resolveToolName(ToolNames.WORKFLOW))}(${key}:${value},${WORKFLOW_RULE_DIGEST_KEY}:${digest})`;
 }
 
-/** What the usage banner needs to know about the budget a run will get. */
-interface UsageBannerBudget {
-  readonly total: number | null;
-  readonly source?: WorkflowBudgetSource;
-  readonly directiveText?: string;
-}
-
 /**
  * P5 T7: build the one-time usage-warning banner. Three shapes:
  * (a) `total === null` — explain the uncapped state and both ways to cap it;
@@ -1435,7 +1427,7 @@ interface UsageBannerBudget {
  * separates cleanly from the fenced JSON code block that follows in
  * `returnDisplay`.
  */
-function buildUsageBanner(budget: UsageBannerBudget): string {
+function buildUsageBanner(budget: WorkflowBudgetImpl): string {
   // Banner says "soft cap" rather than "hard ceiling" because the gate
   // is checked at dispatch ENTRY — concurrent fan-out can overshoot by
   // up to (concurrency_window - 1) × per_dispatch_tokens before the
@@ -1451,12 +1443,15 @@ function buildUsageBanner(budget: UsageBannerBudget): string {
     );
   }
   if (budget.source === 'directive') {
+    const runCap = budget.runCap();
     return (
       `> This turn's output-token target is ${budget.total}` +
       (budget.directiveText
         ? ` (set by \`${budget.directiveText}\` in your message)`
         : '') +
-      `; workflow agent() calls stop once the turn's spend reaches it. ` +
+      (runCap === null
+        ? `. New workflow agent() calls stop once the turn reaches this target. `
+        : `. New workflow agent() calls stop when the turn reaches this target or this run reports ${runCap} output tokens, whichever comes first. `) +
       `Suppress this notice with \`skipWorkflowUsageWarning: true\` ` +
       `in settings.\n\n`
     );
