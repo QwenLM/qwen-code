@@ -42,6 +42,7 @@ export function useTerminalManager(scope?: TerminalScope) {
   const [open, setOpen] = useState(false);
   const focus = useRef<(() => void) | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const emptyActionFocus = useRef<HTMLButtonElement>(null);
   useEffect(
     () => setOpen(false),
     [scope?.cwd, scope?.sessionId, scope?.catalog?.client],
@@ -69,6 +70,7 @@ export function useTerminalManager(scope?: TerminalScope) {
     open,
     focus,
     returnFocus,
+    emptyActionFocus,
     show,
     dismiss: () => setOpen(false),
   };
@@ -93,6 +95,8 @@ export function terminalManagerEmptyActions(
           key: manager.item.key,
           icon: <SquareTerminalIcon strokeWidth={1.6} aria-hidden="true" />,
           title: manager.item.label,
+          testId: 'right-panel-manage-terminals',
+          buttonRef: manager.emptyActionFocus,
           onSelect: (event?: MouseEvent<HTMLButtonElement>) =>
             manager.show(event?.currentTarget ?? trigger),
         },
@@ -117,15 +121,20 @@ export function TerminalManagerHost({
 }) {
   const restoreFocus = () => {
     const returnTarget = manager.returnFocus.current;
+    const fallback = fallbackFocus?.isConnected
+      ? fallbackFocus
+      : manager.emptyActionFocus.current?.isConnected
+        ? manager.emptyActionFocus.current
+        : null;
     const target =
       returnTarget &&
       returnTarget !== document.body &&
       returnTarget !== document.documentElement &&
       !returnTarget.closest('[role="alert"]')
         ? returnTarget
-        : fallbackFocus;
+        : fallback;
     if (target?.isConnected) target.focus();
-    if (document.activeElement !== target) fallbackFocus?.focus();
+    if (document.activeElement !== target) fallback?.focus();
   };
   return (
     <TerminalResources
@@ -267,10 +276,15 @@ export function TerminalResources({
 
   const matches = (tab: Tab) =>
     tab.kind === 'terminal' && tab.workspaceCwd === cwd;
-  const rows: { tab: Tab; owner: string; target?: string }[] = [];
+  const rows: {
+    tab: Tab;
+    owner: string;
+    sessionId?: string;
+    target?: string;
+  }[] = [];
   for (const tab of tabs) {
     if (tab.kind === 'terminal' && matches(tab))
-      rows.push({ tab, owner: m.current });
+      rows.push({ tab, owner: m.current, sessionId });
   }
   if (catalog && page && page !== 'failed') {
     for (const session of page.sessions) {
@@ -290,10 +304,21 @@ export function TerminalResources({
             owner:
               session.displayName?.trim() ||
               `${t('sidebar.untitledSession')} · ${session.sessionId.slice(0, 8)}`,
+            sessionId: session.sessionId,
             target: session.sessionId,
           });
       }
     }
+  }
+  const ownerSessions = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const ids = ownerSessions.get(row.owner) ?? new Set<string>();
+    if (row.sessionId) ids.add(row.sessionId);
+    ownerSessions.set(row.owner, ids);
+  }
+  for (const row of rows) {
+    if ((ownerSessions.get(row.owner)?.size ?? 0) > 1 && row.sessionId)
+      row.owner = `${row.owner} · ${row.sessionId.slice(0, 8)}`;
   }
   const names = new Map<string, number>();
   for (const { owner, tab } of rows) {

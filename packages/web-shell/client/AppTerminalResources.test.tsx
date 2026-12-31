@@ -32,6 +32,56 @@ const activeTerminal = () =>
     .querySelector('[data-terminal-id][data-enabled="true"]')
     ?.getAttribute('data-terminal-id');
 
+function seedRemoteFixture(trusted = true) {
+  mockConnection.capabilities.features = ['web_terminal'];
+  mockWorkspace.capabilities = {
+    workspaceCwd: cwd,
+    features: ['workspace_qualified_rest_core'],
+    workspaces: [{ id: 'primary', cwd, primary: true, trusted }],
+  } as typeof mockWorkspace.capabilities;
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...mockWorkspace.client.workspaceByCwd(),
+    listWorkspaceSessions: async () => [
+      { sessionId: 'session-2', workspaceCwd: cwd, displayName: 'Project B' },
+    ],
+  });
+  localStorage.setItem(
+    storageKey,
+    JSON.stringify({
+      v: 1,
+      [`${cwd}\0session-1`]: {
+        open: true,
+        activeTabId: 'terminal:Source',
+        tabs: [terminal('Source')],
+      },
+      [targetKey]: {
+        open: false,
+        activeTabId: 'terminal:Build',
+        tabs: [terminal('Build'), terminal('Tests')],
+      },
+    }),
+  );
+}
+async function openTerminalManager(language: 'en' | 'zh-CN' = 'en') {
+  const zh = language === 'zh-CN';
+  act(() => {
+    document
+      .querySelector(`button[aria-label="${zh ? '添加页签' : 'Add panel'}"]`)!
+      .dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+  });
+  await flush();
+  act(() => {
+    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      .find(
+        (node) => node.textContent === (zh ? '管理终端' : 'Manage terminals'),
+      )!
+      .click();
+  });
+  await flush();
+}
+
 async function jumpToTests(
   targetOpen = false,
   direct = false,
@@ -84,6 +134,9 @@ async function jumpToTests(
     expect(fullscreenButton).not.toBeNull();
     act(() => fullscreenButton!.click());
     await flush();
+    expect(
+      document.querySelector('button[aria-label="Exit fullscreen"]'),
+    ).not.toBeNull();
   }
   act(() => {
     document
@@ -233,6 +286,96 @@ it('shows a localized message when opening a remote terminal fails', async () =>
   );
 });
 
+it('does not toast when a remote terminal open is aborted', async () => {
+  seedRemoteFixture();
+  mockSessionActions.loadSession.mockRejectedValueOnce(
+    Object.assign(new Error('cancelled'), { name: 'AbortError' }),
+  );
+  const onToast = vi.fn();
+  renderApp({ onToast, rightPanel: { items: ['terminal'] } });
+  await flush();
+  await openTerminalManager();
+  act(() =>
+    document
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Open: Project B · Tests"]',
+      )!
+      .click(),
+  );
+  await flush();
+  expect(onToast).not.toHaveBeenCalled();
+});
+
+it('does not expose terminal management in an untrusted workspace', async () => {
+  seedRemoteFixture(false);
+  mockWorkspace.client.workspaceByCwd.mockClear();
+  mockWorkspace.client.listWorkspaceSessions.mockClear();
+  renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  const add = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Add panel"]',
+  );
+  expect(add).not.toBeNull();
+  act(() =>
+    add!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  );
+  await flush();
+  expect(
+    Array.from(document.querySelectorAll('[role="menuitem"]')).some(
+      (node) => node.textContent === 'Manage terminals',
+    ),
+  ).toBe(false);
+});
+
+it('does not open a pending remote jump after its tab bar closes the panel', async () => {
+  seedRemoteFixture();
+  let finishLoad!: () => void;
+  mockSessionActions.loadSession.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finishLoad = resolve;
+      }),
+  );
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const { rerender } = renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  await openTerminalManager();
+  act(() =>
+    document
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Open: Project B · Tests"]',
+      )!
+      .click(),
+  );
+  await flush();
+  const closeSource = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Terminate and close: Source"]',
+  )!;
+  expect(closeSource).not.toBeNull();
+  act(() => closeSource.click());
+  await flush();
+  act(() => finishLoad());
+  mockConnection.sessionId = 'session-2';
+  rerender();
+  await flush();
+  expect(document.querySelector('[data-terminal-id]')).toBeNull();
+  confirm.mockRestore();
+});
+
+it('closes the terminal manager when the active session changes', async () => {
+  seedRemoteFixture();
+  const { rerender } = renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  await openTerminalManager();
+  expect(document.querySelector('[data-slot="dialog-content"]')).not.toBeNull();
+  mockConnection.sessionId = 'session-2';
+  rerender();
+  await flush();
+  expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull();
+});
+
 it('keeps the manager mounted when closing the last local terminal tab', async () => {
   mockConnection.capabilities.features = ['web_terminal'];
   mockWorkspace.capabilities = {
@@ -295,6 +438,18 @@ it('keeps the manager mounted when closing the last local terminal tab', async (
     document.querySelector('button[aria-label="Open: Project B · Tests"]'),
   ).not.toBeNull();
   expect(document.activeElement).toBe(content);
+  const emptyManage = document.querySelector<HTMLButtonElement>(
+    '[data-testid="right-panel-manage-terminals"]',
+  )!;
+  expect(emptyManage).not.toBeNull();
+  await act(async () => {
+    content.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull();
+  expect(document.activeElement).toBe(emptyManage);
   confirm.mockRestore();
 });
 

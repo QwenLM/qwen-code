@@ -561,7 +561,6 @@ export function TerminalPanel({
         </TerminalToolbar>
       )}
       {active &&
-        onManage &&
         capacity &&
         (capacity === 'limit'
           ? status === 'failed'
@@ -575,13 +574,15 @@ export function TerminalPanel({
             <span className="flex-[1_1_12rem]">
               {terminalResources[language][capacity]}
             </span>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={(event) => onManage(event.currentTarget)}
-            >
-              {terminalResources[language].manage}
-            </Button>
+            {onManage && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={(event) => onManage(event.currentTarget)}
+              >
+                {terminalResources[language].manage}
+              </Button>
+            )}
           </div>
         )}
       {runtime === 'failed' && (

@@ -322,6 +322,44 @@ describe('TerminalPanel', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
+  it('shows capacity guidance without a manager and hides it when inactive', async () => {
+    act(() => root.render(<TerminalPanel terminalId="terminal:one" />));
+    await act(async () => vi.dynamicImportSettled());
+    const ws = FakeWebSocket.instances[0]!;
+    act(() => {
+      ws.open();
+      ws.closeWith(1013, 'Terminal is being created');
+    });
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('may have been reached');
+    expect(alert?.querySelector('button')).toBeNull();
+    act(() =>
+      root.render(<TerminalPanel terminalId="terminal:one" active={false} />),
+    );
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('shows limit guidance without a manager', async () => {
+    act(() => root.render(<TerminalPanel terminalId="terminal:one" />));
+    await act(async () => vi.dynamicImportSettled());
+    const ws = FakeWebSocket.instances[0]!;
+    act(() => {
+      ws.open();
+      ws.message(
+        '\x00' +
+          JSON.stringify({
+            type: 'error',
+            message:
+              'PTY capacity limit reached (QWEN_PTY_ACTIVE_LIMIT, limit 3): full',
+          }),
+      );
+      ws.closeWith(4001);
+    });
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('Concurrent terminal limit reached');
+    expect(alert?.querySelector('button')).toBeNull();
+  });
+
   async function render(active = true): Promise<FakeWebSocket> {
     act(() => {
       root.render(

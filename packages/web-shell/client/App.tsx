@@ -9627,7 +9627,10 @@ export function App({
         if (nextTabs.length === tabs.length) return tabs;
         if (nextTabs.length === 0) {
           if (keepPanelOpen) setActiveArtifactPanelTabId(null);
-          else resetEmptyArtifactPanel();
+          else {
+            terminalJump.cancel();
+            resetEmptyArtifactPanel();
+          }
           return nextTabs;
         }
         if (
@@ -9663,6 +9666,7 @@ export function App({
       hydrateRestoredAttachmentTab,
       hydrateReviewTurnHistoryTab,
       resetEmptyArtifactPanel,
+      terminalJump,
       canCloseTabs,
     ],
   );

@@ -18,6 +18,7 @@ import {
   useRef,
   type MouseEvent,
   type ReactNode,
+  type Ref,
 } from 'react';
 import { languageDirection, useI18n } from '../../i18n';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
@@ -82,6 +83,7 @@ export interface RightPanelEmptyAction {
   busy?: boolean;
   testId?: string;
   chevronStrokeWidth?: number;
+  buttonRef?: Ref<HTMLButtonElement>;
   onSelect?: (event?: MouseEvent<HTMLButtonElement>) => void;
   /** Host-rendered replacement for the standard action button. */
   node?: ReactNode;
@@ -420,6 +422,7 @@ export function RightPanelShell({
                 ) : (
                   <button
                     key={action.key}
+                    ref={action.buttonRef}
                     type="button"
                     className={styles.emptyAction}
                     disabled={action.disabled}

@@ -181,7 +181,7 @@ it('reloads the catalog when the available route changes for the same client', a
   );
 });
 it('distinguishes identical terminal names in sessions with the same title', async () => {
-  const ids = ['12345678-a', '12345678-b'];
+  const ids = ['12345678-a', '87654321-b'];
   vi.mocked(loadSessionCatalogOnce).mockResolvedValueOnce({
     sessions: ids.map((sessionId) => ({
       workspaceCwd: cwd,
@@ -195,11 +195,90 @@ it('distinguishes identical terminal names in sessions with the same title', asy
   );
   expect(buttons).toHaveLength(2);
   expect(buttons[0].ariaLabel).not.toBe(buttons[1].ariaLabel);
-  expect(buttons[0].closest('li')?.textContent).not.toBe(
-    buttons[1].closest('li')?.textContent,
-  );
+  expect(buttons[0].ariaLabel).toContain('12345678');
+  expect(buttons[1].ariaLabel).toContain('87654321');
+  expect(buttons[0].closest('li')?.textContent).toContain('12345678');
+  expect(buttons[1].closest('li')?.textContent).toContain('87654321');
+  expect(dialog.textContent).not.toContain('Tests · #');
+  expect(dialog.textContent).not.toContain(ids[0]);
   act(() => buttons[1].click());
   expect(catalog.locate).toHaveBeenCalledWith(ids[1], 'terminal:two');
+});
+it('shows loading until the catalog resolves', async () => {
+  let finish!: (
+    value: Awaited<ReturnType<typeof loadSessionCatalogOnce>>,
+  ) => void;
+  vi.mocked(loadSessionCatalogOnce).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const dialog = await render();
+  expect(dialog.querySelector('[role="status"]')?.textContent).toContain(
+    'Loading...',
+  );
+  expect(dialog.textContent).not.toContain('Project B');
+  await act(async () =>
+    finish({
+      sessions: [
+        { workspaceCwd: cwd, sessionId: 'visible', displayName: 'Project B' },
+      ],
+    }),
+  );
+  expect(dialog.querySelector('[role="status"]')?.textContent).not.toContain(
+    'Loading...',
+  );
+  expect(dialog.textContent).toContain('Project B');
+});
+it('ignores a stale catalog response after the route changes', async () => {
+  let resolveLegacy!: (
+    value: Awaited<ReturnType<typeof loadSessionCatalogOnce>>,
+  ) => void;
+  let resolveCurrent!: (
+    value: Awaited<ReturnType<typeof loadSessionCatalogOnce>>,
+  ) => void;
+  vi.mocked(loadSessionCatalogOnce)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveLegacy = resolve;
+      }),
+    )
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveCurrent = resolve;
+      }),
+    );
+  const tree = (routeKind: 'legacy' | 'qualified') => (
+    <I18nProvider language="en">
+      <TerminalResources
+        scope={{ cwd, sessionId: 'current', routeKind, catalog }}
+        tabs={[tab]}
+        onClose={onClose}
+        onSelect={onSelect}
+        dismiss={vi.fn()}
+      />
+    </I18nProvider>
+  );
+  await act(async () => root.render(tree('legacy')));
+  await act(async () => root.render(tree('qualified')));
+  await act(async () =>
+    resolveCurrent({
+      sessions: [
+        { workspaceCwd: cwd, sessionId: 'fresh', displayName: 'Fresh' },
+      ],
+    }),
+  );
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('Fresh');
+  await act(async () =>
+    resolveLegacy({
+      sessions: [
+        { workspaceCwd: cwd, sessionId: 'stale', displayName: 'Stale' },
+      ],
+    }),
+  );
+  expect(dialog.textContent).not.toContain('Stale');
+  expect(dialog.textContent).toContain('Fresh');
 });
 it('distinguishes local close actions without renaming the saved tabs', async () => {
   const second = { ...tab, id: 'terminal:other' };
@@ -280,6 +359,9 @@ it('restores only the requested owner and tab once, ignoring superseded navigati
     report: vi.fn(),
   };
   expect(jump.scope({ ...options, enabled: false })).toBeUndefined();
+  expect(
+    jump.scope({ ...options, enabled: true, cwd: undefined }),
+  ).toBeUndefined();
   const scoped = jump.scope({
     ...options,
     enabled: true,
@@ -313,17 +395,114 @@ it('restores only the requested owner and tab once, ignoring superseded navigati
   expect(jump.take(key, [{ ...tab, workspaceCwd: '/other' }])).toBeUndefined();
   remote.locate('other', tab.id);
   expect(jump.take(key, [{ ...tab, id: 'replacement' }])).toBeUndefined();
+  const otherTab = { ...tab, id: 'terminal:other' };
+  remote.locate('other', tab.id);
+  remote.locate('other2', otherTab.id);
+  expect(jump.take(`${cwd}\0other2`, [otherTab])).toBe(otherTab.id);
+  expect(jump.take(key, [tab])).toBeUndefined();
 });
 
-it('never queries sessions in current-only mode', async () => {
-  const dialog = await render(false);
-  expect(loadSessionCatalogOnce).not.toHaveBeenCalled();
-  act(() =>
-    dialog
-      .querySelector<HTMLButtonElement>(
-        'button[aria-label="Open: Current session · Build"]',
-      )!
-      .click(),
+it('ignores rejections from superseded jumps', async () => {
+  const report = vi.fn();
+  const invocation = { current: 0 };
+  let rejectStale!: (error: Error) => void;
+  const staleLoad = vi.fn(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        rejectStale = reject;
+      }),
   );
+  const stale = createTerminalJump();
+  const staleRemote = stale.scope({
+    enabled: true,
+    cwd,
+    sessionId: 'current',
+    client: catalog.client,
+    panels: { current: {} },
+    keyFor: (id: string, dir: string) => `${dir}\0${id}`,
+    load: staleLoad,
+    invocation,
+    report,
+  })!.catalog!;
+  staleRemote.locate('other', tab.id);
+  invocation.current++;
+  await act(async () => {
+    rejectStale(new Error('stale'));
+    await Promise.resolve();
+  });
+  expect(report).not.toHaveBeenCalled();
+
+  let rejectFirst!: (error: Error) => void;
+  const otherTab = { ...tab, id: 'terminal:other' };
+  const secondLoad = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        }),
+    )
+    .mockImplementationOnce(() => new Promise<void>(() => {}));
+  const second = createTerminalJump();
+  const secondRemote = second.scope({
+    enabled: true,
+    cwd,
+    sessionId: 'current',
+    client: catalog.client,
+    panels: { current: {} },
+    keyFor: (id: string, dir: string) => `${dir}\0${id}`,
+    load: secondLoad,
+    invocation: { current: 0 },
+    report,
+  })!.catalog!;
+  secondRemote.locate('first', tab.id);
+  secondRemote.locate('second', otherTab.id);
+  await act(async () => {
+    rejectFirst(new Error('old'));
+    await Promise.resolve();
+  });
+  expect(report).not.toHaveBeenCalled();
+  expect(second.take(`${cwd}\0second`, [otherTab])).toBe(otherTab.id);
+  expect(second.take(`${cwd}\0first`, [tab])).toBeUndefined();
+});
+
+it('hands focus to the selected terminal and dismisses on local open', async () => {
+  const restoreFocus = vi.fn();
+  const focusSelected = vi.fn();
+  const dismiss = vi.fn();
+  function Manager() {
+    const [open, setOpen] = useState(true);
+    return open ? (
+      <I18nProvider language="en">
+        <TerminalResources
+          scope={{ cwd, sessionId: 'current' }}
+          tabs={[tab]}
+          onClose={onClose}
+          onSelect={onSelect}
+          restoreFocus={restoreFocus}
+          focusSelected={focusSelected}
+          dismiss={() => {
+            dismiss();
+            setOpen(false);
+          }}
+        />
+      </I18nProvider>
+    ) : null;
+  }
+  await act(async () => root.render(<Manager />));
+  expect(loadSessionCatalogOnce).not.toHaveBeenCalled();
+  const open = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Open: Current session · Build"]',
+  )!;
+  await act(async () => {
+    open.click();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(dismiss).toHaveBeenCalledOnce();
   expect(onSelect).toHaveBeenCalledWith(tab.id);
+  expect(restoreFocus).toHaveBeenCalledOnce();
+  expect(focusSelected).toHaveBeenCalledOnce();
+  expect(restoreFocus.mock.invocationCallOrder[0]).toBeLessThan(
+    focusSelected.mock.invocationCallOrder[0],
+  );
 });
