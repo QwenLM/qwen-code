@@ -66,6 +66,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/workspace-auto-memory.ts',
+    {
+      reason:
+        'Auto-memory routes resolve core memory lookups under the selected workspace runtime: the process-global memory overrides are checked against the process environment, the reference the daemon cannot apply per runtime.',
+      accesses: { 'computed:key': 1 },
+    },
+  ],
+  [
     'packages/serve/src/hosted-harness-contract.ts',
     {
       reason:
