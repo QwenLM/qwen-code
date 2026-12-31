@@ -22,6 +22,7 @@ export const publicationMessages = {
     forbidden:
       'Publication is not enabled. You can still preview and download HTML.',
     credential: 'Remove credentials before publishing.',
+    prepareFailed: 'Could not check publication. Try again.',
     unknown:
       'Publication outcome unknown. Check the destination before publishing again.',
     ephemeral: 'Published. Registered only for the active session.',
@@ -45,6 +46,7 @@ export const publicationMessages = {
     expired: '确认已过期或无效，请重新核对。',
     forbidden: '未启用发布功能。仍可预览和下载 HTML。',
     credential: '请先移除凭据再发布。',
+    prepareFailed: '核对失败，请重试。',
     unknown: '发布结果未知。请先检查发布目标，再决定是否重新发布。',
     ephemeral: '已发布，仅在当前会话中登记。',
     failed: '已发布，但产物登记失败。',
@@ -67,6 +69,7 @@ export const publicationMessages = {
     expired: '確認已過期或無效，請重新核對。',
     forbidden: '未啟用發布功能。仍可預覽和下載 HTML。',
     credential: '請先移除認證資訊再發布。',
+    prepareFailed: '核對失敗，請重試。',
     unknown: '發布結果未知。請先檢查發布目標，再決定是否重新發布。',
     ephemeral: '已發布，僅在目前的工作階段中登錄。',
     failed: '已發布，但產物登錄失敗。',
@@ -91,6 +94,7 @@ export const publicationMessages = {
     forbidden:
       '公開機能は無効です。プレビューと HTML のダウンロードは引き続き利用できます。',
     credential: '公開前に認証情報を削除してください。',
+    prepareFailed: '公開内容の確認に失敗しました。もう一度お試しください。',
     unknown: '公開結果が不明です。再公開する前に公開先を確認してください。',
     ephemeral: '公開しました。登録は現在のセッションでのみ有効です。',
     failed: '公開しましたが、成果物の登録に失敗しました。',
@@ -117,6 +121,7 @@ export const publicationMessages = {
     forbidden:
       'Публикация не включена. Просмотр и скачивание HTML по-прежнему доступны.',
     credential: 'Удалите учётные данные перед публикацией.',
+    prepareFailed: 'Не удалось проверить публикацию. Повторите попытку.',
     unknown:
       'Результат публикации неизвестен. Перед повторной публикацией проверьте место назначения.',
     ephemeral: 'Опубликовано. Регистрация действует только в текущем сеансе.',
@@ -141,6 +146,7 @@ export const publicationMessages = {
     forbidden:
       'النشر غير مفعّل. لا يزال بإمكانك معاينة التقرير وتنزيله بصيغة HTML.',
     credential: 'أزل بيانات الاعتماد قبل النشر.',
+    prepareFailed: 'تعذّر التحقق من النشر. حاول مرة أخرى.',
     unknown: 'نتيجة النشر غير معروفة. تحقّق من الوجهة قبل إعادة النشر.',
     ephemeral: 'تم النشر. التسجيل صالح للجلسة الحالية فقط.',
     failed: 'تم النشر، لكن تعذّر تسجيل الملف الناتج.',

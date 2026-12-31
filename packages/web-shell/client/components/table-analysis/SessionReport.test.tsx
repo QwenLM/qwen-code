@@ -235,6 +235,10 @@ it('invalidates review on cancellation, timeout and edit even after autosave', a
   expect(h.portal.textContent).toContain('expired');
   await click(review);
   input('new version');
+  expect(h.portal.textContent).not.toContain(confirm);
+  expect(
+    h.portal.querySelector('section[aria-label="Review publication"]'),
+  ).toBeNull();
   await tick(500);
   expect(h.portal.textContent).toContain(review);
   expect(h.portal.textContent).not.toContain(confirm);
@@ -264,6 +268,17 @@ it('discards a late preparation across disconnection and never submits it', asyn
   expect(h.portal.textContent).toContain(review);
   expect(h.portal.querySelector('iframe')).toBeNull();
   expect(publish).not.toHaveBeenCalled();
+  const rejected = Promise.withResolvers<ReturnType<typeof prepared>>();
+  prepare.mockReturnValueOnce(rejected.promise);
+  await click(review);
+  await render(true);
+  await render(false);
+  await act(async () => rejected.reject(new Error('offline')));
+  expect(h.portal.querySelector('[role=alert]')).toBeNull();
+  const button = [...h.portal.querySelectorAll('button')].find(
+    (b) => b.textContent === review,
+  )!;
+  expect(button.disabled).toBe(false);
 });
 
 it('rejects mismatched revisions before showing any confirmation', async () => {
@@ -330,6 +345,9 @@ it.each(['unknown', 'offline', 'local', 'unsafe'])(
         : kind === 'unsafe'
           ? 'unexpected destination'
           : 'outcome unknown',
+    );
+    expect(h.portal.textContent).toContain(
+      local ? 'report-artifacts' : destination.id,
     );
     if (local)
       expect(h.portal.textContent).toContain('report-artifacts/pub/index.html');

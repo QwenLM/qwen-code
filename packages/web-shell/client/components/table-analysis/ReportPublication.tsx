@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { Button } from '../ui/button';
@@ -36,6 +37,7 @@ export function ReportPublication({
   blocks,
   signal,
   paused,
+  disabled,
   busy,
   setBusy,
   showPreview,
@@ -46,6 +48,7 @@ export function ReportPublication({
   blocks: Block[];
   signal: AbortSignal;
   paused: boolean;
+  disabled: boolean;
   busy: Busy;
   setBusy: (value: Busy) => void;
   showPreview: (html: string) => void;
@@ -57,13 +60,20 @@ export function ReportPublication({
   const [review, setReview] = useState<Review>();
   const [result, setResult] = useState<Outcome>();
   const [notice, setNotice] = useState<
-    'expired' | 'forbidden' | 'credential' | 'unknown' | 'unsafe'
+    | 'expired'
+    | 'forbidden'
+    | 'credential'
+    | 'unknown'
+    | 'unsafe'
+    | 'prepareFailed'
   >();
-  const [copy, setCopy] = useState<string>();
+  const [copied, flashCopied] = useCopiedFlash();
+  const [copyFailed, setCopyFailed] = useState(false);
   const pending = useRef(false);
   const panel = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
-    if (!busy && (review || notice)) panel.current?.focus();
+    if (!busy && (review || notice) && document.activeElement === document.body)
+      panel.current?.focus();
   }, [busy, review, notice]);
   useLayoutEffect(() => {
     if (paused && busy !== 'publish' && !result) {
@@ -72,22 +82,26 @@ export function ReportPublication({
     }
   }, [paused, busy, result]);
   useEffect(() => {
-    if (!review || busy || result) return;
+    if (!review || busy || result || notice === 'unknown') return;
+    const remaining = review.expiresAt - Date.now();
+    if (remaining <= 0 || remaining > 2 ** 31 - 1) return;
     const timer = setTimeout(() => {
       setReview(undefined);
       setNotice('expired');
-    }, review.expiresAt - Date.now());
+    }, remaining);
     return () => clearTimeout(timer);
-  }, [review, busy, result]);
+  }, [review, busy, result, notice]);
 
   async function run() {
-    if (paused || busy || pending.current || signal.aborted || !isCurrent())
+    if (
+      paused ||
+      disabled ||
+      busy ||
+      pending.current ||
+      signal.aborted ||
+      !isCurrent()
+    )
       return;
-    if (review && !(review.expiresAt > Date.now())) {
-      setReview(undefined);
-      setNotice('expired');
-      return;
-    }
     pending.current = true;
     setBusy(review ? 'publish' : 'prepare');
     setNotice(undefined);
@@ -98,7 +112,6 @@ export function ReportPublication({
         if (next.revision !== revision) return onFailure({ status: 409 });
         if (!validDestination(next) || !next.html?.trim())
           return setNotice('unsafe');
-        if (!(next.expiresAt > Date.now())) return setNotice('expired');
         showPreview(next.html);
         setReview(next);
       } else {
@@ -114,20 +127,28 @@ export function ReportPublication({
           outcome.status === 'published'
         )
           setResult(outcome);
-        else {
-          setReview(undefined);
-          setNotice('unknown');
-        }
+        else setNotice('unknown');
       }
     } catch (err) {
-      if (signal.aborted || !isCurrent()) return;
-      setReview(undefined);
+      if (signal.aborted || !isCurrent() || !pending.current) return;
       const status =
         err instanceof Object && 'status' in err ? err.status : undefined;
-      if (status === 403) setNotice('forbidden');
-      else if (status === 422) setNotice('credential');
-      else if (review) setNotice(status === 409 ? 'expired' : 'unknown');
-      else onFailure(err);
+      if (status === 403) {
+        setReview(undefined);
+        setNotice('forbidden');
+      } else if (status === 422) {
+        setReview(undefined);
+        setNotice('credential');
+      } else if (review) {
+        if (status === 409) {
+          setReview(undefined);
+          setNotice('expired');
+        } else setNotice('unknown');
+      } else {
+        setReview(undefined);
+        if (status === 409 || status === 400 || status === 413) onFailure(err);
+        else setNotice('prepareFailed');
+      }
     } finally {
       pending.current = false;
       if (!signal.aborted && isCurrent()) setBusy(undefined);
@@ -163,7 +184,7 @@ export function ReportPublication({
           <strong className={isPublic ? 'text-destructive' : undefined}>
             {m[destination.visibility]}
           </strong>
-          {!result && !busy && (
+          {!result && !busy && notice !== 'unknown' && (
             <>
               <p>{m.review}</p>
               {review.checks.sensitiveHeader && <strong>{m.header}</strong>}
@@ -204,16 +225,22 @@ export function ReportPublication({
                 variant="outline"
                 className="justify-self-start"
                 onClick={() => {
-                  if (isCurrent())
-                    void writeClipboardText(link).then(
-                      () => setCopy(t('code.copied')),
-                      () => setCopy(t('trajectory.inspector.copyFailed')),
-                    );
+                  if (!isCurrent()) return;
+                  setCopyFailed(false);
+                  void writeClipboardText(link).then(flashCopied, () =>
+                    setCopyFailed(true),
+                  );
                 }}
               >
                 {m.copy}
               </Button>
-              <span role="status">{copy}</span>
+              <span role="status">
+                {copyFailed
+                  ? t('trajectory.inspector.copyFailed')
+                  : copied
+                    ? t('code.copied')
+                    : ''}
+              </span>
             </>
           ) : (
             destination?.target === 'oss' && <p role="alert">{m.unsafe}</p>
@@ -226,14 +253,18 @@ export function ReportPublication({
             <Button
               key={review ? 'confirm' : 'prepare'}
               className="h-auto min-h-9 max-w-full whitespace-normal"
-              disabled={paused}
+              disabled={paused || disabled}
               variant={isPublic ? 'destructive' : 'outline'}
               onClick={() => void run()}
             >
               {review ? (isPublic ? m.publicConfirm : m.confirm) : m.prepare}
             </Button>
             {review && (
-              <Button variant="ghost" onClick={() => setReview(undefined)}>
+              <Button
+                variant="ghost"
+                disabled={paused || disabled}
+                onClick={() => setReview(undefined)}
+              >
                 {t('common.cancel')}
               </Button>
             )}

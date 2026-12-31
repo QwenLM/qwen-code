@@ -293,7 +293,13 @@ export default function SessionReport({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && busy !== 'put' && busy !== 'delete' && confirmDiscard())
+        if (
+          !open &&
+          busy !== 'put' &&
+          busy !== 'delete' &&
+          busy !== 'publish' &&
+          confirmDiscard()
+        )
           close();
       }}
     >
@@ -431,11 +437,8 @@ export default function SessionReport({
                 revision={saved.revision}
                 blocks={draft.blocks}
                 signal={signal}
-                paused={
-                  paused ||
-                  !!error ||
-                  (!!busy && busy !== 'prepare' && busy !== 'publish')
-                }
+                paused={paused || !!error}
+                disabled={!!busy && busy !== 'prepare' && busy !== 'publish'}
                 busy={
                   busy === 'prepare' || busy === 'publish' ? busy : undefined
                 }
