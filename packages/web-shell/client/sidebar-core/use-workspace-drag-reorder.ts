@@ -15,6 +15,9 @@ import {
   type RefObject,
 } from 'react';
 
+// The drop target reads React state, so the payload only needs to be present.
+const DRAG_MIME = 'application/x-qwen-workspace-key';
+
 export interface WorkspaceDragState {
   key: string;
   targetKey?: string;
@@ -25,7 +28,6 @@ export interface UseWorkspaceDragReorderOptions {
   enabled: boolean;
   visibleKeys: readonly string[];
   resetKey?: string;
-  dataTransferType?: string;
   scrollContainerRef?: RefObject<HTMLElement | null>;
   onDragStartSideEffect?: () => void;
   onReorder: (movedKey: string, targetKey: string, after: boolean) => void;
@@ -57,7 +59,6 @@ export function useWorkspaceDragReorder({
   enabled,
   visibleKeys,
   resetKey,
-  dataTransferType = 'application/x-qwen-workspace-key',
   scrollContainerRef,
   onDragStartSideEffect,
   onReorder,
@@ -113,7 +114,7 @@ export function useWorkspaceDragReorder({
   const startDrag = useCallback(
     (key: string, event: DragEvent<HTMLElement>) => {
       event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData(dataTransferType, key);
+      event.dataTransfer.setData(DRAG_MIME, key);
       dragScrollTopRef.current = scrollContainerRef?.current?.scrollTop;
       onDragStartSideEffectRef.current?.();
       // Moving the source during dragstart cancels native dragging.
@@ -126,7 +127,7 @@ export function useWorkspaceDragReorder({
         }, 0),
       };
     },
-    [dataTransferType, scrollContainerRef],
+    [scrollContainerRef],
   );
 
   const getDragHandleProps = useCallback(

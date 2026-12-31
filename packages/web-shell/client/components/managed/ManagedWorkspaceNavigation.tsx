@@ -514,7 +514,6 @@ export function ManagedWorkspaceNavigation({
     enabled: standaloneReorderEnabled,
     visibleKeys: standaloneOrderedIds,
     resetKey: provider.storageKey,
-    dataTransferType: 'application/x-qwen-managed-workspace-id',
     scrollContainerRef,
     onReorder: (movedId, targetId, after) => {
       saveStandaloneOrder(

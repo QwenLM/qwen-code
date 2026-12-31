@@ -2949,9 +2949,6 @@ export function WebShellSidebar({
       primaryWorkspaceCwd,
       managedOrder?.scope,
     ]),
-    dataTransferType: dualSource
-      ? 'application/x-qwen-workspace-key'
-      : 'application/x-qwen-workspace-cwd',
     scrollContainerRef: sidebarBodyRef,
     onDragStartSideEffect: () => setOpenWorkspaceMenuId(null),
     onReorder: (movedKey, targetKey, after) => {
