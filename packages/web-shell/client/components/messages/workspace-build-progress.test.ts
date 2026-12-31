@@ -28,17 +28,28 @@ function snapshot(text: string, nextLine = true) {
   };
 }
 
-it('recognizes direct and wrapped builds but not chained commands', () => {
+it('recognizes direct, wrapped and filtered builds but not chained commands', () => {
   for (const command of [
     'npm run build',
     'pnpm -r build',
     'corepack pnpm --recursive run build',
+    'timeout 900 npm run build',
+    'CI=1 npm run build',
+    'cd packages/app && npm run build',
+    'pnpm -r --filter web-shell build',
+    'pnpm -r --filter=web-shell run build',
+    'pnpm -r build --silent',
   ])
     expect(isWorkspaceBuild(command)).toBe(true);
   for (const command of [
     'npm test',
     'npm run build && npm test',
+    'CI=1 npm run build && npm test',
+    'pnpm -r build; echo done',
+    'pnpm -r build | tee log',
+    'pnpm -r --filter foo test',
     'echo pnpm -r build',
+    'timeout 900 npm test',
   ])
     expect(isWorkspaceBuild(command)).toBe(false);
 });
@@ -48,11 +59,11 @@ it('advances on complete lines only and deduplicates events and repeated snapsho
   const prefix = '> demo\r\n编译\r\n' + scope + start + start;
   expect(parse(snapshot(prefix + done.slice(0, -2), false))).toEqual({
     done: 0,
-    total: 42,
+    total: 1,
   });
   const one = prefix + done + done;
-  expect(parse(snapshot(one, false))).toEqual({ done: 1, total: 42 });
-  expect(parse(snapshot(one, false))).toEqual({ done: 1, total: 42 });
+  expect(parse(snapshot(one, false))).toEqual({ done: 1, total: 1 });
+  expect(parse(snapshot(one, false))).toEqual({ done: 1, total: 1 });
   expect(
     parse(
       snapshot(
@@ -60,7 +71,7 @@ it('advances on complete lines only and deduplicates events and repeated snapsho
         false,
       ),
     ),
-  ).toEqual({ done: 2, total: 42 });
+  ).toEqual({ done: 2, total: 2 });
 });
 
 it('counts Unicode package paths on trimmed and confirmed lines', () => {
@@ -86,18 +97,18 @@ it('handles every split including the trailing newline removed by the runtime', 
   }
   expect(parse(snapshot(log.slice(0, -1), false))).toEqual({
     done: 1,
-    total: 42,
+    total: 1,
   });
-  expect(parse(snapshot(log))).toEqual({ done: 1, total: 42 });
+  expect(parse(snapshot(log))).toEqual({ done: 1, total: 1 });
 });
 
 it('counts a trailing Done line once without committing partial events', () => {
   const parse = workspaceBuildProgress();
   expect(parse(snapshot(log.slice(0, -2), false))?.done).toBe(0);
-  expect(parse(snapshot(log, false))).toEqual({ done: 1, total: 42 });
+  expect(parse(snapshot(log, false))).toEqual({ done: 1, total: 1 });
   expect(parse(snapshot(log + 'next\n', false))).toEqual({
     done: 1,
-    total: 42,
+    total: 1,
   });
   expect(
     workspaceBuildProgress()(
@@ -108,9 +119,22 @@ it('counts a trailing Done line once without committing partial events', () => {
     )?.done,
   ).toBe(0);
   const gap = workspaceBuildProgress();
-  expect(gap(snapshot(log))).toEqual({ done: 1, total: 42 });
+  expect(gap(snapshot(log))).toEqual({ done: 1, total: 1 });
   expect(
     gap(snapshot(log + 'x'.repeat(buildTailBytes) + '\nmore\n')),
+  ).toBeUndefined();
+});
+
+it('withdraws progress for trimmed pending failures and scopes', () => {
+  const failed = workspaceBuildProgress();
+  expect(failed(snapshot(log, false))).toEqual({ done: 1, total: 1 });
+  expect(
+    failed(snapshot(log + 'packages/bar build: Failed', false)),
+  ).toBeUndefined();
+  const scoped = workspaceBuildProgress();
+  expect(scoped(snapshot(log, false))).toEqual({ done: 1, total: 1 });
+  expect(
+    scoped(snapshot(log + 'Scope: 43 of 44 workspace projects', false)),
   ).toBeUndefined();
 });
 
@@ -123,14 +147,14 @@ it('accepts the pnpm auto-install scope in a fresh workspace', () => {
     'Done in 662ms using pnpm v11.24.0\n';
   const parse = workspaceBuildProgress();
   const base = fresh + start + 'more\n';
-  expect(parse(snapshot(base, false))).toEqual({ done: 0, total: 3 });
+  expect(parse(snapshot(base, false))).toEqual({ done: 0, total: 1 });
   expect(parse(snapshot(base + done, false))).toEqual({
     done: 1,
-    total: 3,
+    total: 1,
   });
   expect(parse(snapshot(base + done + start, false))).toEqual({
     done: 1,
-    total: 3,
+    total: 1,
   });
   const reversed = workspaceBuildProgress();
   expect(
@@ -140,7 +164,39 @@ it('accepts the pnpm auto-install scope in a fresh workspace', () => {
         false,
       ),
     ),
-  ).toEqual({ done: 1, total: 42 });
+  ).toEqual({ done: 1, total: 1 });
+});
+
+it('uses started packages as denominator when Scope includes skipped projects', () => {
+  const head =
+    'Scope: 6 of 7 workspace projects\n' +
+    'Scope: all 7 workspace projects\n' +
+    'packages/a build$ echo a\npackages/b build$ echo b\npackages/c build$ echo c\n';
+  const parse = workspaceBuildProgress();
+  const oneDone = head + 'packages/a build: Done\n';
+  expect(parse(snapshot(oneDone, false))).toEqual({ done: 1, total: 3 });
+  const twoDone = oneDone + 'packages/b build: Done\n';
+  expect(parse(snapshot(twoDone, false))).toEqual({ done: 2, total: 3 });
+  expect(parse(snapshot(twoDone + 'packages/c build: Done\n', false))).toEqual({
+    done: 3,
+    total: 3,
+  });
+  expect(
+    workspaceBuildProgress()(
+      snapshot(
+        'Scope: 6 of 7 workspace projects\npackages/a build$ echo a\npackages/a build: Done\n',
+        false,
+      ),
+    ),
+  ).toEqual({ done: 1, total: 1 });
+  expect(
+    workspaceBuildProgress()(
+      snapshot(
+        'Scope: all 6 workspace projects\npackages/a build$ echo a\npackages/a build: Done\n',
+        false,
+      ),
+    ),
+  ).toEqual({ done: 1, total: 1 });
 });
 
 it('counts an all-selected multi-project build from Scope: all N', () => {
@@ -214,8 +270,8 @@ it('survives control characters stripped across a rolling window', () => {
     const result = sample(cut);
     if (result) last = result;
   }
-  expect(last).toEqual({ done: 0, total: 42 });
-  expect(sample(noisy.length)).toEqual({ done: 1, total: 42 });
+  expect(last).toEqual({ done: 0, total: 1 });
+  expect(sample(noisy.length)).toEqual({ done: 1, total: 1 });
 });
 
 it('keeps counting through repeated log lines without confusing the confirmed boundary', () => {
@@ -318,14 +374,14 @@ it('recovers after a transiently inconsistent runtime sample', () => {
   const base = scope + start + 'more\n';
   const grown = base + 'packages/bar build$ tsc\n';
   const parse = workspaceBuildProgress();
-  expect(parse(snapshot(base, false))).toEqual({ done: 0, total: 42 });
+  expect(parse(snapshot(base, false))).toEqual({ done: 0, total: 1 });
   expect(
     parse({
       ...snapshot(grown, false),
       outputBytes: new TextEncoder().encode(base).length,
     }),
   ).toBeUndefined();
-  expect(parse(snapshot(grown, false))).toEqual({ done: 0, total: 42 });
+  expect(parse(snapshot(grown))).toEqual({ done: 0, total: 2 });
 });
 
 it('corrects a stale byte count across the truncation boundary', () => {
@@ -493,12 +549,12 @@ it('falls back to a shorter valid overlap for repeated content', () => {
     };
   };
   for (const size of [50000, 70000, 100000, 130000]) {
-    expect(parse(sample(size))).toEqual({ done: 0, total: 4 });
+    expect(parse(sample(size))).toEqual({ done: 0, total: 2 });
   }
   for (let size = 160000; size < bytes.length; size += 40000) {
-    expect(parse(sample(size))).toEqual({ done: 1, total: 4 });
+    expect(parse(sample(size))).toEqual({ done: 1, total: 2 });
   }
-  expect(parse(sample(bytes.length))).toEqual({ done: 2, total: 4 });
+  expect(parse(sample(bytes.length))).toEqual({ done: 2, total: 2 });
 });
 
 it('recovers from a stale byte count on a truncated window', () => {
@@ -596,7 +652,7 @@ it('rejects conflicting or malformed install scopes', () => {
     workspaceBuildProgress()(
       snapshot('Scope: all 44 workspace projects\n' + scope + start + done),
     ),
-  ).toEqual({ done: 1, total: 42 });
+  ).toEqual({ done: 1, total: 1 });
 });
 
 it('rejects failures, replacement characters and stays invalid after a bad sample', () => {
@@ -610,7 +666,7 @@ it('rejects failures, replacement characters and stays invalid after a bad sampl
   ).toBeUndefined();
   expect(workspaceBuildProgress()(snapshot(log + '\uFFFD\n'))).toBeUndefined();
   const parse = workspaceBuildProgress();
-  expect(parse(snapshot(log))).toEqual({ done: 1, total: 42 });
+  expect(parse(snapshot(log))).toEqual({ done: 1, total: 1 });
   expect(
     parse(snapshot(log + 'Scope: 41 of 44 workspace projects\n')),
   ).toBeUndefined();
@@ -624,8 +680,8 @@ it('only accepts a rolling tail after a continuous prefix and verified overlap',
   const first = 'a'.repeat(40000) + '\n' + scope + start + 'waiting\n';
   const next = first + 'b'.repeat(40000) + '\n' + done;
   expect(workspaceBuildProgress()(snapshot(next))).toBeUndefined();
-  expect(parse(snapshot(first, false))).toEqual({ done: 0, total: 42 });
-  expect(parse(snapshot(next, false))).toEqual({ done: 1, total: 42 });
+  expect(parse(snapshot(first, false))).toEqual({ done: 0, total: 1 });
+  expect(parse(snapshot(next, false))).toEqual({ done: 1, total: 1 });
   expect(
     parse(snapshot(next + 'c'.repeat(buildTailBytes) + '\n' + log, false)),
   ).toBeUndefined();
@@ -641,8 +697,23 @@ it('rejects lost, replaced and inconsistent output', () => {
     { ...snapshot(log), outputRedirectedTarget: 'elsewhere' },
   ]) {
     const parse = workspaceBuildProgress();
-    expect(parse(snapshot(log))).toEqual({ done: 1, total: 42 });
+    expect(parse(snapshot(log))).toEqual({ done: 1, total: 1 });
     expect(parse(bad)).toBeUndefined();
+  }
+});
+
+it('handles untrusted line separators without backtracking', () => {
+  const segment = 'packages/a build$ tsc ';
+  const body = segment
+    .repeat(Math.floor((buildTailBytes - 1024) / segment.length))
+    .slice(0, -1);
+  for (const separator of ['\r', '\u2028', '\u2029']) {
+    const sample = snapshot(scope + start + body + separator + 'tail', false);
+    const parse = workspaceBuildProgress();
+    const startedAt = performance.now();
+    expect(parse(sample)).toEqual({ done: 0, total: 1 });
+    expect(parse(sample)).toEqual({ done: 0, total: 1 });
+    expect(performance.now() - startedAt).toBeLessThan(200);
   }
 });
 

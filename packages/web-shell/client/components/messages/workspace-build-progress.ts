@@ -8,11 +8,45 @@ import type { DaemonSessionShellTaskRuntime } from '@qwen-code/sdk/daemon';
 import { SHELL_LARGE_TAIL_BYTES } from '../tasks/task-runtime-format';
 
 export const buildTailBytes = SHELL_LARGE_TAIL_BYTES;
-const buildEvent = /^([^:\r\n]+?) build(\$ .+|: Done|: Failed)$/;
+
+type BuildEvent = { path: string; action: 'start' | 'done' | 'failed' };
+
+function parseBuildEvent(line: string): BuildEvent | undefined {
+  if (line.includes('\r') || line.includes('\u2028') || line.includes('\u2029'))
+    return;
+  const firstColon = line.indexOf(':');
+  for (
+    let at = line.indexOf(' build');
+    at >= 0;
+    at = line.indexOf(' build', at + 1)
+  ) {
+    if (!at) continue;
+    if (firstColon >= 0 && firstColon < at) return;
+    const actionAt = at + 6;
+    if (line.length === actionAt + 6 && line.startsWith(': Done', actionAt))
+      return { path: line.slice(0, at), action: 'done' };
+    if (line.length === actionAt + 8 && line.startsWith(': Failed', actionAt))
+      return { path: line.slice(0, at), action: 'failed' };
+    if (line.length > actionAt + 2 && line.startsWith('$ ', actionAt))
+      return { path: line.slice(0, at), action: 'start' };
+  }
+}
 
 export function isWorkspaceBuild(command: string) {
-  return /^(?:npm run build|(?:corepack )?pnpm (?:-r |--recursive )?(?:run )?build)$/.test(
-    command.trim(),
+  let core = command.trim().replace(/^cd[ \t]+[\w./-]+[ \t]*&&[ \t]*/, '');
+  for (;;) {
+    const next = core.replace(
+      /^(?:[A-Za-z_]\w*=[\w./:-]+[ \t]+|timeout[ \t]+\d+[smhd]?[ \t]+)/,
+      '',
+    );
+    if (next === core) break;
+    core = next;
+  }
+  return (
+    !/[;&|\r\n]/.test(core) &&
+    /^(?:npm run build|(?:corepack )?pnpm (?:-r |--recursive )?(?:--filter(?:=| )[^\s;&|]+ )?(?:run )?build)(?: [^\s;&|]+)*$/.test(
+      core,
+    )
   );
 }
 
@@ -76,14 +110,16 @@ export function workspaceBuildProgress() {
       pending.endsWith(' build: Failed')
     )
       return;
-    const last = buildEvent.exec(pending);
+    const last = parseBuildEvent(pending);
     return {
       done:
         done.size +
-        (last?.[2] === ': Done' && started.has(last[1]) && !done.has(last[1])
+        (last?.action === 'done' &&
+        started.has(last.path) &&
+        !done.has(last.path)
           ? 1
           : 0),
-      total,
+      total: started.size,
     };
   };
 
@@ -189,9 +225,9 @@ export function workspaceBuildProgress() {
         }
         return;
       }
-      const event = buildEvent.exec(line);
+      const event = parseBuildEvent(line);
       if (!event) continue;
-      const [, path, action] = event;
+      const { path, action } = event;
       // A rootless workspace that selects every project prints "Scope: all N"
       // for the build itself. Single-project selections use the plain "$ cmd"
       // reporter, so per-package events can only follow all-selected output.
@@ -199,8 +235,8 @@ export function workspaceBuildProgress() {
         total = installedProjects;
         projects = installedProjects;
       }
-      if (!total || action === ': Failed') return;
-      if (action === ': Done') {
+      if (!total || action === 'failed') return;
+      if (action === 'done') {
         if (!started.has(path)) return;
         done.add(path);
       } else {
