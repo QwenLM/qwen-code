@@ -669,6 +669,30 @@ describe('renameWithRetrySync (dependency-injected rename)', () => {
 describe('EXDEV fallback (async + sync)', () => {
   useTmpDir('exdev-fallback-');
 
+  it('retries on the target volume when the staging directory is a separate mount', async () => {
+    const target = existing('schedule', 'OLD');
+    const tempDir = tmp('staging');
+    await fs.mkdir(tempDir);
+    const attempts: string[] = [];
+    await atomicWriteFile(
+      target,
+      'NEW',
+      { tempDir, noFollow: true },
+      {
+        rename: async (src, dest) => {
+          attempts.push(path.dirname(src));
+          expect(read(target)).toBe('OLD');
+          if (path.dirname(src) === tempDir) throw errno('EXDEV');
+          await fs.rename(src, dest);
+        },
+      },
+    );
+
+    expect(attempts).toEqual([tempDir, tmpDir]);
+    expect(read(target)).toBe('NEW');
+    expect(await fs.readdir(tempDir)).toEqual([]);
+  });
+
   it('atomicWriteFile: falls back to direct write on EXDEV, cleans up tmp', async () => {
     const filePath = tmp('exdev.txt');
     await atomicWriteFile(filePath, 'fallback-payload', undefined, {

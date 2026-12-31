@@ -3,7 +3,7 @@
  * session fires file-backed tasks when multiple sessions share a project.
  *
  * Lock file: `~/.qwen/tmp/<project-hash>/scheduled_tasks.lock` (per-machine
- * runtime state — kept out of the working tree, next to the tasks file).
+ * runtime state, separate from the durable schedule).
  * Content: `{ "pid": <number>, "sessionId": "<string>", "lockId": "<string>" }`
  *
  * `lockId` distinguishes lock holders that share a pid and sessionId —
@@ -40,9 +40,6 @@ interface LockContent {
 }
 
 export function getLockFilePath(projectRoot: string): string {
-  // Co-located with the tasks file under the user runtime dir, keyed by a
-  // hash of the project root — the lock is per-machine state and must not
-  // live in (or be committed from) the working tree.
   return path.join(
     Storage.getGlobalTempDir(),
     getProjectHash(projectRoot),

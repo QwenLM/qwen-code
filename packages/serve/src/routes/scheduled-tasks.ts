@@ -32,7 +32,6 @@
 
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { isDeepStrictEqual } from 'node:util';
-import { access } from 'node:fs/promises';
 import { changeLink, lifecycleView } from './pr-link-lifecycle.js';
 import type {
   CronGateStatus,
@@ -44,7 +43,7 @@ import type {
 } from '@qwen-code/qwen-code-core';
 import {
   readCronTasks,
-  getCronFilePath,
+  hasCronTasksFile,
   cronTaskSessionDeletionId,
   cronTaskLegacyDeletionId,
   isCronTaskDeletionObservationIntact,
@@ -222,8 +221,8 @@ export function scheduledTaskSessionName(label: string): string {
 }
 
 /**
- * The workspace a scheduled-task request operates on: the cron file lives under
- * `workspaceCwd`, and `bridge` mints/tears down the task's bound session. A
+ * The project hash of `workspaceCwd` selects the cron file in the runtime
+ * directory, and `bridge` mints/tears down the task's bound session. A
  * missing bridge means tasks are created unbound (shared per-project
  * durable-owner firing) — the same fallback a bridge-less embedding gets.
  */
@@ -2356,12 +2355,7 @@ function registerScheduledTaskCrudRoutes(
         }
         try {
           await runWithScheduledTaskTarget(target, async () => {
-            try {
-              await access(getCronFilePath(workspaceCwd));
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-              throw error;
-            }
+            if (!(await hasCronTasksFile(workspaceCwd))) return;
             await updateCronTasks(
               workspaceCwd,
               (tasks) => {

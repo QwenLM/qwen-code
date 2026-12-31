@@ -4,11 +4,17 @@
 
 Scheduled tasks let Qwen Code re-run a prompt automatically on an interval. Use them to poll a deployment, babysit a PR, check back on a long-running build, or remind yourself to do something later in the session.
 
-Tasks created from the terminal are session-scoped: they live in the current Qwen Code process and are gone when you exit. Nothing is written to disk.
+Tasks created from the terminal are session-scoped by default and disappear when you exit. To keep a task across restarts, ask Qwen Code to make it durable (`CronCreate` with `durable: true`).
 
 Messaging channels use a separate persistent scheduler so results can be pushed back to the originating chat after the current turn. See [Scheduled Channel Loops](./channels/overview#scheduled-channel-loops) for the channel commands, persistence behavior, and delivery constraints.
 
 > **Tip:** Scheduled tasks are enabled by default. To disable them, set `experimental.cron: false` in your [settings](../configuration/settings.md), or set `QWEN_CODE_DISABLE_CRON=1` in your environment.
+
+## Back up durable tasks
+
+Back up `cron/<project-hash>/` under the [runtime directory](../configuration/settings.md) (normally `~/.qwen`, or `QWEN_RUNTIME_DIR` when set). It contains `scheduled_tasks.json` with task definitions and recent runs, and `scheduled_tasks.json.deletions` when deletion history exists. Restore both together and keep the same project path, which determines the hash. Tasks bound to sessions also need their session data. If you use webhooks, back up the separate webhook settings and delivery history in `tmp/<project-hash>/` as well.
+
+When upgrading, stop older processes and keep `tmp/<project-hash>/` until the new version has loaded each project's schedule. Qwen Code moves the files automatically on first access. An existing schedule under `cron/` takes precedence, including an empty schedule. Once migrated, schedules survive a restore that excludes `tmp/`.
 
 ## Workspace in Web Shell
 

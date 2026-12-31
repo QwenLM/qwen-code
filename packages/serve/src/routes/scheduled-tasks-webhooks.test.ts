@@ -17,7 +17,7 @@ import type { Config } from '@qwen-code/qwen-code-core';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { CronScheduler } from '@qwen-code/qwen-code-core/services/cronScheduler.js';
 import {
-  getCronFilePath,
+  getCronFilePaths,
   updateCronTasks,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
@@ -1256,12 +1256,17 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     };
   }
   const webhookPaths = () =>
-    inPrimary(() => ({
-      cronPath: getCronFilePath(primaryWorkspace),
-      webhookPath: getScheduledTaskWebhooksFilePath(primaryWorkspace),
-      deliveriesPath:
-        getScheduledTaskWebhookDeliveriesFilePath(primaryWorkspace),
-    }));
+    inPrimary(() => {
+      const { filePath: cronPath, updateLockPath } =
+        getCronFilePaths(primaryWorkspace);
+      return {
+        cronPath,
+        updateLockPath,
+        webhookPath: getScheduledTaskWebhooksFilePath(primaryWorkspace),
+        deliveriesPath:
+          getScheduledTaskWebhookDeliveriesFilePath(primaryWorkspace),
+      };
+    });
   async function createWebhookTaskWithDelivery(
     app: Express,
     overrides: Record<string, unknown> = {},
@@ -1383,7 +1388,7 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
         sessionMode,
         prompt: 'Old prompt.',
       });
-      const lock = `${webhookPaths().cronPath}.lock`;
+      const lock = webhookPaths().updateLockPath;
       await fsp.writeFile(lock, String(process.pid), 'utf8');
       const patchP = patchT(app, task.id, {
         enabled: false,
@@ -1722,15 +1727,15 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
   });
   it('waits for queued task writes before final persistent validation', async () => {
     const { app, primaryBridgeHarness } = buildApp();
-    const { cronPath } = webhookPaths();
+    const { updateLockPath } = webhookPaths();
     const busyTask = await createWebhookTask(app);
-    await fsp.writeFile(`${cronPath}.lock`, String(process.pid), 'utf8');
+    await fsp.writeFile(updateLockPath, String(process.pid), 'utf8');
     const firstP = triggerBearer(app, busyTask.id, busyTask.secret);
     await delay(50);
     const secondP = triggerBearer(app, busyTask.id, busyTask.secret);
     await delay(50);
     primaryBridgeHarness.pendingInteractionSessions.add(busyTask.sessionId);
-    await fsp.unlink(`${cronPath}.lock`);
+    await fsp.unlink(updateLockPath);
     const [firstRes, secondRes] = await Promise.all([firstP, secondP]);
     expect(
       [firstRes, secondRes].map((res) => [res.status, res.body.code]),

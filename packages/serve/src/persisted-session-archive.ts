@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  getCronFilePath,
+  getCronFilePaths,
   parseCronTasks,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
@@ -160,13 +160,17 @@ function exitedRuntime(file: string, id: string, cwd: string) {
 }
 
 function requiresTaskMaintenance(
-  file: string,
+  { filePath, legacyPath, updateLockPath }: ReturnType<typeof getCronFilePaths>,
   id: string,
   allowUnbound = false,
 ) {
-  if (fs.lstatSync(file + '.lock', { throwIfNoEntry: false })) return true;
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (fs.lstatSync(updateLockPath, { throwIfNoEntry: false })) return true;
+  // Offline checks must see pre-upgrade tasks without migrating them.
+  const legacy = fs.lstatSync(legacyPath, { throwIfNoEntry: false });
+  const durable = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  const stat = durable ?? legacy;
   if (!stat) return false;
+  const file = durable ? filePath : legacyPath;
   if (!stat.isFile() || stat.nlink !== 1) return true;
   const fd = openSyncNoFollow(file, { nonBlocking: true });
   try {
@@ -203,7 +207,7 @@ export function canMoveIdleSession(
   return (
     (!fs.lstatSync(runtime, { throwIfNoEntry: false }) ||
       exitedRuntime(runtime, id, cwd)) &&
-    !requiresTaskMaintenance(getCronFilePath(cwd), id.toLowerCase(), true)
+    !requiresTaskMaintenance(getCronFilePaths(cwd), id.toLowerCase(), true)
   );
 }
 
@@ -215,7 +219,7 @@ function checkMaintenance(
 ) {
   history.assertAvailable();
   const root = history.sessionRuntimeBaseDir;
-  const tasks = getCronFilePath(history.workspaceCwd);
+  const tasks = getCronFilePaths(history.workspaceCwd);
   const discoveryDirs = [
     ...new Set([
       path.resolve(history.discoveryDir ?? resolveDaemonDiscoveryDir()),
@@ -224,7 +228,9 @@ function checkMaintenance(
   ];
   for (const dir of [
     path.join(root, 'tmp'),
-    path.dirname(tasks),
+    tasks.tempDir,
+    path.dirname(path.dirname(tasks.filePath)),
+    path.dirname(tasks.filePath),
     ...discoveryDirs,
     path.dirname(path.dirname(history.chats)),
     path.dirname(history.chats),

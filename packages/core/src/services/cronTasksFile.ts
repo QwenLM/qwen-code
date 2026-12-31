@@ -1,10 +1,7 @@
 /**
- * File I/O for durable cron tasks. Reads/writes the per-project tasks file
- * under the user's runtime dir (`~/.qwen/tmp/<project-hash>/`), NOT the
- * working tree — durable tasks are the user's own automation against a
- * project, not project-shared config, so they live alongside the other
- * per-project-private runtime state (checkpoints, shell history) and never
- * become a committed/pulled prompt-injection surface.
+ * Durable tasks are the user's own automation against a project. Keeping
+ * them under the runtime root (`~/.qwen/cron/<project-hash>/` by default)
+ * avoids pulling scheduled prompts from a checkout and survives tmp cleanup.
  * Session-only tasks never touch this module.
  */
 
@@ -13,7 +10,8 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { Mutex } from 'async-mutex';
 
-import { atomicWriteJSON } from '../utils/atomicFileWrite.js';
+import { atomicWriteFile } from '../utils/atomicFileWrite.js';
+import { openNoFollow } from '../utils/no-follow-open.js';
 import { getProjectHash } from '../utils/paths.js';
 import { Storage } from '../config/storage.js';
 
@@ -379,12 +377,13 @@ export function generateCronTaskId(): string {
   return id;
 }
 
+const CRON_DIR = 'cron';
 const TASKS_FILENAME = 'scheduled_tasks.json';
 
 /** Generic label for the tasks file, for user-facing messages and tool
  * descriptions. The real path is per-project (hashed); this template
  * communicates the location without leaking the hash. */
-export const CRON_TASKS_DISPLAY_PATH = `~/.qwen/tmp/<project-hash>/${TASKS_FILENAME}`;
+export const CRON_TASKS_DISPLAY_PATH = `~/.qwen/${CRON_DIR}/<project-hash>/${TASKS_FILENAME}`;
 
 // Cross-process write-lock tuning for updateCronTasks. Updates hold the
 // lock for single-digit milliseconds, so anything older than STALE_MS is
@@ -584,9 +583,8 @@ async function readTaskDeletionGenerationsOrUnknown(
 }
 
 async function writeTaskDeletionGenerations(
-  filePath: string,
+  write: WriteCronFile,
   deletionState: CronTaskDeletionState,
-  assertCanCommit?: () => void,
 ): Promise<void> {
   const incarnation = deletionState.incarnation ?? randomUUID();
   deletionState.incarnation = incarnation;
@@ -598,36 +596,146 @@ async function writeTaskDeletionGenerations(
     historyLost: deletionState.historyLost,
     entries: [...deletionState.generations],
   };
-  await atomicWriteJSON(`${filePath}.deletions`, state, {
-    noFollow: true,
-    assertCanCommit,
-  });
+  await write(state, '.deletions');
 }
 
+export function getCronFilePaths(projectRoot: string) {
+  const hash = getProjectHash(projectRoot);
+  const dir = path.join(Storage.getRuntimeBaseDir(), CRON_DIR, hash);
+  const tempDir = path.join(Storage.getGlobalTempDir(), hash);
+  const legacyPath = path.join(tempDir, TASKS_FILENAME);
+  return {
+    filePath: path.join(dir, TASKS_FILENAME),
+    legacyPath,
+    updateLockPath: `${legacyPath}.lock`,
+    tempDir,
+  };
+}
+
+type CronPaths = ReturnType<typeof getCronFilePaths>;
+
 export function getCronFilePath(projectRoot: string): string {
-  // Per-project-private, under the user runtime dir — keyed by a hash of
-  // the project root (same scheme as checkpoints/shell-history), so the
-  // file is never in the working tree.
-  return path.join(
-    Storage.getGlobalTempDir(),
-    getProjectHash(projectRoot),
-    TASKS_FILENAME,
+  return getCronFilePaths(projectRoot).filePath;
+}
+
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await fs.lstat(filePath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+// Check tmp first so that a concurrent migration cannot hide both paths.
+export async function hasCronTasksFile(projectRoot: string): Promise<boolean> {
+  const { filePath, legacyPath } = getCronFilePaths(projectRoot);
+  return (await fileExists(legacyPath)) || (await fileExists(filePath));
+}
+
+async function readLegacyFile(filePath: string): Promise<Buffer | undefined> {
+  const handle = await openNoFollow(filePath, { nonBlocking: true }).catch(
+    (error) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    },
   );
+  if (!handle) return undefined;
+  try {
+    if (!(await handle.stat()).isFile()) {
+      throw new Error(`Expected a regular file at ${filePath}`);
+    }
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
+type WriteCronFile = (
+  data: DurableCronTask[] | CronTaskDeletionGenerations | Buffer,
+  suffix?: '' | '.deletions',
+) => Promise<void>;
+
+// Publish the task file last. Even an empty schedule wins over a stale
+// copy in tmp. Retrying after interruption keeps an already moved sidecar.
+async function migrateLegacyFiles(
+  { filePath, legacyPath }: CronPaths,
+  write: WriteCronFile,
+): Promise<void> {
+  if (await fileExists(filePath)) return;
+  const tasks = await readLegacyFile(legacyPath);
+  if (tasks) parseCronTasks(tasks.toString('utf8'), legacyPath);
+  if (!(await fileExists(`${filePath}.deletions`))) {
+    const deletions = await readLegacyFile(`${legacyPath}.deletions`);
+    if (deletions) {
+      await write(deletions, '.deletions');
+      await fs.rm(`${legacyPath}.deletions`, { force: true });
+    }
+  }
+  if (tasks) {
+    await write(tasks);
+    await fs.rm(legacyPath, { force: true });
+  }
+}
+
+async function withCronUpdateLock<T>(
+  paths: CronPaths,
+  action: (write: WriteCronFile) => Promise<T>,
+  assertCanCommit?: () => void,
+): Promise<T> {
+  const { filePath, updateLockPath, tempDir } = paths;
+  const write: WriteCronFile = async (data, suffix = '') => {
+    assertCanCommit?.();
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    const bytes = Buffer.isBuffer(data) ? data : JSON.stringify(data, null, 2);
+    await atomicWriteFile(filePath + suffix, bytes, {
+      tempDir,
+      mode: 0o600,
+      noFollow: true,
+      assertCanCommit,
+    });
+  };
+
+  return getUpdateMutex(filePath).runExclusive(async () => {
+    // Keep the old lock path so upgrades serialize with in-flight writes.
+    const release = await acquireUpdateLock(updateLockPath);
+    try {
+      await migrateLegacyFiles(paths, write);
+      return await action(write);
+    } finally {
+      await release();
+    }
+  });
 }
 
 export async function readCronTasks(
   projectRoot: string,
 ): Promise<DurableCronTask[]> {
-  const filePath = getCronFilePath(projectRoot);
-  let raw: string;
+  const paths = getCronFilePaths(projectRoot);
+  const tasks = await readCronTasksFile(paths.filePath);
+  if (tasks) return tasks;
+
+  // Another process may have finished migrating while we checked tmp.
+  const reread = async () => (await readCronTasksFile(paths.filePath)) ?? [];
+  if (
+    (await fileExists(paths.legacyPath)) ||
+    (await fileExists(`${paths.legacyPath}.deletions`))
+  ) {
+    return withCronUpdateLock(paths, reread);
+  }
+  return reread();
+}
+
+async function readCronTasksFile(
+  filePath: string,
+): Promise<DurableCronTask[] | undefined> {
   try {
-    raw = await fs.readFile(filePath, 'utf-8');
+    return parseCronTasks(await fs.readFile(filePath, 'utf-8'), filePath);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw err;
   }
-
-  return parseCronTasks(raw, filePath);
 }
 
 /** Shared validation for scheduled execution and synchronous archive guards. */
@@ -697,30 +805,21 @@ export async function writeCronTasks(
   tasks: DurableCronTask[],
   options: { assertCanCommit?: () => void } = {},
 ): Promise<void> {
-  const filePath = getCronFilePath(projectRoot);
-  options.assertCanCommit?.();
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  // noFollow: this file lives inside the project working tree, so a cloned
-  // or hand-edited repo could pre-place it as a symlink. Following it would
-  // let any durable write clobber an arbitrary target outside the repo — the
-  // same project-controlled-symlink threat the credential write sites guard
-  // against (see the noFollow docs in atomicFileWrite.ts). Replace the link
-  // with a regular file instead of writing through it.
-  await atomicWriteJSON(filePath, tasks, {
-    noFollow: true,
-    assertCanCommit: options.assertCanCommit,
-  });
+  return withCronUpdateLock(
+    getCronFilePaths(projectRoot),
+    (write) => write(tasks),
+    options.assertCanCommit,
+  );
 }
 
 /**
- * Acquires `<tasksFile>.lock` via exclusive create, retrying until the
+ * Acquires the project update lock via exclusive create, retrying until the
  * holder releases it. Locks older than UPDATE_LOCK_STALE_MS belong to a
  * crashed holder and are stolen. Returns a release function.
  */
 async function acquireUpdateLock(
-  filePath: string,
+  lockPath: string,
 ): Promise<() => Promise<void>> {
-  const lockPath = `${filePath}.lock`;
   await fs.mkdir(path.dirname(lockPath), { recursive: true });
   const deadline = Date.now() + UPDATE_LOCK_TIMEOUT_MS;
 
@@ -844,8 +943,8 @@ export function cronTaskSessionDeletionId(sessionId: string): string {
 /**
  * Applies `mutate` to the on-disk task list in a single read-modify-write
  * cycle. Cycles are serialized — by a mutex within this process, guarded
- * by `<tasksFile>.lock` across processes — so concurrent updates from
- * other sessions sharing the cwd can't clobber each other.
+ * by a lock in the project temp dir across processes — so concurrent
+ * updates from other sessions sharing the cwd can't clobber each other.
  *
  * Returning the input array unchanged signals a no-op: the write is
  * skipped, so other sessions' file watchers don't reload for nothing.
@@ -865,11 +964,12 @@ export async function updateCronTasks(
     ) => void;
   } = {},
 ): Promise<void> {
-  const filePath = getCronFilePath(projectRoot);
-  return getUpdateMutex(filePath).runExclusive(async () => {
-    const release = await acquireUpdateLock(filePath);
-    try {
-      const tasks = await readCronTasks(projectRoot);
+  const paths = getCronFilePaths(projectRoot);
+  const { filePath } = paths;
+  return withCronUpdateLock(
+    paths,
+    async (write) => {
+      const tasks = (await readCronTasksFile(filePath)) ?? [];
       const observedIds = new Set(
         typeof options.observeDeletionIds === 'function'
           ? options.observeDeletionIds(tasks)
@@ -952,19 +1052,12 @@ export async function updateCronTasks(
           );
           deletionState.generations.delete(oldestKey);
         }
-        await writeTaskDeletionGenerations(
-          filePath,
-          deletionState,
-          options.assertCanCommit,
-        );
+        await writeTaskDeletionGenerations(write, deletionState);
       }
-      if (next !== tasks) {
-        await writeCronTasks(projectRoot, next, options);
-      }
-    } finally {
-      await release();
-    }
-  });
+      if (next !== tasks) await write(next);
+    },
+    options.assertCanCommit,
+  );
 }
 
 export async function addCronTask(
@@ -986,15 +1079,8 @@ export async function removeCronTasks(
   options?: { tombstoneOnly?: boolean },
 ): Promise<number> {
   const idSet = new Set(ids);
-  // Avoid creating the tasks directory for a project with no task file. When
-  // the file exists, even a miss records the delete tombstone so an in-flight
-  // cross-process restore cannot resurrect the task.
-  try {
-    await fs.access(getCronFilePath(projectRoot));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
-    throw error;
-  }
+  // With a task file, even a miss must fence an in-flight restore.
+  if (!(await hasCronTasksFile(projectRoot))) return 0;
   let removed = 0;
   await updateCronTasks(
     projectRoot,

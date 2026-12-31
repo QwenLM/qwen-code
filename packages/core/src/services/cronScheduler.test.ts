@@ -869,6 +869,8 @@ describe('CronScheduler', () => {
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, content);
   };
+  const legacyFile = () =>
+    path.join(new Storage(tmpDir).getProjectTempDir(), 'scheduled_tasks.json');
   const lockedBy = async (): Promise<string> =>
     JSON.parse(await fs.readFile(getLockFilePath(tmpDir), 'utf-8')).sessionId;
   // stop() releases the lock fire-and-forget; wait for the unlink.
@@ -908,6 +910,29 @@ describe('CronScheduler', () => {
       scheduler.stop();
       await waitForLockGone();
       await expectTakeover();
+    });
+
+    it('restores a migrated schedule after restarting without the tmp tree', async () => {
+      const lastFiredAt = Date.now();
+      const task = diskTask('migrated', {
+        lastFiredAt,
+        runs: [{ at: lastFiredAt, kind: 'scheduled' }],
+      });
+      await writeRaw(legacyFile(), JSON.stringify([task]));
+      const state = { version: 2, watermark: 4, entries: [['removed', 4]] };
+      await writeRaw(`${legacyFile()}.deletions`, JSON.stringify(state));
+      await scheduler.enableDurable('session-1');
+      expect(jobIds()).toEqual([task.id]);
+      await settle(scheduler);
+      await fs.rm(path.join(tmpDir, 'tmp'), { recursive: true });
+
+      scheduler = new CronScheduler(tmpDir);
+      await scheduler.enableDurable('session-2');
+      expect(await lockedBy()).toBe('session-2');
+      expect(jobIds()).toEqual([task.id]);
+      expect(await readCronTasks(tmpDir)).toEqual([task]);
+      const sidecar = `${getCronFilePath(tmpDir)}.deletions`;
+      expect(JSON.parse(await fs.readFile(sidecar, 'utf8'))).toEqual(state);
     });
 
     it('re-enables under a new sessionId after stop', async () => {
@@ -3127,7 +3152,7 @@ describe('CronScheduler', () => {
       await scheduler.enableDurable('session-1');
 
       // Hold the update lock so createDurable's write parks in lock-retry.
-      const updateLock = `${getCronFilePath(tmpDir)}.lock`;
+      const updateLock = `${legacyFile()}.lock`;
       await writeRaw(updateLock, '99999');
 
       const creating = scheduler.createDurable('* * * * *', 'in flight', true);

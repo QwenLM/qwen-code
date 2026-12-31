@@ -48,7 +48,7 @@ const seedTasksFile = (projectRoot: string, raw: string) =>
 const renameHook = vi.hoisted(() => ({
   current: null as ((src: string) => Promise<void>) | null,
 }));
-const accessHook = vi.hoisted(() => ({
+const lstatHook = vi.hoisted(() => ({
   current: null as ((target: string) => Promise<void>) | null,
 }));
 
@@ -56,10 +56,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
-    access: (async (...args: Parameters<typeof actual.access>) => {
-      if (accessHook.current) await accessHook.current(String(args[0]));
-      return actual.access(...args);
-    }) as typeof actual.access,
+    lstat: (async (...args: Parameters<typeof actual.lstat>) => {
+      if (lstatHook.current) await lstatHook.current(String(args[0]));
+      return actual.lstat(...args);
+    }) as typeof actual.lstat,
     rename: (async (
       src: Parameters<typeof actual.rename>[0],
       dst: Parameters<typeof actual.rename>[1],
@@ -95,7 +95,7 @@ describe('cronTasksFile', () => {
 
   afterEach(async () => {
     renameHook.current = null;
-    accessHook.current = null;
+    lstatHook.current = null;
     Storage.setRuntimeBaseDir(null);
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
@@ -106,13 +106,16 @@ describe('cronTasksFile', () => {
       ids.map((id) => makeTask({ id })),
     );
   const readIds = async () => (await readCronTasks(tmpDir)).map((t) => t.id);
+  const legacyFile = () =>
+    path.join(tmpDir, 'tmp', getProjectHash(tmpDir), 'scheduled_tasks.json');
 
   describe('getCronFilePath', () => {
     it('resolves to the per-project runtime dir, not the working tree', () => {
       const file = getCronFilePath('/project');
       expect(file).toBe(
         path.join(
-          Storage.getGlobalTempDir(),
+          tmpDir,
+          'cron',
           getProjectHash('/project'),
           'scheduled_tasks.json',
         ),
@@ -120,6 +123,41 @@ describe('cronTasksFile', () => {
       // Crucially, not in the project working tree.
       expect(file.startsWith('/project')).toBe(false);
       expect(file).not.toContain(`${path.sep}.qwen${path.sep}scheduled_tasks`);
+    });
+  });
+
+  describe('interrupted migration', () => {
+    const raw = JSON.stringify([makeTask()]);
+    const state = JSON.stringify({
+      version: 2,
+      watermark: 8,
+      entries: [['old', 7]],
+    });
+    const sidecar = () => `${getCronFilePath(tmpDir)}.deletions`;
+
+    it('loads the published task even if tmp cleanup removes its source', async () => {
+      await seedFile(legacyFile(), raw);
+      renameHook.current = () => fs.unlink(legacyFile());
+      expect(await readIds()).toEqual(['test001']);
+    });
+
+    it('resumes after a failed task commit without losing deletion state', async () => {
+      await seedFile(legacyFile(), raw);
+      await seedFile(`${legacyFile()}.deletions`, state);
+      renameHook.current = async (src) => {
+        if (!src.includes('.deletions.')) throw new Error('interrupted');
+      };
+      await expect(readCronTasks(tmpDir)).rejects.toThrow('interrupted');
+      expect(await fs.readFile(legacyFile(), 'utf8')).toBe(raw);
+      expect(await fs.readFile(sidecar(), 'utf8')).toBe(state);
+
+      renameHook.current = null;
+      await Promise.all([
+        readCronTasks(tmpDir),
+        addCronTask(tmpDir, makeTask({ id: 'added' })),
+      ]);
+      expect(await readIds()).toEqual(['test001', 'added']);
+      expect(await fs.readFile(sidecar(), 'utf8')).toBe(state);
     });
   });
 
@@ -163,6 +201,7 @@ describe('cronTasksFile', () => {
 
     it('returns [] when file does not exist', async () => {
       expect(await readCronTasks(tmpDir)).toEqual([]);
+      expect(await fs.readdir(tmpDir)).toEqual([]);
     });
 
     it.each([42, null])('rejects a non-string runId: %j', async (runId) => {
@@ -706,9 +745,9 @@ describe('cronTasksFile', () => {
       const accessed = new Promise<void>((resolve) => {
         markAccessed = resolve;
       });
-      accessHook.current = async (target) => {
+      lstatHook.current = async (target) => {
         if (target !== filePath) return;
-        accessHook.current = null;
+        lstatHook.current = null;
         markAccessed();
         await new Promise<void>((resolve) => {
           releaseAccess = resolve;
@@ -786,12 +825,30 @@ describe('cronTasksFile', () => {
     const readState = async () =>
       JSON.parse(await fs.readFile(statePath(), 'utf8')) as DeletionState;
     const seedStaleLock = async () => {
-      const lockPath = `${getCronFilePath(tmpDir)}.lock`;
+      const lockPath = `${legacyFile()}.lock`;
       await seedFile(lockPath, '99999');
       const past = new Date(Date.now() - 60_000);
       await fs.utimes(lockPath, past, past);
       return lockPath;
     };
+
+    it('keeps the update lock and both staging files in the project temp dir', async () => {
+      const tempDir = path.dirname(legacyFile());
+      const staged: string[] = [];
+      renameHook.current = async (src) => {
+        expect(path.dirname(src)).toBe(tempDir);
+        await fs.access(`${legacyFile()}.lock`);
+        staged.push(path.basename(src));
+      };
+      await updateCronTasks(tmpDir, () => [makeTask()], {
+        deletionIds: ['old'],
+      });
+      expect(staged).toEqual([
+        expect.stringMatching(/^scheduled_tasks\.json\.deletions\..+\.tmp$/),
+        expect.stringMatching(/^scheduled_tasks\.json\..+\.tmp$/),
+      ]);
+      expect(await fs.readdir(tempDir)).toEqual([]);
+    });
 
     it('bounds deletion generations without reusing an evicted generation', async () => {
       await writeCronTasks(tmpDir, []);

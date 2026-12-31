@@ -139,7 +139,10 @@ async function resolveSymlinkChain(filePath: string): Promise<string> {
 export async function atomicWriteFile(
   filePath: string,
   data: string | Buffer,
-  options?: AtomicWriteFileOptions,
+  options?: AtomicWriteFileOptions & {
+    /** Existing staging directory. Defaults to the target's directory. */
+    tempDir?: string;
+  },
   /**
    * Internal test seam — defaults to real `fs.rename` / `fs.writeFile` /
    * `fs.open`. Tests inject overrides to exercise EXDEV fallback and
@@ -265,7 +268,10 @@ export async function atomicWriteFile(
     return;
   }
 
-  const tmpPath = `${targetPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const tmpBase = options?.tempDir
+    ? path.join(options.tempDir, path.basename(targetPath))
+    : targetPath;
+  const tmpPath = `${tmpBase}.${crypto.randomBytes(6).toString('hex')}.tmp`;
 
   try {
     await writeFileImpl(tmpPath, data, writeOptions);
@@ -294,6 +300,16 @@ export async function atomicWriteFile(
 
     // EXDEV: cross-device rename not supported — fall back to direct write.
     if (isNodeError(error) && error.code === 'EXDEV') {
+      // A separate tmp mount still permits atomic replacement by staging
+      // on the target volume. Retry there before the in-place fallback.
+      if (options?.tempDir) {
+        return atomicWriteFile(
+          filePath,
+          data,
+          { ...options, tempDir: undefined },
+          _testFs,
+        );
+      }
       try {
         options?.assertCanCommit?.();
         if (options?.noFollow) {

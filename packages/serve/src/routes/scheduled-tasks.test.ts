@@ -3588,6 +3588,19 @@ describe('scheduled-tasks routes', () => {
     expect(await readCronTasks(h.workspace)).toEqual([existing]);
   });
 
+  it('deletes a legacy task before any other request reads the schedule', async () => {
+    const created = await create({ cron: '0 9 * * *', prompt: 'p' });
+    const id = created.body.id as string;
+    const dir = new Storage(h.workspace).getProjectTempDir();
+    await fsp.rename(
+      getCronFilePath(h.workspace),
+      path.join(dir, 'scheduled_tasks.json'),
+    );
+    const result = await request(h.app).delete(`/scheduled-tasks/${id}`);
+    expect(result.status).toBe(200);
+    expect(await readCronTasks(h.workspace)).toEqual([]);
+  });
+
   it('deletes a task, then 404s on repeat', async () => {
     const created = await create({ cron: '0 9 * * *', prompt: 'x' });
     const id = created.body.id as string;

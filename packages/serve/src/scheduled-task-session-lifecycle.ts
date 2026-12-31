@@ -20,11 +20,10 @@
  * because an in-flight one-shot may be temporarily absent from that file.
  */
 
-import { access } from 'node:fs/promises';
 import type { DurableCronTask } from '@qwen-code/qwen-code-core';
 import {
   cronTaskSessionDeletionId,
-  getCronFilePath,
+  hasCronTasksFile,
   updateCronTasks,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
@@ -140,14 +139,9 @@ export async function removeTasksForSessions(
   options: { assertCanCommit?: () => void } = {},
 ): Promise<void> {
   if (sessionIds.length === 0) return;
-  try {
-    await access(getCronFilePath(projectRoot));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      await reconcileScheduledTaskWebhooks(projectRoot).catch(() => undefined);
-      return;
-    }
-    throw error;
+  if (!(await hasCronTasksFile(projectRoot))) {
+    await reconcileScheduledTaskWebhooks(projectRoot).catch(() => undefined);
+    return;
   }
   let webhookSnapshot: Array<{
     taskId: string;

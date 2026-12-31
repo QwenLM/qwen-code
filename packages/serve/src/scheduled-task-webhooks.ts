@@ -14,6 +14,7 @@ import {
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Request } from 'express';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   getCronFilePath,
   parseCronTasks,
@@ -419,7 +420,7 @@ export async function withScheduledTaskWebhookTaskLock<T>(
   const key = `${path.resolve(workspaceCwd)}\0${taskId}`;
   const lockName = `${createHash('sha256').update(key).digest('hex').slice(0, 32)}.lock`;
   const lockPath = path.join(
-    path.dirname(path.dirname(getCronFilePath(workspaceCwd))),
+    Storage.getGlobalTempDir(),
     'webhook-task-locks',
     lockName,
   );
@@ -445,7 +446,7 @@ export async function withScheduledTaskWebhookTaskLock<T>(
 
 export function getScheduledTaskWebhooksFilePath(workspaceCwd: string): string {
   return path.join(
-    path.dirname(getCronFilePath(workspaceCwd)),
+    new Storage(workspaceCwd).getProjectTempDir(),
     WEBHOOKS_FILE_NAME,
   );
 }
@@ -454,7 +455,7 @@ export function getScheduledTaskWebhookDeliveriesFilePath(
   workspaceCwd: string,
 ): string {
   return path.join(
-    path.dirname(getCronFilePath(workspaceCwd)),
+    new Storage(workspaceCwd).getProjectTempDir(),
     DELIVERIES_FILE_NAME,
   );
 }
