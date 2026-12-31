@@ -20609,11 +20609,14 @@ export function App({
     ],
   );
 
+  const restoredSubmitRef = RetainedUi.useRetainedSubmitRef();
   const retainedWorktree = RetainedUi.useAppRetainedWorktree(
     sessionOpenInvocationRef,
     navigation?.historyRevision,
     navigationRef,
     (error) => reportError(error, t('sessionsOverview.restoreWorktreeFailed')),
+    restoredSubmitRef,
+    sessionWriteBlocked,
   );
 
   const retrySessionPreview = () => {
@@ -27444,6 +27447,7 @@ export function App({
       submitAgentChat,
     ],
   );
+  restoredSubmitRef.current = submitComposerInput;
   const { sessionAgentTail, remoteAgentPanel } = useSessionAgentSurfaces({
     sessionId: connection.sessionId,
     runs: sessionAgentRuns.runs,
@@ -32344,9 +32348,9 @@ export function App({
                           </>
                         }
                         composerRef={setEditorHandle}
-                        onComposerSubmit={submitComposerInput}
+                        onComposerSubmit={retainedWorktree?.send ?? submitComposerInput}
                         onComposerCancel={handleCancel}
-                        composerSubmitBlocked={sessionWriteBlocked}
+                        composerSubmitBlocked={retainedWorktree ? retainedWorktree.submitBlocked || rewindSyncBlocked : sessionWriteBlocked}
                         commands={commands}
                         atWorkspaceCwd={composerWorkspaceCwd}
                         composerScopeKey={resolveComposerScopeKey(
