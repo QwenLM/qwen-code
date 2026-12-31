@@ -7,6 +7,12 @@
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
+import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-protocol/child/families/context-status.js';
+import type {
+  ServeSavedWorkflowMeta,
+  ServeSessionSavedWorkflowDetail,
+  ServeSessionSavedWorkflowStatus,
+} from '@qwen-code/acp-protocol/child/families/tasks.js';
 import {
   createWorkflowRegistryFromConfig,
   getConfigHomeDir,
@@ -17,6 +23,7 @@ import {
   type WorkflowMeta,
   type WorkflowRegistrySource,
 } from '@qwen-code/core';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
 type WorkflowRegistryConfigHost = Parameters<
@@ -27,37 +34,15 @@ type EnabledPluginEntry = NonNullable<
   ReturnType<NonNullable<WorkflowRegistryConfigHost['getEnabledPlugins']>>
 >[number];
 
-const STATUS_SCHEMA_VERSION = 1 as const;
 const MISSING_META_BLOCK_RE =
   /`export const meta = \{ name, description, phases \}` must be the FIRST statement/;
 const META_DECL_PREFIX_RE = /^\s*export\s+const\s+meta\b/;
 
-export type ServeSavedWorkflowSource = 'project' | 'user' | 'extension';
-
-export interface SavedWorkflowMetaWire {
-  name: string;
-  description: string;
-  whenToUse?: string;
-  phases?: Array<{ title: string; detail?: string; model?: string }>;
-}
-
-export interface SessionSavedWorkflowDetailWire {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  name: string;
-  source: ServeSavedWorkflowSource;
-  scriptPath: string;
-  script: string;
-  meta: SavedWorkflowMetaWire | null;
-  metaError?: string;
-}
-
-export interface SessionSavedWorkflowStatusWire {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  name: string;
-  workflow: SessionSavedWorkflowDetailWire | null;
-}
+export type ServeSavedWorkflowSource =
+  ServeSessionSavedWorkflowDetail['source'];
+export type SavedWorkflowMetaWire = ServeSavedWorkflowMeta;
+export type SessionSavedWorkflowDetailWire = ServeSessionSavedWorkflowDetail;
+export type SessionSavedWorkflowStatusWire = ServeSessionSavedWorkflowStatus;
 
 export interface WorkflowRegistryLike {
   resolve(name: string): Promise<{
@@ -345,14 +330,15 @@ export function projectSavedWorkflowMeta(
 }
 
 export async function handleSessionSavedWorkflow(
-  params: Record<string, unknown>,
+  params: { sessionId: string; name: string },
   host: SessionSavedWorkflowHost,
-): Promise<Record<string, unknown>> {
-  const rawSessionId = params['sessionId'];
+): Promise<ServeSessionSavedWorkflowStatus> {
+  const raw = asWireRecord(params);
+  const rawSessionId = raw['sessionId'];
   if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
-  const name = params['name'];
+  const name = raw['name'];
   if (typeof name !== 'string' || name.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing name');
   }
@@ -365,14 +351,13 @@ export async function handleSessionSavedWorkflow(
   }
 
   const envelope = (
-    workflow: SessionSavedWorkflowDetailWire | null,
-  ): Record<string, unknown> =>
-    ({
-      v: STATUS_SCHEMA_VERSION,
-      sessionId,
-      name,
-      workflow,
-    }) satisfies SessionSavedWorkflowStatusWire;
+    workflow: ServeSessionSavedWorkflowDetail | null,
+  ): ServeSessionSavedWorkflowStatus => ({
+    v: STATUS_SCHEMA_VERSION,
+    sessionId,
+    name,
+    workflow,
+  });
 
   const enabled = host.isWorkflowsEnabled
     ? host.isWorkflowsEnabled()

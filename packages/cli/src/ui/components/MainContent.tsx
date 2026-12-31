@@ -245,6 +245,8 @@ export const MainContent = ({
   } = useThoughtExpanded();
   const { expandedBatchIds, toggleBatch } = useToolDetailsExpanded();
   const streamingState = uiState.streamingState;
+  const streamingActiveRef = useRef(streamingState !== StreamingState.Idle);
+  streamingActiveRef.current = streamingState !== StreamingState.Idle;
   const showScrollbar = uiState.showScrollbar ?? true;
   const {
     pendingHistoryItems,
@@ -767,6 +769,7 @@ export const MainContent = ({
             width={Math.max(1, terminalWidth - 4)}
             expanded={expanded}
             interactive={!uiState.dialogsVisible}
+            justAbsorbed={streamingActiveRef.current}
             onToggle={() => {
               if (!expanded) {
                 toggleBatch(expansionKey);

@@ -150,6 +150,7 @@ final class RuntimeObservationCoordinator {
             scanTask = null;
         }
         if (this.stageStore != RuntimeStageStore.NOOP && !closed.get()) {
+            externalRuns.enable();
             long delayMs = Math.max(25L, this.scanInterval.toMillis());
             scanTask = pullerExecutor.scheduleWithFixedDelay(
                     this::safeScanAndDrive, delayMs, delayMs, TimeUnit.MILLISECONDS);

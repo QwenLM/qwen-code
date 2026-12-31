@@ -79,7 +79,7 @@ abstract class HostedExternalWorkerFixture {
     private int sessions;
     String writerLease = "15s";
     boolean serverObserves;
-    boolean workerObserves;
+    boolean workerRefusesBackground;
     Pin extension;
     private HttpServer model;
     private HttpServer provider;
@@ -284,8 +284,8 @@ abstract class HostedExternalWorkerFixture {
         var env = builder.environment();
         env.clear();
         env.putAll(Map.of("PATH", System.getenv("PATH"), "HOME", container.toString()));
-        if (workerObserves) {
-            env.put("QWEN_MANAGED_RUNTIME_OBSERVATION", "1");
+        if (workerRefusesBackground) {
+            env.put("QWEN_MANAGED_RUNTIME_OBSERVATION", "0");
         }
         Process started = builder.start();
         assertThat(started.inputReader(StandardCharsets.UTF_8).readLine()).as("worker ready line").isNotBlank();

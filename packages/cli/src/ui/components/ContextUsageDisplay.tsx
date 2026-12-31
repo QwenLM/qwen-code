@@ -6,6 +6,7 @@
 
 import { Text } from 'ink';
 import { theme } from '../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../utils/surface-color.js';
 import {
   contextUsageLabel,
   formatPercentageUsed,
@@ -41,7 +42,7 @@ export const ContextUsageDisplay = ({
             : theme.text.secondary
       }
       underline={hovered}
-      backgroundColor={hovered ? theme.background.surface : undefined}
+      backgroundColor={hovered ? getInteractiveSurfaceBg() : undefined}
     >
       {percentageUsed}
       {label}

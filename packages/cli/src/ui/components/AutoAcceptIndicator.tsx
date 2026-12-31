@@ -7,6 +7,7 @@
 import type React from 'react';
 import { Text } from 'ink';
 import { theme } from '../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../utils/surface-color.js';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   getApprovalModeCycleHint,
@@ -32,7 +33,7 @@ export const AutoAcceptIndicator: React.FC<AutoAcceptIndicatorProps> = ({
     <Text
       color={hovered ? theme.text.primary : textColor}
       underline={hovered}
-      backgroundColor={hovered ? theme.background.surface : undefined}
+      backgroundColor={hovered ? getInteractiveSurfaceBg() : undefined}
     >
       {textContent}
       {showCycleHint && (
