@@ -135,4 +135,55 @@ describe('useTerminalSize', () => {
     second.unmount();
     expect(process.stdout.listenerCount('resize')).toBe(baseline);
   });
+
+  it('throttles rapid drag-resize bursts to leading + single trailing update', () => {
+    vi.useFakeTimers();
+    try {
+      setStdoutProp('columns', 120);
+      setStdoutProp('rows', 40);
+
+      let renderCount = 0;
+      const { result, unmount } = renderHook(() => {
+        renderCount += 1;
+        return useTerminalSize();
+      });
+      renderCount = 0;
+
+      // First resize propagates synchronously (leading edge)
+      setStdoutProp('columns', 118);
+      act(() => {
+        process.stdout.emit('resize');
+      });
+      expect(result.current).toEqual({ columns: 118, rows: 40 });
+      expect(renderCount).toBe(1);
+
+      // Rapid burst within the throttle window coalesces
+      for (const w of [116, 114, 112, 110]) {
+        setStdoutProp('columns', w);
+        act(() => {
+          process.stdout.emit('resize');
+        });
+      }
+      expect(result.current).toEqual({ columns: 118, rows: 40 });
+      expect(renderCount).toBe(1);
+
+      // Single trailing flush delivers the final width
+      act(() => {
+        vi.advanceTimersByTime(60);
+      });
+      expect(result.current).toEqual({ columns: 110, rows: 40 });
+      expect(renderCount).toBe(2);
+
+      // Duplicate resize with unchanged dimensions does not re-render
+      act(() => {
+        vi.advanceTimersByTime(100);
+        process.stdout.emit('resize');
+      });
+      expect(renderCount).toBe(2);
+
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

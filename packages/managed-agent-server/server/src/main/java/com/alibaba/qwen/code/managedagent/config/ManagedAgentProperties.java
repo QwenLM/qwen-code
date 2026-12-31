@@ -489,8 +489,10 @@ public class ManagedAgentProperties
                     + " and default or auto-edit approval mode");
         }
         // External foreground Shell (#15512 slice C) is its own switch on top
-        // of external files: it never enables the local Shell surface, and it
-        // cannot run under yolo because every command must reach approval.
+        // of external files: it never enables the local Shell surface. The
+        // deployment default must stay asking; a Session owner may select
+        // classifier auto or Full Access afterwards only when the Harness
+        // advertises external-shell-approval-selection/1.
         if (harness.isExternalWorkspaceShellEnabled()
                 && (!isExternalWorkspaceFilesConfigured()
                         || !toolPublication.isEnabled()
@@ -575,6 +577,14 @@ public class ManagedAgentProperties
             if (automation.getScannerThreads() < 1) {
                 throw new IllegalStateException(
                         "Automation scanner-threads must be a positive count.");
+            }
+            if (automation.getScannerQueueCapacity() < 1) {
+                throw new IllegalStateException(
+                        "Automation scanner-queue-capacity must be a positive count.");
+            }
+            if (automation.getScannerPagesPerScan() < 1) {
+                throw new IllegalStateException(
+                        "Automation scanner-pages-per-scan must be a positive count.");
             }
             if (!(automation.getScanDelay().toMillis() > 0)
                     || !(automation.getLease().toMillis() > 0)
@@ -1356,6 +1366,8 @@ public class ManagedAgentProperties
         private int maxSlotsPerTick = 1000;
         private int concurrency = 4;
         private int scannerThreads = 4;
+        private int scannerQueueCapacity = 100;
+        private int scannerPagesPerScan = 1;
     }
 
     /** H5b/H5c: the trusted channel adapter surface and its claim lease. */

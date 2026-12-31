@@ -12,7 +12,10 @@ import path from 'path';
 import type { ToolResultDisplay } from './tools.js';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
-import { SkillManager } from '../skills/skill-manager.js';
+import {
+  SkillManager,
+  resolveProjectSkillsAnchorRoot,
+} from '../skills/skill-manager.js';
 import type { SkillConfig } from '../skills/types.js';
 import type { ToolResult } from './tools.js';
 import { partToString } from '../utils/partUtils.js';
@@ -172,6 +175,9 @@ describe('SkillTool', () => {
           !config.getDisabledSkillNames().has(skill.name.toLowerCase()),
       ),
     } as unknown as Config;
+    // The bare `vi.mock` above auto-mocks the whole module, including the
+    // anchor resolver `skill.ts` calls before recording usage.
+    vi.mocked(resolveProjectSkillsAnchorRoot).mockReturnValue('/test/project');
 
     changeListeners = [];
     mockSkillManager = {
