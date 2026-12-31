@@ -7939,12 +7939,12 @@ export function WebShellSidebar({
   );
 
   const buildSessionTreeRows = useCallback(
-    (treeSessions: readonly DaemonSessionSummary[], scheduledTask = false) =>
+    (treeSessions: readonly DaemonSessionSummary[], runsAsRoots = false) =>
       buildSessionTreeSection<{
         renameFormDisabled?: boolean;
         taskLabel?: string;
       }>(
-        scheduledTask ? withScheduledTaskRoots(sessionTree) : sessionTree,
+        runsAsRoots ? withScheduledTaskRoots(sessionTree) : sessionTree,
         treeSessions,
         (row, tree, extra) => renderSessionRow(row.session, { tree, ...extra }),
       ),
@@ -8042,9 +8042,9 @@ export function WebShellSidebar({
     const resolveSectionPreview = (
       section: Pick<SessionSection, 'id' | 'sessions' | 'hideHeader'>,
       visible: DaemonSessionSummary[],
-      scheduledTask = false,
+      runsAsRoots = false,
     ) => {
-      const tree = buildSessionTreeRows(section.sessions, scheduledTask);
+      const tree = buildSessionTreeRows(section.sessions, runsAsRoots);
       const expanded =
         section.hideHeader ||
         isSessionSectionExpanded(collapsedSessionSectionIds, section.id) ||
@@ -8110,7 +8110,7 @@ export function WebShellSidebar({
       const group = section.group;
       const isScheduledTask = section.kind === 'scheduled-task';
       const { tree, expanded, limitSection, visibleCount } =
-        resolveSectionPreview(section, visible, isScheduledTask);
+        resolveSectionPreview(section, visible, section.kind !== 'recent');
       return (
         <SessionGroupSection
           key={section.id}

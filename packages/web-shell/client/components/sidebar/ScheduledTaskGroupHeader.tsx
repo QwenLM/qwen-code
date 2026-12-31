@@ -7,11 +7,13 @@
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { CalendarClockIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { getScheduledTaskSessionGroup } from './scheduled-task-session-groups';
 import { deriveSidebarRowStatus } from './SessionStatusIcon';
 import styles from './WebShellSidebar.module.css';
 
-/** The rows' own "needs you" tags, counted: the group is usually folded. */
+/**
+ * The rows' own "needs you" tags, counted: the group is usually folded.
+ * Includes the runs' sub-sessions, which are hidden along with them.
+ */
 function ScheduledTaskWaiting({
   sessions,
 }: {
@@ -22,7 +24,6 @@ function ScheduledTaskWaiting({
   let questions = 0;
   let continuations = 0;
   for (const session of sessions) {
-    if (!getScheduledTaskSessionGroup(session)) continue;
     const status = deriveSidebarRowStatus(session, false, false, t);
     if (status.needsUserInput) questions += 1;
     else if (status.attention) approvals += 1;

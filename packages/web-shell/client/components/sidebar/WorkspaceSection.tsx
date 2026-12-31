@@ -1092,12 +1092,13 @@ export function WorkspaceSection({
   );
   const buildSessionTreeRows = (
     treeSessions: readonly DaemonSessionSummary[],
-    taskLabel?: string,
+    {
+      runsAsRoots = false,
+      taskLabel,
+    }: { runsAsRoots?: boolean; taskLabel?: string } = {},
   ) =>
     buildSessionTreeSection(
-      taskLabel === undefined
-        ? sessionTree
-        : withScheduledTaskRoots(sessionTree),
+      runsAsRoots ? withScheduledTaskRoots(sessionTree) : sessionTree,
       treeSessions,
       (row, tree) => renderSessionWithSnippet(row.session, tree, taskLabel),
     );
@@ -1242,8 +1243,13 @@ export function WorkspaceSection({
       : [];
     const { scheduledSections } = partitionScheduledTaskSessions(
       remainingSessions.filter((session) => !assigned.has(session.sessionId)),
+      [...colorSections, ...sections],
     );
-    for (const section of scheduledSections) {
+    for (const section of [
+      ...colorSections,
+      ...sections,
+      ...scheduledSections,
+    ]) {
       for (const session of section.sessions) assigned.add(session.sessionId);
     }
     if (
@@ -1330,7 +1336,7 @@ export function WorkspaceSection({
   const groupedColorEntries =
     rendersSessionBody && groupedSessions && !channelGroupingEnabled
       ? groupedSessions.colorSections.map(({ id, color, sessions }) => {
-          const tree = buildSessionTreeRows(sessions);
+          const tree = buildSessionTreeRows(sessions, { runsAsRoots: true });
           const preview = resolveGroupTreePreview(id, tree.rows);
           return {
             id,
@@ -1347,7 +1353,7 @@ export function WorkspaceSection({
   const groupedSectionEntries =
     rendersSessionBody && groupedSessions && !channelGroupingEnabled
       ? groupedSessions.sections.map(({ group, sessions }) => {
-          const tree = buildSessionTreeRows(sessions);
+          const tree = buildSessionTreeRows(sessions, { runsAsRoots: true });
           const key = `group:${group.id}`;
           const preview = resolveGroupTreePreview(key, tree.rows);
           return {
@@ -1364,7 +1370,10 @@ export function WorkspaceSection({
   const groupedScheduledEntries =
     rendersSessionBody && groupedSessions
       ? groupedSessions.scheduledSections.map((section) => {
-          const tree = buildSessionTreeRows(section.sessions, section.label);
+          const tree = buildSessionTreeRows(section.sessions, {
+            runsAsRoots: true,
+            taskLabel: section.label,
+          });
           const preview = resolveGroupTreePreview(section.id, tree.rows);
           return {
             ...section,

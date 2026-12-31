@@ -50,11 +50,12 @@ async function render(
   sessions: DaemonSessionSummary[],
   searchQuery = '',
   editingSessionId?: string,
+  groups: Array<{ id: string; name: string; color: 'blue' }> = [],
 ) {
   const client = {
     workspaceByCwd: () => ({
       listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions }),
-      listSessionGroups: vi.fn().mockResolvedValue({ groups: [] }),
+      listSessionGroups: vi.fn().mockResolvedValue({ groups }),
     }),
     searchWorkspaceSessions: vi.fn().mockResolvedValue({ results: [] }),
   } as unknown as DaemonClient;
@@ -66,6 +67,8 @@ async function render(
           client={client}
           reloadToken={0}
           expanded
+          organizationEnabled={groups.length > 0}
+          ungroupedLabel="Ungrouped"
           sourceType="default"
           searchQuery={searchQuery}
           editingSessionId={editingSessionId}
@@ -146,6 +149,27 @@ describe('WorkspaceSection scheduled tasks', () => {
     act(() => runRow.querySelector('button')!.click());
     expect(rows()).toEqual(['own', 'run', 'run-child']);
     expect(runRow.nextElementSibling?.getAttribute('data-depth')).toBe('1');
+  });
+
+  it('keeps a sub-session with its run in a named group', async () => {
+    const groups = [{ id: 'g', name: 'Reviews', color: 'blue' as const }];
+    await render([runChild, { ...run, groupId: 'g' }, own], '', '', groups);
+    const members = (label: string) =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          `section[aria-label="${label}"] [data-row-id]`,
+        ),
+        (row) => row.dataset.rowId,
+      );
+    expect(members('Reviews')).toEqual(['run']);
+    expect(members('Ungrouped')).toEqual(['own']);
+
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-row-id="run"] button')!
+        .click(),
+    );
+    expect(members('Reviews')).toEqual(['run', 'run-child']);
   });
 
   it('temporarily shows the run and its child during rename', async () => {
