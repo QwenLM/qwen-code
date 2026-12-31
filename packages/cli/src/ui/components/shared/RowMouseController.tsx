@@ -11,6 +11,10 @@ import { useMouseEvents } from '../../hooks/useMouseEvents.js';
 import { useContextMenu } from '../../context-menu/ContextMenuContext.js';
 import { type MouseEvent } from '../../utils/mouse.js';
 import { findElementAtMouseEvent } from '../../utils/mouse-hit.js';
+import {
+  layoutRowForEvent,
+  measureElementPosition,
+} from '../../utils/measure-element-position.js';
 
 export interface RowMouseControllerProps {
   /** Outer list container node — bounds interactions horizontally. */
@@ -29,6 +33,8 @@ export interface RowMouseControllerProps {
   onHoverLeave?: () => void;
   /** Select the item under the pointer (click). */
   onSelectIndex: (index: number, event: MouseEvent) => void;
+  /** Optional: scroll the list when the mouse wheel turns inside containerRef. */
+  onWheel?: (direction: 'up' | 'down') => void;
 }
 
 /**
@@ -64,6 +70,7 @@ export function RowMouseController({
   onHoverIndex,
   onHoverLeave,
   onSelectIndex,
+  onWheel,
 }: RowMouseControllerProps): null {
   const { rows: terminalHeight } = useTerminalSize();
   // Quiet while the context menu owns the pointer so a click on the menu
@@ -85,6 +92,28 @@ export function RowMouseController({
 
   const handleMouse = useCallback(
     (event: MouseEvent) => {
+      if (
+        (event.name === 'scroll-up' || event.name === 'scroll-down') &&
+        onWheel &&
+        containerRef.current
+      ) {
+        const bounds = measureElementPosition(containerRef.current);
+        const col = event.col - 1;
+        const row = layoutRowForEvent(
+          containerRef.current,
+          event.row,
+          terminalHeight,
+        );
+        if (
+          col >= bounds.x &&
+          col < bounds.x + bounds.width &&
+          row >= bounds.y &&
+          row < bounds.y + bounds.height
+        ) {
+          onWheel(event.name === 'scroll-up' ? 'up' : 'down');
+        }
+        return;
+      }
       if (event.name !== 'move' && event.name !== 'left-press') return;
 
       const index = resolveIndex(event);
@@ -101,7 +130,16 @@ export function RowMouseController({
         onSelectIndex(index, event);
       }
     },
-    [resolveIndex, isDisabled, onHoverIndex, onHoverLeave, onSelectIndex],
+    [
+      containerRef,
+      terminalHeight,
+      resolveIndex,
+      isDisabled,
+      onHoverIndex,
+      onHoverLeave,
+      onSelectIndex,
+      onWheel,
+    ],
   );
 
   useMouseEvents(handleMouse, {

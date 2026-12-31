@@ -8,8 +8,10 @@ import { createHash } from 'node:crypto';
 import {
   chmod,
   cp,
+  lstat,
   mkdir,
   mkdtemp,
+  readFile,
   realpath,
   rm,
   symlink,
@@ -89,6 +91,483 @@ describe.skipIf(process.platform === 'win32')(
       }
       return destination;
     };
+    it('stages a bundled JRE and adopts only the authorized explicit directory', async () => {
+      const { resolveManagedUpdate } = await import(
+        './managed-local-update.js'
+      );
+      const source = await install(path.join(directory, 'external'));
+      vi.stubEnv('QWEN_MANAGED_LOCAL_RUNTIME_DIR', source);
+      const entry = path.join(directory, 'cli.js');
+      const runtime = await resolveManagedLocalRuntime(entry);
+      const plan = await resolveManagedUpdate(
+        runtime,
+        'bundled',
+        directory,
+        undefined,
+      );
+      expect(plan?.needsConsent).toBe(true);
+      const jar = Buffer.from('PK\x03\x04new');
+      const digest = createHash('sha256').update(jar).digest('hex');
+      vi.stubGlobal(
+        'fetch',
+        async (url: string) =>
+          new Response(
+            String(url).endsWith('.sha256')
+              ? `${digest}  qwen-managed-agent-server-0.25.4.jar`
+              : jar,
+          ),
+      );
+      const java = path.join(source, 'jre', 'bin', 'java');
+      await writeFile(java, '#!/bin/sh\nexit 1\n');
+      let verificationFailure: Error | undefined;
+      await plan!
+        .prepare({ runtimeVersion: '0.25.4' }, { consent: true })
+        .catch((error) => {
+          verificationFailure =
+            error instanceof Error ? error : new Error(String(error));
+        });
+      expect(verificationFailure?.message).toContain(
+        'runtime verification failed',
+      );
+      expect(verificationFailure?.message).not.toContain('github.com');
+      await writeFile(
+        java,
+        '#!/bin/sh\necho java.specification.version = 21\n',
+      );
+      await writeFile(path.join(source, 'jre', 'shared.txt'), 'shared');
+      await symlink('shared.txt', path.join(source, 'jre', 'link.txt'));
+      const target = `${process.platform}-${process.arch}`;
+      const marker = path.join(
+        directory,
+        'home',
+        'managed-runtime',
+        '0.25.4',
+        target,
+        '.adopted-runtime',
+      );
+      await plan!.prepare({ runtimeVersion: '0.25.4' }, { consent: true });
+      const copiedLink = path.join(
+        directory,
+        'home',
+        'managed-runtime',
+        '0.25.4',
+        target,
+        'jre',
+        'link.txt',
+      );
+      expect((await lstat(copiedLink)).isFile()).toBe(true);
+      expect(await readFile(copiedLink, 'utf8')).toBe('shared');
+      await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await resolveManagedLocalRuntime(entry)).serverJar).toBe(
+        runtime.serverJar,
+      );
+      const adoption = await plan!.commit!({ runtimeVersion: '0.25.4' });
+      expect(adoption?.adoptionMarker).toMatchObject({ previousContent: null });
+      expect(await readFile(marker, 'utf8')).toBe(source);
+      setServeHost({ getVersion: async () => '0.25.4' });
+      const next = await resolveManagedLocalRuntime(entry);
+      expect(next).toMatchObject({
+        adopted: true,
+        serverSha256: digest,
+        source: 'explicit',
+      });
+      expect(next.java).toContain('0.25.4');
+      await writeFile(next.serverJar, 'modified');
+      await expect(
+        plan!.recheck!({ runtimeVersion: '0.25.4' }),
+      ).rejects.toThrow('checksum mismatch');
+      await expect(
+        resolveManagedLocalRuntime(entry, directory),
+      ).rejects.toThrow();
+      adoption!.rollback();
+      await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+    it('reuses an adopted runtime when a newer CLI pins the same runtime version', async () => {
+      const { resolveManagedUpdate } = await import(
+        './managed-local-update.js'
+      );
+      const source = await install(path.join(directory, 'external'));
+      vi.stubEnv('QWEN_MANAGED_LOCAL_RUNTIME_DIR', source);
+      const entry = path.join(directory, 'cli.js');
+      const runtimeVersion = '0.25.3';
+      const bundledManifest = {
+        schemaVersion: 1,
+        protocolVersion: 1,
+        runtimeVersion,
+        serverSha256: manifest['serverSha256'],
+      };
+      const runtime = await resolveManagedLocalRuntime(entry, undefined, {
+        bundledManifest,
+      });
+      const plan = await resolveManagedUpdate(
+        runtime,
+        'bundled',
+        directory,
+        undefined,
+      );
+      const sourceJar = await readFile(path.join(source, 'server.jar'));
+      const jar = Buffer.from('PK\x03\x04reused');
+      const digest = createHash('sha256').update(jar).digest('hex');
+      vi.stubGlobal(
+        'fetch',
+        async (url: string) =>
+          new Response(
+            String(url).endsWith('.sha256')
+              ? `${digest}  qwen-managed-agent-server-${runtimeVersion}.jar`
+              : jar,
+          ),
+      );
+      await writeFile(
+        path.join(source, 'jre', 'bin', 'java'),
+        '#!/bin/sh\necho java.specification.version = 21\n',
+      );
+      await plan!.prepare({ runtimeVersion }, { consent: true });
+      expect(
+        (await plan!.commit!({ runtimeVersion }))?.adoptionMarker,
+      ).toMatchObject({ previousContent: null });
+      setServeHost({ getVersion: async () => '0.25.4' });
+      const next = await resolveManagedLocalRuntime(entry, undefined, {
+        bundledManifest: { ...bundledManifest, serverSha256: digest },
+      });
+      expect(next).toMatchObject({
+        adopted: true,
+        serverSha256: digest,
+        source: 'explicit',
+        runtimeVersion,
+      });
+      expect(next.java).toContain(runtimeVersion);
+      await expect(plan!.recheck!({ runtimeVersion })).resolves.toBeUndefined();
+      const nextPlan = await resolveManagedUpdate(
+        next,
+        'bundled',
+        directory,
+        undefined,
+      );
+      expect(nextPlan?.needsConsent).toBe(false);
+      await nextPlan!.recheck!({ runtimeVersion });
+
+      const nextJar = Buffer.from('PK\x03\x04next');
+      const nextDigest = createHash('sha256').update(nextJar).digest('hex');
+      vi.stubGlobal(
+        'fetch',
+        async (url: string) =>
+          new Response(
+            String(url).endsWith('.sha256')
+              ? `${nextDigest}  qwen-managed-agent-server-0.25.5.jar`
+              : nextJar,
+          ),
+      );
+      await nextPlan!.prepare({ runtimeVersion: '0.25.5' });
+      await nextPlan!.commit!({ runtimeVersion: '0.25.5' });
+      setServeHost({ getVersion: async () => '0.25.5' });
+      const third = await resolveManagedLocalRuntime(entry, undefined, {
+        bundledManifest: {
+          schemaVersion: 1,
+          protocolVersion: 1,
+          runtimeVersion: '0.25.5',
+          serverSha256: nextDigest,
+        },
+      });
+      expect(third).toMatchObject({
+        adopted: true,
+        serverSha256: nextDigest,
+        source: 'explicit',
+        runtimeVersion: '0.25.5',
+      });
+      expect(third.java).toContain('0.25.5');
+      expect(await readFile(path.join(source, 'server.jar'))).toEqual(
+        sourceJar,
+      );
+    });
+    it('re-binds an adopted cache with consent and restores the prior marker on rollback', async () => {
+      const { resolveManagedUpdate } = await import(
+        './managed-local-update.js'
+      );
+      const first = await install(path.join(directory, 'external-a'));
+      const second = await install(path.join(directory, 'external-b'));
+      const runtimeVersion = '0.25.3';
+      const entry = path.join(directory, 'cli.js');
+      const marker = path.join(
+        directory,
+        'home',
+        'managed-runtime',
+        runtimeVersion,
+        `${process.platform}-${process.arch}`,
+        '.adopted-runtime',
+      );
+      const jar = Buffer.from('PK\x03\x04rebind');
+      const digest = createHash('sha256').update(jar).digest('hex');
+      vi.stubGlobal(
+        'fetch',
+        async (url: string) =>
+          new Response(
+            String(url).endsWith('.sha256')
+              ? `${digest}  qwen-managed-agent-server-${runtimeVersion}.jar`
+              : jar,
+          ),
+      );
+      for (const source of [first, second]) {
+        await writeFile(
+          path.join(source, 'jre', 'bin', 'java'),
+          '#!/bin/sh\necho java.specification.version = 21\n',
+        );
+      }
+      const bundledManifest = {
+        schemaVersion: 1,
+        protocolVersion: 1,
+        runtimeVersion,
+        serverSha256: digest,
+      };
+      vi.stubEnv('QWEN_MANAGED_LOCAL_RUNTIME_DIR', first);
+      const planA = await resolveManagedUpdate(
+        await resolveManagedLocalRuntime(entry, undefined, { bundledManifest }),
+        'bundled',
+        directory,
+        undefined,
+      );
+      await planA!.prepare({ runtimeVersion }, { consent: true });
+      await planA!.commit!({ runtimeVersion });
+      expect(await readFile(marker, 'utf8')).toBe(first);
+
+      vi.stubEnv('QWEN_MANAGED_LOCAL_RUNTIME_DIR', second);
+      const runtimeB = await resolveManagedLocalRuntime(entry, undefined, {
+        bundledManifest,
+      });
+      expect(runtimeB).toMatchObject({ source: 'explicit' });
+      expect(runtimeB.adopted).toBeUndefined();
+      const planB = await resolveManagedUpdate(
+        runtimeB,
+        'bundled',
+        directory,
+        undefined,
+      );
+      expect(planB?.needsConsent).toBe(true);
+      await planB!.prepare({ runtimeVersion }, { consent: true });
+      const change = await planB!.commit!({ runtimeVersion });
+      expect(change?.adoptionMarker).toMatchObject({
+        content: second,
+        previousContent: first,
+      });
+      expect(await readFile(marker, 'utf8')).toBe(second);
+      change!.rollback();
+      expect(await readFile(marker, 'utf8')).toBe(first);
+    });
+    it('keeps a failed conflict check from granting adoption to a prepared plan', async () => {
+      const { resolveManagedUpdate } = await import(
+        './managed-local-update.js'
+      );
+      const first = await install(path.join(directory, 'external-first'));
+      const second = await install(path.join(directory, 'external-second'));
+      const runtimeVersion = '0.25.3';
+      const entry = path.join(directory, 'cli.js');
+      const marker = path.join(
+        directory,
+        'home',
+        'managed-runtime',
+        runtimeVersion,
+        `${process.platform}-${process.arch}`,
+        '.adopted-runtime',
+      );
+      const jar = Buffer.from('PK\x03\x04conflict');
+      const digest = createHash('sha256').update(jar).digest('hex');
+      vi.stubGlobal(
+        'fetch',
+        async (url: string) =>
+          new Response(
+            String(url).endsWith('.sha256')
+              ? `${digest}  qwen-managed-agent-server-${runtimeVersion}.jar`
+              : jar,
+          ),
+      );
+      await writeFile(
+        path.join(first, 'jre', 'bin', 'java'),
+        '#!/bin/sh\necho java.specification.version = 21\n',
+      );
+      const bundledManifest = {
+        schemaVersion: 1,
+        protocolVersion: 1,
+        runtimeVersion,
+        serverSha256: digest,
+      };
+      vi.stubEnv('QWEN_MANAGED_LOCAL_RUNTIME_DIR', first);
+      const setup = await resolveManagedUpdate(
+        await resolveManagedLocalRuntime(entry, undefined, { bundledManifest }),
+        'bundled',
+        directory,
+        undefined,
+      );
+      await setup!.prepare({ runtimeVersion }, { consent: true });
+      await setup!.commit!({ runtimeVersion });
+      expect(await readFile(marker, 'utf8')).toBe(first);
+
+      const adopted = await resolveManagedLocalRuntime(entry, undefined, {
+        bundledManifest,
+      });
+      expect(adopted).toMatchObject({ adopted: true, source: 'explicit' });
+      const plan = await resolveManagedUpdate(
+        adopted,
+        'bundled',
+        directory,
+        undefined,
+      );
+      expect(plan?.needsConsent).toBe(false);
+      await writeFile(marker, second, { mode: 0o600 });
+      await expect(plan!.recheck!({ runtimeVersion })).rejects.toThrow(
+        'bound to a different path',
+      );
+      expect(plan?.needsConsent).toBe(true);
+      await expect(plan!.recheck!({ runtimeVersion })).rejects.toThrow(
+        'bound to a different path',
+      );
+      await expect(plan!.commit!({ runtimeVersion })).rejects.toThrow(
+        'bound to a different path',
+      );
+      expect(await readFile(marker, 'utf8')).toBe(second);
+      await plan!.prepare({ runtimeVersion }, { consent: true });
+      const change = await plan!.commit!({ runtimeVersion });
+      expect(change?.adoptionMarker).toMatchObject({
+        content: first,
+        previousContent: second,
+      });
+      expect(await readFile(marker, 'utf8')).toBe(first);
+    });
+    it('keeps updates available when QWEN_HOME reaches an adopted cache through a symlink', async () => {
+      const { resolveManagedUpdate } = await import(
+        './managed-local-update.js'
+      );
+      const source = await install(path.join(directory, 'external'));
+      await mkdir(path.join(directory, 'home'));
+      await symlink(
+        path.join(directory, 'home'),
+        path.join(directory, 'linked-home'),
+      );
+      vi.stubEnv('QWEN_HOME', path.join(directory, 'linked-home'));
+      vi.stubEnv('QWEN_MANAGED_LOCAL_RUNTIME_DIR', source);
+      const entry = path.join(directory, 'cli.js');
+      const runtimeVersion = '0.25.3';
+      const jar = Buffer.from('PK\x03\x04linked');
+      const digest = createHash('sha256').update(jar).digest('hex');
+      vi.stubGlobal(
+        'fetch',
+        async (url: string) =>
+          new Response(
+            String(url).endsWith('.sha256')
+              ? `${digest}  qwen-managed-agent-server-${runtimeVersion}.jar`
+              : jar,
+          ),
+      );
+      await writeFile(
+        path.join(source, 'jre', 'bin', 'java'),
+        '#!/bin/sh\necho java.specification.version = 21\n',
+      );
+      const bundledManifest = {
+        schemaVersion: 1,
+        protocolVersion: 1,
+        runtimeVersion,
+        serverSha256: digest,
+      };
+      const runtime = await resolveManagedLocalRuntime(entry, undefined, {
+        bundledManifest,
+      });
+      const plan = await resolveManagedUpdate(
+        runtime,
+        'bundled',
+        directory,
+        undefined,
+      );
+      await plan!.prepare({ runtimeVersion }, { consent: true });
+      await plan!.commit!({ runtimeVersion });
+      setServeHost({ getVersion: async () => runtimeVersion });
+      const adopted = await resolveManagedLocalRuntime(entry, undefined, {
+        bundledManifest,
+      });
+      expect(adopted).toMatchObject({ adopted: true, source: 'explicit' });
+      expect(adopted.serverJar).toContain('linked-home');
+      const nextPlan = await resolveManagedUpdate(
+        adopted,
+        'bundled',
+        directory,
+        undefined,
+      );
+      expect(nextPlan).toBeDefined();
+      expect(nextPlan?.needsConsent).toBe(false);
+    });
+    it('rejects a physical overlap through a symlinked QWEN_HOME', async () => {
+      const { resolveManagedUpdate } = await import(
+        './managed-local-update.js'
+      );
+      const home = path.join(directory, 'home');
+      await mkdir(home);
+      const linkedHome = path.join(directory, 'linked-home');
+      await symlink(home, linkedHome);
+      const runtimeDir = path.join(
+        home,
+        'managed-runtime',
+        '0.25.3',
+        `${process.platform}-${process.arch}`,
+      );
+      const installed = await install(runtimeDir);
+      vi.stubEnv('QWEN_HOME', linkedHome);
+      vi.stubEnv('QWEN_MANAGED_LOCAL_RUNTIME_DIR', installed);
+      const entry = path.join(directory, 'cli.js');
+      const runtime = await resolveManagedLocalRuntime(entry);
+      expect(runtime.source).toBe('explicit');
+      expect(
+        await resolveManagedUpdate(runtime, 'bundled', directory, undefined),
+      ).toBeUndefined();
+    });
+
+    it('rejects a symlinked explicit runtime path and allows a read-only owned runtime', async () => {
+      const { resolveManagedUpdate } = await import(
+        './managed-local-update.js'
+      );
+      const realParent = path.join(directory, 'real-parent');
+      const runtimeDir = await install(path.join(realParent, 'runtime'));
+      const linkedParent = path.join(directory, 'linked-parent');
+      await symlink(realParent, linkedParent);
+      const entry = path.join(directory, 'cli.js');
+      vi.stubEnv(
+        'QWEN_MANAGED_LOCAL_RUNTIME_DIR',
+        path.join(linkedParent, 'runtime'),
+      );
+      expect(
+        await resolveManagedUpdate(
+          await resolveManagedLocalRuntime(entry),
+          'bundled',
+          directory,
+          undefined,
+        ),
+      ).toBeUndefined();
+
+      vi.stubEnv('QWEN_MANAGED_LOCAL_RUNTIME_DIR', runtimeDir);
+      await chmod(runtimeDir, 0o555);
+      try {
+        const plan = await resolveManagedUpdate(
+          await resolveManagedLocalRuntime(entry),
+          'bundled',
+          directory,
+          undefined,
+        );
+        expect(plan?.needsConsent).toBe(true);
+      } finally {
+        await chmod(runtimeDir, 0o755);
+      }
+      await mkdir(path.join(directory, 'home'), { recursive: true });
+      await writeFile(
+        path.join(directory, 'home', 'managed-runtime'),
+        'blocked',
+      );
+      const blockedRuntime = await resolveManagedLocalRuntime(entry);
+      expect(blockedRuntime.source).toBe('explicit');
+      expect(
+        await resolveManagedUpdate(
+          blockedRuntime,
+          'bundled',
+          directory,
+          undefined,
+        ),
+      ).toBeUndefined();
+    });
     const installHome = () =>
       install(
         path.join(
@@ -115,6 +594,72 @@ describe.skipIf(process.platform === 'win32')(
       );
       return { home, executable };
     };
+
+    it('reuses a verified system Java cache without overwriting it', async () => {
+      const { resolveManagedUpdate } = await import(
+        './managed-local-update.js'
+      );
+      await installHome();
+      const runtime = await resolveManagedLocalRuntime(
+        path.join(directory, 'cli.js'),
+      );
+      const plan = await resolveManagedUpdate(
+        runtime,
+        'bundled',
+        directory,
+        undefined,
+      );
+      const destination = await install(
+        path.join(
+          directory,
+          'home',
+          'managed-runtime',
+          '0.25.4',
+          `${process.platform}-${process.arch}`,
+        ),
+      );
+      await rm(path.join(destination, 'jre'), { recursive: true });
+      await writeFile(
+        path.join(destination, 'manifest.json'),
+        JSON.stringify({
+          ...manifest,
+          javaSource: 'system',
+          cliVersion: '0.25.4',
+        }),
+      );
+      vi.stubEnv('JAVA_HOME', (await createJava('system')).home);
+      await plan!.prepare({ runtimeVersion: '0.25.4' });
+      await plan!.recheck!({ runtimeVersion: '0.25.4' });
+      await expect(
+        readFile(path.join(destination, 'jre', 'bin', 'java')),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('plans updates for an installed system-Java runtime', async () => {
+      const { resolveManagedUpdate } = await import(
+        './managed-local-update.js'
+      );
+      const installed = await installHome();
+      await writeFile(
+        path.join(installed, 'manifest.json'),
+        JSON.stringify({ ...manifest, javaSource: 'system' }),
+      );
+      await rm(path.join(installed, 'jre'), { recursive: true });
+      vi.stubEnv('JAVA_HOME', (await createJava('system')).home);
+      const runtime = await resolveManagedLocalRuntime(
+        path.join(directory, 'cli.js'),
+      );
+      expect(runtime.source).toBe('installed');
+      const plan = await resolveManagedUpdate(
+        runtime,
+        'system',
+        directory,
+        undefined,
+      );
+      expect(plan).toMatchObject({ needsConsent: false });
+      expect(plan?.bundle).toBeUndefined();
+      expect(plan?.prepare).toBeTypeOf('function');
+    });
 
     it('resolves the colocated Java binary instead of requiring Java on PATH', async () => {
       vi.stubEnv('PATH', path.join(directory, 'empty'));

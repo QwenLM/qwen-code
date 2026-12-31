@@ -3242,6 +3242,144 @@
       "valid": false,
       "start": false,
       "error": "stopReason is target_refused exactly when no target ever started"
+    },
+    {
+      "template": "session_delegation",
+      "domain": "child_run",
+      "id": "delegation-target-workspace-at-bound",
+      "patch": {
+        "targetWorkspaceId": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"
+      },
+      "valid": true,
+      "start": true
+    },
+    {
+      "template": "session_delegation",
+      "domain": "child_run",
+      "id": "delegation-target-workspace-over-bound",
+      "patch": {
+        "targetWorkspaceId": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"
+      },
+      "valid": false,
+      "start": false,
+      "error": "targetWorkspaceId exceeds 128 characters"
+    },
+    {
+      "template": "session_delegation",
+      "domain": "child_run",
+      "id": "delegation-target-turn-at-bound",
+      "patch": {
+        "targetSessionId": "session-2",
+        "targetTurnId": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+        "run": {
+          "state": "running",
+          "execution": "running_attached"
+        }
+      },
+      "valid": true,
+      "start": false
+    },
+    {
+      "template": "session_delegation",
+      "domain": "child_run",
+      "id": "delegation-target-turn-over-bound",
+      "patch": {
+        "targetSessionId": "session-2",
+        "targetTurnId": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+        "run": {
+          "state": "running",
+          "execution": "running_attached"
+        }
+      },
+      "valid": false,
+      "start": false,
+      "error": "targetTurnId exceeds 64 characters"
+    },
+    {
+      "template": "session_delegation",
+      "domain": "child_run",
+      "id": "delegation-effect-id",
+      "patch": {
+        "run": {
+          "effectId": "effect-1",
+          "executionCallId": null,
+          "execution": null
+        }
+      },
+      "valid": false,
+      "start": false,
+      "error": "must name its start call and nothing else"
+    },
+    {
+      "template": "session_delegation",
+      "domain": "child_run",
+      "id": "delegation-channel-delivery",
+      "patch": {
+        "run": {
+          "deliveryId": "delivery-1",
+          "delivery": {
+            "target": "channel",
+            "state": "planned"
+          }
+        }
+      },
+      "valid": false,
+      "start": false,
+      "error": "delivery must target the delegating session"
+    },
+    {
+      "template": "session_delegation",
+      "domain": "child_run",
+      "id": "delegation-stop-reason-mismatch",
+      "patch": {
+        "targetSessionId": "session-2",
+        "targetTurnId": "turn-2",
+        "stopReason": "completed",
+        "run": {
+          "state": "failed",
+          "execution": "settled",
+          "delivery": {
+            "target": "session",
+            "state": "cancelled"
+          }
+        }
+      },
+      "valid": false,
+      "start": false,
+      "error": "does not fit the failed state"
+    },
+    {
+      "template": "session_delegation",
+      "domain": "child_run",
+      "id": "delegation-stop-request-type",
+      "patch": {
+        "stopRequested": "yes"
+      },
+      "valid": false,
+      "start": false,
+      "error": "must be boolean"
+    },
+    {
+      "template": "session_delegation",
+      "domain": "child_run",
+      "id": "delegation-quota-reason-unmarked",
+      "patch": {
+        "targetSessionId": "session-2",
+        "targetTurnId": "turn-2",
+        "stopReason": "target_failed",
+        "run": {
+          "state": "failed",
+          "execution": "settled",
+          "reason": "byte_limit",
+          "delivery": {
+            "target": "session",
+            "state": "cancelled"
+          }
+        }
+      },
+      "valid": false,
+      "start": false,
+      "error": "quota_exceeded exactly for a quota reason"
     }
   ],
   "successors": [
@@ -5406,6 +5544,66 @@
           "state": "settled",
           "execution": "settled",
           "delivery": { "target": "session", "state": "accepted" }
+        }
+      },
+      "valid": true
+    },
+    {
+      "template": "session_delegation",
+      "domain": "child_run",
+      "id": "delegation-delivery-consume",
+      "before": {
+        "targetSessionId": "session-2",
+        "targetTurnId": "turn-2",
+        "stopReason": "completed",
+        "resultRef": {
+          "resourceId": "result-1",
+          "kind": "managed-child-result",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "terminalReceiptRef": {
+          "resourceId": "receipt-1",
+          "kind": "managed-runtime-receipt",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "run": {
+          "state": "settled",
+          "execution": "settled",
+          "delivery": {
+            "target": "session",
+            "state": "accepted"
+          }
+        }
+      },
+      "after": {
+        "targetSessionId": "session-2",
+        "targetTurnId": "turn-2",
+        "stopReason": "completed",
+        "resultRef": {
+          "resourceId": "result-1",
+          "kind": "managed-child-result",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "terminalReceiptRef": {
+          "resourceId": "receipt-1",
+          "kind": "managed-runtime-receipt",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "run": {
+          "state": "settled",
+          "execution": "settled",
+          "delivery": {
+            "target": "session",
+            "state": "consumed"
+          }
         }
       },
       "valid": true

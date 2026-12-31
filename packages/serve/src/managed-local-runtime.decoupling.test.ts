@@ -94,6 +94,7 @@ describe.skipIf(process.platform === 'win32')(
       protocolVersion?: number;
       omitProtocolVersion?: boolean;
       manifestSha256Override?: string;
+      javaSource?: 'system' | 'bundled';
     }) => {
       const dest = path.join(
         directory,
@@ -106,13 +107,26 @@ describe.skipIf(process.platform === 'win32')(
       await writeFile(path.join(dest, 'server.jar'), opts.jarBytes, {
         mode: 0o600,
       });
+      if (opts.javaSource === 'bundled') {
+        await mkdir(path.join(dest, 'jre', 'bin'), { recursive: true });
+        await writeFile(
+          path.join(dest, 'jre', 'bin', 'java'),
+          '#!/bin/sh\nexit 0\n',
+          { mode: 0o755 },
+        );
+        await writeFile(
+          path.join(dest, 'jre', 'release'),
+          'JAVA_VERSION="21.0.12"\n',
+          'utf8',
+        );
+      }
       const manifestObj: Record<string, unknown> = {
         schemaVersion: 1,
         cliVersion: opts.version,
         runtimeVersion: opts.version,
         target,
         javaMajor: 21,
-        javaSource: 'system',
+        javaSource: opts.javaSource ?? 'system',
         serverSha256: opts.manifestSha256Override ?? sha256(opts.jarBytes),
       };
       if (!opts.omitProtocolVersion) {
@@ -328,6 +342,77 @@ describe.skipIf(process.platform === 'win32')(
           ),
         ),
       ).toBe(true);
+    });
+
+    it('reuses a cached bundled JRE without system Java when cacheOnly fallback is requested', async () => {
+      const jarOld = makeJar('runtime-0.30.8-bundled');
+      const expectedDir = await installCachedRuntime({
+        version: '0.30.8',
+        jarBytes: jarOld,
+        javaSource: 'bundled',
+      });
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubEnv('JAVA_HOME', path.join(directory, 'missing-jdk'));
+      setServeHost({ getVersion: async () => '0.30.10' });
+
+      const resolved = await resolveManagedLocalRuntime(cliEntry, undefined, {
+        bundledManifest: {
+          schemaVersion: 1,
+          protocolVersion: 1,
+          runtimeVersion: null,
+          serverSha256: null,
+        },
+        preferBundledCacheFallback: true,
+        cacheOnly: true,
+      });
+      expect(resolved).toMatchObject({
+        source: 'fallback',
+        runtimeVersion: '0.30.8',
+        serverJar: path.join(expectedDir, 'server.jar'),
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('does not reuse bundled cache fallback when serverSha256 is pinned', async () => {
+      await installCachedRuntime({
+        version: '0.30.8',
+        jarBytes: makeJar('runtime-0.30.8-pinned'),
+        javaSource: 'bundled',
+      });
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      setServeHost({ getVersion: async () => '0.30.10' });
+      await expect(
+        resolveManagedLocalRuntime(cliEntry, undefined, {
+          bundledManifest: {
+            schemaVersion: 1,
+            protocolVersion: 1,
+            runtimeVersion: '0.30.10',
+            serverSha256: 'a'.repeat(64),
+          },
+          preferBundledCacheFallback: true,
+          cacheOnly: true,
+        }),
+      ).rejects.toThrow('No compatible Managed runtime cache is available.');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('fails cacheOnly resolution without a verified cache before checking system Java', async () => {
+      vi.stubEnv('JAVA_HOME', path.join(directory, 'missing-jdk'));
+      setServeHost({ getVersion: async () => '0.30.10' });
+      await expect(
+        resolveManagedLocalRuntime(cliEntry, undefined, {
+          bundledManifest: {
+            schemaVersion: 1,
+            protocolVersion: 1,
+            runtimeVersion: null,
+            serverSha256: null,
+          },
+          preferBundledCacheFallback: true,
+          cacheOnly: true,
+        }),
+      ).rejects.toThrow('No compatible Managed runtime cache is available.');
     });
 
     it('skips corrupt newer cached runtime and falls back to the next valid same-protocol cached runtime', async () => {

@@ -736,12 +736,11 @@ export async function startManagedRuntimeAttestationWorker(
         boot.managedExtensions ? publication : undefined,
         confinementQualified,
         preloadedContextDeps,
-        passthroughEnv || disableShell
-          ? {
-              ...(passthroughEnv ? { passthroughEnv } : {}),
-              ...(disableShell ? { disableShell } : {}),
-            }
-          : undefined,
+        {
+          passthroughEnv,
+          disableShell,
+          executionEnvironment: csiBoot ? 'container' : 'local',
+        },
       );
       sshRuntime?.register(app, boot, executor);
       // The main listener mounts the same publication channels as the
@@ -1220,8 +1219,8 @@ export async function runManagedRuntimeAttestationWorker(
       return;
     }
   }
-  const observationEnabled =
-    process.env['QWEN_MANAGED_RUNTIME_OBSERVATION'] === '1';
+  const observation = process.env['QWEN_MANAGED_RUNTIME_OBSERVATION'];
+  const observationEnabled = observation === '1';
   const worker =
     boot.type === 'pool-boot'
       ? await (
@@ -1249,8 +1248,15 @@ export async function runManagedRuntimeAttestationWorker(
               ? new ManagedShellPublisherRegistry({
                   // Phase 3b: the worker-owned background capture is gated by the
                   // worker capability, off by default until the registration chain
-                  // and characterization prove resident equivalence.
-                  enabled: observationEnabled,
+                  // and characterization prove resident equivalence. An external
+                  // worker has no other way to run background work, so it is on
+                  // there unless the operator turns it off.
+                  enabled:
+                    observationEnabled ||
+                    (observation !== '0' &&
+                      'storage' in contextBoot &&
+                      contextBoot.managedExtensions?.mode ===
+                        'developer-process-group'),
                   workspaceId: (contextBoot as { workspaceId?: string })
                     .workspaceId,
                 })

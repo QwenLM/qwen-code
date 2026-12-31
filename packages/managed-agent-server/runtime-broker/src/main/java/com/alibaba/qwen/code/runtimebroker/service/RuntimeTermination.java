@@ -38,6 +38,7 @@ final class RuntimeTermination {
     private static final Logger LOG = LoggerFactory.getLogger(RuntimeTermination.class);
     private static final String LOST = "runtime_broker_runtime_lost";
     static final Duration ASK_INTERVAL = Duration.ofSeconds(10);
+    private static final Duration WARM_ASK_TIMEOUT = Duration.ofSeconds(2);
 
     private final Set<String> asked = ConcurrentHashMap.newKeySet();
     private final RuntimeBindingRepository bindingRepository;
@@ -96,8 +97,7 @@ final class RuntimeTermination {
         safeStage(() -> {
             RuntimeBindingRecord binding = asked.contains(bindingId) ? null : bindingRepository.findById(bindingId);
             if (binding == null || !binding.isActive()
-                    || !WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
-                    || !HarnessOwnership.sharesRuntimeSessions(binding.getRequest()) || !asked.add(bindingId)) {
+                    || !isReplaceable(binding) || !asked.add(bindingId)) {
                 return CompletableFuture.completedFuture(null);
             }
             scheduler.schedule(() -> {
@@ -110,6 +110,28 @@ final class RuntimeTermination {
                 LOG.debug("Runtime binding {} could not be checked for a termination", bindingId, error);
             }
         });
+    }
+
+    /**
+     * Whether a Turn may skip the confirmation of its binding. A container can be deleted right after it was confirmed,
+     * so its provider is still asked for that. As above, an answer other than a termination changes nothing.
+     */
+    boolean isWarm(RuntimeBindingRecord binding) {
+        if (!bindingRegistry.isBindingWarm(binding)) {
+            return false;
+        }
+        boolean terminated = isReplaceable(binding) && safeStage(() -> provisioner.isTerminated(binding))
+                .toCompletableFuture().completeOnTimeout(false, WARM_ASK_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)
+                .exceptionally(error -> false).join();
+        if (terminated) {
+            bindingRegistry.forgetConfirmation(binding.getBindingId());
+        }
+        return !terminated;
+    }
+
+    private static boolean isReplaceable(RuntimeBindingRecord binding) {
+        return WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
+                && HarnessOwnership.sharesRuntimeSessions(binding.getRequest());
     }
 
     /**

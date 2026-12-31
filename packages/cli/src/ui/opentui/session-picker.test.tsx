@@ -321,19 +321,19 @@ describe('OpenTuiSessionPicker', () => {
 
   it('enters search on a typed letter and drops the query on Esc', () => {
     renderPicker([session(1), session(2, { prompt: 'Unrelated work' })]);
-    expect(screen.getByText('Press / to search')).toBeTruthy();
+    expect(screen.getByText('/ Search sessions…')).toBeTruthy();
 
     typeChar('U');
     expect(
-      (screen.getByText('Search:').parentElement as HTMLElement).textContent,
-    ).toBe('Search: U▌');
+      (screen.getByText('/').parentElement as HTMLElement).textContent,
+    ).toBe('/ U▌');
     expect(screen.getByText('(1 matches)')).toBeTruthy();
     expect(titles()).toEqual(['Unrelated work']);
     // ink suppresses the cursor highlight while the query is being edited.
     expect(lines('Unrelated work').row).toBe('  Unrelated work');
 
     press({ name: 'escape' });
-    expect(screen.getByText('Press / to search')).toBeTruthy();
+    expect(screen.getByText('/ Search sessions…')).toBeTruthy();
     expect(titles()).toEqual(['Session 01', 'Unrelated work']);
   });
 
@@ -344,8 +344,8 @@ describe('OpenTuiSessionPicker', () => {
     // has to match on the sequence too: it is the only thing standing between a
     // stray space and a leading-whitespace query. ink drops it the same way.
     press({ sequence: ' ' });
-    expect(screen.getByText('Press / to search')).toBeTruthy();
-    expect(screen.queryByText('Search:')).toBeNull();
+    expect(screen.getByText('/ Search sessions…')).toBeTruthy();
+    expect(screen.queryByText('▌')).toBeNull();
     expect(titles()).toEqual(['Session 01', 'Unrelated work']);
   });
 
@@ -355,14 +355,15 @@ describe('OpenTuiSessionPicker', () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
-  it('windows the list and marks the scroll direction on the edge rows', () => {
+  it('windows the list and renders the scroll indicator without overwriting row prefixes', () => {
     // 40 rows -> floor((40 - 7) / 3) = 11 visible items.
     const sessions = Array.from({ length: 14 }, (_, i) => session(i + 1));
     renderPicker(sessions);
     const visible = screen.getAllByText(/^Session \d\d$/);
     expect(visible).toHaveLength(11);
     expect(lines('Session 01').row).toBe('› Session 01');
-    expect(lines('Session 11').row).toBe('↓ Session 11');
+    expect(lines('Session 11').row).toBe('  Session 11');
+    expect(screen.getByText('▼')).toBeTruthy();
   });
 
   it('loads the first page and pulls the next one when the sentinel shows', async () => {
@@ -451,19 +452,18 @@ describe('OpenTuiSessionPicker', () => {
     mocks.state.width = 40; // boxWidth 36
     renderPicker([session(1)]);
     for (let i = 0; i < 85; i++) typeChar('q');
-    // 36 - 4 - 8 ('Search: ') - 1 (the cursor block) = 23 columns.
+    // 36 - 7 (border + padding + '/ ' + cursor block) = 29 columns.
     expect(screen.queryByText('q'.repeat(85))).toBeNull();
-    expect(screen.getByText(`${'q'.repeat(22)}…`)).toBeTruthy();
+    expect(screen.getByText(`${'q'.repeat(28)}…`)).toBeTruthy();
   });
 
   it('clips the search row to its one charged row', () => {
     // The query is user-typed and unbounded; the row is charged one physical
-    // row, so it clips at 96 - 4 (border + the row's padding) - 8 ('Search: ')
-    // - 1 (the cursor block) = 83 columns.
+    // row, so it clips at 96 - 7 = 89 columns.
     renderPicker([session(1)]);
     for (let i = 0; i < 200; i++) typeChar('q');
     expect(screen.queryByText('q'.repeat(200))).toBeNull();
-    expect(screen.getByText(`${'q'.repeat(82)}…`)).toBeTruthy();
+    expect(screen.getByText(`${'q'.repeat(88)}…`)).toBeTruthy();
   });
 });
 
@@ -573,7 +573,7 @@ describe('OpenTuiSessionPicker Space-to-preview', () => {
     expect(onCancel).not.toHaveBeenCalled();
     // Neither the cursor nor the query moved while the preview was up.
     expect(lines('Session 01').row).toBe('› Session 01');
-    expect(screen.getByText('Press / to search')).toBeTruthy();
+    expect(screen.getByText('/ Search sessions…')).toBeTruthy();
   });
 
   it('renders ink’s not-found wording instead of a blank body', async () => {
@@ -745,7 +745,7 @@ describe('OpenTuiSessionPicker under one stdin read', () => {
     expect(onSelect).not.toHaveBeenCalled();
     // Enter handed the keyboard back to the list, which is where the burst
     // ends either way — the row it did not resume is the point.
-    expect(screen.getByText('Press / to search')).toBeTruthy();
+    expect(screen.getByText('/ Search sessions…')).toBeTruthy();
   });
 
   it('gives the preview a key of the same read opened', () => {
@@ -795,7 +795,8 @@ describe('OpenTuiSessionPicker inside the popup region', () => {
     });
     expect(screen.getAllByText(/^Session \d\d$/)).toHaveLength(9);
     expect(lines('Session 01').row).toBe('› Session 01');
-    expect(lines('Session 09').row).toBe('↓ Session 09');
+    expect(lines('Session 09').row).toBe('  Session 09');
+    expect(screen.getByText('▼')).toBeTruthy();
 
     // The window follows the cursor, so the row Enter commits is always one
     // the region painted.

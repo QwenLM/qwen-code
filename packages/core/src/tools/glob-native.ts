@@ -219,14 +219,39 @@ export function getGlobPatternConcreteTargets(
   pattern: string,
   baseDirs: readonly string[],
 ): string[] {
-  let branches: readonly string[];
+  return inspectGlobPattern(pattern, baseDirs, []).paths;
+}
+
+export function inspectGlobPattern(
+  pattern: string,
+  baseDirs: readonly string[],
+  sensitiveNames: readonly string[],
+): { paths: string[]; sensitivePattern: boolean } {
+  let matcher: Minimatch;
   try {
-    branches = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS).globSet;
+    matcher = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS);
   } catch {
-    return [pattern];
+    return { paths: [pattern], sensitivePattern: true };
   }
+  // A concrete prefix ends before the directory in e.g. **/{src,.ssh}/*.
+  const sensitivePattern =
+    sensitiveNames.length > 0 &&
+    matcher.set.some((row, index) =>
+      row.some((segment, column) => {
+        const part = matcher.globParts[index]?.[column];
+        if (
+          segment === GLOBSTAR ||
+          part === '*' ||
+          part === '*.*' ||
+          part === '.*'
+        ) {
+          return false;
+        }
+        return sensitiveNames.some((name) => segmentCanMatch(segment, name));
+      }),
+    );
   const targets = new Set<string>();
-  for (const branch of branches) {
+  for (const branch of matcher.globSet) {
     if (/^\\(?:\\|\?\?\\)/.test(branch)) {
       targets.add(branch);
       continue;
@@ -240,7 +265,7 @@ export function getGlobPatternConcreteTargets(
       targets.add(path.resolve(baseDir, prefix));
     }
   }
-  return [...targets];
+  return { paths: [...targets], sensitivePattern };
 }
 
 export function splitPathlessGlobBranches(pattern: string): {
