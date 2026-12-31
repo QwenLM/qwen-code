@@ -58,7 +58,7 @@ const tokenColumn = new RegExp(
   `^(?:${tokenMetric.source}|token)(?:[ _-]?(?:count|usage|cost|price))?$`,
   'i',
 );
-const amount = /[$¥€£]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/;
+const amount = /[$¥€£]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[kKmMbB]?/;
 const metricValue = new RegExp(
   String.raw`^${amount.source}(?=$|[\s,;。；]|[.](?:\s|$))`,
 );
@@ -67,6 +67,8 @@ const assignment = new RegExp(
   String.raw`(${tokenMetric.source}|${credentialName.source})(["']?\s*[:=]\s*["']?)(?=[^\s"',}])`,
   'gi',
 );
+const encodedCharacter =
+  /&#(?:x[\da-f]{1,6}|\d{1,7});|\\u(?:[\da-f]{4}|\{[\da-f]{1,6}\})|(?:\\x|%)[\da-f]{2}/gi;
 const credentialValue =
   /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\bbearer\s+(?!tokens?\b\s+[a-z])[\w+/.-]+|:\/\/[^\s/:@]*:[^\s/@]+@|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{16}|LTAI\w{12,}|pypi-[\w-]{16,}|xox[baprs]-[\w-]{10,})/i;
 const sensitive =
@@ -75,12 +77,16 @@ const sensitive =
 // Only the matching view changes. Render and bind the original snapshot.
 function matchingText(value: string): string {
   return value
+    .replace(encodedCharacter, (encoded) => {
+      const radix = /^&#\d/.test(encoded) ? 10 : 16;
+      const code = Number.parseInt(encoded.replace(/^[^\da-f]+/i, ''), radix);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : encoded;
+    })
     .normalize('NFKC')
     .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+    .replace(/<\/[a-z][\w:-]*\s*>/gi, '')
     .replace(/\\+(['"])/g, '$1')
-    .replace(/&(?:quot|apos|#34|#39);/gi, '"')
-    .replace(/\\u003d/gi, '=')
-    .replace(/\\u003a/gi, ':');
+    .replace(/&(?:quot|apos);/gi, '"');
 }
 
 function inspectText(input: string): boolean {
@@ -93,7 +99,14 @@ function inspectText(input: string): boolean {
     const rest = value.slice(match.index + prefix.length);
     if (separator.trim() === ':') {
       if (tokenMetric.test(name) && metricValue.test(rest)) continue;
-      if (/^[a-z]+(?:[ \t]+[a-z]+)+[.!?]?(?:$|\r?\n)/i.test(rest)) continue;
+      // A multi-word password can look like prose. Only exempt instructions
+      // or ambiguous headings, never arbitrary phrases after credential fields.
+      if (
+        (/^(?:token|secret|authorization)$/i.test(name) ||
+          /^(?:rotate|change|reset|update|see|refer to)\s/i.test(rest)) &&
+        /^[a-z]+(?:[ \t]+[a-z]+)+[.!?]?(?:$|\r?\n)/i.test(rest)
+      )
+        continue;
     }
     throw new Error('report-credential');
   }
