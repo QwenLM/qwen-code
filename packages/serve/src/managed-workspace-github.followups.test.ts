@@ -96,15 +96,16 @@ describe('managed-workspace-github follow-up fixes', () => {
   it('returns a redacted string for a failed batch item', async () => {
     const url = 'https://github.com/org/repo/pull/91';
     const binary = '/Users/John Smith/.local/bin/gh';
+    await fs.mkdir(path.join(rootDir, 'sub'));
     mocks.fetchGitHubPullRequestViewsBatch.mockResolvedValue(
       new Map([
         [
           url,
           {
             kind: 'failed',
+            reason: 'gh_failed',
             message: `failed at ${rootDir}/out and ${binary} with test-token`,
             binary,
-            gitRoot: rootDir,
           },
         ],
       ]),
@@ -114,7 +115,7 @@ describe('managed-workspace-github follow-up fixes', () => {
     );
     const result = await runManagedWorkspaceGitHub(
       rootDir,
-      '.',
+      'sub',
       {
         protocolVersion: 1,
         operation: 'refresh',
