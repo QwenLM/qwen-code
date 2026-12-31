@@ -2,9 +2,11 @@ package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation.Mode;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
@@ -146,11 +148,12 @@ final class RuntimeSessionRelease {
                 .thenCompose(ignored -> executionRecovery.releaseMountAfterSweep(context, op.id())));
     }
 
-    CompletionStage<Boolean> releaseSession(SessionContext context, boolean drain) {
-        return releaseSession(context, drain, null);
+    CompletionStage<Boolean> releaseSession(SessionContext context, boolean drain, CompletableFuture<Void> drainClosed) {
+        return releaseSession(context, drain, drainClosed, context.session().getScope().getLifecycleAuthority());
     }
 
-    CompletionStage<Boolean> releaseSession(SessionContext context, boolean drain, CompletableFuture<Void> drainClosed) {
+    CompletionStage<Boolean> releaseSession(SessionContext context, boolean drain, CompletableFuture<Void> drainClosed,
+            RuntimeLifecycleAuthority authority) {
         if (drainClosed != null && drainClosed.isDone()) {
             return failed(unavailable("runtime_close_claim_pending", "Parent drain has ended"));
         }
@@ -166,6 +169,10 @@ final class RuntimeSessionRelease {
                         && parent.getState() != RuntimeBindingRecord.State.DRAINING) {
             return failed(unavailable("runtime_reconciliation_required",
                     "Runtime release requires recovery of the original generation"));
+        }
+        if (authority != null) {
+            bindingRepository.requireHarnessCleanup(parent.getRequest(), context.session().getScope(),
+                    context.session().getHarnessSessionId(), authority);
         }
         CompletableFuture<Boolean> attempt = new CompletableFuture<>();
         context.lock();
@@ -188,7 +195,7 @@ final class RuntimeSessionRelease {
                 return failed(unavailable("runtime_close_claim_pending", "Parent drain has ended"));
             }
             var release = executionRecovery.settleUnprovenBackgroundRows(context, drain, () -> mounts.verify(op))
-                    .thenCompose(ignored -> releaseSessionAfterSweep(context, drain, op));
+                    .thenCompose(ignored -> releaseSessionAfterSweep(context, drain, op, authority));
             if (drainClosed == null) {
                 return release;
             }
@@ -218,7 +225,7 @@ final class RuntimeSessionRelease {
     }
 
     private CompletionStage<Boolean> releaseSessionAfterSweep(
-            SessionContext context, boolean drain, RuntimeMountOperation operation) {
+            SessionContext context, boolean drain, RuntimeMountOperation operation, RuntimeLifecycleAuthority authority) {
         boolean backgroundBusy;
         mounts.verify(operation);
         context.lock();
@@ -241,7 +248,7 @@ final class RuntimeSessionRelease {
             context.unlock();
         }
         if (!backgroundBusy) {
-            return completeSessionRelease(context, operation);
+            return completeSessionRelease(context, operation, authority);
         }
         if (!drain) {
             // Routine release: the sweep stopped nothing, so a live hold is
@@ -259,7 +266,7 @@ final class RuntimeSessionRelease {
     }
 
     private CompletionStage<Boolean> completeSessionRelease(
-            SessionContext context, RuntimeMountOperation operation) {
+            SessionContext context, RuntimeMountOperation operation, RuntimeLifecycleAuthority authority) {
         CompletableFuture<Boolean> result;
         RuntimeSessionRecord releasing;
         context.lock();
@@ -285,8 +292,11 @@ final class RuntimeSessionRelease {
         } finally {
             context.unlock();
         }
+        var session = context.session();
+        var request = new RuntimeSession(session.getHarnessSessionId(), session.getRuntimeSessionId(),
+                session.getTurnKind(), session.getScope().withLifecycleAuthority(authority));
         mapFailure(safeStage(() -> transport.release(context.lease(),
-                context.session().withMountOperation(operation.id()))), "runtime_session_release_failed",
+                request.withMountOperation(operation.id()))), "runtime_session_release_failed",
                 "Runtime Session release failed")
                 .whenComplete((released, error) -> {
                     if (error != null) {

@@ -1503,7 +1503,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         "Runtime Session belongs to another Harness Session");
             }
             requireLifecycleRelease(context.binding().getRequest(), context.session(), authority);
-            return sessionRelease.releaseSession(context, drain);
+            return sessionRelease.releaseSession(context, drain, null, authority);
         });
     }
 

@@ -633,6 +633,48 @@ class RuntimeExternalWorkspaceDrainTest {
     }
 
     @Test
+    void lifecycleOnlyRetriesUnconfirmedExternalReleaseWithCurrentClaim() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.acquireAndExecute();
+            var jdbc = fixture.jdbc;
+            var binding = fixture.binding();
+            var claim = fixture.authority;
+            fixture.onDetach = session -> {
+                var row = fixture.sessions.findById(fixture.scope, "runtime");
+                assertEquals(RuntimeSessionRecord.State.RELEASING, row.getState());
+                assertNotNull(session.getMountOperationId());
+                assertEquals(jdbc.queryForObject("SELECT mount_operation_id FROM ma_runtime_session", String.class),
+                        session.getMountOperationId());
+                fixture.ownership.release(fixture.context, new RuntimeSessionRecord(session, row.getBindingId(),
+                        row.getRuntimeGeneration(), row.getState(), row.getVersion(), row.getLastActiveAt()), binding, fixture.bindings);
+            };
+            try (var connection = fixture.source.getConnection()) {
+                com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences.beginHarnessLifecycle(
+                        connection, "tenant", "harness", claim.operationId());
+            }
+            jdbc.update("UPDATE ma_session SET status = 'CLOSING'");
+            jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                            + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase,"
+                            + " lifecycle_protocol_version, gmt_create, gmt_modified) VALUES (?, 'SESSION', 'harness', ?,"
+                            + " 'CLOSE', 'tenant', 'harness', 'SESSION', 'harness', 'digest', '{}', 'RUNNING', 'RUNNING', 1, 1, 1)",
+                    "a".repeat(64), claim.operationId());
+            fixture.claimLifecycle();
+            java.util.function.Function<RuntimeLifecycleAuthority, CompletionStage<Boolean>> release = authority ->
+                    fixture.service.releaseOriginal("harness", "runtime", binding.getBindingId(), binding.getGeneration(), authority);
+            assertEquals("runtime_admission_closed", retryFailure(release.apply(null)));
+            assertEquals("runtime_admission_closed", retryFailure(release.apply(new RuntimeLifecycleAuthority(claim.operationId(), 2))));
+            jdbc.update("UPDATE ma_session_head SET claim_lease_until = 1");
+            assertEquals("runtime_admission_closed", retryFailure(release.apply(claim)));
+            assertNotNull(jdbc.queryForObject("SELECT execution_storage_id FROM ma_runtime_session", String.class));
+            assertEquals(RuntimeSessionRecord.State.RELEASING, fixture.sessions.findById(fixture.scope, "runtime").getState());
+            fixture.claimLifecycle();
+            assertTrue(release.apply(claim).toCompletableFuture().join());
+            assertNull(jdbc.queryForObject("SELECT execution_storage_id FROM ma_runtime_session", String.class));
+            assertEquals(RuntimeSessionRecord.State.RELEASED, fixture.sessions.findById(fixture.scope, "runtime").getState());
+        }
+    }
+
+    @Test
     void explicitRetryRefusesSessionIsolatedWorkspaceBindings() {
         try (var fixture = new Fixture()) {
             var service = fixture.service;
@@ -1531,6 +1573,7 @@ class RuntimeExternalWorkspaceDrainTest {
         private boolean failCleanup;
         private boolean recordForgetEvent;
         private boolean refuseDetach;
+        private java.util.function.Consumer<RuntimeSession> onDetach = ignored -> {};
         private HttpServer providerServer;
         private ExternalHttpRuntimeClient providerClient;
         private CompletableFuture<RuntimeDrainReceipt> pendingStop;
@@ -1622,6 +1665,7 @@ class RuntimeExternalWorkspaceDrainTest {
             }
             public CompletionStage<Boolean> release(RuntimeLease lease, RuntimeSession session) {
                 events.add("detach");
+                onDetach.accept(session);
                 return refuseDetach ? CompletableFuture.failedFuture(new RuntimeBrokerException(503,
                         "managed_runtime_owner_hold_pending", "Original worker still holds resources", true))
                         : CompletableFuture.completedFuture(true);
