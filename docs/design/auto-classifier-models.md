@@ -93,7 +93,7 @@ Stage 1 timeout fallback to the main session model runs only when:
 
 1. **`stages`**:
    - `stage1` and `stage2`: `ClassifierModelRouteSummary` with `configuredModel`, `effectiveModel`, `modelId`, `source` (`'stage1Model' | 'stage2Model' | 'fastModel' | 'mainModel' | 'unknown'`), `authType`, `provider`, sanitized `baseUrl`, `usesMainRoute`, and `registered`.
-   - `mainFallback`: `enabled`, optional `disabledReason` (`'same_as_stage1' | 'no_main_model'`), `route`, and effective `timeoutMs` (reusing Stage 2 timeout).
+   - `mainFallback`: `enabled`, optional `disabledReason` (`'same_as_stage1' | 'falls_back_to_main' | 'no_main_model'`), `route`, and effective `timeoutMs` (reusing Stage 2 timeout); it uses the same actual-route predicate as the Stage 1 timeout branch, so unregistered/foreign selectors that already fall back to the main model also disable a duplicate main review.
 2. **`timeouts`**: effective `stage1Ms` / `stage2Ms` and whether each came from `'configured'` or `'default'`.
 3. **`stage2ThinkingEnabled`**: effective boolean flag.
 4. **`dataFlow`**:
@@ -120,12 +120,12 @@ Stage 1 timeout fallback to the main session model runs only when:
 
 ### Privacy and redaction constraints
 
-- `baseUrl` values in diagnostics are sanitized via URL parsing to strip userinfo (`user:pass@`), query strings (`?key=...`), and fragments before returning; URLs rejected by the parser are omitted (`undefined`) rather than echoed, and opaque URLs drop everything up to the last `@` before keeping host/port.
+- `baseUrl` values in diagnostics are sanitized via URL parsing to strip userinfo (`user:pass@`), query strings (`?key=...`), and fragments before returning; URLs rejected by the parser are omitted (`undefined`) rather than echoed, and opaque URLs are omitted when they carry a query/fragment or `@` (query-less opaque `host:port` values stay distinct). URL-like model-half text in selectors is routed through the same redaction.
 - Diagnostics never read or emit API keys, environment variable values, conversation transcripts, or raw user hint text (findings report paths, counts, and bounded rule categories only).
 
 ## Design decisions and rationale
 
-- **Single shared resolver in `classifier.ts`**: Keeping stage model parsing/normalization in one place prevents drift between runtime classification and `diagnoseAutoModeConfig`. Main-route identity delegates to `BaseLlmClient`'s `isMainRouteSelector` after normalizing trailing slashes on an endpoint pin at the classifier seam, so the classifier, timeout fallback, and diagnostics agree on endpoint identity while `isMainRouteSelector` keeps its literal comparison.
+- **Single shared resolver in `classifier.ts`**: Keeping stage model parsing/normalization in one place prevents drift between runtime classification and `diagnoseAutoModeConfig`. Main-route identity delegates to `BaseLlmClient`'s `isMainRouteSelector` after normalizing trailing slashes on an endpoint pin at the classifier seam, so the classifier, timeout fallback, and diagnostics agree on endpoint identity while `isMainRouteSelector` keeps its literal comparison. `classifierStageFallsBackToMainModel` additionally treats unregistered foreign-auth and off-main-pin selectors as the main-model fallback the runtime actually performs, and both the Stage 1 timeout branch and `mainFallback` diagnostics use that same predicate.
 - **Omit `options.model` when no explicit override applies**: Preserves exact compatibility with `runSideQuery`'s existing default path and avoids breaking existing mocks or call-site expectations.
 - **Warn-and-fallback for blank or syntactically invalid overrides**: Mirrors `resolveTimeoutMs`'s existing fail-safe pattern in `classifier.ts` so a typo in `settings.json` degrades cleanly instead of breaking every Auto Mode tool call, while `diagnoseAutoModeConfig` surfaces the problem clearly.
 - **Do not reject unregistered bare model IDs at runtime**: Users on custom OpenAI-compatible endpoints without `modelProviders` entries rely on `BaseLlmClient`'s pass-through to the active generator. Diagnostics still warn when a non-empty registry lacks the configured ID.

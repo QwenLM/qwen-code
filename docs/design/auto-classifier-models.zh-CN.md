@@ -93,7 +93,7 @@ Stage 1 超时触发主会话模型复核的条件为同时满足：
 
 1. **`stages`**：
    - `stage1` 与 `stage2`：`ClassifierModelRouteSummary`，包含 `configuredModel`、`effectiveModel`、`modelId`、`source`（`'stage1Model' | 'stage2Model' | 'fastModel' | 'mainModel' | 'unknown'`）、`authType`、`provider`、脱敏后的 `baseUrl`、`usesMainRoute` 与 `registered`。
-   - `mainFallback`：`enabled`、可选 `disabledReason`（`'same_as_stage1' | 'no_main_model'`）、`route` 与生效 `timeoutMs`（复用 Stage 2 超时）。
+   - `mainFallback`：`enabled`、可选 `disabledReason`（`'same_as_stage1' | 'falls_back_to_main' | 'no_main_model'`）、`route` 与生效 `timeoutMs`（复用 Stage 2 超时）；与 Stage 1 超时分支共用实际路由判定，因此已回退到主会话模型的未注册/异构选择器也会禁用重复的主模型复核。
 2. **`timeouts`**：生效的 `stage1Ms` / `stage2Ms` 及各自来源（`'configured'` 或 `'default'`）。
 3. **`stage2ThinkingEnabled`**：生效布尔开关。
 4. **`dataFlow`**：
@@ -120,12 +120,12 @@ Stage 1 超时触发主会话模型复核的条件为同时满足：
 
 ### 隐私与脱敏约束
 
-- 诊断摘要中的 `baseUrl` 经 URL 解析脱敏，移除 userinfo（`user:pass@`）、查询参数（`?key=...`）和 fragment；URL 解析器拒绝的输入直接省略（`undefined`）而不会回显；opaque URL 保留 host/port 前会丢弃最后一个 `@` 及之前的内容。
+- 诊断摘要中的 `baseUrl` 经 URL 解析脱敏，移除 userinfo（`user:pass@`）、查询参数（`?key=...`）和 fragment；URL 解析器拒绝的输入直接省略（`undefined`）而不会回显；opaque URL 若带 query/fragment 或 `@` 则省略，无 query 的 `host:port` 仍保持区分。选择器中形似 URL 的 model 半段也会走同一脱敏流程。
 - 诊断绝不读取或输出 API Key、环境变量值、会话对话内容或原始用户 hint 正文（仅报告配置路径、计数与受控类别）。
 
 ## 设计决策与理由
 
-- **在 `classifier.ts` 中维护唯一共享解析器**：运行时分类与 `diagnoseAutoModeConfig` 复用同一解析实现，避免行为与诊断漂移。主路由判定在分类器边界归一化端点 pin 的尾斜杠后再委托 `BaseLlmClient` 的 `isMainRouteSelector`，使分类器、超时回退与诊断在端点身份上保持一致，同时保持 `isMainRouteSelector` 的字面比较语义不变。
+- **在 `classifier.ts` 中维护唯一共享解析器**：运行时分类与 `diagnoseAutoModeConfig` 复用同一解析实现，避免行为与诊断漂移。主路由判定在分类器边界归一化端点 pin 的尾斜杠后再委托 `BaseLlmClient` 的 `isMainRouteSelector`，使分类器、超时回退与诊断在端点身份上保持一致，同时保持 `isMainRouteSelector` 的字面比较语义不变。`classifierStageFallsBackToMainModel` 进一步把未注册异构 `authType`、主端点外 pin 等实际已回退主模型的选择器纳入同一判定，Stage 1 超时分支与 `mainFallback` 诊断共用该谓词。
 - **未配置显式覆盖时省略 `options.model`**：与 `runSideQuery` 既有默认路径保持 100% 兼容，不破坏既有调用契约与测试。
 - **空白或语法非法覆盖采取告警并安全回退**：延续 `classifier.ts` 中 `resolveTimeoutMs` 的容错模式，避免单条拼写错误瘫痪全部 Auto 模式审批，同时由 `diagnoseAutoModeConfig` 明确暴露问题。
 - **运行时不拒绝未注册的裸模型 ID**：使用自定义 OpenAI 兼容端点且未配 `modelProviders` 的用户依赖 `BaseLlmClient` 透传到当前 generator；当注册表非空时由诊断给出 `unregistered_model_override` 告警。

@@ -249,7 +249,7 @@ describe('diagnoseAutoModeConfig', () => {
     expect(JSON.stringify(report)).not.toContain('leak');
   });
 
-  it('does not leak credential-shaped opaque schemes in baseUrl diagnostics', () => {
+  it('does not leak credential-shaped opaque schemes, queries, or URL-like model ids', () => {
     const report = diagnoseAutoModeConfig(
       makeMockConfig({
         baseUrl: 'user:sekret@api.example.com/v1',
@@ -257,7 +257,7 @@ describe('diagnoseAutoModeConfig', () => {
       }),
     );
 
-    expect(report.stages.stage1.baseUrl).toBe('user:api.example.com/v1');
+    expect(report.stages.stage1.baseUrl).toBeUndefined();
     expect(JSON.stringify(report)).not.toContain('sekret');
 
     const queryCredential = diagnoseAutoModeConfig(
@@ -270,8 +270,37 @@ describe('diagnoseAutoModeConfig', () => {
         },
       }),
     );
-    expect(queryCredential.stages.stage1.baseUrl).toBe('user:host/v1');
+    expect(queryCredential.stages.stage1.baseUrl).toBe(
+      'https://api.example.com/v1',
+    );
     expect(JSON.stringify(queryCredential)).not.toContain('sec?ret@host');
+
+    const queryBaseUrl = diagnoseAutoModeConfig(
+      makeMockConfig({
+        fastModel: 'qwen-turbo',
+        baseUrl: 'localhost:8080/v1?user=me@corp.com&api_key=sk-live-123',
+      }),
+    );
+    expect(queryBaseUrl.stages.stage1.baseUrl).toBeUndefined();
+    expect(queryBaseUrl.stages.mainFallback.route.baseUrl).toBeUndefined();
+    expect(JSON.stringify(queryBaseUrl)).not.toContain('sk-live-123');
+    expect(JSON.stringify(queryBaseUrl)).not.toContain('corp.com');
+
+    const modelHalfUrl = diagnoseAutoModeConfig(
+      makeMockConfig({
+        fastModel: 'qwen-turbo',
+        autoMode: {
+          classifier: {
+            stage1Model: 'https://bob:s3cr3t@classifier.internal/v1',
+          },
+        },
+      }),
+    );
+    expect(modelHalfUrl.stages.stage1.configuredModel).toBe(
+      'https://classifier.internal/v1',
+    );
+    expect(JSON.stringify(modelHalfUrl)).not.toContain('s3cr3t');
+    expect(JSON.stringify(modelHalfUrl)).not.toContain('bob');
   });
 
   it.each([
@@ -472,6 +501,39 @@ describe('diagnoseAutoModeConfig', () => {
     expect(report.findings.map((f) => f.code)).not.toContain(
       'cross_provider_data_flow',
     );
+    expect(report.stages.mainFallback).toMatchObject({
+      enabled: false,
+      disabledReason: 'falls_back_to_main',
+    });
+  });
+
+  it('keeps main-model timeout fallback enabled for a registered cross-provider stage model', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://main.example.com/v1',
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+          },
+          {
+            id: 'claude-haiku-4-5',
+            label: 'Claude Haiku',
+            authType: AuthType.USE_ANTHROPIC,
+            baseUrl: 'https://api.anthropic.com/v1',
+          },
+        ],
+        autoMode: {
+          classifier: { stage1Model: 'anthropic:claude-haiku-4-5' },
+        },
+      }),
+    );
+
+    expect(report.stages.mainFallback).toMatchObject({ enabled: true });
+    expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(true);
   });
 
   it('reports low, high, inverted, and thinking-tight timeout misconfigurations', () => {

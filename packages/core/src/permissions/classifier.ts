@@ -31,7 +31,12 @@ import {
   buildModelIdContext,
   MAX_BARE_MODEL_ID_LENGTH,
   resolveModelId,
+  type ResolvedModelId,
 } from '../utils/modelId.js';
+import {
+  getSpelledAuthType,
+  lookupConfiguredModel,
+} from './classifier-registry.js';
 import { runSideQuery } from '../utils/sideQuery.js';
 import type { AutoApprovalReview } from './auto-approval.js';
 import {
@@ -265,7 +270,10 @@ export async function classifyAction(
     if (
       stage1Deadline.aborted &&
       mainModel &&
-      !isClassifierModelSameAsMain(classifierSettings.stage1, input.config)
+      !classifierStageFallsBackToMainModel(
+        classifierSettings.stage1,
+        input.config,
+      )
     ) {
       const mainModelLabel = stripModelEndpointPin(mainModel);
       const mainSignal = AbortSignal.any([
@@ -325,7 +333,7 @@ export async function classifyAction(
           mainError,
           'main',
           overallStart,
-          mainModelLabel,
+          mainReportedModel ?? mainModelLabel,
           mainSignal,
         );
       }
@@ -335,7 +343,7 @@ export async function classifyAction(
       err,
       'fast',
       overallStart,
-      classifierSettings.stage1.effectiveModel,
+      stage1ReportedModel ?? classifierSettings.stage1.effectiveModel,
       stage1Signal,
     );
   }
@@ -414,7 +422,7 @@ export async function classifyAction(
       reason: 'Stage 1 flagged this as risky; stage 2 review was unavailable.',
       unavailable: true,
       serviceFailure: isServiceFailure(err, stage2Signal),
-      model: classifierSettings.stage2.effectiveModel,
+      model: stage2ReportedModel ?? classifierSettings.stage2.effectiveModel,
       durationMs: Date.now() - overallStart,
       stage: 'thinking',
     };
@@ -589,9 +597,8 @@ export function resolveClassifierStageModel(
   const trimmed = rawOverride.trim();
   if (!isValidClassifierModelSelector(trimmed, config)) {
     if (options.logWarnings) {
-      const safeLabel = JSON.stringify(trimmed.slice(0, 80));
       debugLogger.warn(
-        `Classifier ${stageKey} ${safeLabel} is invalid; falling back to ${fallbackDisplay}`,
+        `Classifier ${stageKey} is invalid; falling back to ${fallbackDisplay}`,
       );
     }
     return {
@@ -667,6 +674,52 @@ export function isClassifierModelSameAsMain(
     normalizeClassifierSelectorForRouteCheck(selection.selector, config),
     config,
   );
+}
+
+export function classifierStageFallsBackToMainModel(
+  selection: Pick<ResolvedClassifierStageModel, 'selector' | 'source'>,
+  config: Config,
+): boolean {
+  if (isClassifierModelSameAsMain(selection, config)) return true;
+  if (
+    !selection.selector ||
+    typeof config.getContentGeneratorConfig !== 'function'
+  ) {
+    return false;
+  }
+  const mainConfig = config.getContentGeneratorConfig();
+  const mainModel = config.getModel?.()?.trim();
+  if (!mainConfig || !mainModel) return false;
+
+  const { model: modelPart, baseUrl: pin } = splitModelEndpointPin(
+    selection.selector,
+  );
+  if (!modelPart) return false;
+
+  let resolved: ResolvedModelId | undefined;
+  try {
+    resolved = resolveModelId(modelPart, buildModelIdContext(config));
+  } catch {
+    return false;
+  }
+  if (!resolved) return false;
+
+  const spelledAuthType = getSpelledAuthType(modelPart);
+  const matched = lookupConfiguredModel(
+    config,
+    resolved.modelId,
+    spelledAuthType ?? resolved.authType,
+    spelledAuthType !== undefined,
+    pin,
+  );
+  if (matched) return false;
+
+  const foreignAuth =
+    spelledAuthType !== undefined &&
+    mainConfig.authType !== undefined &&
+    spelledAuthType !== mainConfig.authType;
+  const pinDiffers = pin !== undefined && pin !== mainConfig.baseUrl;
+  return foreignAuth || pinDiffers;
 }
 
 function trackStageResponse(

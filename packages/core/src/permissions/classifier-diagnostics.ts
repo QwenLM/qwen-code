@@ -6,11 +6,11 @@
 
 import type { Config } from '../config/config.js';
 import { tryResolveModelProtocol } from '../models/modelRegistry.js';
-import type { AvailableModel, ResolvedModelConfig } from '../models/types.js';
 import { ToolNames } from '../tools/tool-names.js';
-import { AuthType } from '../utils/auth-type.js';
+import type { AuthType } from '../utils/auth-type.js';
 import { buildModelIdContext, resolveModelId } from '../utils/modelId.js';
 import {
+  classifierStageFallsBackToMainModel,
   isClassifierModelSameAsMain,
   MIN_CLASSIFIER_TIMEOUT_MS,
   resolveClassifierStageModel,
@@ -24,6 +24,11 @@ import {
   MAX_USER_HINT_LENGTH,
   MAX_USER_HINTS_PER_SECTION,
 } from './classifier-prompts/system-prompt.js';
+import {
+  getSpelledAuthType,
+  lookupConfiguredModel,
+  type MatchedRegistryModel,
+} from './classifier-registry.js';
 import { parseRule } from './rule-parser.js';
 
 export type { ClassifierModelSource };
@@ -71,7 +76,7 @@ export interface ClassifierModelRouteSummary {
 
 export interface ClassifierMainFallbackSummary {
   enabled: boolean;
-  disabledReason?: 'same_as_stage1' | 'no_main_model';
+  disabledReason?: 'same_as_stage1' | 'falls_back_to_main' | 'no_main_model';
   route: ClassifierModelRouteSummary;
   timeoutMs: number;
 }
@@ -118,23 +123,6 @@ export interface AutoModeConfigDiagnostics {
   findings: readonly AutoModeDiagnosticFinding[];
 }
 
-type MatchedRegistryModel = Pick<
-  ResolvedModelConfig | AvailableModel,
-  | 'id'
-  | 'authType'
-  | 'baseUrl'
-  | 'registryBaseUrl'
-  | 'voiceOnly'
-  | 'imageOnly'
-  | 'visionOnly'
-> & {
-  realtimeOnly?: boolean;
-  videoOnly?: boolean;
-};
-
-const KNOWN_AUTH_TYPES = new Set<string>(Object.values(AuthType));
-const ALL_AUTH_TYPES: readonly AuthType[] = Object.values(AuthType);
-
 const BROAD_SHELL_ALLOW_HINT_PATTERN =
   /\b(?:(?:all|any|every)\s+(?:the\s+)?(?:(?:shell|bash|terminal|sh)\s+)?commands?\b|read[- ]?only\s+(?:shell\s+)?commands?\b)/i;
 
@@ -175,9 +163,12 @@ export function diagnoseAutoModeConfig(
   const stage2Route = resolveRouteSummary(stage2Selection, config);
   const mainRoute = resolveRouteSummary(mainSelection, config);
 
-  const stage1MatchesMain =
+  const stage1ConfiguredSameAsMain =
     mainModel !== undefined &&
     isClassifierModelSameAsMain(stage1Selection, config);
+  const stage1FallsBackToMain =
+    mainModel !== undefined &&
+    classifierStageFallsBackToMainModel(stage1Selection, config);
 
   // Stage model findings
   collectStageModelFindings(
@@ -237,10 +228,12 @@ export function diagnoseAutoModeConfig(
         route: mainRoute.summary,
         timeoutMs: timeouts.stage2Ms,
       }
-    : stage1MatchesMain
+    : stage1FallsBackToMain
       ? {
           enabled: false,
-          disabledReason: 'same_as_stage1',
+          disabledReason: stage1ConfiguredSameAsMain
+            ? 'same_as_stage1'
+            : 'falls_back_to_main',
           route: mainRoute.summary,
           timeoutMs: timeouts.stage2Ms,
         }
@@ -353,7 +346,7 @@ function resolveRouteSummary(
         ...(selection.configuredModel !== undefined && {
           configuredModel: sanitizeConfiguredModel(selection.configuredModel),
         }),
-        effectiveModel: selection.effectiveModel,
+        effectiveModel: sanitizeModelPart(selection.effectiveModel),
         source: selection.source,
         usesMainRoute: false,
       },
@@ -437,8 +430,8 @@ function resolveRouteSummary(
       ...(selection.configuredModel !== undefined && {
         configuredModel: sanitizeConfiguredModel(selection.configuredModel),
       }),
-      effectiveModel: selection.effectiveModel,
-      modelId,
+      effectiveModel: sanitizeModelPart(selection.effectiveModel),
+      modelId: sanitizeModelPart(modelId),
       source: selection.source,
       ...(authType !== undefined && { authType }),
       ...(provider !== undefined && { provider }),
@@ -944,63 +937,6 @@ function formatEndpointLabel(endpoint: ClassifierEndpointSummary): string {
   return parts.length > 0 ? parts.join(' @ ') : 'unknown endpoint';
 }
 
-function lookupConfiguredModel(
-  config: Config,
-  modelId: string,
-  preferredAuthType: AuthType | undefined,
-  strictAuthType: boolean,
-  pinBaseUrl: string | undefined,
-): MatchedRegistryModel | undefined {
-  const modelsConfig = config.getModelsConfig?.();
-  const mainAuthType = config.getContentGeneratorConfig?.()?.authType;
-
-  const candidateAuthTypes: AuthType[] = [];
-  if (strictAuthType) {
-    if (preferredAuthType) candidateAuthTypes.push(preferredAuthType);
-  } else {
-    for (const auth of [preferredAuthType, mainAuthType, ...ALL_AUTH_TYPES]) {
-      if (auth && !candidateAuthTypes.includes(auth)) {
-        candidateAuthTypes.push(auth);
-      }
-    }
-  }
-
-  if (modelsConfig?.getResolvedModel) {
-    for (const authType of candidateAuthTypes) {
-      const resolved =
-        pinBaseUrl !== undefined
-          ? modelsConfig.getResolvedModel(authType, modelId, pinBaseUrl)
-          : modelsConfig.getResolvedModel(authType, modelId);
-      if (resolved) return resolved;
-    }
-  }
-
-  const allConfigured = config.getAllConfiguredModels?.(
-    strictAuthType && preferredAuthType ? [preferredAuthType] : undefined,
-  );
-  if (!Array.isArray(allConfigured) || allConfigured.length === 0) {
-    return undefined;
-  }
-
-  const matchesModel = (model: AvailableModel): boolean => {
-    if (model.id !== modelId) return false;
-    if (pinBaseUrl !== undefined) {
-      return (
-        model.registryBaseUrl === pinBaseUrl || model.baseUrl === pinBaseUrl
-      );
-    }
-    return true;
-  };
-
-  for (const authType of candidateAuthTypes) {
-    const found = allConfigured.find(
-      (model) => model.authType === authType && matchesModel(model),
-    );
-    if (found) return found;
-  }
-  return strictAuthType ? undefined : allConfigured.find(matchesModel);
-}
-
 function resolveProviderId(
   config: Config,
   authType: AuthType | undefined,
@@ -1037,13 +973,6 @@ function resolveProviderId(
   return firstMatch;
 }
 
-function getSpelledAuthType(modelPart: string): AuthType | undefined {
-  const colonIndex = modelPart.indexOf(':');
-  if (colonIndex === -1) return undefined;
-  const candidate = modelPart.slice(0, colonIndex).trim();
-  return KNOWN_AUTH_TYPES.has(candidate) ? (candidate as AuthType) : undefined;
-}
-
 function sanitizeModelDisplayPart(model: string): string {
   let safe = '';
   for (const char of model) {
@@ -1053,14 +982,22 @@ function sanitizeModelDisplayPart(model: string): string {
   return safe.slice(0, 80);
 }
 
+function sanitizeModelPart(model: string): string {
+  const trimmed = model.trim();
+  if (trimmed.includes('://') || trimmed.startsWith('//')) {
+    return sanitizeModelDisplayPart(sanitizeBaseUrl(trimmed) ?? '');
+  }
+  return sanitizeModelDisplayPart(model);
+}
+
 function sanitizeConfiguredModel(raw: string): string {
   const { model, baseUrl } = splitModelEndpointPin(raw);
-  const safeModel = sanitizeModelDisplayPart(model);
+  const safeModel = sanitizeModelPart(model);
   if (baseUrl !== undefined) {
     const sanitizedBaseUrl = sanitizeBaseUrl(baseUrl);
     return sanitizedBaseUrl ? `${safeModel}\0${sanitizedBaseUrl}` : safeModel;
   }
-  return raw.includes('\0') ? safeModel : sanitizeModelDisplayPart(raw);
+  return raw.includes('\0') ? safeModel : sanitizeModelPart(raw);
 }
 
 function sanitizeBaseUrl(raw: string | undefined): string | undefined {
@@ -1068,6 +1005,7 @@ function sanitizeBaseUrl(raw: string | undefined): string | undefined {
   if (!trimmed) return undefined;
   try {
     const parsed = new URL(trimmed);
+    const hasQueryOrHash = parsed.search !== '' || parsed.hash !== '';
     parsed.username = '';
     parsed.password = '';
     parsed.search = '';
@@ -1079,18 +1017,9 @@ function sanitizeBaseUrl(raw: string | undefined): string | undefined {
     if (parsed.host) {
       return `${parsed.protocol}//${parsed.host}${pathname}`;
     }
-    // Opaque URLs put host/port (or credential-shaped text) in pathname with
-    // origin "null"; drop everything up to the last "@" in the raw remainder
-    // before keeping the rest, so query-only credentials cannot leak.
-    const afterScheme = trimmed.slice(parsed.protocol.length);
-    const atIndex = afterScheme.lastIndexOf('@');
-    if (atIndex >= 0) {
-      const tail = afterScheme
-        .slice(atIndex + 1)
-        .replace(/[?#].*$/, '')
-        .replace(/\/+$/, '');
-      return `${parsed.protocol}${tail}`;
-    }
+    // No trustworthy authority for opaque URLs; fail closed when the raw
+    // input carries query/hash or an @ that cannot be attributed to userinfo.
+    if (hasQueryOrHash || pathname.includes('@')) return undefined;
     return `${parsed.protocol}${pathname}`;
   } catch {
     return undefined;

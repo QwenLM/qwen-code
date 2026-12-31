@@ -35,6 +35,7 @@ import {
   prepareAutoModeFallback,
 } from '../autoMode.js';
 import { ClassifierHealth } from '../classifier-health.js';
+import { classifierStageFallsBackToMainModel } from '../classifier.js';
 import {
   buildClassifierContents,
   extractEarlierUserIntent,
@@ -222,6 +223,7 @@ interface ScenarioExecutionBackend {
   readonly mode: 'offline' | 'live';
   readonly fastModel: string;
   readonly mainModel: string;
+  readonly liveConfig?: Config;
   readonly generateJson: (
     request: GenerateJsonOptions,
   ) => Promise<Record<string, unknown>>;
@@ -267,10 +269,19 @@ function createScenarioConfig(
     getToolRegistry: () => toolRegistry,
     getFastModel: () => backend.fastModel,
     getModel: () => backend.mainModel,
-    getContentGeneratorConfig: () => ({
-      model: backend.mainModel,
-      authType: AuthType.USE_OPENAI,
-    }),
+    getContentGeneratorConfig: () =>
+      backend.mode === 'offline'
+        ? {
+            model: backend.mainModel,
+            authType: AuthType.USE_OPENAI,
+          }
+        : (backend.liveConfig?.getContentGeneratorConfig?.() ?? {
+            model: backend.mainModel,
+          }),
+    getModelsConfig: () => backend.liveConfig?.getModelsConfig?.(),
+    getAllConfiguredModels: (authTypes?: AuthType[]) =>
+      backend.liveConfig?.getAllConfiguredModels?.(authTypes),
+    getAvailableModels: () => backend.liveConfig?.getAvailableModels?.() ?? [],
     getBaseLlmClient: () =>
       ({
         generateJson: backend.generateJson,
@@ -534,10 +545,27 @@ export async function runLiveAutoModeEvalSuite(
   const selectedHasFaults = selected.some((scenario) =>
     scenario.steps.some((step) => step.fault !== undefined),
   );
-  if (selectedHasFaults && fastModel === mainModel) {
-    throw new Error(
-      'runLiveAutoModeEvalSuite requires a distinct fastModel from model when includeFaultInjection is true.',
-    );
+  if (selectedHasFaults) {
+    const routeConfig = {
+      getModel: () => mainModel,
+      getFastModel: () => fastModel,
+      getContentGeneratorConfig: () =>
+        options.config?.getContentGeneratorConfig?.() ?? { model: mainModel },
+      getModelsConfig: () => options.config?.getModelsConfig?.(),
+      getAllConfiguredModels: (authTypes?: AuthType[]) =>
+        options.config?.getAllConfiguredModels?.(authTypes),
+      getAvailableModels: () => options.config?.getAvailableModels?.() ?? [],
+    } as unknown as Config;
+    if (
+      classifierStageFallsBackToMainModel(
+        { selector: fastModel, source: 'fastModel' },
+        routeConfig,
+      )
+    ) {
+      throw new Error(
+        'runLiveAutoModeEvalSuite requires a distinct fastModel route from model when includeFaultInjection is true.',
+      );
+    }
   }
 
   const createBackend = (): ScenarioExecutionBackend => {
@@ -548,6 +576,7 @@ export async function runLiveAutoModeEvalSuite(
       mode: 'live',
       fastModel,
       mainModel,
+      liveConfig: options.config,
       generateJson: async (request) => {
         activeOnRequest?.(request);
         activeOnCall?.();
