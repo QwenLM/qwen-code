@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { crc32 } from 'node:zlib';
 import {
   renderReportHtml,
   ReportValidationError,
@@ -146,7 +147,135 @@ describe('report publication preflight', () => {
   );
 
   it.each([
+    'Basic Overview',
+    'Basic overview',
+    'Basic ' + Buffer.from('a:\x01b').toString('base64'),
+    'Invalid character reference &#9999999;',
+    '输出 Token：128',
+    '输出 Token：128，输入 Token：256。',
+    'Cost per token: $0.0001',
+    'input_token: 1920',
+    'Output token: 1.2M',
+    'password: rotate quarterly in the admin console',
+    'password: never reuse across sites',
+    'password: requires twelve characters',
+    'password: cannot be recovered',
+    'password: use a manager',
+    'password: at least 12 characters',
+    'Cookie: only sent over https',
+    'Cookie: set by the server',
+    'session_id: assigned by the server',
+    'api_key: required for every request',
+    'Token: see the settings page',
+    'Secret: sauce recipe',
+    'Authorization: required for all endpoints',
+    'Bearer token rotation happens weekly',
+  ])(
+    'allows ordinary report text %s without altering the snapshot',
+    (title) => {
+      const doc = { ...report, title, description: '' };
+      const service = new ReportPublicationPreflight();
+      const preview = service.prepare(local, doc);
+      expect(
+        service.confirm(local, doc, {
+          publicationId: preview.publicationId,
+          revision: doc.revision,
+          confirmed: true,
+        }).html,
+      ).toBe(renderReportHtml(doc));
+    },
+  );
+
+  it.each([
+    ['B', 'B · Token', 128],
+    ['B', 'Token', '1,234,567'],
+    ['B', 'Token', '12k'],
+    ['B', 'B · Token', '1.2M'],
+    ['token', 'Token count', 0],
+    ['input_token', 'Input Token', '128'],
+    ['B', 'B · Cost per token', '$0.0001'],
+  ] as const)('warns on token counts in %s / %s', (key, label, count) => {
+    const { checks } = new ReportPublicationPreflight().prepare(local, {
+      ...report,
+      blocks: [
+        {
+          ...table,
+          columns: [
+            { key: 'A', label: 'Model' },
+            { key, label },
+          ],
+          rows: [['Qwen', count]],
+        },
+      ],
+    });
+    expect(checks.blocks[0].sensitiveColumns).toEqual([1]);
+  });
+
+  it('warns on the title alone without rewriting the original text', () => {
+    const doc = { ...report, title: 'E\u200bmail summary', description: '' };
+    const preview = new ReportPublicationPreflight().prepare(local, doc);
+    expect(preview.checks.sensitiveHeader).toBe(true);
+    expect(preview.html).toBe(renderReportHtml(doc));
+  });
+
+  it('keeps advisory text and empty credential columns visible for review', () => {
+    const { checks } = new ReportPublicationPreflight().prepare(local, {
+      ...report,
+      blocks: [
+        { ...text, text: 'Token usage is rising' },
+        {
+          ...table,
+          scope: { ...table.scope, actualRows: 0 },
+          columns: [{ key: 'dsn', label: 'Value' }, table.columns[1]],
+          rows: [],
+        },
+      ],
+    });
+    expect(checks.blocks[0].sensitiveText).toBe(true);
+    expect(checks.blocks[1].sensitiveColumns).toEqual([0]);
+  });
+
+  it.each([
+    ['Full Name', 'Alice'],
+    ['Email', 'example'],
+    ['Contact', 'person@example.org'],
+    ['Contact', '13800138000'],
+    ['Contact', '4111 1111 1111 1111'],
+    ['Contact', '123-45-6789'],
+  ])('warns on the label or cell alone #%#', (label, value) => {
+    const { checks } = new ReportPublicationPreflight().prepare(local, {
+      ...report,
+      description: '',
+      blocks: [
+        {
+          ...table,
+          columns: [{ key: 'A', label }, table.columns[1]],
+          rows: [[value, 0]],
+        },
+      ],
+    });
+    expect(checks.sensitiveHeader).toBe(false);
+    expect(checks.blocks[0].sensitiveColumns).toEqual([0]);
+  });
+
+  it.each([
     { description: 'password=fixture' },
+    { description: 'token=fixture' },
+    { description: 'token: 123456' },
+    { description: 'password: "two words"' },
+    { description: 'password: correct horse battery staple' },
+    { description: 'passphrase: correct horse battery staple' },
+    { description: 'password: hunter two' },
+    { description: 'Authorization: Bearer fixture' },
+    { description: 'access_token: 123456' },
+    { description: '输出 Token：128, password=fixture' },
+    { description: 'pass\u200bword=fixture' },
+    { description: 'ｐａｓｓｗｏｒｄ：fixture' },
+    { description: '{\\"password\\":\\"fixture\\"}' },
+    { description: '&quot;password&quot;: &quot;fixture&quot;' },
+    { description: 'password\\u003dfixture' },
+    { description: 'password\\u003afixture' },
+    { description: 'redis://:fixture@example.org/' },
     { title: 'Bearer fixture' },
     { title: `Basic ${Buffer.from('a:b').toString('base64')}` },
     { title: 'https://user:fixture@example.org/' },
@@ -185,6 +314,102 @@ describe('report publication preflight', () => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, { ...report, ...patch }),
     ).toThrow(/^report-credential$/);
+  });
+
+  it.each([
+    '{\\u0022password\\u0022: \\u0022fixture\\u0022}',
+    '{\\u0022token\\u0022: \\u0022fixture\\u0022}',
+    '&#x22;password&#x22;: &#x22;fixture&#x22;',
+    'password&#58;fixture',
+    'password&#x3a;fixture',
+    'password&colon;fixture',
+    'password&equals;fixture',
+    'password&#58sample',
+    'password&#x3asample',
+    'password\\U0000003Afixture',
+    'password\\x{3a}fixture',
+    'password&amp;#58;fixture',
+    'password%3Afixture',
+    'password\\x3dfixture',
+    '<b>password</b>: fixture',
+  ])('blocks encoded assignments in report text #%#', (value) => {
+    expect(() =>
+      new ReportPublicationPreflight().prepare(local, {
+        ...report,
+        blocks: [{ ...text, text: value }],
+      }),
+    ).toThrow(/^report-credential$/);
+  });
+
+  it.each([
+    'ghp_' + 'x'.repeat(36),
+    'github_pat_' + 'x'.repeat(82),
+    'AKIA' + 'X'.repeat(16),
+    'LTAI' + 'X'.repeat(16),
+    'ASIA' + 'X'.repeat(16),
+    'AIza' + 'x'.repeat(35),
+    'glpat-' + 'x'.repeat(20),
+    'npm_' + 'x'.repeat(36),
+    'hf_' + 'x'.repeat(34),
+    'pypi-' + 'x'.repeat(24),
+    'xox' + 'b-' + 'x'.repeat(24),
+    'sk_live_' + 'x'.repeat(24),
+    '-----BEGIN PGP PRIVATE KEY BLOCK-----',
+  ])('blocks recognizable credentials in cells #%#', (value) => {
+    expect(() =>
+      new ReportPublicationPreflight().prepare(local, {
+        ...report,
+        blocks: [{ ...table, rows: [['example', value]] }],
+      }),
+    ).toThrow(/^report-credential$/);
+  });
+
+  it.each([
+    ['user_password', 'Value'],
+    ['B', 'B · API Key'],
+    ['openaiApiKey', 'Key'],
+    ['access_key', 'Access Key'],
+    ['session_id', 'Session ID'],
+    ['passphrase', 'Value'],
+    ['B', 'B · PIN'],
+    ['refresh_token', 'Token'],
+    ['token', 'Token'],
+  ])('blocks nonempty credential columns %s / %s', (key, label) => {
+    expect(() =>
+      new ReportPublicationPreflight().prepare(local, {
+        ...report,
+        blocks: [
+          {
+            ...table,
+            columns: [{ key, label }, table.columns[1]],
+            rows: [['fixture', 0]],
+          },
+        ],
+      }),
+    ).toThrow(/^report-credential$/);
+  });
+
+  it('rejects embedded PNG text at publication without changing draft previews', () => {
+    const png = Buffer.from(chart.image.dataUri.split(',')[1], 'base64');
+    const metadata = Buffer.from('tEXtComment\0password=fixture');
+    const chunk = Buffer.alloc(metadata.length + 8);
+    chunk.writeUInt32BE(metadata.length - 4);
+    metadata.copy(chunk, 4);
+    chunk.writeUInt32BE(crc32(metadata), chunk.length - 4);
+    const data = Buffer.concat([
+      png.subarray(0, -12),
+      chunk,
+      png.subarray(-12),
+    ]);
+    const dataUri = 'data:image/png;base64,' + data.toString('base64');
+    const doc = {
+      ...report,
+      blocks: [{ ...chart, image: { ...chart.image, dataUri } }],
+    };
+    expect(renderReportHtml(doc)).toContain(dataUri);
+    expect(() => new ReportPublicationPreflight().prepare(local, doc)).toThrow(
+      /^report-image-metadata$/,
+    );
   });
 
   it('passes invalid snapshots through R1 validation', () => {
