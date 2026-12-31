@@ -385,8 +385,10 @@ import {
 import type { AttachmentPreviewRequest } from './adapters/messageTypes';
 import {
   canRecoverSideTaskDraft,
-  discardSideTaskDraftTab,
+  getSideTaskCloseTabIds,
+  parseSideTaskPersistedTab,
   recoverSideTaskDraftTabs,
+  serializeSideTaskTab,
   type SideTaskPendingPayload,
 } from './components/artifacts/side-task-draft-recovery';
 import {
@@ -2620,14 +2622,10 @@ function parsePersistedArtifactPanelTab(
         sessionId: tab['sessionId'],
       } as PersistedArtifactPanelTab;
     case 'side_task':
-      if (typeof tab['parentSessionId'] !== 'string') return;
-      return {
-        ...common,
-        kind: 'side_task',
-        sessionId: tab['sessionId'] as string | undefined,
-        parentSessionId: tab['parentSessionId'],
-        workspaceCwd: tab['workspaceCwd'],
-      } as PersistedArtifactPanelTab;
+      return parseSideTaskPersistedTab(
+        tab,
+        common,
+      ) as PersistedArtifactPanelTab;
     case 'web_preview':
       if (
         typeof tab['url'] !== 'string' ||
@@ -2817,17 +2815,7 @@ function serializeArtifactPanelTabs(
         // A live view of another session; nothing to restore.
         return [];
       case 'side_task':
-        if (!tab.sessionId && !tab.draft) return [];
-        return [
-          {
-            id,
-            kind: tab.kind,
-            title,
-            ...(tab.sessionId ? { sessionId: tab.sessionId } : {}),
-            parentSessionId: tab.parentSessionId,
-            workspaceCwd: tab.workspaceCwd,
-          },
-        ];
+        return serializeSideTaskTab(tab);
       case 'terminal':
         return [
           {
@@ -6442,9 +6430,8 @@ export function App({
       );
       if (
         !canRecoverSideTaskDraft(artifactPanelTabsRef.current, savedTabs, tabId)
-      ) {
+      )
         return false;
-      }
       setArtifactPanelTabs((tabs) =>
         recoverSideTaskDraftTabs(tabs, tabId, pending),
       );
@@ -9615,35 +9602,21 @@ export function App({
     };
   }, [artifactPanelOpen, artifactPanelFullscreen]);
   const closeArtifactPanelTabs = useCallback(
-    (requestedIds: ReadonlySet<string>) => {
-      const tabIds = new Set(requestedIds);
+    (tabIds: ReadonlySet<string>) => {
+      if (tabIds.size === 0) return;
+      const closingIds = getSideTaskCloseTabIds(
+        artifactPanelTabsRef.current,
+        tabIds,
+        removedSideTaskSessionIdsRef.current,
+        (message) => pushToast('info', t(message)),
+      );
       for (const tab of artifactPanelTabsRef.current) {
-        if (!tabIds.has(tab.id)) continue;
-        if (tab.kind === 'side_task' && tab.draft) {
-          const { creating, pending, preparing } = tab.draft;
-          const removed =
-            tab.sessionId &&
-            removedSideTaskSessionIdsRef.current.has(tab.sessionId);
-          if (
-            !removed &&
-            !tab.draft.childUnavailable &&
-            (creating || pending || preparing)
-          ) {
-            tabIds.delete(tab.id);
-            const message = creating ? 'sideTask.creating' : 'queue.sendingNow';
-            pushToast('info', t(message));
-            continue;
-          }
-          if (!tab.sessionId) {
-            discardSideTaskDraftTab(tab.id, tab.draft.discard);
-          }
-        }
-        if (tab.kind === 'terminal') {
+        if (closingIds.has(tab.id) && tab.kind === 'terminal') {
           releaseWebTerminal(tab.id);
         }
       }
       setArtifactPanelTabs((tabs) => {
-        const nextTabs = tabs.filter((tab) => !tabIds.has(tab.id));
+        const nextTabs = tabs.filter((tab) => !closingIds.has(tab.id));
         if (nextTabs.length === tabs.length) return tabs;
         if (nextTabs.length === 0) {
           resetEmptyArtifactPanel();
@@ -9651,9 +9624,9 @@ export function App({
         }
         if (
           activeArtifactPanelTabIdRef.current &&
-          tabIds.has(activeArtifactPanelTabIdRef.current)
+          closingIds.has(activeArtifactPanelTabIdRef.current)
         ) {
-          const closedIndex = tabs.findIndex((tab) => tabIds.has(tab.id));
+          const closedIndex = tabs.findIndex((tab) => closingIds.has(tab.id));
           const nextActive =
             nextTabs[Math.min(closedIndex, nextTabs.length - 1)] ?? nextTabs[0];
           setActiveArtifactPanelTabId(nextActive.id);
