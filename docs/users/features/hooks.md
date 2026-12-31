@@ -113,22 +113,41 @@ Qwen Code supports four hook executor types:
 
 Command hooks execute commands via child processes. Input JSON is passed through stdin, and output is returned via stdout.
 
+In a default Web Shell session with lazy Git isolation, a `SessionStart` command normally triggers a full checkout. If the command **does not need repository files**, set `requiresCheckout` on that command, for example:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "pwd", "requiresCheckout": false }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The hook still runs at session start in the isolated working directory. Only the boolean `false` lets it run before the full checkout. Do not use it for scripts stored in the repository or commands that read project files. Another hook or integration can still require checkout. Use `true` to require files before execution, or omit the field for the normal event-based behavior. Tool hooks already run after checkout. This setting does not change approvals or the stable disable key.
+
 **Configuration:**
 
-| Field           | Type                     | Required | Description                                                                                    |
-| :-------------- | :----------------------- | :------- | :--------------------------------------------------------------------------------------------- |
-| `type`          | `"command"`              | Yes      | Hook type                                                                                      |
-| `command`       | `string`                 | Yes      | Command to execute                                                                             |
-| `args`          | `string[]`               | No       | Arguments; runs `command` in exec form                                                         |
-| `name`          | `string`                 | No       | Hook name (for logging)                                                                        |
-| `description`   | `string`                 | No       | Hook description                                                                               |
-| `timeout`       | `number`                 | No       | Timeout in seconds, default 60                                                                 |
-| `async`         | `boolean`                | No       | Whether to run asynchronously in background                                                    |
-| `env`           | `Record<string, string>` | No       | Environment variables                                                                          |
-| `shell`         | `"bash" \| "powershell"` | No       | Shell to use; ignored with `args`                                                              |
-| `statusMessage` | `string`                 | No       | Status message displayed during execution                                                      |
-| `onFailure`     | `"continue" \| "block"`  | No       | Action on failure: `"continue"` (default) or `"block"` (synchronous hooks on supported events) |
-| `if`            | `string`                 | No       | Run only for matching tool calls                                                               |
+| Field              | Type                     | Required | Description                                                                                    |
+| :----------------- | :----------------------- | :------- | :--------------------------------------------------------------------------------------------- |
+| `type`             | `"command"`              | Yes      | Hook type                                                                                      |
+| `command`          | `string`                 | Yes      | Command to execute                                                                             |
+| `args`             | `string[]`               | No       | Arguments; runs `command` in exec form                                                         |
+| `name`             | `string`                 | No       | Hook name (for logging)                                                                        |
+| `description`      | `string`                 | No       | Hook description                                                                               |
+| `timeout`          | `number`                 | No       | Timeout in seconds, default 60                                                                 |
+| `async`            | `boolean`                | No       | Whether to run asynchronously in background                                                    |
+| `requiresCheckout` | `boolean`                | No       | Whether this command needs a fully populated isolated worktree before execution.               |
+| `env`              | `Record<string, string>` | No       | Environment variables                                                                          |
+| `shell`            | `"bash" \| "powershell"` | No       | Shell to use; ignored with `args`                                                              |
+| `statusMessage`    | `string`                 | No       | Status message displayed during execution                                                      |
+| `onFailure`        | `"continue" \| "block"`  | No       | Action on failure: `"continue"` (default) or `"block"` (synchronous hooks on supported events) |
+| `if`               | `string`                 | No       | Run only for matching tool calls                                                               |
 
 Command, HTTP and prompt hooks use seconds for `timeout`. SDK-registered function hooks use milliseconds. A command hook with an invalid timeout such as `"30s"` uses the 60-second default.
 

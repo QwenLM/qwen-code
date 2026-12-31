@@ -57,6 +57,8 @@ export interface JavaManagedAgentProviderOptions
   enableWorkspaceBinding?: boolean;
   /** Opt in only when the server and workers support Managed Git reads. */
   enableWorkspaceGit?: boolean;
+  /** Standalone read discovery; takes precedence over enableWorkspaceGit without exposing credentials. */
+  discoverWorkspaceGit?: boolean;
   /** Set to false when targeting a server that does not mount session-turn-timings/query. Defaults to true. */
   enableTurnTimings?: boolean;
   /**
@@ -493,7 +495,7 @@ export function createJavaManagedAgentProvider(
     request: {
       agentId: string;
       modelId?: string;
-      reasoningEffort?: import('./managed-agent-provider').ManagedReasoningEffort;
+      reasoningEffort?: import('./managed-agent-provider').ManagedReasoningSelection;
       memoryStoreId?: string;
       workspaceId: string;
       cwdRelative: string;
@@ -1220,7 +1222,12 @@ export function createJavaManagedAgentProvider(
                     (effort) => !reasoningEffort(effort),
                   ) ||
                   new Set(item.reasoningEfforts).size !==
-                    item.reasoningEfforts.length)),
+                    item.reasoningEfforts.length)) ||
+              (item.reasoning !== undefined &&
+                (typeof item.reasoning?.canDisable !== 'boolean' ||
+                  typeof item.reasoning.toggleOnly !== 'boolean' ||
+                  (item.reasoning.defaultEffort !== undefined &&
+                    !reasoningEffort(item.reasoning.defaultEffort)))),
           ) ||
           new Set(result.models.map((item) => item.modelId)).size !==
             result.models.length
@@ -1233,11 +1240,18 @@ export function createJavaManagedAgentProvider(
             : {}),
           modelSelection: selection,
           models: result.models.map(
-            ({ modelId, label, contextWindowSize, reasoningEfforts }) => ({
+            ({
+              modelId,
+              label,
+              contextWindowSize,
+              reasoningEfforts,
+              reasoning,
+            }) => ({
               modelId,
               label,
               ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
               ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+              ...(reasoning !== undefined ? { reasoning } : {}),
             }),
           ),
         };
@@ -1595,6 +1609,10 @@ export function createJavaManagedAgentProvider(
                 ...(page.capabilities?.githubPrCiPreview === 1
                   ? { githubPrCiPreview: true }
                   : {}),
+                ...(page.capabilities?.githubPrCiPreview === 1 &&
+                page.capabilities?.githubPrPreviewCache === 1
+                  ? { githubPrPreviewCache: true }
+                  : {}),
                 artifactLibrary:
                   page.capabilities?.workspaceArtifactLibrary === true,
               };
@@ -1670,18 +1688,30 @@ export function createJavaManagedAgentProvider(
           },
         }
       : {}),
-    ...(options.enableWorkspaceGit === true
+    ...(options.discoverWorkspaceGit === true
       ? {
-          workspaceGit: {
-            readWorkspaceGit: client.readWorkspaceGit.bind(client),
+          gitDiscovery: {
+            capabilities: client.workspaceGitCapabilities.bind(client),
+            previewWorkspaceGit: client.previewWorkspaceGit.bind(client),
+            mutateWorkspaceGit: client.mutateWorkspaceGit.bind(client),
             inspectWorkspaceGit: client.inspectWorkspaceGit.bind(client),
-            getWorkspaceGitHubCredentialStatus:
-              client.getWorkspaceGitHubCredentialStatus.bind(client),
-            setWorkspaceGitHubCredential:
-              client.setWorkspaceGitHubCredential.bind(client),
+            readWorkspaceGit: client.readWorkspaceGit.bind(client),
           },
         }
-      : {}),
+      : options.enableWorkspaceGit === true
+        ? {
+            workspaceGit: {
+              previewWorkspaceGit: client.previewWorkspaceGit.bind(client),
+              mutateWorkspaceGit: client.mutateWorkspaceGit.bind(client),
+              readWorkspaceGit: client.readWorkspaceGit.bind(client),
+              inspectWorkspaceGit: client.inspectWorkspaceGit.bind(client),
+              getWorkspaceGitHubCredentialStatus:
+                client.getWorkspaceGitHubCredentialStatus.bind(client),
+              setWorkspaceGitHubCredential:
+                client.setWorkspaceGitHubCredential.bind(client),
+            },
+          }
+        : {}),
     githubPrs: {
       preview: {
         list: (request, signal) => client.previewPrs(request, signal),
@@ -1943,9 +1973,13 @@ export function createJavaManagedAgentProvider(
       }
     },
     async getSession(sessionId, request) {
-      return toSessionSummary(
-        await client.getSession(sessionId, request.signal),
-      );
+      const session = await client.getSession(sessionId, request.signal);
+      const summary = toSessionSummary(session);
+      const workerEnvironment = session.environment?.workerEnvironment;
+      if (workerEnvironment) {
+        summary.workerEnvironment = workerEnvironment;
+      }
+      return summary;
     },
     async getTranscript(sessionId, request) {
       const transcript = await client.getTranscript(
@@ -2242,21 +2276,22 @@ function reasoningEffort(
 function modelSelection(value: unknown): ManagedModelSelection | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const data = value as Record<string, unknown>;
+  const effort = data['reasoningEffort'];
   if (
     !Number.isSafeInteger(data['revision']) ||
     Number(data['revision']) < 0 ||
     (data['modelId'] !== undefined && !modelId(data['modelId'])) ||
     (Number(data['revision']) > 0 && data['modelId'] === undefined) ||
-    (data['reasoningEffort'] !== undefined &&
-      (!reasoningEffort(data['reasoningEffort']) ||
+    (effort !== undefined &&
+      ((effort !== 'none' && !reasoningEffort(effort)) ||
         data['modelId'] === undefined))
   )
     return undefined;
   return {
     revision: Number(data['revision']),
     ...(modelId(data['modelId']) ? { modelId: data['modelId'] } : {}),
-    ...(reasoningEffort(data['reasoningEffort'])
-      ? { reasoningEffort: data['reasoningEffort'] }
+    ...(effort === 'none' || reasoningEffort(effort)
+      ? { reasoningEffort: effort }
       : {}),
   };
 }

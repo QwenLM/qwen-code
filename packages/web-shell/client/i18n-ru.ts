@@ -38,6 +38,7 @@ import { WORKING_FOLD_MESSAGES_RU } from './components/sidebar/working-fold-mess
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_RU } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_RU } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_RU } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_RU } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { CARE_MODE_MESSAGES_RU } from './care-mode/care-mode-messages.js';
@@ -64,6 +65,7 @@ import { NEW_SESSION_POLICY_MESSAGES_RU } from './components/new-session-policy-
 import { PORTABLE_SESSION_MESSAGES_RU } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_RU } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_RU } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_RU } from './components/swarm/swarm-messages.js';
 import { EVENT_INBOX_MESSAGES_RU } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_RU } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_RU } from './components/workspaces/workspace-removal-messages.js';
@@ -125,6 +127,7 @@ export const RU: Messages = {
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
   ...DAEMON_CLEANUP_MESSAGES_RU,
+  ...DAEMON_LOGS_MESSAGES_RU,
   ...FONT_SCALE_MESSAGES_RU,
   ...CHAT_NOISE_MODE_MESSAGES_RU,
   ...CARE_MODE_MESSAGES_RU,
@@ -151,6 +154,7 @@ export const RU: Messages = {
   ...PORTABLE_SESSION_MESSAGES_RU,
   ...GOAL_STAGES_MESSAGES_RU,
   ...TEAM_PANEL_MESSAGES_RU,
+  ...SWARM_PANEL_MESSAGES_RU,
   ...EVENT_INBOX_MESSAGES_RU,
   ...CHANNELS_HUB_MESSAGES_RU,
   ...WORKSPACE_REMOVAL_MESSAGES_RU,

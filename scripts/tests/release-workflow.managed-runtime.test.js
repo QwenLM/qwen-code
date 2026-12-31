@@ -215,6 +215,18 @@ describe('release.yml Managed runtime P1 workflow structure & security boundarie
     expect(gateStep.run).toBe(
       '.release-workflow/.github/scripts/run-release-step.sh check-managed-agent-gate',
     );
+    const gateBody =
+      releaseStepScript
+        .split('  check-managed-agent-gate)')[1]
+        ?.split('\n    ;;')[0] ?? '';
+    const waitMatch = gateBody.match(
+      /for \(\(poll = 0; poll < (\d+); poll\+\+\)\); do\s+sleep (\d+)/,
+    );
+    expect(waitMatch).not.toBeNull();
+    const maxWaitMinutes = (Number(waitMatch[1]) * Number(waitMatch[2])) / 60;
+    expect(prepare['timeout-minutes']).toBeGreaterThanOrEqual(
+      maxWaitMinutes + 15,
+    );
   });
 
   it('keeps fast packaging verification in build-managed-runtime and never disables Javadoc or runs the 87m serial suite', () => {

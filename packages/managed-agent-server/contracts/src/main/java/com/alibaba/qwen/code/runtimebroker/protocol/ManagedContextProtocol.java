@@ -346,6 +346,43 @@ public final class ManagedContextProtocol {
         }
     }
 
+    public static void verifyReceipt(Map<String, Object> actual, Map<String, Object> expected) {
+        verifyWorkerEnvironment(actual, expected);
+    }
+
+    public static Map<String, String> verifyWorkerEnvironment(Map<String, Object> actual,
+            Map<String, Object> expected) {
+        if (!actual.containsKey("workerEnvironment")) {
+            verify(actual, expected);
+            return Map.of();
+        }
+        Map<String, Object> identity = new LinkedHashMap<>(actual);
+        Object environment = identity.remove("workerEnvironment");
+        verify(identity, expected);
+        if (!(environment instanceof Map<?, ?> fields)
+                || !fields.keySet().containsAll(Set.of("platform", "arch"))) {
+            throw invalidResponse();
+        }
+        Map<String, String> labels = new LinkedHashMap<>();
+        fields.forEach((key, value) -> {
+            if (!(key instanceof String name) || !(value instanceof String text)) {
+                throw invalidResponse();
+            }
+            boolean valid = switch (name) {
+                case "platform", "arch" -> text.matches("[a-z][a-z0-9_]{0,31}");
+                case "osVersion" -> text.matches("[A-Za-z_]{1,32} [0-9][A-Za-z0-9._+-]{0,95}");
+                case "shell" -> Set.of("bash", "sh", "cmd", "powershell", "pwsh").contains(text);
+                case "executionEnvironment" -> Set.of("local", "external", "ssh", "container").contains(text);
+                default -> false;
+            };
+            if (!valid) {
+                throw invalidResponse();
+            }
+            labels.put(name, text);
+        });
+        return Map.copyOf(labels);
+    }
+
     public static void verify(Map<String, Object> actual, Map<String, Object> expected) {
         if (!BrokerValues.sameJsonMap(actual, expected)) {
             throw new RuntimeBrokerException(409,

@@ -46,6 +46,7 @@ test('isTrackedTestFile matches test and spec files across packages and scripts'
     'integration-tests/cli/smoke.test.ts',
     'scripts/tests/ts-file-size-ratchet.test.js',
     '.github/scripts/check-test-file-size.test.mjs',
+    'scripts/ci/ephemeral-runner/manager.quota-cases.test.mjs',
   ]) {
     assert.equal(isTrackedTestFile(path), true, path);
   }

@@ -327,7 +327,7 @@ export function createDaemonUpdateRestarter(options: {
   validateWorkspace?: (rawWorkspace: string) => string;
   logWarning?: (message: string) => void;
   close: () => Promise<void>;
-}): ((launcher: string) => Promise<void>) | undefined {
+}): ((launcher: string, handoff?: string) => Promise<void>) | undefined {
   const execve = (
     process as typeof process & {
       execve?: (file: string, args: string[], env: NodeJS.ProcessEnv) => never;
@@ -423,7 +423,7 @@ export function createDaemonUpdateRestarter(options: {
   }
   const logWarning = options.logWarning ?? writeStderrLine;
   const execArgv = [...process.execArgv];
-  return async (launcher) => {
+  return async (launcher, handoff) => {
     if (!isAbsolute(launcher))
       throw new Error('Update launcher must be absolute');
     const npmLauncher = launcher.endsWith('.js');
@@ -480,12 +480,14 @@ export function createDaemonUpdateRestarter(options: {
     // table, so any child left alive across execve() becomes permanent <defunct>.
     await terminateAndReapActiveGhSubprocesses();
     if (npmLauncher) {
+      if (handoff) env['QWEN_CODE_MANAGED_NPM_PIN'] = handoff;
       execve(
         process.execPath,
         [process.execPath, ...execArgv, launcher, ...cliArgs],
         env,
       );
     } else {
+      if (handoff) env['QWEN_MANAGED_UPDATE_RECOVERY'] = handoff;
       execve(launcher, [launcher, ...cliArgs], env);
     }
   };

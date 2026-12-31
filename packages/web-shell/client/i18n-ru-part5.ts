@@ -172,6 +172,10 @@ export const RU_PART5: Record<
   'plan.toggle.off': (v) =>
     `Планирование; после одобрения выполнить в режиме ${v?.mode}. Нажмите, чтобы выйти из планирования.`,
   'toolName.exit_plan_mode': 'Подтверждение выполнения плана',
+  'plan.result.started': (v) =>
+    `Выполнение началось в [дочерней сессии ${v?.id}](${v?.href}). Текущая сессия остаётся в режиме планирования.`,
+  'plan.result.unconfirmed': (v) =>
+    `Не удалось подтвердить запуск дочерней сессии (${v?.reason}). Текущая сессия остаётся в режиме планирования. Прежде чем снова запрашивать одобрение, проверьте, не запущена ли уже дочерняя сессия.`,
   'approval.option.executePlan': (v) => `Одобрить и выполнить · ${v?.mode}`,
   'approval.option.executeHere': (v) => `Выполнить здесь · ${v?.mode}`,
   'approval.option.executeHereShort': 'Выполнить здесь',
@@ -550,10 +554,25 @@ export const RU_PART5: Record<
   'contextUsage.compressUnavailable':
     'Нужна простаивающая подключённая сессия с правом сжимать контекст.',
   'contextCompression.result': (v) =>
-    `Контекст сжат ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `Контекст сжат · ${v?.from ?? ''} → ${v?.to ?? ''} ${ruPlural(String(v?.to ?? '').replace(/^~/, ''), 'токен', 'токена', 'токенов')}`,
   'contextCompression.instructionsTruncated': (v) =>
     `Инструкции сжатия усечены до ${v?.max ?? ''} ${ruPlural(v?.max, 'символа', 'символов', 'символов')}.`,
   'contextCompression.noop': 'Сжатие не требуется.',
+  'timelineDivider.model': (v) => `Модель · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `Модель · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) =>
+    `Переключение модели · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `Переключение модели · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) =>
+    `Уровень размышления · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `Уровень размышления · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `Изменение уровня размышления · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `Изменение уровня размышления · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': 'Повторить',
   'contextUsage.loadError': 'Не удалось загрузить расход контекста.',
   'contextUsage.previousReading':

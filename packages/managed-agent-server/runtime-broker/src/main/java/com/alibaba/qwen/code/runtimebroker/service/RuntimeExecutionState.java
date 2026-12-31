@@ -11,6 +11,8 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -28,6 +30,7 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.n
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unwrap;
 
 final class RuntimeExecutionState {
+    private static final Logger LOG = LoggerFactory.getLogger(RuntimeExecutionState.class);
     private final RuntimeBindingRepository bindingRepository;
     private final RuntimeSessionRepository sessionRepository;
     private final ToolExecutionRepository executionRepository;
@@ -66,10 +69,12 @@ final class RuntimeExecutionState {
             } catch (IllegalArgumentException exception) {
                 throw conflict("runtime_execution_conflict", "execution identity is already in use", exception);
             }
-        } else if (record.sameRequest(candidate) && dispatch
-                && (record.getState() == ToolExecutionRecord.State.PREPARED
-                        || record.getState() == ToolExecutionRecord.State.DISPATCHING)) {
-            transport.requireExecutionAdmission(context.lease(), context.session());
+        } else if (record.sameRequest(candidate) && !record.isTerminal()) {
+            record = bindingRepository.admitExecution(sessionRepository, executionRepository, candidate);
+            if (dispatch && (record.getState() == ToolExecutionRecord.State.PREPARED
+                    || record.getState() == ToolExecutionRecord.State.DISPATCHING)) {
+                transport.requireExecutionAdmission(context.lease(), context.session());
+            }
         }
         if (!record.sameRequest(candidate)) {
             throw conflict("runtime_idempotency_conflict", "idempotency key belongs to another request");
@@ -88,7 +93,7 @@ final class RuntimeExecutionState {
         }
     }
 
-    void settleExecution(ToolExecutionRecord original, Map<String, Object> result) {
+    boolean settleExecution(ToolExecutionRecord original, Map<String, Object> result) {
         String executionCallId = original.getExecutionCallId();
         long dispatchGeneration = original.getDispatchGeneration();
         ToolExecutionRecord current = executionRepository
@@ -99,7 +104,7 @@ final class RuntimeExecutionState {
                             == ToolExecutionRecord.State.UNKNOWN
                     || !ownsDispatch(current, dispatchGeneration)
                     || !current.sameIdentity(original) || !current.sameAuthorization(original)) {
-                return;
+                return false;
             }
             ToolExecutionRecord replacement = current.withResult(result,
                     current.getLastSequence(), clock.instant());
@@ -107,13 +112,32 @@ final class RuntimeExecutionState {
                     current, replacement, brokerOwnerId,
                     dispatchGeneration);
             if (updated != null) {
-                return;
+                return true;
             }
             current = executionRepository.findByExecutionCallId(
                     executionCallId);
         }
         throw conflict("runtime_execution_state_conflict",
                 "Runtime execution changed while settling");
+    }
+
+    void settleFailedReadClaim(ToolExecutionRecord claim, RuntimeException failure) {
+        if (claim.getState() != ToolExecutionRecord.State.DISPATCHING || claim.isCancelRequested()
+                || claim.getAuthorizedDispatchGeneration() != null) {
+            return;
+        }
+        // Authorization may have committed before throwing. Only the original live claim can prove non-start.
+        try {
+            var result = RuntimeBrokerSupport.notStarted(claim, failure instanceof RuntimeBrokerException denied
+                    ? denied : RuntimeBrokerSupport.unavailable(
+                            "runtime_execution_dispatch_failed", "Runtime execution dispatch failed", null));
+            executionRepository.compareAndSet(claim, claim.withResult(result, claim.getLastSequence(), clock.instant()),
+                    brokerOwnerId, claim.getDispatchGeneration());
+        } catch (RuntimeException cleanup) {
+            if (cleanup != failure) {
+                failure.addSuppressed(cleanup);
+            }
+        }
     }
 
     void markUnknown(ToolExecutionRecord original) {
@@ -308,6 +332,34 @@ final class RuntimeExecutionState {
     }
 
     /**
+     * Settles an ownerless PREPARED parent stranded before dispatch and its
+     * unstarted background sibling, returning the latest durable record.
+     */
+    ToolExecutionRecord settleStrandedPrepared(ToolExecutionRecord invocation) {
+        if (invocation == null || invocation.getState() != ToolExecutionRecord.State.PREPARED
+                || invocation.getDispatchOwner() != null) {
+            return invocation;
+        }
+        try {
+            ToolExecutionRecord settled = executionRepository.settlePrepared(
+                    invocation, RuntimeBrokerSupport.skippedDispatch(invocation),
+                    clock.instant());
+            ToolExecutionRecord current = settled != null ? settled
+                    : executionRepository.findByExecutionCallId(
+                            invocation.getExecutionCallId());
+            if (current != null) {
+                settleUnstartedBackgroundSiblings(
+                        invocation.getExecutionCallId(), current.getResult());
+            }
+            return current;
+        } catch (RuntimeException failure) {
+            LOG.warn("Failed to settle stranded PREPARED execution {}",
+                    invocation.getExecutionCallId(), failure);
+            return invocation;
+        }
+    }
+
+    /**
      * The Runtime proved no process ever started: without this sibling
      * settle the `:process` row would count as alive forever, and no
      * shell release could ever pass busy again (round 6). Every arm that
@@ -317,15 +369,20 @@ final class RuntimeExecutionState {
      */
     void settleUnstartedBackgroundSiblings(String executionCallId,
             Map<String, Object> result) {
-        if (!"not_started".equals(result.get("executionStatus"))) {
+        if (result == null || !"not_started".equals(result.get("executionStatus"))) {
             return;
         }
-        ToolExecutionRecord process = executionRepository
-                .findByExecutionCallId(executionCallId + ":process");
-        if (process == null || process.isTerminal()) {
-            return;
+        try {
+            ToolExecutionRecord process = executionRepository
+                    .findByExecutionCallId(executionCallId + ":process");
+            if (process == null || process.isTerminal()) {
+                return;
+            }
+            settleUnstartedBackgroundProcess(process, result);
+        } catch (RuntimeException failure) {
+            LOG.warn("Failed to settle unstarted background sibling for {}",
+                    executionCallId, failure);
         }
-        settleUnstartedBackgroundProcess(process, result);
     }
 
     void settleUnstartedBackgroundProcess(ToolExecutionRecord process,

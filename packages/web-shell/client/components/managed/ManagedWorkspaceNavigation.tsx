@@ -5,6 +5,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   EyeIcon,
   FolderClosedIcon,
@@ -15,6 +16,7 @@ import {
   SquarePenIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { cn } from '../../lib/utils';
 import { ShowMoreButton } from '../../sidebar-core/ShowMoreButton';
 import { WorkspaceGroup } from '../../sidebar-core/WorkspaceGroup';
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
@@ -63,18 +65,23 @@ export function ManagedWorkspaceNavigation({
   sessionId,
   workspaceId,
   workspaceFilterId,
+  mixed = false,
+  workspaceTargets,
   active,
   search,
   revision,
   onSelectWorkspace,
   onSelectSession,
   onWorkspacesChange,
+  onArtifactLibraryChange,
   onOpenArtifactLibrary,
   onOpenGitHubPrs,
   onInvalidatePrPreview,
   onOpenGit,
+  gitWorkspace,
   renderSessionActions,
 }: {
+  gitWorkspace?: { workspaceId: string; cwdRelative: string };
   provider: ManagedAgentProvider;
   onInvalidatePrPreview?: () => void;
   clientId: string;
@@ -83,12 +90,18 @@ export function ManagedWorkspaceNavigation({
   workspaceId?: string;
   /** Optional filter: `'__none__'` hides all managed groups; a workspace id shows only that group. */
   workspaceFilterId?: string;
+  mixed?: boolean;
+  workspaceTargets?: ReadonlyMap<string, HTMLElement>;
   active: boolean;
   search: string;
   revision: number;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
-  onWorkspacesChange?: (workspaces: ManagedAgentWorkspace[]) => void;
+  onWorkspacesChange?: (
+    workspaces: ManagedAgentWorkspace[],
+    canCreateWorkspace: boolean,
+  ) => void;
+  onArtifactLibraryChange?: (available: boolean) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
   onOpenGit?: (
     target: ManagedGitTarget,
@@ -100,6 +113,7 @@ export function ManagedWorkspaceNavigation({
     cwdRelative?: string,
     previewTrigger?: HTMLButtonElement,
     githubPrListCache?: boolean,
+    githubPrPreviewCache?: boolean,
   ) => void;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
@@ -109,12 +123,23 @@ export function ManagedWorkspaceNavigation({
   const [workspaces, setWorkspaces] = useState<ManagedAgentWorkspace[]>([]);
   const [nextCursor, setNextCursor] = useState<string>();
   const [loading, setLoading] = useState(true);
-  const [supported, setSupported] = useState(false);
-  const [artifactLibrary, setArtifactLibrary] = useState(false);
+  const [workspacePage, setWorkspacePage] =
+    useState<Awaited<ReturnType<typeof binding.list>>>();
+  const supported = workspacePage?.supported === true;
+  const canOpenLibrary = Boolean(
+    workspacePage?.artifactLibrary === true &&
+      provider.workspaceArtifacts &&
+      provider.toolResults &&
+      onOpenArtifactLibrary,
+  );
+  useEffect(() => {
+    onArtifactLibraryChange?.(canOpenLibrary);
+  }, [canOpenLibrary, onArtifactLibraryChange]);
   const [prScope, setPrScope] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
     preview: boolean;
+    previewCache: boolean;
     cache: boolean;
   }>();
   const currentScope =
@@ -123,11 +148,16 @@ export function ManagedWorkspaceNavigation({
       : undefined;
   const canPreview =
     currentScope?.preview === true && Boolean(provider.githubPrs?.preview);
+  const canPreviewCache = canPreview && currentScope?.previewCache === true;
   const canCache = currentScope?.cache === true;
   useLayoutEffect(
-    () => (canPreview || canCache ? onInvalidatePrPreview : undefined),
+    () =>
+      canPreview || canPreviewCache || canCache
+        ? onInvalidatePrPreview
+        : undefined,
     [
       canPreview,
+      canPreviewCache,
       canCache,
       onInvalidatePrPreview,
       workspaceFilterId,
@@ -167,20 +197,22 @@ export function ManagedWorkspaceNavigation({
           ).values(),
         ]);
         setNextCursor(page.nextCursor);
-        setSupported(page.supported);
-        setArtifactLibrary(page.artifactLibrary === true);
+        setWorkspacePage(page);
         setPrScope({
           provider,
           clientId,
           preview: page.supported && page.githubPrCiPreview === true,
+          previewCache:
+            page.supported &&
+            page.githubPrCiPreview === true &&
+            page.githubPrPreviewCache === true,
           cache: page.supported && page.githubPrListCache === true,
         });
         setLoading(false);
       },
       (failure: unknown) => {
         if (abort.signal.aborted) return;
-        setSupported(false);
-        setArtifactLibrary(false);
+        setWorkspacePage(undefined);
         setError(failure instanceof Error ? failure.message : String(failure));
         setLoading(false);
       },
@@ -188,9 +220,24 @@ export function ManagedWorkspaceNavigation({
     return () => abort.abort();
   }, [binding, provider, clientId, revision, externalRevision]);
 
+  const canChooseDirectory =
+    binding.directories &&
+    (workspacePage?.canImportLocalDirectory ||
+      (workspacePage?.canSelectDirectory &&
+        workspaces.some((workspace) => workspace.canSelectDirectory)));
+  const canUseWorker =
+    binding.personalWorker &&
+    personalWorkerCatalog.nodes.some(
+      (node) => node.online && !node.draining && node.status === 'ACTIVE',
+    );
+  const canCreateWorkspace =
+    supported &&
+    Boolean(
+      workspacePage.canCreateWorkspace || canChooseDirectory || canUseWorker,
+    );
   useEffect(() => {
-    onWorkspacesChange?.(supported ? workspaces : []);
-  }, [onWorkspacesChange, supported, workspaces]);
+    onWorkspacesChange?.(supported ? workspaces : [], canCreateWorkspace);
+  }, [onWorkspacesChange, supported, workspaces, canCreateWorkspace]);
 
   async function loadMore() {
     const abort = lifetime.current;
@@ -212,12 +259,15 @@ export function ManagedWorkspaceNavigation({
         ).values(),
       ]);
       setNextCursor(page.nextCursor);
-      setSupported(page.supported);
-      setArtifactLibrary(page.artifactLibrary === true);
+      setWorkspacePage(page);
       setPrScope({
         provider,
         clientId,
         preview: page.supported && page.githubPrCiPreview === true,
+        previewCache:
+          page.supported &&
+          page.githubPrCiPreview === true &&
+          page.githubPrPreviewCache === true,
         cache: page.supported && page.githubPrListCache === true,
       });
     } catch (failure) {
@@ -286,9 +336,15 @@ export function ManagedWorkspaceNavigation({
                 .includes(query),
             );
         if (!matchesWorkspace && !visible.length) return null;
-        return (
+        // The host can still hold a slot node the sidebar already unmounted, and
+        // a portal into a detached node renders the group nowhere.
+        const mounted = id ? workspaceTargets?.get(id) : undefined;
+        const target = mounted?.isConnected ? mounted : undefined;
+        const key = JSON.stringify([provider.storageKey, id]);
+        const row = (
           <ManagedWorkspaceGroup
-            key={JSON.stringify([provider.storageKey, id])}
+            key={key}
+            mixed={mixed}
             storageKey={JSON.stringify(['managed', provider.storageKey, id])}
             workspaceId={id}
             label={label}
@@ -300,27 +356,47 @@ export function ManagedWorkspaceNavigation({
             searchActive={Boolean(query)}
             canPreview={canPreview && Boolean(group.workspace) && !workerMeta}
             canCreate={supported && group.workspace?.canCreateSession === true}
-            canOpenLibrary={
-              artifactLibrary &&
-              Boolean(provider.workspaceArtifacts) &&
-              Boolean(provider.toolResults)
-            }
             cwdRelative={group.workspace?.defaultCwdRelative}
             onSelectWorkspace={onSelectWorkspace}
             onSelectSession={onSelectSession}
-            onOpenArtifactLibrary={onOpenArtifactLibrary}
+            onOpenArtifactLibrary={
+              canOpenLibrary ? onOpenArtifactLibrary : undefined
+            }
+            gitScope={
+              provider.gitDiscovery && group.workspace?.state === 'active'
+                ? gitWorkspace
+                : undefined
+            }
+            gitDiscoveryEnabled={Boolean(provider.gitDiscovery)}
             onOpenGit={group.workspace ? onOpenGit : undefined}
             onOpenGitHubPrs={
               !provider.githubPrs
                 ? undefined
-                : canCache && group.workspace && onOpenGitHubPrs
-                  ? (id, name, cwd, trigger) =>
-                      onOpenGitHubPrs(id, name, cwd, trigger, true)
+                : (canCache || (canPreviewCache && !workerMeta)) &&
+                    group.workspace &&
+                    onOpenGitHubPrs
+                  ? (id, name, cwd, trigger) => {
+                      if (trigger && canPreviewCache && !workerMeta) {
+                        onOpenGitHubPrs(
+                          id,
+                          name,
+                          cwd,
+                          trigger,
+                          canCache ? true : undefined,
+                          true,
+                        );
+                      } else if (canCache) {
+                        onOpenGitHubPrs(id, name, cwd, trigger, true);
+                      } else {
+                        onOpenGitHubPrs(id, name, cwd);
+                      }
+                    }
                   : onOpenGitHubPrs
             }
             renderSessionActions={renderSessionActions}
           />
         );
+        return target ? createPortal(row, target, key) : row;
       })}
       {!visibleGroups.length && !loading && !error && (
         <p className={sectionStyles.empty}>{t('managed.workspaceEmpty')}</p>
@@ -338,11 +414,14 @@ export function ManagedWorkspaceNavigation({
 }
 
 function ManagedWorkspaceGroup({
+  mixed,
   storageKey,
   workspaceId,
   label,
   workerMeta,
   showExecutionBadge,
+  gitScope,
+  gitDiscoveryEnabled,
   cwdRelative,
   sessions,
   sessionId,
@@ -350,7 +429,6 @@ function ManagedWorkspaceGroup({
   searchActive,
   canCreate,
   canPreview,
-  canOpenLibrary,
   onSelectWorkspace,
   onSelectSession,
   onOpenArtifactLibrary,
@@ -358,11 +436,14 @@ function ManagedWorkspaceGroup({
   onOpenGit,
   renderSessionActions,
 }: {
+  mixed: boolean;
   storageKey: string;
   workspaceId?: string;
   label: string;
   workerMeta?: PersonalWorkerWorkspaceMeta;
   showExecutionBadge: boolean;
+  gitScope?: { workspaceId: string; cwdRelative: string };
+  gitDiscoveryEnabled: boolean;
   cwdRelative?: string;
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;
@@ -370,7 +451,6 @@ function ManagedWorkspaceGroup({
   searchActive: boolean;
   canCreate: boolean;
   canPreview: boolean;
-  canOpenLibrary: boolean;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
@@ -389,6 +469,11 @@ function ManagedWorkspaceGroup({
   const { t } = useI18n();
   const gitTrigger = useRef<HTMLButtonElement>(null);
   const gitMenu = useManagedGitMenu();
+  const groupGit =
+    gitDiscoveryEnabled && gitScope?.workspaceId === workspaceId
+      ? gitScope
+      : undefined;
+  const showGitMenu = Boolean(onOpenGit && (!gitDiscoveryEnabled || groupGit));
   const workerCopy = useWorkerWorkspaceMessages();
   const containsSelection = sessions.some(
     (item) => item.sessionId === sessionId,
@@ -418,7 +503,7 @@ function ManagedWorkspaceGroup({
       label={label}
       labelTitle={labelTitle}
       renderHeader={
-        showExecutionBadge
+        showExecutionBadge || mixed
           ? (open) => {
               const FolderIcon = open ? FolderOpenIcon : FolderClosedIcon;
               return (
@@ -433,16 +518,31 @@ function ManagedWorkspaceGroup({
                       <FolderIcon size={14} strokeWidth={1.4} />
                     )}
                   </span>
-                  <span className={sectionStyles.headerContent}>
+                  <span
+                    className={cn(
+                      sectionStyles.headerContent,
+                      mixed && 'flex-wrap',
+                    )}
+                  >
                     <span className={sectionStyles.name} title={labelTitle}>
                       {label}
                     </span>
-                    <PersonalWorkerWorkspaceBadge
-                      workspaceLabel={label}
-                      meta={workerMeta}
-                      cwdRelative={cwdRelative}
-                      data-testid="managed-workspace-execution-badge"
-                    />
+                    {mixed && (
+                      <span
+                        className={`${sectionStyles.badge} max-w-full truncate`}
+                      >
+                        {t('managed.managedMode')}
+                      </span>
+                    )}
+                    {showExecutionBadge && (
+                      <PersonalWorkerWorkspaceBadge
+                        className={mixed ? 'max-w-full' : undefined}
+                        workspaceLabel={label}
+                        meta={workerMeta}
+                        cwdRelative={cwdRelative}
+                        data-testid="managed-workspace-execution-badge"
+                      />
+                    )}
                   </span>
                 </>
               );
@@ -454,14 +554,18 @@ function ManagedWorkspaceGroup({
       headerActions={
         workspaceId &&
         (onSelectWorkspace ||
-          onOpenGit ||
+          showGitMenu ||
           onOpenGitHubPrs ||
-          (onOpenArtifactLibrary && canOpenLibrary)) ? (
+          onOpenArtifactLibrary) ? (
           <div
-            className={`${sidebarStyles.workspaceHeaderActions} pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100`}
+            className={cn(
+              sidebarStyles.workspaceHeaderActions,
+              mixed && sidebarStyles.inlineWorkspaceActions,
+              'pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100',
+            )}
             data-workspace-actions=""
           >
-            {onOpenGit && (
+            {showGitMenu && onOpenGit && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild ref={gitTrigger}>
                   <button
@@ -488,7 +592,8 @@ function ManagedWorkspaceGroup({
                       onOpenGit(
                         {
                           workspaceId,
-                          cwdRelative: cwdRelative ?? '.',
+                          cwdRelative:
+                            groupGit?.cwdRelative ?? cwdRelative ?? '.',
                         },
                         gitTrigger.current,
                       );
@@ -496,17 +601,19 @@ function ManagedWorkspaceGroup({
                   >
                     {t('branchPicker.label')}
                   </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      gitMenu.beginHandoff();
-                      onOpenGit(
-                        { credentialsFor: workspaceId },
-                        gitTrigger.current,
-                      );
-                    }}
-                  >
-                    {t('managed.githubPrs.credential.title')}
-                  </DropdownMenuItem>
+                  {!gitDiscoveryEnabled && (
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        gitMenu.beginHandoff();
+                        onOpenGit(
+                          { credentialsFor: workspaceId },
+                          gitTrigger.current,
+                        );
+                      }}
+                    >
+                      {t('managed.githubPrs.credential.title')}
+                    </DropdownMenuItem>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
@@ -543,7 +650,7 @@ function ManagedWorkspaceGroup({
                 <EyeIcon size={16} strokeWidth={1.2} aria-hidden="true" />
               </button>
             )}
-            {onOpenArtifactLibrary && canOpenLibrary && (
+            {onOpenArtifactLibrary && (
               <button
                 type="button"
                 className={sidebarStyles.workspaceHeaderAction}

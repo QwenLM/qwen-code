@@ -108,11 +108,7 @@ describe('Managed session Files contribution', () => {
     async (hostSessionOnly) => {
       const provider = makeProvider(session);
       await render(provider, hostSessionOnly);
-      const opener = hostSessionOnly
-        ? folder()
-        : [...container.querySelectorAll('button')].find(
-            (button) => button.textContent === 'Files',
-          );
+      const opener = folder();
       expect(opener).toBeTruthy();
       expect(browser()).toBeNull();
       expect(provider.workspaceFiles?.query).not.toHaveBeenCalled();
@@ -330,9 +326,7 @@ describe('Managed session Files contribution', () => {
   it('keeps Files mounted while a revision reload briefly drops the summary', async () => {
     const provider = makeProvider(session);
     await render(provider, false);
-    const opener = [...container.querySelectorAll('button')].find(
-      (button) => button.textContent === 'Files',
-    );
+    const opener = folder();
     expect(opener).toBeTruthy();
     await act(async () => opener!.click());
     expect(browser()).toBeTruthy();
@@ -361,5 +355,25 @@ describe('Managed session Files contribution', () => {
     await render(provider, true);
     expect(folder()).toBeNull();
     expect(provider.workspaceFiles?.query).not.toHaveBeenCalled();
+  });
+  it('skips file-reference probing for unsupported storage even when input attachments are enabled', async () => {
+    const enabled = { ...capabilities, inputAttachments: true };
+    const external = makeManagedSessionSummary('s1', {
+      workspace: { ...workspace, filesSupported: false },
+      capabilities: enabled,
+    });
+    const provider = makeProvider(external);
+    await render(provider, true);
+    expect(provider.workspaceFiles?.query).not.toHaveBeenCalled();
+  });
+  it('probes file references when input attachments and files are supported', async () => {
+    const enabled = { ...capabilities, inputAttachments: true };
+    const local = makeManagedSessionSummary('s1', {
+      workspace,
+      capabilities: enabled,
+    });
+    const provider = makeProvider(local);
+    await render(provider, true);
+    expect(provider.workspaceFiles?.query).toHaveBeenCalled();
   });
 });

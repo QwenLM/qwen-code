@@ -27,7 +27,7 @@ const call = (
   description: string,
   command: string,
   line: string,
-  ago: number,
+  serverTimestamp: number,
   id: number,
 ) =>
   sessionUpdateEvent(
@@ -38,16 +38,18 @@ const call = (
       title: description,
       kind: 'execute',
       status: 'in_progress',
-      startTime: Date.now() - ago,
+      _meta: { serverTimestamp },
       rawInput: { command, description },
       rawOutput: frame(line),
     },
     id,
   );
 
-test('collapsed live command rows never render terminal output or a line count', async ({
+test('collapsed live command rows never render terminal output or a line count @smoke', async ({
   page,
 }) => {
+  const now = Date.now();
+  await page.clock.setFixedTime(now);
   const scenario = createWebShellDaemonScenario({
     events: [
       call(
@@ -55,7 +57,7 @@ test('collapsed live command rows never render terminal output or a line count',
         'Build project',
         'npm run build',
         'Authorization: Bearer supersecret token=abcd',
-        9000,
+        now - 9_000,
         1,
       ),
       call(
@@ -63,7 +65,7 @@ test('collapsed live command rows never render terminal output or a line count',
         'Wait briefly',
         'sleep 30',
         'DB_PASS=supersecretvalue',
-        2000,
+        now - 2_000,
         2,
       ),
       { ...replayCompleteEvent({ sessionId: 'test-session' }), id: 3 },
@@ -88,8 +90,30 @@ test('collapsed live command rows never render terminal output or a line count',
   // Positive controls: the derived facts are still rendered.
   expect(text).toContain('Build project');
   expect(text).toContain('npm run build');
-  expect(text).toContain('sleep 30');
-  expect(await summary.locator('time').count()).toBeGreaterThan(0);
+  expect(text).not.toContain('sleep 30');
+  expect(text).toContain('Wait briefly');
+  await expect(summary).toHaveAccessibleName(/Waiting.*Wait briefly/);
+  const wait = summary.locator('[data-waiting]');
+  const reason = wait.getByText('Wait briefly', { exact: true });
+  await expect(reason).toBeVisible();
+  // The accessible name also passes with a redundant visible prefix.
+  expect((await reason.boundingBox())!.x).toBeCloseTo(
+    (await wait.boundingBox())!.x,
+    0,
+  );
+  await expect(
+    summary.locator('time'),
+    'Elapsed times should reflect the server timestamps after replay',
+  ).toHaveText(['9s', '2s']);
+  expect(text).toContain('0:28 left');
+  const track = summary.locator('[data-waiting] [class*="track"]');
+  await expect(track).toBeVisible();
+  const fraction = await track.evaluate(
+    (el) =>
+      el.firstElementChild!.getBoundingClientRect().width /
+      el.getBoundingClientRect().width,
+  );
+  expect(fraction).toBeCloseTo(2 / 30, 3);
   // The running-shell chevron carries the live hint and non-zero geometry
   // while collapsed (Playwright visibility requires a non-empty box, catching
   // a dropped base chatChevronRight token).
@@ -98,6 +122,9 @@ test('collapsed live command rows never render terminal output or a line count',
   await expect(liveChevron).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(
+    summary.locator('[data-waiting] [class*="track"]'),
+  ).toBeVisible();
   await expect
     .poll(() =>
       page.evaluate(
@@ -110,7 +137,7 @@ test('collapsed live command rows never render terminal output or a line count',
   // collapsed assertions above are not passing on a fixture that never
   // delivered any output.
   await page.setViewportSize({ width: 1280, height: 800 });
-  await summary.click();
+  await summary.press('Enter');
   await expect(summary).toHaveAttribute('aria-expanded', 'true');
   // Expanding the group reveals the per-tool rows; the card body lives one
   // level deeper.

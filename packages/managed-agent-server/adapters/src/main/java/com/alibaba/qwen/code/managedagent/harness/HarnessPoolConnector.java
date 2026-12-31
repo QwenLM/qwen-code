@@ -791,6 +791,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsCrossWorkspaceDelegation() {
+        return feature(HarnessFeature.CROSS_WORKSPACE_DELEGATION);
+    }
+
+    @Override
     public boolean supportsAutoApproval() {
         return feature(HarnessFeature.AUTO_APPROVAL);
     }
@@ -811,6 +816,21 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsShellEnvironment() {
+        return feature(HarnessFeature.SHELL_ENVIRONMENT);
+    }
+
+    @Override
+    public boolean supportsHostInstructions() {
+        return feature(HarnessFeature.HOST_INSTRUCTIONS);
+    }
+
+    @Override
+    public boolean supportsDisabledSkills() {
+        return feature(HarnessFeature.DISABLED_SKILLS);
+    }
+
+    @Override
     public boolean supportsReasoningEffort() {
         return feature(HarnessFeature.REASONING_EFFORT);
     }
@@ -818,6 +838,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public boolean supportsHostModelCatalog() {
         return feature(HarnessFeature.HOST_MODEL_CATALOG);
+    }
+
+    @Override
+    public boolean supportsModelReasoning() {
+        return feature(HarnessFeature.MODEL_REASONING);
     }
 
     @Override
@@ -833,6 +858,17 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public boolean supportsUserMessageQueue() {
         return feature(HarnessFeature.USER_MESSAGE_QUEUE);
+    }
+
+    @Override
+    public boolean supportsUserMessageSendNow() {
+        return feature(HarnessFeature.USER_MESSAGE_SEND_NOW);
+    }
+
+    @Override
+    public boolean sendUserMessagesNow(String tenant, String session) {
+        return observe(tenant, session, Boolean.FALSE,
+                leaf -> leaf.sendUserMessagesNow(tenant, session));
     }
 
     @Override

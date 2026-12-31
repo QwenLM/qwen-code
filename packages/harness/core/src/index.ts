@@ -738,7 +738,11 @@ export {
 } from './permissions/config-checker-deps.js';
 export { PermissionModeUnavailableError } from './permissions/manager/policy.js';
 export type { PermissionPolicySnapshot } from './permissions/manager/policy.js';
-export { permissionRulesFromStartup } from './permissions/settings/startup-rules.js';
+export {
+  diskPermissionRulesFromLoadedSettings,
+  permissionRulesFromStartup,
+} from './permissions/settings/startup-rules.js';
+export { resolveStartupPermissionMode } from './permissions/settings/startup-mode.js';
 export {
   hasManagedPermissionRulesOnly,
   loadPermissionRulesFromLoadedSettings,
@@ -1034,7 +1038,7 @@ export * from './utils/checks.js';
 export * from './utils/headless.js';
 export * from './utils/bundledMode.js';
 export * from './utils/schemaValidator.js';
-export * from './utils/delay.js';
+export { createAbortError, delay } from './utils/delay.js';
 export * from './utils/errors.js';
 export { calculateExponentialBackoffMs } from './utils/backoff.js';
 export { writeFileAtomic } from './utils/fileWriteUtils.js';

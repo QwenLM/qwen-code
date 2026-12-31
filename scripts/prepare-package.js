@@ -24,6 +24,7 @@ import os from 'node:os';
 import {
   NPM_BUN_OPTIONAL_DEPENDENCIES,
   NPM_OPENTUI_NATIVE_ASSETS,
+  OPENTUI_COMMON_ASSETS,
   prepareNpmOpenTuiAssets,
   stageOpenTuiPackages,
 } from './opentui-package-assets.js';
@@ -615,6 +616,7 @@ function copyLocales(rootDir, distDir) {
   const localesDestDir = path.join(distDir, 'locales');
 
   if (fs.existsSync(localesSourceDir)) {
+    fs.rmSync(localesDestDir, { recursive: true, force: true });
     copyRecursiveSync(localesSourceDir, localesDestDir);
     console.log('Copied locales folder');
   } else {
@@ -636,6 +638,7 @@ function copyExtensionExamples(rootDir, distDir) {
   const extensionExamplesDestDir = path.join(distDir, 'examples');
 
   if (fs.existsSync(extensionExamplesDir)) {
+    fs.rmSync(extensionExamplesDestDir, { recursive: true, force: true });
     copyRecursiveSync(extensionExamplesDir, extensionExamplesDestDir);
     console.log('Copied extension examples folder');
   } else {
@@ -808,10 +811,58 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
       name.startsWith('@lydell/node-pty'),
     ),
   );
+  const runtimeManifestPath = path.join(
+    rootDir,
+    'packages',
+    'serve',
+    'src',
+    'managed-runtime-manifest.json',
+  );
+  let managedRuntimeVersion = rootPackageJson.version;
+  let managedRuntimeServerSha256;
+  if (fs.existsSync(runtimeManifestPath)) {
+    const runtimeManifest = JSON.parse(
+      fs.readFileSync(runtimeManifestPath, 'utf-8'),
+    );
+    const rawRuntimeVersion = runtimeManifest?.runtimeVersion;
+    if (rawRuntimeVersion !== null && rawRuntimeVersion !== undefined) {
+      if (
+        typeof rawRuntimeVersion !== 'string' ||
+        rawRuntimeVersion.length === 0 ||
+        rawRuntimeVersion.length > 128 ||
+        semver.valid(rawRuntimeVersion) !== rawRuntimeVersion
+      ) {
+        throw new Error(
+          `Invalid runtimeVersion in ${runtimeManifestPath}: ${String(rawRuntimeVersion)}`,
+        );
+      }
+      managedRuntimeVersion = rawRuntimeVersion;
+    }
+    const rawServerSha256 = runtimeManifest?.serverSha256;
+    if (rawServerSha256 !== null && rawServerSha256 !== undefined) {
+      if (
+        typeof rawServerSha256 !== 'string' ||
+        !/^[a-f0-9]{64}$/u.test(rawServerSha256)
+      ) {
+        throw new Error(
+          `Invalid serverSha256 in ${runtimeManifestPath}: ${String(rawServerSha256)}`,
+        );
+      }
+      if (managedRuntimeVersion !== rawRuntimeVersion) {
+        throw new Error(
+          `serverSha256 in ${runtimeManifestPath} requires runtimeVersion`,
+        );
+      }
+      managedRuntimeServerSha256 = rawServerSha256;
+    }
+  }
 
   const distPackageJson = {
     name: rootPackageJson.name,
     version: rootPackageJson.version,
+    managedRuntimeAdoption: 1,
+    managedRuntimeVersion,
+    ...(managedRuntimeServerSha256 ? { managedRuntimeServerSha256 } : {}),
     description:
       rootPackageJson.description || 'Qwen Code - AI-powered coding assistant',
     repository: rootPackageJson.repository,
@@ -848,15 +899,6 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
       'examples',
       'bundled',
       'web-shell',
-      ...(npmDistribution
-        ? [
-            'opentui-assets/@opentui/core',
-            'opentui-assets/web-tree-sitter',
-            ...Object.keys(NPM_OPENTUI_NATIVE_ASSETS).map(
-              (name) => `opentui-assets/${name}`,
-            ),
-          ]
-        : []),
     ],
     config: rootPackageJson.config,
     dependencies: {},
@@ -1260,6 +1302,21 @@ function stageNativePlatformPackages(rootDir, distDir) {
           }
         }
 
+        // OpenTUI resolves the library and every parser asset under one root.
+        const renderer = `@opentui/core-${spec.id}`;
+        const library = NPM_OPENTUI_NATIVE_ASSETS[renderer];
+        if (library) {
+          for (const key of [
+            ...OPENTUI_COMMON_ASSETS,
+            `${renderer}/${library}`,
+          ]) {
+            const file = path.join('opentui-assets', key);
+            const dest = path.join(pkgDir, file);
+            fs.mkdirSync(path.dirname(dest), { recursive: true });
+            fs.copyFileSync(path.join(distDir, file), dest);
+          }
+        }
+
         const licenseSrc = path.join(rootDir, 'LICENSE');
         if (fs.existsSync(licenseSrc)) {
           fs.copyFileSync(licenseSrc, path.join(pkgDir, 'LICENSE'));
@@ -1278,7 +1335,12 @@ function stageNativePlatformPackages(rootDir, distDir) {
           license: rootPackageJson.license,
           os: [spec.os],
           cpu: [spec.cpu],
-          files: ['vendor', 'LICENSE', 'README.md'],
+          files: [
+            'vendor',
+            ...(library ? ['opentui-assets'] : []),
+            'LICENSE',
+            'README.md',
+          ],
           engines: rootPackageJson.engines,
         };
         fs.writeFileSync(

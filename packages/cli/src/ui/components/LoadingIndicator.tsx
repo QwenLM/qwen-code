@@ -121,6 +121,35 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
       : null;
   const stackCancelAndTimer = isNarrow && Boolean(primaryText);
 
+  const renderTimerText = (leadingSpace: boolean) => {
+    if (!cancelAndTimerContent) return null;
+    if (!showTokens) {
+      return (
+        <Text color={theme.text.secondary}>
+          {leadingSpace ? ` ${cancelAndTimerContent}` : cancelAndTimerContent}
+        </Text>
+      );
+    }
+    const arrowIdx = cancelAndTimerContent.indexOf(tokenArrow);
+    if (arrowIdx < 0) {
+      return (
+        <Text color={theme.text.secondary}>
+          {leadingSpace ? ` ${cancelAndTimerContent}` : cancelAndTimerContent}
+        </Text>
+      );
+    }
+    const before = cancelAndTimerContent.slice(0, arrowIdx);
+    const after = cancelAndTimerContent.slice(arrowIdx + tokenArrow.length);
+    const arrowColor = isReceivingContent ? theme.text.code : theme.text.accent;
+    return (
+      <Text color={theme.text.secondary}>
+        {leadingSpace ? ` ${before}` : before}
+        <Text color={arrowColor}>{tokenArrow}</Text>
+        {after}
+      </Text>
+    );
+  };
+
   return (
     <Box paddingLeft={2} flexDirection="column">
       {/* Main loading line */}
@@ -132,6 +161,13 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
         <Box>
           <Box marginRight={1}>
             <RespondingSpinner
+              phase={
+                streamingState === StreamingState.WaitingForConfirmation
+                  ? 'waiting'
+                  : isReceivingContent
+                    ? 'streaming'
+                    : 'thinking'
+              }
               nonRespondingDisplay={
                 streamingState === StreamingState.WaitingForConfirmation
                   ? WAITING_SPINNER_FRAME
@@ -140,25 +176,17 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
             />
           </Box>
           {primaryText && (
-            <Text color={theme.text.accent} wrap="truncate-end">
+            <Text color={theme.text.secondary} wrap="truncate-end">
               {primaryText}
             </Text>
           )}
-          {!stackCancelAndTimer && cancelAndTimerContent && (
-            <Text color={theme.text.secondary}>
-              {primaryText
-                ? ` ${cancelAndTimerContent}`
-                : cancelAndTimerContent}
-            </Text>
-          )}
+          {!stackCancelAndTimer && renderTimerText(Boolean(primaryText))}
         </Box>
         {!isNarrow && <Box flexGrow={1}>{/* Spacer */}</Box>}
         {!isNarrow && rightContent && <Box>{rightContent}</Box>}
       </Box>
       {stackCancelAndTimer && cancelAndTimerContent && (
-        <Box>
-          <Text color={theme.text.secondary}>{cancelAndTimerContent}</Text>
-        </Box>
+        <Box>{renderTimerText(false)}</Box>
       )}
       {isNarrow && rightContent && <Box>{rightContent}</Box>}
     </Box>

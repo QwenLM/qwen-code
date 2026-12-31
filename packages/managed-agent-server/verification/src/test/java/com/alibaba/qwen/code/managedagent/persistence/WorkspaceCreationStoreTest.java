@@ -21,7 +21,6 @@ import javax.sql.DataSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.util.List;
@@ -47,7 +46,7 @@ class WorkspaceCreationStoreTest {
 
     protected DataSource dataSource() {
         var source = new DriverManagerDataSource("jdbc:h2:mem:create-" + UUID.randomUUID()
-                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=10000", "sa", "");
         ManagedSchema.initialize(source);
         return source;
     }
@@ -62,9 +61,13 @@ class WorkspaceCreationStoreTest {
         properties.getRuntimeBroker().setVerifiedWorkspaceRecoveryEnabled(true);
         registry = new JdbcManagedWorkspaceRegistry(jdbc);
         guard = new WorkspaceStorageGuard(jdbc, new DataSourceTransactionManager(source), properties,
-                path -> new StorageIdentityReader.Identity(path.toString(), "test-host", "device",
-                        Files.readAttributes(path, BasicFileAttributes.class).fileKey().toString(),
-                        "2026-10-15T00:00:00.123456789Z"));
+                path -> {
+                    var attributes = Files.readAttributes(path, "unix:dev,ino");
+                    return new StorageIdentityReader.Identity(path.toString(), "a".repeat(64),
+                            Long.toUnsignedString(((Number) attributes.get("dev")).longValue()),
+                            Long.toUnsignedString(((Number) attributes.get("ino")).longValue()),
+                            "2026-10-15T00:00:00.123456789Z");
+                });
     }
 
     protected WorkspaceCreationStore store(WorkspaceStorageGuard storage) {
@@ -155,8 +158,17 @@ class WorkspaceCreationStoreTest {
     }
 
     @Test
+    void createsWorkspaceWithCodePointBoundaryDisplayName() {
+        String emojiName = "a".repeat(127) + "😀";
+        assertThat(emojiName.length()).isEqualTo(129);
+        var created = store(guard).create("tenant", "actor", emojiName, "emoji-name");
+        assertThat(created.displayName()).isEqualTo(emojiName);
+        assertThat(store(guard).create("tenant", "actor", emojiName, "emoji-name")).isEqualTo(created);
+    }
+
+    @Test
     void validatesNamesAndDisabledConfiguration() {
-        for (String name : List.of(" ", "a\nb", "x".repeat(129))) {
+        for (String name : List.of(" ", "a\nb", "x".repeat(129), "a".repeat(128) + "😀")) {
             assertThatThrownBy(() -> store(guard).create("tenant", "actor", name, UUID.randomUUID().toString()))
                     .isInstanceOf(ManagedAgentException.class);
         }

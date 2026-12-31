@@ -39,7 +39,7 @@ import {
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
-import type { SessionStackInfo } from './session-stack';
+import { isDelivery, type SessionStackInfo } from './session-stack';
 import { useSessionTree, type SessionTreeControllers } from './useSessionTree';
 import { resolveSessionPrWorkspaceScope } from './session-pr-refresh';
 import {
@@ -122,6 +122,8 @@ export function sessionTreeChildStatusLabel(
       return t('sidebar.waitingForApproval');
     case 'input':
       return t('sidebar.userInputNeeded');
+    case 'continuation':
+      return t('sidebar.continuationNeeded');
     case 'error':
       return t('sidebar.subSessionStatusError');
     case 'running':
@@ -181,11 +183,14 @@ export function SessionTreeToggleButton({
         }
       }}
     >
-      {collapsedStatus ? (
+      {collapsedStatus === 'continuation' && (
+        <span aria-hidden="true">{t('sidebar.continuationNeededShort')}</span>
+      )}
+      {collapsedStatus && collapsedStatus !== 'continuation' && (
         <span className={dotClassName} aria-hidden="true">
           {collapsedStatus === 'running' ? <RunningRingIcon /> : null}
         </span>
-      ) : null}
+      )}
       <span aria-hidden="true">
         {statusCount ? `${statusCount}/` : ''}
         {tree.childCount}
@@ -656,9 +661,8 @@ export interface SessionStackDetails {
 
 /**
  * A stack member's short label: its latest delivered PR number, else its name.
- * A `review` binding is a PR the session merely reviewed, so naming it here
- * would attribute somebody else's PR to this member — the same exclusion both
- * stack derivations apply.
+ * Review and verification bindings belong to somebody else's PR, so naming them
+ * here would misattribute that work to this member.
  */
 export function sessionStackEntryLabel(
   session: DaemonSessionSummary,
@@ -667,7 +671,7 @@ export function sessionStackEntryLabel(
   const prs = session.prs;
   for (let i = (prs?.length ?? 0) - 1; i >= 0; i -= 1) {
     const pr = prs![i]!;
-    if (pr.source === 'review') continue;
+    if (!isDelivery(pr)) continue;
     return `#${pr.number}`;
   }
   return (

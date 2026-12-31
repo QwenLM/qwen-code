@@ -47,6 +47,7 @@ import { clearCiEnv } from './test-utils/ci-env.js';
 import type { CliArgs } from './config/config.js';
 import { type LoadedSettings, SettingScope } from './config/settings.js';
 import { appEvents, AppEvent } from './utils/events.js';
+import { exitAfterStdout } from './utils/flush-stdout.js';
 import { MODEL_CATALOG_REFRESH_ENV } from '@qwen-code/qwen-code-core/models/model-catalog-refresh.js';
 import { EXTERNAL_TOOL_GUARD_REQUIRED_VALUE } from '@qwen-code/acp-bridge/externalToolGuard';
 
@@ -178,11 +179,9 @@ describe('gemini import boundary', () => {
       /await import\(\s*['"]\.\/acp-integration\/acpAgent\.js['"]\s*\)/,
     );
     expect(source).toMatch(
-      /await import\(\s*['"]\.\/validateNonInterActiveAuth\.js['"]\s*\)/,
+      /import\(\s*['"]\.\/validateNonInterActiveAuth\.js['"]\s*\)/,
     );
-    expect(source).toMatch(
-      /await import\(\s*['"]\.\/core\/initializer\.js['"]\s*\)/,
-    );
+    expect(source).toMatch(/import\(\s*['"]\.\/core\/initializer\.js['"]\s*\)/);
   });
 });
 
@@ -2312,6 +2311,7 @@ describe('llm.tsx main function', () => {
     mockWriteStderrLine.mockClear();
     const runExitCleanupMock = vi.mocked(cleanupModule.runExitCleanup);
     runExitCleanupMock.mockResolvedValue(undefined);
+    vi.mocked(exitAfterStdout).mockClear();
     const cleanupRegistrationStart = vi.mocked(cleanupModule.registerCleanup)
       .mock.calls.length;
     vi.spyOn(initializerModule, 'initializeApp').mockResolvedValue({
@@ -2443,6 +2443,8 @@ describe('llm.tsx main function', () => {
     expect(mockStartNonInteractiveOpenAILogHousekeeping).toHaveBeenCalledTimes(
       2,
     );
+    // The run that failed exits elsewhere.
+    expect(exitAfterStdout).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -3098,6 +3100,7 @@ describe('llm.tsx main function', () => {
       .mock.calls.length;
     const runExitCleanupMock = vi.mocked(cleanupModule.runExitCleanup);
     runExitCleanupMock.mockResolvedValue(undefined);
+    vi.mocked(exitAfterStdout).mockClear();
     vi.spyOn(initializerModule, 'initializeApp').mockResolvedValue({
       authError: null,
       themeError: null,
@@ -3311,6 +3314,8 @@ describe('llm.tsx main function', () => {
     expect(mockStartNonInteractiveOpenAILogHousekeeping).toHaveBeenCalledTimes(
       2,
     );
+    // The run that failed exits elsewhere.
+    expect(exitAfterStdout).toHaveBeenCalledOnce();
   });
 });
 
@@ -4879,6 +4884,10 @@ describe('startInteractiveUI', () => {
     detectAndEnableKittyProtocol: vi.fn(() => Promise.resolve(true)),
     disableKittyProtocol: vi.fn(),
     pushKittyProtocolFlags: vi.fn(),
+  }));
+
+  vi.mock('./utils/flush-stdout.js', () => ({
+    exitAfterStdout: vi.fn((code: number) => process.exit(code)),
   }));
 
   vi.mock('./utils/cleanup.js', () => ({

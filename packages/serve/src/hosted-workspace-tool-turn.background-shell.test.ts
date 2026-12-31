@@ -6,7 +6,7 @@
 
 import path from 'node:path';
 import type { Part } from '@google/genai';
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { type ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ToolResultEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
@@ -14,6 +14,7 @@ import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import { ManagedSessionStoreHttpError } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { HostedShellPublisher } from './hosted-shell-publisher.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import type { HostedHookSession } from './hosted-hook-session.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
@@ -53,11 +54,20 @@ const broker = vi.hoisted(() => {
   }) as unknown as HostedBrokerMock;
 });
 const enablement = vi.hoisted(() => ({ childRun: true, monitorRun: true }));
-vi.mock('./hosted-workspace-broker.js', async (importOriginal) =>
-  (
+const bound = vi.hoisted(() => ({
+  runtime: undefined as { bindingId: string; generation: string } | undefined,
+}));
+vi.mock('./hosted-workspace-broker.js', async (importOriginal) => {
+  const mocked = await (
     await import('./__tests__/hosted-workspace-tool-turn-mocks.js')
-  ).mockHostedWorkspaceBroker(importOriginal, broker),
-);
+  ).mockHostedWorkspaceBroker(importOriginal, broker);
+  return {
+    ...mocked,
+    HostedWorkspaceBroker: class extends mocked.HostedWorkspaceBroker {
+      readonly runtime = bound.runtime;
+    },
+  };
+});
 vi.mock(
   '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js',
   async (importOriginal) =>
@@ -307,6 +317,7 @@ it('keeps the SSH foreground-only declaration and admission free of detached too
     'edit',
     'web_fetch',
     'run_shell_command',
+    'get_worker_info',
   ]);
   const shell = declarations.find((tool) => tool.name === 'run_shell_command');
   expect(shell?.parametersJsonSchema).not.toHaveProperty(
@@ -345,6 +356,135 @@ it('refuses SSH foreground-only Monitor before any Runtime or publication admiss
   expect(rig.order).toEqual([]);
   expect(broker.prepareV3).not.toHaveBeenCalled();
   expect(broker.executeV3).not.toHaveBeenCalled();
+});
+
+describe('on a Worker that runs packages in plain process groups', () => {
+  const signal = new AbortController().signal;
+  const unstarted: ToolResultEnvelope = {
+    executionStatus: 'not_started',
+    responseParts: [],
+    capture: null,
+  };
+  const lane = (): HostedShellTurnOptions => ({
+    resources: {} as never,
+    assertWritable: async () => undefined,
+  });
+  const refused = 'are unavailable on this Worker';
+
+  it('refuses a background Shell alone and keeps its declaration', async () => {
+    const declared = await backgroundTurnRig(unstarted, {
+      lane: lane(),
+    }).turn.declarations(signal);
+    broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+    const rig = backgroundTurnRig(unstarted, { lane: lane() });
+    turn = rig.turn;
+    // A saved approval is checked against the declaration.
+    expect(await turn.declarations(signal)).toEqual(declared);
+    const { call, parts } = backgroundCall();
+    const result = await turn.execute(
+      [foregroundShell, call],
+      [...foregroundParts, ...parts],
+      'model',
+      signal,
+    );
+    expect(result[1]?.functionResponse?.response?.['error']).toContain(refused);
+    expect(broker.prepareV3).toHaveBeenCalledOnce();
+    expect(rig.orchestrator.calls).toEqual([]);
+    expect(broker.registerPublisher).not.toHaveBeenCalled();
+    expect(broker.resolveCapabilities).not.toHaveBeenCalled();
+  });
+
+  it('refuses a Monitor', async () => {
+    broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+    const rig = monitorTurnRig(unstarted, { lane: lane() });
+    turn = rig.turn;
+    const { call, parts } = monitorCall();
+    const result = await turn.execute([call], parts, 'model', signal);
+    expect(result[0]?.functionResponse?.response?.['error']).toContain(refused);
+    expect(rig.monitors.calls).toEqual([]);
+    expect(broker.prepareV3).not.toHaveBeenCalled();
+  });
+
+  it('refuses a background Shell that a Hook asked for', async () => {
+    broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+    const hooks = hookSession(
+      vi
+        .fn<HostedHookSession['fire']>()
+        .mockImplementation(async (event) =>
+          event === HookEventName.PreToolUse
+            ? replaceWith({ command: 'echo hi', is_background: true })()
+            : undefined,
+        ),
+    );
+    const rig = backgroundTurnRig(unstarted, { lane: lane(), hooks });
+    turn = rig.turn;
+    const result = await turn.execute(
+      [foregroundShell],
+      foregroundParts,
+      'model',
+      signal,
+    );
+    expect(result[0]?.functionResponse?.response?.['error']).toContain(refused);
+    expect(rig.orchestrator.calls).toEqual([]);
+    expect(broker.prepareV3).not.toHaveBeenCalled();
+  });
+
+  it.each(['background Shell', 'Monitor'])(
+    'starts a %s once the Worker declared it, and reads its output from the Broker',
+    async (kind) => {
+      broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+      broker.backgroundWork = true;
+      bound.runtime = { bindingId: 'binding-1', generation: '1' };
+      onTestFinished(() => {
+        bound.runtime = undefined;
+      });
+      const started: ToolResultEnvelope = {
+        executionStatus: 'success',
+        responseParts: [{ text: 'Started.' }],
+        capture: {
+          captureStatus: 'detached',
+          captureReason: null,
+          manifest: null,
+          previewTruncated: false,
+          deliveryStatus: 'pending',
+        },
+      };
+      const order: string[] = [];
+      const followed = {
+        ...lane(),
+        followStaged: () => order.push('followStaged'),
+        publisher: {
+          start: vi.fn(),
+          register: vi.fn(),
+          settleAttached: async () => order.push('settleAttached'),
+          close: async () => undefined,
+        } as never,
+      };
+      const isMonitor = kind === 'Monitor';
+      const shellRig = isMonitor
+        ? undefined
+        : backgroundTurnRig(started, { lane: followed });
+      const monitorRig = isMonitor
+        ? monitorTurnRig(started, { lane: followed })
+        : undefined;
+      turn = (shellRig ?? monitorRig)!.turn;
+      const { call, parts } = isMonitor ? monitorCall() : backgroundCall();
+      const result = await turn.execute([call], parts, 'model', signal);
+
+      expect(result[0]?.functionResponse?.response).toMatchObject({
+        executionStatus: 'success',
+      });
+      expect(
+        (shellRig?.orchestrator ?? monitorRig!.monitors).calls.map(
+          ([name]) => name,
+        ),
+      ).toEqual(['admit', 'dispatchStarted', 'attach']);
+      // The Worker cannot reach the publisher of this Harness.
+      expect(broker.registerPublisher).not.toHaveBeenCalled();
+      expect(order).toEqual(['settleAttached', 'followStaged']);
+      expect(broker.monitorControl).not.toHaveBeenCalled();
+    },
+  );
 });
 
 it('admits a background Shell through its child_run orchestrator and lands the detached receipt family', async () => {

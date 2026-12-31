@@ -69,6 +69,7 @@ import {
   loadSettings,
   preResolveHomeEnvOverrides,
 } from './config/settings.js';
+import { loadSettingsCached } from './config/settings-cache.js';
 import { SettingsWatcher } from './config/settingsWatcher.js';
 import {
   registerDisableAllHooksHotReload,
@@ -92,6 +93,7 @@ import {
   registerCleanup,
   runExitCleanup,
 } from './utils/cleanup.js';
+import { exitAfterStdout } from './utils/flush-stdout.js';
 import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 import { persistRunUsageOnExit } from './utils/usage-persistence.js';
 import { AppEvent, appEvents } from './utils/events.js';
@@ -236,6 +238,7 @@ import {
 } from './utils/uncaught-exception-handler.js';
 
 let uncaughtExceptionHandler: ((error: unknown) => void) | undefined;
+const ignoreStderrWriteError = () => {};
 
 export function setupUncaughtExceptionHandler(config: Config) {
   // runCliEntryPoint() registered the basic handleUncaughtException at startup,
@@ -537,6 +540,14 @@ export async function main() {
   markAcpStartup('argsParseEnd');
   profileCheckpoint('after_parse_arguments');
   const isAcpMode = argv.acp || argv.experimentalAcp;
+  if (!isAcpMode && !isInteractiveInvocation(argv)) {
+    // A failed diagnostic write can emit an async error while stdout still
+    // holds results. Keep it out of the process-wide exception handler even
+    // if the error that ends the run is reported after main() throws.
+    process.stderr
+      .off('error', ignoreStderrWriteError)
+      .on('error', ignoreStderrWriteError);
+  }
   // The daemon checked this launch environment for collisions before spawning.
   // Child settings and provider reloads can independently reload workspace .env.
   const daemonProjectMemoryBase =
@@ -608,9 +619,11 @@ export async function main() {
     settings = createMinimalSettings();
   } else if (argv.acp || argv.experimentalAcp) {
     try {
-      settings = loadSettings(undefined, {
-        preserveInvalidWorkspaceSettings: true,
-      });
+      settings = standbyBind
+        ? loadSettingsCached(process.cwd())
+        : loadSettings(undefined, {
+            preserveInvalidWorkspaceSettings: true,
+          });
     } catch {
       settings = loadSettings(undefined, {
         skipWorkspaceSettings: true,
@@ -694,20 +707,9 @@ export async function main() {
     validateDnsResolutionOrder(settings.merged.advanced?.dnsResolutionOrder),
   );
 
-  const { themeManager, AUTO_THEME_NAME } = await import(
-    './ui/themes/theme-manager.js'
-  );
-  // Load custom themes from settings
-  themeManager.loadCustomThemes(settings.merged.ui?.customThemes);
-
   const configuredTheme = settings.merged.ui?.theme;
-  if (configuredTheme && configuredTheme !== AUTO_THEME_NAME) {
-    if (!themeManager.setActiveTheme(configuredTheme)) {
-      // If the theme is not found during initial load, log a warning and continue.
-      // The useThemeCommand hook in AppContainer.tsx will handle opening the dialog.
-      writeStderrLine(`Warning: Theme "${configuredTheme}" not found.`);
-    }
-  } else if (
+  const shouldDetectAutoTheme =
+    !isAcpMode &&
     process.stdout.isTTY &&
     // A TTY-attached run can still be non-interactive by output format
     // (config.ts Priority 2: json/stream-json together with a query or
@@ -717,18 +719,42 @@ export async function main() {
       !argv.promptInteractive &&
       (argv.outputFormat === 'json' || argv.outputFormat === 'stream-json') &&
       !!(argv.query || argv.prompt)
-    )
-  ) {
-    // 'auto' or unset: resolve a synchronous baseline (COLORFGBG + macOS)
-    // so non-interactive runs and any pre-render UI (e.g. the --resume
-    // session picker) already have a sensible theme. The interactive
-    // startup block refines this with an OSC 11 probe later on, which is
-    // intentionally deferred to run inside the early-capture window so
-    // terminal response bytes cannot leak into the TUI input.
-    // Piped output (headless automation, `--output-format json`) renders no
-    // theme colors, so it keeps the default theme instead of blocking the
-    // event loop on the macOS `defaults read` probe.
-    themeManager.setActiveTheme(AUTO_THEME_NAME);
+    );
+  const needsEagerThemeManager =
+    !isAcpMode &&
+    (Boolean(settings.merged.ui?.customThemes) ||
+      Boolean(configuredTheme && configuredTheme !== 'auto') ||
+      shouldDetectAutoTheme);
+  let themeManagerModulePromise:
+    | Promise<typeof import('./ui/themes/theme-manager.js')>
+    | undefined;
+  const loadThemeManagerModule = () => {
+    themeManagerModulePromise ??= import('./ui/themes/theme-manager.js');
+    return themeManagerModulePromise;
+  };
+  if (needsEagerThemeManager) {
+    const { themeManager, AUTO_THEME_NAME } = await loadThemeManagerModule();
+    // Load custom themes from settings
+    themeManager.loadCustomThemes(settings.merged.ui?.customThemes);
+
+    if (configuredTheme && configuredTheme !== AUTO_THEME_NAME) {
+      if (!themeManager.setActiveTheme(configuredTheme)) {
+        // If the theme is not found during initial load, log a warning and continue.
+        // The useThemeCommand hook in AppContainer.tsx will handle opening the dialog.
+        writeStderrLine(`Warning: Theme "${configuredTheme}" not found.`);
+      }
+    } else if (shouldDetectAutoTheme) {
+      // 'auto' or unset: resolve a synchronous baseline (COLORFGBG + macOS)
+      // so non-interactive runs and any pre-render UI (e.g. the --resume
+      // session picker) already have a sensible theme. The interactive
+      // startup block refines this with an OSC 11 probe later on, which is
+      // intentionally deferred to run inside the early-capture window so
+      // terminal response bytes cannot leak into the TUI input.
+      // Piped output (headless automation, `--output-format json`) renders no
+      // theme colors, so it keeps the default theme instead of blocking the
+      // event loop on the macOS `defaults read` probe.
+      themeManager.setActiveTheme(AUTO_THEME_NAME);
+    }
   }
 
   // hop into sandbox if we are outside and sandboxing is enabled
@@ -1170,12 +1196,13 @@ export async function main() {
   }
 
   {
-    // Start settings file watcher (skip in bare mode and standby-only lightweight ACP boot)
+    // Construct settings file watcher (skip in bare mode and standby-only
+    // lightweight ACP boot). Defer startWatching() until after loadCliConfig so
+    // headless one-shot runs (`-p`) don't spin up chokidar file watchers.
     const settingsWatcher =
       isBareMode(argv.bare) || (isAcpMode && lightweightStandbyBootstrap)
         ? undefined
         : new SettingsWatcher(settings);
-    settingsWatcher?.startWatching();
 
     markAcpStartup('configConstructionStart');
     const config = await loadCliConfig(
@@ -1285,16 +1312,23 @@ export async function main() {
         registerCleanup(disposeDisableAllHooksHotReload);
       }
     };
-    if (settingsWatcher) {
+    const isLongLivedSession =
+      config.isInteractive() ||
+      isAcpMode ||
+      config.getInputFormat?.() === InputFormat.STREAM_JSON ||
+      argv.inputFormat === InputFormat.STREAM_JSON;
+    if (settingsWatcher && isLongLivedSession) {
+      settingsWatcher.startWatching();
       attachSettingsWatcherHotReload(settingsWatcher);
     }
 
-    if (!lightweightStandbyBootstrap) {
+    if (!lightweightStandbyBootstrap && isLongLivedSession) {
       registerLspHotReload(config, registerCleanup);
     }
 
     const extensionRefreshState = new ExtensionRefreshState();
     const extensionFileWatcher =
+      !config.isInteractive() ||
       isAcpMode ||
       isBareMode(argv.bare) ||
       config.isSafeMode() ||
@@ -1395,32 +1429,55 @@ export async function main() {
     const wasRaw = process.stdin.isRaw;
     let kittyProtocolDetectionComplete: Promise<boolean> | undefined;
     let terminalThemeReady: Promise<void> | undefined;
-    if (config.isInteractive()) {
+    const isInteractive = config.isInteractive();
+    if (isInteractive) {
       registerCleanup(installInteractiveSignalHandlers(wasRaw));
     }
-    if (config.isInteractive() && !wasRaw && process.stdin.isTTY) {
-      const { startEarlyInputCapture, stopAndGetCapturedInput } = await import(
-        './utils/earlyInputCapture.js'
-      );
-      const { detectAndEnableKittyProtocol } = await import(
-        './ui/utils/kittyProtocolDetector.js'
-      );
+
+    const needsRawInputProbes = isInteractive && !wasRaw && process.stdin.isTTY;
+    const [
+      earlyInputMod,
+      kittyMod,
+      maxSizedBoxMod,
+      initializerMod,
+      rendererSelectionMod,
+      themeMod,
+    ] = await Promise.all([
+      needsRawInputProbes
+        ? import('./utils/earlyInputCapture.js')
+        : Promise.resolve(undefined),
+      needsRawInputProbes
+        ? import('./ui/utils/kittyProtocolDetector.js')
+        : Promise.resolve(undefined),
+      isInteractive
+        ? import('./ui/components/shared/MaxSizedBox.js')
+        : Promise.resolve(undefined),
+      import('./core/initializer.js'),
+      isInteractive
+        ? import('./ui/opentui/renderer-selection.js')
+        : Promise.resolve(undefined),
+      needsRawInputProbes && process.stdout.isTTY && !process.env['NO_COLOR']
+        ? loadThemeManagerModule()
+        : Promise.resolve(undefined),
+    ]);
+
+    if (needsRawInputProbes && earlyInputMod && kittyMod) {
       // Set this as early as possible to avoid spurious characters from
       // input showing up in the output.
       process.stdin.setRawMode(true);
 
       // Startup optimization: start early input capture
-      startEarlyInputCapture();
+      earlyInputMod.startEarlyInputCapture();
       // Ensure the stdin listener is removed on any exit path (error, signal, etc.)
-      registerCleanup(() => stopAndGetCapturedInput());
+      registerCleanup(() => earlyInputMod.stopAndGetCapturedInput());
 
       // Detect and enable Kitty keyboard protocol once at startup.
-      kittyProtocolDetectionComplete = detectAndEnableKittyProtocol();
+      kittyProtocolDetectionComplete = kittyMod.detectAndEnableKittyProtocol();
 
       // Probe while early input capture can consume OSC 11 replies. A fixed
       // palette still needs the terminal background for dialog contrast.
-      if (process.stdout.isTTY && !process.env['NO_COLOR']) {
-        terminalThemeReady = themeManager
+      if (themeMod) {
+        terminalThemeReady = themeMod.themeManager
           .initializeTerminalTheme(configuredTheme)
           .catch((err) => {
             debugLogger.warn('Terminal background detection failed:', err);
@@ -1428,11 +1485,8 @@ export async function main() {
       }
     }
 
-    if (config.isInteractive()) {
-      const { setMaxSizedBoxDebugging } = await import(
-        './ui/components/shared/MaxSizedBox.js'
-      );
-      setMaxSizedBoxDebugging(isDebugMode);
+    if (maxSizedBoxMod) {
+      maxSizedBoxMod.setMaxSizedBoxDebugging(isDebugMode);
     }
 
     // Check input format early to determine initialization flow
@@ -1443,13 +1497,55 @@ export async function main() {
         ? config.getInputFormat()
         : InputFormat.TEXT;
 
+    // Overlap UI bundle loading and startup warning probes with initializeApp()
+    // and terminal probes so ESM chunk evaluation doesn't sit serially behind
+    // async I/O.
+    const tuiSelection = rendererSelectionMod?.selectTuiRenderer(
+      undefined,
+      undefined,
+      process.env,
+    );
+    const preloadedOpenTuiPromise =
+      isInteractive &&
+      !config.getExperimentalZedIntegration() &&
+      !config.getJsonSchema?.() &&
+      tuiSelection?.renderer === 'opentui'
+        ? import('./ui/opentui/start-opentui-ui.js').then(
+            (mod) => ({ ok: true as const, mod }),
+            (err: unknown) => ({ ok: false as const, err }),
+          )
+        : undefined;
+    const preloadedInkUiPromise =
+      isInteractive &&
+      !config.getExperimentalZedIntegration() &&
+      !config.getJsonSchema?.() &&
+      tuiSelection?.renderer !== 'opentui'
+        ? import('./ui/startInteractiveUI.js').then(
+            (mod) => ({ ok: true as const, mod }),
+            (err: unknown) => ({ ok: false as const, err }),
+          )
+        : undefined;
+
+    const earlyWarningsPromise = !config.getExperimentalZedIntegration()
+      ? Promise.all([
+          getStartupWarnings(),
+          getUserStartupWarnings({
+            workspaceRoot: process.cwd(),
+            useRipgrep: settings.merged.tools?.useRipgrep ?? true,
+            useBuiltinRipgrep: settings.merged.tools?.useBuiltinRipgrep ?? true,
+          }),
+        ])
+      : undefined;
+    // Prevent unhandled rejections if initializeApp() throws before await.
+    earlyWarningsPromise?.catch(() => {});
+
     // For stream-json mode, defer config.initialize() until after the initialize control request
     // For other modes, initialize normally
-    const { initializeApp } = await import('./core/initializer.js');
+    const { initializeApp } = initializerMod;
     let input = config.getQuestion();
     const hasRemoteInput = Boolean(config.getInputFile?.());
     const deferIdeConnection =
-      config.isInteractive() &&
+      isInteractive &&
       !config.getExperimentalZedIntegration() &&
       !input &&
       !hasRemoteInput;
@@ -1530,6 +1626,18 @@ export async function main() {
       process.exit(0);
     }
 
+    const [baseStartupWarnings, userStartupWarnings] =
+      earlyWarningsPromise !== undefined
+        ? await earlyWarningsPromise
+        : await Promise.all([
+            getStartupWarnings(),
+            getUserStartupWarnings({
+              workspaceRoot: process.cwd(),
+              useRipgrep: settings.merged.tools?.useRipgrep ?? true,
+              useBuiltinRipgrep:
+                settings.merged.tools?.useBuiltinRipgrep ?? true,
+            }),
+          ]);
     const startupWarnings = [
       ...new Set([
         ...(config.isSafeMode()
@@ -1537,12 +1645,8 @@ export async function main() {
               '⚠ SAFE MODE — all customizations disabled (hooks, extensions, skills, MCP servers, QWEN.md). Restart without --safe-mode to resume normal operation.',
             ]
           : []),
-        ...(await getStartupWarnings()),
-        ...(await getUserStartupWarnings({
-          workspaceRoot: process.cwd(),
-          useRipgrep: settings.merged.tools?.useRipgrep ?? true,
-          useBuiltinRipgrep: settings.merged.tools?.useBuiltinRipgrep ?? true,
-        })),
+        ...baseStartupWarnings,
+        ...userStartupWarnings,
         ...getSettingsWarnings(settings),
         ...config.getWarnings(),
         ...(config.getModelsConfig().getCurrentAuthType() ===
@@ -1619,15 +1723,23 @@ export async function main() {
       // is load-bearing: importing the entry evaluates opentui modules whose
       // module scope touches the native FFI, which can still throw on a
       // runtime that passed the version gate.
-      const { selectTuiRenderer, TUI_RENDERER_STRICT_ENV_VAR } = await import(
-        './ui/opentui/renderer-selection.js'
-      );
-      const selection = selectTuiRenderer(undefined, undefined, process.env);
+      const { selectTuiRenderer, TUI_RENDERER_STRICT_ENV_VAR } =
+        rendererSelectionMod ??
+        (await import('./ui/opentui/renderer-selection.js'));
+      const selection =
+        tuiSelection ?? selectTuiRenderer(undefined, undefined, process.env);
       if (selection.renderer === 'opentui') {
         try {
-          const { startOpenTuiUI } = await import(
-            './ui/opentui/start-opentui-ui.js'
-          );
+          let startOpenTuiUI: typeof import('./ui/opentui/start-opentui-ui.js').startOpenTuiUI;
+          if (preloadedOpenTuiPromise) {
+            const loaded = await preloadedOpenTuiPromise;
+            if (!loaded.ok) throw loaded.err;
+            startOpenTuiUI = loaded.mod.startOpenTuiUI;
+          } else {
+            ({ startOpenTuiUI } = await import(
+              './ui/opentui/start-opentui-ui.js'
+            ));
+          }
           const started = await startOpenTuiUI(
             config,
             settings,
@@ -1663,7 +1775,14 @@ export async function main() {
       } else {
         debugLogger.debug(`TUI renderer: ${selection.reason}`);
       }
-      const { startInteractiveUI } = await import('./ui/startInteractiveUI.js');
+      let startInteractiveUI: typeof import('./ui/startInteractiveUI.js').startInteractiveUI;
+      if (preloadedInkUiPromise) {
+        const loaded = await preloadedInkUiPromise;
+        if (!loaded.ok) throw loaded.err;
+        startInteractiveUI = loaded.mod.startInteractiveUI;
+      } else {
+        ({ startInteractiveUI } = await import('./ui/startInteractiveUI.js'));
+      }
       await startInteractiveUI(
         config,
         settings,
@@ -1728,6 +1847,18 @@ export async function main() {
     // `config.initialize()` to inside `Session.ensureConfigInitialized`
     // because the initial control_request may register SDK MCP servers
     // that must be in place before discovery runs (see session.ts).
+    // Overlap downstream headless module imports with config.initialize() so
+    // nonInteractiveCli and auth validation are ready as soon as MCP settles.
+    const validateAuthModPromise = import('./validateNonInterActiveAuth.js');
+    validateAuthModPromise.catch(() => {});
+    const nonInteractiveModulesPromise =
+      inputFormat !== InputFormat.STREAM_JSON
+        ? Promise.all([
+            import('./nonInteractive/session-start-message.js'),
+            import('./nonInteractiveCli.js'),
+          ])
+        : undefined;
+    nonInteractiveModulesPromise?.catch(() => {});
     if (inputFormat !== InputFormat.STREAM_JSON) {
       profileCheckpoint('config_initialize_start');
       await config.initialize();
@@ -1789,9 +1920,7 @@ export async function main() {
       }
     }
 
-    const { validateNonInteractiveAuth } = await import(
-      './validateNonInterActiveAuth.js'
-    );
+    const { validateNonInteractiveAuth } = await validateAuthModPromise;
     const nonInteractiveConfig = await validateNonInteractiveAuth(
       settings.merged.security?.auth?.useExternal,
       config,
@@ -1860,7 +1989,7 @@ export async function main() {
       // never reach this branch. If a future stream-json equivalent of
       // structured output is added, plumb the exit code through the
       // function's return value the way `runNonInteractive` below does.
-      process.exit(process.exitCode ?? 0);
+      return exitAfterStdout(Number(process.exitCode ?? 0));
     }
 
     const sessionStartMessage = nonInteractiveConfig
@@ -1873,9 +2002,16 @@ export async function main() {
       process.exit(42);
     }
 
-    const { nextPromptId, runWithSessionStartMessage } = await import(
-      './nonInteractive/session-start-message.js'
-    );
+    const [
+      { nextPromptId, runWithSessionStartMessage },
+      { runNonInteractive },
+    ] =
+      nonInteractiveModulesPromise !== undefined
+        ? await nonInteractiveModulesPromise
+        : await Promise.all([
+            import('./nonInteractive/session-start-message.js'),
+            import('./nonInteractiveCli.js'),
+          ]);
     if (input) {
       logUserPrompt(config, {
         'event.name': 'user_prompt',
@@ -1889,7 +2025,6 @@ export async function main() {
 
     debugLogger.debug(`Session ID: ${config.getSessionId()}`);
 
-    const { runNonInteractive } = await import('./nonInteractiveCli.js');
     nonInteractiveHousekeeping?.startNonInteractiveOpenAILogHousekeeping(
       nonInteractiveConfig,
       settings,
@@ -1917,7 +2052,7 @@ export async function main() {
     }
     // Capture the exit code BEFORE cleanup so any cleanup task that mutates
     // process.exitCode can't silently turn an explicit failure into success.
-    process.exit(exitCode);
+    return exitAfterStdout(exitCode);
   }
 }
 
