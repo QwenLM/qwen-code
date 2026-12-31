@@ -2705,6 +2705,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         return WorkspaceToolProfiles.admitsExternalApprovalMode(profile, mode)
                 && (!extended || harness.supportsExternalShellApprovalSelection())
                 && (!"auto".equals(mode) || harness.supportsAutoApproval())
+                && (selected == null || selected.permissionRules() == null || harness.supportsPermissionRules())
                 && ((!override && !extended) || supportsApprovalSelection(session));
     }
 

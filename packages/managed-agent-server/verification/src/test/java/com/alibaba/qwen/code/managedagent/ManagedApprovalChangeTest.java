@@ -1419,6 +1419,21 @@ class ManagedApprovalChangeTest {
         assertThat(recovered.workspaceTurns()).isTrue();
         assertThat(transaction().execute(status -> extService.submitTurn(tenant, "actor", "recovered", extSession, blocks))
                 .turnId()).isNotNull();
+
+        // Initial asking mode, then an explicit yolo selection, then the capability is withdrawn:
+        // the submit gate must refuse before recording the turn.
+        String gateSession = transaction().execute(status -> extService.createWorkspaceSession(
+                tenant, "actor", "gate-default", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "default", null, null, null, null, null, null, null,
+                WorkspaceToolProfiles.EXTERNAL_SHELL)).sessionId();
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
+        assertThat(change(gateSession, "actor", "gate-yolo", "yolo", 0L).approvalMode()).isEqualTo("yolo");
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(false);
+        assertThat(extService.getWebShellSession(tenant, "actor", gateSession).capabilities().foregroundShell())
+                .isFalse();
+        assertCode(() -> extService.submitTurn(tenant, "actor", "gate-blocked", gateSession, blocks),
+                "workspace_unavailable");
+        assertThat(extStore.findCommand(tenant, "SUBMIT_TURN", "gate-blocked")).isEmpty();
     }
 
     @Test
